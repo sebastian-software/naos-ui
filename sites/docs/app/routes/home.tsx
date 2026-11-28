@@ -1,5 +1,4 @@
-import { useState } from "react"
-import type { MetaFunction } from "react-router"
+import { useState } from "ardo/react"
 import {
   Activity,
   ArrowRight,
@@ -15,15 +14,6 @@ import {
   PackageCheck,
 } from "lucide-react"
 import config from "virtual:ardo/config"
-
-export const meta: MetaFunction = () => [
-  { title: "Naos" },
-  {
-    name: "description",
-    content:
-      "React-like TSX authoring for native Custom Elements with a small shared runtime kernel instead of a React runtime.",
-  },
-]
 
 function withBase(path: string): string {
   const base = config.base?.replace(/\/?$/, "/") ?? "/"

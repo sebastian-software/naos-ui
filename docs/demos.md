@@ -91,10 +91,10 @@ pnpm --filter @naos-ui/docs dev
 GitHub Pages must use the `GitHub Actions` source. This repository is already
 configured that way. No generated `dist` files are committed to the repository.
 
-The Ardo docs config reads `NAOS_GITHUB_PAGES=true` and derives the public
-base path from the git remote. The demo Vite config reads the same environment
-and serves assets from `/<repository>/demos/`. Local development keeps `/`,
-unless `NAOS_DEMO_BASE` is set explicitly.
+The Pages workflow sets `NAOS_SITE_BASE=/` for the custom domain and
+`NAOS_DEMO_BASE=/demos/` for the demo. For a project site,
+`NAOS_GITHUB_PAGES=true` derives the base from `GITHUB_REPOSITORY`.
+Local development defaults to `/`.
 
 ## Demo Expansion Rules
 
