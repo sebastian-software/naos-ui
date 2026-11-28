@@ -1,0 +1,5 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "../../packages/core/src", "types": [] },
+  "files": ["../../packages/core/src/index.ts"]
+}

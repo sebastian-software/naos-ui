@@ -332,11 +332,12 @@
 }
 
 .naos-window-badge {
+  --badge-color: color-mix(in oklch, var(--ardo-color-brand), white 40%);
   margin-left: auto;
-  border: 1px solid color-mix(in oklch, var(--ardo-color-brandLight) 45%, transparent);
+  border: 1px solid color-mix(in oklch, var(--badge-color) 45%, transparent);
   border-radius: 999px;
   padding: 0.12rem 0.6rem;
-  color: var(--ardo-color-brandLight);
+  color: var(--badge-color);
   font-size: 0.7rem;
   font-weight: 700;
   letter-spacing: 0.04em;
@@ -433,7 +434,7 @@
   position: absolute;
   top: 1.15rem;
   right: 1.25rem;
-  color: color-mix(in oklch, var(--ardo-color-brand) 55%, var(--ardo-color-bgAlt));
+  color: color-mix(in oklch, var(--ardo-color-brand) 55%, var(--ardo-color-bgSoft));
   font-family: var(--ardo-font-familyHeading);
   font-size: 2rem;
   font-weight: 800;
