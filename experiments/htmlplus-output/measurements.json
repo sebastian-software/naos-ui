@@ -1,0 +1,532 @@
+{
+  "html": "387ed96c163d945ca5c817c45299848aa5995012",
+  "naos": "46ee1564af46ce8952347ee8ddf6e72540d45c2c",
+  "node": "v24.22.3",
+  "esbuild": "0.25.12",
+  "platform": "darwin",
+  "arch": "arm64",
+  "templateEligible": [],
+  "autoChanged": [],
+  "staticComponents": [
+    "accordion",
+    "choice-group",
+    "field",
+    "number-input",
+    "otp",
+    "password-input",
+    "segmented",
+    "switch",
+    "tabs",
+    "text-editor",
+    "toggle"
+  ],
+  "generatedSections": {
+    "mount": 27231,
+    "hydration": 33284,
+    "form": 34590,
+    "bindings": 2898,
+    "other": 53312
+  },
+  "components": 19,
+  "measurements": {
+    "baseline": {
+      "generatedBytes": 151315,
+      "entries": {
+        "switch": {
+          "min": 14041,
+          "gzip": 4868,
+          "brotli": 4298,
+          "minifiedContributions": {
+            "generated": 3396,
+            "runtime": 4676,
+            "html": 5943,
+            "sdk": 0,
+            "other": 0
+          }
+        },
+        "select": {
+          "min": 58903,
+          "gzip": 20921,
+          "brotli": 18868,
+          "minifiedContributions": {
+            "generated": 7352,
+            "runtime": 6404,
+            "html": 20215,
+            "sdk": 24869,
+            "other": 0
+          }
+        },
+        "tags": {
+          "min": 23192,
+          "gzip": 7800,
+          "brotli": 6947,
+          "minifiedContributions": {
+            "generated": 6161,
+            "runtime": 5932,
+            "html": 11075,
+            "sdk": 0,
+            "other": 0
+          }
+        },
+        "date": {
+          "min": 100626,
+          "gzip": 35295,
+          "brotli": 31602,
+          "minifiedContributions": {
+            "generated": 5272,
+            "runtime": 4889,
+            "html": 30405,
+            "sdk": 48296,
+            "other": 11698
+          }
+        },
+        "three": {
+          "min": 77182,
+          "gzip": 25551,
+          "brotli": 21918,
+          "minifiedContributions": {
+            "generated": 16926,
+            "runtime": 6960,
+            "html": 28349,
+            "sdk": 24910,
+            "other": 0
+          }
+        },
+        "all": {
+          "min": 397680,
+          "gzip": 116298,
+          "brotli": 90041,
+          "minifiedContributions": {
+            "generated": 69925,
+            "runtime": 6961,
+            "html": 146510,
+            "sdk": 154443,
+            "other": 19324
+          }
+        }
+      }
+    },
+    "auto": {
+      "generatedBytes": 151315,
+      "entries": {
+        "switch": {
+          "min": 14041,
+          "gzip": 4868,
+          "brotli": 4298
+        },
+        "select": {
+          "min": 58903,
+          "gzip": 20921,
+          "brotli": 18868
+        },
+        "tags": {
+          "min": 23192,
+          "gzip": 7800,
+          "brotli": 6947
+        },
+        "date": {
+          "min": 100626,
+          "gzip": 35295,
+          "brotli": 31602
+        },
+        "three": {
+          "min": 77182,
+          "gzip": 25551,
+          "brotli": 21918
+        },
+        "all": {
+          "min": 397680,
+          "gzip": 116298,
+          "brotli": 90041
+        }
+      }
+    },
+    "storage": {
+      "generatedBytes": 143784,
+      "entries": {
+        "switch": {
+          "min": 13999,
+          "gzip": 4854,
+          "brotli": 4280
+        },
+        "select": {
+          "min": 58672,
+          "gzip": 20821,
+          "brotli": 18823
+        },
+        "tags": {
+          "min": 23150,
+          "gzip": 7785,
+          "brotli": 6929
+        },
+        "date": {
+          "min": 100202,
+          "gzip": 35153,
+          "brotli": 31480
+        },
+        "three": {
+          "min": 76867,
+          "gzip": 25413,
+          "brotli": 21838
+        },
+        "all": {
+          "min": 394461,
+          "gzip": 114704,
+          "brotli": 89159
+        }
+      }
+    },
+    "hydration": {
+      "generatedBytes": 137476,
+      "entries": {
+        "switch": {
+          "min": 13782,
+          "gzip": 4788,
+          "brotli": 4230
+        },
+        "select": {
+          "min": 59018,
+          "gzip": 20932,
+          "brotli": 18882
+        },
+        "tags": {
+          "min": 22948,
+          "gzip": 7753,
+          "brotli": 6918
+        },
+        "date": {
+          "min": 100506,
+          "gzip": 35244,
+          "brotli": 31585
+        },
+        "three": {
+          "min": 76242,
+          "gzip": 25342,
+          "brotli": 21863
+        },
+        "all": {
+          "min": 389000,
+          "gzip": 114310,
+          "brotli": 89460
+        }
+      }
+    },
+    "forms": {
+      "generatedBytes": 145245,
+      "entries": {
+        "switch": {
+          "min": 14172,
+          "gzip": 4895,
+          "brotli": 4312
+        },
+        "select": {
+          "min": 59039,
+          "gzip": 20968,
+          "brotli": 18880
+        },
+        "tags": {
+          "min": 23324,
+          "gzip": 7823,
+          "brotli": 6945
+        },
+        "date": {
+          "min": 100763,
+          "gzip": 35319,
+          "brotli": 31599
+        },
+        "three": {
+          "min": 76649,
+          "gzip": 25490,
+          "brotli": 21975
+        },
+        "all": {
+          "min": 392792,
+          "gzip": 115452,
+          "brotli": 89966
+        }
+      }
+    },
+    "directHost": {
+      "generatedBytes": 144994,
+      "entries": {
+        "switch": {
+          "min": 13335,
+          "gzip": 4651,
+          "brotli": 4101
+        },
+        "select": {
+          "min": 58903,
+          "gzip": 20921,
+          "brotli": 18868
+        },
+        "tags": {
+          "min": 23192,
+          "gzip": 7800,
+          "brotli": 6947
+        },
+        "date": {
+          "min": 99880,
+          "gzip": 35051,
+          "brotli": 31465
+        },
+        "three": {
+          "min": 76944,
+          "gzip": 25512,
+          "brotli": 21885
+        },
+        "all": {
+          "min": 394131,
+          "gzip": 115588,
+          "brotli": 89831
+        }
+      }
+    },
+    "lean": {
+      "generatedBytes": 123624,
+      "entries": {
+        "switch": {
+          "min": 13034,
+          "gzip": 4561,
+          "brotli": 4034
+        },
+        "select": {
+          "min": 58787,
+          "gzip": 20835,
+          "brotli": 18897
+        },
+        "tags": {
+          "min": 22906,
+          "gzip": 7739,
+          "brotli": 6868
+        },
+        "date": {
+          "min": 99336,
+          "gzip": 34879,
+          "brotli": 31283
+        },
+        "three": {
+          "min": 75689,
+          "gzip": 25166,
+          "brotli": 21781
+        },
+        "all": {
+          "min": 382232,
+          "gzip": 112273,
+          "brotli": 88688
+        }
+      }
+    },
+    "storageHydration": {
+      "generatedBytes": 129945,
+      "entries": {
+        "switch": {
+          "min": 13740,
+          "gzip": 4775,
+          "brotli": 4209
+        },
+        "select": {
+          "min": 58787,
+          "gzip": 20835,
+          "brotli": 18897
+        },
+        "tags": {
+          "min": 22906,
+          "gzip": 7739,
+          "brotli": 6868
+        },
+        "date": {
+          "min": 100082,
+          "gzip": 35099,
+          "brotli": 31498
+        },
+        "three": {
+          "min": 75927,
+          "gzip": 25204,
+          "brotli": 21853
+        },
+        "all": {
+          "min": 385781,
+          "gzip": 112677,
+          "brotli": 88775
+        }
+      }
+    },
+    "markerRanges": {
+      "generatedBytes": 123586,
+      "entries": {
+        "switch": {
+          "min": 13740,
+          "gzip": 4775,
+          "brotli": 4209
+        },
+        "select": {
+          "min": 58648,
+          "gzip": 20839,
+          "brotli": 18818
+        },
+        "tags": {
+          "min": 22906,
+          "gzip": 7739,
+          "brotli": 6868
+        },
+        "date": {
+          "min": 99686,
+          "gzip": 35041,
+          "brotli": 31445
+        },
+        "three": {
+          "min": 75790,
+          "gzip": 25213,
+          "brotli": 21863
+        },
+        "all": {
+          "min": 382767,
+          "gzip": 112450,
+          "brotli": 88856
+        }
+      }
+    },
+    "staticDom": {
+      "generatedBytes": 139211,
+      "entries": {
+        "switch": {
+          "min": 14151,
+          "gzip": 4967,
+          "brotli": 4380
+        },
+        "select": {
+          "min": 58672,
+          "gzip": 20821,
+          "brotli": 18823
+        },
+        "tags": {
+          "min": 23150,
+          "gzip": 7785,
+          "brotli": 6929
+        },
+        "date": {
+          "min": 100202,
+          "gzip": 35153,
+          "brotli": 31480
+        },
+        "three": {
+          "min": 77018,
+          "gzip": 25513,
+          "brotli": 21906
+        },
+        "all": {
+          "min": 390898,
+          "gzip": 113647,
+          "brotli": 89046
+        }
+      }
+    },
+    "tableCombined": {
+      "generatedBytes": 119302,
+      "entries": {
+        "switch": {
+          "min": 14023,
+          "gzip": 4915,
+          "brotli": 4345
+        },
+        "select": {
+          "min": 58924,
+          "gzip": 20881,
+          "brotli": 18853
+        },
+        "tags": {
+          "min": 23037,
+          "gzip": 7755,
+          "brotli": 6875
+        },
+        "date": {
+          "min": 100219,
+          "gzip": 35119,
+          "brotli": 31501
+        },
+        "three": {
+          "min": 75545,
+          "gzip": 25224,
+          "brotli": 21892
+        },
+        "all": {
+          "min": 377330,
+          "gzip": 111879,
+          "brotli": 88800
+        }
+      }
+    },
+    "combined": {
+      "generatedBytes": 123875,
+      "entries": {
+        "switch": {
+          "min": 13871,
+          "gzip": 4804,
+          "brotli": 4241
+        },
+        "select": {
+          "min": 58924,
+          "gzip": 20881,
+          "brotli": 18853
+        },
+        "tags": {
+          "min": 23037,
+          "gzip": 7755,
+          "brotli": 6875
+        },
+        "date": {
+          "min": 100219,
+          "gzip": 35119,
+          "brotli": 31501
+        },
+        "three": {
+          "min": 75394,
+          "gzip": 25143,
+          "brotli": 21816
+        },
+        "all": {
+          "min": 380893,
+          "gzip": 112194,
+          "brotli": 88742
+        }
+      }
+    },
+    "clientOnly": {
+      "generatedBytes": 107758,
+      "entries": {
+        "switch": {
+          "min": 13362,
+          "gzip": 4618,
+          "brotli": 4063
+        },
+        "select": {
+          "min": 57833,
+          "gzip": 20572,
+          "brotli": 18583
+        },
+        "tags": {
+          "min": 22454,
+          "gzip": 7571,
+          "brotli": 6718
+        },
+        "date": {
+          "min": 99217,
+          "gzip": 34871,
+          "brotli": 31341
+        },
+        "three": {
+          "min": 74101,
+          "gzip": 24787,
+          "brotli": 21503
+        },
+        "all": {
+          "min": 375744,
+          "gzip": 111303,
+          "brotli": 88279
+        }
+      }
+    }
+  },
+  "runtimeBytes": 25399,
+  "sourceBytes": 28263
+}
