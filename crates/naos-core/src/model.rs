@@ -440,6 +440,8 @@ pub struct TransformResult {
     pub export_name: Option<String>,
     /// Whether the component renders into a shadow root.
     pub shadow: bool,
+    /// Whether the component declares a native form control.
+    pub form_associated: bool,
     /// Public prop declarations for typed-element emission.
     pub props: Vec<PropDefinition>,
     /// Typed event declarations for typed-element emission.

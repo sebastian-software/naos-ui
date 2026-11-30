@@ -79,7 +79,9 @@ export type FormControlOptions = {
   /** Browser restoration state, independently of submitted entries. */
   state?(): FormDataEntryValue | FormData | null
   restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
-  validate?(internals: ElementInternals): void
+  /** Return the validation anchor to also use it for custom messages. */
+  validate?:
+    ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
   reset?(): void
   disabled?: boolean
 }

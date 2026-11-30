@@ -43,10 +43,10 @@ The following generated behavior is user-facing for v0.1:
 - applications enforcing Trusted Types must configure an application-owned
   policy through `configureTemplateHtmlPolicy()` before connecting a template
   backend component; Naos never creates a policy itself;
-- compiled components carry their prop and event metadata in the transform
+- compiled components carry their form association, prop and event metadata in the transform
   result, and `renderNaosElementDeclaration()` turns it into a standalone
   `.d.ts` module: the element class with typed properties (rich props surface
-  as `unknown`), typed `addEventListener`/`removeEventListener` overloads for
+  as `unknown`), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
   `event()` declarations, and a global `HTMLElementTagNameMap` entry so
   `document.createElement`/`querySelector` return the typed element.
   `@naos-ui/primitives` ships these generated typings for every primitive.

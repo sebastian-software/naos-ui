@@ -358,6 +358,14 @@ const form = formControl({
 
 The compiler attaches one `ElementInternals` to the form-associated host. Validation receives those internals after the submission value is synchronized. A validator can supply a shadow descendant as the focus anchor. The browser passes its saved string, File, or FormData and the mode (`"restore"` or `"autocomplete"`) to `restore`. The control decides how to read saved state and when to emit user events.
 
+The generated element exposes `form`, `labels`, `validity`, `validationMessage`,
+`willValidate`, `checkValidity()`, `reportValidity()`, and `setCustomValidity(message)`.
+A nonempty custom message takes precedence across field updates and reset.
+Clearing it reruns the field validator synchronously. A validator that uses
+a shadow descendant as its focus anchor can return that element so custom
+messages use the same anchor. Setting a message leaves the submitted value
+and user input events alone.
+
 Component code can read `form.internals` for standard labels, validity and ARIA APIs. `form.sync()` reevaluates the submitted value, restoration state and validity immediately, including for imperative property writes before connection. Before initial mount, these callbacks must tolerate uninitialized TSX state and missing shadow children. A subclass of a manually registered field can access the same handle using the `formControlKey` symbol from `@naos-ui/core` (registered as `Symbol.for("naos.formControl")`).
 
 ## Computed Values

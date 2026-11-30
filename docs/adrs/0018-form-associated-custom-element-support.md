@@ -89,6 +89,12 @@ validity methods, and implement its own constraints and messages. The optional
 A field with a synchronous property API can use `form.sync()` to make its
 current submission and validity immediately observable to the caller.
 
+The generated form-associated class forwards the native form and validation
+API to its internals. It owns the persistent custom message set through
+`setCustomValidity()`. Clearing that message restores the component's
+constraints immediately. A validator may return its focus anchor for use
+with custom messages.
+
 Submission and restoration have different consumers. A tags field submits
 repeated entries to the server and gives the browser a serialized list to
 restore when navigating back. The optional `state()` callback supplies the

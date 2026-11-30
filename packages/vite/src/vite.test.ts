@@ -88,6 +88,7 @@ describe("naos", () => {
         return {
           ...nativeMetadata,
           code: `compiled:${request.filename}:${request.source}`,
+          formAssociated: false,
           hasChanged: true,
           styleImports: [],
           props: [],
@@ -126,6 +127,7 @@ describe("naos", () => {
       transformComponent: (request) => ({
         ...nativeMetadata,
         code: "compiled",
+        formAssociated: false,
         hasChanged: true,
         map: {
           file: request.filename,
@@ -267,6 +269,7 @@ describe("naos", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "compiled",
+        formAssociated: false,
         hasChanged: true,
         styleImports: [],
         props: [],
@@ -323,6 +326,7 @@ describe("naos", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "compiled",
+        formAssociated: false,
         hasChanged: true,
         styleImports: [],
         props: [],
@@ -384,6 +388,7 @@ describe("naos", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "compiled",
+          formAssociated: false,
           hasChanged: true,
           styleImports: [{ localName: "css", source: "./counter.css?inline" }],
           props: [],
@@ -427,6 +432,7 @@ describe("naos", () => {
         transformComponent: () => ({
           ...nativeMetadata,
           code: "compiled",
+          formAssociated: false,
           hasChanged: true,
           styleImports: [{ localName: "css", source: "./counter.css?inline" }],
           props: [],

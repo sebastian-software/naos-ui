@@ -27,6 +27,7 @@ function createBindings(): NativeBindings {
     transformComponent: () => ({
       className: "CounterElement",
       code: "",
+      formAssociated: false,
       hasChanged: false,
       packageName: "@naos-ui/test",
       shadow: true,

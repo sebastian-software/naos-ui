@@ -72,6 +72,9 @@ callbacks handle constraint validation and reset. The callbacks use arrow
 functions. `disabled` maps to a boolean prop identifier. Generated bindings combine that
 prop with the effective form-disabled state, including an enclosing fieldset,
 without reflecting the fieldset state onto the host attribute.
+Form-associated elements reserve `form`, `labels`, `validity`,
+`validationMessage`, `willValidate`, `checkValidity`, `reportValidity`, and
+`setCustomValidity` for their generated native API.
 
 ## Template Support
 

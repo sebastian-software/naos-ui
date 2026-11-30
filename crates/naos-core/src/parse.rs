@@ -68,6 +68,27 @@ fn analyze_function_component(
 ) -> CompilerResult<ComponentModule> {
     let tag_name = custom_element_tag_for_component(&function_component.name, package)?;
     let class_name = format!("{}Element", function_component.name);
+    let props = capture_function_props(function_component.params, source)?;
+    if !function_component.semantics.form_controls.is_empty()
+        && let Some(prop) = props.iter().find(|prop| {
+            matches!(
+                prop.prop_name.as_str(),
+                "form"
+                    | "labels"
+                    | "validity"
+                    | "validationMessage"
+                    | "willValidate"
+                    | "checkValidity"
+                    | "reportValidity"
+                    | "setCustomValidity"
+            )
+        })
+    {
+        return Err(unsupported(format!(
+            "Prop `{}` conflicts with the native formControl() API.",
+            prop.prop_name
+        )));
+    }
     Ok(ComponentModule {
         package: package.clone(),
         class_name,
@@ -77,7 +98,7 @@ fn analyze_function_component(
         component_imports,
         runtime_imports,
         style_imports,
-        props: capture_function_props(function_component.params, source)?,
+        props,
         states: function_component.semantics.states,
         form_controls: function_component.semantics.form_controls,
         computed: function_component.semantics.computed,

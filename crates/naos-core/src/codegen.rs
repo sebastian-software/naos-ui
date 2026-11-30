@@ -126,6 +126,7 @@ pub fn transform_component_module_with_dom_backend(
         class_name: module.class_name.clone(),
         export_name: module.export_name.clone(),
         shadow: module.options.shadow,
+        form_associated: !module.form_controls.is_empty(),
         style_imports: module.style_imports.clone(),
         props: module.props.clone(),
         events: module.events.clone(),
@@ -996,6 +997,7 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #refs = {{}};").map_err(format_error)?;
         }
         if !self.module.form_controls.is_empty() {
+            writeln!(code, "  #customError = \"\";").map_err(format_error)?;
             writeln!(code, "  #internals;").map_err(format_error)?;
             writeln!(code, "  #formDisabled = false;").map_err(format_error)?;
         }
@@ -1231,6 +1233,30 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         };
 
+        for name in [
+            "form",
+            "labels",
+            "validity",
+            "validationMessage",
+            "willValidate",
+        ] {
+            writeln!(code, "  get {name}() {{ return this.#internals.{name}; }}")
+                .map_err(format_error)?;
+        }
+        for name in ["checkValidity", "reportValidity"] {
+            writeln!(code, "  {name}() {{ return this.#internals.{name}(); }}")
+                .map_err(format_error)?;
+        }
+        writeln!(code, "  setCustomValidity(message) {{").map_err(format_error)?;
+        writeln!(code, "    const next = String(message);").map_err(format_error)?;
+        writeln!(
+            code,
+            "    if (!next && this.#customError) this.#internals.setValidity({{}});"
+        )
+        .map_err(format_error)?;
+        writeln!(code, "    this.#customError = next;").map_err(format_error)?;
+        writeln!(code, "    this.#validateForm();").map_err(format_error)?;
+        writeln!(code, "  }}").map_err(format_error)?;
         self.emit_sync_form_value(code, form_control)?;
         self.emit_form_reset_callback(code, form_control)?;
         self.emit_form_disabled_callback(code, form_control)?;
@@ -1257,9 +1283,19 @@ impl<'a> CodeGenerator<'a> {
         .map_err(format_error)?;
         writeln!(code, "      this.#internals.setFormValue({arguments});").map_err(format_error)?;
         writeln!(code, "    }}").map_err(format_error)?;
+        writeln!(code, "    this.#validateForm();").map_err(format_error)?;
+        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "  #validateForm() {{").map_err(format_error)?;
         if let Some(validate) = &form_control.validate_callback {
-            // A validator can inspect native DOM state and user-supplied constraints.
-            writeln!(code, "    ({validate})(this.#internals);").map_err(format_error)?;
+            self.emit_binding_declarations(code)?;
+            writeln!(
+                code,
+                "    const __naosAnchor = ({validate})(this.#internals);"
+            )
+            .map_err(format_error)?;
+            writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError, __naosAnchor?.nodeType === 1 ? __naosAnchor : undefined);").map_err(format_error)?;
+        } else {
+            writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError);").map_err(format_error)?;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())

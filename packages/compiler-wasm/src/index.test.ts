@@ -48,6 +48,7 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(result.className).toBe("CounterElement")
     expect(result.exportName).toBe("Counter")
     expect(result.hasChanged).toBe(true)
+    expect(result.formAssociated).toBe(false)
     expect(result.props).toEqual([
       expect.objectContaining({ attributeName: "label", kind: "string", propName: "label" }),
     ])
@@ -56,6 +57,19 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(result.tagPrefix).toBe("wasm")
     expect(result.map?.mappings.length).toBeGreaterThan(0)
     expect(result.map?.sourcesContent).toEqual([counterSource])
+  })
+
+  it("reports form association for a control without an authored validator", () => {
+    const result = transformComponent({
+      ...baseRequest,
+      source: `import { formControl } from "@naos-ui/core";
+        export function Field() {
+          const form = formControl({ value: () => "ready" });
+          return <span />;
+        }`,
+    })
+    expect(result.formAssociated).toBe(true)
+    expect(result.code).toContain("setCustomValidity(message)")
   })
 
   it.skipIf(!nativeBindingAvailable)("matches the native binding output", () => {

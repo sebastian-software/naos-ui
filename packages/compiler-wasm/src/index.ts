@@ -61,6 +61,7 @@ export type NativeTransformResult = {
   className: string
   exportName?: string
   shadow: boolean
+  formAssociated: boolean
   props: NativePropDefinition[]
   events: NativeEventDefinition[]
   packageName: string
@@ -111,6 +112,7 @@ type WireTransformResult = {
   class_name: string
   export_name: string | null
   shadow: boolean
+  form_associated: boolean
   props: Array<{
     prop_name: string
     attribute_name: string
@@ -267,6 +269,7 @@ export function transformComponent(request: NativeTransformRequest): NativeTrans
     className: result.class_name,
     exportName: result.export_name ?? undefined,
     shadow: result.shadow,
+    formAssociated: result.form_associated,
     props: result.props.map((prop) => ({
       propName: prop.prop_name,
       attributeName: prop.attribute_name,

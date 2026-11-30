@@ -10,6 +10,7 @@ export type NaosPropKind = "boolean" | "number" | "rich" | "string"
 export type NaosElementDeclarationInput = {
   className: string
   exportName?: string | null
+  formAssociated?: boolean
   tagName: string
   props?: readonly NativePropDefinition[]
   events?: readonly NativeEventDefinition[]
@@ -47,6 +48,19 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   const lines: string[] = []
 
   lines.push(`export declare class ${className} extends HTMLElement {`)
+  if (input.formAssociated) {
+    lines.push(
+      "  static readonly formAssociated: true;",
+      "  get form(): HTMLFormElement | null;",
+      "  get labels(): NodeList;",
+      "  get validity(): ValidityState;",
+      "  get validationMessage(): string;",
+      "  get willValidate(): boolean;",
+      "  checkValidity(): boolean;",
+      "  reportValidity(): boolean;",
+      "  setCustomValidity(message: string): void;",
+    )
+  }
   for (const prop of props) {
     lines.push(`  ${prop.propName}: ${propType(prop)};`)
   }

@@ -32,6 +32,7 @@ describe("@naos-ui/compiler wrapper", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "",
+        formAssociated: false,
         hasChanged: false,
         styleImports: [],
         props: [],
@@ -57,6 +58,7 @@ describe("@naos-ui/compiler wrapper", () => {
         return {
           ...nativeMetadata,
           code: `compiled:${request.filename}:${request.source.length}`,
+          formAssociated: false,
           hasChanged: true,
           map: {
             file: request.filename,
@@ -89,6 +91,7 @@ describe("@naos-ui/compiler wrapper", () => {
       className: "CounterElement",
       code: "compiled:counter.wc.tsx:6",
       exportName: "Counter",
+      formAssociated: false,
       hasChanged: true,
       map: {
         file: "counter.wc.tsx",
@@ -162,6 +165,7 @@ describe("@naos-ui/compiler wrapper", () => {
       transformComponent: () => ({
         ...nativeMetadata,
         code: "",
+        formAssociated: false,
         hasChanged: false,
         styleImports: [],
         props: [],

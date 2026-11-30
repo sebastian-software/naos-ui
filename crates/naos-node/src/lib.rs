@@ -113,6 +113,8 @@ pub struct NativeTransformResult {
     pub export_name: Option<String>,
     /// Whether the component renders into a shadow root.
     pub shadow: bool,
+    /// Whether the component declares a native form control.
+    pub form_associated: bool,
     /// Public prop declarations for typed-element emission.
     pub props: Vec<NativePropDefinition>,
     /// Typed event declarations for typed-element emission.
@@ -228,6 +230,7 @@ pub fn transform_component(request: NativeTransformRequest) -> napi::Result<Nati
         class_name: result.class_name,
         export_name: result.export_name,
         shadow: result.shadow,
+        form_associated: result.form_associated,
         props: result
             .props
             .into_iter()

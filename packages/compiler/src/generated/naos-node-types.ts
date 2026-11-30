@@ -72,6 +72,8 @@ export interface NativeTransformResult {
   exportName?: string;
   /** Whether the component renders into a shadow root. */
   shadow: boolean;
+  /** Whether the component declares a native form control. */
+  formAssociated: boolean;
   /** Public prop declarations for typed-element emission. */
   props: Array<NativePropDefinition>;
   /** Typed event declarations for typed-element emission. */

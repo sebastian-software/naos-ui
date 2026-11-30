@@ -26,6 +26,18 @@ const baseline = JSON.parse(read("fixtures/public-contract-baseline.json")) as {
   contracts: ComponentContract[]
 }
 
+// The pinned baseline predates the native API that formControl now adds.
+const nativeFormDeclaration = `  static readonly formAssociated: true;
+  get form(): HTMLFormElement | null;
+  get labels(): NodeList;
+  get validity(): ValidityState;
+  get validationMessage(): string;
+  get willValidate(): boolean;
+  checkValidity(): boolean;
+  reportValidity(): boolean;
+  setCustomValidity(message: string): void;
+`
+
 const metadata = JSON.parse(read("package.json")) as {
   exports: Record<string, ExportPaths>
   version: string
@@ -101,7 +113,11 @@ describe(`published primitives contract at ${baseline.revision.slice(0, 7)}`, ()
     if (!paths) throw new Error(`Missing primitive export ${contract.subpath}`)
     const declaration = read(paths.types)
     const compiled = read(paths.import)
-    expect(createHash("sha256").update(declaration.trimEnd()).digest("hex")).toBe(
+    if (contract.formAssociated) expect(declaration).toContain(nativeFormDeclaration)
+    const previousSurface = contract.formAssociated
+      ? declaration.replace(nativeFormDeclaration, "")
+      : declaration
+    expect(createHash("sha256").update(previousSurface.trimEnd()).digest("hex")).toBe(
       contract.declarationSha256,
     )
     expect(compiled).toContain(`__naosDefineComponent("${contract.tag}"`)

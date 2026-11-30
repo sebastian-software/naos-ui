@@ -2021,6 +2021,25 @@ mod tests {
     }
 
     #[test]
+    fn form_control_reserves_its_native_host_members_only_on_form_controls() {
+        let source = r#"
+          import { formControl } from "@naos-ui/core";
+          export function Field({ validity = "" }) {
+            const form = formControl({ value: () => validity });
+            return <span>{validity}</span>;
+          }"#;
+        let error = transform_component_module(source, "field.wc.tsx")
+            .expect_err("native accessor collision");
+        assert!(error.to_string().contains("Prop `validity` conflicts"));
+        let plain = source.replace("const form = formControl({ value: () => validity });", "");
+        assert!(
+            !transform_component_module(&plain, "field.wc.tsx")
+                .expect("plain element")
+                .form_associated
+        );
+    }
+
+    #[test]
     fn form_control_emits_independent_submission_restoration_and_validation() {
         let source = r#"
           import { formControl, state, onConnected } from "@naos-ui/core";

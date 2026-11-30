@@ -82,6 +82,7 @@ for (const component of components) {
       className: transformed.className,
       exportName: transformed.exportName,
       tagName: transformed.tagName,
+      formAssociated: transformed.formAssociated,
       props: transformed.props,
       events: transformed.events,
     }),
