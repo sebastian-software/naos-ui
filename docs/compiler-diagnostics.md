@@ -37,7 +37,7 @@ overlay shows a clickable location with a code frame
 | `NAOS_COMPONENT_NOT_FOUND` | The module did not export a supported PascalCase function component. | Export a supported function component from a `.wc.tsx` module. |
 | `NAOS_COMPONENT_TEMPLATE_REQUIRED` | A supported function component did not return a TSX template. | Return a parenthesized TSX template from the component. |
 | `NAOS_REMOVED_AUTHORING_API` | Removed v0.1 APIs such as `component()`, `signal()`, `prop()`, or `useHost()` were used. | Use the v0.1 function component authoring API. |
-| `NAOS_UNSUPPORTED_COMPONENT_OPTIONS` | Component options used public fields outside `styles`. | Use `export const options = { styles: [...] } satisfies ComponentOptions`. |
+| `NAOS_UNSUPPORTED_COMPONENT_OPTIONS` | Component options include an unsupported field or a nonliteral registration or focus option. | Use `styles` and the optional boolean literals `define` and `delegatesFocus`. |
 | `NAOS_UNSUPPORTED_FUNCTION_PROPS` | Function props used unsupported destructuring such as rest props. | Declare explicit destructured props with defaults. |
 | `NAOS_PROP_TYPE_MISMATCH` | A prop's TypeScript annotation and its default literal disagree (for example `count: number` defaulted to a string). | Align the annotation and the default literal; string, boolean, and number reflect to attributes while other types stay property-only. |
 | `NAOS_UNSUPPORTED_COMPUTED_CALLBACK` | `computed()` did not use the supported arrow-expression callback form. | Check the v0.1 authoring limitations. |

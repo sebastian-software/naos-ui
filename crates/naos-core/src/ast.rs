@@ -183,7 +183,7 @@ fn lower_component_options(
     source: &str,
     options: &oxc_ast::ast::ObjectExpression<'_>,
 ) -> CompilerResult<ComponentOptions> {
-    let mut styles = Vec::new();
+    let mut result = ComponentOptions::default();
     for property in &options.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
@@ -191,12 +191,27 @@ fn lower_component_options(
         let Some(key) = property_key_name(&property.key) else {
             continue;
         };
-        if matches!(key, "shadow" | "define") {
+        if key == "shadow" {
             return Err(unsupported_with_code(
                 DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
-                "Component options only support `styles` in the public v0.1 API.",
+                "Component options only support `styles`, `define`, and `delegatesFocus`.",
                 DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
             ));
+        }
+        if matches!(key, "define" | "delegatesFocus") {
+            let Expression::BooleanLiteral(value) = &property.value else {
+                return Err(unsupported_with_code(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                    format!("Component option `{key}` requires a boolean literal."),
+                    DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                ));
+            };
+            if key == "define" {
+                result.define = value.value;
+            } else {
+                result.delegates_focus = value.value;
+            }
+            continue;
         }
         if key != "styles" {
             continue;
@@ -205,18 +220,14 @@ fn lower_component_options(
             continue;
         };
         for value in &values.elements {
-            styles.push(
+            result.styles.push(
                 source_span(source, SourceSpan::from_oxc(value.span()))?
                     .trim()
                     .to_owned(),
             );
         }
     }
-    Ok(ComponentOptions {
-        shadow: true,
-        define: true,
-        styles,
-    })
+    Ok(result)
 }
 
 fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
@@ -1118,51 +1129,111 @@ fn capture_form_control_definition(
     local_name: &str,
     argument: &Argument<'_>,
 ) -> CompilerResult<FormControlDefinition> {
-    let options_source = source_span(source, SourceSpan::from_oxc(argument.span()))?.trim();
-    if !options_source.starts_with('{') || !options_source.ends_with('}') {
+    let Argument::ObjectExpression(options) = argument else {
         return Err(unsupported(
-            "formControl() currently accepts a static object literal.",
-        ));
-    }
-    let properties = &options_source[1..options_source.len() - 1];
-    let mut value_expression = None;
-    let mut reset_body = None;
-    let mut disabled_expression = None;
-
-    for property_source in split_top_level_commas(properties) {
-        let property_source = property_source.trim();
-        if property_source.is_empty() {
-            continue;
-        }
-        let (name, value) = split_top_level_colon(property_source)
-            .map(|(name, value)| (name.trim(), value.trim()))
-            .unwrap_or((property_source, property_source));
-        match name {
-            "value" => {
-                value_expression = Some(capture_arrow_expression_source_from_str(value)?);
-            }
-            "reset" => {
-                reset_body = Some(capture_arrow_body_source_from_str(value)?);
-            }
-            "disabled" => {
-                disabled_expression = Some(value.to_owned());
-            }
-            _ => {}
-        }
-    }
-
-    let Some(value_expression) = value_expression else {
-        return Err(unsupported(
-            "formControl() requires a `value` arrow function.",
+            "formControl() requires a static object literal.",
         ));
     };
+    let mut value_expression = None;
+    let mut state_expression = None;
+    let mut validate_callback = None;
+    let mut restore_callback = None;
+    let mut reset_callback = None;
+    let mut disabled_expression = None;
+    for property in &options.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return Err(unsupported(
+                "formControl() does not support spread options.",
+            ));
+        };
+        let Some(key) = property_key_name(&property.key) else {
+            return Err(unsupported("formControl() requires static option names."));
+        };
+        if key == "disabled" {
+            disabled_expression =
+                Some(source_span(source, SourceSpan::from_oxc(property.value.span()))?.to_owned());
+            continue;
+        }
+        let Expression::ArrowFunctionExpression(arrow) = property.value.get_inner_expression()
+        else {
+            return Err(unsupported(format!(
+                "formControl() option `{key}` requires an arrow function."
+            )));
+        };
+        let callback = form_callback_source(source, arrow)?;
+        match key {
+            "value" | "state" => {
+                let expression = if arrow.expression
+                    && arrow.params.items.is_empty()
+                    && arrow.params.rest.is_none()
+                {
+                    let Some(Statement::ExpressionStatement(statement)) =
+                        arrow.body.statements.first()
+                    else {
+                        return Err(unsupported("Expected a form control expression."));
+                    };
+                    source_span(source, SourceSpan::from_oxc(statement.expression.span()))?
+                        .to_owned()
+                } else {
+                    format!("({callback})()")
+                };
+                if key == "value" {
+                    value_expression = Some(expression);
+                } else {
+                    state_expression = Some(expression);
+                }
+            }
+            "validate" => validate_callback = Some(callback),
+            "restore" => restore_callback = Some(callback),
+            "reset" => reset_callback = Some(callback),
+            _ => {
+                return Err(unsupported(format!(
+                    "Unknown formControl() option `{key}`."
+                )));
+            }
+        }
+    }
 
     Ok(FormControlDefinition {
         local_name: local_name.to_owned(),
-        value_expression,
-        reset_body,
+        value_expression: value_expression
+            .ok_or_else(|| unsupported("formControl() requires a `value` arrow function."))?,
+        state_expression,
+        validate_callback,
+        restore_callback,
+        reset_callback,
         disabled_expression,
     })
+}
+
+fn form_callback_source(
+    source: &str,
+    arrow: &ArrowFunctionExpression<'_>,
+) -> CompilerResult<String> {
+    if arrow.r#async {
+        return Err(unsupported("formControl() callbacks must be synchronous."));
+    }
+    let mut params = Vec::new();
+    for param in &arrow.params.items {
+        let pattern = source_span(source, SourceSpan::from_oxc(param.pattern.span()))?;
+        let parameter = if let Some(initializer) = &param.initializer {
+            format!(
+                "{pattern} = {}",
+                source_span(source, SourceSpan::from_oxc(initializer.span()))?
+            )
+        } else {
+            pattern.to_owned()
+        };
+        params.push(parameter);
+    }
+    if let Some(rest) = &arrow.params.rest {
+        params.push(format!(
+            "...{}",
+            source_span(source, SourceSpan::from_oxc(rest.rest.argument.span()))?
+        ));
+    }
+    let body = source_span(source, SourceSpan::from_oxc(arrow.body.span))?;
+    Ok(format!("({}) => {body}", params.join(", ")))
 }
 
 fn capture_keyed_selector(
@@ -1384,10 +1455,6 @@ fn capture_arrow_expression_source(
     capture_arrow_expression_source_from_str_with_span(callback_source, Some(callback_span))
 }
 
-fn capture_arrow_expression_source_from_str(callback_source: &str) -> CompilerResult<String> {
-    capture_arrow_expression_source_from_str_with_span(callback_source, None)
-}
-
 fn capture_arrow_expression_source_from_str_with_span(
     callback_source: &str,
     callback_span: Option<DiagnosticSpan>,
@@ -1416,10 +1483,6 @@ fn capture_arrow_body_source(source: &str, argument: &Argument<'_>) -> CompilerR
     let callback_source = source_span(source, SourceSpan::from_oxc(argument.span()))?;
     let callback_span = SourceSpan::from_oxc(argument.span()).to_diagnostic();
     capture_arrow_body_source_from_str_with_span(callback_source, Some(callback_span))
-}
-
-fn capture_arrow_body_source_from_str(callback_source: &str) -> CompilerResult<String> {
-    capture_arrow_body_source_from_str_with_span(callback_source, None)
 }
 
 fn capture_arrow_body_source_from_str_with_span(
@@ -1457,92 +1520,6 @@ fn unsupported_with_optional_span(
         Some(span) => unsupported_with_code_and_span(code, message, hint, span),
         None => unsupported_with_code(code, message, hint),
     }
-}
-
-fn split_top_level_commas(source: &str) -> Vec<&str> {
-    split_top_level(source, ',')
-}
-
-fn split_top_level_colon(source: &str) -> Option<(&str, &str)> {
-    split_top_level_once(source, ':')
-}
-
-fn split_top_level(source: &str, delimiter: char) -> Vec<&str> {
-    let mut parts = Vec::new();
-    let mut start = 0usize;
-    let mut depth = 0usize;
-    let mut in_string: Option<char> = None;
-    let mut escaped = false;
-
-    for (index, ch) in source.char_indices() {
-        if let Some(quote) = in_string {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-                continue;
-            }
-            if ch == quote {
-                in_string = None;
-            }
-            continue;
-        }
-
-        if matches!(ch, '"' | '\'' | '`') {
-            in_string = Some(ch);
-            continue;
-        }
-        if matches!(ch, '(' | '[' | '{') {
-            depth += 1;
-        } else if matches!(ch, ')' | ']' | '}') {
-            depth = depth.saturating_sub(1);
-        } else if ch == delimiter && depth == 0 {
-            parts.push(&source[start..index]);
-            start = index + ch.len_utf8();
-        }
-    }
-
-    parts.push(&source[start..]);
-    parts
-}
-
-fn split_top_level_once(source: &str, delimiter: char) -> Option<(&str, &str)> {
-    let mut depth = 0usize;
-    let mut in_string: Option<char> = None;
-    let mut escaped = false;
-
-    for (index, ch) in source.char_indices() {
-        if let Some(quote) = in_string {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-                continue;
-            }
-            if ch == quote {
-                in_string = None;
-            }
-            continue;
-        }
-
-        if matches!(ch, '"' | '\'' | '`') {
-            in_string = Some(ch);
-            continue;
-        }
-        if matches!(ch, '(' | '[' | '{') {
-            depth += 1;
-        } else if matches!(ch, ')' | ']' | '}') {
-            depth = depth.saturating_sub(1);
-        } else if ch == delimiter && depth == 0 {
-            return Some((&source[..index], &source[index + ch.len_utf8()..]));
-        }
-    }
-
-    None
 }
 
 fn source_span(source: &str, span: SourceSpan) -> CompilerResult<&str> {

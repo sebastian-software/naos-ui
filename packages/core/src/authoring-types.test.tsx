@@ -39,7 +39,7 @@ const componentOptionsWithShadow = {
 } satisfies ComponentOptions
 
 const componentOptionsWithDefine = {
-  // @ts-expect-error define is not part of the public v0.1 ComponentOptions API
+  delegatesFocus: true,
   define: false,
 } satisfies ComponentOptions
 
@@ -151,7 +151,17 @@ function FunctionCounter({ enabled = true, label = "Count", onChange }: Function
       ))}
       <For each={items()} motion="flip">
         {(item, index) => (
-          <span key={item} data-index={index} part="for-item">
+          <span
+            key={item}
+            data-index={index}
+            part="for-item"
+            ref={(element) => {
+              element.dataset.bound = item
+              return () => {
+                delete element.dataset.bound
+              }
+            }}
+          >
             {item}
           </span>
         )}

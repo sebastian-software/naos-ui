@@ -1,6 +1,9 @@
 import type { JSX, JsxChild } from "./jsx-runtime.js"
 
 export type ComponentOptions = {
+  /** Leave registration to the consumer, e.g. a subclass with a public field API. */
+  define?: boolean
+  delegatesFocus?: boolean
   styles?: readonly string[]
 }
 
@@ -73,11 +76,21 @@ export type EventEmitter<Detail> = {
 
 export type FormControlOptions = {
   value(): FormDataEntryValue | FormData | null
+  /** Browser restoration state, independently of submitted entries. */
+  state?(): FormDataEntryValue | FormData | null
+  restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
+  validate?(internals: ElementInternals): void
   reset?(): void
   disabled?: boolean
 }
 
+/** Access the compiler-owned form handle on a generated form-associated host. */
+export const formControlKey: unique symbol = Symbol.for("naos.formControl")
+
 export type FormControlHandle = {
+  readonly internals: ElementInternals
+  /** Write submission value, restoration state and validity synchronously. */
+  sync(): void
   readonly formAssociated: true
 }
 

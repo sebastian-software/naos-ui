@@ -76,58 +76,29 @@ export function TextField({
 }
 ```
 
-The exact TypeScript overloads can still change while the helper is
-experimental, but the compiler contract is fixed enough to document:
+A component chooses one `formControl()` binding per host. Its value callback
+supplies a string, a file, named entries in a `FormData` object, or `null`.
+For example, a tags field can append each tag under the same field name.
 
-* `formControl()` is the opt-in.
-* `formControl()` is compiler-known authoring syntax, not a runtime form
-  library.
-* `value`, `reset`, and `disabled` are the first supported bindings.
-* `name`, `required`, validation, labels, and multi-value controls remain
-  follow-up work.
-* The generated host element owns browser integration through
-  `ElementInternals`.
+## Validation and restoration
 
-Generated output responsibilities:
+The generated element calls `attachInternals()` once. The form handle exposes
+that instance so an authored field can read associated labels, forward native
+validity methods, and implement its own constraints and messages. The optional
+`validate(internals)` callback sets validity flags, message, and focus anchor.
+A field with a synchronous property API can use `form.sync()` to make its
+current submission and validity immediately observable to the caller.
 
-* Emit `static formAssociated = true` only for components using
-  `formControl()`.
-* Call `attachInternals()` once per element instance and keep the internals
-  private to generated code.
-* Call `internals.setFormValue()` whenever the authored form value changes.
-* Generate `formResetCallback()` to apply the authored reset behavior.
-* Generate `formDisabledCallback(disabled)` to update the authored disabled
-  binding and re-render if necessary.
-* Defer `internals.setValidity()` and custom validity anchors until validation
-  semantics are designed.
-* Leave host `name` integration to the platform attribute for now; the current
-  implementation does not yet wire `name` into `FormData` beyond the browser's
-  built-in form-associated element contract.
-* Keep DSD hydration independent. DSD controls initial DOM structure, while
-  form association controls form participation after element upgrade.
+Submission and restoration have different consumers. A tags field submits
+repeated entries to the server and gives the browser a serialized list to
+restore when navigating back. The optional `state()` callback supplies the
+second argument to `setFormValue`. `restore(state, mode)` receives the state
+and restoration mode from the browser. The component owns its state's format
+and how it handles data from an older version.
 
-Runtime responsibilities:
-
-* Keep `@naos-ui/runtime` out of validation policy.
-* Add only tiny platform helpers if generated code would otherwise duplicate
-  low-level `ElementInternals` plumbing.
-* Do not introduce a broad forms library as part of this capability.
-
-Compiler responsibilities:
-
-* Keep `ComponentOptions` limited to `styles` until another API needs a static
-  component-level option.
-* Treat `formControl()` as the static opt-in for form association.
-* Reject multiple ambiguous form-control bindings until multi-value controls are
-  designed.
-* Emit diagnostics for unsupported values such as arbitrary `FormData` objects
-  until the multi-value contract is explicit.
-* Preserve static analyzability: form-control binding shape must be simple
-  enough for Rust/OXC analysis.
-
-The first implementation is intentionally fixture-driven and documented as
-experimental. It exists to validate the compiler-owned `ElementInternals`
-pipeline before stabilizing broader forms and validation API.
+The existing reset callback restores the field's defaults. The disabled
+binding includes disabled fieldsets. Declarative Shadow DOM and the form
+binding can be used independently.
 
 ## Alternatives
 
@@ -142,31 +113,11 @@ pipeline before stabilizing broader forms and validation API.
 
 ## Consequences
 
-* Naos can support real custom controls without hiding native form semantics.
-* The compiler must grow a new component option and a new compiler-known
-  authoring primitive.
-* Form-associated controls become a generated-output responsibility, not a
-  runtime framework concern.
-* Primitive examples can move from slotted native light-DOM controls to real
-  custom form controls once the compiler implementation lands.
-* The first implementation needs browser coverage because form submission,
-  reset, disabled callbacks, and validity are platform behavior.
-
-## Open Questions
-
-* Should the helper name be `formControl()`, `formValue()`, or a narrower
-  primitive per behavior?
-* Should the first implementation support only a single string value, or also
-  `File`, `FormData`, and multi-value controls?
-* Should state restoration through `formStateRestoreCallback()` be part of the
-  first implementation or a later milestone?
-* What is the authored shape for custom validity anchors and validation message
-  placement?
-* How should `readonly` relate to `disabled` for generated custom controls?
-* Should labels be documented as external `<label for>` usage first, or should
-  Naos add helper guidance for slotted labels?
-* Should the eventual TypeScript type expose the associated `HTMLFormElement`
-  through a helper, or keep form references internal?
+The compiler connects browser lifecycle callbacks to authored field behavior.
+The runtime has no form-specific validation policy. Browser coverage needs to
+exercise reset, disabled fieldsets, native validation and history navigation
+as well as repeated submission entries. An existing field can retain its tag,
+property semantics and registration entry when it adopts a compiled base.
 
 ## Related Milestones
 

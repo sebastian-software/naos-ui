@@ -1227,28 +1227,43 @@ mod tests {
     }
 
     #[test]
-    fn analyze_component_module_should_reject_public_define_option() {
+    fn explicit_registration_and_focus_delegation_apply_to_client_and_dsd() {
         let source = r#"
-            import { state, type ComponentOptions } from "@naos-ui/core";
-
-            export const options = {
-              define: false,
-            } satisfies ComponentOptions;
-
-            export function Counter() {
-              const count = state(0);
-              return <button>{count()}</button>;
-            }
+          export const options = { define: false, delegatesFocus: true };
+          export function Field() { return <input />; }
         "#;
-
-        let error = analyze_component_module(source, "counter.wc.tsx")
-            .expect_err("define should not be a public component option");
-
+        let result = transform_component_module(source, "field.wc.tsx").expect("compile field");
+        assert!(!result.code.contains("__naosDefineComponent(\""));
+        assert!(result.code.contains("delegatesFocus: true"));
         assert!(
-            error
-                .to_string()
-                .contains("Component options only support `styles`")
+            result
+                .code
+                .contains("usesDeclarativeRoot: hasDeclarativeRoot")
         );
+        let dsd = render_declarative_shadow_dom_module(source, "field.wc.tsx", None)
+            .expect("prerender field");
+        assert!(
+            dsd.template_html
+                .contains("<template shadowrootmode=\"open\" shadowrootdelegatesfocus>")
+        );
+    }
+
+    #[test]
+    fn native_templates_and_svg_preserve_their_dom_context() {
+        let source = r#"export function Indicator() {
+            return <div><template><svg><path d="M1 1"/><foreignObject><p>Text</p></foreignObject></svg></template><button /></div>;
+        }"#;
+        let result = transform_component_module(source, "indicator.wc.tsx")
+            .expect("compile the SVG indicator");
+        assert!(result.code.contains("node1.content.append(node2)"));
+        for tag in ["svg", "path", "foreignObject"] {
+            assert!(result.code.contains(&format!(
+                "createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\")"
+            )));
+        }
+        for tag in ["p", "button"] {
+            assert!(result.code.contains(&format!("createElement(\"{tag}\")")));
+        }
     }
 
     #[test]
@@ -1748,7 +1763,40 @@ mod tests {
     }
 
     #[test]
-    fn transform_component_module_should_reject_refs_inside_dynamic_list_rows() {
+    fn transform_component_module_should_emit_callback_refs_after_keyed_row_insertion() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+            export function RefList() {
+              const items = state([]);
+              const selected = state("");
+              const isSelected = (id: string) => selected() === id;
+              return <ul><For each={items()}>{(item) => (
+                <li key={item.id} ref={isSelected(item.id) ? item.bind : undefined}>
+                  <span ref={(node) => item.observe(node)} />
+                </li>
+              )}</For></ul>;
+            }
+        "#;
+        let result = match transform_component_module(source, "ref-list.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let (before, after) = result
+            .code
+            .split_once("__naosReconcileKeyed(this.")
+            .expect("generated list reconciliation");
+        assert_eq!(before.matches("__naosCreateRowRef(this[").count(), 2);
+        assert_eq!(before.matches("Ref();").count(), 2);
+        assert_contains(
+            before,
+            "__naosShouldUpdate([\"items\", \"selected\"], dirtySources)",
+        );
+        assert_contains(after, "Ref(isSelected(item.id) ? item.bind : undefined)");
+        assert_contains(after, "Ref((node) => item.observe(node))");
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_scalar_refs_inside_dynamic_list_rows() {
         let source = r#"
             import { state } from "@naos-ui/core";
 
@@ -1767,7 +1815,7 @@ mod tests {
         "#;
 
         let error = transform_component_module(source, "ref-list.wc.tsx")
-            .expect_err("dynamic row refs should be rejected");
+            .expect_err("a scalar element ref cannot represent multiple rows");
 
         assert!(error.to_string().contains("ref"));
         assert!(error.to_string().contains("dynamic list row"));
@@ -1970,6 +2018,36 @@ mod tests {
                 .contains("const disabled = this.#props.disabled || this.#formDisabled;")
         );
         assert!(!result.code.contains("this.disabled = disabled;"));
+    }
+
+    #[test]
+    fn form_control_emits_independent_submission_restoration_and_validation() {
+        let source = r#"
+          import { formControl, state, onConnected } from "@naos-ui/core";
+          export function Field({ required = false }: FieldProps = {}) {
+            const values = state([]);
+            const form = formControl({
+              value: () => { const data = new FormData(); return data; },
+              state: () => JSON.stringify(values()),
+              validate: (internals: ElementInternals) => internals.setValidity(required && !values().length ? { valueMissing: true } : {}, "Required."),
+              restore: (saved, reason) => { if (typeof saved === "string") values.set(JSON.parse(saved)); },
+            });
+            onConnected(() => { form.internals.role = "group"; });
+            return <input />;
+          }
+        "#;
+        let generated = transform_component_module(source, "field.wc.tsx")
+            .expect("compile field")
+            .code;
+        assert!(generated.contains("JSON.stringify(values())"));
+        assert!(
+            generated.contains("formStateRestoreCallback(__naosSavedState, __naosRestoreMode)")
+        );
+        assert!(generated.contains("(__naosSavedState, __naosRestoreMode);"));
+        assert!(generated.contains(")(this.#internals);"));
+        assert!(generated.contains("const form = this[Symbol.for(\"naos.formControl\")];"));
+        assert!(!generated.contains("internals: ElementInternals"));
+        assert_eq!(generated.matches("attachInternals()").count(), 1);
     }
 
     #[test]

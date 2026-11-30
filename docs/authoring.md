@@ -216,7 +216,7 @@ kebab-case, so `maxLength` observes `max-length`.
 
 ## Component Options
 
-Function components can export an `options` constant for component CSS.
+Function components can export an `options` constant for component CSS, registration and focus behavior.
 
 ```ts
 import css from "./text-field.css?inline"
@@ -226,6 +226,8 @@ export const options = {
 } satisfies ComponentOptions
 ```
 
+* `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag.
+* `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
 * `styles`: string expressions injected into a generated `<style>` element at
   the start of the shadow root. Public v0.1 CSS should come from Vite
   `?inline` text imports, for example `import css from "./x.css?inline"`.
@@ -334,10 +336,29 @@ export function Toggle({ disabled = false, pressed = false, value = "on" }) {
 }
 ```
 
-The helper is compiler-recognized static metadata, not a runtime hook. Generated
-output sets `static formAssociated = true`, calls `attachInternals()`, writes
-submission values with `setFormValue()`, and emits reset/disabled lifecycle
-callbacks when the source provides enough static information.
+Use an expression or block-body arrow for `value`. Return a string, File, FormData, or null. A FormData value can supply repeated or independently named entries. Pass an optional `state` arrow to preserve separate browser restoration data, even when the submitted value is null. When `state` is omitted, the browser uses its default restoration behavior.
+
+```ts
+const form = formControl({
+  value: () => {
+    const data = new FormData()
+    for (const tag of tags()) data.append(name, tag)
+    return name ? data : null
+  },
+  state: () => JSON.stringify(tags()),
+  restore: (saved, mode) => {
+    if (typeof saved === "string") restoreTags(saved, mode)
+  },
+  validate: (internals) => {
+    if (required && !tags().length) internals.setValidity({ valueMissing: true }, "Add a tag.")
+    else internals.setValidity({})
+  },
+})
+```
+
+The compiler attaches one `ElementInternals` to the form-associated host. Validation receives those internals after the submission value is synchronized. A validator can supply a shadow descendant as the focus anchor. The browser passes its saved string, File, or FormData and the mode (`"restore"` or `"autocomplete"`) to `restore`. The control decides how to read saved state and when to emit user events.
+
+Component code can read `form.internals` for standard labels, validity and ARIA APIs. `form.sync()` reevaluates the submitted value, restoration state and validity immediately, including for imperative property writes before connection. Before initial mount, these callbacks must tolerate uninitialized TSX state and missing shadow children. A subclass of a manually registered field can access the same handle using the `formControlKey` symbol from `@naos-ui/core` (registered as `Symbol.for("naos.formControl")`).
 
 ## Computed Values
 
@@ -495,10 +516,9 @@ Supported typed attributes include common DOM attributes, `aria-*`, `data-*`,
 names are accepted through the JSX index signature.
 
 Use `ref` when component logic needs a direct element handle without querying
-the shadow root. Identifier refs are assigned once when the generated element is
-mounted or hydrated. Inline arrow callback refs are invoked once with the
-element, but callback variables and cleanup return values are outside the v0.1
-compiler boundary. DOM-connected work still belongs in `onConnected()`.
+the shadow root. On a static element, identifier refs are assigned once at
+mount or hydration. Inline arrow refs also run once. Use `onConnected()` and
+`onDisconnected()` for work tied to the host's connection.
 
 ```tsx
 let button: HTMLButtonElement | null = null
@@ -531,14 +551,28 @@ then retain its own inline styles. The [adapter](../packages/primitives/src/inte
 takes the input directly, so the component can use the ref in place of a
 shadow-root selector.
 
-The proposed `use={[exposeSliderThumb]}` would give the compiler ownership of
-that same install/cleanup pair. The slider already has a component boundary
-at the row, so it uses the existing ref and lifecycle APIs. A bare native
-element created and removed inside a connected component would need a
-per-element cleanup hook. Dynamic rows currently reject refs, and callback
-refs have no cleanup return contract. Revisit attachment syntax when an
-actual adapter needs that bare-element case. CSS hiding alone keeps the
-element connected.
+Inside `<For>`, a callback ref can register a row element and return a cleanup
+function. For example, an option can participate in keyboard navigation while
+it is visible and enabled:
+
+```tsx
+<For each={options()}>
+  {(option) => (
+    <li key={option.value} hidden={!option.visible}
+        ref={option.visible && !option.disabled ? option.bind : undefined}>
+      {option.label}
+    </li>
+  )}
+</For>
+```
+
+Naos calls `option.bind(node)` after placing the row in DOM order. Moving a row
+with the same key and callback preserves its registration. Changing or clearing
+the callback, removing the row, or disconnecting the host runs its cleanup.
+Reconnecting the host registers its current rows again. An inline arrow creates
+a fresh callback when the list updates. Use a stable callback on the item for
+a registration that should survive updates. The same rules apply to keyed
+`.map()` and position-keyed `<Index>` rows.
 
 PascalCase child components are rewritten to inferred Custom Element tags.
 Direct `.wc` imports are preserved as side-effect imports so the generated child

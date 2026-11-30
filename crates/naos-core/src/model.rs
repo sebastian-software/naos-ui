@@ -204,6 +204,9 @@ pub struct StyleImport {
 pub struct ComponentOptions {
     /// Whether the generated component should attach a shadow root.
     pub shadow: bool,
+    /// Whether focus entering the shadow root is delegated to a focusable descendant.
+    #[serde(default)]
+    pub delegates_focus: bool,
     /// Whether the generated module should call `customElements.define()`.
     pub define: bool,
     /// Style source expressions injected into the shadow root.
@@ -214,6 +217,7 @@ impl Default for ComponentOptions {
     fn default() -> Self {
         Self {
             shadow: true,
+            delegates_focus: false,
             define: true,
             styles: Vec::new(),
         }
@@ -275,8 +279,14 @@ pub struct FormControlDefinition {
     pub local_name: String,
     /// Expression passed to `ElementInternals.setFormValue()`.
     pub value_expression: String,
-    /// Optional reset callback body.
-    pub reset_body: Option<String>,
+    /// Optional restoration state supplied as the second setFormValue argument.
+    pub state_expression: Option<String>,
+    /// Optional browser state restoration callback.
+    pub restore_callback: Option<String>,
+    /// Optional native constraint-validation callback.
+    pub validate_callback: Option<String>,
+    /// Optional reset callback.
+    pub reset_callback: Option<String>,
     /// Optional prop/local expression used for disabled reflection.
     pub disabled_expression: Option<String>,
 }

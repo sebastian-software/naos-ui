@@ -62,12 +62,14 @@ const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
 | `event<Detail>(name)`    | Public       | Typed `CustomEvent` dispatcher.                                                                                                               |
 | `on(handler, options?)`  | Public       | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
 | `host()`                 | Public       | Current element, root, props, lifecycle signals, and update/task handle.                                                                      |
+| `formControl()`         | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
+| `formControlKey`        | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
 | `Show`                   | Public       | Explicit conditional control-flow primitive.                                                                                                  |
 | `Switch`                 | Public       | First-match-wins multi-way control-flow primitive.                                                                                            |
 | `Match`                  | Public       | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
 | `For`                    | Public       | Item-keyed list control-flow primitive.                                                                                                       |
 | `Index`                  | Public       | Position-keyed list control-flow primitive with item accessors.                                                                               |
-| `ComponentOptions`       | Public       | Component-level `styles` metadata.                                                                                                            |
+| `ComponentOptions`       | Public       | Component styles, explicit registration and shadow focus delegation.                                                                          |
 | `ElementRef`             | Public       | JSX `ref` variable or callback type for direct element access.                                                                                |
 
 Authoring primitives are compile-time APIs. They throw if a `.wc.tsx` module is

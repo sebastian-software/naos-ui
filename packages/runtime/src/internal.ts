@@ -9,6 +9,18 @@ export { createTemplate } from "./template.js"
  */
 export const K = Symbol("naos.kernel")
 
+/** Hydration markers inside a native template live in its inert content fragment. */
+export function findHydrationMarker(root: ParentNode, selector: string): Element | null {
+  const match = root.querySelector(selector)
+  if (match) return match
+  for (const template of root.querySelectorAll("template")) {
+    if (!template.content) continue
+    const nested = findHydrationMarker(template.content, selector)
+    if (nested) return nested
+  }
+  return null
+}
+
 export type DirtySources = ReadonlySet<string> | null
 export type Cleanup = (() => void) | void
 export type KernelNode = Element | Text
@@ -120,6 +132,7 @@ export type Kernel = {
   spec: KernelSpec
   root: HTMLElement | ShadowRoot
   usesDeclarativeRoot: boolean
+  domPrepared?: boolean
   mounted: boolean
   dirty: Set<string>
   needsFullUpdate: boolean
@@ -243,23 +256,37 @@ export function attrChanged(
   flushSync(kernel)
 }
 
-/** Runs the generated mount/hydration callbacks and the first render. */
-export function connect(kernel: Kernel): void {
+/** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
+function prepareDom(kernel: Kernel): void {
+  if (kernel.domPrepared) return
   if (!kernel.stylesAdopted) {
     adoptStyles(kernel)
     kernel.stylesAdopted = true
   }
+  kernel.spec.initState?.(kernel)
+  if (kernel.usesDeclarativeRoot) {
+    kernel.spec.hydrate?.(kernel)
+  } else {
+    kernel.spec.mount?.(kernel)
+  }
+  // Hydration can remount before returning. Initialize against the final nodes.
+  kernel.spec.initFormActions?.(kernel)
+  kernel.domPrepared = true
+}
 
+/** Lets a custom element subclass wire its compiled shadow controls during construction. */
+export function prepareShadow(element: HTMLElement): ShadowRoot {
+  const kernel = requiredKernel(element)
+  if (!(kernel.root instanceof ShadowRoot)) throw new Error("Expected a compiled shadow component.")
+  prepareDom(kernel)
+  return kernel.root
+}
+
+/** Runs the generated mount/hydration callbacks and the first render. */
+export function connect(kernel: Kernel): void {
   if (!kernel.mounted) {
     ensureHostId(kernel)
-    kernel.spec.initState?.(kernel)
-    if (kernel.usesDeclarativeRoot) {
-      kernel.spec.hydrate?.(kernel)
-    } else {
-      kernel.spec.mount?.(kernel)
-    }
-    // Hydration can remount before returning. Initialize against the final nodes.
-    kernel.spec.initFormActions?.(kernel)
+    prepareDom(kernel)
     kernel.mounted = true
   } else {
     markAllDirty(kernel)
@@ -744,6 +771,43 @@ export function lazySheet(sources: readonly string[]): LazyStyleSheet {
       sheet.replaceSync(sources.join("\n"))
     }
     return sheet
+  }
+}
+
+/** Attach a keyed node after reconciliation and release its binding on replacement, removal or disconnect. */
+export function createRowRef<T extends Element>(kernel: Kernel, node: T) {
+  type Callback = (node: T) => Cleanup
+  type Binding = { callback: Callback; signal: AbortSignal; cleanup?: Cleanup }
+  let active: Binding | undefined
+
+  function release(): void {
+    const binding = active
+    if (!binding) return
+    active = undefined
+    binding.signal.removeEventListener("abort", release)
+    if (typeof binding.cleanup === "function") binding.cleanup()
+  }
+
+  return (callback?: Callback | null): void => {
+    if (!callback || !kernel.effectsConnected) {
+      release()
+      return
+    }
+    if (active?.callback === callback) return
+    release()
+    // A previous cleanup can disconnect the host or install another binding.
+    if (active || !kernel.effectsConnected) return
+    const binding: Binding = { callback, signal: kernel.lifecycleAbort.signal }
+    active = binding
+    binding.signal.addEventListener("abort", release, { once: true })
+    try {
+      const cleanup = callback(node)
+      if (active === binding) binding.cleanup = cleanup
+      else if (typeof cleanup === "function") cleanup()
+    } catch (error) {
+      if (active === binding) release()
+      throw error
+    }
   }
 }
 

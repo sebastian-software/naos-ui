@@ -65,10 +65,11 @@ compiler initializes that state once from current props after initial attributes
 are processed and before mount or hydration. This is an initial uncontrolled
 value, not a controlled binding.
 
-`formControl({ value, reset, disabled })` is supported as an experimental body
-helper when the options object is statically analyzable. `value` must be an
-arrow function expression. `reset` can be an arrow function body. `disabled`
-currently maps to a boolean prop identifier. Generated bindings combine that
+`formControl()` accepts a statically analyzable options object. The required
+`value` callback returns the submitted value. Optional `state` and `restore`
+callbacks support browser state restoration. Optional `validate` and `reset`
+callbacks handle constraint validation and reset. The callbacks use arrow
+functions. `disabled` maps to a boolean prop identifier. Generated bindings combine that
 prop with the effective form-disabled state, including an enclosing fieldset,
 without reflecting the fieldset state onto the host attribute.
 
@@ -79,6 +80,7 @@ The owned template IR supports:
 * Native element tags, including custom element names.
 * Self-closing elements.
 * Nested elements.
+* Inline SVG elements retain their SVG namespace. Native HTML `<template>` children are available in the inert `.content` fragment on mount and hydration.
 * Static quoted attributes.
 * Boolean attributes.
 * Braced attribute expressions.
@@ -96,8 +98,11 @@ The owned template IR supports:
 * Default and named slots.
 * `part`, `class`, `data-*`, `aria-*`, and common DOM attributes.
 * `ref` on static native elements. Identifier refs receive the generated element
-  once at mount or hydration time. Callback refs are currently supported only as
+  once at mount or hydration time. Static callback refs accept
   inline arrow expressions, for example `ref={(element) => useElement(element)}`.
+* Callback refs in list rows accept an inline arrow or a callback-valued
+  expression such as `ref={item.enabled ? item.bind : undefined}`. The callback
+  can return a cleanup function for replacement, removal, or disconnection.
 
 Generated updates currently cover dynamic attributes, text bindings, effects,
 `<Show>` containers, `<Switch>` containers, `<For>` containers, `<Index>`
@@ -207,10 +212,10 @@ Currently unsupported:
 * `.map()` list callbacks with block bodies or non-JSX return values.
 * Arbitrary array mapping or list expressions outside the accepted `<For>`,
   `<Index>`, or keyed `.map()` forms.
-* `ref` inside dynamic `<For>`, `<Index>`, or keyed `.map()` row templates.
-* Ref callback variables such as `ref={callbackRef}`; use an inline arrow
-  callback or an identifier value ref instead.
-* Cleanup functions returned from ref callbacks.
+* Bare identifier refs inside dynamic rows. Each row needs its own callback
+  expression instead of a shared element variable.
+* Ref callback variables such as `ref={callbackRef}` on static elements.
+* Cleanup functions returned from static element refs.
 * Spread attributes.
 * Component composition that requires module graph analysis beyond direct `.wc`
   imports.

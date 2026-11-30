@@ -13,7 +13,11 @@ export type EventHandler<EventType extends Event = Event> = {
 }["bivarianceHack"]
 
 export type ElementRef<ElementType extends Element = HTMLElement> =
-  ElementType | null | undefined | ((element: ElementType) => void)
+  | ElementType
+  | null
+  | undefined
+  | ((element: ElementType) => void)
+  | ((element: ElementType) => () => void)
 
 /**
  * Structural shape of a Naos form action (`@naos-ui/actions`). Declared
@@ -51,6 +55,19 @@ export type IntrinsicElementAttributes = {
   maxlength?: number
   min?: number | string
   name?: string
+  popover?: "auto" | "manual" | "hint" | ""
+  spellcheck?: boolean | "true" | "false"
+  scope?: "row" | "col" | "rowgroup" | "colgroup"
+  cx?: number | string
+  cy?: number | string
+  r?: number | string
+  viewBox?: string
+  d?: string
+  fill?: string
+  stroke?: string
+  "stroke-width"?: number | string
+  "stroke-linecap"?: "butt" | "round" | "square"
+  "stroke-linejoin"?: "arcs" | "bevel" | "miter" | "miter-clip" | "round"
   placeholder?: string
   step?: number | string
   onBlur?: EventHandler<FocusEvent>

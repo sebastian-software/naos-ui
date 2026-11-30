@@ -10,13 +10,16 @@ import {
   computedAccessor,
   connect,
   createKernel,
+  createRowRef,
   defineComponent,
   defineProps,
   disconnect,
+  findHydrationMarker,
   flushSync,
   hostApi,
   listen,
   markAllDirty,
+  prepareShadow,
   registerFormEnhancement,
   registerKeyedBinding,
   reconcileKeyed,
@@ -125,6 +128,58 @@ describe("shared runtime kernel", () => {
     expect(shouldUpdate(["label"], null)).toBe(true)
   })
 
+  it("keeps stable row refs and releases each registration once", () => {
+    const instance = kernel()
+    const node = new FakeElement() as unknown as HTMLElement
+    const update = createRowRef(instance, node)
+    const events: string[] = []
+    const bind = (name: string) => (element: HTMLElement) => {
+      expect(element).toBe(node)
+      events.push("bind " + name)
+      return () => {
+        events.push("release " + name)
+      }
+    }
+    const first = bind("first")
+    const second = bind("second")
+    update(first)
+    connect(instance)
+    update(first)
+    update(first)
+    update(second)
+    update()
+    update()
+    update(first)
+    disconnect(instance)
+    update(first)
+    connect(instance)
+    update(first)
+    disconnect(instance)
+    expect(events).toEqual([
+      "bind first",
+      "release first",
+      "bind second",
+      "release second",
+      "bind first",
+      "release first",
+      "bind first",
+      "release first",
+    ])
+  })
+
+  it("runs a late cleanup if the host disconnects inside the ref callback", () => {
+    const instance = kernel()
+    const update = createRowRef(instance, new FakeElement() as unknown as HTMLElement)
+    const cleanup = vi.fn()
+    connect(instance)
+    update(() => {
+      disconnect(instance)
+      return cleanup
+    })
+    update()
+    expect(cleanup).toHaveBeenCalledOnce()
+  })
+
   it("resolves clone holes before replacing text comment placeholders", () => {
     vi.stubGlobal("Comment", FakeTemplateComment)
     vi.stubGlobal("Element", FakeTemplateElement)
@@ -146,6 +201,19 @@ describe("shared runtime kernel", () => {
     expect(text).toBeInstanceOf(FakeTemplateText)
     expect(button.childNodes[0]).toBe(text)
     vi.unstubAllGlobals()
+  })
+
+  it("finds hydration markers through nested inert template contents", () => {
+    const marker = {} as Element
+    function fragment(match: Element | null, children: ParentNode[] = []): ParentNode {
+      return {
+        querySelector: () => match,
+        querySelectorAll: () => children.map((content) => ({ content })),
+      } as unknown as ParentNode
+    }
+    const root = fragment(null, [fragment(null), fragment(null, [fragment(marker)])])
+    expect(findHydrationMarker(root, "[data-naos-node]")).toBe(marker)
+    expect(findHydrationMarker(fragment(null), "[data-naos-text]")).toBeNull()
   })
 
   it("defines data-driven properties and attribute parsing against one kernel record", () => {
@@ -192,6 +260,37 @@ describe("shared runtime kernel", () => {
 
     expect(mount).toHaveBeenCalledOnce()
     expect(hydrate).not.toHaveBeenCalled()
+  })
+
+  it("prepares constructor-time controls once and starts lifecycle work on connection", () => {
+    class Root {}
+    vi.stubGlobal("ShadowRoot", Root)
+    try {
+      const element = new FakeElement() as unknown as HTMLElement & { [K]: Kernel }
+      Object.assign(element, { shadowRoot: new Root() })
+      const mount = vi.fn()
+      const connected = vi.fn()
+      const syncFormValue = vi.fn()
+      const kernel = createKernel(element, {
+        mount,
+        connected,
+        syncFormValue,
+        usesDeclarativeRoot: false,
+      })
+      element[K] = kernel
+
+      expect(prepareShadow(element)).toBe(element.shadowRoot)
+      prepareShadow(element)
+      expect(mount).toHaveBeenCalledOnce()
+      expect(connected).not.toHaveBeenCalled()
+      expect(syncFormValue).not.toHaveBeenCalled()
+      connect(kernel)
+      expect(mount).toHaveBeenCalledOnce()
+      expect(connected).toHaveBeenCalledOnce()
+      expect(syncFormValue).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("enhances mounted forms on each connection and cleans up on disconnection", () => {
