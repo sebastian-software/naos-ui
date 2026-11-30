@@ -69,7 +69,7 @@ fn analyze_function_component(
     let tag_name = custom_element_tag_for_component(&function_component.name, package)?;
     let class_name = format!("{}Element", function_component.name);
     let props = capture_function_props(function_component.params, source)?;
-    if !function_component.semantics.form_controls.is_empty()
+    if let Some(form) = function_component.semantics.form_controls.first()
         && let Some(prop) = props.iter().find(|prop| {
             matches!(
                 prop.prop_name.as_str(),
@@ -81,7 +81,10 @@ fn analyze_function_component(
                     | "checkValidity"
                     | "reportValidity"
                     | "setCustomValidity"
-            )
+            ) || form.model.is_some_and(|model| {
+                let (live, default) = model.properties();
+                prop.prop_name == live || prop.prop_name == default
+            })
         })
     {
         return Err(unsupported(format!(

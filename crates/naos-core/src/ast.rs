@@ -1134,6 +1134,7 @@ fn capture_form_control_definition(
             "formControl() requires a static object literal.",
         ));
     };
+    let mut model = None;
     let mut value_expression = None;
     let mut state_expression = None;
     let mut validate_callback = None;
@@ -1150,6 +1151,23 @@ fn capture_form_control_definition(
         let Some(key) = property_key_name(&property.key) else {
             return Err(unsupported("formControl() requires static option names."));
         };
+        if key == "model" {
+            use crate::model::FormValueModel;
+            model = match property.value.get_inner_expression() {
+                Expression::StringLiteral(literal) => match literal.value.as_str() {
+                    "value" => Some(FormValueModel::Value),
+                    "checked" => Some(FormValueModel::Checked),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if model.is_none() {
+                return Err(unsupported(
+                    "formControl() model must be the literal 'value' or 'checked'.",
+                ));
+            }
+            continue;
+        }
         if key == "disabled" {
             disabled_expression =
                 Some(source_span(source, SourceSpan::from_oxc(property.value.span()))?.to_owned());
@@ -1197,6 +1215,7 @@ fn capture_form_control_definition(
     }
 
     Ok(FormControlDefinition {
+        model,
         local_name: local_name.to_owned(),
         value_expression: value_expression
             .ok_or_else(|| unsupported("formControl() requires a `value` arrow function."))?,

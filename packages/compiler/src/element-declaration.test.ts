@@ -33,6 +33,22 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain('"acme-card": AcmeCardElement;')
   })
 
+  it.each([
+    ["value", "defaultValue", "string"],
+    ["checked", "defaultChecked", "boolean"],
+  ])("exposes both accessors for the %s form model", (live, reflected, type) => {
+    const declaration = renderNaosElementDeclaration({
+      className: "FieldElement",
+      tagName: "demo-field",
+      formAssociated: true,
+      formModel: live,
+    })
+    for (const name of [live, reflected]) {
+      expect(declaration).toContain(`get ${name}(): ${type};`)
+      expect(declaration).toContain(`set ${name}(value: ${type});`)
+    }
+  })
+
   it("omits event plumbing for components without typed events", () => {
     const declaration = renderNaosElementDeclaration({
       className: "AcmePlainElement",

@@ -11,6 +11,7 @@ export type NaosElementDeclarationInput = {
   className: string
   exportName?: string | null
   formAssociated?: boolean
+  formModel?: string | null
   tagName: string
   props?: readonly NativePropDefinition[]
   events?: readonly NativeEventDefinition[]
@@ -60,6 +61,13 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
       "  reportValidity(): boolean;",
       "  setCustomValidity(message: string): void;",
     )
+  }
+  if (input.formModel === "checked" || input.formModel === "value") {
+    const checked = input.formModel === "checked"
+    const type = checked ? "boolean" : "string"
+    for (const name of [input.formModel, checked ? "defaultChecked" : "defaultValue"]) {
+      lines.push(`  get ${name}(): ${type};`, `  set ${name}(value: ${type});`)
+    }
   }
   for (const prop of props) {
     lines.push(`  ${prop.propName}: ${propType(prop)};`)

@@ -74,6 +74,8 @@ export interface NativeTransformResult {
   shadow: boolean;
   /** Whether the component declares a native form control. */
   formAssociated: boolean;
+  /** Optional native live/default property model. */
+  formModel?: string;
   /** Public prop declarations for typed-element emission. */
   props: Array<NativePropDefinition>;
   /** Typed event declarations for typed-element emission. */

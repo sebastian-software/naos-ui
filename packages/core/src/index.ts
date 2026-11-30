@@ -75,6 +75,8 @@ export type EventEmitter<Detail> = {
 }
 
 export type FormControlOptions = {
+  /** Manage the live property and its reflected default using native dirty-value semantics. */
+  model?: "checked" | "value"
   value(): FormDataEntryValue | FormData | null
   /** Browser restoration state, independently of submitted entries. */
   state?(): FormDataEntryValue | FormData | null
@@ -92,6 +94,8 @@ export type FormControlOptions = {
 export const formControlKey: unique symbol = Symbol.for("naos.formControl")
 
 export type FormControlHandle = {
+  /** Available for a declared model. An explicit assignment stays dirty until form reset. */
+  isValueDirty?(): boolean
   readonly internals: ElementInternals
   /** Write submission value, restoration state and validity synchronously. */
   sync(): void

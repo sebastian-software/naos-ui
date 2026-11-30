@@ -336,6 +336,15 @@ export function Toggle({ disabled = false, pressed = false, value = "on" }) {
 }
 ```
 
+Use `model: "checked"` to generate `checked` and `defaultChecked`, or
+`model: "value"` to generate `value` and `defaultValue`. The current property
+follows the HTML attribute until an explicit property assignment, including
+an assignment of the same value. The default property reflects the attribute.
+Reset makes the current property follow the latest default again before the
+authored reset callback runs. The compiler adopts pre-upgrade properties.
+These updates are synchronous and silent. The component owns user events,
+editor drafts and the format of its submission and restoration data.
+
 Use an expression or block-body arrow for `value`. Return a string, File, FormData, or null. A FormData value can supply repeated or independently named entries. Pass an optional `state` arrow to preserve separate browser restoration data, even when the submitted value is null. When `state` is omitted, the browser uses its default restoration behavior.
 
 ```ts

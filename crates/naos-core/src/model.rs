@@ -272,11 +272,31 @@ pub struct StateDefinition {
     pub kind: StateKind,
 }
 
+/// Native live/default property pair managed by a form control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FormValueModel {
+    /// String value and defaultValue.
+    Value,
+    /// Boolean checked and defaultChecked.
+    Checked,
+}
+
+impl FormValueModel {
+    pub(crate) fn properties(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Value => ("value", "defaultValue"),
+            Self::Checked => ("checked", "defaultChecked"),
+        }
+    }
+}
+
 /// Form-associated custom element declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormControlDefinition {
     /// Local variable name used in the component callback.
     pub local_name: String,
+    /// Optional current/default field properties, independent of the submitted value.
+    pub model: Option<FormValueModel>,
     /// Expression passed to `ElementInternals.setFormValue()`.
     pub value_expression: String,
     /// Optional restoration state supplied as the second setFormValue argument.
@@ -444,6 +464,8 @@ pub struct TransformResult {
     pub shadow: bool,
     /// Whether the component declares a native form control.
     pub form_associated: bool,
+    /// Optional native live/default property model.
+    pub form_model: Option<String>,
     /// Public prop declarations for typed-element emission.
     pub props: Vec<PropDefinition>,
     /// Typed event declarations for typed-element emission.

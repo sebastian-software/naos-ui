@@ -127,6 +127,11 @@ pub fn transform_component_module_with_dom_backend(
         export_name: module.export_name.clone(),
         shadow: module.options.shadow,
         form_associated: !module.form_controls.is_empty(),
+        form_model: module
+            .form_controls
+            .first()
+            .and_then(|form| form.model)
+            .map(|model| model.properties().0.to_owned()),
         style_imports: module.style_imports.clone(),
         props: module.props.clone(),
         events: module.events.clone(),
@@ -761,11 +766,20 @@ impl<'a> CodeGenerator<'a> {
         !self.listener_lines.is_empty() || self.uses_list_event_listeners
     }
 
-    fn has_observed_attributes(&self) -> bool {
+    fn form_model(&self) -> Option<crate::model::FormValueModel> {
         self.module
-            .props
-            .iter()
-            .any(|prop| prop.kind != PropKind::Rich)
+            .form_controls
+            .first()
+            .and_then(|form| form.model)
+    }
+
+    fn has_observed_attributes(&self) -> bool {
+        self.form_model().is_some()
+            || self
+                .module
+                .props
+                .iter()
+                .any(|prop| prop.kind != PropKind::Rich)
     }
 
     fn uses_keyed_selectors(&self) -> bool {
@@ -969,6 +983,10 @@ impl<'a> CodeGenerator<'a> {
             .iter()
             .filter(|prop| prop.kind != PropKind::Rich)
             .map(|prop| format!("\"{}\"", prop.attribute_name))
+            .chain(
+                self.form_model()
+                    .map(|model| format!("\"{}\"", model.properties().0)),
+            )
             .collect::<Vec<_>>()
             .join(", ");
         writeln!(code, "  static get observedAttributes() {{").map_err(format_error)?;
@@ -995,6 +1013,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if !self.element_ref_names.is_empty() {
             writeln!(code, "  #refs = {{}};").map_err(format_error)?;
+        }
+        if self.form_model().is_some() {
+            writeln!(code, "  #currentValue;").map_err(format_error)?;
         }
         if !self.module.form_controls.is_empty() {
             writeln!(code, "  #customError = \"\";").map_err(format_error)?;
@@ -1046,7 +1067,28 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.form_controls.is_empty() {
             writeln!(code, "    this.#internals = this.attachInternals();")
                 .map_err(format_error)?;
-            writeln!(code, "    this[Symbol.for(\"naos.formControl\")] = {{ formAssociated: true, internals: this.#internals, sync: () => this.#syncFormValue(null) }};").map_err(format_error)?;
+            let model_handle = if self.form_model().is_some() {
+                ", isValueDirty: () => this.#currentValue !== undefined"
+            } else {
+                ""
+            };
+            writeln!(code, "    this[Symbol.for(\"naos.formControl\")] = {{ formAssociated: true, internals: this.#internals, sync: () => this.#syncFormValue(null){model_handle} }};").map_err(format_error)?;
+            if let Some(model) = self.form_model() {
+                let (live, default) = model.properties();
+                let boolean = model == crate::model::FormValueModel::Checked;
+                let reflect = if boolean {
+                    "toggleAttribute"
+                } else {
+                    "setAttribute"
+                };
+                let coerce = if boolean {
+                    "Boolean(value)"
+                } else {
+                    "String(value ?? \"\")"
+                };
+                writeln!(code, "    if (Object.hasOwn(this, '{default}')) {{ const value = this.{default}; delete this.{default}; this.{reflect}('{live}', {}); }}", if boolean { "Boolean(value)" } else { "String(value)" }).map_err(format_error)?;
+                writeln!(code, "    if (Object.hasOwn(this, '{live}')) {{ const value = this.{live}; delete this.{live}; this.#currentValue = {coerce}; }}").map_err(format_error)?;
+            }
         }
         if self.module.options.delegates_focus {
             writeln!(
@@ -1137,6 +1179,10 @@ impl<'a> CodeGenerator<'a> {
                 "  attributeChangedCallback(name, oldValue, newValue) {{"
             )
             .map_err(format_error)?;
+            if let Some(model) = self.form_model() {
+                let live = model.properties().0;
+                writeln!(code, "    if (name === '{live}') {{ if (oldValue !== newValue && this.#currentValue === undefined) this.#syncModel(); return; }}").map_err(format_error)?;
+            }
             writeln!(
                 code,
                 "    __naosAttrChanged(this[__naosKernel], name, oldValue, newValue);"
@@ -1233,6 +1279,42 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         };
 
+        if let Some(model) = form_control.model {
+            let (live, default) = model.properties();
+            let (read, write, coerce) = match model {
+                crate::model::FormValueModel::Value => (
+                    "this.getAttribute('value') ?? ''",
+                    "this.setAttribute('value', String(value))",
+                    "String(value ?? '')",
+                ),
+                crate::model::FormValueModel::Checked => (
+                    "this.hasAttribute('checked')",
+                    "this.toggleAttribute('checked', Boolean(value))",
+                    "Boolean(value)",
+                ),
+            };
+            writeln!(code, "  get {default}() {{ return {read}; }}").map_err(format_error)?;
+            writeln!(code, "  set {default}(value) {{ {write}; }}").map_err(format_error)?;
+            writeln!(
+                code,
+                "  get {live}() {{ return this.#currentValue ?? this.{default}; }}"
+            )
+            .map_err(format_error)?;
+            writeln!(
+                code,
+                "  set {live}(value) {{ const next = {coerce}; if (next === this.#currentValue) return; this.#currentValue = next; this.#syncModel(); }}"
+            )
+            .map_err(format_error)?;
+            writeln!(code, "  #syncModel() {{").map_err(format_error)?;
+            writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
+            writeln!(code, "    __naosMarkAllDirty(kernel);").map_err(format_error)?;
+            writeln!(
+                code,
+                "    if (kernel.mounted) __naosFlushSync(kernel); else this.#syncFormValue(null);"
+            )
+            .map_err(format_error)?;
+            writeln!(code, "  }}").map_err(format_error)?;
+        }
         for name in [
             "form",
             "labels",
@@ -1323,6 +1405,9 @@ impl<'a> CodeGenerator<'a> {
         form_control: &FormControlDefinition,
     ) -> CompilerResult<()> {
         writeln!(code, "  formResetCallback() {{").map_err(format_error)?;
+        if form_control.model.is_some() {
+            writeln!(code, "    this.#currentValue = undefined;").map_err(format_error)?;
+        }
         if let Some(reset) = &form_control.reset_callback {
             self.emit_binding_declarations(code)?;
             writeln!(code, "    ({reset})();").map_err(format_error)?;
@@ -1331,6 +1416,13 @@ impl<'a> CodeGenerator<'a> {
         }
         writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
         writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+        if form_control.model.is_some() {
+            writeln!(
+                code,
+                "    if (!this[__naosKernel].mounted) this.#syncFormValue(null);"
+            )
+            .map_err(format_error)?;
+        }
         writeln!(code, "  }}").map_err(format_error)?;
         if let Some(restore) = &form_control.restore_callback {
             writeln!(

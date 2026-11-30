@@ -2021,6 +2021,24 @@ mod tests {
     }
 
     #[test]
+    fn form_value_models_reserve_only_the_declared_property_pair() {
+        let source = r#"import { formControl } from "@naos-ui/core";
+            export function Field({ value = "" }) {
+                const form = formControl({ model: "checked", value: () => value });
+                return <input />;
+            }"#;
+        let result = transform_component_module(source, "field.wc.tsx").expect("checked model");
+        assert_eq!(result.form_model.as_deref(), Some("checked"));
+        assert!(result.code.contains("get defaultChecked()"));
+        for invalid in [
+            source.replace("checked", "value"),
+            source.replace("checked", "unknown"),
+        ] {
+            assert!(transform_component_module(&invalid, "field.wc.tsx").is_err());
+        }
+    }
+
+    #[test]
     fn form_control_reserves_its_native_host_members_only_on_form_controls() {
         let source = r#"
           import { formControl } from "@naos-ui/core";

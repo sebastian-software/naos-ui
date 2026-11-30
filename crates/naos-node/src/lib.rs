@@ -115,6 +115,8 @@ pub struct NativeTransformResult {
     pub shadow: bool,
     /// Whether the component declares a native form control.
     pub form_associated: bool,
+    /// Optional native live/default property model.
+    pub form_model: Option<String>,
     /// Public prop declarations for typed-element emission.
     pub props: Vec<NativePropDefinition>,
     /// Typed event declarations for typed-element emission.
@@ -231,6 +233,7 @@ pub fn transform_component(request: NativeTransformRequest) -> napi::Result<Nati
         export_name: result.export_name,
         shadow: result.shadow,
         form_associated: result.form_associated,
+        form_model: result.form_model,
         props: result
             .props
             .into_iter()
