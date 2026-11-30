@@ -2040,6 +2040,39 @@ mod tests {
     }
 
     #[test]
+    fn form_control_presents_the_final_validity_with_or_without_a_validator() {
+        for validator in ["", "validate: (internals) => internals.setValidity({}),"] {
+            let source = format!(
+                r#"
+                import {{ formControl }} from "@naos-ui/core";
+                export function Field({{ label = "Field" }}) {{
+                    const form = formControl({{
+                        value: () => "",
+                        {validator}
+                        afterValidate: (internals) => {{ internals.ariaLabel = label; }},
+                    }});
+                    return <input />;
+                }}
+            "#
+            );
+            let code = transform_component_module(&source, "field.wc.tsx")
+                .expect("compile field")
+                .code;
+            let (_, validation) = code
+                .split_once("  #validateForm() {")
+                .expect("validation method");
+            let (before_custom, after_custom) = validation
+                .split_once("if (this.#customError)")
+                .expect("custom error handling");
+            assert!(before_custom.contains("this.#createBindings()"));
+            assert!(after_custom.contains("internals.ariaLabel = label"));
+            if !validator.is_empty() {
+                assert!(before_custom.contains("internals.setValidity({})"));
+            }
+        }
+    }
+
+    #[test]
     fn form_control_emits_independent_submission_restoration_and_validation() {
         let source = r#"
           import { formControl, state, onConnected } from "@naos-ui/core";

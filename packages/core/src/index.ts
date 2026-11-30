@@ -82,6 +82,8 @@ export type FormControlOptions = {
   /** Return the validation anchor to also use it for custom messages. */
   validate?:
     ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
+  /** Runs synchronously after field constraints and the stored custom message are applied. */
+  afterValidate?(internals: ElementInternals): void
   reset?(): void
   disabled?: boolean
 }

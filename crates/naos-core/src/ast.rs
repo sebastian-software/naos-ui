@@ -1137,6 +1137,7 @@ fn capture_form_control_definition(
     let mut value_expression = None;
     let mut state_expression = None;
     let mut validate_callback = None;
+    let mut after_validate_callback = None;
     let mut restore_callback = None;
     let mut reset_callback = None;
     let mut disabled_expression = None;
@@ -1184,6 +1185,7 @@ fn capture_form_control_definition(
                 }
             }
             "validate" => validate_callback = Some(callback),
+            "afterValidate" => after_validate_callback = Some(callback),
             "restore" => restore_callback = Some(callback),
             "reset" => reset_callback = Some(callback),
             _ => {
@@ -1200,6 +1202,7 @@ fn capture_form_control_definition(
             .ok_or_else(|| unsupported("formControl() requires a `value` arrow function."))?,
         state_expression,
         validate_callback,
+        after_validate_callback,
         restore_callback,
         reset_callback,
         disabled_expression,

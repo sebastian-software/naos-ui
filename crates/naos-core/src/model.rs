@@ -285,6 +285,8 @@ pub struct FormControlDefinition {
     pub restore_callback: Option<String>,
     /// Optional native constraint-validation callback.
     pub validate_callback: Option<String>,
+    /// Runs after component constraints and the custom message have been applied.
+    pub after_validate_callback: Option<String>,
     /// Optional reset callback.
     pub reset_callback: Option<String>,
     /// Optional prop/local expression used for disabled reflection.

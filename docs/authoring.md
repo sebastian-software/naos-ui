@@ -364,7 +364,10 @@ A nonempty custom message takes precedence across field updates and reset.
 Clearing it reruns the field validator synchronously. A validator that uses
 a shadow descendant as its focus anchor can return that element so custom
 messages use the same anchor. Setting a message leaves the submitted value
-and user input events alone.
+and user input events alone. An optional `afterValidate(internals)` callback runs
+after both the validator and the custom message on every validation pass,
+including a direct `setCustomValidity()` call. A composite field can use it
+to update the accessible invalid state of its editors synchronously.
 
 Component code can read `form.internals` for standard labels, validity and ARIA APIs. `form.sync()` reevaluates the submitted value, restoration state and validity immediately, including for imperative property writes before connection. Before initial mount, these callbacks must tolerate uninitialized TSX state and missing shadow children. A subclass of a manually registered field can access the same handle using the `formControlKey` symbol from `@naos-ui/core` (registered as `Symbol.for("naos.formControl")`).
 

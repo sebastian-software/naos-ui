@@ -1286,8 +1286,12 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "    this.#validateForm();").map_err(format_error)?;
         writeln!(code, "  }}").map_err(format_error)?;
         writeln!(code, "  #validateForm() {{").map_err(format_error)?;
-        if let Some(validate) = &form_control.validate_callback {
+        if form_control.validate_callback.is_some()
+            || form_control.after_validate_callback.is_some()
+        {
             self.emit_binding_declarations(code)?;
+        }
+        if let Some(validate) = &form_control.validate_callback {
             writeln!(
                 code,
                 "    const __naosAnchor = ({validate})(this.#internals);"
@@ -1296,6 +1300,9 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError, __naosAnchor?.nodeType === 1 ? __naosAnchor : undefined);").map_err(format_error)?;
         } else {
             writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError);").map_err(format_error)?;
+        }
+        if let Some(after_validate) = &form_control.after_validate_callback {
+            writeln!(code, "    ({after_validate})(this.#internals);").map_err(format_error)?;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
