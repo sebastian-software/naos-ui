@@ -11,6 +11,7 @@ export default defineConfig({
     tsconfig: "./tsconfig.build.json",
   },
   entry: {
+    "static-shadow": "./src/static-shadow.ts",
     internal: "./src/internal.ts",
     runtime: "./src/runtime.ts",
   },

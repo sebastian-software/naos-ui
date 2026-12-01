@@ -1234,11 +1234,10 @@ mod tests {
         "#;
         let result = transform_component_module(source, "field.wc.tsx").expect("compile field");
         assert!(!result.code.contains("__naosDefineComponent(\""));
-        assert!(result.code.contains("delegatesFocus: true"));
         assert!(
             result
                 .code
-                .contains("usesDeclarativeRoot: hasDeclarativeRoot")
+                .contains("__naosCreateStaticShadow(this, undefined, true,")
         );
         let dsd = render_declarative_shadow_dom_module(source, "field.wc.tsx", None)
             .expect("prerender field");
@@ -1246,6 +1245,43 @@ mod tests {
             dsd.template_html
                 .contains("<template shadowrootmode=\"open\" shadowrootdelegatesfocus>")
         );
+    }
+
+    #[test]
+    fn static_form_specialization_requires_an_element_only_host() {
+        for (access, specialized) in [
+            ("host().element.id", true),
+            ("host().root.id", false),
+            ("read(host())", false),
+            ("read(host)", false),
+            ("host().queueTask(() => {})", false),
+            ("eval('host()')", false),
+        ] {
+            let source = format!(
+                r#"
+                import {{ formControl, host }} from "@naos-ui/core";
+                export function Field() {{
+                    const form = formControl({{ model: "checked", value: () => {access} }});
+                    return <span><slot /></span>;
+                }}"#
+            );
+            let result =
+                transform_component_module(&source, "field.wc.tsx").expect("compile field");
+            assert_eq!(
+                result.code.contains("__naosCreateStaticShadow"),
+                specialized,
+                "{access}"
+            );
+            assert_eq!(
+                result.code.contains("__naosCreateKernel"),
+                !specialized,
+                "{access}"
+            );
+            if specialized {
+                assert!(!result.code.contains("#createBindings"));
+                assert!(!result.code.contains("this.#node"));
+            }
+        }
     }
 
     #[test]
@@ -3172,7 +3208,11 @@ mod tests {
                 .contains("import css from \"./button.css?inline\";")
         );
         assert!(result.code.contains("__naosLazySheet([css])"));
-        assert!(result.code.contains("styles: __naosComponentStyles"));
+        assert!(
+            result
+                .code
+                .contains("__naosCreateStaticShadow(this, __naosComponentStyles,")
+        );
         assert!(result.code.contains("document.createElement(\"slot\")"));
         assert!(result.code.contains("setAttribute(\"name\", \"icon\")"));
         assert!(result.code.contains("setAttribute(\"part\", \"button\")"));

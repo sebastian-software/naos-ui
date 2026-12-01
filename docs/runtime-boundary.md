@@ -7,9 +7,11 @@ runtime, a base class, or an author-facing component API.
 
 Generated modules remain plain `HTMLElement` shells. The compiler owns their
 DOM shape, bindings, control flow, and component-specific update callbacks.
-Each module imports only the named helpers it uses from
-`@naos-ui/runtime/internal`, so normal ESM bundlers can tree-shake unused
-kernel capabilities.
+Components with reactive bindings use `@naos-ui/runtime/internal`. A static
+native shadow tree can use `@naos-ui/runtime/static-shadow` and direct DOM
+operations. A native form model can use this path when its host binding only
+reads `host().element`. Both paths preserve constructor-time shadow preparation
+and the development diagnostic and production remount on a hydration mismatch.
 
 ## Runtime Inventory
 

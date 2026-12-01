@@ -17,6 +17,9 @@ emits the helpers required by a component.
   `connect`, `listen`, `runEffect`, `reconcileKeyed`, `clx`,
   `applyStyleValue`, `applySpreadAttributes`, and `lazySheet`. It is not an author-facing
   component API and carries no `HTMLElement` base class.
+- `@naos-ui/runtime/static-shadow` is the compiler entry for static native
+  shadow trees. It prepares the DOM and reuses declarative shadow roots. Both
+  execution paths support constructor-time `prepareShadow()` in subclasses.
 
 The kernel owns lifecycle ordering: disconnect aborts lifecycle and listener
 scopes before it invokes effect cleanups. `listen()` returns a disposer for

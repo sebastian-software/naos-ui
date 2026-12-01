@@ -1,3 +1,5 @@
+mod static_shadow;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -227,6 +229,7 @@ struct TemplatePlan {
 struct CodeGenerator<'a> {
     module: &'a ComponentModule,
     template_backend: bool,
+    static_shadow: bool,
     svg_children: bool,
     template_plan: Option<TemplatePlan>,
     next_node_index: usize,
@@ -256,6 +259,7 @@ impl<'a> CodeGenerator<'a> {
         Self {
             module,
             template_backend: false,
+            static_shadow: false,
             svg_children: false,
             template_plan: None,
             next_node_index: 0,
@@ -288,6 +292,7 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn generate(&mut self, root: &TemplateElement) -> CompilerResult<String> {
+        self.static_shadow = !self.template_backend && static_shadow::eligible(self.module);
         self.collect_element_refs(root)?;
         if self.template_backend {
             self.emit_template_root(root)?;
@@ -304,7 +309,9 @@ impl<'a> CodeGenerator<'a> {
         self.emit_component_imports(&mut code)?;
         self.emit_component_style_sheet(&mut code)?;
         self.emit_template_factory(&mut code)?;
-        self.emit_kernel_spec(&mut code)?;
+        if !self.static_shadow {
+            self.emit_kernel_spec(&mut code)?;
+        }
         writeln!(
             code,
             "class {} extends (globalThis.HTMLElement ?? class {{}}) {{",
@@ -320,7 +327,9 @@ impl<'a> CodeGenerator<'a> {
         self.emit_state_initializer(&mut code)?;
         self.emit_form_callbacks(&mut code)?;
         self.emit_mount(&mut code)?;
-        self.emit_hydration(&mut code)?;
+        if !self.static_shadow {
+            self.emit_hydration(&mut code)?;
+        }
         self.emit_form_enhancements(&mut code)?;
         self.emit_bindings(&mut code)?;
         self.emit_effects(&mut code)?;
@@ -787,6 +796,13 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_runtime_imports(&self, code: &mut String) -> CompilerResult<()> {
+        if self.static_shadow {
+            self.emit_static_imports(code)?;
+            for runtime_import in &self.module.runtime_imports {
+                writeln!(code, "{}", runtime_import.source).map_err(format_error)?;
+            }
+            return Ok(());
+        }
         let mut kernel_helpers = vec![
             "K as __naosKernel",
             "connect as __naosConnect",
@@ -1020,7 +1036,12 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.form_controls.is_empty() {
             writeln!(code, "  #customError = \"\";").map_err(format_error)?;
             writeln!(code, "  #internals;").map_err(format_error)?;
-            writeln!(code, "  #formDisabled = false;").map_err(format_error)?;
+            if self.static_shadow {
+                writeln!(code, "  #mounted = false;\n  #retryForm = false;")
+                    .map_err(format_error)?;
+            } else {
+                writeln!(code, "  #formDisabled = false;").map_err(format_error)?;
+            }
         }
         if !self.module.props.is_empty() {
             writeln!(code, "  #props = {{").map_err(format_error)?;
@@ -1089,6 +1110,16 @@ impl<'a> CodeGenerator<'a> {
                 writeln!(code, "    if (Object.hasOwn(this, '{default}')) {{ const value = this.{default}; delete this.{default}; this.{reflect}('{live}', {}); }}", if boolean { "Boolean(value)" } else { "String(value)" }).map_err(format_error)?;
                 writeln!(code, "    if (Object.hasOwn(this, '{live}')) {{ const value = this.{live}; delete this.{live}; this.#currentValue = {coerce}; }}").map_err(format_error)?;
             }
+        }
+        if self.static_shadow {
+            let styles = if self.module.options.styles.is_empty() {
+                "undefined"
+            } else {
+                "__naosComponentStyles"
+            };
+            writeln!(code, "    this.#root = __naosCreateStaticShadow(this, {styles}, {}, () => this.#mount(), {}, import.meta.env?.DEV ?? true);", self.module.options.delegates_focus, self.next_node_index).map_err(format_error)?;
+            writeln!(code, "  }}").map_err(format_error)?;
+            return Ok(());
         }
         if self.module.options.delegates_focus {
             writeln!(
@@ -1167,12 +1198,16 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_lifecycle(&self, code: &mut String) -> CompilerResult<()> {
-        writeln!(code, "  connectedCallback() {{").map_err(format_error)?;
-        writeln!(code, "    __naosConnect(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  disconnectedCallback() {{").map_err(format_error)?;
-        writeln!(code, "    __naosDisconnect(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
+        if self.static_shadow {
+            self.emit_static_lifecycle(code)?;
+        } else {
+            writeln!(code, "  connectedCallback() {{").map_err(format_error)?;
+            writeln!(code, "    __naosConnect(this[__naosKernel]);").map_err(format_error)?;
+            writeln!(code, "  }}").map_err(format_error)?;
+            writeln!(code, "  disconnectedCallback() {{").map_err(format_error)?;
+            writeln!(code, "    __naosDisconnect(this[__naosKernel]);").map_err(format_error)?;
+            writeln!(code, "  }}").map_err(format_error)?;
+        }
         if self.has_observed_attributes() {
             writeln!(
                 code,
@@ -1183,11 +1218,13 @@ impl<'a> CodeGenerator<'a> {
                 let live = model.properties().0;
                 writeln!(code, "    if (name === '{live}') {{ if (oldValue !== newValue && this.#currentValue === undefined) this.#syncModel(); return; }}").map_err(format_error)?;
             }
-            writeln!(
-                code,
-                "    __naosAttrChanged(this[__naosKernel], name, oldValue, newValue);"
-            )
-            .map_err(format_error)?;
+            if !self.static_shadow {
+                writeln!(
+                    code,
+                    "    __naosAttrChanged(this[__naosKernel], name, oldValue, newValue);"
+                )
+                .map_err(format_error)?;
+            }
             writeln!(code, "  }}").map_err(format_error)?;
         }
         self.emit_lifecycle_callback_method(
@@ -1306,13 +1343,21 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
             writeln!(code, "  #syncModel() {{").map_err(format_error)?;
-            writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
-            writeln!(code, "    __naosMarkAllDirty(kernel);").map_err(format_error)?;
-            writeln!(
+            if self.static_shadow {
+                writeln!(
+                    code,
+                    "    if (this.#mounted) this.#flushForm(true); else this.#syncFormValue(null);"
+                )
+                .map_err(format_error)?;
+            } else {
+                writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
+                writeln!(code, "    __naosMarkAllDirty(kernel);").map_err(format_error)?;
+                writeln!(
                 code,
                 "    if (kernel.mounted) __naosFlushSync(kernel); else this.#syncFormValue(null);"
             )
             .map_err(format_error)?;
+            }
             writeln!(code, "  }}").map_err(format_error)?;
         }
         for name in [
@@ -1356,13 +1401,19 @@ impl<'a> CodeGenerator<'a> {
         };
         writeln!(code, "  #syncFormValue(dirtySources) {{").map_err(format_error)?;
         self.emit_binding_declarations(code)?;
-        let value_deps =
-            dependencies_argument(&self.dependencies_for_expression(&format!("[{arguments}]")));
-        writeln!(
-            code,
-            "    if (__naosShouldUpdate({value_deps}, dirtySources)) {{"
-        )
-        .map_err(format_error)?;
+        let deps = self.dependencies_for_expression(&format!("[{arguments}]"));
+        let guard = if self.static_shadow {
+            match deps {
+                ReactiveDependencies::Unknown => "true".to_owned(),
+                ReactiveDependencies::Known(_) => "dirtySources === null".to_owned(),
+            }
+        } else {
+            format!(
+                "__naosShouldUpdate({}, dirtySources)",
+                dependencies_argument(&deps)
+            )
+        };
+        writeln!(code, "    if ({guard}) {{").map_err(format_error)?;
         writeln!(code, "      this.#internals.setFormValue({arguments});").map_err(format_error)?;
         writeln!(code, "    }}").map_err(format_error)?;
         writeln!(code, "    this.#validateForm();").map_err(format_error)?;
@@ -1391,6 +1442,13 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_binding_declarations(&self, code: &mut String) -> CompilerResult<()> {
+        if self.static_shadow {
+            if self.module.uses_host_helpers {
+                writeln!(code, "    const host = () => ({{ element: this }});")
+                    .map_err(format_error)?;
+            }
+            return Ok(());
+        }
         let names = self.binding_names().join(", ");
         if !names.is_empty() {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
@@ -1414,14 +1472,18 @@ impl<'a> CodeGenerator<'a> {
         } else if !self.module.states.is_empty() {
             writeln!(code, "    this.#initializeState();").map_err(format_error)?;
         }
-        writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
-        if form_control.model.is_some() {
-            writeln!(
-                code,
-                "    if (!this[__naosKernel].mounted) this.#syncFormValue(null);"
-            )
-            .map_err(format_error)?;
+        if self.static_shadow {
+            writeln!(code, "    this.#syncModel();").map_err(format_error)?;
+        } else {
+            writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
+            writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+            if form_control.model.is_some() {
+                writeln!(
+                    code,
+                    "    if (!this[__naosKernel].mounted) this.#syncFormValue(null);"
+                )
+                .map_err(format_error)?;
+            }
         }
         writeln!(code, "  }}").map_err(format_error)?;
         if let Some(restore) = &form_control.restore_callback {
@@ -1436,8 +1498,13 @@ impl<'a> CodeGenerator<'a> {
                 "    ({restore})(__naosSavedState, __naosRestoreMode);"
             )
             .map_err(format_error)?;
-            writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
-            writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+            if self.static_shadow {
+                writeln!(code, "    this.#flushForm(true);").map_err(format_error)?;
+            } else {
+                writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);")
+                    .map_err(format_error)?;
+                writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+            }
             writeln!(code, "  }}").map_err(format_error)?;
         }
         Ok(())
@@ -1458,7 +1525,11 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "    this.#formDisabled = disabled;").map_err(format_error)?;
             writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
         }
-        writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+        if self.static_shadow {
+            writeln!(code, "    this.#flushForm(false);").map_err(format_error)?;
+        } else {
+            writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
+        }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
     }
@@ -1593,7 +1664,7 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_bindings(&self, code: &mut String) -> CompilerResult<()> {
-        if self.binding_names().is_empty() {
+        if self.static_shadow || self.binding_names().is_empty() {
             return Ok(());
         }
         writeln!(code, "  #createBindings() {{").map_err(format_error)?;
@@ -1840,11 +1911,13 @@ impl<'a> CodeGenerator<'a> {
         let field = format!("node{index}");
         let tag_name = self.element_tag_name(&element.tag_name)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
-        self.node_fields.push(field.clone());
         self.mount_lines
             .push(self.create_dom_element(&tag_name, &variable));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
+        if !self.static_shadow {
+            self.node_fields.push(field.clone());
+            self.mount_lines
+                .push(format!("this.#{field} = {variable};"));
+        }
 
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;

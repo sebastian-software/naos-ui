@@ -38,6 +38,7 @@ async function stagePopover(variant) {
 }
 
 const aliases = {
+  "@naos-ui/runtime/static-shadow": join(workspace, "packages/runtime/dist/static-shadow.mjs"),
   "@naos-ui/runtime/internal": join(workspace, "packages/runtime/dist/internal.mjs"),
   "@naos-ui/runtime": join(workspace, "packages/runtime/dist/runtime.mjs"),
   "@naos-ui/motion": join(workspace, "packages/motion/dist/index.mjs"),

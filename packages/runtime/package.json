@@ -16,6 +16,11 @@
       "import": "./dist/runtime.mjs",
       "require": "./dist/runtime.cjs"
     },
+    "./static-shadow": {
+      "types": "./dist/static-shadow.d.mts",
+      "import": "./dist/static-shadow.mjs",
+      "require": "./dist/static-shadow.cjs"
+    },
     "./internal": {
       "types": "./dist/internal.d.mts",
       "import": "./dist/internal.mjs",

@@ -33,6 +33,8 @@ import {
   unregisterKeyedBindings,
 } from "./internal.js"
 
+import { createStaticShadow } from "./static-shadow.js"
+
 class FakeElement extends EventTarget {
   id = ""
   localName = "x-kernel"
@@ -260,6 +262,42 @@ describe("shared runtime kernel", () => {
 
     expect(mount).toHaveBeenCalledOnce()
     expect(hydrate).not.toHaveBeenCalled()
+  })
+
+  it("keeps hydrated static nodes and remounts a mismatched root only in production", () => {
+    class Root {
+      adoptedStyleSheets: CSSStyleSheet[] = []
+      querySelector = vi.fn((marker: string) => (marker === '[data-naos-node="node0"]' ? {} : null))
+      replaceChildren = vi.fn()
+    }
+    vi.stubGlobal("ShadowRoot", Root)
+    try {
+      for (const [count, development] of [
+        [1, true],
+        [2, true],
+        [2, false],
+      ] as const) {
+        const root = new Root()
+        const element = Object.assign(new FakeElement(), {
+          shadowRoot: root,
+        }) as unknown as HTMLElement
+        const mount = vi.fn()
+        createStaticShadow(element, undefined, false, mount, count, development)
+        expect(root.querySelector).not.toHaveBeenCalled()
+        if (count === 2 && development) {
+          expect(() => prepareShadow(element)).toThrow('missing [data-naos-node="node1"]')
+          expect(root.replaceChildren).not.toHaveBeenCalled()
+        } else {
+          expect(prepareShadow(element)).toBe(root)
+          expect(prepareShadow(element)).toBe(root)
+          expect(root.querySelector).toHaveBeenCalledTimes(count)
+          expect(root.replaceChildren).toHaveBeenCalledTimes(count - 1)
+          expect(mount).toHaveBeenCalledTimes(count - 1)
+        }
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("prepares constructor-time controls once and starts lifecycle work on connection", () => {

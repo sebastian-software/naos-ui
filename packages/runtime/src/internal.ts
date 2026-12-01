@@ -1,13 +1,8 @@
 import { createNaosEvent, scheduleNaosUpdate } from "./runtime.js"
+import { K, reportElementError, type LazyStyleSheet } from "./shadow.js"
 
+export { K, lazySheet, prepareShadow, type LazyStyleSheet } from "./shadow.js"
 export { createTemplate } from "./template.js"
-
-/**
- * Private-to-the-runtime instance slot used by compiler-generated element
- * shells. The symbol is exported so independently compiled packages can share
- * the same kernel without exposing fields on the Custom Element instance.
- */
-export const K = Symbol("naos.kernel")
 
 /** Hydration markers inside a native template live in its inert content fragment. */
 export function findHydrationMarker(root: ParentNode, selector: string): Element | null {
@@ -39,7 +34,6 @@ export type ComponentMetadata = {
   tagName: string
 }
 
-export type LazyStyleSheet = () => CSSStyleSheet
 export type ClassValue =
   | string
   | number
@@ -130,6 +124,7 @@ export type KernelSpec = {
 export type Kernel = {
   element: HTMLElement
   spec: KernelSpec
+  prepare(): void
   root: HTMLElement | ShadowRoot
   usesDeclarativeRoot: boolean
   domPrepared?: boolean
@@ -183,6 +178,7 @@ export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
 
   return {
     element,
+    prepare: prepareDom,
     spec,
     root,
     usesDeclarativeRoot: spec.usesDeclarativeRoot ?? Boolean(existingRoot),
@@ -257,36 +253,28 @@ export function attrChanged(
 }
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
-function prepareDom(kernel: Kernel): void {
-  if (kernel.domPrepared) return
-  if (!kernel.stylesAdopted) {
-    adoptStyles(kernel)
-    kernel.stylesAdopted = true
+function prepareDom(this: Kernel): void {
+  if (this.domPrepared) return
+  if (!this.stylesAdopted) {
+    adoptStyles(this)
+    this.stylesAdopted = true
   }
-  kernel.spec.initState?.(kernel)
-  if (kernel.usesDeclarativeRoot) {
-    kernel.spec.hydrate?.(kernel)
+  this.spec.initState?.(this)
+  if (this.usesDeclarativeRoot) {
+    this.spec.hydrate?.(this)
   } else {
-    kernel.spec.mount?.(kernel)
+    this.spec.mount?.(this)
   }
   // Hydration can remount before returning. Initialize against the final nodes.
-  kernel.spec.initFormActions?.(kernel)
-  kernel.domPrepared = true
-}
-
-/** Lets a custom element subclass wire its compiled shadow controls during construction. */
-export function prepareShadow(element: HTMLElement): ShadowRoot {
-  const kernel = requiredKernel(element)
-  if (!(kernel.root instanceof ShadowRoot)) throw new Error("Expected a compiled shadow component.")
-  prepareDom(kernel)
-  return kernel.root
+  this.spec.initFormActions?.(this)
+  this.domPrepared = true
 }
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
   if (!kernel.mounted) {
     ensureHostId(kernel)
-    prepareDom(kernel)
+    kernel.prepare()
     kernel.mounted = true
   } else {
     markAllDirty(kernel)
@@ -762,18 +750,6 @@ function eventNameFromSpreadKey(name: string): string | null {
   return compoundDomEvents.has(eventName) ? eventName.replaceAll("-", "") : eventName
 }
 
-/** Caches one constructable sheet per generated module. */
-export function lazySheet(sources: readonly string[]): LazyStyleSheet {
-  let sheet: CSSStyleSheet | undefined
-  return () => {
-    if (!sheet) {
-      sheet = new CSSStyleSheet()
-      sheet.replaceSync(sources.join("\n"))
-    }
-    return sheet
-  }
-}
-
 /** Attach a keyed node after reconciliation and release its binding on replacement, removal or disconnect. */
 export function createRowRef<T extends Element>(kernel: Kernel, node: T) {
   type Callback = (node: T) => Cleanup
@@ -1068,15 +1044,7 @@ function cleanupEffect(kernel: Kernel, index: number): void {
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {
-  kernel.element.dispatchEvent(createNaosEvent("naos-error", { error }))
-  const reporter = globalThis.reportError
-  if (typeof reporter === "function") {
-    reporter.call(globalThis, error)
-    return
-  }
-  setTimeout(() => {
-    throw error
-  }, 0)
+  reportElementError(kernel.element, error)
 }
 
 export function ensureHostId(kernel: Kernel): void {

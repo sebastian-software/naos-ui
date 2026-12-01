@@ -6,6 +6,7 @@ import primitives from "../../packages/primitives/package.json" with { type: "js
 const base = process.env.NAOS_PLAYGROUND_BASE ?? "/playground/"
 const entries: Record<string, string> = {
   runtime: "runtime/dist/runtime.mjs",
+  "runtime/static-shadow": "runtime/dist/static-shadow.mjs",
   "runtime/internal": "runtime/dist/internal.mjs",
   motion: "motion/dist/index.mjs",
 }

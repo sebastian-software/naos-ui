@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises"
+import { readFile, readdir } from "node:fs/promises"
 import { expect, test } from "@playwright/test"
 import { NaosResourceCache, fetchResource } from "../../../packages/data/dist/index.mjs"
 import {
@@ -41,26 +41,19 @@ test("restores a server route and its declarative shadow root", async ({ page, b
     new URL("../../../packages/data/dist/index.mjs", import.meta.url),
     "utf8",
   )
-  const runtimeJs = await readFile(
-    new URL("../../../packages/runtime/dist/internal.mjs", import.meta.url),
-    "utf8",
-  )
-  const runtimeChunk = runtimeJs.match(/from "\.\/(runtime-[^"]+\.mjs)"/)?.[1]
-  if (!runtimeChunk) throw new Error("Missing runtime shared chunk")
-  const runtimeChunkJs = await readFile(
-    new URL(`../../../packages/runtime/dist/${runtimeChunk}`, import.meta.url),
-    "utf8",
-  )
-  await page.route(`**/${runtimeChunk}`, (route) =>
-    route.fulfill({ contentType: "text/javascript", body: runtimeChunkJs }),
-  )
-  await page.route("**/snapshot-runtime.mjs", (route) =>
-    route.fulfill({ contentType: "text/javascript", body: runtimeJs }),
-  )
+  const runtimeDist = new URL("../../../packages/runtime/dist/", import.meta.url)
+  for (const file of (await readdir(runtimeDist)).filter((name) => name.endsWith(".mjs"))) {
+    await page.route(`**/snapshot-runtime/${file}`, async (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: await readFile(new URL(file, runtimeDist)),
+      }),
+    )
+  }
   await page.route("**/snapshot-component.mjs", (route) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: compiled.code.replace("@naos-ui/runtime/internal", "/snapshot-runtime.mjs"),
+      body: compiled.code.replace("@naos-ui/runtime/internal", "/snapshot-runtime/internal.mjs"),
     }),
   )
   await page.route("**/snapshot-router.mjs", (route) =>
