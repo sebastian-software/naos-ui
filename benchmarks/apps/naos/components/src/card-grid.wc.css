@@ -1,0 +1,19 @@
+:host {
+  display: block;
+  font:
+    14px/1.4 system-ui,
+    sans-serif;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.grid {
+  display: grid;
+  gap: 6px;
+  grid-template-columns: repeat(5, 1fr);
+  width: 1000px;
+}

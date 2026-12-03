@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "allowImportingTsExtensions": true,
+    "allowJs": true,
+    "checkJs": false,
+    "jsx": "react-jsx",
+    "jsxImportSource": "@naos-ui/core",
+    "types": ["node", "vite/client"]
+  },
+  "include": ["apps/naos/**/*.ts", "apps/naos/**/*.tsx", "shared/**/*.d.ts"]
+}

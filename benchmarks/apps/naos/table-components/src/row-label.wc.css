@@ -1,0 +1,14 @@
+:host {
+  display: inline;
+}
+
+a {
+  color: #337ab7;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+a:hover {
+  color: #23527c;
+  text-decoration: underline;
+}

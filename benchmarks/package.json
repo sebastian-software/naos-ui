@@ -1,0 +1,27 @@
+{
+  "name": "@naos-ui/benchmarks",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "Runtime benchmark harness for Naos (js-framework-benchmark-style table, TodoMVC, component and binding workloads).",
+  "naos": {
+    "tagPrefix": "bench"
+  },
+  "scripts": {
+    "bench": "node runner/run.mjs",
+    "bench:build": "node runner/build.mjs",
+    "bench:profile-top": "node runner/profile-top.mjs",
+    "bench:type-check": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@naos-ui/core": "workspace:^",
+    "@naos-ui/runtime": "workspace:^",
+    "@naos-ui/vite": "workspace:^"
+  },
+  "devDependencies": {
+    "@naos-ui/compiler": "workspace:^",
+    "@playwright/test": "^1.60.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.16"
+  }
+}

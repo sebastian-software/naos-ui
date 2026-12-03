@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vanilla · TodoMVC</title>
+    <link rel="stylesheet" href="../../../shared/todomvc.css" />
+    <link rel="stylesheet" href="../../../shared/todomvc-item.css" />
+  </head>
+  <body>
+    <section class="todoapp">
+      <header class="header">
+        <h1>todos</h1>
+        <input class="new-todo" placeholder="What needs to be done?" autofocus />
+      </header>
+      <main class="main" hidden>
+        <div class="toggle-all-container">
+          <input class="toggle-all" id="toggle-all" type="checkbox" />
+          <label class="toggle-all-label" for="toggle-all">Mark all as complete</label>
+        </div>
+        <ul class="todo-list"></ul>
+      </main>
+      <footer class="footer" hidden>
+        <span class="todo-count"><strong>0</strong> items left</span>
+        <ul class="filters">
+          <li><a href="#/" class="selected" data-filter="all">All</a></li>
+          <li><a href="#/active" data-filter="active">Active</a></li>
+          <li><a href="#/completed" data-filter="completed">Completed</a></li>
+        </ul>
+        <button type="button" class="clear-completed" hidden>Clear completed</button>
+      </footer>
+    </section>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

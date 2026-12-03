@@ -1,0 +1,112 @@
+/*
+ * Table benchmark styles. A compact stand-in for the Bootstrap 3 rules that
+ * js-framework-benchmark loads: striped rows, hover, cell padding, borders and
+ * the `danger` highlight, so style recalculation, layout and paint do real work.
+ */
+:host {
+  display: block;
+}
+
+.container {
+  box-sizing: border-box;
+  font:
+    14px/1.42857143 "Helvetica Neue",
+    Helvetica,
+    Arial,
+    sans-serif;
+  color: #333;
+  margin: 0 auto;
+  padding: 0 15px;
+  width: 970px;
+}
+
+.jumbotron {
+  background-color: #eee;
+  border-radius: 6px;
+  margin-bottom: 30px;
+  padding: 24px 30px;
+}
+
+.jumbotron h1 {
+  font-size: 36px;
+  font-weight: 500;
+  margin: 0 0 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 10px;
+}
+
+.actions button {
+  background-color: #337ab7;
+  border: 1px solid #2e6da4;
+  border-radius: 4px;
+  color: #fff;
+  cursor: pointer;
+  flex: 1 1 30%;
+  font-size: 14px;
+  padding: 6px 12px;
+}
+
+.actions button:hover {
+  background-color: #286090;
+}
+
+table {
+  border-collapse: collapse;
+  border-spacing: 0;
+  margin-bottom: 20px;
+  max-width: 100%;
+  width: 100%;
+}
+
+td {
+  border-top: 1px solid #ddd;
+  line-height: 1.42857143;
+  padding: 8px;
+  vertical-align: top;
+}
+
+tr:nth-of-type(odd) {
+  background-color: #f9f9f9;
+}
+
+tr:hover {
+  background-color: #f5f5f5;
+}
+
+tr.danger > td {
+  background-color: #f2dede;
+}
+
+.col-md-1 {
+  width: 8.33333333%;
+}
+
+.col-md-4 {
+  width: 33.33333333%;
+}
+
+.col-md-6 {
+  width: 50%;
+}
+
+a {
+  color: #337ab7;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+a:hover {
+  color: #23527c;
+  text-decoration: underline;
+}
+
+.remove::before {
+  content: "\00d7";
+  display: inline-block;
+  font-weight: 700;
+  width: 1em;
+}

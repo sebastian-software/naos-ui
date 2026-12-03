@@ -11,3 +11,4 @@ packages/compiler/src/generated/
 crates/naos-core/tests/fixtures/
 scripts/fixtures/
 sites/docs/build/
+benchmarks/apps/naos/bindings/src/bindings-app.wc.tsx

@@ -1,0 +1,175 @@
+/*
+ * TodoMVC app styles (condensed from todomvc-app-css). Rules for the row
+ * content live in todomvc-item.css so component-based implementations can
+ * scope them to the item, while light-DOM implementations load both files.
+ */
+:host {
+  display: block;
+}
+
+.todoapp {
+  background: #fff;
+  box-shadow:
+    0 2px 4px 0 rgba(0, 0, 0, 0.2),
+    0 25px 50px 0 rgba(0, 0, 0, 0.1);
+  color: #111;
+  font:
+    14px "Helvetica Neue",
+    Helvetica,
+    Arial,
+    sans-serif;
+  font-weight: 300;
+  line-height: 1.4em;
+  margin: 130px auto 40px;
+  position: relative;
+  width: 550px;
+}
+
+.todoapp h1 {
+  color: #b83f45;
+  font-size: 80px;
+  font-weight: 200;
+  margin: 0;
+  position: absolute;
+  text-align: center;
+  top: -100px;
+  width: 100%;
+}
+
+.new-todo {
+  background: rgba(0, 0, 0, 0.003);
+  border: none;
+  box-shadow: inset 0 -2px 1px rgba(0, 0, 0, 0.03);
+  box-sizing: border-box;
+  color: inherit;
+  font-family: inherit;
+  font-size: 24px;
+  font-weight: inherit;
+  height: 65px;
+  line-height: 1.4em;
+  margin: 0;
+  padding: 16px 16px 16px 60px;
+  width: 100%;
+}
+
+.main {
+  border-top: 1px solid #e6e6e6;
+  position: relative;
+  z-index: 2;
+}
+
+.toggle-all-container {
+  position: absolute;
+  top: -65px;
+}
+
+.toggle-all {
+  border: none;
+  bottom: 100%;
+  height: 1px;
+  opacity: 0;
+  position: absolute;
+  right: 100%;
+  width: 1px;
+}
+
+.toggle-all-label {
+  align-items: center;
+  display: flex;
+  font-size: 0;
+  height: 65px;
+  justify-content: center;
+  width: 45px;
+}
+
+.toggle-all-label::before {
+  color: #949494;
+  content: "\276f";
+  display: inline-block;
+  font-size: 22px;
+  padding: 10px 27px;
+  transform: rotate(90deg);
+}
+
+.toggle-all:checked + .toggle-all-label::before {
+  color: #484848;
+}
+
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.todo-list li {
+  border-bottom: 1px solid #ededed;
+  font-size: 24px;
+  position: relative;
+}
+
+.todo-list li:last-child {
+  border-bottom: none;
+}
+
+.footer {
+  border-top: 1px solid #e6e6e6;
+  font-size: 15px;
+  height: 20px;
+  padding: 10px 15px;
+  text-align: center;
+}
+
+.todo-count {
+  float: left;
+  text-align: left;
+}
+
+.todo-count strong {
+  font-weight: 300;
+}
+
+.filters {
+  left: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  position: absolute;
+  right: 0;
+}
+
+.filters li {
+  display: inline;
+}
+
+.filters li a {
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: inherit;
+  margin: 3px;
+  padding: 3px 7px;
+  text-decoration: none;
+}
+
+.filters li a:hover {
+  border-color: #db7676;
+}
+
+.filters li a.selected {
+  border-color: #ce4646;
+}
+
+.clear-completed {
+  appearance: none;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  float: right;
+  font: inherit;
+  line-height: 19px;
+  position: relative;
+  text-decoration: none;
+}
+
+.clear-completed:hover {
+  text-decoration: underline;
+}

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vanilla · table</title>
+    <link rel="stylesheet" href="../../../shared/table.css" />
+  </head>
+  <body>
+    <div class="container">
+      <div class="jumbotron">
+        <h1>Vanilla JS (keyed)</h1>
+        <div class="actions">
+          <button type="button" id="run">Create 1,000 rows</button>
+          <button type="button" id="runlots">Create 10,000 rows</button>
+          <button type="button" id="add">Append 1,000 rows</button>
+          <button type="button" id="update">Update every 10th row</button>
+          <button type="button" id="clear">Clear</button>
+          <button type="button" id="swaprows">Swap Rows</button>
+        </div>
+      </div>
+      <table>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

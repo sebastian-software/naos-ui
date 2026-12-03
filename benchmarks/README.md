@@ -1,0 +1,284 @@
+# Naos runtime benchmarks
+
+Browser benchmarks for the code Naos generates and the runtime kernel it
+runs on. They measure execution time in the page, not compiler speed. The
+suite exists to compare two builds of Naos (A/B) reliably and to compare
+Naos against a hand-optimized vanilla floor.
+
+All commands run from `benchmarks/` (or with `pnpm --filter @naos-ui/benchmarks`).
+
+## Quick start
+
+```sh
+pnpm bench:build                      # build dist/current (rebuilds the Naos toolchain first)
+pnpm bench                            # full suite for dist/current, 15 samples per op
+pnpm bench --quick --bench table      # 6 samples, one benchmark
+pnpm bench --list                     # benchmarks, operations, repetitions, throttling factors
+```
+
+### Compare two builds (A/B)
+
+A built variant is a self-contained static directory (runtime bundled in). It
+stays valid when the sources change, so keep a baseline around and compare
+any later build, also from another worktree, against it:
+
+```sh
+# once, on the unmodified tree
+pnpm bench:build --label baseline                 # -> benchmarks/dist/baseline
+
+# after changing packages/runtime or the compiler (in any worktree)
+pnpm bench:build --label current                  # -> <that worktree>/benchmarks/dist/current
+
+pnpm bench --quick --framework naos \
+  --variant base=/abs/path/to/benchmarks/dist/baseline \
+  --variant exp=/abs/path/to/other-worktree/benchmarks/dist/current \
+  --out results/exp.json
+```
+
+The first `--variant` is the reference. Samples of all variants are
+interleaved (a seeded random order in even rounds, its mirror image in odd
+rounds) so machine drift and position effects hit every variant equally. The comparison prints, per operation, the median per
+variant, the relative delta and the 95% bootstrap interval of that delta,
+followed by geometric means per framework and per benchmark. `*` marks a
+delta whose 99% interval excludes 0, `**` one whose 99.9% interval does. A
+95% interval that merely excludes 0 is not marked: with about 50 operations
+that happens by chance for a handful of them (5 of 52 in an A/A run of
+identical builds, none at 99%). Trust marked deltas, effects that repeat,
+and the geometric means; expect unmarked per-operation deltas of up to
+about ±4% between identical builds on a busy machine.
+
+Passing the same directory twice (`--variant a=dir --variant b=dir`) is an
+A/A test and shows the noise floor of the machine at that moment.
+
+`pnpm bench:build` flags: `--label <name>` (default `current`), `--out <dir>`,
+`--minify`, `--framework naos,vanilla` (rebuild only these), `--skip-deps`
+(skip rebuilding the native compiler and the core/runtime/compiler/vite
+packages; only safe when none of them changed).
+
+`pnpm bench` flags: `--variant name=/abs/dir` (repeatable), `--bench`,
+`--framework`, `--ops` (`op` or `bench/op`), `--samples N`, `--quick`,
+`--throttle` / `--no-throttle`, `--memory`, `--metric total|script`,
+`--out file.json`, `--seed N`, `--markdown`, `--details`, `--profile`,
+`--profile-dir`, `--list`.
+
+### Profile
+
+```sh
+pnpm bench --profile --framework naos --bench table --ops swap
+node runner/profile-top.mjs profiles/current/naos-table-swap.cpuprofile --top 30
+```
+
+`--profile` records one V8 CPU profile (50 µs sampling interval) per
+operation for the first variant, without CPU throttling, into
+`profiles/<variant>/<framework>-<bench>-<op>.cpuprofile`. The files open in
+Chrome DevTools (Performance panel) and `profile-top.mjs` prints the top
+functions by self and total time. `(program)` is native browser work (style,
+layout, paint), `(idle)` is excluded from the percentages. Builds are
+unminified by default, so function names are readable.
+
+## What is measured
+
+| benchmark          | what it stresses                                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `table`            | js-framework-benchmark keyed table: create/replace/append/update/select/swap/remove/clear rows in a `<For>`    |
+| `table-components` | the same table, but the label cell of every row is a child component (per-instance component cost in a list)   |
+| `todomvc`          | TodoMVC with a child component per item; Speedometer-3-style add/complete/delete of 100 items, filters, toggle |
+| `components`       | mount 1,000 / 10,000 small stateful components, update props on all, update state on all, unmount              |
+| `bindings`         | one component with 2,000 bindings over 20 state sources; one source changes per tick (fine-grained update)     |
+
+`vanilla` implements `table` and `todomvc` by hand (template cloning, event
+delegation, direct node writes) as the practical speed floor.
+
+Operations and warmup of the table follow js-framework-benchmark
+(`webdriver-ts/src/benchmarksCommon.ts` and `benchmarksPlaywright.ts`): five
+warmup iterations (three for the partial update) in a fresh page, then the
+measured interaction. Run `pnpm bench --list` for all operations.
+Differences: `select` warms up with five selections instead of one, row
+labels come from a seeded PRNG so every sample renders identical text, short
+operations are measured several times per page (see Metrics), and CPU
+throttling is opt-in (see below).
+
+TodoMVC operations come in two flavours. `add100`, `complete100` and
+`delete100` dispatch all 100 interactions in one synchronous loop like
+Speedometer 3 (a batching framework flushes once). The `*-stepped`
+operations drain the microtask queue after every interaction, so every
+interaction pays for its own flush, as real user input does.
+
+### Metrics
+
+Each sample runs in a fresh browser context and page: load, warmup, forced
+GC, then the measured interaction.
+
+Short operations are measured several times back to back in that page
+(`reps` in `pnpm bench --list`, for example ten different row selections, or
+three add-100-todos runs with an unmeasured reset in between); the sample is
+the median repetition. A sample costs about a second of page load and warmup
+whatever is measured, so the repetitions reduce noise almost for free.
+
+- `script`: the interaction's synchronous work plus the complete microtask
+  checkpoint that follows it. Naos flushes state changes in a microtask, so
+  this covers event handling and the whole DOM update.
+- `total`: `script` plus the main-thread rendering work of the frame that
+  shows the result (style, layout, paint, commit) plus any task the
+  interaction posted. This is the headline number.
+- `heap` (with `--memory`): used JS heap after the operation and a forced GC.
+
+The interaction is dispatched from a `requestAnimationFrame` callback, so
+rendering starts right after it. Timing an interaction from an arbitrary
+task instead adds up to 16.7 ms of idle wait for the next vsync, which is
+pure noise for short operations. Interactions are real DOM events
+(`element.click()`, keyboard events), so listener and event-dispatch cost is
+included. After the frame, the driver asserts the expected DOM state; a
+wrong result fails the operation instead of producing a fast number.
+
+The summary table prints the median and the half-width of its 95% bootstrap
+interval. `--details` adds n, mean, standard deviation, minimum, maximum and
+the interval bounds; the `--out` JSON contains these statistics and every
+sample.
+
+### CPU throttling
+
+`--throttle` applies js-framework-benchmark's CPU slowdown through
+`Emulation.setCPUThrottlingRate`: 4x for update, select, swap and clear, 2x
+for remove, none for create/replace/append (the non-table benchmarks use 4x
+for their short operations). Use it to produce numbers comparable to the
+published js-framework-benchmark results.
+
+Throttling is **off by default** because it roughly doubles the noise of an
+A/B comparison without adding information: Chromium emulates the slowdown in
+user space (a helper thread interrupts the main thread every 200 µs, which
+then busy-waits), so scheduling jitter is multiplied along with the work, and
+on a loaded machine a short operation occasionally slips through unthrottled.
+Slowdown scales script and rendering alike, so ratios between variants or
+frameworks are the same either way. `--no-throttle` is accepted and is the
+default.
+
+### Build mode
+
+Variants are Vite production builds (`import.meta.env.DEV === false`),
+`target: "esnext"`, **not minified** by default. The same build is used for
+measuring and profiling. `pnpm bench:build --minify` produces a minified
+variant to confirm that a result does not depend on it. Compare only
+variants built the same way; the mode is recorded in `bench-manifest.json`
+and printed by the runner.
+
+### Machine-wide concurrency guard
+
+Several agents may benchmark on one machine. Every `pnpm bench` run holds one
+of three slots (lock directories in `$TMPDIR/naos-bench-slots`, stale locks
+are detected by pid) for its whole duration and waits when all are taken.
+Override the slot count with `NAOS_BENCH_SLOTS`. The runner prints the load
+average at start; results taken while the load exceeds the core count are
+noisier.
+
+## Layout
+
+```
+benchmarks/
+  apps/<framework>/build.mjs      build entry of a framework (see below)
+  apps/naos/<bench>/              idiomatic .wc.tsx apps
+  apps/vanilla/<bench>/           hand-optimized reference apps
+  shared/                         data generator and CSS shared by all frameworks
+  runner/run.mjs                  runner (pnpm bench)
+  runner/build.mjs                builds all frameworks into a variant (pnpm bench:build)
+  runner/page/harness.js          in-page driver + timing, injected by the runner
+  runner/profile-top.mjs          .cpuprofile summary
+  dist/<label>/                   built variants (gitignored)
+    bench-manifest.json           label, git sha, mode, apps with content hashes
+    <framework>/<bench>/index.html
+```
+
+## Adding a framework
+
+1. Create `apps/<framework>/build.mjs` exporting
+
+   ```js
+   export async function build({ outDir, minify }) {
+     // write <outDir>/<bench>/index.html (+ assets), self-contained, relative URLs
+     return [{ bench: "table", path: "table/" }]
+   }
+   ```
+
+   Use `buildStaticApp` from `runner/vite-build.mjs` so all frameworks share
+   the same build settings. Add the framework's packages to the
+   `devDependencies` of `benchmarks/package.json`.
+
+2. Implement the benchmarks you want (any subset of the names above) so they
+   satisfy the DOM contract below. `pnpm bench:build --framework <name>`
+   builds only your framework; the runner picks it up from the manifest.
+
+Apps ship no driver code. `runner/page/harness.js` is injected into the page
+and finds the elements below anywhere in the composed tree (it pierces open
+shadow roots; closed shadow roots are not supported). The app must be ready
+once the first listed element exists. Updates must be applied synchronously
+or in a microtask of the triggering event; an app that renders in a later
+task or frame is still measured (until the frame in which the expected state
+appears) but pays for the extra frame.
+
+### DOM contract
+
+**`table`, `table-components`** (as js-framework-benchmark)
+
+- Buttons `#run` (create 1,000 rows, replacing existing ones), `#runlots`
+  (10,000), `#add` (append 1,000), `#update` (append `" !!!"` to the label of
+  every 10th row, starting with the first), `#clear`, `#swaprows` (swap the
+  2nd and the 999th row).
+- One `tbody tr` per row, in order (wrapper elements between `tbody` and
+  `tr` are tolerated). Use `buildData` from `shared/data.js` for the rows:
+  ids start at 1 per page load and keep counting up.
+- Cell 1 renders the id, cell 2 contains the label inside an `a` whose click
+  selects the row (`tr` gets the class `danger`, exactly one row at a time),
+  cell 3 contains an `a` whose click removes the row.
+
+**`todomvc`** (TodoMVC markup)
+
+- `.new-todo` input: the driver sets `value` and dispatches `input`,
+  `change`, `keydown` and `keyup` (key `Enter`). Add the todo exactly once,
+  with the trimmed value, and clear the input.
+- `.todo-list li` per visible todo in insertion order (`hidden` items are
+  ignored); `li` has the class `completed` when done. Inside each `li`: a
+  `.toggle` checkbox (its `checked` property must match), a `label` with the
+  title, a `.destroy` button.
+- `.toggle-all` checkbox, `.todo-count` reading `N items left` (`1 item left`),
+  three filter controls `.filters a` in the order All, Active, Completed
+  (the active one has the class `selected`; a click switches the filter),
+  `.clear-completed` button.
+
+**`components`**
+
+- Buttons `#mount1k`, `#mount10k` (replace the list with that many
+  components built from `buildCards` in `shared/data.js`), `#updateprops`
+  (for every card: `value + 1` and `active` flipped), `#unmount`.
+- One element with `data-bench-item` per component instance. Inside it
+  (possibly in its shadow root): `.card` with the class `card--active` when
+  `active`, `.label` with the label, `.value` showing `value` plus the number
+  of clicks on its `.inc` button (instance-local state).
+- Each instance must be a real component of the framework with its own
+  stylesheet/scoped styles, not an inlined template.
+
+**`bindings`**
+
+- Button `#tick`; at least 100 (reference: 500) elements with
+  `data-bench-cell`. There are 20 independent state sources starting at 0;
+  the n-th click (from 0) increments source `n % 20`. Cell `i` is bound to
+  source `i % 20` through four bindings: text content = value, attribute
+  `data-value` = value, class `even` or `odd` by parity, inline style
+  `--level` = `value % 10`.
+
+## Known limitations
+
+- `total` covers main-thread work only. Raster and GPU work on the
+  compositor happen off the main thread and are not included (neither are
+  they in js-framework-benchmark's numbers beyond the commit).
+- With `--throttle`, heavy machine load occasionally lets a short operation
+  run unthrottled (a fast outlier). Medians absorb this; expect about twice
+  the A/A noise of the default unthrottled mode.
+- Absolute numbers are machine- and load-dependent. Only compare numbers from
+  the same run (interleaved variants).
+- `script` for frameworks that defer work to a later task is not meaningful;
+  compare such frameworks by `total`.
+- Only Chromium is measured.
+- The Naos `bindings` component is generated at build time
+  (`apps/naos/bindings/generate.mjs`); the generated source is gitignored.
+- The TodoMVC apps implement add, toggle, toggle-all, delete, filters,
+  clear-completed and the counter; editing and persistence are left out.
