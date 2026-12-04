@@ -225,6 +225,9 @@ importers:
       '@types/node':
         specifier: ^25.0.0
         version: 25.9.9
+      happy-dom:
+        specifier: ^20.14.6
+        version: 20.14.6
       tsdown:
         specifier: 0.22.3
         version: 0.22.3(typescript@6.0.3)

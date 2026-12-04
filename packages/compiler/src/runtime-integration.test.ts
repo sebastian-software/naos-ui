@@ -1,0 +1,285 @@
+// @vitest-environment happy-dom
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+
+import { transformComponent } from "./index.js"
+
+// Compiles real components with the native compiler and runs them against the
+// runtime source. Covers the places where the kernel, update-path, keyed-list
+// and child-prop optimizations meet: a keyed list of Naos child components with
+// several dirty sources per row, row listeners with and without an invocation
+// signal, and moved or removed child rows whose effects must clean up.
+
+// happy-dom replaces the global URL, so resolve paths from the module path string.
+const sourceDirectory = dirname(fileURLToPath(import.meta.url))
+const runtimeEntry = resolve(sourceDirectory, "../../runtime/src/internal.ts")
+const packageJsonPath = resolve(sourceDirectory, "../package.json")
+
+const logModule = `
+export const log = []
+export const signals = []
+export function record(entry) { log.push(entry) }
+export function keepSignal(signal) { signals.push(signal) }
+`
+
+const cardSource = `
+import { effect } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export type CardProps = { label?: string; count?: number }
+
+export function Card({ label = "", count = 0 }: CardProps = {}) {
+  effect(() => {
+    const entry = label + ":" + count
+    record("effect " + entry)
+    return () => record("cleanup " + entry)
+  })
+
+  return <span class="card">{label}:{count}</span>
+}
+`
+
+const boardSource = `
+import { For, state } from "@naos-ui/core"
+import { Card } from "./card.wc.tsx"
+import { keepSignal, record } from "./log.js"
+
+export function Board() {
+  const rows = state([
+    { id: 1, label: "a", n: 1 },
+    { id: 2, label: "b", n: 2 },
+    { id: 3, label: "c", n: 3 },
+  ])
+  const offset = state(0)
+  const selected = state(0)
+
+  return (
+    <section>
+      <button
+        class="rename"
+        onClick={() => rows.set(rows().map((row) => (row.id === 1 ? { id: 1, label: "A", n: 5 } : row)))}
+      >
+        rename
+      </button>
+      <button
+        class="bump"
+        onClick={() => {
+          offset.set(offset() + 10)
+          rows.set(rows().map((row) => (row.id === 2 ? { id: 2, label: "B", n: row.n } : row)))
+        }}
+      >
+        bump
+      </button>
+      <button class="swap" onClick={() => rows.set([...rows()].reverse())}>
+        swap
+      </button>
+      <button class="remove" onClick={() => rows.set(rows().filter((row) => row.id !== 2))}>
+        remove
+      </button>
+      <ul>
+        <For each={rows()}>
+          {(row) => (
+            <li
+              key={row.id}
+              data-id={row.id}
+              title={row.label + "+" + offset()}
+              class={selected() === row.id ? "selected" : ""}
+            >
+              <Card label={row.label} count={row.n + offset()} />
+              <button
+                class="plain"
+                onClick={() => {
+                  record("plain " + row.id)
+                  selected.set(row.id)
+                }}
+              >
+                select
+              </button>
+              <button class="signal" onClick={(event, signal) => keepSignal(signal)}>
+                signal
+              </button>
+            </li>
+          )}
+        </For>
+      </ul>
+    </section>
+  )
+}
+`
+
+type LogModule = { log: string[]; signals: AbortSignal[] }
+
+let directory = ""
+let boardCode = ""
+let boardTag = ""
+let cardTag = ""
+let logs: LogModule
+
+const fileUrl = (path: string) => pathToFileURL(path).href
+
+function compile(name: string, source: string): { code: string; tagName: string } {
+  const result = transformComponent({
+    filename: join(sourceDirectory, `${name}.wc.tsx`),
+    packageJsonPath,
+    source,
+  })
+  const code = result.code
+    .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
+    .replaceAll('"./card.wc.tsx"', JSON.stringify(fileUrl(join(directory, "card.gen.js"))))
+    .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
+  writeFileSync(join(directory, `${name}.gen.js`), code)
+  return { code: result.code, tagName: result.tagName }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+beforeAll(async () => {
+  // Vite transforms modules inside the workspace (outside node_modules), so
+  // the generated modules go to the package's git-ignored build folder.
+  const buildDirectory = resolve(sourceDirectory, "../build")
+  mkdirSync(buildDirectory, { recursive: true })
+  directory = mkdtempSync(join(buildDirectory, "runtime-integration-"))
+  writeFileSync(join(directory, "log.js"), logModule)
+  cardTag = compile("card", cardSource).tagName
+  const board = compile("board", boardSource)
+  boardCode = board.code
+  boardTag = board.tagName
+  logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
+  await import(/* @vite-ignore */ fileUrl(join(directory, "card.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
+})
+
+afterAll(() => {
+  document.body.replaceChildren()
+  if (directory) rmSync(directory, { force: true, recursive: true })
+})
+
+beforeEach(() => {
+  document.body.replaceChildren()
+  logs.log.length = 0
+  logs.signals.length = 0
+})
+
+async function mountBoard() {
+  const board = document.createElement(boardTag)
+  document.body.append(board)
+  await tick()
+  const root = board.shadowRoot!
+  const rows = () => [...root.querySelectorAll("li")]
+  const cards = () => rows().map((row) => row.querySelector(cardTag)!)
+  const cardText = () => cards().map((card) => card.shadowRoot!.textContent)
+  const click = async (selector: string, row?: HTMLElement) => {
+    ;(row ?? root).querySelector<HTMLElement>(selector)!.click()
+    await tick()
+  }
+  return { board, root, rows, cards, cardText, click }
+}
+
+describe("compiled components on the shared runtime", () => {
+  it("emits plain row listeners only for handlers that cannot read the signal", () => {
+    expect(boardCode).toMatch(
+      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event\) => \{/,
+    )
+    expect(boardCode).toMatch(
+      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event, __naosEventSignal\) => \{/,
+    )
+    // Row props of the child component go through the batched child writer.
+    expect(boardCode).toContain("__naosSetChildAttr(node")
+    expect(boardCode).not.toMatch(/Record\.\w+\.setAttribute\("(label|count)"/)
+  })
+
+  it("renders a keyed list of child components and flushes each changed child once", async () => {
+    const view = await mountBoard()
+    expect(view.rows().map((row) => row.dataset.id)).toEqual(["1", "2", "3"])
+    expect(view.cardText()).toEqual(["a:1", "b:2", "c:3"])
+    expect(logs.log).toEqual(["effect a:1", "effect b:2", "effect c:3"])
+
+    // Two props of one child change in one parent pass: the child renders and
+    // runs its effect once, with both new values.
+    logs.log.length = 0
+    const [firstCard] = view.cards()
+    await view.click(".rename")
+    expect(view.cards()[0]).toBe(firstCard)
+    expect(view.cardText()).toEqual(["A:5", "b:2", "c:3"])
+    expect(logs.log).toEqual(["cleanup a:1", "effect A:5"])
+  })
+
+  it("patches rows that depend on more than one dirty source", async () => {
+    const view = await mountBoard()
+    logs.log.length = 0
+    const before = view.rows()
+
+    // `offset` and `rows` change in the same flush.
+    await view.click(".bump")
+    expect(view.rows()).toEqual(before)
+    expect(view.rows().map((row) => row.title)).toEqual(["a+10", "B+10", "c+10"])
+    expect(view.cardText()).toEqual(["a:11", "B:12", "c:13"])
+    expect(logs.log).toEqual([
+      "cleanup a:1",
+      "effect a:11",
+      "cleanup b:2",
+      "effect B:12",
+      "cleanup c:3",
+      "effect c:13",
+    ])
+  })
+
+  it("runs row handlers with and without an invocation signal", async () => {
+    const view = await mountBoard()
+    const [, second, third] = view.rows()
+
+    await view.click(".plain", second)
+    expect(logs.log.at(-1)).toBe("plain 2")
+    expect(view.rows().map((row) => row.className)).toEqual(["", "selected", ""])
+
+    // The second click aborts the first invocation's signal.
+    await view.click(".signal", third)
+    await view.click(".signal", third)
+    expect(logs.signals).toHaveLength(2)
+    expect(logs.signals.map((signal) => signal.aborted)).toEqual([true, false])
+
+    // A row listener keeps reading the current item after its row was patched.
+    await view.click(".bump")
+    await view.click(".plain", view.rows()[0])
+    expect(logs.log.at(-1)).toBe("plain 1")
+    expect(view.rows().map((row) => row.className)).toEqual(["selected", "", ""])
+  })
+
+  it("moves and removes child component rows and cleans up their effects", async () => {
+    const view = await mountBoard()
+    const cards = view.cards()
+    const pending = view.rows()[1]!
+    await view.click(".signal", pending)
+    logs.log.length = 0
+
+    await view.click(".swap")
+    expect(view.rows().map((row) => row.dataset.id)).toEqual(["3", "2", "1"])
+    expect(view.cards()).toEqual([cards[2], cards[1], cards[0]])
+    expect(view.cardText()).toEqual(["c:3", "b:2", "a:1"])
+    // A moved child with effects is disconnected and reconnected (or moved
+    // with `moveBefore()` and reconnected by the browser); either way every
+    // cleanup runs before its effect re-runs, and no prop changed.
+    for (const entry of ["a:1", "c:3"]) {
+      const cleanup = logs.log.indexOf(`cleanup ${entry}`)
+      if (cleanup >= 0) expect(logs.log.indexOf(`effect ${entry}`)).toBeGreaterThan(cleanup)
+    }
+    expect(logs.log.filter((entry) => entry.startsWith("effect")).length).toBe(
+      logs.log.filter((entry) => entry.startsWith("cleanup")).length,
+    )
+
+    logs.log.length = 0
+    await view.click(".remove")
+    expect(view.rows().map((row) => row.dataset.id)).toEqual(["3", "1"])
+    expect(view.cards()).toEqual([cards[2], cards[0]])
+    expect(cards[1]!.isConnected).toBe(false)
+    expect(logs.log).toEqual(["cleanup b:2"])
+    // Removing the row released its listener and aborted the in-flight signal.
+    expect(logs.signals.map((signal) => signal.aborted)).toEqual([true])
+
+    // The removed row stays inert; the remaining rows still update.
+    await view.click(".bump")
+    expect(view.cardText()).toEqual(["c:13", "a:11"])
+  })
+})
