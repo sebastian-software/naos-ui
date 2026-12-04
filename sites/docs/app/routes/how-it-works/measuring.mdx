@@ -1,0 +1,128 @@
+---
+title: Measuring honestly
+description: How we benchmark Naos against other frameworks, what the numbers mean, and where they stop.
+order: 7
+---
+
+import {
+  Analogy,
+  BeforeAfterBars,
+  Curious,
+  Figure,
+  FrameworkBars,
+  NextPages,
+  Takeaway,
+  Term,
+  TimeSplitBars,
+} from "../../components/explainers"
+
+# Measuring honestly
+
+<Takeaway>
+  We test Naos against hand-written JavaScript and nine other frameworks in the same browser, at the
+  same time, and we publish the method along with the numbers.
+</Takeaway>
+
+Speed claims are easy to make and hard to check. So here's exactly how we measure, what we
+found, and what the numbers can't tell you.
+
+## How a test works
+
+Each test is a small, realistic app: a data table, a to-do list, a page full of nested
+components, and a live dashboard. A script performs one action, like "create 1,000 rows" or
+"complete 100 to-dos one by one", and measures how long the browser takes until the screen is
+updated. Every app is built in plain JavaScript and in each framework, with the same markup
+and the same CSS.
+
+Four rules keep the comparison fair:
+
+1. **Same machine, same moment.** All frameworks run in one session, taking turns test by test.
+   That's called <Term means="Running the contenders in alternating order within one session, so background noise on the machine hits all of them equally.">interleaving</Term>.
+   If the computer gets busy halfway through, it slows everyone down equally.
+2. **Many samples.** Every action runs 15 times, and we use the middle value, the <Term means="The middle value when all results are sorted. One unusually slow run can't drag it around the way it would an average.">median</Term>.
+3. **Check the result.** After every action, the test checks that the page shows exactly what it
+   should. A framework that skips work by rendering the wrong thing fails.
+4. **Compare to plain JavaScript.** We report each framework as a multiple of hand-written
+   JavaScript, so 1.00× means "as fast as doing it by hand" and 1.50× means "50% longer".
+
+## Where Naos stands
+
+<Figure
+  label="Benchmark results relative to vanilla JavaScript"
+  caption="Total time for each framework as a multiple of hand-written JavaScript; shorter is better. The striped bar shows Naos before round 1 of our performance work. Switch between both apps combined, the data table alone and the to-do app alone."
+>
+  <FrameworkBars />
+</Figure>
+
+Across the table and to-do tests, Naos is the fastest of the eight frameworks that ran both, and
+close to blockdom and ivi on the data table. Those two are libraries built specifically for fast lists;
+we only have table results for them.
+
+## The browser's share
+
+A good part of every measurement isn't framework code at all. The browser still has to work out
+styles, lay out the page and paint pixels, and that costs the same no matter who asked for the
+change.
+
+<Figure
+  label="Script time vs. browser work when creating 1,000 table rows"
+  caption="Each bar splits the time to create 1,000 table rows into the browser's own work (gray) and the script time of the framework and app (colored). The gray part is nearly the same for everyone. The differences between frameworks live in the colored part."
+>
+  <TimeSplitBars />
+</Figure>
+
+That's why we look at script time separately. It shows where a framework can still improve. For
+Naos, script time across all tests dropped by 79% in round 1.
+
+<Analogy title="a delivery">
+  A delivery takes as long as the drive plus the time to find the parcel in the warehouse. Every
+  courier drives the same road; the good ones find the parcel faster. Script time is the time in the
+  warehouse.
+</Analogy>
+
+## Before and after round 1
+
+<Figure
+  label="Naos before and after round 1 for six benchmark operations"
+  caption="Each pair of bars compares Naos before and after round 1 for one action, each on its own scale. The biggest gains came from fixing work that grew faster than the page did."
+>
+  <BeforeAfterBars />
+</Figure>
+
+## What these numbers don't tell you
+
+- **Your app isn't a benchmark.** Real apps spend time on network, data and images. Framework
+  speed matters most on big lists, dashboards and slower phones.
+- **One machine, one browser.** These runs used desktop Chromium. Other browsers and devices
+  will give different absolute numbers.
+- **The machine was busy.** Our latest runs happened while other heavy jobs were running.
+  Interleaving keeps the comparison fair, but absolute milliseconds came out higher than usual,
+  especially for the to-do app. We'll rerun on a quiet machine before quoting milliseconds
+  anywhere else.
+- **Naos is a v0.1 prerelease.** The other frameworks are mature projects with years of
+  real-world use.
+
+<Curious title="For the curious: run it yourself">
+
+The benchmark harness lives in
+[`benchmarks/`](https://github.com/sebastian-software/naos-ui/tree/main/benchmarks) in the Naos
+repository. To compare two builds of Naos:
+
+```sh
+pnpm bench:build --label my-change
+NAOS_BENCH_SLOTS=2 pnpm bench --quick --framework naos \
+  --variant base=benchmarks/dist/baseline \
+  --variant exp=benchmarks/dist/my-change
+```
+
+Add `--interleave` to compare frameworks. The noise for a single action is about 4%, so smaller
+differences don't mean much on their own. A shift of more than 1.5% in the <Term means="The geometric mean: an average of ratios that treats a 2× speedup on a short test the same as a 2× speedup on a long one.">geometric mean</Term>
+across all actions is real.
+
+The numbers on these pages come from one interleaved run with 15 samples per action, stored in
+the docs as a snapshot. Next steps and open gaps are tracked in
+[issue 242](https://github.com/sebastian-software/naos-ui/issues/242).
+
+</Curious>
+
+<NextPages current="measuring" />

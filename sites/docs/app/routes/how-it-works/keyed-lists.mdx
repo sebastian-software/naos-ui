@@ -1,0 +1,101 @@
+---
+title: Lists that only move what changed
+description: How Naos updates lists by key, moves the fewest rows possible, and keeps each row's state.
+order: 3
+---
+
+import {
+  Analogy,
+  Curious,
+  Figure,
+  KeyedList,
+  Metric,
+  Metrics,
+  NextPages,
+  Takeaway,
+  Term,
+} from "../../components/explainers"
+
+# Lists that only move what changed
+
+<Takeaway>
+  When you reorder a list, Naos moves exactly the rows that changed places, and every row keeps its
+  own state while it moves.
+</Takeaway>
+
+Lists are where UI frameworks work hardest: tables, feeds, to-do lists, search results. Rows get
+added, removed, sorted and filtered all the time. There are two basic ways to update a list
+after a change.
+
+**By position.** Row 1 shows whatever is first now, row 2 whatever is second, and so on. It's
+simple, but when items move around, rows get new text, and anything attached to a row, like a ticked checkbox, a text field with focus or a running animation, stays at the
+old position and suddenly belongs to the wrong item.
+
+**By key.** Every item has a <Term means="A stable ID for each list item, such as a database ID. It lets the framework recognize the same item after the list changes.">key</Term>.
+The framework keeps one row per key and moves that row when its item moves. Lists in Naos,
+written with `<For>` or `.map()`, always use keys.
+
+## Try it
+
+<Figure
+  label="A list updated by position and by key"
+  caption="Banana starts ticked on both sides. Swap the 2nd and 7th row: by position, the tick stays on the second slot and now marks the wrong fruit, and every changed slot gets rewritten. By key, Naos moves just two rows and the tick travels with Banana."
+>
+  <KeyedList />
+</Figure>
+
+## Moving as little as possible
+
+Knowing which row is which is half the job. The other half is moving as few rows as possible,
+because every move makes the browser do layout work again.
+
+Naos looks at the old order of the rows that are still there and finds the longest run that's
+already in the right order. Those rows stay put. Everything else moves. For a swap of two rows in
+a list of 1,000, that's two moves, not 998.
+
+<Analogy title="a bookshelf">
+  If someone swaps two books on a shelf, you don't take all the books down and put them back. You
+  notice the other books are still in order and swap just those two back.
+</Analogy>
+
+Round 1 of our performance work added a few more rules:
+
+- **Build each row once.** A new row is copied from a prepared template, and its click handlers
+  are attached once, when the row is created, not on every update.
+- **Skip rows that didn't change.** If a row's item is the same as before, Naos doesn't look
+  inside it at all.
+- **Move without resetting.** Where the browser supports it, Naos moves rows with the new
+  `moveBefore()` DOM method, so focus, text selection and running animations survive the move.
+
+<Metrics>
+  <Metric value="5.8×" label="faster row swap" detail="table/swap, 24.9 → 4.3 ms" />
+  <Metric value="3.8×" label="faster row removal" detail="table/remove, 25.5 → 6.6 ms" />
+  <Metric value="4.2×" label="faster to-do completion" detail="todomvc/complete100-stepped" />
+</Metrics>
+
+<Curious>
+
+The "longest run already in order" is the
+[longest increasing subsequence](https://en.wikipedia.org/wiki/Longest_increasing_subsequence)
+of the rows' old positions. It can be found in _O(n log n)_ time, and many fast frameworks use
+the same idea. Before that, Naos trims rows that didn't move at the start and end of the list,
+so common cases like appending or removing one row never get that far.
+
+In your component, a keyed list looks like this:
+
+```tsx
+<For each={todos()}>
+  {(todo) => (
+    <li key={todo.id} class={todo.done ? "done" : ""}>
+      {todo.title}
+    </li>
+  )}
+</For>
+```
+
+A list that is the only child of an element, like the rows of a `<tbody>`, renders its rows
+directly into that element, with no wrapper in between.
+
+</Curious>
+
+<NextPages current="keyed-lists" />

@@ -1,0 +1,80 @@
+---
+title: Web Components and Shadow DOM
+description: What the browser gives Naos for free, and how server-rendered HTML becomes interactive without being rebuilt.
+order: 6
+---
+
+import {
+  Analogy,
+  Curious,
+  Figure,
+  HydrationSteps,
+  NextPages,
+  ShadowLayers,
+  Takeaway,
+  Term,
+} from "../../components/explainers"
+
+# Web Components and Shadow DOM
+
+<Takeaway>
+  Naos builds on features every modern browser already has, so a Naos component is a real HTML
+  element that works anywhere and keeps its styles to itself.
+</Takeaway>
+
+Most frameworks bring their own idea of what a component is. Naos uses the browser's own: <Term means="A browser standard for defining new HTML tags with their own behavior, such as <naos-counter>.">Custom Elements</Term>
+for the component itself and <Term means="A hidden, private DOM tree attached to an element. Styles and IDs inside it don't clash with the rest of the page.">Shadow DOM</Term>
+for its insides. That has two big benefits. A Naos component works in any page, with React, Vue,
+plain HTML or nothing at all. And the browser enforces the boundary between the component and
+the page, so the framework doesn't have to.
+
+## Four layers, one element
+
+<Figure
+  label="The layers of a Naos component"
+  caption="A Naos component seen in layers: the page, the element's own tag, its private shadow root, and the generated markup and styles inside. Pull the layers apart to read what each one does, then add a page-wide style and see which button it reaches."
+>
+  <ShadowLayers />
+</Figure>
+
+<Analogy title="an apartment building">
+  The page is the building, and each component is an apartment with its own front door. You can
+  repaint the hallway as much as you like; the inside of each apartment stays as its owner set it
+  up. If the owner wants guests to change something, they leave a specific door open: in Naos,
+  that's the `part` attribute.
+</Analogy>
+
+## From server HTML to an interactive page
+
+Naos can also render components on the server. The browser then gets finished HTML, shadow
+roots included, thanks to <Term means="A way to write a shadow root directly in HTML, so the browser can show a component before any JavaScript has loaded.">Declarative Shadow DOM</Term>.
+Visitors see the page right away. When the JavaScript arrives, Naos <Term means="Making server-rendered HTML interactive by attaching code to it, instead of building it again.">hydrates</Term>
+it: it attaches to what's already there instead of building it again.
+
+<Figure
+  label="Three steps from server HTML to an interactive component"
+  caption="1: the HTML arrives and is painted immediately. 2: the component's JavaScript loads and the browser upgrades the element without changing what's on screen. 3: Naos finds a few marked nodes, keeps references to them and attaches event handlers."
+>
+  <HydrationSteps />
+</Figure>
+
+<Curious>
+
+In server-rendered HTML, the nodes Naos needs carry markers like `data-naos-node="node0"`. During
+hydration, the generated class looks those up once and keeps references to them:
+
+```js
+#hydrate() {
+  this.#node0 = this.#requiredHydrationElement("node0")
+  this.#text0 = this.#requiredHydrationText("text0")
+  this.#installEventListeners()
+}
+```
+
+If the HTML doesn't match what the component expects, development builds throw a clear
+hydration error. Production builds quietly fall back to building the component from scratch, so
+the page still works.
+
+</Curious>
+
+<NextPages current="web-components" />

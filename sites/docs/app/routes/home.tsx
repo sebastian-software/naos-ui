@@ -380,6 +380,16 @@ export default function HomePage() {
               </li>
             ))}
           </ol>
+          <p className="naos-pipeline-more">
+            <a
+              className="naos-btn"
+              data-variant="secondary"
+              href={withBase("how-it-works/overview")}
+            >
+              See how Naos works, step by step
+              <ArrowRight size={17} aria-hidden="true" />
+            </a>
+          </p>
         </div>
       </section>
 

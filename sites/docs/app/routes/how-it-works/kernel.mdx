@@ -1,0 +1,90 @@
+---
+title: Doing less work you can't see
+description: The small shared runtime behind every Naos component, and the hidden costs it avoids.
+order: 5
+---
+
+import {
+  Analogy,
+  Curious,
+  Figure,
+  HostIdScan,
+  Metric,
+  Metrics,
+  NextPages,
+  Takeaway,
+  Term,
+} from "../../components/explainers"
+
+# Doing less work you can't see
+
+<Takeaway>
+  The fastest code is code that never runs, so the Naos kernel only creates what a component really
+  uses, and only when it uses it.
+</Takeaway>
+
+Every Naos component shares a small runtime called the <Term means="The small piece of shared code that every generated Naos component uses for scheduling updates, events and cleanup.">kernel</Term>.
+It schedules updates, wires up event handlers and cleans up when a component leaves the page.
+The kernel runs for every single component, so any cost in it gets multiplied: a page with a
+data table can easily hold 10,000 components.
+
+Some of that cost was hidden. Nobody sees it on screen, but it shows up in a profiler, and it
+grows with every component. Round 1 of our performance work removed the biggest pieces.
+
+## The biggest one: asking everyone for a number
+
+Every component needs a short ID that's unique among its siblings. The old kernel worked it
+out by looking at every sibling already on the page and counting. The first component asks
+nobody, the second asks one, the third asks two, and so on. That sounds harmless, but the total
+grows with the square of the number of components.
+
+<Figure
+  label="Finding an ID by asking every sibling vs. taking the next number"
+  caption="Each line is one question. Add components and watch the left side fill up: every newcomer asks everyone already there. On the right, each newcomer takes the next number from a counter, one step each. The table shows what that means at real page sizes."
+>
+  <HostIdScan />
+</Figure>
+
+<Analogy title="a waiting room">
+  Imagine a waiting room where each new patient asks everyone already sitting there for their number
+  before picking one. With five people that's fine. With a thousand, the room does nothing but ask
+  questions. A ticket machine at the door solves it: one ticket per person, no questions.
+</Analogy>
+
+Naos now hands out IDs from a counter, and only when a component actually needs one.
+
+<Metrics>
+  <Metric
+    value="7.9×"
+    label="faster to create 10,000 rows of components"
+    detail="3.15 s → 0.40 s"
+  />
+  <Metric value="4×" label="faster to mount 10,000 components" detail="1.27 s → 0.32 s" />
+</Metrics>
+
+## Smaller savings that add up
+
+- **Create on demand.** A component that never cancels anything doesn't need the machinery for
+  cancelling. The kernel now creates helpers like timers, cleanup lists and abort controllers the
+  first time they're used, not up front.
+- **Reuse instead of rebuilding.** When the kernel cancels pending work, the browser wants a
+  reason object. Building a fresh one each time cost about 2.7 µs and 1.6 KB of memory. All
+  cancellations now share one.
+- **Attach listeners once.** Event handlers in list rows are attached when the row is created and
+  then left alone, instead of being removed and attached again on every update.
+
+<Curious>
+
+The old ID lookup ran `root.querySelectorAll(localName)` followed by `indexOf` on the first
+connect of each component, so creating _n_ sibling components did about _n²/2_ steps of work.
+In a profile of creating 1,000 table rows with components, `querySelectorAll` alone took 24% of
+the time. Creating 10,000 rows took 45 times as long as creating 1,000.
+
+The shared cancellation reason is one `DOMException` with the name `AbortError`. Code that
+checks `signal.reason.name === "AbortError"` still works. Code that compares two reasons by
+identity will now see the same object. That change is one of the behavior notes
+[tracked here](https://github.com/sebastian-software/naos-ui/issues/233).
+
+</Curious>
+
+<NextPages current="kernel" />
