@@ -110,6 +110,11 @@ export type KernelSpec = {
   shadow?: boolean
   /** Whether the compiler found a declarative shadow root before construction. */
   usesDeclarativeRoot?: boolean
+  /**
+   * `false` when the compiler proved that the component cannot read `host().id`,
+   * so connecting skips the root-local order lookup. Absent means "derive the id".
+   */
+  hostId?: boolean
   defaults?: Record<string, unknown>
   props?: Record<string, PropSpec>
   attrs?: Record<string, { prop: string; parse(value: string | null): unknown }>
@@ -137,20 +142,26 @@ export type Kernel = {
   dirty: Set<string>
   needsFullUpdate: boolean
   flushScheduled: boolean
+  /** The microtask callback of `scheduleFlush()`, created once per instance. */
+  flushTask?: () => void
   props: Record<string, unknown>
   state: Record<string, unknown>
   /** Component-owned nodes and caches, keyed by compiler-stable field names. */
-  nodes: Record<string, unknown>
-  refs: Record<string, Element | null>
-  computed: Map<string, unknown>
+  nodes?: Record<string, unknown>
+  refs?: Record<string, Element | null>
+  /** Computed-value cache, created on the first computed read. */
+  computed: Map<string, unknown> | null
   hostId: string
-  lifecycleAbort: AbortController
-  updateAbort: AbortController
-  pendingUpdateResolvers: Array<(signal: AbortSignal) => void>
-  queuedHostTasks: Array<() => void>
-  eventAbortControllers: Set<AbortController>
+  /** Created on the first `host().signal` (or other lifecycle-signal) request. */
+  lifecycleAbort: AbortController | null
+  /** Created only when a `host().update()` promise needs an update-scoped signal. */
+  updateAbort: AbortController | null
+  pendingUpdateResolvers: Array<(signal: AbortSignal) => void> | null
+  queuedHostTasks: Array<() => void> | null
+  /** Controllers of listener invocations whose handler takes the invocation signal. */
+  eventAbortControllers: Set<AbortController> | null
   effectsConnected: boolean
-  effectCleanups: Cleanup[]
+  effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
   /** Runtime-owned keyed row bindings, indexed by selector/key tokens. */
@@ -175,8 +186,22 @@ type KeyedRegistry = Map<string, Map<object, Map<string, () => void>>>
 
 let registrationWarningEmitted = false
 
-/** Creates the complete per-instance state record. */
-export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
+/**
+ * Creates the per-instance state record.
+ *
+ * `spec` is usually one static object per generated class. Generated
+ * constructors pass their own prop and state records so the kernel does not
+ * allocate copies that would be replaced immediately; `usesDeclarativeRoot`
+ * overrides the spec for constructors that attach their own shadow root.
+ * Signals, controllers, caches and queues are created on first use.
+ */
+export function createKernel(
+  element: HTMLElement,
+  spec: KernelSpec,
+  props?: Record<string, unknown>,
+  state?: Record<string, unknown>,
+  usesDeclarativeRoot?: boolean,
+): Kernel {
   const existingRoot = element.shadowRoot
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
@@ -185,27 +210,48 @@ export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
     element,
     spec,
     root,
-    usesDeclarativeRoot: spec.usesDeclarativeRoot ?? Boolean(existingRoot),
+    usesDeclarativeRoot: usesDeclarativeRoot ?? spec.usesDeclarativeRoot ?? Boolean(existingRoot),
     mounted: false,
     dirty: new Set(),
     needsFullUpdate: true,
     flushScheduled: false,
-    props: { ...spec.defaults },
-    state: {},
-    nodes: {},
-    refs: {},
-    computed: new Map(),
+    props: props ?? { ...spec.defaults },
+    state: state ?? {},
+    computed: null,
     hostId: "",
-    lifecycleAbort: new AbortController(),
-    updateAbort: new AbortController(),
-    pendingUpdateResolvers: [],
-    queuedHostTasks: [],
-    eventAbortControllers: new Set(),
+    lifecycleAbort: null,
+    updateAbort: null,
+    pendingUpdateResolvers: null,
+    queuedHostTasks: null,
+    eventAbortControllers: null,
     effectsConnected: false,
-    effectCleanups: [],
+    effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
   }
+}
+
+let sharedAbortReason: unknown
+
+/**
+ * One `AbortError` reason for every kernel-owned abort. `abort()` without a
+ * reason builds a fresh `DOMException` with a captured stack, which costs more
+ * than the rest of an update; the shared reason keeps `signal.reason` an
+ * `AbortError` (what `fetch()` and other consumers check) at a fraction of that.
+ */
+function abortReason(): unknown {
+  if (sharedAbortReason === undefined) {
+    sharedAbortReason =
+      typeof DOMException === "function"
+        ? new DOMException("signal is aborted without reason", "AbortError")
+        : Object.assign(new Error("signal is aborted without reason"), { name: "AbortError" })
+  }
+  return sharedAbortReason
+}
+
+/** Returns the signal aborted on the next disconnect, creating it on first request. */
+export function lifecycleSignal(kernel: Kernel): AbortSignal {
+  return (kernel.lifecycleAbort ??= new AbortController()).signal
 }
 
 /** Defines compiler-described props without adding a base-class API surface. */
@@ -285,7 +331,7 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
   if (!kernel.mounted) {
-    ensureHostId(kernel)
+    if (kernel.spec.hostId !== false) ensureHostId(kernel)
     prepareDom(kernel)
     kernel.mounted = true
   } else {
@@ -293,12 +339,15 @@ export function connect(kernel: Kernel): void {
   }
 
   kernel.effectsConnected = true
-  const signal = kernel.lifecycleAbort.signal
-  for (const enhance of kernel.formEnhancements ?? []) {
-    if (signal.aborted) break
-    const cleanup = enhance()
-    if (signal.aborted) cleanup()
-    else signal.addEventListener("abort", cleanup, { once: true })
+  const enhancements = kernel.formEnhancements
+  if (enhancements) {
+    const signal = lifecycleSignal(kernel)
+    for (const enhance of enhancements) {
+      if (signal.aborted) break
+      const cleanup = enhance()
+      if (signal.aborted) cleanup()
+      else signal.addEventListener("abort", cleanup, { once: true })
+    }
   }
   kernel.spec.connected?.(kernel)
   flushSync(kernel)
@@ -315,24 +364,33 @@ export function disconnect(kernel: Kernel): void {
   kernel.effectsConnected = false
   kernel.flushScheduled = false
   kernel.spec.disconnected?.(kernel)
-  abortEventHandlers(kernel)
-  kernel.lifecycleAbort.abort()
-  abortHostUpdateScope(kernel)
-  cleanupEffects(kernel)
-  kernel.lifecycleAbort = new AbortController()
+  if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+  const cleanups = kernel.effectCleanups
+  // Effect cleanups observe an aborted `host().signal`, so they need the
+  // controller even when no signal was requested while connected.
+  const lifecycle = cleanups
+    ? (kernel.lifecycleAbort ??= new AbortController())
+    : kernel.lifecycleAbort
+  lifecycle?.abort(abortReason())
+  if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
+    abortHostUpdateScope(kernel)
+  }
+  if (cleanups) cleanupEffects(kernel)
+  // The next connection's signal is created when it is first requested.
+  kernel.lifecycleAbort = null
 }
 
 /** Marks a compiler source as dirty and invalidates computed values. */
 export function markDirty(kernel: Kernel, source: string): void {
   kernel.dirty.add(source)
-  kernel.computed.clear()
+  kernel.computed?.clear()
 }
 
 /** Forces the next update pass to visit every generated binding. */
 export function markAllDirty(kernel: Kernel): void {
   kernel.needsFullUpdate = true
   kernel.dirty.clear()
-  kernel.computed.clear()
+  kernel.computed?.clear()
 }
 
 /** Schedules a coalesced microtask flush. */
@@ -340,11 +398,13 @@ export function scheduleFlush(kernel: Kernel): void {
   if (kernel.flushScheduled) return
 
   kernel.flushScheduled = true
-  scheduleNaosUpdate(() => {
-    if (!kernel.flushScheduled) return
-    kernel.flushScheduled = false
-    flush(kernel)
-  })
+  scheduleNaosUpdate(
+    (kernel.flushTask ??= () => {
+      if (!kernel.flushScheduled) return
+      kernel.flushScheduled = false
+      flush(kernel)
+    }),
+  )
 }
 
 /** Flushes pending work synchronously, cancelling a scheduled turn if present. */
@@ -359,11 +419,11 @@ export function flush(kernel: Kernel): void {
 
   let flushError: unknown
   let didFail = false
-  beginHostUpdateScope(kernel)
+  if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
     const dirty = consumeDirtySources(kernel)
-    kernel.computed.clear()
+    kernel.computed?.clear()
     kernel.spec.update?.(kernel, dirty)
     runKeyedBindings(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
@@ -375,7 +435,7 @@ export function flush(kernel: Kernel): void {
     didFail = true
     markAllDirty(kernel)
   } finally {
-    finishHostUpdateScope(kernel)
+    if (kernel.pendingUpdateResolvers || kernel.queuedHostTasks) finishHostUpdateScope(kernel)
   }
 
   if (didFail) reportError(kernel, flushError)
@@ -413,10 +473,11 @@ export function computedAccessor<Value>(
   compute: () => Value,
 ): () => Value {
   return () => {
-    if (!kernel.computed.has(name)) {
-      kernel.computed.set(name, compute())
+    const cache = (kernel.computed ??= new Map())
+    if (!cache.has(name)) {
+      cache.set(name, compute())
     }
-    return kernel.computed.get(name) as Value
+    return cache.get(name) as Value
   }
 }
 
@@ -445,50 +506,64 @@ export function hostApi(kernel: Kernel): () => {
     element: kernel.element,
     root: kernel.root,
     props: kernel.props,
-    signal: kernel.lifecycleAbort.signal,
+    signal: lifecycleSignal(kernel),
     update: () =>
       new Promise((resolve) => {
-        kernel.pendingUpdateResolvers.push(resolve)
+        ;(kernel.pendingUpdateResolvers ??= []).push(resolve)
         markAllDirty(kernel)
         scheduleFlush(kernel)
       }),
     queueTask: (task) => {
-      kernel.queuedHostTasks.push(task)
+      ;(kernel.queuedHostTasks ??= []).push(task)
       scheduleFlush(kernel)
     },
     flushSync: () => flushSync(kernel),
   })
 }
 
-/** Installs a component listener with an abort signal scoped to its latest run. */
+/**
+ * Installs a component listener.
+ *
+ * A handler declaring a second parameter receives an abort signal scoped to its
+ * latest run: it aborts on the next run of the same listener, on disposal and
+ * when the host disconnects. The compiler emits one-parameter handlers when the
+ * authored handler cannot observe that signal; those are installed as plain
+ * listeners without per-dispatch controllers.
+ */
 export function listen(
   kernel: Kernel,
   node: EventTarget,
   type: string,
-  handler: (event: Event, signal: AbortSignal) => void,
+  handler: ((event: Event) => void) | ((event: Event, signal: AbortSignal) => void),
   options?: AddEventListenerOptions | boolean,
 ): () => void {
+  const capture = typeof options === "boolean" ? options : options?.capture
+  if (handler.length < 2) {
+    const plain = handler as (event: Event) => void
+    node.addEventListener(type, plain, options)
+    return () => node.removeEventListener(type, plain, capture)
+  }
+
   let controller: AbortController | undefined
+  const abortCurrent = () => {
+    const current = controller
+    if (!current) return
+    controller = undefined
+    kernel.eventAbortControllers?.delete(current)
+    current.abort(abortReason())
+  }
   const listener = (event: Event) => {
-    controller?.abort()
+    abortCurrent()
     const nextController = new AbortController()
     controller = nextController
-    kernel.eventAbortControllers.add(nextController)
-    const signal = nextController.signal
-    signal.addEventListener("abort", () => kernel.eventAbortControllers.delete(nextController), {
-      once: true,
-    })
-    handler(event, signal)
+    ;(kernel.eventAbortControllers ??= new Set()).add(nextController)
+    handler(event, nextController.signal)
   }
   node.addEventListener(type, listener, options)
 
   return () => {
-    controller?.abort()
-    node.removeEventListener(
-      type,
-      listener,
-      typeof options === "boolean" ? options : options?.capture,
-    )
+    abortCurrent()
+    node.removeEventListener(type, listener, capture)
   }
 }
 
@@ -501,10 +576,10 @@ export function runEffect(
   body: () => Cleanup,
 ): void {
   if (!shouldUpdate(dependencies, dirty)) return
-  cleanupEffect(kernel, index)
+  if (kernel.effectCleanups) cleanupEffect(kernel, index)
   const cleanup = body()
   if (typeof cleanup === "function") {
-    kernel.effectCleanups[index] = cleanup
+    ;(kernel.effectCleanups ??= [])[index] = cleanup
   }
 }
 
@@ -797,7 +872,7 @@ export function createRowRef<T extends Element>(kernel: Kernel, node: T) {
     release()
     // A previous cleanup can disconnect the host or install another binding.
     if (active || !kernel.effectsConnected) return
-    const binding: Binding = { callback, signal: kernel.lifecycleAbort.signal }
+    const binding: Binding = { callback, signal: lifecycleSignal(kernel) }
     active = binding
     binding.signal.addEventListener("abort", release, { once: true })
     try {
@@ -1018,53 +1093,69 @@ function consumeDirtySources(kernel: Kernel): DirtySources {
   return dirty
 }
 
+/** Aborts the previous pass's update signal; the next one is created on request. */
 function beginHostUpdateScope(kernel: Kernel): void {
-  kernel.updateAbort.abort()
-  kernel.updateAbort = new AbortController()
+  const controller = kernel.updateAbort
+  kernel.updateAbort = null
+  controller?.abort(abortReason())
 }
 
 function finishHostUpdateScope(kernel: Kernel): void {
-  const signal = kernel.updateAbort.signal
   const resolvers = kernel.pendingUpdateResolvers
-  kernel.pendingUpdateResolvers = []
-  for (const resolve of resolvers) resolve(signal)
+  if (resolvers) {
+    kernel.pendingUpdateResolvers = null
+    const signal = (kernel.updateAbort ??= new AbortController()).signal
+    for (const resolve of resolvers) resolve(signal)
+  }
 
   const tasks = kernel.queuedHostTasks
-  kernel.queuedHostTasks = []
-  for (const task of tasks) {
-    try {
-      task()
-    } catch (error) {
-      reportError(kernel, error)
+  if (tasks) {
+    kernel.queuedHostTasks = null
+    for (const task of tasks) {
+      try {
+        task()
+      } catch (error) {
+        reportError(kernel, error)
+      }
     }
   }
 }
 
 function abortHostUpdateScope(kernel: Kernel): void {
-  kernel.updateAbort.abort()
-  const signal = kernel.updateAbort.signal
   const resolvers = kernel.pendingUpdateResolvers
-  kernel.pendingUpdateResolvers = []
-  for (const resolve of resolvers) resolve(signal)
-  kernel.queuedHostTasks = []
-  kernel.updateAbort = new AbortController()
+  kernel.pendingUpdateResolvers = null
+  kernel.queuedHostTasks = null
+  const controller = resolvers ? (kernel.updateAbort ??= new AbortController()) : kernel.updateAbort
+  kernel.updateAbort = null
+  if (!controller) return
+  controller.abort(abortReason())
+  if (resolvers) {
+    for (const resolve of resolvers) resolve(controller.signal)
+  }
 }
 
 function abortEventHandlers(kernel: Kernel): void {
-  for (const controller of Array.from(kernel.eventAbortControllers)) controller.abort()
-  kernel.eventAbortControllers.clear()
+  const controllers = kernel.eventAbortControllers
+  kernel.eventAbortControllers = null
+  if (!controllers) return
+  const reason = abortReason()
+  for (const controller of Array.from(controllers)) controller.abort(reason)
 }
 
 function cleanupEffects(kernel: Kernel): void {
-  for (let index = 0; index < kernel.effectCleanups.length; index += 1) {
+  const cleanups = kernel.effectCleanups
+  if (!cleanups) return
+  for (let index = 0; index < cleanups.length; index += 1) {
     cleanupEffect(kernel, index)
   }
 }
 
 function cleanupEffect(kernel: Kernel, index: number): void {
-  const cleanup = kernel.effectCleanups[index]
+  const cleanups = kernel.effectCleanups
+  if (!cleanups) return
+  const cleanup = cleanups[index]
   if (typeof cleanup === "function") cleanup()
-  kernel.effectCleanups[index] = undefined
+  cleanups[index] = undefined
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {
@@ -1085,13 +1176,19 @@ export function ensureHostId(kernel: Kernel): void {
     kernel.hostId = kernel.element.id
     return
   }
-  const root = kernel.element.getRootNode()
-  const siblings =
-    typeof (root as ParentNode).querySelectorAll === "function"
-      ? Array.from((root as ParentNode).querySelectorAll(kernel.element.localName))
-      : []
-  const index = siblings.indexOf(kernel.element)
-  kernel.hostId = `${kernel.element.localName}-${index < 0 ? 1 : index + 1}`
+  const element = kernel.element
+  const root = element.getRootNode()
+  let index = -1
+  if (typeof (root as ParentNode).querySelectorAll === "function") {
+    const siblings = (root as ParentNode).querySelectorAll(element.localName)
+    for (let position = 0; position < siblings.length; position += 1) {
+      if (siblings[position] === element) {
+        index = position
+        break
+      }
+    }
+  }
+  kernel.hostId = `${element.localName}-${index < 0 ? 1 : index + 1}`
 }
 
 function markKeyedSelectorsDirty(
