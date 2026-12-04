@@ -17,20 +17,23 @@ import {
   findHydrationMarker,
   flushSync,
   hostApi,
+  lifecycleSignal,
   listen,
   markAllDirty,
   prepareShadow,
   registerFormEnhancement,
   registerKeyedBinding,
   reconcileKeyed,
+  reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
   resolveTemplateHoles,
   runEffect,
   setAttr,
+  setStyleProp,
   shouldUpdate,
   stateAccessor,
-  unregisterKeyedBindings,
+  unregisterKeyedBinding,
 } from "./internal.js"
 
 class FakeElement extends EventTarget {
@@ -356,10 +359,10 @@ describe("shared runtime kernel", () => {
     const element = new FakeElement()
     const instanceKernel = kernel()
     instanceKernel.element = element as unknown as HTMLElement
-    instanceKernel.lifecycleAbort.signal.addEventListener("abort", () => {
+    lifecycleSignal(instanceKernel).addEventListener("abort", () => {
       element.setAttribute("data-effect", "aborted")
     })
-    instanceKernel.effectCleanups.push(() => element.removeAttribute("data-effect"))
+    ;(instanceKernel.effectCleanups ??= []).push(() => element.removeAttribute("data-effect"))
 
     disconnect(instanceKernel)
 
@@ -414,22 +417,94 @@ describe("shared runtime kernel", () => {
     instanceKernel.needsFullUpdate = false
     instanceKernel.state.selected = "a"
     const updates: string[] = []
-    const recordA = {}
-    const recordB = {}
-    registerKeyedBinding(instanceKernel, "isSelected", "a", recordA, "selected", () => {
+    const updateA = () => {
       updates.push("a")
-    })
-    registerKeyedBinding(instanceKernel, "isSelected", "b", recordB, "selected", () => {
+    }
+    const updateB = () => {
       updates.push("b")
-    })
+    }
+    const updateC = () => {
+      updates.push("c")
+    }
+    registerKeyedBinding(instanceKernel, "isSelected", "a", updateA)
+    registerKeyedBinding(instanceKernel, "isSelected", "b", updateB)
+    registerKeyedBinding(instanceKernel, "isSelected", "c", updateC)
 
     stateAccessor<string>(instanceKernel, "selected").set("b")
     flushSync(instanceKernel)
 
     expect(updates).toEqual(["a", "b"])
-    unregisterKeyedBindings(instanceKernel, recordA)
-    unregisterKeyedBindings(instanceKernel, recordB)
-    expect(instanceKernel.keyedBindings).toHaveLength(0)
+    expect(instanceKernel.keyedPending).toBeUndefined()
+    unregisterKeyedBinding(instanceKernel, "isSelected", "a", updateA)
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", updateB)
+    unregisterKeyedBinding(instanceKernel, "isSelected", "c", updateC)
+    expect(instanceKernel.keyedBindings.size).toBe(0)
+  })
+
+  it("keeps several keyed bindings per key and runs selector changes queued while rendering", () => {
+    const updates: string[] = []
+    const instanceKernel = kernel({
+      keyedSelectors: { selected: ["isSelected"] },
+      update: () => {
+        // A render that moves the selection queues its rows for the same flush.
+        if (instanceKernel.state.selected === "a") {
+          stateAccessor<string>(instanceKernel, "selected").set("b")
+        }
+      },
+    })
+    instanceKernel.mounted = true
+    instanceKernel.needsFullUpdate = true
+    instanceKernel.state.selected = "a"
+    const first = () => updates.push("b1")
+    const second = () => updates.push("b2")
+    registerKeyedBinding(instanceKernel, "isSelected", "b", first)
+    registerKeyedBinding(instanceKernel, "isSelected", "b", second)
+
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["b1", "b2"])
+
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", first)
+    stateAccessor<string>(instanceKernel, "selected").set("c")
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["b1", "b2", "b2"])
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", second)
+    expect(instanceKernel.keyedBindings.size).toBe(0)
+  })
+
+  it("matches selector keys by identity and keeps queued changes across a failed flush", () => {
+    const updates: string[] = []
+    let failing = true
+    const instanceKernel = kernel({
+      keyedSelectors: { selected: ["isSelected"] },
+      update: () => {
+        if (failing) throw new Error("render failure")
+      },
+    })
+    instanceKernel.mounted = true
+    instanceKernel.needsFullUpdate = false
+    const first = { id: 1 }
+    const twin = { id: 1 }
+    instanceKernel.state.selected = null
+    registerKeyedBinding(instanceKernel, "isSelected", first, () => updates.push("first"))
+    registerKeyedBinding(instanceKernel, "isSelected", twin, () => updates.push("twin"))
+    registerKeyedBinding(instanceKernel, "isSelected", Number.NaN, () => updates.push("nan"))
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+
+    stateAccessor<unknown>(instanceKernel, "selected").set(first)
+    flushSync(instanceKernel)
+    expect(reporter).toHaveBeenCalledOnce()
+    expect(updates).toEqual([])
+
+    // The next successful flush still runs the selector change queued before the failure.
+    failing = false
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["first"])
+
+    stateAccessor<unknown>(instanceKernel, "selected").set(Number.NaN)
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["first", "first", "nan"])
+    vi.unstubAllGlobals()
   })
 
   it("keeps host update scopes, queued tasks, and failures kernel-owned", async () => {
@@ -446,7 +521,7 @@ describe("shared runtime kernel", () => {
 
     flushSync(instanceKernel)
 
-    await expect(update).resolves.toBe(instanceKernel.updateAbort.signal)
+    await expect(update).resolves.toBe(instanceKernel.updateAbort?.signal)
     expect(task).toHaveBeenCalledOnce()
     expect(reporter).toHaveBeenCalledWith(expect.any(Error))
     vi.unstubAllGlobals()
@@ -469,6 +544,232 @@ describe("shared runtime kernel", () => {
     expect(signals[1]?.aborted).toBe(true)
     target.dispatchEvent(new Event("change"))
     expect(signals).toHaveLength(2)
+  })
+
+  it("installs one-parameter handlers without per-invocation controllers", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const handler = vi.fn((_event: Event) => undefined)
+    const dispose = listen(instanceKernel, target, "change", handler)
+
+    target.dispatchEvent(new Event("change"))
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(2)
+    expect(handler.mock.calls[0]).toHaveLength(1)
+    expect(instanceKernel.eventAbortControllers).toBeNull()
+
+    disconnect(instanceKernel)
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(3)
+    dispose()
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(3)
+  })
+
+  it("aborts the latest invocation signal on disconnect with an AbortError reason", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const signals: AbortSignal[] = []
+    listen(instanceKernel, target, "change", (_event, signal) => {
+      signals.push(signal)
+    })
+
+    target.dispatchEvent(new Event("change"))
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    target.dispatchEvent(new Event("change"))
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    disconnect(instanceKernel)
+
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+    const reason: unknown = signals[1]?.reason
+    expect(reason).toBeInstanceOf(DOMException)
+    expect((reason as DOMException).name).toBe("AbortError")
+    expect(instanceKernel.eventAbortControllers).toBeNull()
+  })
+
+  it("creates lifecycle and update controllers only when a signal is requested", async () => {
+    const update = vi.fn()
+    const instanceKernel = kernel({ update })
+    expect(instanceKernel.lifecycleAbort).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    connect(instanceKernel)
+    flushSync(instanceKernel)
+    disconnect(instanceKernel)
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(instanceKernel.lifecycleAbort).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    connect(instanceKernel)
+    const api = hostApi(instanceKernel)
+    const firstSignal = api().signal
+    expect(api().signal).toBe(firstSignal)
+    const updated = api().update()
+    flushSync(instanceKernel)
+    const updateSignal = await updated
+    expect(updateSignal.aborted).toBe(false)
+    flushSync(instanceKernel)
+    expect(updateSignal.aborted).toBe(true)
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    disconnect(instanceKernel)
+    expect(firstSignal.aborted).toBe(true)
+    expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+    const nextSignal = api().signal
+    expect(nextSignal).not.toBe(firstSignal)
+    expect(nextSignal.aborted).toBe(false)
+  })
+
+  it("resolves pending host updates with an aborted signal on disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const pending = hostApi(instanceKernel)().update()
+    disconnect(instanceKernel)
+
+    const signal = await pending
+    expect(signal.aborted).toBe(true)
+    expect(instanceKernel.pendingUpdateResolvers).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+  })
+
+  it("lets effect cleanups observe an aborted host signal on disconnect", () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const observed: boolean[] = []
+    runEffect(instanceKernel, 0, null, null, () => () => {
+      observed.push(hostApi(instanceKernel)().signal.aborted)
+    })
+
+    disconnect(instanceKernel)
+    expect(observed).toEqual([true])
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+  })
+
+  it("derives the host id on first connection unless the compiler proved it unread", () => {
+    const withId = kernel()
+    connect(withId)
+    expect(withId.hostId).toBe("x-kernel-1")
+    expect(hostApi(withId)().id).toBe("x-kernel-1")
+
+    const element = new FakeElement()
+    element.getRootNode = () => {
+      throw new Error("the root-local order must not be read")
+    }
+    const withoutId = createKernel(element as unknown as HTMLElement, {
+      shadow: false,
+      hostId: false,
+    })
+    connect(withoutId)
+    expect(withoutId.hostId).toBe("")
+  })
+
+  it("shares the element's prop and state records with the kernel", () => {
+    const props = { label: "a" }
+    const state = { count: 1 }
+    const instanceKernel = createKernel(
+      new FakeElement() as unknown as HTMLElement,
+      { shadow: false, defaults: { label: "" } },
+      props,
+      state,
+    )
+    expect(instanceKernel.props).toBe(props)
+    expect(instanceKernel.state).toBe(state)
+    expect(instanceKernel.computed).toBeNull()
+    expect(kernel({ defaults: { label: "x" } }).props).toEqual({ label: "x" })
+  })
+
+  it("aborts invocation signals on the next run and on disposal, also after a reconnect", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const signals: AbortSignal[] = []
+    const dispose = listen(instanceKernel, target, "change", (_event, signal) => {
+      signals.push(signal)
+    })
+
+    target.dispatchEvent(new Event("change"))
+    target.dispatchEvent(new Event("change"))
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false])
+
+    disconnect(instanceKernel)
+    connect(instanceKernel)
+    target.dispatchEvent(new Event("change"))
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false])
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+
+    dispose()
+    expect(signals[2]?.aborted).toBe(true)
+    expect(instanceKernel.eventAbortControllers?.size).toBe(0)
+    target.dispatchEvent(new Event("change"))
+    expect(signals).toHaveLength(3)
+  })
+
+  it("lets update-scope abort listeners observe an aborted host signal on disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const host = hostApi(instanceKernel)
+    const pending = host().update()
+    flushSync(instanceKernel)
+    const updateSignal = await pending
+    const observed: boolean[] = []
+    updateSignal.addEventListener("abort", () => {
+      observed.push(host().signal.aborted)
+    })
+
+    disconnect(instanceKernel)
+    expect(observed).toEqual([true])
+    expect(host().signal.aborted).toBe(false)
+  })
+
+  it("keeps the latest update signal live until the next pass or a disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const host = hostApi(instanceKernel)
+    const first = host().update()
+    const second = host().update()
+    flushSync(instanceKernel)
+    const [firstSignal, secondSignal] = await Promise.all([first, second])
+
+    expect(firstSignal).toBe(secondSignal)
+    expect(firstSignal.aborted).toBe(false)
+    disconnect(instanceKernel)
+    expect(firstSignal.aborted).toBe(true)
+    expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+  })
+
+  it("resolves updates and drops tasks queued while a pass disconnects its host", async () => {
+    let host!: ReturnType<typeof hostApi>
+    const order: string[] = []
+    const instanceKernel = kernel({
+      update: () => {
+        host().queueTask(() => order.push("task"))
+        disconnect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    const pending = host().update()
+    flushSync(instanceKernel)
+
+    const signal = await pending
+    expect(signal.aborted).toBe(true)
+    expect(order).toEqual([])
+    expect(instanceKernel.queuedHostTasks).toBeNull()
+  })
+
+  it("runs host tasks queued during an update pass in the same pass", () => {
+    let host!: ReturnType<typeof hostApi>
+    const order: string[] = []
+    const instanceKernel = kernel({
+      update: () => {
+        order.push("update")
+        if (order.length === 1) host().queueTask(() => order.push("task"))
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+
+    expect(order).toEqual(["update", "task"])
+    expect(instanceKernel.queuedHostTasks).toBeNull()
   })
 
   it("runs dependency-gated effects and replaces their cleanup", () => {
@@ -576,6 +877,40 @@ describe("shared runtime kernel", () => {
     expect(listener).toHaveBeenCalledOnce()
   })
 
+  it("applies static-key style properties only when their value changes", () => {
+    const element = new FakeStyledElement()
+    const target = element as unknown as HTMLElement
+    const setProperty = vi.spyOn(element.style, "setProperty")
+    const removeProperty = vi.spyOn(element.style, "removeProperty")
+    const style = element.style as unknown as { opacity?: string }
+
+    // An unset property that stays unset is never touched.
+    let tone = setStyleProp(target, "--tone", null, null)
+    let opacity = setStyleProp(target, "opacity", false, null)
+    expect(tone).toBeNull()
+    expect(opacity).toBeNull()
+    expect(removeProperty).not.toHaveBeenCalled()
+    expect(style.opacity).toBeUndefined()
+
+    tone = setStyleProp(target, "--tone", 3, tone)
+    opacity = setStyleProp(target, "opacity", "0.5", opacity)
+    expect(tone).toBe("3")
+    expect(element.style.values.get("--tone")).toBe("3")
+    expect(style.opacity).toBe("0.5")
+
+    // Equal values (after string conversion) skip the DOM write.
+    tone = setStyleProp(target, "--tone", "3", tone)
+    expect(setProperty).toHaveBeenCalledOnce()
+
+    tone = setStyleProp(target, "--tone", undefined, tone)
+    opacity = setStyleProp(target, "opacity", false, opacity)
+    expect(tone).toBeNull()
+    expect(opacity).toBeNull()
+    expect(element.style.values.has("--tone")).toBe(false)
+    expect(removeProperty).toHaveBeenCalledOnce()
+    expect(style.opacity).toBe("")
+  })
+
   it("normalizes compound DOM events from JSX spreads", () => {
     const compoundEvents: ReadonlyArray<readonly [propName: string, eventName: string]> = [
       ["onMouseDown", "mousedown"],
@@ -666,5 +1001,211 @@ describe("shared runtime kernel", () => {
     expect([...next.keys()]).toEqual(["b", "c"])
     expect(disposed).toEqual(["a"])
     expect(children).toHaveLength(2)
+  })
+})
+
+class FakeListNode {
+  parent: FakeListContainer | null = null
+
+  constructor(readonly name: string) {}
+
+  get nextSibling(): FakeListNode | null {
+    const siblings = this.parent?.children ?? []
+    return siblings[siblings.indexOf(this) + 1] ?? null
+  }
+}
+
+/** A list container that records every DOM operation the reconciler performs. */
+class FakeListContainer {
+  children: FakeListNode[] = []
+  operations: string[] = []
+  isConnected = true
+  moveBefore?: (node: FakeListNode, reference: FakeListNode | null) => void
+
+  constructor(movable: boolean) {
+    if (movable) {
+      this.moveBefore = (node, reference) => {
+        if (!this.children.includes(node)) throw new Error("moveBefore needs a child")
+        this.operations.push(`move ${node.name}`)
+        this.place(node, reference)
+      }
+    }
+  }
+
+  get firstChild(): FakeListNode | null {
+    return this.children[0] ?? null
+  }
+
+  get lastChild(): FakeListNode | null {
+    return this.children.at(-1) ?? null
+  }
+
+  set textContent(_value: string) {
+    this.operations.push("clear")
+    this.children = []
+  }
+
+  insertBefore(node: FakeListNode, reference: FakeListNode | null): void {
+    this.operations.push(`${this.children.includes(node) ? "reinsert" : "insert"} ${node.name}`)
+    this.place(node, reference)
+  }
+
+  removeChild(node: FakeListNode): void {
+    this.operations.push(`remove ${node.name}`)
+    this.children.splice(this.children.indexOf(node), 1)
+  }
+
+  private place(node: FakeListNode, reference: FakeListNode | null): void {
+    const existing = this.children.indexOf(node)
+    if (existing >= 0) this.children.splice(existing, 1)
+    const index = reference ? this.children.indexOf(reference) : this.children.length
+    if (index < 0) throw new Error("reference is not a child")
+    this.children.splice(index, 0, node)
+    node.parent = this
+  }
+}
+
+describe("reconcileKeyedNodes", () => {
+  function setup(count: number, movable = true) {
+    const container = new FakeListContainer(movable)
+    const nodes = Array.from({ length: count }, (_, index) => new FakeListNode(`n${index}`))
+    container.children = nodes.slice()
+    for (const node of nodes) node.parent = container
+    return { container, nodes }
+  }
+
+  function reconcile(
+    container: FakeListContainer,
+    next: FakeListNode[],
+    previous: FakeListNode[] | undefined,
+    retained?: number,
+  ): void {
+    reconcileKeyedNodes(
+      container as unknown as Node,
+      next as unknown as Node[],
+      previous as unknown as Node[] | undefined,
+      retained,
+    )
+  }
+
+  it("swaps two rows with two moves", () => {
+    const { container, nodes } = setup(1000)
+    const next = nodes.slice()
+    next[1] = nodes[998]!
+    next[998] = nodes[1]!
+
+    reconcile(container, next, nodes)
+
+    expect(container.children).toEqual(next)
+    expect(container.operations).toEqual(["move n1", "move n998"])
+  })
+
+  it("removes one row with one removal and no moves", () => {
+    const { container, nodes } = setup(1000)
+    const next = nodes.filter((_, index) => index !== 500)
+
+    reconcile(container, next, nodes)
+
+    expect(container.children).toEqual(next)
+    expect(container.operations).toEqual(["remove n500"])
+  })
+
+  it("appends with one insertion per new row and clears with one container operation", () => {
+    const { container, nodes } = setup(0)
+    const first = Array.from({ length: 5 }, (_, index) => new FakeListNode(`a${index}`))
+    reconcile(container, first, nodes)
+    expect(container.operations).toEqual([
+      "insert a0",
+      "insert a1",
+      "insert a2",
+      "insert a3",
+      "insert a4",
+    ])
+    container.operations = []
+
+    const more = [...first, new FakeListNode("b0"), new FakeListNode("b1")]
+    reconcile(container, more, first)
+    expect(container.children).toEqual(more)
+
+    const replacement = [new FakeListNode("c0"), new FakeListNode("c1")]
+    reconcile(container, replacement, more, 0)
+    expect(container.children).toEqual(replacement)
+
+    reconcile(container, [], replacement)
+    expect(container.children).toEqual([])
+    expect(container.operations).toEqual([
+      "insert b0",
+      "insert b1",
+      "clear",
+      "insert c0",
+      "insert c1",
+      "clear",
+    ])
+  })
+
+  it("removes rows one by one when the container holds foreign nodes", () => {
+    const { container, nodes } = setup(3)
+    const foreign = new FakeListNode("foreign")
+    container.children.push(foreign)
+
+    reconcile(container, [], nodes)
+
+    expect(container.children).toEqual([foreign])
+    expect(container.operations).toEqual(["remove n0", "remove n1", "remove n2"])
+  })
+
+  it("falls back to insertBefore without moveBefore or a connected container", () => {
+    const plain = setup(4, false)
+    reconcile(plain.container, [plain.nodes[3]!, ...plain.nodes.slice(0, 3)], plain.nodes)
+    expect(plain.container.operations).toEqual(["reinsert n3"])
+
+    const detached = setup(4)
+    detached.container.isConnected = false
+    reconcile(
+      detached.container,
+      [detached.nodes[3]!, ...detached.nodes.slice(0, 3)],
+      detached.nodes,
+    )
+    expect(detached.container.operations).toEqual(["reinsert n3"])
+  })
+
+  it("walks the container when the previous order is unknown", () => {
+    const { container, nodes } = setup(3)
+    const fresh = new FakeListNode("fresh")
+
+    reconcile(container, [nodes[2]!, fresh], undefined)
+
+    expect(container.children).toEqual([nodes[2], fresh])
+  })
+
+  it("matches the next order for random edits and moves only retained rows", () => {
+    let seed = 7
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    for (let round = 0; round < 300; round += 1) {
+      const { container, nodes } = setup(Math.floor(random() * 30), random() < 0.5)
+      const next = nodes.filter(() => random() < 0.8)
+      for (let index = next.length - 1; index > 0; index -= 1) {
+        if (random() < 0.3) {
+          const other = Math.floor(random() * (index + 1))
+          ;[next[index], next[other]] = [next[other]!, next[index]!]
+        }
+      }
+      const inserted = Math.floor(random() * 4)
+      for (let index = 0; index < inserted; index += 1) {
+        next.splice(Math.floor(random() * (next.length + 1)), 0, new FakeListNode(`new${index}`))
+      }
+      const retained = next.filter((node) => nodes.includes(node)).length
+
+      reconcile(container, next, nodes, retained)
+
+      expect(container.children).toEqual(next)
+      const moves = container.operations.filter(
+        (operation) => operation.startsWith("move") || operation.startsWith("reinsert"),
+      )
+      expect(moves.length).toBeLessThanOrEqual(retained)
+    }
   })
 })

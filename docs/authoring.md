@@ -285,6 +285,18 @@ handling for the primitive kinds. String and number props synchronize as
 string attributes. Boolean props synchronize through attribute presence.
 Rich props stay off `observedAttributes` entirely.
 
+String, number, and boolean prop writes use `Object.is` equality on the
+converted value, like state writes. A property assignment or attribute change
+that leaves the value unchanged still reflects the attribute but does not
+schedule an update pass or rerun effects. Rich props update the element on
+every assignment, so assigning a mutated array or object again still renders
+it. A changed prop updates the element synchronously, in one pass.
+
+A parent component passes the props of a PascalCase child component as
+attributes. The parent skips attributes whose value did not change, and a
+child that receives several changed props during one parent update pass
+renders once, at the end of that pass and before the parent's effects run.
+
 ## State
 
 State values are local to the generated element instance. `state()` is the
@@ -442,7 +454,11 @@ effect(() => {
 
 Moving a live host with DOM APIs or a keyed-list reconciliation may produce a
 disconnect/reconnect pair. The same connection-scoped rules apply: cleanup
-runs before the move completes and setup runs after reconnection. Moving a host
+runs before the move completes and setup runs after reconnection. Keyed lists
+move rows with `Element.moveBefore()` where the browser supports it. A
+component without connection-scoped work (no effects, lifecycle callbacks,
+`host()` helpers, form controls, row refs, or handlers that read their abort
+signal) stays connected through such a move. Moving a host
 between documents also preserves its state; Naos does not currently expose an
 authoring-level `adoptedCallback`, and connection setup resumes when the host is
 inserted into its destination document.

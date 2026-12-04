@@ -1,0 +1,72 @@
+/* TodoMVC row content (checkbox, label, destroy button). */
+:host {
+  display: block;
+}
+
+.view {
+  position: relative;
+}
+
+.toggle {
+  appearance: none;
+  border: none;
+  bottom: 0;
+  height: 40px;
+  margin: auto 0;
+  opacity: 0;
+  position: absolute;
+  text-align: center;
+  top: 0;
+  width: 40px;
+}
+
+.toggle + label {
+  background-image: radial-gradient(circle at 20px 50%, transparent 14px, #949494 15px, transparent 16px);
+  background-repeat: no-repeat;
+  color: #484848;
+  display: block;
+  font-weight: 400;
+  line-height: 1.2;
+  padding: 15px 15px 15px 60px;
+  transition: color 0.4s;
+  word-break: break-all;
+}
+
+.toggle:checked + label {
+  background-image: radial-gradient(circle at 20px 50%, transparent 14px, #59a193 15px, transparent 16px);
+  color: #949494;
+  text-decoration: line-through;
+}
+
+.destroy {
+  appearance: none;
+  background: none;
+  border: 0;
+  bottom: 0;
+  color: #949494;
+  cursor: pointer;
+  display: none;
+  font-size: 30px;
+  height: 40px;
+  margin: auto 0;
+  position: absolute;
+  right: 10px;
+  top: 0;
+  transition: color 0.2s ease-out;
+  width: 40px;
+}
+
+.destroy:hover {
+  color: #c18585;
+}
+
+.destroy::after {
+  content: "\00d7";
+  display: block;
+  height: 100%;
+  line-height: 1.1;
+}
+
+.view:hover .destroy {
+  display: block;
+}

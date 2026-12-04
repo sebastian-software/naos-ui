@@ -110,6 +110,11 @@ export type KernelSpec = {
   shadow?: boolean
   /** Whether the compiler found a declarative shadow root before construction. */
   usesDeclarativeRoot?: boolean
+  /**
+   * `false` when the compiler proved that the component cannot read `host().id`,
+   * so connecting skips the root-local order lookup. Absent means "derive the id".
+   */
+  hostId?: boolean
   defaults?: Record<string, unknown>
   props?: Record<string, PropSpec>
   attrs?: Record<string, { prop: string; parse(value: string | null): unknown }>
@@ -137,24 +142,34 @@ export type Kernel = {
   dirty: Set<string>
   needsFullUpdate: boolean
   flushScheduled: boolean
+  /** The microtask callback of `scheduleFlush()`, created once per instance. */
+  flushTask?: () => void
+  /** Queued to flush once at the end of a parent's update pass (see `setChildAttr`). */
+  propFlushQueued: boolean
   props: Record<string, unknown>
   state: Record<string, unknown>
   /** Component-owned nodes and caches, keyed by compiler-stable field names. */
-  nodes: Record<string, unknown>
-  refs: Record<string, Element | null>
-  computed: Map<string, unknown>
+  nodes?: Record<string, unknown>
+  refs?: Record<string, Element | null>
+  /** Computed-value cache, created on the first computed read. */
+  computed: Map<string, unknown> | null
   hostId: string
-  lifecycleAbort: AbortController
-  updateAbort: AbortController
-  pendingUpdateResolvers: Array<(signal: AbortSignal) => void>
-  queuedHostTasks: Array<() => void>
-  eventAbortControllers: Set<AbortController>
+  /** Created on the first `host().signal` (or other lifecycle-signal) request. */
+  lifecycleAbort: AbortController | null
+  /** Created only when a `host().update()` promise needs an update-scoped signal. */
+  updateAbort: AbortController | null
+  pendingUpdateResolvers: Array<(signal: AbortSignal) => void> | null
+  queuedHostTasks: Array<() => void> | null
+  /** Controllers of listener invocations whose handler takes the invocation signal. */
+  eventAbortControllers: Set<AbortController> | null
   effectsConnected: boolean
-  effectCleanups: Cleanup[]
+  effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
-  /** Runtime-owned keyed row bindings, indexed by selector/key tokens. */
+  /** Runtime-owned keyed row bindings, indexed by selector and key. */
   keyedBindings: KeyedRegistry
+  /** Selector/key pairs whose row bindings run in the next flush. */
+  keyedPending?: unknown[]
   internals?: ElementInternals
 }
 
@@ -165,18 +180,42 @@ type StateAccessor<Value> = (() => Value) & {
 }
 
 const metadataKey = Symbol.for("naos.component.metadata")
-const keyedBindingsKey = Symbol("naos.keyed.bindings")
+type KeyedUpdate = () => void
 
-type KeyedRecord = {
-  [keyedBindingsKey]?: Map<string, string>
-}
-
-type KeyedRegistry = Map<string, Map<object, Map<string, () => void>>>
+/** Keyed-selector row bindings by selector name, then by key. */
+type KeyedRegistry = Map<string, Map<unknown, KeyedUpdate | KeyedUpdate[]>>
 
 let registrationWarningEmitted = false
 
-/** Creates the complete per-instance state record. */
-export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
+/**
+ * Child prop batching. A generated parent writes child component props during
+ * its update pass; each written child flushes once when that pass ends instead
+ * of once per attribute. `deferredFlushElement` names the child a generated
+ * write is targeting, so prop and attribute writes from any other code keep
+ * flushing synchronously.
+ */
+let updatePassDepth = 0
+let deferredFlushElement: Element | null = null
+const deferredFlushes: Kernel[] = []
+/** The element whose `setProp()` is reflecting its own attribute right now. */
+let reflectingElement: Element | null = null
+
+/**
+ * Creates the per-instance state record.
+ *
+ * `spec` is usually one static object per generated class. Generated
+ * constructors pass their own prop and state records so the kernel does not
+ * allocate copies that would be replaced immediately; `usesDeclarativeRoot`
+ * overrides the spec for constructors that attach their own shadow root.
+ * Signals, controllers, caches and queues are created on first use.
+ */
+export function createKernel(
+  element: HTMLElement,
+  spec: KernelSpec,
+  props?: Record<string, unknown>,
+  state?: Record<string, unknown>,
+  usesDeclarativeRoot?: boolean,
+): Kernel {
   const existingRoot = element.shadowRoot
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
@@ -185,27 +224,49 @@ export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
     element,
     spec,
     root,
-    usesDeclarativeRoot: spec.usesDeclarativeRoot ?? Boolean(existingRoot),
+    usesDeclarativeRoot: usesDeclarativeRoot ?? spec.usesDeclarativeRoot ?? Boolean(existingRoot),
     mounted: false,
     dirty: new Set(),
     needsFullUpdate: true,
     flushScheduled: false,
-    props: { ...spec.defaults },
-    state: {},
-    nodes: {},
-    refs: {},
-    computed: new Map(),
+    propFlushQueued: false,
+    props: props ?? { ...spec.defaults },
+    state: state ?? {},
+    computed: null,
     hostId: "",
-    lifecycleAbort: new AbortController(),
-    updateAbort: new AbortController(),
-    pendingUpdateResolvers: [],
-    queuedHostTasks: [],
-    eventAbortControllers: new Set(),
+    lifecycleAbort: null,
+    updateAbort: null,
+    pendingUpdateResolvers: null,
+    queuedHostTasks: null,
+    eventAbortControllers: null,
     effectsConnected: false,
-    effectCleanups: [],
+    effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
   }
+}
+
+let sharedAbortReason: unknown
+
+/**
+ * One `AbortError` reason for every kernel-owned abort. `abort()` without a
+ * reason builds a fresh `DOMException` with a captured stack, which costs more
+ * than the rest of an update; the shared reason keeps `signal.reason` an
+ * `AbortError` (what `fetch()` and other consumers check) at a fraction of that.
+ */
+function abortReason(): unknown {
+  if (sharedAbortReason === undefined) {
+    sharedAbortReason =
+      typeof DOMException === "function"
+        ? new DOMException("signal is aborted without reason", "AbortError")
+        : Object.assign(new Error("signal is aborted without reason"), { name: "AbortError" })
+  }
+  return sharedAbortReason
+}
+
+/** Returns the signal aborted on the next disconnect, creating it on first request. */
+export function lifecycleSignal(kernel: Kernel): AbortSignal {
+  return (kernel.lifecycleAbort ??= new AbortController()).signal
 }
 
 /** Defines compiler-described props without adding a base-class API surface. */
@@ -226,17 +287,33 @@ export function defineProps(
   }
 }
 
-/** Applies a public prop write, reflects it where applicable, then flushes. */
+/**
+ * Applies a public prop write, reflects it where applicable, then flushes.
+ * Writing the current value (`Object.is`) of a reflected primitive prop still
+ * reflects but does not flush. Rich props flush on every write, so assigning a
+ * mutated object or array again still updates the element.
+ */
 export function setProp(kernel: Kernel, name: string, definition: PropSpec, value: unknown): void {
   const nextValue = definition.coerce(value)
-  kernel.props[name] = nextValue
-  markDirty(kernel, name)
-
-  if (definition.reflect && definition.attribute) {
-    reflectProp(kernel.element, definition.attribute, nextValue)
+  const changed = !definition.reflect || !Object.is(kernel.props[name], nextValue)
+  if (changed) {
+    kernel.props[name] = nextValue
+    markDirty(kernel, name)
   }
 
-  flushSync(kernel)
+  if (definition.reflect && definition.attribute) {
+    // The reflected attribute carries the value just applied; its observed
+    // callback would only re-parse it and flush a second time.
+    const previous = reflectingElement
+    reflectingElement = kernel.element
+    try {
+      reflectProp(kernel.element, definition.attribute, nextValue)
+    } finally {
+      reflectingElement = previous
+    }
+  }
+
+  if (changed) flushPropChange(kernel)
 }
 
 /** Handles an observed-attribute change using the compiler-emitted table. */
@@ -246,14 +323,70 @@ export function attrChanged(
   oldValue: string | null,
   newValue: string | null,
 ): void {
-  if (oldValue === newValue) return
+  if (oldValue === newValue || kernel.element === reflectingElement) return
 
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
-  kernel.props[definition.prop] = definition.parse(newValue)
+  const nextValue = definition.parse(newValue)
+  if (Object.is(kernel.props[definition.prop], nextValue)) return
+  kernel.props[definition.prop] = nextValue
   markDirty(kernel, definition.prop)
-  flushSync(kernel)
+  flushPropChange(kernel)
+}
+
+/**
+ * Flushes after a prop change. A change written by a generated parent's update
+ * pass is queued instead and flushed once when that pass ends.
+ */
+function flushPropChange(kernel: Kernel): void {
+  if (kernel.element !== deferredFlushElement) {
+    flushSync(kernel)
+    return
+  }
+  // An unmounted child renders everything on its first connect.
+  if (!kernel.mounted || kernel.propFlushQueued) return
+  kernel.propFlushQueued = true
+  deferredFlushes.push(kernel)
+}
+
+/**
+ * Writes a dynamic attribute of a compiler-known child component with
+ * `setAttr()` semantics. An upgraded Naos child skips an unchanged value;
+ * inside an update pass the child flushes once after the pass instead of once
+ * per written attribute. Other elements get a plain attribute write.
+ */
+export function setChildAttr(
+  element: Element,
+  name: string,
+  value: unknown,
+  removeFalse = true,
+): void {
+  const next = value == null || (removeFalse && value === false) ? null : String(value)
+  const isKernelElement = (element as KernelElement)[K] !== undefined
+  // An observed attribute write with an unchanged value is a no-op for a Naos child.
+  if (isKernelElement && element.getAttribute(name) === next) return
+  const previous = deferredFlushElement
+  if (isKernelElement && updatePassDepth > 0) deferredFlushElement = element
+  try {
+    if (next === null) element.removeAttribute(name)
+    else element.setAttribute(name, next)
+  } finally {
+    deferredFlushElement = previous
+  }
+}
+
+/** Assigns a property of a compiler-known child component, batching its flush like `setChildAttr()`. */
+export function setChildProp(element: Element, name: string, value: unknown): void {
+  const previous = deferredFlushElement
+  if (updatePassDepth > 0 && (element as KernelElement)[K] !== undefined) {
+    deferredFlushElement = element
+  }
+  try {
+    ;(element as unknown as Record<string, unknown>)[name] = value
+  } finally {
+    deferredFlushElement = previous
+  }
 }
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
@@ -285,7 +418,7 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
   if (!kernel.mounted) {
-    ensureHostId(kernel)
+    if (kernel.spec.hostId !== false) ensureHostId(kernel)
     prepareDom(kernel)
     kernel.mounted = true
   } else {
@@ -293,12 +426,15 @@ export function connect(kernel: Kernel): void {
   }
 
   kernel.effectsConnected = true
-  const signal = kernel.lifecycleAbort.signal
-  for (const enhance of kernel.formEnhancements ?? []) {
-    if (signal.aborted) break
-    const cleanup = enhance()
-    if (signal.aborted) cleanup()
-    else signal.addEventListener("abort", cleanup, { once: true })
+  const enhancements = kernel.formEnhancements
+  if (enhancements) {
+    const signal = lifecycleSignal(kernel)
+    for (const enhance of enhancements) {
+      if (signal.aborted) break
+      const cleanup = enhance()
+      if (signal.aborted) cleanup()
+      else signal.addEventListener("abort", cleanup, { once: true })
+    }
   }
   kernel.spec.connected?.(kernel)
   flushSync(kernel)
@@ -315,24 +451,33 @@ export function disconnect(kernel: Kernel): void {
   kernel.effectsConnected = false
   kernel.flushScheduled = false
   kernel.spec.disconnected?.(kernel)
-  abortEventHandlers(kernel)
-  kernel.lifecycleAbort.abort()
-  abortHostUpdateScope(kernel)
-  cleanupEffects(kernel)
-  kernel.lifecycleAbort = new AbortController()
+  if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+  const cleanups = kernel.effectCleanups
+  // Effect cleanups observe an aborted `host().signal`, so they need the
+  // controller even when no signal was requested while connected.
+  const lifecycle = cleanups
+    ? (kernel.lifecycleAbort ??= new AbortController())
+    : kernel.lifecycleAbort
+  lifecycle?.abort(abortReason())
+  if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
+    abortHostUpdateScope(kernel)
+  }
+  if (cleanups) cleanupEffects(kernel)
+  // The next connection's signal is created when it is first requested.
+  kernel.lifecycleAbort = null
 }
 
 /** Marks a compiler source as dirty and invalidates computed values. */
 export function markDirty(kernel: Kernel, source: string): void {
   kernel.dirty.add(source)
-  kernel.computed.clear()
+  kernel.computed?.clear()
 }
 
 /** Forces the next update pass to visit every generated binding. */
 export function markAllDirty(kernel: Kernel): void {
   kernel.needsFullUpdate = true
   kernel.dirty.clear()
-  kernel.computed.clear()
+  kernel.computed?.clear()
 }
 
 /** Schedules a coalesced microtask flush. */
@@ -340,11 +485,13 @@ export function scheduleFlush(kernel: Kernel): void {
   if (kernel.flushScheduled) return
 
   kernel.flushScheduled = true
-  scheduleNaosUpdate(() => {
-    if (!kernel.flushScheduled) return
-    kernel.flushScheduled = false
-    flush(kernel)
-  })
+  scheduleNaosUpdate(
+    (kernel.flushTask ??= () => {
+      if (!kernel.flushScheduled) return
+      kernel.flushScheduled = false
+      flush(kernel)
+    }),
+  )
 }
 
 /** Flushes pending work synchronously, cancelling a scheduled turn if present. */
@@ -355,17 +502,17 @@ export function flushSync(kernel: Kernel): void {
 
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
+  kernel.propFlushQueued = false
   if (!kernel.mounted) return
 
   let flushError: unknown
   let didFail = false
-  beginHostUpdateScope(kernel)
+  if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
     const dirty = consumeDirtySources(kernel)
-    kernel.computed.clear()
-    kernel.spec.update?.(kernel, dirty)
-    runKeyedBindings(kernel, dirty)
+    kernel.computed?.clear()
+    runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
     if (kernel.effectsConnected) {
       kernel.spec.effects?.(kernel, dirty)
@@ -375,10 +522,35 @@ export function flush(kernel: Kernel): void {
     didFail = true
     markAllDirty(kernel)
   } finally {
-    finishHostUpdateScope(kernel)
+    if (kernel.pendingUpdateResolvers || kernel.queuedHostTasks) finishHostUpdateScope(kernel)
   }
 
   if (didFail) reportError(kernel, flushError)
+}
+
+/** Runs the generated bindings, then flushes each child component they wrote once. */
+function runUpdatePass(kernel: Kernel, dirty: DirtySources): void {
+  const deferredStart = deferredFlushes.length
+  updatePassDepth += 1
+  try {
+    kernel.spec.update?.(kernel, dirty)
+    runKeyedBindings(kernel, dirty)
+  } finally {
+    updatePassDepth -= 1
+    if (deferredFlushes.length > deferredStart) flushDeferredChildren(deferredStart)
+  }
+}
+
+function flushDeferredChildren(start: number): void {
+  try {
+    // A child flush may queue more entries; nested passes drain their own.
+    for (let index = start; index < deferredFlushes.length; index += 1) {
+      const child = deferredFlushes[index]!
+      if (child.propFlushQueued) flushSync(child)
+    }
+  } finally {
+    deferredFlushes.length = start
+  }
 }
 
 /** Returns true when a generated guarded binding needs to run. */
@@ -413,10 +585,11 @@ export function computedAccessor<Value>(
   compute: () => Value,
 ): () => Value {
   return () => {
-    if (!kernel.computed.has(name)) {
-      kernel.computed.set(name, compute())
+    const cache = (kernel.computed ??= new Map())
+    if (!cache.has(name)) {
+      cache.set(name, compute())
     }
-    return kernel.computed.get(name) as Value
+    return cache.get(name) as Value
   }
 }
 
@@ -445,50 +618,64 @@ export function hostApi(kernel: Kernel): () => {
     element: kernel.element,
     root: kernel.root,
     props: kernel.props,
-    signal: kernel.lifecycleAbort.signal,
+    signal: lifecycleSignal(kernel),
     update: () =>
       new Promise((resolve) => {
-        kernel.pendingUpdateResolvers.push(resolve)
+        ;(kernel.pendingUpdateResolvers ??= []).push(resolve)
         markAllDirty(kernel)
         scheduleFlush(kernel)
       }),
     queueTask: (task) => {
-      kernel.queuedHostTasks.push(task)
+      ;(kernel.queuedHostTasks ??= []).push(task)
       scheduleFlush(kernel)
     },
     flushSync: () => flushSync(kernel),
   })
 }
 
-/** Installs a component listener with an abort signal scoped to its latest run. */
+/**
+ * Installs a component listener.
+ *
+ * A handler declaring a second parameter receives an abort signal scoped to its
+ * latest run: it aborts on the next run of the same listener, on disposal and
+ * when the host disconnects. The compiler emits one-parameter handlers when the
+ * authored handler cannot observe that signal; those are installed as plain
+ * listeners without per-dispatch controllers.
+ */
 export function listen(
   kernel: Kernel,
   node: EventTarget,
   type: string,
-  handler: (event: Event, signal: AbortSignal) => void,
+  handler: ((event: Event) => void) | ((event: Event, signal: AbortSignal) => void),
   options?: AddEventListenerOptions | boolean,
 ): () => void {
+  const capture = typeof options === "boolean" ? options : options?.capture
+  if (handler.length < 2) {
+    const plain = handler as (event: Event) => void
+    node.addEventListener(type, plain, options)
+    return () => node.removeEventListener(type, plain, capture)
+  }
+
   let controller: AbortController | undefined
+  const abortCurrent = () => {
+    const current = controller
+    if (!current) return
+    controller = undefined
+    kernel.eventAbortControllers?.delete(current)
+    current.abort(abortReason())
+  }
   const listener = (event: Event) => {
-    controller?.abort()
+    abortCurrent()
     const nextController = new AbortController()
     controller = nextController
-    kernel.eventAbortControllers.add(nextController)
-    const signal = nextController.signal
-    signal.addEventListener("abort", () => kernel.eventAbortControllers.delete(nextController), {
-      once: true,
-    })
-    handler(event, signal)
+    ;(kernel.eventAbortControllers ??= new Set()).add(nextController)
+    handler(event, nextController.signal)
   }
   node.addEventListener(type, listener, options)
 
   return () => {
-    controller?.abort()
-    node.removeEventListener(
-      type,
-      listener,
-      typeof options === "boolean" ? options : options?.capture,
-    )
+    abortCurrent()
+    node.removeEventListener(type, listener, capture)
   }
 }
 
@@ -501,10 +688,10 @@ export function runEffect(
   body: () => Cleanup,
 ): void {
   if (!shouldUpdate(dependencies, dirty)) return
-  cleanupEffect(kernel, index)
+  if (kernel.effectCleanups) cleanupEffect(kernel, index)
   const cleanup = body()
   if (typeof cleanup === "function") {
-    kernel.effectCleanups[index] = cleanup
+    ;(kernel.effectCleanups ??= [])[index] = cleanup
   }
 }
 
@@ -559,6 +746,23 @@ export function applyStyleValue(target: StyleTarget, cache: StyleCache, value: u
   }
   target.setAttribute("style", String(value))
   cache.raw = true
+}
+
+/**
+ * Applies one property of a static-key JSX style object (`style={{ "--x": v }}`).
+ * `previous` is the value this binding last applied (`null` when unset); the
+ * DOM is written only when the normalized value changes. Returns the value to
+ * pass as `previous` next time.
+ */
+export function setStyleProp(
+  target: StyleTarget,
+  property: string,
+  value: unknown,
+  previous: string | null,
+): string | null {
+  const next = value == null || value === false ? null : String(value)
+  if (next !== previous) setStyleProperty(target, property, next)
+  return next
 }
 
 /** Applies a dynamic JSX spread and removes values that disappeared since its last update. */
@@ -797,7 +1001,7 @@ export function createRowRef<T extends Element>(kernel: Kernel, node: T) {
     release()
     // A previous cleanup can disconnect the host or install another binding.
     if (active || !kernel.effectsConnected) return
-    const binding: Binding = { callback, signal: kernel.lifecycleAbort.signal }
+    const binding: Binding = { callback, signal: lifecycleSignal(kernel) }
     active = binding
     binding.signal.addEventListener("abort", release, { once: true })
     try {
@@ -833,7 +1037,7 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
   dispose?: (record: Record) => void,
 ): Map<Key, Record> | void {
   if (Array.isArray(recordsOrNodes)) {
-    reconcileKeyedNodes(container, recordsOrNodes)
+    reconcileKeyedNodesByCursor(container, recordsOrNodes)
     return
   }
 
@@ -850,7 +1054,7 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
     nodes.push(record.node)
   }
 
-  reconcileKeyedNodes(container, nodes)
+  reconcileKeyedNodesByCursor(container, nodes)
 
   if (dispose) {
     for (const [key, record] of records) {
@@ -860,7 +1064,227 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
   return nextRecords
 }
 
-function reconcileKeyedNodes(container: Node, nodes: readonly Node[]): void {
+let sharedInertDocument: Document | undefined
+
+/**
+ * Returns a document without a browsing context for building list row
+ * prototypes. Custom elements created in it are not upgraded, so a prototype
+ * never runs component code; `document.importNode()` of a prototype creates
+ * and upgrades the real row.
+ */
+export function inertDocument(): Document {
+  return (sharedInertDocument ??= document.implementation.createHTMLDocument(""))
+}
+
+type MoveParent = Node & { moveBefore?: (node: Node, child: Node | null) => void }
+
+/**
+ * Moves the container's keyed nodes from `previous` to `next` order with the
+ * fewest DOM operations, without reading the DOM.
+ *
+ * The container must hold exactly the `previous` nodes, in that order, and
+ * every node may appear at most once in each list. Without `previous` the
+ * container's children are walked instead. `retained` is the number of `next`
+ * nodes that are also in `previous`; zero lets a full replacement clear the
+ * container in one step. Nodes that stay connected move with `moveBefore()`
+ * where the platform supports it, so state such as focus survives a reorder.
+ */
+export function reconcileKeyedNodes(
+  container: Node,
+  next: readonly Node[],
+  previous?: readonly Node[],
+  retained = -1,
+): void {
+  if (!previous) {
+    reconcileKeyedNodesByCursor(container, next)
+    return
+  }
+  const previousLength = previous.length
+  const nextLength = next.length
+  if (previousLength === 0) {
+    if (nextLength !== 0) insertNodes(container, next, 0, nextLength - 1, null)
+    return
+  }
+  if (nextLength === 0 || retained === 0) {
+    removeAllNodes(container, previous)
+    if (nextLength !== 0) insertNodes(container, next, 0, nextLength - 1, null)
+    return
+  }
+
+  const parent = container as MoveParent
+  const movable = typeof parent.moveBefore === "function" && container.isConnected
+  let previousStart = 0
+  let previousEnd = previousLength - 1
+  let nextStart = 0
+  let nextEnd = nextLength - 1
+  for (;;) {
+    while (
+      previousStart <= previousEnd &&
+      nextStart <= nextEnd &&
+      previous[previousStart] === next[nextStart]
+    ) {
+      previousStart += 1
+      nextStart += 1
+    }
+    while (
+      previousStart <= previousEnd &&
+      nextStart <= nextEnd &&
+      previous[previousEnd] === next[nextEnd]
+    ) {
+      previousEnd -= 1
+      nextEnd -= 1
+    }
+    if (previousStart > previousEnd || nextStart > nextEnd) break
+    // Two ends that traded places (a swap) need one move each, no lookup.
+    if (previous[previousStart] === next[nextEnd]) {
+      moveNode(parent, movable, previous[previousStart]!, nodeAt(next, nextEnd + 1))
+      previousStart += 1
+      nextEnd -= 1
+      continue
+    }
+    if (previous[previousEnd] === next[nextStart]) {
+      moveNode(parent, movable, previous[previousEnd]!, previous[previousStart]!)
+      previousEnd -= 1
+      nextStart += 1
+      continue
+    }
+    break
+  }
+
+  if (previousStart > previousEnd) {
+    if (nextStart <= nextEnd) {
+      insertNodes(container, next, nextStart, nextEnd, nodeAt(next, nextEnd + 1))
+    }
+    return
+  }
+  if (nextStart > nextEnd) {
+    for (let index = previousStart; index <= previousEnd; index += 1) {
+      container.removeChild(previous[index]!)
+    }
+    return
+  }
+  reconcileMiddle(parent, movable, previous, previousStart, previousEnd, next, nextStart, nextEnd)
+}
+
+/** General case: remove dropped nodes, keep a longest increasing run in place, move the rest. */
+function reconcileMiddle(
+  container: MoveParent,
+  movable: boolean,
+  previous: readonly Node[],
+  previousStart: number,
+  previousEnd: number,
+  next: readonly Node[],
+  nextStart: number,
+  nextEnd: number,
+): void {
+  const count = nextEnd - nextStart + 1
+  const positions = new Map<Node, number>()
+  for (let index = nextStart; index <= nextEnd; index += 1) {
+    positions.set(next[index]!, index - nextStart)
+  }
+  const sources = new Int32Array(count).fill(-1)
+  let moved = false
+  let lastPosition = -1
+  for (let index = previousStart; index <= previousEnd; index += 1) {
+    const node = previous[index]!
+    const position = positions.get(node)
+    if (position === undefined) {
+      container.removeChild(node)
+      continue
+    }
+    sources[position] = index
+    if (position < lastPosition) moved = true
+    else lastPosition = position
+  }
+
+  const keep = new Uint8Array(count)
+  if (moved) {
+    markLongestIncreasingRun(sources, keep)
+  } else {
+    for (let index = 0; index < count; index += 1) {
+      if (sources[index]! >= 0) keep[index] = 1
+    }
+  }
+
+  let reference = nodeAt(next, nextEnd + 1)
+  for (let index = count - 1; index >= 0; index -= 1) {
+    const node = next[nextStart + index]!
+    if (sources[index] === -1) container.insertBefore(node, reference)
+    else if (keep[index] === 0) moveNode(container, movable, node, reference)
+    reference = node
+  }
+}
+
+/** Marks one longest strictly increasing subsequence of the retained source indexes. */
+function markLongestIncreasingRun(sources: Int32Array, keep: Uint8Array): void {
+  const count = sources.length
+  const tails = new Int32Array(count)
+  const links = new Int32Array(count)
+  let length = 0
+  for (let index = 0; index < count; index += 1) {
+    const value = sources[index]!
+    if (value < 0) continue
+    let low = 0
+    let high = length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (sources[tails[middle]!]! < value) low = middle + 1
+      else high = middle
+    }
+    links[index] = low > 0 ? tails[low - 1]! : -1
+    tails[low] = index
+    if (low === length) length += 1
+  }
+  for (let index = length > 0 ? tails[length - 1]! : -1; index >= 0; index = links[index]!) {
+    keep[index] = 1
+  }
+}
+
+function nodeAt(nodes: readonly Node[], index: number): Node | null {
+  return index < nodes.length ? nodes[index]! : null
+}
+
+function moveNode(
+  container: MoveParent,
+  movable: boolean,
+  node: Node,
+  reference: Node | null,
+): void {
+  if (movable) {
+    try {
+      container.moveBefore!(node, reference)
+      return
+    } catch {
+      // A node in another root, or a platform restriction: fall back to a plain insert.
+    }
+  }
+  container.insertBefore(node, reference)
+}
+
+function insertNodes(
+  container: Node,
+  nodes: readonly Node[],
+  start: number,
+  end: number,
+  reference: Node | null,
+): void {
+  // One insertion per node, like before: a connecting child component sees
+  // the rows before it, not the whole batch.
+  for (let index = start; index <= end; index += 1) {
+    container.insertBefore(nodes[index]!, reference)
+  }
+}
+
+function removeAllNodes(container: Node, nodes: readonly Node[]): void {
+  // The container is owned by the list; one clear is cheaper than a removal per node.
+  if (container.firstChild === nodes[0] && container.lastChild === nodes[nodes.length - 1]) {
+    container.textContent = ""
+    return
+  }
+  for (const node of nodes) container.removeChild(node)
+}
+
+function reconcileKeyedNodesByCursor(container: Node, nodes: readonly Node[]): void {
   let cursor = container.firstChild
   for (const node of nodes) {
     if (cursor === node) {
@@ -876,45 +1300,48 @@ function reconcileKeyedNodes(container: Node, nodes: readonly Node[]): void {
   }
 }
 
-/** Registers an individual keyed-selector binding for a generated list row. */
+/**
+ * Registers one keyed-selector binding of a generated list row: `update` runs
+ * when the selector's source moves to or away from `key`. A row registers once
+ * and re-registers only when its key expression changes.
+ */
 export function registerKeyedBinding(
   kernel: Kernel,
   selector: string,
   key: unknown,
-  record: object & KeyedRecord,
-  bindingName: string,
-  update: () => void,
+  update: KeyedUpdate,
 ): void {
-  const token = keyedSelectorToken(selector, key)
-  const bindingsByName = (record[keyedBindingsKey] ??= new Map())
-  const previousToken = bindingsByName.get(bindingName)
-  if (previousToken && previousToken !== token) {
-    unregisterKeyedBindingToken(kernel, previousToken, record, bindingName)
-  }
-
-  const registry = keyedRegistry(kernel)
-  let records = registry.get(token)
-  if (!records) {
-    records = new Map()
-    registry.set(token, records)
-  }
-  let bindings = records.get(record)
+  const registry = kernel.keyedBindings
+  let bindings = registry.get(selector)
   if (!bindings) {
     bindings = new Map()
-    records.set(record, bindings)
+    registry.set(selector, bindings)
   }
-  bindings.set(bindingName, update)
-  bindingsByName.set(bindingName, token)
+  const entry = bindings.get(key)
+  if (entry === undefined) bindings.set(key, update)
+  else if (typeof entry === "function") bindings.set(key, [entry, update])
+  else entry.push(update)
 }
 
-/** Removes all keyed-selector registrations owned by a list row record. */
-export function unregisterKeyedBindings(kernel: Kernel, record: object & KeyedRecord): void {
-  const bindingsByName = record[keyedBindingsKey]
-  if (!bindingsByName) return
-  for (const [bindingName, token] of bindingsByName) {
-    unregisterKeyedBindingToken(kernel, token, record, bindingName)
+/** Removes a binding added by `registerKeyedBinding()`, for a disposed row or a changed key. */
+export function unregisterKeyedBinding(
+  kernel: Kernel,
+  selector: string,
+  key: unknown,
+  update: KeyedUpdate,
+): void {
+  const registry = kernel.keyedBindings
+  const bindings = registry.get(selector)
+  if (!bindings) return
+  const entry = bindings.get(key)
+  if (entry === update) {
+    bindings.delete(key)
+  } else if (Array.isArray(entry)) {
+    const index = entry.indexOf(update)
+    if (index >= 0) entry.splice(index, 1)
+    if (entry.length === 1) bindings.set(key, entry[0]!)
   }
-  bindingsByName.clear()
+  if (bindings.size === 0) registry.delete(selector)
 }
 
 /** Registers a Custom Element with Naos's package/version conflict guard. */
@@ -979,8 +1406,8 @@ function requiredKernel(element: KernelElement): Kernel {
 
 function reflectProp(element: HTMLElement, name: string, value: unknown): void {
   if (typeof value === "boolean") {
-    if (value) element.setAttribute(name, "")
-    else element.removeAttribute(name)
+    if (!value) element.removeAttribute(name)
+    else if (element.getAttribute(name) !== "") element.setAttribute(name, "")
     return
   }
   const next = String(value)
@@ -1018,53 +1445,69 @@ function consumeDirtySources(kernel: Kernel): DirtySources {
   return dirty
 }
 
+/** Aborts the previous pass's update signal; the next one is created on request. */
 function beginHostUpdateScope(kernel: Kernel): void {
-  kernel.updateAbort.abort()
-  kernel.updateAbort = new AbortController()
+  const controller = kernel.updateAbort
+  kernel.updateAbort = null
+  controller?.abort(abortReason())
 }
 
 function finishHostUpdateScope(kernel: Kernel): void {
-  const signal = kernel.updateAbort.signal
   const resolvers = kernel.pendingUpdateResolvers
-  kernel.pendingUpdateResolvers = []
-  for (const resolve of resolvers) resolve(signal)
+  if (resolvers) {
+    kernel.pendingUpdateResolvers = null
+    const signal = (kernel.updateAbort ??= new AbortController()).signal
+    for (const resolve of resolvers) resolve(signal)
+  }
 
   const tasks = kernel.queuedHostTasks
-  kernel.queuedHostTasks = []
-  for (const task of tasks) {
-    try {
-      task()
-    } catch (error) {
-      reportError(kernel, error)
+  if (tasks) {
+    kernel.queuedHostTasks = null
+    for (const task of tasks) {
+      try {
+        task()
+      } catch (error) {
+        reportError(kernel, error)
+      }
     }
   }
 }
 
 function abortHostUpdateScope(kernel: Kernel): void {
-  kernel.updateAbort.abort()
-  const signal = kernel.updateAbort.signal
   const resolvers = kernel.pendingUpdateResolvers
-  kernel.pendingUpdateResolvers = []
-  for (const resolve of resolvers) resolve(signal)
-  kernel.queuedHostTasks = []
-  kernel.updateAbort = new AbortController()
+  kernel.pendingUpdateResolvers = null
+  kernel.queuedHostTasks = null
+  const controller = resolvers ? (kernel.updateAbort ??= new AbortController()) : kernel.updateAbort
+  kernel.updateAbort = null
+  if (!controller) return
+  controller.abort(abortReason())
+  if (resolvers) {
+    for (const resolve of resolvers) resolve(controller.signal)
+  }
 }
 
 function abortEventHandlers(kernel: Kernel): void {
-  for (const controller of Array.from(kernel.eventAbortControllers)) controller.abort()
-  kernel.eventAbortControllers.clear()
+  const controllers = kernel.eventAbortControllers
+  kernel.eventAbortControllers = null
+  if (!controllers) return
+  const reason = abortReason()
+  for (const controller of Array.from(controllers)) controller.abort(reason)
 }
 
 function cleanupEffects(kernel: Kernel): void {
-  for (let index = 0; index < kernel.effectCleanups.length; index += 1) {
+  const cleanups = kernel.effectCleanups
+  if (!cleanups) return
+  for (let index = 0; index < cleanups.length; index += 1) {
     cleanupEffect(kernel, index)
   }
 }
 
 function cleanupEffect(kernel: Kernel, index: number): void {
-  const cleanup = kernel.effectCleanups[index]
+  const cleanups = kernel.effectCleanups
+  if (!cleanups) return
+  const cleanup = cleanups[index]
   if (typeof cleanup === "function") cleanup()
-  kernel.effectCleanups[index] = undefined
+  cleanups[index] = undefined
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {
@@ -1085,13 +1528,19 @@ export function ensureHostId(kernel: Kernel): void {
     kernel.hostId = kernel.element.id
     return
   }
-  const root = kernel.element.getRootNode()
-  const siblings =
-    typeof (root as ParentNode).querySelectorAll === "function"
-      ? Array.from((root as ParentNode).querySelectorAll(kernel.element.localName))
-      : []
-  const index = siblings.indexOf(kernel.element)
-  kernel.hostId = `${kernel.element.localName}-${index < 0 ? 1 : index + 1}`
+  const element = kernel.element
+  const root = element.getRootNode()
+  let index = -1
+  if (typeof (root as ParentNode).querySelectorAll === "function") {
+    const siblings = (root as ParentNode).querySelectorAll(element.localName)
+    for (let position = 0; position < siblings.length; position += 1) {
+      if (siblings[position] === element) {
+        index = position
+        break
+      }
+    }
+  }
+  kernel.hostId = `${element.localName}-${index < 0 ? 1 : index + 1}`
 }
 
 function markKeyedSelectorsDirty(
@@ -1103,44 +1552,23 @@ function markKeyedSelectorsDirty(
   if (Object.is(previousValue, nextValue)) return
   const selectors = kernel.spec.keyedSelectors?.[source]
   if (!selectors || kernel.keyedBindings.size === 0) return
+  const pending = (kernel.keyedPending ??= [])
   for (const selector of selectors) {
-    kernel.dirty.add(keyedSelectorToken(selector, previousValue))
-    kernel.dirty.add(keyedSelectorToken(selector, nextValue))
+    pending.push(selector, previousValue, selector, nextValue)
   }
 }
 
-function keyedSelectorToken(selector: string, key: unknown): string {
-  const type = key === null ? "null" : typeof key
-  return `@naos-ui:keyed:${selector}:${type}:${String(key)}`
-}
-
-function keyedRegistry(kernel: Kernel): KeyedRegistry {
-  return kernel.keyedBindings
-}
-
-function unregisterKeyedBindingToken(
-  kernel: Kernel,
-  token: string,
-  record: object,
-  bindingName: string,
-): void {
-  const records = keyedRegistry(kernel).get(token)
-  if (!records) return
-  const bindings = records.get(record)
-  if (!bindings) return
-  bindings.delete(bindingName)
-  if (bindings.size === 0) records.delete(record)
-  if (records.size === 0) keyedRegistry(kernel).delete(token)
-}
-
-function runKeyedBindings(kernel: Kernel, dirty: DirtySources): void {
-  if (dirty === null) return
-  const registry = keyedRegistry(kernel)
-  for (const source of dirty) {
-    const records = registry.get(source)
-    if (!records) continue
-    for (const bindings of Array.from(records.values())) {
-      for (const update of Array.from(bindings.values())) update()
-    }
+function runKeyedBindings(kernel: Kernel, _dirty: DirtySources): void {
+  // Selector changes queued before or during this flush. A full update has
+  // re-rendered every row already, but a change queued while rendering has not.
+  const pending = kernel.keyedPending
+  if (!pending || pending.length === 0) return
+  kernel.keyedPending = undefined
+  const registry = kernel.keyedBindings
+  for (let index = 0; index < pending.length; index += 2) {
+    const entry = registry.get(pending[index] as string)?.get(pending[index + 1])
+    if (entry === undefined) continue
+    if (typeof entry === "function") entry()
+    else for (const update of entry.slice()) update()
   }
 }

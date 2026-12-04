@@ -61,8 +61,8 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         snippets: &[
             "class CompositionToggleListElement extends (globalThis.HTMLElement ?? class {})",
             "__naosDefineComponent(\"x-composition-toggle-list\", CompositionToggleListElement, __naosComponentMetadata)",
-            "const host = __naosHostApi(this[__naosKernel]);",
-            "listen as __naosListen",
+            "host: __naosHostApi(this[__naosKernel]),",
+            "this.#node0.addEventListener(\"click\", (event) => {",
             "data-naos-control\", \"show",
             "data-naos-control\", \"for",
             ".replaceChildren(",
@@ -105,7 +105,8 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         snippets: &[
             "class DependencyAstEdgeCasesElement extends (globalThis.HTMLElement ?? class {})",
             "__naosDefineComponent(\"x-dependency-ast-edge-cases\", DependencyAstEdgeCasesElement, __naosComponentMetadata)",
-            "data-naos-control\", \"for",
+            // The list is the section's only child, so its rows render into it.
+            "this.#node1 = node0;",
             "/a{2}/.test(\"aa\")",
         ],
         expected_dependency_guards: include_str!(

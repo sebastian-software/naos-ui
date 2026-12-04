@@ -1,0 +1,6 @@
+# Built variants (bench:build), CPU profiles and result files are local artifacts.
+dist/
+profiles/
+results/
+# Generated at build time by apps/naos/bindings/generate.mjs.
+apps/naos/bindings/src/bindings-app.wc.tsx
