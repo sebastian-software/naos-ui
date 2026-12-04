@@ -138,10 +138,15 @@ Reactive update dependencies are detected by parsing each authored expression
 with OXC and walking its AST. The visitor understands comments, strings,
 template-literal interpolation, regex literals, direct calls, and lexical
 bindings introduced by arrow and classic function callbacks. Computed
-dependencies resolve recursively. Expressions that cannot be parsed or whose
-direct calls cannot be classified fall back to broad reruns. That fallback is
-conservative: it may update more DOM or rerun an effect, but it does not skip a
-known state, prop, or computed dependency.
+dependencies resolve recursively. Calls to standard constructors and global
+conversions (`String`, `Number`, ...) and to `clx()` imported from
+`@naos-ui/core` are pure, so only their arguments contribute dependencies.
+Expressions that cannot be parsed or whose direct calls cannot be classified,
+such as imported helpers, fall back to broad reruns. That fallback is
+conservative: it may rerun an effect or recompute a binding, but it does not
+skip a known state, prop, or computed dependency. Broad text and plain
+attribute bindings compare the result with the current DOM value and write
+only when it differs.
 
 Keyed selector lowering stays inside that static boundary. The compiler
 recognizes direct local one-parameter arrow helpers in either comparison order,

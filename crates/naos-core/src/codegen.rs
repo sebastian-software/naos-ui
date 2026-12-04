@@ -4,11 +4,12 @@ use std::fmt::Write as _;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
-    Function, IdentifierReference, VariableDeclarator,
+    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_parser::{ParseOptions, Parser};
+use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::error::{
@@ -236,7 +237,9 @@ struct CodeGenerator<'a> {
     list_record_fields: Vec<String>,
     spread_fields: Vec<String>,
     style_cache_fields: Vec<String>,
+    style_value_fields: Vec<String>,
     text_fields: Vec<String>,
+    static_text_fields: Vec<(String, String)>,
     mount_lines: Vec<String>,
     ref_lines: Vec<String>,
     listener_lines: Vec<String>,
@@ -244,6 +247,9 @@ struct CodeGenerator<'a> {
     update_steps: Vec<UpdateStep>,
     uses_spread_attributes: bool,
     uses_style_objects: bool,
+    uses_style_props: bool,
+    /// Whether the element whose attributes are being emitted has a spread.
+    element_has_spread: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
     uses_list_reconciliation: bool,
@@ -266,7 +272,9 @@ impl<'a> CodeGenerator<'a> {
             list_record_fields: Vec::new(),
             spread_fields: Vec::new(),
             style_cache_fields: Vec::new(),
+            style_value_fields: Vec::new(),
             text_fields: Vec::new(),
+            static_text_fields: Vec::new(),
             mount_lines: Vec::new(),
             ref_lines: Vec::new(),
             listener_lines: Vec::new(),
@@ -274,6 +282,8 @@ impl<'a> CodeGenerator<'a> {
             update_steps: Vec::new(),
             uses_spread_attributes: false,
             uses_style_objects: false,
+            uses_style_props: false,
+            element_has_spread: false,
             uses_motion_flip: false,
             uses_set_attr: false,
             uses_list_reconciliation: false,
@@ -494,6 +504,7 @@ impl<'a> CodeGenerator<'a> {
         if needs_hole {
             let field_reference = format!("this.#{field}");
             let mut follows_spread = false;
+            self.element_has_spread = has_spread_attribute(element);
             for attribute in &element.attributes {
                 if template_attribute_requires_hole(attribute)
                     || (follows_spread && !template_attribute_is_key(attribute))
@@ -820,10 +831,7 @@ impl<'a> CodeGenerator<'a> {
         if self.module.clx_local.is_some() {
             kernel_helpers.push("clx as __naosClx");
         }
-        if !self.update_steps.is_empty()
-            || !self.module.effects.is_empty()
-            || !self.module.form_controls.is_empty()
-        {
+        if !self.module.form_controls.is_empty() {
             kernel_helpers.push("shouldUpdate as __naosShouldUpdate");
         }
         if !self.module.effects.is_empty() {
@@ -850,6 +858,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_style_objects {
             kernel_helpers.push("applyStyleValue as __naosApplyStyleValue");
+        }
+        if self.uses_style_props {
+            kernel_helpers.push("setStyleProp as __naosSetStyleProp");
         }
         if !self.form_enhancement_lines.is_empty() {
             kernel_helpers.push("registerFormEnhancement as __naosRegisterFormEnhancement");
@@ -1061,6 +1072,9 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.style_cache_fields {
             writeln!(code, "  #{field} = {{ styles: new Set(), raw: false }};")
                 .map_err(format_error)?;
+        }
+        for field in &self.style_value_fields {
+            writeln!(code, "  #{field} = null;").map_err(format_error)?;
         }
         for field in &self.text_fields {
             writeln!(code, "  #{field};").map_err(format_error)?;
@@ -1515,6 +1529,13 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
+        for (field, literal) in &self.static_text_fields {
+            writeln!(
+                code,
+                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
+            )
+            .map_err(format_error)?;
+        }
         if !self.ref_lines.is_empty() {
             writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
         }
@@ -1767,17 +1788,29 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         writeln!(code, "  #runEffects(dirtySources) {{").map_err(format_error)?;
+        let effect_dependencies = self
+            .module
+            .effects
+            .iter()
+            .map(|effect| self.dependencies_for_expression(&effect.body))
+            .collect::<Vec<_>>();
+        // Dirty checks are evaluated once per flush into locals; an effect
+        // whose sources are clean costs one branch and allocates nothing.
+        emit_dirty_flags(code, &effect_dependencies)?;
         let names = self.binding_names().join(", ");
         if !names.is_empty() {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
-        for (index, effect) in self.module.effects.iter().enumerate() {
-            let dependencies = self.dependencies_for_expression(&effect.body);
+        for (index, dependencies) in effect_dependencies.iter().enumerate() {
+            let effect = &self.module.effects[index];
+            let guard = match dirty_condition(dependencies) {
+                Some(condition) => format!("if ({condition}) "),
+                None => String::new(),
+            };
             writeln!(
                 code,
-                "    __naosRunEffect(this[__naosKernel], {index}, dirtySources, {}, () => {{",
-                dependencies_argument(&dependencies),
+                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, () => {{",
             )
             .map_err(format_error)?;
             for line in effect
@@ -1798,22 +1831,50 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         writeln!(code, "  #update(dirtySources) {{").map_err(format_error)?;
+        let step_dependencies = self
+            .update_steps
+            .iter()
+            .map(|step| step.dependencies.clone())
+            .collect::<Vec<_>>();
+        emit_dirty_flags(code, &step_dependencies)?;
         let names = self.binding_names().join(", ");
         if !names.is_empty() {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
-        for step in &self.update_steps {
-            writeln!(
-                code,
-                "    if (__naosShouldUpdate({}, dirtySources)) {{",
-                dependencies_argument(&step.dependencies)
-            )
+        // Steps keep their authored order. Consecutive steps that share one
+        // dependency set share one guard; a step that declares locals keeps
+        // its own block so merged steps cannot collide.
+        let mut start = 0;
+        while start < self.update_steps.len() {
+            let dependencies = &self.update_steps[start].dependencies;
+            let mut end = start + 1;
+            while end < self.update_steps.len()
+                && self.update_steps[end].dependencies == *dependencies
+            {
+                end += 1;
+            }
+            match dirty_condition(dependencies) {
+                Some(condition) => writeln!(code, "    if ({condition}) {{"),
+                None => writeln!(code, "    {{"),
+            }
             .map_err(format_error)?;
-            for line in &step.lines {
-                writeln!(code, "      {line}").map_err(format_error)?;
+            let merged = end - start > 1;
+            for step in &self.update_steps[start..end] {
+                let scoped = merged && step_declares_locals(step);
+                if scoped {
+                    writeln!(code, "      {{").map_err(format_error)?;
+                }
+                let indent = if scoped { "        " } else { "      " };
+                for line in &step.lines {
+                    writeln!(code, "{indent}{line}").map_err(format_error)?;
+                }
+                if scoped {
+                    writeln!(code, "      }}").map_err(format_error)?;
+                }
             }
             writeln!(code, "    }}").map_err(format_error)?;
+            start = end;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -1901,6 +1962,7 @@ impl<'a> CodeGenerator<'a> {
 
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
+        self.element_has_spread = has_spread_attribute(element);
         for attribute in &element.attributes {
             self.emit_attribute(
                 &variable,
@@ -2853,6 +2915,30 @@ impl<'a> CodeGenerator<'a> {
             let AttributeValue::Expression(expression) = value else {
                 return Err(unsupported_at("Unreachable style value shape.", span));
             };
+            // An object literal with static keys applies each property
+            // directly and writes only values that changed since the last pass.
+            if !self.element_has_spread
+                && let Some(entries) = static_style_object_entries(expression)
+            {
+                self.uses_style_props = true;
+                let mut values = Vec::new();
+                let mut writes = Vec::new();
+                for (index, (property, value)) in entries.iter().enumerate() {
+                    let local = format!("{field_name}_style{index}_value");
+                    let cache = format!("{field_name}Style{index}");
+                    self.style_value_fields.push(cache.clone());
+                    values.push(format!("{local} = ({value})"));
+                    writes.push(format!(
+                        "this.#{cache} = __naosSetStyleProp({field_reference}, \"{}\", {local}, this.#{cache});",
+                        escape_js_string(property)
+                    ));
+                }
+                self.push_update_line(
+                    format!("const {}; {}", values.join(", "), writes.join(" ")),
+                    self.dependencies_for_expression(expression),
+                );
+                return Ok(());
+            }
             // Braced style values dispatch at runtime: strings stay plain
             // attributes while objects apply per-property, which also covers
             // `--custom-property` names via style.setProperty().
@@ -2914,13 +3000,33 @@ impl<'a> CodeGenerator<'a> {
                 } else {
                     self.dependencies_for_expression(expression)
                 };
-                self.push_update_line(
-                    dynamic_attribute_update(
+                // A binding that reruns on every flush skips writes that
+                // would not change the attribute. The comparison reads the
+                // live DOM, so external edits are still overwritten as before.
+                // Spreads may rewrite the same attribute and component
+                // attributes feed child props, so both keep plain writes.
+                let line = if dependencies == ReactiveDependencies::Unknown
+                    && !self.element_has_spread
+                    && !is_component_element
+                {
+                    diffed_attribute_update(
                         field_reference,
                         field_name,
                         &attribute_name,
                         expression,
-                    ),
+                    )
+                } else {
+                    None
+                };
+                self.push_update_line(
+                    line.unwrap_or_else(|| {
+                        dynamic_attribute_update(
+                            field_reference,
+                            field_name,
+                            &attribute_name,
+                            expression,
+                        )
+                    }),
                     dependencies,
                 );
             }
@@ -2949,15 +3055,25 @@ impl<'a> CodeGenerator<'a> {
         let variable = format!("text{index}");
         let field = format!("text{index}");
         self.text_fields.push(field.clone());
-        self.mount_lines
-            .push(format!("const {variable} = document.createTextNode(\"\");"));
+        // Static text is created with its value at mount. It needs no update
+        // step; hydration re-asserts it once in case the server markup differs.
+        let static_value = static_text_literal(text);
+        let initial = static_value.as_deref().unwrap_or("\"\"");
+        self.mount_lines.push(format!(
+            "const {variable} = document.createTextNode({initial});"
+        ));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
+        if let Some(literal) = static_value {
+            self.static_text_fields.push((field, literal));
+            return;
+        }
+        let dependencies = self.dependencies_for_expression(&expression);
         self.push_update_line(
-            format!("this.#{field}.data = {expression};"),
-            self.dependencies_for_expression(&expression),
+            dynamic_text_update(&field, &expression, &dependencies),
+            dependencies,
         );
     }
 
@@ -2983,12 +3099,97 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
+        let dependencies = self.dependencies_for_expression(trimmed);
         self.push_update_line(
-            format!("this.#{field}.data = String({trimmed});"),
-            self.dependencies_for_expression(trimmed),
+            dynamic_text_update(&field, &format!("String({trimmed})"), &dependencies),
+            dependencies,
         );
         Ok(())
     }
+}
+
+/// Local holding whether `source` is dirty in the current flush.
+fn dirty_flag_name(source: &str) -> String {
+    let mut name = String::from("__naosDirty_");
+    for ch in source.chars() {
+        if is_dependency_identifier_char(ch) {
+            name.push(ch);
+        } else {
+            name.push_str(&format!("_u{:x}_", ch as u32));
+        }
+    }
+    name
+}
+
+/// Guard expression for a dependency set, or `None` when it runs on every flush.
+fn dirty_condition(dependencies: &ReactiveDependencies) -> Option<String> {
+    match dependencies {
+        ReactiveDependencies::Unknown => None,
+        ReactiveDependencies::Known(sources) if sources.is_empty() => Some("__naosFull".to_owned()),
+        ReactiveDependencies::Known(sources) => Some(
+            sources
+                .iter()
+                .map(|source| dirty_flag_name(source))
+                .collect::<Vec<_>>()
+                .join(" || "),
+        ),
+    }
+}
+
+/// Emits one dirty-check local per source read by the given guards, plus an
+/// early return when every guard is known to be clean. `dirtySources` is
+/// `null` for a full pass, which makes every flag true.
+fn emit_dirty_flags(
+    code: &mut String,
+    dependencies: &[ReactiveDependencies],
+) -> CompilerResult<()> {
+    let mut sources = BTreeSet::new();
+    let mut has_known = false;
+    let mut has_unknown = false;
+    for dependency in dependencies {
+        match dependency {
+            ReactiveDependencies::Known(known) => {
+                has_known = true;
+                sources.extend(known.iter().map(String::as_str));
+            }
+            ReactiveDependencies::Unknown => has_unknown = true,
+        }
+    }
+    if !has_known {
+        return Ok(());
+    }
+    writeln!(code, "    const __naosFull = dirtySources === null;").map_err(format_error)?;
+    for source in &sources {
+        writeln!(
+            code,
+            "    const {} = __naosFull || dirtySources.has(\"{}\");",
+            dirty_flag_name(source),
+            escape_js_string(source)
+        )
+        .map_err(format_error)?;
+    }
+    if !has_unknown {
+        let any_dirty = if sources.is_empty() {
+            "__naosFull".to_owned()
+        } else {
+            sources
+                .iter()
+                .map(|source| dirty_flag_name(source))
+                .collect::<Vec<_>>()
+                .join(" || ")
+        };
+        writeln!(code, "    if (!({any_dirty})) return;").map_err(format_error)?;
+    }
+    Ok(())
+}
+
+fn step_declares_locals(step: &UpdateStep) -> bool {
+    step.lines.iter().any(|line| {
+        let line = line.trim_start();
+        ["const ", "let ", "var ", "function ", "class "]
+            .iter()
+            .any(|keyword| line.starts_with(keyword))
+    })
 }
 
 fn dependencies_argument(dependencies: &ReactiveDependencies) -> String {
@@ -3223,6 +3424,13 @@ impl<'a> DependencyContext<'a> {
                 }
                 continue;
             }
+            // `clx()` from @naos-ui/core is pure: it reads only its arguments,
+            // whose own reads are collected by the same walk.
+            if identifier.is_call
+                && self.module.clx_local.as_deref() == Some(identifier.name.as_str())
+            {
+                continue;
+            }
             if identifier.is_call && !is_allowed_dependency_call(&identifier.name) {
                 unknown = true;
             }
@@ -3263,11 +3471,22 @@ fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     let allocator = Allocator::default();
     let mut visitor = DependencyVisitor::default();
     if let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression() {
-        visitor.visit_expression(&expression);
-        return Some(visitor.identifiers);
+        // `parse_expression` stops after the first expression. Statement
+        // sources such as effect bodies (`a(); b = c();`) must be read whole,
+        // so anything that is not one complete expression parses as a body.
+        if source[expression.span().end as usize..].trim().is_empty() {
+            visitor.visit_expression(&expression);
+            return Some(visitor.identifiers);
+        }
     }
 
-    let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
+    // Effect bodies are function bodies: they may `return` a cleanup.
+    let parsed = Parser::new(&allocator, source, SourceType::tsx())
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..ParseOptions::default()
+        })
+        .parse();
     if !parsed.errors.is_empty() {
         return None;
     }
@@ -4144,8 +4363,9 @@ fn control_flow_display(hidden: bool) -> &'static str {
 fn control_flow_visibility_update(field: &str, hidden_expression: &str) -> String {
     // An inline `display: contents` overrides the browser's default `[hidden]`
     // rule, so keep the semantic state and the effective display in sync.
+    // Branches whose visibility did not change are not written again.
     format!(
-        "this.#{field}.hidden = {hidden_expression}; this.#{field}.style.display = this.#{field}.hidden ? \"none\" : \"contents\";"
+        "if (this.#{field}.hidden !== ({hidden_expression})) {{ this.#{field}.hidden = {hidden_expression}; this.#{field}.style.display = this.#{field}.hidden ? \"none\" : \"contents\"; }}"
     )
 }
 
@@ -4564,6 +4784,48 @@ fn dynamic_attribute_update(
     )
 }
 
+/// Text update; a binding that reruns on every flush writes only changed text.
+fn dynamic_text_update(
+    field: &str,
+    expression: &str,
+    dependencies: &ReactiveDependencies,
+) -> String {
+    if *dependencies == ReactiveDependencies::Unknown {
+        return format!(
+            "const {field}_value = {expression}; if (this.#{field}.data !== {field}_value) this.#{field}.data = {field}_value;"
+        );
+    }
+    format!("this.#{field}.data = {expression};")
+}
+
+/// `setAttr` guarded by the attribute's current DOM value, for plain
+/// attributes without a live property counterpart.
+fn diffed_attribute_update(
+    target: &str,
+    target_key: &str,
+    name: &str,
+    expression: &str,
+) -> Option<String> {
+    if matches!(
+        name,
+        "disabled" | "value" | "checked" | "selected" | "indeterminate"
+    ) {
+        return None;
+    }
+    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    let (removed, remove_false) = if name.starts_with("aria-") {
+        (format!("{value_variable} == null"), ", false")
+    } else {
+        (
+            format!("{value_variable} == null || {value_variable} === false"),
+            "",
+        )
+    };
+    Some(format!(
+        "const {value_variable} = {expression}; if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});"
+    ))
+}
+
 fn template_backend_eligibility(module: &ComponentModule) -> CompilerResult<()> {
     if !module.form_controls.is_empty() {
         return template_backend_ineligible(
@@ -4742,6 +5004,74 @@ fn template_attribute_requires_hole(attribute: &TemplateAttribute) -> bool {
 
 fn template_attribute_is_key(attribute: &TemplateAttribute) -> bool {
     matches!(attribute, TemplateAttribute::Named { name, .. } if name == "key")
+}
+
+/// Splits `{ "--x": a, color: b }` into `(property, value source)` pairs when
+/// every key is static, unique and non-empty and there are no spreads,
+/// methods or accessors. Anything else keeps the generic runtime path.
+///
+/// Per-property writes skip unchanged values, so two standard properties
+/// that overlap (`border` and `borderColor`, `margin` and `marginInlineStart`,
+/// aliases) could resolve differently from re-applying the whole object in
+/// authored order. Custom properties never overlap, so at most one standard
+/// property may join them on this path.
+fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, expression, SourceType::tsx())
+        .parse_expression()
+        .ok()?;
+    let mut current = &parsed;
+    while let Expression::ParenthesizedExpression(inner) = current {
+        current = &inner.expression;
+    }
+    let Expression::ObjectExpression(object) = current else {
+        return None;
+    };
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.computed || property.method || property.kind != PropertyKind::Init {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+            PropertyKey::StringLiteral(value) => value.value.as_str(),
+            _ => return None,
+        };
+        if key.is_empty() || entries.iter().any(|(existing, _)| existing == key) {
+            return None;
+        }
+        let span = property.value.span();
+        let value = expression.get(span.start as usize..span.end as usize)?;
+        entries.push((key.to_owned(), value.to_owned()));
+    }
+    let standard_properties = entries
+        .iter()
+        .filter(|(property, _)| !property.starts_with("--"))
+        .count();
+    (!entries.is_empty() && standard_properties <= 1).then_some(entries)
+}
+
+fn has_spread_attribute(element: &TemplateElement) -> bool {
+    element
+        .attributes
+        .iter()
+        .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }))
+}
+
+/// JS string literal for text without expression chunks, if it is static.
+fn static_text_literal(text: &str) -> Option<String> {
+    let chunks = text_chunks(text);
+    let mut value = String::new();
+    for chunk in &chunks {
+        match chunk {
+            TextChunk::Raw(raw) => value.push_str(raw),
+            TextChunk::Expression(_) => return None,
+        }
+    }
+    (!chunks.is_empty()).then(|| format!("\"{}\"", escape_js_string(&value)))
 }
 
 fn text_expression(text: &str) -> Option<String> {
@@ -5318,6 +5648,32 @@ mod dependency_tests {
             !identifiers
                 .iter()
                 .any(|identifier| identifier.name == "test")
+        );
+    }
+
+    #[test]
+    fn ast_dependency_visitor_reads_every_statement_of_an_effect_body() {
+        let identifiers = identifier_uses(
+            "console.info(\"first\");\n// comment\ndocument.body.dataset.label = `${label()}`;",
+        )
+        .expect("valid effect statements should parse");
+
+        assert!(
+            identifiers
+                .iter()
+                .any(|identifier| identifier.name == "label" && identifier.is_call)
+        );
+    }
+
+    #[test]
+    fn ast_dependency_visitor_reads_effect_bodies_that_return_a_cleanup() {
+        let identifiers = identifier_uses("count();\nconst seen = other();\nreturn () => seen;")
+            .expect("effect bodies with a cleanup return should parse");
+
+        assert!(
+            identifiers
+                .iter()
+                .any(|identifier| identifier.name == "other" && identifier.is_call)
         );
     }
 

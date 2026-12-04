@@ -1479,11 +1479,9 @@ mod tests {
                 .code
                 .contains("count: __naosStateAccessor(this[__naosKernel], \"count\"),")
         );
-        assert!(
-            result
-                .code
-                .contains("__naosRunEffect(this[__naosKernel], 0, dirtySources, [")
-        );
+        assert!(result.code.contains(
+            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+        ));
         assert!(result.code.contains("document.body.dataset.lastEffect"));
         assert!(!result.code.contains("#flushSync()"));
         assert!(
@@ -1517,13 +1515,10 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("__naosRunEffect(this[__naosKernel], 0, dirtySources, null, () => {")
+                .contains("\n    __naosRunEffect(this[__naosKernel], 0, null, null, () => {")
         );
-        assert!(
-            result
-                .code
-                .contains("if (__naosShouldUpdate([\"count\"], dirtySources))")
-        );
+        assert!(!result.code.contains("if (!(__naosFull")); // no early return past a broad effect
+        assert!(result.code.contains("if (__naosDirty_count) {"));
     }
 
     #[test]
@@ -1551,16 +1546,40 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(
-            !result
-                .code
-                .contains("__naosShouldUpdate(null, dirtySources)")
-        );
-        assert!(
-            result
-                .code
-                .contains("__naosRunEffect(this[__naosKernel], 0, dirtySources, [")
-        );
+        assert!(!generated_update_method(&result.code).contains("\n    {\n"));
+        assert!(result.code.contains(
+            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+        ));
+    }
+
+    #[test]
+    fn transform_component_module_should_track_effect_reads_after_a_leading_statement_with_cleanup()
+    {
+        let source = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Probe() {
+              const count = state(0);
+              const other = state(0);
+
+              effect(() => {
+                count();
+                const seen = other();
+                return () => seen;
+              });
+
+              return <button>{count()}</button>;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "probe.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        assert!(result.code.contains(
+            "if (__naosDirty_count || __naosDirty_other) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+        ));
     }
 
     #[test]
@@ -1584,16 +1603,10 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(
-            !result
-                .code
-                .contains("__naosShouldUpdate(null, dirtySources)")
-        );
-        assert!(
-            result.code.contains(
-                "__naosRunEffect(this[__naosKernel], 0, dirtySources, [\"count\"], () => {"
-            )
-        );
+        assert!(!generated_update_method(&result.code).contains("\n    {\n"));
+        assert!(result.code.contains(
+            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+        ));
     }
 
     #[test]
@@ -1613,11 +1626,7 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(
-            result
-                .code
-                .contains("if (__naosShouldUpdate([\"count\"], dirtySources))")
-        );
+        assert!(result.code.contains("if (__naosDirty_count)"));
     }
 
     #[test]
@@ -1794,10 +1803,7 @@ mod tests {
             .expect("generated list reconciliation");
         assert_eq!(before.matches("__naosCreateRowRef(this[").count(), 2);
         assert_eq!(before.matches("Ref();").count(), 2);
-        assert_contains(
-            before,
-            "__naosShouldUpdate([\"items\", \"selected\"], dirtySources)",
-        );
+        assert_contains(before, "if (__naosDirty_items || __naosDirty_selected) {");
         assert_contains(after, "Ref(isSelected(item.id) ? item.bind : undefined)");
         assert_contains(after, "Ref((node) => item.observe(node))");
     }
@@ -1914,26 +1920,11 @@ mod tests {
             &result.code,
             "return { checked, label, step, selected, text, count };",
         );
-        assert_contains(
-            &result.code,
-            "if (__naosShouldUpdate([\"label\"], dirtySources))",
-        );
-        assert_contains(
-            &result.code,
-            "if (__naosShouldUpdate([\"step\"], dirtySources))",
-        );
-        assert_contains(
-            &result.code,
-            "if (__naosShouldUpdate([\"count\"], dirtySources))",
-        );
-        assert_contains(
-            &result.code,
-            "if (__naosShouldUpdate([\"selected\"], dirtySources))",
-        );
-        assert_contains(
-            &result.code,
-            "if (__naosShouldUpdate([\"text\"], dirtySources))",
-        );
+        assert_contains(&result.code, "if (__naosDirty_label)");
+        assert_contains(&result.code, "if (__naosDirty_step)");
+        assert_contains(&result.code, "if (__naosDirty_count)");
+        assert_contains(&result.code, "if (__naosDirty_selected)");
+        assert_contains(&result.code, "if (__naosDirty_text)");
     }
 
     #[test]
@@ -2459,11 +2450,7 @@ mod tests {
                 .code
                 .contains("this.#node1Match3.hidden = node1Matched; this.#node1Match3.style.display = this.#node1Match3.hidden ? \"none\" : \"contents\";")
         );
-        assert!(
-            result
-                .code
-                .contains("if (__naosShouldUpdate([\"status\"], dirtySources))")
-        );
+        assert!(result.code.contains("if (__naosDirty_status)"));
     }
 
     #[test]
@@ -2663,15 +2650,11 @@ mod tests {
                 .contains("__naosUnregisterKeyedBindings(this[__naosKernel], node1StaleRecord);")
         );
         assert!(result.code.contains("const row = node1Record.value;"));
-        assert!(
-            result
-                .code
-                .contains("if (__naosShouldUpdate([\"rows\"], dirtySources))")
-        );
+        assert!(result.code.contains("if (__naosDirty_rows)"));
         assert!(
             !result
                 .code
-                .contains("if (__naosShouldUpdate([\"rows\", \"selected\"], dirtySources))")
+                .contains("if (__naosDirty_rows || __naosDirty_selected)")
         );
     }
 
@@ -2979,9 +2962,14 @@ mod tests {
             .find("this.#node0.setAttribute(\"part\", \"after\");")
             .expect("explicit attribute after spread should be re-applied during update");
         assert!(explicit_after_index > 0);
-        assert!(result.code[spread_index..].contains(
-            "if (__naosShouldUpdate(null, dirtySources)) {\n      const node0_data_state_value = active() ? \"on\" : \"off\";"
-        ));
+        // Bindings after a spread run on every flush: the re-applied explicit
+        // attribute and data-state share one unguarded block.
+        let update = generated_update_method(&result.code);
+        assert_contains(
+            update,
+            "    }\n    {\n      this.#node0.setAttribute(\"part\", \"after\");\n      {\n        const node0_data_state_value = active() ? \"on\" : \"off\";",
+        );
+        assert_not_contains(update, "if (!(");
     }
 
     #[test]
@@ -3015,9 +3003,9 @@ mod tests {
             .find("> inspect(count(), doubled())")
             .expect("inspect step should be generated");
         let gate_index = result.code[..inspect_index]
-            .rfind("__naosShouldUpdate(")
+            .rfind("    if (__naosDirty_")
             .expect("inspect step should be dependency gated");
-        assert!(result.code[gate_index..inspect_index].contains("\"count\""));
+        assert!(result.code[gate_index..inspect_index].contains("__naosDirty_count"));
     }
 
     #[test]
@@ -3079,6 +3067,152 @@ mod tests {
             "clx(\"chip\", active() && \"chip--active\", { \"chip--idle\": !active() })"
         ));
         assert!(!result.code.contains("import { clx"));
+        // clx() is pure, so the class binding is gated on its arguments' reads.
+        assert_contains(
+            &result.code,
+            "if (__naosDirty_active) {\n      const node0_class_value = clx(",
+        );
+    }
+
+    #[test]
+    fn transform_component_module_should_skip_unchanged_writes_of_broad_bindings() {
+        let source = r#"
+            import { Show, state } from "@naos-ui/core";
+            import { describe } from "./describe.ts";
+
+            export function Status() {
+              const count = state(0);
+
+              return (
+                <section title={describe(count())} aria-label={describe(count())} data-count={count()}>
+                  {describe(count())}
+                  <input value={describe(count())} />
+                  <Show when={count() > 0}>
+                    <b>Positive</b>
+                  </Show>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "status.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let update = generated_update_method(&result.code);
+
+        // Helper calls cannot be classified, so these bindings run on every
+        // flush and compare against the live DOM before writing.
+        assert_contains(
+            update,
+            "const node0_title_value = describe(count()); if (this.#node0.getAttribute(\"title\") !== (node0_title_value == null || node0_title_value === false ? null : String(node0_title_value))) __naosSetAttr(this.#node0, \"title\", node0_title_value);",
+        );
+        assert_contains(
+            update,
+            "if (this.#node0.getAttribute(\"aria-label\") !== (node0_aria_label_value == null ? null : String(node0_aria_label_value))) __naosSetAttr(this.#node0, \"aria-label\", node0_aria_label_value, false);",
+        );
+        assert_contains(
+            update,
+            "const text0_value = String(describe(count())); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
+        );
+        // Known dependencies keep the direct write; live properties keep syncing.
+        assert_contains(
+            update,
+            "const node0_data_count_value = count(); __naosSetAttr(this.#node0, \"data-count\", node0_data_count_value);",
+        );
+        assert_contains(
+            update,
+            "__naosSetAttr(this.#node1, \"value\", node1_value_value); this.#node1.value =",
+        );
+        // Show branches are written only when their visibility flips.
+        assert_contains(
+            update,
+            "if (this.#node2Content.hidden !== (!node2When)) { this.#node2Content.hidden = !node2When; this.#node2Content.style.display = this.#node2Content.hidden ? \"none\" : \"contents\"; }",
+        );
+    }
+
+    #[test]
+    fn transform_component_module_should_group_update_guards_by_dependency() {
+        let source = r#"
+            import { clx as cx, computed, state } from "@naos-ui/core";
+
+            export function Cell({ tone = "plain" }: { tone?: string }) {
+              const count = state(0);
+              const other = state(0);
+              const total = computed(() => count() + other());
+
+              return (
+                <span
+                  class={cx("cell", tone)}
+                  data-count={count()}
+                  title={String(count())}
+                >
+                  Static {count()}
+                  <b>Total: {total()}</b>
+                  <i>Fixed text</i>
+                </span>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "cell.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let update = generated_update_method(&result.code);
+
+        // One dirty check per source, evaluated once per flush.
+        assert_contains(update, "const __naosFull = dirtySources === null;");
+        assert_contains(
+            update,
+            "const __naosDirty_count = __naosFull || dirtySources.has(\"count\");",
+        );
+        assert_contains(
+            update,
+            "const __naosDirty_other = __naosFull || dirtySources.has(\"other\");",
+        );
+        assert_contains(
+            update,
+            "const __naosDirty_tone = __naosFull || dirtySources.has(\"tone\");",
+        );
+        // Every guard is known, so a flush with only unrelated sources returns
+        // before creating bindings.
+        assert_contains(
+            update,
+            "if (!(__naosDirty_count || __naosDirty_other || __naosDirty_tone)) return;\n    const { tone, count, other, total, cx } = this.#createBindings();",
+        );
+        // An aliased clx() call is pure too.
+        assert_contains(
+            update,
+            "if (__naosDirty_tone) {\n      const node0_class_value = cx(\"cell\", tone);",
+        );
+        // Consecutive steps with the same sources share one guard; steps that
+        // declare locals keep their own block.
+        assert_contains(
+            update,
+            "    if (__naosDirty_count) {\n      {\n        const node0_data_count_value = count();",
+        );
+        assert_contains(
+            update,
+            "      }\n      {\n        const node0_title_value = String(count());",
+        );
+        assert_contains(
+            update,
+            "      }\n      this.#text1.data = String(count());\n    }",
+        );
+        // Computeds resolve to their transitive sources.
+        assert_contains(update, "if (__naosDirty_count || __naosDirty_other) {");
+        assert_not_contains(update, "__naosShouldUpdate");
+        assert_not_contains(&result.code, "shouldUpdate as __naosShouldUpdate");
+        // Static text is created with its value and never rewritten by #update.
+        assert_contains(&result.code, "document.createTextNode(\"Fixed text\");");
+        assert_contains(&result.code, "document.createTextNode(\" Static \");");
+        assert_not_contains(update, "Fixed text");
+        assert_not_contains(update, "__naosFull) {");
+        assert_contains(
+            &result.code,
+            "if (this.#text4.data !== \"Fixed text\") this.#text4.data = \"Fixed text\";",
+        );
     }
 
     #[test]
@@ -3134,22 +3268,58 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(
-            result
-                .code
-                .contains("#node0StyleCache = { styles: new Set(), raw: false };")
+        // Static keys compile to one property write each, with the last
+        // applied value cached per property instead of a generic style cache.
+        assert_contains(&result.code, "#node0Style0 = null;");
+        assert_contains(&result.code, "#node0Style1 = null;");
+        assert_contains(
+            &result.code,
+            "const node0_style0_value = (String(level())), node0_style1_value = (level() > 0 ? \"1\" : false); this.#node0Style0 = __naosSetStyleProp(this.#node0, \"--meter-level\", node0_style0_value, this.#node0Style0); this.#node0Style1 = __naosSetStyleProp(this.#node0, \"opacity\", node0_style1_value, this.#node0Style1);",
         );
-        assert!(result.code.contains(
-            "__naosApplyStyleValue(this.#node0, this.#node0StyleCache, ({ \"--meter-level\": String(level()), opacity: level() > 0 ? \"1\" : false }));"
-        ));
-        assert!(
-            result
-                .code
-                .contains("applyStyleValue as __naosApplyStyleValue")
-        );
-        assert!(!result.code.contains("#applyStyleValue"));
+        assert_contains(&result.code, "setStyleProp as __naosSetStyleProp");
+        assert_not_contains(&result.code, "StyleCache");
+        assert_not_contains(&result.code, "applyStyleValue as");
         // Style objects alone must not import the full spread helper.
         assert!(!result.code.contains("applySpreadAttributes as"));
+    }
+
+    #[test]
+    fn transform_component_module_should_keep_dynamic_style_values_on_the_generic_path() {
+        let source = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Meter() {
+              const level = state(0);
+              const key = state("color");
+              const extra = state({});
+
+              return (
+                <section>
+                  <div style={level() > 0 ? "color: red" : { opacity: "0.5" }}></div>
+                  <div style={{ [key()]: "red" }}></div>
+                  <div style={{ ...extra(), color: "red" }}></div>
+                  <div style={{ color: "red", color: "blue" }}></div>
+                  <div {...extra()} style={{ color: "red" }}></div>
+                  <div style={{ border: "1px solid", borderColor: level() > 0 ? "red" : null }}></div>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "meter.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        // Two standard properties may overlap (shorthand and longhand), so
+        // only re-applying the whole object keeps the authored order.
+        for node in ["node1", "node2", "node3", "node4", "node5", "node6"] {
+            assert_contains(
+                &result.code,
+                &format!("__naosApplyStyleValue(this.#{node}, this.#{node}StyleCache, ("),
+            );
+        }
+        assert_not_contains(&result.code, "__naosSetStyleProp");
     }
 
     #[test]
@@ -3575,6 +3745,17 @@ mod tests {
             .expect_err("non-object props should be rejected");
 
         assert!(error.to_string().contains("DSD prerender props"));
+    }
+
+    /// The generated `#update` method body, for assertions about its guards.
+    fn generated_update_method(code: &str) -> &str {
+        let start = code
+            .find("  #update(dirtySources) {")
+            .expect("generated #update method");
+        let end = code[start..]
+            .find("\n  }\n")
+            .map_or(code.len(), |end| start + end);
+        &code[start..end]
     }
 
     fn assert_contains(haystack: &str, needle: &str) {

@@ -29,6 +29,7 @@ import {
   resolveTemplateHoles,
   runEffect,
   setAttr,
+  setStyleProp,
   shouldUpdate,
   stateAccessor,
   unregisterKeyedBindings,
@@ -801,6 +802,40 @@ describe("shared runtime kernel", () => {
     expect(element.getAttribute("style")).toBeNull()
     element.dispatchEvent(new Event("keydown"))
     expect(listener).toHaveBeenCalledOnce()
+  })
+
+  it("applies static-key style properties only when their value changes", () => {
+    const element = new FakeStyledElement()
+    const target = element as unknown as HTMLElement
+    const setProperty = vi.spyOn(element.style, "setProperty")
+    const removeProperty = vi.spyOn(element.style, "removeProperty")
+    const style = element.style as unknown as { opacity?: string }
+
+    // An unset property that stays unset is never touched.
+    let tone = setStyleProp(target, "--tone", null, null)
+    let opacity = setStyleProp(target, "opacity", false, null)
+    expect(tone).toBeNull()
+    expect(opacity).toBeNull()
+    expect(removeProperty).not.toHaveBeenCalled()
+    expect(style.opacity).toBeUndefined()
+
+    tone = setStyleProp(target, "--tone", 3, tone)
+    opacity = setStyleProp(target, "opacity", "0.5", opacity)
+    expect(tone).toBe("3")
+    expect(element.style.values.get("--tone")).toBe("3")
+    expect(style.opacity).toBe("0.5")
+
+    // Equal values (after string conversion) skip the DOM write.
+    tone = setStyleProp(target, "--tone", "3", tone)
+    expect(setProperty).toHaveBeenCalledOnce()
+
+    tone = setStyleProp(target, "--tone", undefined, tone)
+    opacity = setStyleProp(target, "opacity", false, opacity)
+    expect(tone).toBeNull()
+    expect(opacity).toBeNull()
+    expect(element.style.values.has("--tone")).toBe(false)
+    expect(removeProperty).toHaveBeenCalledOnce()
+    expect(style.opacity).toBe("")
   })
 
   it("normalizes compound DOM events from JSX spreads", () => {

@@ -636,6 +636,23 @@ export function applyStyleValue(target: StyleTarget, cache: StyleCache, value: u
   cache.raw = true
 }
 
+/**
+ * Applies one property of a static-key JSX style object (`style={{ "--x": v }}`).
+ * `previous` is the value this binding last applied (`null` when unset); the
+ * DOM is written only when the normalized value changes. Returns the value to
+ * pass as `previous` next time.
+ */
+export function setStyleProp(
+  target: StyleTarget,
+  property: string,
+  value: unknown,
+  previous: string | null,
+): string | null {
+  const next = value == null || value === false ? null : String(value)
+  if (next !== previous) setStyleProperty(target, property, next)
+  return next
+}
+
 /** Applies a dynamic JSX spread and removes values that disappeared since its last update. */
 export function applySpreadAttributes(
   target: StyleTarget,
