@@ -61,8 +61,8 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         snippets: &[
             "class CompositionToggleListElement extends (globalThis.HTMLElement ?? class {})",
             "__naosDefineComponent(\"x-composition-toggle-list\", CompositionToggleListElement, __naosComponentMetadata)",
-            "const host = __naosHostApi(this[__naosKernel]);",
-            "listen as __naosListen",
+            "host: __naosHostApi(this[__naosKernel]),",
+            "this.#node0.addEventListener(\"click\", (event) => {",
             "data-naos-control\", \"show",
             "data-naos-control\", \"for",
             ".replaceChildren(",
