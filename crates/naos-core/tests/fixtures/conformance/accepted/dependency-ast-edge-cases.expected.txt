@@ -1,3 +1,3 @@
 # Exact dependency guards intentionally frozen for the AST edge-case fixture.
-if (__naosShouldUpdate(["count", "label"], dirtySources)) {
-if (__naosShouldUpdate(["count"], dirtySources)) {
+if (__naosDirty_count || __naosDirty_label) {
+if (__naosDirty_count) {

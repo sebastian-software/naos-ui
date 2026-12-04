@@ -237,6 +237,7 @@ struct CodeGenerator<'a> {
     spread_fields: Vec<String>,
     style_cache_fields: Vec<String>,
     text_fields: Vec<String>,
+    static_text_fields: Vec<(String, String)>,
     mount_lines: Vec<String>,
     ref_lines: Vec<String>,
     listener_lines: Vec<String>,
@@ -266,6 +267,7 @@ impl<'a> CodeGenerator<'a> {
             spread_fields: Vec::new(),
             style_cache_fields: Vec::new(),
             text_fields: Vec::new(),
+            static_text_fields: Vec::new(),
             mount_lines: Vec::new(),
             ref_lines: Vec::new(),
             listener_lines: Vec::new(),
@@ -818,10 +820,7 @@ impl<'a> CodeGenerator<'a> {
         if self.module.clx_local.is_some() {
             kernel_helpers.push("clx as __naosClx");
         }
-        if !self.update_steps.is_empty()
-            || !self.module.effects.is_empty()
-            || !self.module.form_controls.is_empty()
-        {
+        if !self.module.form_controls.is_empty() {
             kernel_helpers.push("shouldUpdate as __naosShouldUpdate");
         }
         if !self.module.effects.is_empty() {
@@ -1495,6 +1494,13 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
+        for (field, literal) in &self.static_text_fields {
+            writeln!(
+                code,
+                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
+            )
+            .map_err(format_error)?;
+        }
         if !self.ref_lines.is_empty() {
             writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
         }
@@ -1714,17 +1720,29 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         writeln!(code, "  #runEffects(dirtySources) {{").map_err(format_error)?;
+        let effect_dependencies = self
+            .module
+            .effects
+            .iter()
+            .map(|effect| self.dependencies_for_expression(&effect.body))
+            .collect::<Vec<_>>();
+        // Dirty checks are evaluated once per flush into locals; an effect
+        // whose sources are clean costs one branch and allocates nothing.
+        emit_dirty_flags(code, &effect_dependencies)?;
         let names = self.binding_names().join(", ");
         if !names.is_empty() {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
-        for (index, effect) in self.module.effects.iter().enumerate() {
-            let dependencies = self.dependencies_for_expression(&effect.body);
+        for (index, dependencies) in effect_dependencies.iter().enumerate() {
+            let effect = &self.module.effects[index];
+            let guard = match dirty_condition(dependencies) {
+                Some(condition) => format!("if ({condition}) "),
+                None => String::new(),
+            };
             writeln!(
                 code,
-                "    __naosRunEffect(this[__naosKernel], {index}, dirtySources, {}, () => {{",
-                dependencies_argument(&dependencies),
+                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, () => {{",
             )
             .map_err(format_error)?;
             for line in effect
@@ -1745,22 +1763,50 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         writeln!(code, "  #update(dirtySources) {{").map_err(format_error)?;
+        let step_dependencies = self
+            .update_steps
+            .iter()
+            .map(|step| step.dependencies.clone())
+            .collect::<Vec<_>>();
+        emit_dirty_flags(code, &step_dependencies)?;
         let names = self.binding_names().join(", ");
         if !names.is_empty() {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
-        for step in &self.update_steps {
-            writeln!(
-                code,
-                "    if (__naosShouldUpdate({}, dirtySources)) {{",
-                dependencies_argument(&step.dependencies)
-            )
+        // Steps keep their authored order. Consecutive steps that share one
+        // dependency set share one guard; a step that declares locals keeps
+        // its own block so merged steps cannot collide.
+        let mut start = 0;
+        while start < self.update_steps.len() {
+            let dependencies = &self.update_steps[start].dependencies;
+            let mut end = start + 1;
+            while end < self.update_steps.len()
+                && self.update_steps[end].dependencies == *dependencies
+            {
+                end += 1;
+            }
+            match dirty_condition(dependencies) {
+                Some(condition) => writeln!(code, "    if ({condition}) {{"),
+                None => writeln!(code, "    {{"),
+            }
             .map_err(format_error)?;
-            for line in &step.lines {
-                writeln!(code, "      {line}").map_err(format_error)?;
+            let merged = end - start > 1;
+            for step in &self.update_steps[start..end] {
+                let scoped = merged && step_declares_locals(step);
+                if scoped {
+                    writeln!(code, "      {{").map_err(format_error)?;
+                }
+                let indent = if scoped { "        " } else { "      " };
+                for line in &step.lines {
+                    writeln!(code, "{indent}{line}").map_err(format_error)?;
+                }
+                if scoped {
+                    writeln!(code, "      }}").map_err(format_error)?;
+                }
             }
             writeln!(code, "    }}").map_err(format_error)?;
+            start = end;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -2877,12 +2923,21 @@ impl<'a> CodeGenerator<'a> {
         let variable = format!("text{index}");
         let field = format!("text{index}");
         self.text_fields.push(field.clone());
-        self.mount_lines
-            .push(format!("const {variable} = document.createTextNode(\"\");"));
+        // Static text is created with its value at mount. It needs no update
+        // step; hydration re-asserts it once in case the server markup differs.
+        let static_value = static_text_literal(text);
+        let initial = static_value.as_deref().unwrap_or("\"\"");
+        self.mount_lines.push(format!(
+            "const {variable} = document.createTextNode({initial});"
+        ));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
+        if let Some(literal) = static_value {
+            self.static_text_fields.push((field, literal));
+            return;
+        }
         self.push_update_line(
             format!("this.#{field}.data = {expression};"),
             self.dependencies_for_expression(&expression),
@@ -2917,6 +2972,90 @@ impl<'a> CodeGenerator<'a> {
         );
         Ok(())
     }
+}
+
+/// Local holding whether `source` is dirty in the current flush.
+fn dirty_flag_name(source: &str) -> String {
+    let mut name = String::from("__naosDirty_");
+    for ch in source.chars() {
+        if is_dependency_identifier_char(ch) {
+            name.push(ch);
+        } else {
+            name.push_str(&format!("_u{:x}_", ch as u32));
+        }
+    }
+    name
+}
+
+/// Guard expression for a dependency set, or `None` when it runs on every flush.
+fn dirty_condition(dependencies: &ReactiveDependencies) -> Option<String> {
+    match dependencies {
+        ReactiveDependencies::Unknown => None,
+        ReactiveDependencies::Known(sources) if sources.is_empty() => Some("__naosFull".to_owned()),
+        ReactiveDependencies::Known(sources) => Some(
+            sources
+                .iter()
+                .map(|source| dirty_flag_name(source))
+                .collect::<Vec<_>>()
+                .join(" || "),
+        ),
+    }
+}
+
+/// Emits one dirty-check local per source read by the given guards, plus an
+/// early return when every guard is known to be clean. `dirtySources` is
+/// `null` for a full pass, which makes every flag true.
+fn emit_dirty_flags(
+    code: &mut String,
+    dependencies: &[ReactiveDependencies],
+) -> CompilerResult<()> {
+    let mut sources = BTreeSet::new();
+    let mut has_known = false;
+    let mut has_unknown = false;
+    for dependency in dependencies {
+        match dependency {
+            ReactiveDependencies::Known(known) => {
+                has_known = true;
+                sources.extend(known.iter().map(String::as_str));
+            }
+            ReactiveDependencies::Unknown => has_unknown = true,
+        }
+    }
+    if !has_known {
+        return Ok(());
+    }
+    writeln!(code, "    const __naosFull = dirtySources === null;").map_err(format_error)?;
+    for source in &sources {
+        writeln!(
+            code,
+            "    const {} = __naosFull || dirtySources.has(\"{}\");",
+            dirty_flag_name(source),
+            escape_js_string(source)
+        )
+        .map_err(format_error)?;
+    }
+    if !has_unknown {
+        let any_dirty = if sources.is_empty() {
+            "__naosFull".to_owned()
+        } else {
+            sources
+                .iter()
+                .map(|source| dirty_flag_name(source))
+                .collect::<Vec<_>>()
+                .join(" || ")
+        };
+        writeln!(code, "    if (!({any_dirty})) return;").map_err(format_error)?;
+    }
+    Ok(())
+}
+
+fn step_declares_locals(step: &UpdateStep) -> bool {
+    step.lines.iter().any(|line| {
+        let line = line.trim_start();
+        ["const ", "let ", "var ", "function ", "class "]
+            .iter()
+            .any(|keyword| line.starts_with(keyword))
+    })
 }
 
 fn dependencies_argument(dependencies: &ReactiveDependencies) -> String {
@@ -3149,6 +3288,13 @@ impl<'a> DependencyContext<'a> {
                 if self.keyed_selector_mode == KeyedSelectorDependencyMode::IncludeSources {
                     sources.insert(selector.source_name.clone());
                 }
+                continue;
+            }
+            // `clx()` from @naos-ui/core is pure: it reads only its arguments,
+            // whose own reads are collected by the same walk.
+            if identifier.is_call
+                && self.module.clx_local.as_deref() == Some(identifier.name.as_str())
+            {
                 continue;
             }
             if identifier.is_call && !is_allowed_dependency_call(&identifier.name) {
@@ -4683,6 +4829,19 @@ fn template_attribute_requires_hole(attribute: &TemplateAttribute) -> bool {
 
 fn template_attribute_is_key(attribute: &TemplateAttribute) -> bool {
     matches!(attribute, TemplateAttribute::Named { name, .. } if name == "key")
+}
+
+/// JS string literal for text without expression chunks, if it is static.
+fn static_text_literal(text: &str) -> Option<String> {
+    let chunks = text_chunks(text);
+    let mut value = String::new();
+    for chunk in &chunks {
+        match chunk {
+            TextChunk::Raw(raw) => value.push_str(raw),
+            TextChunk::Expression(_) => return None,
+        }
+    }
+    (!chunks.is_empty()).then(|| format!("\"{}\"", escape_js_string(&value)))
 }
 
 fn text_expression(text: &str) -> Option<String> {
