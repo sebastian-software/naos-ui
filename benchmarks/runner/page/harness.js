@@ -14,6 +14,9 @@
 // (documented in ../../README.md): well-known ids/classes that the driver
 // locates anywhere in the composed tree, through open shadow roots.
 
+/** Script name of the injected driver, so CPU profiles can tell it from app code. */
+export const HARNESS_SOURCE_URL = "naos-bench-harness.js"
+
 export function installHarness(target) {
   const WARMUP = 5
   const TODO_COUNT = 100
@@ -65,6 +68,14 @@ export function installHarness(target) {
    * end of `script`. A message posted from there is handled as the first task
    * after the frame was committed: the end of `frame`.
    *
+   * `verify` runs at the end of `script`, before the frame is rendered: only
+   * a state that is complete at that point is rendered by this frame. The
+   * time verification takes is subtracted (it reads the DOM but never forces
+   * style or layout). An app that is not done yet (it renders from a later
+   * task, timer or animation frame) is followed frame by frame until a frame
+   * starts with the expected state; that frame is then the end of the
+   * measurement, so deferring work can never hide its rendering cost.
+   *
    * `run` may be async as long as it only awaits microtasks (`drain()`); it
    * then still completes inside the same microtask checkpoint.
    */
@@ -73,6 +84,29 @@ export function installHarness(target) {
       let start = 0
       let scriptEnd = 0
       let completed = true
+      let failure = null
+      /** Time spent verifying inside the measured window. */
+      let excluded = 0
+
+      /** Resolves after the frame that follows; reports whether it started in the expected state. */
+      const checkedFrame = () =>
+        new Promise((resolveFrame, rejectFrame) => {
+          requestAnimationFrame(() => {
+            try {
+              const before = now()
+              const result = verify()
+              const cost = now() - before
+              const channel = new MessageChannel()
+              channel.port1.onmessage = () => {
+                channel.port1.close()
+                resolveFrame({ cost, end: now(), failure: result })
+              }
+              channel.port2.postMessage(0)
+            } catch (error) {
+              rejectFrame(error)
+            }
+          })
+        })
 
       requestAnimationFrame(() => {
         start = now()
@@ -91,6 +125,13 @@ export function installHarness(target) {
 
       requestAnimationFrame(() => {
         scriptEnd = now()
+        try {
+          if (completed) failure = verify()
+        } catch (error) {
+          reject(error)
+          return
+        }
+        excluded = now() - scriptEnd
         const channel = new MessageChannel()
         channel.port1.onmessage = async () => {
           let frameEnd = now()
@@ -99,22 +140,25 @@ export function installHarness(target) {
             if (!completed)
               throw new Error("operation did not finish within the microtask checkpoint")
             let frames = 1
-            let failure = verify()
-            // Frameworks that render in a later task or frame: keep waiting
-            // until the DOM reaches the expected state and charge the wall
-            // clock up to that frame. Naos and vanilla never take this path.
-            while (failure && now() - start < SETTLE_TIMEOUT_MS) {
-              await afterFrame()
-              frameEnd = now()
+            // Apps that render from a later task or frame. Naos and vanilla
+            // never take this path.
+            while (failure) {
+              if (now() - start > SETTLE_TIMEOUT_MS)
+                throw new Error(`verification failed: ${failure}`)
+              const next = await checkedFrame()
+              excluded += next.cost
+              frameEnd = next.end
               frames += 1
-              failure = verify()
+              failure = next.failure
             }
-            if (failure) throw new Error(`verification failed: ${failure}`)
+            // Nothing may touch the result after the frame that was measured.
+            const changed = verify()
+            if (changed) throw new Error(`verification failed after the frame: ${changed}`)
             resolve({
-              frame: frameEnd - scriptEnd,
+              frame: frameEnd - scriptEnd - excluded,
               frames,
               script: scriptEnd - start,
-              total: frameEnd - start,
+              total: frameEnd - start - excluded,
             })
           } catch (error) {
             reject(error)
@@ -171,10 +215,6 @@ export function installHarness(target) {
     return element
   }
 
-  function expect(condition, message) {
-    if (!condition) throw new Error(`benchmark setup check failed: ${message}`)
-  }
-
   /** Runs `action`, waits for the frame, then asserts `check()` (null/undefined = ok). */
   async function step(action, check) {
     action()
@@ -190,7 +230,13 @@ export function installHarness(target) {
 
   // ------------------------------------------------------------------ table
 
-  function tableContext() {
+  /**
+   * `data.rows[id - 1]` is the label `buildData` gives the row with that id.
+   * The runner generates it from shared/data.js, so every check below compares
+   * the complete table (every id, label and selection class) with the model.
+   */
+  function tableContext(data) {
+    if (!data?.rows) throw new Error("benchmark setup check failed: setup() got no expected rows")
     const root = requireElement(findRoot("#run"), "#run button")
     const button = (id) => requireElement(root.querySelector(`#${id}`), `#${id} button`)
     const rows = () => root.querySelectorAll("tbody tr")
@@ -205,20 +251,42 @@ export function installHarness(target) {
       const actual = rows().length
       return actual === expected ? null : `expected ${expected} rows, found ${actual}`
     }
-    const firstId = (expected) => () => {
+    /** Model rows with the ids `first .. first + length - 1` as `buildData` created them. */
+    const range = (first, length) =>
+      Array.from({ length }, (_, index) => {
+        const text = data.rows[first + index - 1]
+        if (text === undefined) throw new Error(`no expected label for row id ${first + index}`)
+        return { id: first + index, label: text }
+      })
+    /** Compares every rendered row with `expected` (`[{ id, label }]`); null when equal. */
+    const matches = (expected, selectedId = 0) => {
       const all = rows()
-      if (all.length !== 1000) return `expected 1000 rows, found ${all.length}`
-      const actual = id(all[0])
-      return actual === String(expected)
-        ? null
-        : `expected first row id ${expected}, found ${actual}`
+      if (all.length !== expected.length)
+        return `expected ${expected.length} rows, found ${all.length}`
+      for (let index = 0; index < all.length; index += 1) {
+        const row = all[index]
+        const model = expected[index]
+        if (row.children.length !== 4)
+          return `row ${index + 1}: expected 4 cells, found ${row.children.length}`
+        if (id(row) !== String(model.id))
+          return `row ${index + 1}: expected id ${model.id}, found "${id(row)}"`
+        if (label(row) !== model.label)
+          return `row ${index + 1}: expected label "${model.label}", found "${label(row)}"`
+        if (row.classList.contains("danger") !== (model.id === selectedId))
+          return `row ${index + 1}: ${model.id === selectedId ? "is not" : "must not be"} selected`
+      }
+      return null
     }
-    return { button, count, firstId, id, label, removeLink, root, rows, selectLink }
+    const check = (expected, selectedId) => () => matches(expected, selectedId)
+    return { button, check, count, id, label, matches, range, removeLink, root, rows, selectLink }
   }
 
   async function tableWarmupCreateClear(context) {
     for (let index = 0; index < WARMUP; index += 1) {
-      await step(() => context.button("run").click(), context.firstId(index * 1000 + 1))
+      await step(
+        () => context.button("run").click(),
+        context.check(context.range(index * 1000 + 1, 1000)),
+      )
       await step(() => context.button("clear").click(), context.count(0))
     }
   }
@@ -230,85 +298,70 @@ export function installHarness(target) {
         create1k: {
           label: "create 1,000 rows",
           throttle: 1,
-          async setup() {
-            const context = tableContext()
+          async setup(data) {
+            const context = tableContext(data)
             await tableWarmupCreateClear(context)
-            return { context, target: context.button("run") }
+            return {
+              context,
+              expected: context.range(WARMUP * 1000 + 1, 1000),
+              target: context.button("run"),
+            }
           },
           run: (state) => state.target.click(),
-          verify({ context }) {
-            const rows = context.rows()
-            if (rows.length !== 1000) return `expected 1000 rows, found ${rows.length}`
-            if (context.id(rows[0]) !== String(WARMUP * 1000 + 1)) return "wrong first row id"
-            if (context.id(rows[999]) !== String((WARMUP + 1) * 1000)) return "wrong last row id"
-            if (!context.label(rows[999])) return "last row has no label"
-            return null
-          },
+          verify: ({ context, expected }) => context.matches(expected),
         },
         replace1k: {
           label: "replace all 1,000 rows",
           throttle: 1,
-          async setup() {
-            const context = tableContext()
+          async setup(data) {
+            const context = tableContext(data)
             for (let index = 0; index < WARMUP; index += 1) {
-              await step(() => context.button("run").click(), context.firstId(index * 1000 + 1))
-            }
-            return { context, target: context.button("run") }
-          },
-          run: (state) => state.target.click(),
-          verify({ context }) {
-            const rows = context.rows()
-            if (rows.length !== 1000) return `expected 1000 rows, found ${rows.length}`
-            if (context.id(rows[0]) !== String(WARMUP * 1000 + 1)) return "wrong first row id"
-            if (context.id(rows[999]) !== String((WARMUP + 1) * 1000)) return "wrong last row id"
-            return null
-          },
-        },
-        update10th: {
-          label: "update every 10th row of 1,000",
-          throttle: 4,
-          async setup() {
-            const context = tableContext()
-            await step(() => context.button("run").click(), context.count(1000))
-            for (let index = 0; index < 3; index += 1) {
-              const suffix = " !!!".repeat(index + 1)
               await step(
-                () => context.button("update").click(),
-                () =>
-                  context.label(context.rows()[990]).endsWith(suffix)
-                    ? null
-                    : "row 991 not updated",
+                () => context.button("run").click(),
+                context.check(context.range(index * 1000 + 1, 1000)),
               )
             }
             return {
               context,
-              target: context.button("update"),
-              untouched: context.label(context.rows()[1]),
+              expected: context.range(WARMUP * 1000 + 1, 1000),
+              target: context.button("run"),
             }
+          },
+          run: (state) => state.target.click(),
+          verify: ({ context, expected }) => context.matches(expected),
+        },
+        update10th: {
+          label: "update every 10th row of 1,000",
+          throttle: 4,
+          async setup(data) {
+            const context = tableContext(data)
+            const initial = context.range(1, 1000)
+            /** The table after `updates` clicks on #update. */
+            const updated = (updates) =>
+              initial.map((row, index) =>
+                index % 10 === 0 ? { id: row.id, label: row.label + " !!!".repeat(updates) } : row,
+              )
+            await step(() => context.button("run").click(), context.check(initial))
+            for (let index = 0; index < 3; index += 1) {
+              await step(() => context.button("update").click(), context.check(updated(index + 1)))
+            }
+            return { context, target: context.button("update"), updated }
           },
           reps: 5,
           run: (state) => state.target.click(),
-          verify({ context, untouched }, rep) {
-            const rows = context.rows()
-            const suffix = " !!!".repeat(4 + rep)
-            if (rows.length !== 1000) return `expected 1000 rows, found ${rows.length}`
-            if (!context.label(rows[990]).endsWith(suffix)) return "row 991 not updated"
-            if (!context.label(rows[0]).endsWith(suffix)) return "row 1 not updated"
-            if (context.label(rows[1]) !== untouched) return "row 2 must not change"
-            return null
-          },
+          verify: ({ context, updated }, rep) => context.matches(updated(4 + rep)),
         },
         select: {
           label: "select row (highlight)",
           throttle: 4,
-          async setup() {
-            const context = tableContext()
-            await step(() => context.button("run").click(), context.count(1000))
+          async setup(data) {
+            const context = tableContext(data)
+            const expected = context.range(1, 1000)
+            await step(() => context.button("run").click(), context.check(expected))
             for (const index of [9, 8, 7, 6, 4]) {
               await step(
                 () => context.selectLink(context.rows()[index]).click(),
-                () =>
-                  context.rows()[index].classList.contains("danger") ? null : "row not selected",
+                context.check(expected, index + 1),
               )
             }
             const rows = context.rows()
@@ -316,69 +369,68 @@ export function installHarness(target) {
             const targets = Array.from({ length: 10 }, (_, rep) =>
               context.selectLink(rows[rep + 1]),
             )
-            return { context, targets }
+            return { context, expected, targets }
           },
           reps: 10,
           run: (state, rep) => state.targets[rep].click(),
-          verify({ context }, rep) {
-            const rows = context.rows()
-            if (!rows[rep + 1].classList.contains("danger")) return `row ${rep + 2} is not selected`
-            const selected = context.root.querySelectorAll("tbody tr.danger").length
-            return selected === 1 ? null : `expected exactly one selected row, found ${selected}`
-          },
+          verify: ({ context, expected }, rep) => context.matches(expected, rep + 2),
         },
         swap: {
           label: "swap rows 2 and 999",
           throttle: 4,
-          async setup() {
-            const context = tableContext()
-            await step(() => context.button("run").click(), context.count(1000))
+          async setup(data) {
+            const context = tableContext(data)
+            const initial = context.range(1, 1000)
+            const swapped = initial.slice()
+            swapped[1] = initial[998]
+            swapped[998] = initial[1]
+            await step(() => context.button("run").click(), context.check(initial))
             for (let index = 0; index <= WARMUP; index += 1) {
-              const expected = index % 2 === 0 ? "2" : "999"
               await step(
                 () => context.button("swaprows").click(),
-                () => (context.id(context.rows()[998]) === expected ? null : "rows not swapped"),
+                context.check(index % 2 === 0 ? swapped : initial),
               )
             }
-            return { context, target: context.button("swaprows") }
+            return { context, initial, swapped, target: context.button("swaprows") }
           },
           reps: 6,
           run: (state) => state.target.click(),
-          verify({ context }, rep) {
-            const rows = context.rows()
-            const [second, secondToLast] = rep % 2 === 0 ? ["999", "2"] : ["2", "999"]
-            if (rows.length !== 1000) return `expected 1000 rows, found ${rows.length}`
-            if (context.id(rows[1]) !== second)
-              return `row 2 should have id ${second}, has ${context.id(rows[1])}`
-            if (context.id(rows[998]) !== secondToLast)
-              return `row 999 should have id ${secondToLast}, has ${context.id(rows[998])}`
-            if (context.id(rows[2]) !== "3") return "row 3 must not move"
-            return null
-          },
+          verify: ({ context, initial, swapped }, rep) =>
+            context.matches(rep % 2 === 0 ? swapped : initial),
         },
         remove: {
           label: "remove one row",
           throttle: 2,
-          async setup() {
-            const context = tableContext()
-            await step(() => context.button("run").click(), context.count(1000))
+          async setup(data) {
+            const context = tableContext(data)
+            const model = context.range(1, 1000)
+            await step(() => context.button("run").click(), context.check(model))
             const skip = 4
             for (let index = 0; index < WARMUP; index += 1) {
               const position = WARMUP - index + skip
+              model.splice(position - 1, 1)
               await step(
                 () => context.removeLink(context.rows()[position - 1]).click(),
-                context.count(1000 - index - 1),
+                context.check(model.slice()),
               )
             }
+            model.splice(skip + 1, 1)
             await step(
               () => context.removeLink(context.rows()[skip + 1]).click(),
-              context.count(1000 - WARMUP - 1),
+              context.check(model.slice()),
             )
-            expect(
-              context.id(context.rows()[skip]) === String(skip + WARMUP + 1),
-              "unexpected row after warmup",
-            )
-            return { context, skip, target: context.removeLink(context.rows()[skip - 1]) }
+            /** The table after `removed` measured removals of the row that is then the 4th. */
+            const after = (removed) => {
+              const expected = model.slice()
+              expected.splice(skip - 1, removed)
+              return expected
+            }
+            return {
+              after,
+              context,
+              skip,
+              target: context.removeLink(context.rows()[skip - 1]),
+            }
           },
           reps: 5,
           // Every repetition removes the row that is currently the 4th.
@@ -386,65 +438,60 @@ export function installHarness(target) {
             state.target = state.context.removeLink(state.context.rows()[state.skip - 1])
           },
           run: (state) => state.target.click(),
-          verify({ context, skip }, rep) {
-            const rows = context.rows()
-            const count = 1000 - WARMUP - 2 - rep
-            if (rows.length !== count) return `expected ${count} rows, found ${rows.length}`
-            // Ids 5..9 and 11 were removed during warmup.
-            const expected = String(rep === 0 ? skip + WARMUP + 1 : skip + WARMUP + 2 + rep)
-            if (context.id(rows[skip - 1]) !== expected)
-              return `row ${skip} should have id ${expected}`
-            if (context.id(rows[skip - 2]) !== String(skip - 1))
-              return "row before the removed one changed"
-            return null
-          },
+          verify: ({ after, context }, rep) => context.matches(after(rep + 1)),
         },
         create10k: {
           label: "create 10,000 rows",
           throttle: 1,
-          async setup() {
-            const context = tableContext()
+          async setup(data) {
+            const context = tableContext(data)
             await tableWarmupCreateClear(context)
-            return { context, target: context.button("runlots") }
+            return {
+              context,
+              expected: context.range(WARMUP * 1000 + 1, 10000),
+              target: context.button("runlots"),
+            }
           },
           run: (state) => state.target.click(),
-          verify({ context }) {
-            const rows = context.rows()
-            if (rows.length !== 10000) return `expected 10000 rows, found ${rows.length}`
-            if (context.id(rows[9999]) !== String(WARMUP * 1000 + 10000)) return "wrong last row id"
-            if (!context.label(rows[9999])) return "last row has no label"
-            return null
-          },
+          verify: ({ context, expected }) => context.matches(expected),
         },
         append1k: {
           label: "append 1,000 rows to 1,000",
           throttle: 1,
-          async setup() {
-            const context = tableContext()
+          async setup(data) {
+            const context = tableContext(data)
             await tableWarmupCreateClear(context)
-            await step(() => context.button("run").click(), context.count(1000))
-            return { context, target: context.button("add") }
+            await step(
+              () => context.button("run").click(),
+              context.check(context.range(WARMUP * 1000 + 1, 1000)),
+            )
+            return {
+              context,
+              expected: context.range(WARMUP * 1000 + 1, 2000),
+              target: context.button("add"),
+            }
           },
           run: (state) => state.target.click(),
-          verify({ context }) {
-            const rows = context.rows()
-            if (rows.length !== 2000) return `expected 2000 rows, found ${rows.length}`
-            if (context.id(rows[0]) !== String(WARMUP * 1000 + 1)) return "first row changed"
-            if (context.id(rows[1999]) !== String((WARMUP + 2) * 1000)) return "wrong last row id"
-            return null
-          },
+          verify: ({ context, expected }) => context.matches(expected),
         },
         clear1k: {
           label: "clear 1,000 rows",
           throttle: 4,
-          async setup() {
-            const context = tableContext()
+          async setup(data) {
+            const context = tableContext(data)
             await tableWarmupCreateClear(context)
-            await step(() => context.button("run").click(), context.count(1000))
+            await step(
+              () => context.button("run").click(),
+              context.check(context.range(WARMUP * 1000 + 1, 1000)),
+            )
             return { context, target: context.button("clear") }
           },
           reps: 3,
-          between: ({ context }) => step(() => context.button("run").click(), context.count(1000)),
+          between: ({ context }, rep) =>
+            step(
+              () => context.button("run").click(),
+              context.check(context.range((WARMUP + rep) * 1000 + 1, 1000)),
+            ),
           run: (state) => state.target.click(),
           verify: ({ context }) => context.count(0)(),
         },
@@ -461,6 +508,8 @@ export function installHarness(target) {
     const toggle = (item) => requireElement(deepFirst(item, ".toggle"), ".toggle checkbox")
     const destroy = (item) => requireElement(deepFirst(item, ".destroy"), ".destroy button")
     const title = (item) => deepText(requireElement(deepFirst(item, "label"), "todo label")).trim()
+    const toggleAll = () =>
+      requireElement(root.querySelector(".toggle-all"), ".toggle-all checkbox")
     const remaining = () => {
       const counter = root.querySelector(".todo-count")
       return counter ? deepText(counter).replace(/\s+/g, " ").trim() : ""
@@ -484,51 +533,89 @@ export function installHarness(target) {
       input.dispatchEvent(new KeyboardEvent("keydown", key))
       input.dispatchEvent(new KeyboardEvent("keyup", key))
     }
-    const state = (expectedCount, expectedCompleted) => () => {
+    /**
+     * Compares the visible list with `expected` (`[{ title, completed }]`):
+     * every title, completed class and checkbox, plus the counter, the
+     * selected filter (0 All, 1 Active, 2 Completed) and the toggle-all box.
+     * `active` is the number of active todos when the list is filtered.
+     */
+    const matches = (expected, { active, filter = 0 } = {}) => {
       const all = items()
-      if (all.length !== expectedCount)
-        return `expected ${expectedCount} todos, found ${all.length}`
-      let completed = 0
-      for (const item of all) {
-        const done = item.classList.contains("completed")
-        if (toggle(item).checked !== done)
-          return "checkbox state does not match the completed class"
-        if (done) completed += 1
+      if (all.length !== expected.length)
+        return `expected ${expected.length} todos, found ${all.length}`
+      for (let index = 0; index < all.length; index += 1) {
+        const item = all[index]
+        const model = expected[index]
+        if (title(item) !== model.title)
+          return `todo ${index + 1}: expected title "${model.title}", found "${title(item)}"`
+        if (item.classList.contains("completed") !== model.completed)
+          return `todo ${index + 1}: ${model.completed ? "is not" : "must not be"} completed`
+        if (toggle(item).checked !== model.completed)
+          return `todo ${index + 1}: checkbox state does not match the completed class`
       }
-      if (expectedCompleted !== undefined && completed !== expectedCompleted) {
-        return `expected ${expectedCompleted} completed todos, found ${completed}`
+      // Without todos the footer is hidden and its content does not matter.
+      if (filter === 0 && expected.length === 0) return null
+      const left = active ?? expected.filter((model) => !model.completed).length
+      const counter = `${left} ${left === 1 ? "item" : "items"} left`
+      if (remaining() !== counter) return `expected counter "${counter}", found "${remaining()}"`
+      for (let index = 0; index < 3; index += 1) {
+        if (filterLink(index).classList.contains("selected") !== (index === filter))
+          return `filter ${index} ${index === filter ? "is not" : "must not be"} selected`
       }
+      if (filter === 0 && toggleAll().checked !== (left === 0))
+        return `toggle-all must ${left === 0 ? "" : "not "}be checked`
       return null
     }
-    return { add, destroy, filterLink, input, items, remaining, root, state, title, toggle }
+    const check = (expected, options) => () => matches(expected, options)
+    return { add, check, destroy, filterLink, input, items, matches, root, toggle, toggleAll }
   }
 
   const todoText = (index) => `Something to do ${index}`
 
+  /** Model of `count` todos; `completed(index)` decides which ones are done. */
+  const todoList = (count, completed = () => false, text = todoText) =>
+    Array.from({ length: count }, (_, index) => ({
+      completed: completed(index),
+      title: text(index),
+    }))
+
   /** Exercises add/toggle/delete on a handful of items so the hot paths are compiled. */
   async function todoWarmup(context) {
+    const warmupText = (index) => `warmup ${index}`
     for (let round = 0; round < 2; round += 1) {
       for (let index = 0; index < WARMUP; index += 1) {
-        await step(() => context.add(`warmup ${index}`), context.state(index + 1, 0))
+        await step(
+          () => context.add(warmupText(index)),
+          context.check(todoList(index + 1, undefined, warmupText)),
+        )
       }
       let done = 0
       for (const item of context.items()) {
         done += 1
-        await step(() => context.toggle(item).click(), context.state(WARMUP, done))
+        const completed = done
+        await step(
+          () => context.toggle(item).click(),
+          context.check(todoList(WARMUP, (index) => index < completed, warmupText)),
+        )
       }
       const items = context.items()
       for (let index = items.length - 1; index >= 0; index -= 1) {
-        await step(() => context.destroy(items[index]).click(), context.state(index))
+        await step(
+          () => context.destroy(items[index]).click(),
+          context.check(todoList(index, () => true, warmupText)),
+        )
       }
     }
   }
+
+  const everyOther = (index) => index % 2 === 0
 
   async function todoFill(context, completeEveryOther) {
     await step(
       () => {
         for (let index = 0; index < TODO_COUNT; index += 1) context.add(todoText(index))
       },
-      context.state(TODO_COUNT, 0),
+      context.check(todoList(TODO_COUNT)),
     )
     if (completeEveryOther) {
       await step(
@@ -536,7 +623,7 @@ export function installHarness(target) {
           const items = context.items()
           for (let index = 0; index < items.length; index += 2) context.toggle(items[index]).click()
         },
-        context.state(TODO_COUNT, TODO_COUNT / 2),
+        context.check(todoList(TODO_COUNT, everyOther)),
       )
     }
   }
@@ -548,7 +635,7 @@ export function installHarness(target) {
       () => {
         for (const item of context.items()) context.toggle(item).click()
       },
-      context.state(TODO_COUNT, TODO_COUNT),
+      context.check(todoList(TODO_COUNT, () => true)),
     )
     return context.items().map((item) => context.destroy(item))
   }
@@ -560,7 +647,7 @@ export function installHarness(target) {
       async setup() {
         const context = todoContext()
         await todoWarmup(context)
-        return { context }
+        return { context, expected: todoList(TODO_COUNT) }
       },
       reps: 3,
       between: ({ context }) =>
@@ -569,7 +656,7 @@ export function installHarness(target) {
           for (let index = items.length - 1; index >= 0; index -= 1) {
             context.destroy(items[index]).click()
           }
-        }, context.state(0)),
+        }, context.check([])),
       run: stepped
         ? async ({ context }) => {
             for (let index = 0; index < TODO_COUNT; index += 1) {
@@ -580,16 +667,9 @@ export function installHarness(target) {
         : ({ context }) => {
             for (let index = 0; index < TODO_COUNT; index += 1) context.add(todoText(index))
           },
-      verify({ context }) {
-        const failure = context.state(TODO_COUNT, 0)()
+      verify({ context, expected }) {
+        const failure = context.matches(expected)
         if (failure) return failure
-        const items = context.items()
-        if (context.title(items[0]) !== todoText(0)) return "wrong first todo title"
-        if (context.title(items[TODO_COUNT - 1]) !== todoText(TODO_COUNT - 1))
-          return "wrong last todo title"
-        if (!context.remaining().startsWith(`${TODO_COUNT} items left`)) {
-          return `unexpected counter "${context.remaining()}"`
-        }
         return context.input.value === "" ? null : "input was not cleared"
       },
     }
@@ -603,7 +683,11 @@ export function installHarness(target) {
         const context = todoContext()
         await todoWarmup(context)
         await todoFill(context, false)
-        return { context, targets: context.items().map((item) => context.toggle(item)) }
+        return {
+          context,
+          expected: todoList(TODO_COUNT, () => true),
+          targets: context.items().map((item) => context.toggle(item)),
+        }
       },
       reps: 3,
       // Un-complete everything again; the checkboxes stay the same nodes.
@@ -612,7 +696,7 @@ export function installHarness(target) {
           () => {
             for (const target of targets) target.click()
           },
-          context.state(TODO_COUNT, 0),
+          context.check(todoList(TODO_COUNT)),
         ),
       run: stepped
         ? async ({ targets }) => {
@@ -624,13 +708,7 @@ export function installHarness(target) {
         : ({ targets }) => {
             for (let index = 0; index < targets.length; index += 1) targets[index].click()
           },
-      verify({ context }) {
-        const failure = context.state(TODO_COUNT, TODO_COUNT)()
-        if (failure) return failure
-        return context.remaining().startsWith("0 items left")
-          ? null
-          : `unexpected counter "${context.remaining()}"`
-      },
+      verify: ({ context, expected }) => context.matches(expected),
     }
   }
 
@@ -657,7 +735,7 @@ export function installHarness(target) {
         : ({ targets }) => {
             for (let index = targets.length - 1; index >= 0; index -= 1) targets[index].click()
           },
-      verify: ({ context }) => context.state(0)(),
+      verify: ({ context }) => context.matches([]),
     }
   }
 
@@ -678,18 +756,16 @@ export function installHarness(target) {
             const context = todoContext()
             await todoWarmup(context)
             await todoFill(context, false)
-            const target = requireElement(
-              context.root.querySelector(".toggle-all"),
-              ".toggle-all checkbox",
-            )
-            await step(() => target.click(), context.state(TODO_COUNT, TODO_COUNT))
-            await step(() => target.click(), context.state(TODO_COUNT, 0))
-            return { context, target }
+            const target = context.toggleAll()
+            const states = [todoList(TODO_COUNT, () => true), todoList(TODO_COUNT)]
+            await step(() => target.click(), context.check(states[0]))
+            await step(() => target.click(), context.check(states[1]))
+            return { context, states, target }
           },
           reps: 6,
           // Alternates between completing and un-completing all todos.
           run: (state) => state.target.click(),
-          verify: ({ context }, rep) => context.state(TODO_COUNT, rep % 2 === 0 ? TODO_COUNT : 0)(),
+          verify: ({ context, states }, rep) => context.matches(states[rep % 2]),
         },
         "filter-cycle": {
           label: "filter Active -> Completed -> All (one flush per interaction)",
@@ -698,12 +774,26 @@ export function installHarness(target) {
             const context = todoContext()
             await todoWarmup(context)
             await todoFill(context, true)
+            const all = todoList(TODO_COUNT, everyOther)
+            const active = TODO_COUNT / 2
             const targets = [1, 2, 0].map((index) => context.filterLink(index))
             // Dry run with a frame per interaction: checks every intermediate state.
-            await step(() => targets[0].click(), context.state(TODO_COUNT / 2, 0))
-            await step(() => targets[1].click(), context.state(TODO_COUNT / 2, TODO_COUNT / 2))
-            await step(() => targets[2].click(), context.state(TODO_COUNT, TODO_COUNT / 2))
-            return { context, targets }
+            await step(
+              () => targets[0].click(),
+              context.check(
+                all.filter((todo) => !todo.completed),
+                { active, filter: 1 },
+              ),
+            )
+            await step(
+              () => targets[1].click(),
+              context.check(
+                all.filter((todo) => todo.completed),
+                { active, filter: 2 },
+              ),
+            )
+            await step(() => targets[2].click(), context.check(all))
+            return { context, expected: all, targets }
           },
           reps: 5,
           async run({ targets }) {
@@ -712,11 +802,7 @@ export function installHarness(target) {
               await drain()
             }
           },
-          verify({ context, targets }) {
-            const failure = context.state(TODO_COUNT, TODO_COUNT / 2)()
-            if (failure) return failure
-            return targets[2].classList.contains("selected") ? null : "All filter is not selected"
-          },
+          verify: ({ context, expected }) => context.matches(expected),
         },
         "clear-completed": {
           label: `clear ${TODO_COUNT / 2} completed todos`,
@@ -729,18 +815,26 @@ export function installHarness(target) {
               context.root.querySelector(".clear-completed"),
               ".clear-completed button",
             )
-            return { context, target }
+            // The active half of the initial todos survives every repetition.
+            const survivors = todoList(TODO_COUNT, everyOther).filter((todo) => !todo.completed)
+            return { context, survivors, target }
           },
           reps: 3,
           // Top up to 100 todos again and complete the 50 new ones.
-          async between({ context }) {
+          async between({ context, survivors }) {
+            const added = (completed) =>
+              todoList(
+                TODO_COUNT / 2,
+                () => completed,
+                (index) => todoText(TODO_COUNT + index),
+              )
             await step(
               () => {
                 for (let index = 0; index < TODO_COUNT / 2; index += 1) {
                   context.add(todoText(TODO_COUNT + index))
                 }
               },
-              context.state(TODO_COUNT, 0),
+              context.check([...survivors, ...added(false)]),
             )
             await step(
               () => {
@@ -749,15 +843,11 @@ export function installHarness(target) {
                   context.toggle(items[index]).click()
                 }
               },
-              context.state(TODO_COUNT, TODO_COUNT / 2),
+              context.check([...survivors, ...added(true)]),
             )
           },
           run: (state) => state.target.click(),
-          verify({ context }) {
-            const failure = context.state(TODO_COUNT / 2, 0)()
-            if (failure) return failure
-            return context.title(context.items()[0]) === todoText(1) ? null : "wrong todo survived"
-          },
+          verify: ({ context, survivors }) => context.matches(survivors),
         },
       },
     }
@@ -765,25 +855,52 @@ export function installHarness(target) {
 
   // ------------------------------------------------------------- components
 
-  function componentsContext() {
+  /**
+   * `data.cards[id - 1]` is the `{ label, value }` that `buildCards` gives the
+   * card with that id; `active` starts as `index % 3 === 0` within one mount.
+   */
+  function componentsContext(data) {
+    if (!data?.cards) throw new Error("benchmark setup check failed: setup() got no expected cards")
     const root = requireElement(findRoot("#mount1k"), "#mount1k button")
     const button = (id) => requireElement(root.querySelector(`#${id}`), `#${id} button`)
     const items = () => root.querySelectorAll("[data-bench-item]")
     const part = (item, selector) =>
       requireElement(deepFirst(item, selector), `${selector} in component`)
-    const value = (item) => Number(deepText(part(item, ".value")).trim())
-    const label = (item) => deepText(part(item, ".label")).trim()
-    const active = (item) => part(item, ".card").classList.contains("card--active")
     const count = (expected) => () => {
       const actual = items().length
       return actual === expected ? null : `expected ${expected} components, found ${actual}`
     }
-    return { active, button, count, items, label, part, root, value }
+    /**
+     * Compares every component with the model: `total` cards with the ids
+     * `first ..`, after `updates` clicks on #updateprops and `clicks` clicks on
+     * every `.inc` button. Returns null when equal.
+     */
+    const matches = (first, total, { clicks = 0, updates = 0 } = {}) => {
+      const all = items()
+      if (all.length !== total) return `expected ${total} components, found ${all.length}`
+      for (let index = 0; index < total; index += 1) {
+        const item = all[index]
+        const model = data.cards[first + index - 1]
+        if (!model) throw new Error(`no expected card for id ${first + index}`)
+        const label = deepText(part(item, ".label")).trim()
+        if (label !== model.label)
+          return `component ${index + 1}: expected label "${model.label}", found "${label}"`
+        const value = deepText(part(item, ".value")).trim()
+        if (value !== String(model.value + updates + clicks))
+          return `component ${index + 1}: expected value ${model.value + updates + clicks}, found "${value}"`
+        const active = (index % 3 === 0) !== (updates % 2 === 1)
+        if (part(item, ".card").classList.contains("card--active") !== active)
+          return `component ${index + 1}: ${active ? "is not" : "must not be"} active`
+      }
+      return null
+    }
+    const check = (first, total, options) => () => matches(first, total, options)
+    return { button, check, count, items, matches, part, root }
   }
 
   async function componentsWarmup(context) {
     for (let index = 0; index < WARMUP; index += 1) {
-      await step(() => context.button("mount1k").click(), context.count(1000))
+      await step(() => context.button("mount1k").click(), context.check(index * 1000 + 1, 1000))
       await step(() => context.button("unmount").click(), context.count(0))
     }
   }
@@ -792,22 +909,13 @@ export function installHarness(target) {
     return {
       label: `mount ${total.toLocaleString("en-US")} stateful components`,
       throttle: 1,
-      async setup() {
-        const context = componentsContext()
+      async setup(data) {
+        const context = componentsContext(data)
         await componentsWarmup(context)
         return { context, target: context.button(buttonId) }
       },
       run: (state) => state.target.click(),
-      verify({ context }) {
-        const items = context.items()
-        if (items.length !== total) return `expected ${total} components, found ${items.length}`
-        for (const item of [items[0], items[total - 1]]) {
-          if (!context.label(item)) return "component rendered no label"
-          if (!Number.isFinite(context.value(item))) return "component rendered no value"
-        }
-        if (!context.active(items[0]) || context.active(items[1])) return "active class not applied"
-        return null
-      },
+      verify: ({ context }) => context.matches(WARMUP * 1000 + 1, total),
     }
   }
 
@@ -820,86 +928,62 @@ export function installHarness(target) {
         "update-props": {
           label: "update two props on each of 1,000 components",
           throttle: 4,
-          async setup() {
-            const context = componentsContext()
-            await step(() => context.button("mount1k").click(), context.count(1000))
-            const items = context.items()
-            const before = [context.value(items[0]), context.value(items[999])]
+          async setup(data) {
+            const context = componentsContext(data)
+            await step(() => context.button("mount1k").click(), context.check(1, 1000))
             for (let index = 0; index < 3; index += 1) {
               await step(
                 () => context.button("updateprops").click(),
-                () =>
-                  context.value(context.items()[0]) === before[0] + index + 1
-                    ? null
-                    : "props not updated",
+                context.check(1, 1000, { updates: index + 1 }),
               )
             }
-            return {
-              before,
-              context,
-              target: context.button("updateprops"),
-              wasActive: context.active(items[0]),
-            }
+            return { context, target: context.button("updateprops") }
           },
           reps: 3,
           run: (state) => state.target.click(),
-          verify({ before, context, wasActive }, rep) {
-            const items = context.items()
-            if (items.length !== 1000) return `expected 1000 components, found ${items.length}`
-            if (context.value(items[0]) !== before[0] + 4 + rep)
-              return "first component value not updated"
-            if (context.value(items[999]) !== before[1] + 4 + rep)
-              return "last component value not updated"
-            if (context.active(items[0]) !== (rep % 2 === 0 ? !wasActive : wasActive))
-              return "active prop not toggled"
-            return null
-          },
+          verify: ({ context }, rep) => context.matches(1, 1000, { updates: 4 + rep }),
         },
         "update-state": {
           label: "update internal state of each of 1,000 components (click each)",
           throttle: 4,
-          async setup() {
-            const context = componentsContext()
-            await step(() => context.button("mount1k").click(), context.count(1000))
-            const items = context.items()
-            const targets = [...items].map((item) => context.part(item, ".inc"))
-            const before = [context.value(items[0]), context.value(items[999])]
+          async setup(data) {
+            const context = componentsContext(data)
+            await step(() => context.button("mount1k").click(), context.check(1, 1000))
+            const targets = [...context.items()].map((item) => context.part(item, ".inc"))
             for (let round = 0; round < 3; round += 1) {
               await step(
                 () => {
                   for (let index = 0; index < targets.length; index += 1) targets[index].click()
                 },
-                () =>
-                  context.value(items[999]) === before[1] + round + 1 ? null : "state not updated",
+                context.check(1, 1000, { clicks: round + 1 }),
               )
             }
-            return { before, context, targets }
+            return { context, targets }
           },
           reps: 3,
           run({ targets }) {
             for (let index = 0; index < targets.length; index += 1) targets[index].click()
           },
-          verify({ before, context }, rep) {
-            const items = context.items()
-            if (context.value(items[0]) !== before[0] + 4 + rep)
-              return "first component state not updated"
-            if (context.value(items[999]) !== before[1] + 4 + rep)
-              return "last component state not updated"
-            return null
-          },
+          verify: ({ context }, rep) => context.matches(1, 1000, { clicks: 4 + rep }),
         },
         unmount1k: {
           label: "unmount 1,000 components",
           throttle: 4,
-          async setup() {
-            const context = componentsContext()
+          async setup(data) {
+            const context = componentsContext(data)
             await componentsWarmup(context)
-            await step(() => context.button("mount1k").click(), context.count(1000))
+            await step(
+              () => context.button("mount1k").click(),
+              context.check(WARMUP * 1000 + 1, 1000),
+            )
             return { context, target: context.button("unmount") }
           },
           reps: 3,
-          between: ({ context }) =>
-            step(() => context.button("mount1k").click(), context.count(1000)),
+          between: ({ context }, rep) =>
+            step(
+              () => context.button("mount1k").click(),
+              context.check((WARMUP + rep) * 1000 + 1, 1000),
+            ),
           run: (state) => state.target.click(),
           verify: ({ context }) => context.count(0)(),
         },
@@ -918,16 +1002,21 @@ export function installHarness(target) {
       const source = cellIndex % BINDING_SOURCES
       return Math.max(0, Math.ceil((ticks - source) / BINDING_SOURCES))
     }
+    /** Checks all four bindings of every cell. */
     const check = (ticks) => () => {
       const all = cells()
       if (all.length < 100) return `expected at least 100 cells, found ${all.length}`
-      for (const index of [0, 1, BINDING_SOURCES - 1, BINDING_SOURCES, all.length - 1]) {
+      for (let index = 0; index < all.length; index += 1) {
         const cell = all[index]
         const value = expected(ticks, index)
         if (deepText(cell).trim() !== String(value)) return `cell ${index}: text is not ${value}`
         if (cell.getAttribute("data-value") !== String(value))
           return `cell ${index}: data-value is not ${value}`
-        if (!cell.classList.contains(value % 2 === 0 ? "even" : "odd"))
+        const parity = value % 2 === 0 ? "even" : "odd"
+        if (
+          !cell.classList.contains(parity) ||
+          cell.classList.contains(parity === "even" ? "odd" : "even")
+        )
           return `cell ${index}: wrong parity class`
         if (cell.style.getPropertyValue("--level").trim() !== String(value % 10)) {
           return `cell ${index}: wrong --level style`
@@ -1002,10 +1091,14 @@ export function installHarness(target) {
   target.__naosBench = {
     benches,
     ready: (bench) => Boolean(benches[bench]?.ready()),
-    /** Warmup + state preparation; everything up to the measured interaction. */
-    async setup(bench, op) {
+    /**
+     * Warmup + state preparation; everything up to the measured interaction.
+     * `data` is the expected output of shared/data.js (see `expectedData` in
+     * run.mjs): `{ rows: string[], cards: { label, value }[] }`, indexed by id - 1.
+     */
+    async setup(bench, op, data) {
       const definition = operation(bench, op)
-      const state = await definition.setup()
+      const state = await definition.setup(data)
       prepared = { definition, state }
     },
     /**

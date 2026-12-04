@@ -6,6 +6,7 @@ suite exists to compare two builds of Naos (A/B) reliably and to compare
 Naos against a hand-optimized vanilla floor.
 
 All commands run from `benchmarks/` (or with `pnpm --filter @naos-ui/benchmarks`).
+A fresh checkout or worktree needs `pnpm install` once.
 
 ## Quick start
 
@@ -40,12 +41,16 @@ interleaved (a seeded random order in even rounds, its mirror image in odd
 rounds) so machine drift and position effects hit every variant equally. The comparison prints, per operation, the median per
 variant, the relative delta and the 95% bootstrap interval of that delta,
 followed by geometric means per framework and per benchmark. `*` marks a
-delta whose 99% interval excludes 0, `**` one whose 99.9% interval does. A
+delta whose 99% interval excludes 0, `**` one whose 99.9% interval does
+(`**` needs at least 8 samples per variant, so `--quick` shows at most `*`). A
 95% interval that merely excludes 0 is not marked: with about 50 operations
-that happens by chance for a handful of them (5 of 52 in an A/A run of
-identical builds, none at 99%). Trust marked deltas, effects that repeat,
-and the geometric means; expect unmarked per-operation deltas of up to
-about ±4% between identical builds on a busy machine.
+that happens by chance for a handful of them (2 to 6 of 52 in A/A runs of
+identical builds, none at 99%). Randomly splitting the samples of an A/A run
+flags about 0.7% of the operations with `*`, so expect one spurious `*` in
+every two or three full runs and no spurious `**`. Trust `**`, effects that
+repeat, and the geometric means; expect unmarked per-operation deltas of up
+to about ±4% (±6% for operations under 1 ms) between identical builds on a
+busy machine.
 
 Passing the same directory twice (`--variant a=dir --variant b=dir`) is an
 A/A test and shows the noise floor of the machine at that moment.
@@ -73,8 +78,10 @@ operation for the first variant, without CPU throttling, into
 `profiles/<variant>/<framework>-<bench>-<op>.cpuprofile`. The files open in
 Chrome DevTools (Performance panel) and `profile-top.mjs` prints the top
 functions by self and total time. `(program)` is native browser work (style,
-layout, paint), `(idle)` is excluded from the percentages. Builds are
-unminified by default, so function names are readable.
+layout, paint), `(idle)` is excluded from the percentages, and so is the
+driver's own verification work (reported as one number). A profile covers
+all repetitions of the operation. Builds are unminified by default, so
+function names are readable.
 
 ## What is measured
 
@@ -119,8 +126,8 @@ whatever is measured, so the repetitions reduce noise almost for free.
   checkpoint that follows it. Naos flushes state changes in a microtask, so
   this covers event handling and the whole DOM update.
 - `total`: `script` plus the main-thread rendering work of the frame that
-  shows the result (style, layout, paint, commit) plus any task the
-  interaction posted. This is the headline number.
+  shows the result (style, layout, paint, commit). This is the headline
+  number.
 - `heap` (with `--memory`): used JS heap after the operation and a forced GC.
 
 The interaction is dispatched from a `requestAnimationFrame` callback, so
@@ -128,8 +135,25 @@ rendering starts right after it. Timing an interaction from an arbitrary
 task instead adds up to 16.7 ms of idle wait for the next vsync, which is
 pure noise for short operations. Interactions are real DOM events
 (`element.click()`, keyboard events), so listener and event-dispatch cost is
-included. After the frame, the driver asserts the expected DOM state; a
-wrong result fails the operation instead of producing a fast number.
+included.
+
+Every result is verified against a complete model, not a spot check: each
+row's id, label and selection class, each todo's title, state and checkbox
+plus counter, filter and toggle-all, each component's label, value and
+active class, all four bindings of every cell. The row and card data comes
+from `shared/data.js` (the runner generates the expected values with the same
+module), so a single wrong, stale or misplaced node fails the operation
+instead of producing a fast number. Warmup steps are checked the same way.
+
+Verification runs at the end of `script`, before the frame is rendered, and
+again after it. The time it takes is subtracted (it reads the DOM without
+forcing style or layout). Only a state that is complete before rendering
+counts as rendered by that frame. An app that is not done by then (it
+updates the DOM from a timer, a posted task or a later animation frame) is
+followed until a frame starts with the expected state, and `total` runs to
+the end of that frame. Deferring work can therefore not hide its rendering
+cost; it costs the wait for the next frame instead (up to 16.7 ms). The
+runner lists such results in a note and prints the number of frames.
 
 The summary table prints the median and the half-width of its 95% bootstrap
 interval. `--details` adds n, mean, standard deviation, minimum, maximum and
@@ -182,6 +206,7 @@ benchmarks/
   runner/run.mjs                  runner (pnpm bench)
   runner/build.mjs                builds all frameworks into a variant (pnpm bench:build)
   runner/page/harness.js          in-page driver + timing, injected by the runner
+  runner/expected.mjs             expected rows/cards (from shared/data.js) for verification
   runner/profile-top.mjs          .cpuprofile summary
   dist/<label>/                   built variants (gitignored)
     bench-manifest.json           label, git sha, mode, apps with content hashes
@@ -210,7 +235,7 @@ benchmarks/
 Apps ship no driver code. `runner/page/harness.js` is injected into the page
 and finds the elements below anywhere in the composed tree (it pierces open
 shadow roots; closed shadow roots are not supported). The app must be ready
-once the first listed element exists. Updates must be applied synchronously
+once the first listed element exists. Updates should be applied synchronously
 or in a microtask of the triggering event; an app that renders in a later
 task or frame is still measured (until the frame in which the expected state
 appears) but pays for the extra frame.
@@ -224,11 +249,13 @@ appears) but pays for the extra frame.
   every 10th row, starting with the first), `#clear`, `#swaprows` (swap the
   2nd and the 999th row).
 - One `tbody tr` per row, in order (wrapper elements between `tbody` and
-  `tr` are tolerated). Use `buildData` from `shared/data.js` for the rows:
-  ids start at 1 per page load and keep counting up.
-- Cell 1 renders the id, cell 2 contains the label inside an `a` whose click
-  selects the row (`tr` gets the class `danger`, exactly one row at a time),
-  cell 3 contains an `a` whose click removes the row.
+  `tr` are tolerated). Use `buildData` from `shared/data.js` for the rows and
+  call it once per button click, for exactly the rows that are created: ids
+  start at 1 per page load and keep counting up, and the driver knows the
+  label of every id.
+- Four cells per row. Cell 1 renders the id, cell 2 contains the label inside
+  an `a` whose click selects the row (`tr` gets the class `danger`, exactly
+  one row at a time), cell 3 contains an `a` whose click removes the row.
 
 **`todomvc`** (TodoMVC markup)
 
@@ -239,7 +266,8 @@ appears) but pays for the extra frame.
   ignored); `li` has the class `completed` when done. Inside each `li`: a
   `.toggle` checkbox (its `checked` property must match), a `label` with the
   title, a `.destroy` button.
-- `.toggle-all` checkbox, `.todo-count` reading `N items left` (`1 item left`),
+- `.toggle-all` checkbox (checked exactly when there are todos and all of
+  them are completed), `.todo-count` reading `N items left` (`1 item left`),
   three filter controls `.filters a` in the order All, Active, Completed
   (the active one has the class `selected`; a click switches the filter),
   `.clear-completed` button.
@@ -276,7 +304,11 @@ appears) but pays for the extra frame.
 - Absolute numbers are machine- and load-dependent. Only compare numbers from
   the same run (interleaved variants).
 - `script` for frameworks that defer work to a later task is not meaningful;
-  compare such frameworks by `total`.
+  compare such frameworks by `total`, which then includes the wait for the
+  frame that shows the result.
+- Work that an app postpones beyond the measured frame without changing the
+  verified DOM (cleanup in an idle callback or timer, for example) is not
+  measured. Check a variant that introduces such work with `--profile`.
 - Only Chromium is measured.
 - The Naos `bindings` component is generated at build time
   (`apps/naos/bindings/generate.mjs`); the generated source is gitignored.

@@ -11,7 +11,7 @@
     "bench": "node runner/run.mjs",
     "bench:build": "node runner/build.mjs",
     "bench:profile-top": "node runner/profile-top.mjs",
-    "bench:type-check": "tsc --noEmit -p tsconfig.json"
+    "bench:type-check": "node apps/naos/bindings/generate.mjs && tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@naos-ui/core": "workspace:^",

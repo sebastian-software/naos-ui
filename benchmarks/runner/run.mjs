@@ -17,11 +17,12 @@ import { fileURLToPath } from "node:url"
 import { chromium } from "@playwright/test"
 
 import { listOption, parseArgs } from "./args.mjs"
-import { installHarness } from "./page/harness.js"
+import { expectedData } from "./expected.mjs"
+import { HARNESS_SOURCE_URL, installHarness } from "./page/harness.js"
 import { compareReport, computeStatistics, detailReport, frameworkReport } from "./report.mjs"
 import { acquireBenchmarkSlot, slotCount } from "./semaphore.mjs"
 import { serveDirectory } from "./server.mjs"
-import { createRandom, shuffle } from "./stats.mjs"
+import { createRandom, median, shuffle } from "./stats.mjs"
 
 const benchmarksDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -195,7 +196,11 @@ for (const app of firstApps) {
 
 // --------------------------------------------------------------- sampling
 
-const harnessSource = `(${installHarness.toString()})(window)`
+/** Expected rows and cards (from shared/data.js) that the driver verifies against. */
+const expected = await expectedData()
+
+// The sourceURL names the driver's frames in CPU profiles (see profile-top.mjs).
+const harnessSource = `(${installHarness.toString()})(window)\n//# sourceURL=${HARNESS_SOURCE_URL}`
 
 class BenchmarkFailure extends Error {}
 
@@ -238,7 +243,10 @@ async function takeSample(browser, variant, task, profilePath) {
       timeout: 15_000,
     })
 
-    await page.evaluate(([bench, op]) => window.__naosBench.setup(bench, op), [task.bench, task.op])
+    await page.evaluate(
+      ([bench, op, data]) => window.__naosBench.setup(bench, op, data),
+      [task.bench, task.op, expected[task.bench] ?? null],
+    )
     if (pageErrors.length > 0) throw new BenchmarkFailure(`page error: ${pageErrors[0]}`)
     await cdp.send("HeapProfiler.collectGarbage")
     if (task.throttle > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: task.throttle })
@@ -294,6 +302,8 @@ const release = await acquireBenchmarkSlot({ log })
 const random = createRandom(seed)
 const results = new Map()
 let failures = 0
+/** "variant framework/bench/op" entries whose result needed more than one frame. */
+const deferred = new Set()
 let browser
 const servers = []
 
@@ -370,10 +380,11 @@ try {
       .map((variant) => {
         const target = entry.variants[variant.name]
         if (target.failed) return `${variant.name}: FAILED`
-        const totals = target.samples.map((sample) => sample.total).sort((a, b) => a - b)
-        const scripts = target.samples.map((sample) => sample.script).sort((a, b) => a - b)
-        const middle = (values) => values[Math.floor(values.length / 2)]
-        return `${variant.name}: ${middle(totals).toFixed(2)}ms (script ${middle(scripts).toFixed(2)}ms)`
+        const middle = (metricName) => median(target.samples.map((sample) => sample[metricName]))
+        // More than one frame: the app rendered from a later task or frame.
+        const frames = Math.max(...target.samples.map((sample) => sample.frames))
+        if (frames > 1) deferred.add(`${variant.name} ${key}`)
+        return `${variant.name}: ${middle("total").toFixed(2)}ms (script ${middle("script").toFixed(2)}ms${frames > 1 ? `, ${frames} frames` : ""})`
       })
       .join("   ")
     log(`${key.padEnd(44)} ${String(task.throttle).padStart(2)}x  ${summary}`)
@@ -434,9 +445,22 @@ if (measuredVariants.length > 1) {
       `== compare "${comparedMetric}" (median ms) against ${names[0]}; negative delta = faster ==`,
     )
     log(report.text)
-    log("sig: * = 99% bootstrap interval of the delta excludes 0, ** = 99.9% interval excludes 0")
+    log(
+      "sig: * = 99% bootstrap interval of the delta excludes 0, ** = 99.9% interval excludes 0" +
+        (samples < 8 ? " (** needs at least 8 samples)" : ""),
+    )
     log("")
   }
+}
+
+if (deferred.size > 0) {
+  log(
+    `note: ${deferred.size} result(s) were not complete when the frame of the interaction rendered ` +
+      "(the app defers work to a later task or frame). Their total runs up to the frame that " +
+      "started with the expected state, including the wait for it; their script is not meaningful:",
+  )
+  for (const entry of deferred) log(`  ${entry}`)
+  log("")
 }
 
 log(

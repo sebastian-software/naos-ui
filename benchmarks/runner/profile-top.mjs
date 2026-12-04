@@ -5,12 +5,18 @@
 //
 // "self" is time spent in the function itself, "total" includes callees (each
 // function is counted once per sample, so recursion is not double counted).
-// Percentages are relative to non-idle time.
+// Percentages are relative to the non-idle time of the app.
+//
+// The injected driver verifies the complete DOM after every interaction. That
+// work is not part of any measurement, so samples that only contain driver
+// frames (and the native calls they make) are left out and reported as one
+// number. Driver frames above app code (the click dispatch) stay visible.
 
 import { readFile } from "node:fs/promises"
 import { basename } from "node:path"
 
 import { parseArgs } from "./args.mjs"
+import { HARNESS_SOURCE_URL } from "./page/harness.js"
 import { renderTable } from "./report.mjs"
 
 const { options, positionals } = parseArgs(process.argv.slice(2), { booleans: ["help"] })
@@ -40,6 +46,9 @@ for (const file of positionals) {
   const total = new Map()
   let allTime = 0
   let idleTime = 0
+  let driverTime = 0
+  const isDriver = (callFrame) => callFrame.url.endsWith(HARNESS_SOURCE_URL)
+  const isApp = (callFrame) => callFrame.url !== "" && !isDriver(callFrame)
 
   const { samples, timeDeltas } = profile
   for (let index = 0; index < samples.length; index += 1) {
@@ -53,19 +62,28 @@ for (const file of positionals) {
       idleTime += delta
       continue
     }
+    const stack = []
+    for (let id = leaf.id; id !== undefined; id = parents.get(id)) stack.push(nodes.get(id))
+    if (
+      stack.some((node) => isDriver(node.callFrame)) &&
+      !stack.some((node) => isApp(node.callFrame))
+    ) {
+      driverTime += delta
+      continue
+    }
     const leafKey = describe(leaf.callFrame)
     self.set(leafKey, (self.get(leafKey) ?? 0) + delta)
 
     const seen = new Set()
-    for (let id = leaf.id; id !== undefined; id = parents.get(id)) {
-      const key = describe(nodes.get(id).callFrame)
+    for (const node of stack) {
+      const key = describe(node.callFrame)
       if (seen.has(key)) continue
       seen.add(key)
       total.set(key, (total.get(key) ?? 0) + delta)
     }
   }
 
-  const busy = allTime - idleTime
+  const busy = allTime - idleTime - driverTime
   const ms = (microseconds) => (microseconds / 1000).toFixed(2)
   const percent = (microseconds) => `${((microseconds / busy) * 100).toFixed(1)}%`
   const rows = (map) =>
@@ -78,7 +96,8 @@ for (const file of positionals) {
   console.log(`${file}`)
   console.log(
     `  ${samples.length} samples, ${ms(allTime)} ms recorded, ${ms(busy)} ms non-idle` +
-      ` (sampling interval ~${Math.round(allTime / Math.max(1, samples.length))} µs)\n`,
+      ` (sampling interval ~${Math.round(allTime / Math.max(1, samples.length))} µs),` +
+      ` ${ms(driverTime)} ms of driver-only work (verification) left out\n`,
   )
   console.log(`Top ${top} by self time`)
   console.log(renderTable(["self ms", "%", "function"], rows(self), ["r", "r", "l"]))

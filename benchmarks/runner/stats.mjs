@@ -1,6 +1,20 @@
 // Small statistics toolkit: robust summaries, seeded bootstrap intervals.
 
 const MIN_SAMPLES_FOR_SIGNIFICANCE = 5
+// With n samples per side, the most extreme outcome (all samples of one side
+// below all of the other) has a two-sided probability of 2 / C(2n, n) between
+// identical builds: 0.8% for n = 5, 0.2% for n = 6, 0.016% for n = 8. Fewer
+// than 8 samples can therefore never support the 99.9% marker, whatever the
+// bootstrap says (random splits of A/A samples showed 0.4% of them at n = 6).
+const MIN_SAMPLES_FOR_STRONG_SIGNIFICANCE = 8
+
+/** 0 = not flagged, 1 = 99% interval excludes zero, 2 = 99.9% interval excludes zero. */
+function significance(sampleCount, ci99, ci999) {
+  const excludesZero = ([low, high]) => low > 0 || high < 0
+  // A bootstrap over a handful of samples is not a test; do not flag anything.
+  if (sampleCount < MIN_SAMPLES_FOR_SIGNIFICANCE || !excludesZero(ci99)) return 0
+  return sampleCount >= MIN_SAMPLES_FOR_STRONG_SIGNIFICANCE && excludesZero(ci999) ? 2 : 1
+}
 
 /** mulberry32 PRNG: deterministic sample order and bootstrap resampling. */
 export function createRandom(seed) {
@@ -96,9 +110,9 @@ export function summarize(values, random) {
  * Compares `candidate` against `baseline` (both arrays of samples).
  * Returns the relative delta of the medians plus bootstrap intervals of that
  * delta. `significant` is 0, 1 (99% interval excludes zero) or 2 (99.9%
- * interval excludes zero). The 95% interval is reported but deliberately not
- * used as a marker: with ~50 operations per run it flags several identical
- * builds by chance (5 of 52 in an A/A run, none at 99%).
+ * interval excludes zero, at least 8 samples per side). The 95% interval is
+ * reported but deliberately not used as a marker: with ~50 operations per run
+ * it flags several identical builds by chance (5 of 52 in an A/A run).
  */
 export function compareSamples(baseline, candidate, random, { iterations = 10000 } = {}) {
   const delta = median(candidate) / median(baseline) - 1
@@ -110,14 +124,11 @@ export function compareSamples(baseline, candidate, random, { iterations = 10000
   const ci95 = [quantileSorted(estimates, 0.025), quantileSorted(estimates, 0.975)]
   const ci99 = [quantileSorted(estimates, 0.005), quantileSorted(estimates, 0.995)]
   const ci999 = [quantileSorted(estimates, 0.0005), quantileSorted(estimates, 0.9995)]
-  const excludesZero = ([low, high]) => low > 0 || high < 0
-  // A bootstrap over a handful of samples is not a test; do not flag anything.
-  const enough = Math.min(baseline.length, candidate.length) >= MIN_SAMPLES_FOR_SIGNIFICANCE
   return {
     ci95,
     ci99,
     delta,
-    significant: !enough ? 0 : excludesZero(ci999) ? 2 : excludesZero(ci99) ? 1 : 0,
+    significant: significance(Math.min(baseline.length, candidate.length), ci99, ci999),
   }
 }
 
@@ -138,15 +149,8 @@ export function compareGeometricMean(pairs, random, { iterations = 4000 } = {}) 
   const ci95 = [quantileSorted(estimates, 0.025), quantileSorted(estimates, 0.975)]
   const ci99 = [quantileSorted(estimates, 0.005), quantileSorted(estimates, 0.995)]
   const ci999 = [quantileSorted(estimates, 0.0005), quantileSorted(estimates, 0.9995)]
-  const excludesZero = ([low, high]) => low > 0 || high < 0
-  const enough = pairs.every(
-    ([baseline, candidate]) =>
-      Math.min(baseline.length, candidate.length) >= MIN_SAMPLES_FOR_SIGNIFICANCE,
+  const fewest = Math.min(
+    ...pairs.map(([baseline, candidate]) => Math.min(baseline.length, candidate.length)),
   )
-  return {
-    ci95,
-    ci99,
-    delta,
-    significant: !enough ? 0 : excludesZero(ci999) ? 2 : excludesZero(ci99) ? 1 : 0,
-  }
+  return { ci95, ci99, delta, significant: significance(fewest, ci99, ci999) }
 }
