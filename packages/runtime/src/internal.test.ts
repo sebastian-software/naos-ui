@@ -23,6 +23,7 @@ import {
   registerFormEnhancement,
   registerKeyedBinding,
   reconcileKeyed,
+  reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
   resolveTemplateHoles,
@@ -666,5 +667,211 @@ describe("shared runtime kernel", () => {
     expect([...next.keys()]).toEqual(["b", "c"])
     expect(disposed).toEqual(["a"])
     expect(children).toHaveLength(2)
+  })
+})
+
+class FakeListNode {
+  parent: FakeListContainer | null = null
+
+  constructor(readonly name: string) {}
+
+  get nextSibling(): FakeListNode | null {
+    const siblings = this.parent?.children ?? []
+    return siblings[siblings.indexOf(this) + 1] ?? null
+  }
+}
+
+/** A list container that records every DOM operation the reconciler performs. */
+class FakeListContainer {
+  children: FakeListNode[] = []
+  operations: string[] = []
+  isConnected = true
+  moveBefore?: (node: FakeListNode, reference: FakeListNode | null) => void
+
+  constructor(movable: boolean) {
+    if (movable) {
+      this.moveBefore = (node, reference) => {
+        if (!this.children.includes(node)) throw new Error("moveBefore needs a child")
+        this.operations.push(`move ${node.name}`)
+        this.place(node, reference)
+      }
+    }
+  }
+
+  get firstChild(): FakeListNode | null {
+    return this.children[0] ?? null
+  }
+
+  get lastChild(): FakeListNode | null {
+    return this.children.at(-1) ?? null
+  }
+
+  set textContent(_value: string) {
+    this.operations.push("clear")
+    this.children = []
+  }
+
+  insertBefore(node: FakeListNode, reference: FakeListNode | null): void {
+    this.operations.push(`${this.children.includes(node) ? "reinsert" : "insert"} ${node.name}`)
+    this.place(node, reference)
+  }
+
+  removeChild(node: FakeListNode): void {
+    this.operations.push(`remove ${node.name}`)
+    this.children.splice(this.children.indexOf(node), 1)
+  }
+
+  private place(node: FakeListNode, reference: FakeListNode | null): void {
+    const existing = this.children.indexOf(node)
+    if (existing >= 0) this.children.splice(existing, 1)
+    const index = reference ? this.children.indexOf(reference) : this.children.length
+    if (index < 0) throw new Error("reference is not a child")
+    this.children.splice(index, 0, node)
+    node.parent = this
+  }
+}
+
+describe("reconcileKeyedNodes", () => {
+  function setup(count: number, movable = true) {
+    const container = new FakeListContainer(movable)
+    const nodes = Array.from({ length: count }, (_, index) => new FakeListNode(`n${index}`))
+    container.children = nodes.slice()
+    for (const node of nodes) node.parent = container
+    return { container, nodes }
+  }
+
+  function reconcile(
+    container: FakeListContainer,
+    next: FakeListNode[],
+    previous: FakeListNode[] | undefined,
+    retained?: number,
+  ): void {
+    reconcileKeyedNodes(
+      container as unknown as Node,
+      next as unknown as Node[],
+      previous as unknown as Node[] | undefined,
+      retained,
+    )
+  }
+
+  it("swaps two rows with two moves", () => {
+    const { container, nodes } = setup(1000)
+    const next = nodes.slice()
+    next[1] = nodes[998]!
+    next[998] = nodes[1]!
+
+    reconcile(container, next, nodes)
+
+    expect(container.children).toEqual(next)
+    expect(container.operations).toEqual(["move n1", "move n998"])
+  })
+
+  it("removes one row with one removal and no moves", () => {
+    const { container, nodes } = setup(1000)
+    const next = nodes.filter((_, index) => index !== 500)
+
+    reconcile(container, next, nodes)
+
+    expect(container.children).toEqual(next)
+    expect(container.operations).toEqual(["remove n500"])
+  })
+
+  it("appends with one insertion per new row and clears with one container operation", () => {
+    const { container, nodes } = setup(0)
+    const first = Array.from({ length: 5 }, (_, index) => new FakeListNode(`a${index}`))
+    reconcile(container, first, nodes)
+    expect(container.operations).toEqual([
+      "insert a0",
+      "insert a1",
+      "insert a2",
+      "insert a3",
+      "insert a4",
+    ])
+    container.operations = []
+
+    const more = [...first, new FakeListNode("b0"), new FakeListNode("b1")]
+    reconcile(container, more, first)
+    expect(container.children).toEqual(more)
+
+    const replacement = [new FakeListNode("c0"), new FakeListNode("c1")]
+    reconcile(container, replacement, more, 0)
+    expect(container.children).toEqual(replacement)
+
+    reconcile(container, [], replacement)
+    expect(container.children).toEqual([])
+    expect(container.operations).toEqual([
+      "insert b0",
+      "insert b1",
+      "clear",
+      "insert c0",
+      "insert c1",
+      "clear",
+    ])
+  })
+
+  it("removes rows one by one when the container holds foreign nodes", () => {
+    const { container, nodes } = setup(3)
+    const foreign = new FakeListNode("foreign")
+    container.children.push(foreign)
+
+    reconcile(container, [], nodes)
+
+    expect(container.children).toEqual([foreign])
+    expect(container.operations).toEqual(["remove n0", "remove n1", "remove n2"])
+  })
+
+  it("falls back to insertBefore without moveBefore or a connected container", () => {
+    const plain = setup(4, false)
+    reconcile(plain.container, [plain.nodes[3]!, ...plain.nodes.slice(0, 3)], plain.nodes)
+    expect(plain.container.operations).toEqual(["reinsert n3"])
+
+    const detached = setup(4)
+    detached.container.isConnected = false
+    reconcile(
+      detached.container,
+      [detached.nodes[3]!, ...detached.nodes.slice(0, 3)],
+      detached.nodes,
+    )
+    expect(detached.container.operations).toEqual(["reinsert n3"])
+  })
+
+  it("walks the container when the previous order is unknown", () => {
+    const { container, nodes } = setup(3)
+    const fresh = new FakeListNode("fresh")
+
+    reconcile(container, [nodes[2]!, fresh], undefined)
+
+    expect(container.children).toEqual([nodes[2], fresh])
+  })
+
+  it("matches the next order for random edits and moves only retained rows", () => {
+    let seed = 7
+    const random = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    for (let round = 0; round < 300; round += 1) {
+      const { container, nodes } = setup(Math.floor(random() * 30), random() < 0.5)
+      const next = nodes.filter(() => random() < 0.8)
+      for (let index = next.length - 1; index > 0; index -= 1) {
+        if (random() < 0.3) {
+          const other = Math.floor(random() * (index + 1))
+          ;[next[index], next[other]] = [next[other]!, next[index]!]
+        }
+      }
+      const inserted = Math.floor(random() * 4)
+      for (let index = 0; index < inserted; index += 1) {
+        next.splice(Math.floor(random() * (next.length + 1)), 0, new FakeListNode(`new${index}`))
+      }
+      const retained = next.filter((node) => nodes.includes(node)).length
+
+      reconcile(container, next, nodes, retained)
+
+      expect(container.children).toEqual(next)
+      const moves = container.operations.filter(
+        (operation) => operation.startsWith("move") || operation.startsWith("reinsert"),
+      )
+      expect(moves.length).toBeLessThanOrEqual(retained)
+    }
   })
 })

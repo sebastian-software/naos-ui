@@ -833,7 +833,7 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
   dispose?: (record: Record) => void,
 ): Map<Key, Record> | void {
   if (Array.isArray(recordsOrNodes)) {
-    reconcileKeyedNodes(container, recordsOrNodes)
+    reconcileKeyedNodesByCursor(container, recordsOrNodes)
     return
   }
 
@@ -850,7 +850,7 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
     nodes.push(record.node)
   }
 
-  reconcileKeyedNodes(container, nodes)
+  reconcileKeyedNodesByCursor(container, nodes)
 
   if (dispose) {
     for (const [key, record] of records) {
@@ -860,7 +860,227 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
   return nextRecords
 }
 
-function reconcileKeyedNodes(container: Node, nodes: readonly Node[]): void {
+let sharedInertDocument: Document | undefined
+
+/**
+ * Returns a document without a browsing context for building list row
+ * prototypes. Custom elements created in it are not upgraded, so a prototype
+ * never runs component code; `document.importNode()` of a prototype creates
+ * and upgrades the real row.
+ */
+export function inertDocument(): Document {
+  return (sharedInertDocument ??= document.implementation.createHTMLDocument(""))
+}
+
+type MoveParent = Node & { moveBefore?: (node: Node, child: Node | null) => void }
+
+/**
+ * Moves the container's keyed nodes from `previous` to `next` order with the
+ * fewest DOM operations, without reading the DOM.
+ *
+ * The container must hold exactly the `previous` nodes, in that order, and
+ * every node may appear at most once in each list. Without `previous` the
+ * container's children are walked instead. `retained` is the number of `next`
+ * nodes that are also in `previous`; zero lets a full replacement clear the
+ * container in one step. Nodes that stay connected move with `moveBefore()`
+ * where the platform supports it, so state such as focus survives a reorder.
+ */
+export function reconcileKeyedNodes(
+  container: Node,
+  next: readonly Node[],
+  previous?: readonly Node[],
+  retained = -1,
+): void {
+  if (!previous) {
+    reconcileKeyedNodesByCursor(container, next)
+    return
+  }
+  const previousLength = previous.length
+  const nextLength = next.length
+  if (previousLength === 0) {
+    if (nextLength !== 0) insertNodes(container, next, 0, nextLength - 1, null)
+    return
+  }
+  if (nextLength === 0 || retained === 0) {
+    removeAllNodes(container, previous)
+    if (nextLength !== 0) insertNodes(container, next, 0, nextLength - 1, null)
+    return
+  }
+
+  const parent = container as MoveParent
+  const movable = typeof parent.moveBefore === "function" && container.isConnected
+  let previousStart = 0
+  let previousEnd = previousLength - 1
+  let nextStart = 0
+  let nextEnd = nextLength - 1
+  for (;;) {
+    while (
+      previousStart <= previousEnd &&
+      nextStart <= nextEnd &&
+      previous[previousStart] === next[nextStart]
+    ) {
+      previousStart += 1
+      nextStart += 1
+    }
+    while (
+      previousStart <= previousEnd &&
+      nextStart <= nextEnd &&
+      previous[previousEnd] === next[nextEnd]
+    ) {
+      previousEnd -= 1
+      nextEnd -= 1
+    }
+    if (previousStart > previousEnd || nextStart > nextEnd) break
+    // Two ends that traded places (a swap) need one move each, no lookup.
+    if (previous[previousStart] === next[nextEnd]) {
+      moveNode(parent, movable, previous[previousStart]!, nodeAt(next, nextEnd + 1))
+      previousStart += 1
+      nextEnd -= 1
+      continue
+    }
+    if (previous[previousEnd] === next[nextStart]) {
+      moveNode(parent, movable, previous[previousEnd]!, previous[previousStart]!)
+      previousEnd -= 1
+      nextStart += 1
+      continue
+    }
+    break
+  }
+
+  if (previousStart > previousEnd) {
+    if (nextStart <= nextEnd) {
+      insertNodes(container, next, nextStart, nextEnd, nodeAt(next, nextEnd + 1))
+    }
+    return
+  }
+  if (nextStart > nextEnd) {
+    for (let index = previousStart; index <= previousEnd; index += 1) {
+      container.removeChild(previous[index]!)
+    }
+    return
+  }
+  reconcileMiddle(parent, movable, previous, previousStart, previousEnd, next, nextStart, nextEnd)
+}
+
+/** General case: remove dropped nodes, keep a longest increasing run in place, move the rest. */
+function reconcileMiddle(
+  container: MoveParent,
+  movable: boolean,
+  previous: readonly Node[],
+  previousStart: number,
+  previousEnd: number,
+  next: readonly Node[],
+  nextStart: number,
+  nextEnd: number,
+): void {
+  const count = nextEnd - nextStart + 1
+  const positions = new Map<Node, number>()
+  for (let index = nextStart; index <= nextEnd; index += 1) {
+    positions.set(next[index]!, index - nextStart)
+  }
+  const sources = new Int32Array(count).fill(-1)
+  let moved = false
+  let lastPosition = -1
+  for (let index = previousStart; index <= previousEnd; index += 1) {
+    const node = previous[index]!
+    const position = positions.get(node)
+    if (position === undefined) {
+      container.removeChild(node)
+      continue
+    }
+    sources[position] = index
+    if (position < lastPosition) moved = true
+    else lastPosition = position
+  }
+
+  const keep = new Uint8Array(count)
+  if (moved) {
+    markLongestIncreasingRun(sources, keep)
+  } else {
+    for (let index = 0; index < count; index += 1) {
+      if (sources[index]! >= 0) keep[index] = 1
+    }
+  }
+
+  let reference = nodeAt(next, nextEnd + 1)
+  for (let index = count - 1; index >= 0; index -= 1) {
+    const node = next[nextStart + index]!
+    if (sources[index] === -1) container.insertBefore(node, reference)
+    else if (keep[index] === 0) moveNode(container, movable, node, reference)
+    reference = node
+  }
+}
+
+/** Marks one longest strictly increasing subsequence of the retained source indexes. */
+function markLongestIncreasingRun(sources: Int32Array, keep: Uint8Array): void {
+  const count = sources.length
+  const tails = new Int32Array(count)
+  const links = new Int32Array(count)
+  let length = 0
+  for (let index = 0; index < count; index += 1) {
+    const value = sources[index]!
+    if (value < 0) continue
+    let low = 0
+    let high = length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (sources[tails[middle]!]! < value) low = middle + 1
+      else high = middle
+    }
+    links[index] = low > 0 ? tails[low - 1]! : -1
+    tails[low] = index
+    if (low === length) length += 1
+  }
+  for (let index = length > 0 ? tails[length - 1]! : -1; index >= 0; index = links[index]!) {
+    keep[index] = 1
+  }
+}
+
+function nodeAt(nodes: readonly Node[], index: number): Node | null {
+  return index < nodes.length ? nodes[index]! : null
+}
+
+function moveNode(
+  container: MoveParent,
+  movable: boolean,
+  node: Node,
+  reference: Node | null,
+): void {
+  if (movable) {
+    try {
+      container.moveBefore!(node, reference)
+      return
+    } catch {
+      // A node in another root, or a platform restriction: fall back to a plain insert.
+    }
+  }
+  container.insertBefore(node, reference)
+}
+
+function insertNodes(
+  container: Node,
+  nodes: readonly Node[],
+  start: number,
+  end: number,
+  reference: Node | null,
+): void {
+  // One insertion per node, like before: a connecting child component sees
+  // the rows before it, not the whole batch.
+  for (let index = start; index <= end; index += 1) {
+    container.insertBefore(nodes[index]!, reference)
+  }
+}
+
+function removeAllNodes(container: Node, nodes: readonly Node[]): void {
+  // The container is owned by the list; one clear is cheaper than a removal per node.
+  if (container.firstChild === nodes[0] && container.lastChild === nodes[nodes.length - 1]) {
+    container.textContent = ""
+    return
+  }
+  for (const node of nodes) container.removeChild(node)
+}
+
+function reconcileKeyedNodesByCursor(container: Node, nodes: readonly Node[]): void {
   let cursor = container.firstChild
   for (const node of nodes) {
     if (cursor === node) {
