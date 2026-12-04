@@ -52,8 +52,8 @@ rely on `this` should keep using an arrow or closure instead of a standalone
 
 The invocation signal costs an `AbortController` per event, so the compiler only
 creates it for handlers that can read it. An inline arrow or `function`
-expression with at most one parameter (and, for `function`, no `arguments`
-reference) is invoked with the event alone and installed as a plain listener.
+expression with at most one parameter (and, for `function`, no `arguments` or
+`eval` reference) is invoked with the event alone and installed as a plain listener.
 Handler references such as `onClick={save}` and handlers with a second or rest
 parameter keep the signal. Likewise the runtime creates the `host().signal`
 controller on first request and the `host().update()` scope signal only for a

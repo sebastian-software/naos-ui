@@ -4875,7 +4875,9 @@ fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
 /// abort signal that generated listeners pass as the second argument.
 ///
 /// Only inline arrow and function expressions with at most one parameter (and,
-/// for `function` bodies, no `arguments` reference) are proven not to read it.
+/// for `function` bodies, no `arguments` or `eval` reference) are proven not to
+/// read it. Arrow functions have no own `arguments`, so the same check is not
+/// needed for them.
 /// Handler references such as `onClick={save}` keep the signal because their
 /// arity is unknown here.
 fn handler_takes_signal(expression: &str) -> bool {
@@ -4912,7 +4914,8 @@ struct ArgumentsVisitor {
 
 impl<'a> Visit<'a> for ArgumentsVisitor {
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        self.found |= identifier.name == "arguments";
+        // A direct `eval` can read `arguments` from source text.
+        self.found |= identifier.name == "arguments" || identifier.name == "eval";
     }
 }
 

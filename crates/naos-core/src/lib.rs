@@ -2149,6 +2149,8 @@ mod tests {
                   <button onClick={(...values) => save(values[0])}>Rest</button>
                   <button onClick={function (event) { save(event, arguments[1]); }}>Arguments</button>
                   <button onClick={function (event) { save(event); }}>Function</button>
+                  <button onClick={function (event) { eval("save(event, arguments[1])"); }}>Eval</button>
+                  <button onClick={((event = undefined) => save(event))}>Default</button>
                   <For each={rows()}>
                     {(row) => (
                       <span key={row.id}>
@@ -2189,6 +2191,12 @@ mod tests {
             "__naosListen(this[__naosKernel], this.#node6, \"click\", (event, __naosEventSignal) => {",
         );
         assert_contains(code, "this.#node7.addEventListener(\"click\", (event) => {");
+        // A direct `eval` in a `function` body can read `arguments[1]`.
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node8, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(code, "this.#node9.addEventListener(\"click\", (event) => {");
         // Row listeners stay disposable; only the wrapper arity changes.
         let row_listeners = code
             .lines()
