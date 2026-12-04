@@ -35,19 +35,45 @@ export function hasOpenNestedDialog(element: HTMLElement) {
   )
 }
 
-// Closing a native popover can asynchronously return focus to the body. Retry
-// only while focus is still lost, so an explicit new focus is never displaced.
+/** The focused element, following open shadow roots down to the innermost one. */
+function deepActiveElement(): Element | null {
+  let active = document.activeElement
+  while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
+  return active
+}
+
+/**
+ * Focus counts as lost when it sits on the body or on a dialog content
+ * container. WebKit lets an enclosing dialog's focus trap move focus to its own
+ * content after a nested dialog closes; a user never tabs to that container.
+ */
+function isFocusLost(ownContent: Element | null): boolean {
+  const active = deepActiveElement()
+  if (!active || active === document.body) return true
+  return active !== ownContent && active.localName === "ui-dialog-content"
+}
+
+// Closing a native popover can asynchronously move focus away from the trigger.
+// Retry only while focus is still lost, so an explicit new focus is never
+// displaced.
 export function scheduleDialogReturnFocus(root: ParentNode) {
   cancelDialogInitialFocus(root)
   const control = root.querySelector<UiDialogElement>("ui-dialog")
   const trigger = root.querySelector<HTMLElement>("[part~=trigger]")
+  const content = root.querySelector("[part~=content]")
   trigger?.focus()
-  pending.set(
-    root,
-    setTimeout(() => {
-      pending.delete(root)
-      if (control?.isConnected && !control.open && document.activeElement === document.body)
-        trigger?.focus()
-    }, 50),
-  )
+  const retry = (delays: number[]) => {
+    const [delay, ...rest] = delays
+    if (delay === undefined) return
+    pending.set(
+      root,
+      setTimeout(() => {
+        pending.delete(root)
+        if (!control?.isConnected || control.open) return
+        if (isFocusLost(content)) trigger?.focus()
+        retry(rest)
+      }, delay),
+    )
+  }
+  retry([0, 50, 150])
 }
