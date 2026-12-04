@@ -261,6 +261,8 @@ struct CodeGenerator<'a> {
     element_has_spread: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
+    uses_set_child_attr: bool,
+    uses_set_child_prop: bool,
     uses_list_reconciliation: bool,
     uses_list_event_listeners: bool,
     uses_static_listen: bool,
@@ -300,6 +302,8 @@ impl<'a> CodeGenerator<'a> {
             element_has_spread: false,
             uses_motion_flip: false,
             uses_set_attr: false,
+            uses_set_child_attr: false,
+            uses_set_child_prop: false,
             uses_list_reconciliation: false,
             uses_list_event_listeners: false,
             uses_static_listen: false,
@@ -883,6 +887,12 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_set_attr {
             kernel_helpers.push("setAttr as __naosSetAttr");
+        }
+        if self.uses_set_child_attr {
+            kernel_helpers.push("setChildAttr as __naosSetChildAttr");
+        }
+        if self.uses_set_child_prop {
+            kernel_helpers.push("setChildProp as __naosSetChildProp");
         }
         if self.uses_spread_attributes {
             kernel_helpers.push("applySpreadAttributes as __naosApplySpreadAttributes");
@@ -2805,6 +2815,24 @@ impl<'a> CodeGenerator<'a> {
         })
     }
 
+    /// A compiler-known child component receives its props through
+    /// `setChildAttr()`: same attribute semantics as `setAttr()`, but an
+    /// upgraded Naos child skips unchanged values and flushes once per parent
+    /// update pass instead of once per attribute.
+    fn child_component_attribute_update(
+        &mut self,
+        target: &str,
+        target_key: &str,
+        name: &str,
+        expression: &str,
+    ) -> String {
+        self.uses_set_child_attr = true;
+        if name == "disabled" || name == "value" {
+            self.uses_set_child_prop = true;
+        }
+        dynamic_child_attribute_update(target, target_key, name, expression)
+    }
+
     fn push_list_row_binding(
         &self,
         build: &mut ListRowBuild,
@@ -3126,25 +3154,37 @@ impl<'a> CodeGenerator<'a> {
                         .iter()
                         .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }));
                 let write = if reapplied {
-                    self.uses_set_attr = true;
-                    ListRowWrite::Statement(dynamic_attribute_update(
-                        &format!("{record}.{variable}"),
-                        &variable,
-                        &attribute_name,
-                        expression,
-                    ))
+                    let target = format!("{record}.{variable}");
+                    ListRowWrite::Statement(if is_component_element {
+                        self.child_component_attribute_update(
+                            &target,
+                            &variable,
+                            &attribute_name,
+                            expression,
+                        )
+                    } else {
+                        self.uses_set_attr = true;
+                        dynamic_attribute_update(&target, &variable, &attribute_name, expression)
+                    })
                 } else {
                     let initially_present = element_has_static_attribute(
                         element,
                         &attribute_name,
                         is_component_element,
                     );
+                    // A Naos child receives the cached value through
+                    // `setChildAttr()`, so its flush is batched to the end of
+                    // the parent's update pass.
+                    if is_component_element {
+                        self.uses_set_child_attr = true;
+                    }
                     ListRowWrite::Attribute {
                         target: variable,
                         name: attribute_name.clone(),
                         expression: expression.clone(),
                         remove_false: !attribute_name.starts_with("aria-"),
                         initially_present,
+                        child_component: is_component_element,
                     }
                 };
                 self.push_list_row_binding(build, expression, write);
@@ -3409,41 +3449,48 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
             AttributeValue::Expression(expression) => {
-                self.uses_set_attr = true;
                 let dependencies = if follows_spread {
                     ReactiveDependencies::Unknown
                 } else {
                     self.dependencies_for_expression(expression)
                 };
-                // A binding that reruns on every flush skips writes that
+                // Component attributes feed child props through
+                // `setChildAttr()`, which already skips unchanged values. A
+                // native binding that reruns on every flush skips writes that
                 // would not change the attribute. The comparison reads the
                 // live DOM, so external edits are still overwritten as before.
-                // Spreads may rewrite the same attribute and component
-                // attributes feed child props, so both keep plain writes.
-                let line = if dependencies == ReactiveDependencies::Unknown
-                    && !self.element_has_spread
-                    && !is_component_element
-                {
-                    diffed_attribute_update(
+                // Spreads may rewrite the same attribute, so they keep plain
+                // writes.
+                let line = if is_component_element {
+                    self.child_component_attribute_update(
                         field_reference,
                         field_name,
                         &attribute_name,
                         expression,
                     )
                 } else {
-                    None
-                };
-                self.push_update_line(
-                    line.unwrap_or_else(|| {
+                    self.uses_set_attr = true;
+                    let diffed = (dependencies == ReactiveDependencies::Unknown
+                        && !self.element_has_spread)
+                        .then(|| {
+                            diffed_attribute_update(
+                                field_reference,
+                                field_name,
+                                &attribute_name,
+                                expression,
+                            )
+                        })
+                        .flatten();
+                    diffed.unwrap_or_else(|| {
                         dynamic_attribute_update(
                             field_reference,
                             field_name,
                             &attribute_name,
                             expression,
                         )
-                    }),
-                    dependencies,
-                );
+                    })
+                };
+                self.push_update_line(line, dependencies);
             }
             AttributeValue::Element(_) => {
                 return Err(unsupported_at(
@@ -5032,6 +5079,8 @@ enum ListRowWrite {
         expression: String,
         remove_false: bool,
         initially_present: bool,
+        /// A compiler-known child component, written through `setChildAttr()`.
+        child_component: bool,
     },
     /// Re-applied on every row update (live properties, styles, spreads).
     Statement(String),
@@ -5066,11 +5115,20 @@ impl ListRowBinding {
                 expression,
                 remove_false,
                 initially_present,
+                child_component,
             } => {
                 let name = escape_js_string(name);
                 let mut lines = list_row_attribute_value_lines(cache, expression, *remove_false);
                 lines.push(format!("{record}.{cache} = {cache};"));
-                if *initially_present {
+                if *child_component {
+                    let write =
+                        format!("__naosSetChildAttr({record}.{target}, \"{name}\", {cache});");
+                    lines.push(if *initially_present {
+                        write
+                    } else {
+                        format!("if ({cache} !== null) {write}")
+                    });
+                } else if *initially_present {
                     lines.push(format!(
                         "if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"
                     ));
@@ -5101,16 +5159,22 @@ impl ListRowBinding {
                 name,
                 expression,
                 remove_false,
+                child_component,
                 ..
             } => {
                 let name = escape_js_string(name);
                 let mut lines = list_row_attribute_value_lines(cache, expression, *remove_false);
+                let write = if *child_component {
+                    format!("  __naosSetChildAttr({record}.{target}, \"{name}\", {cache});")
+                } else {
+                    format!(
+                        "  if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"
+                    )
+                };
                 lines.extend([
                     format!("if ({cache} !== {record}.{cache}) {{"),
                     format!("  {record}.{cache} = {cache};"),
-                    format!(
-                        "  if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"
-                    ),
+                    write,
                     "}".to_owned(),
                 ]);
                 lines
@@ -5533,6 +5597,34 @@ fn diffed_attribute_update(
     Some(format!(
         "const {value_variable} = {expression}; if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});"
     ))
+}
+
+/// Mirrors `dynamic_attribute_update()` for compiler-known child components.
+fn dynamic_child_attribute_update(
+    target: &str,
+    target_key: &str,
+    name: &str,
+    expression: &str,
+) -> String {
+    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    if name == "disabled" {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"disabled\", Boolean({value_variable})); __naosSetChildProp({target}, \"disabled\", Boolean({value_variable}));"
+        );
+    }
+    if name.starts_with("aria-") {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable}, false);"
+        );
+    }
+    if name == "value" {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}); __naosSetChildProp({target}, \"value\", {value_variable} == null || {value_variable} === false ? \"\" : String({value_variable}));"
+        );
+    }
+    format!(
+        "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable});"
+    )
 }
 
 fn template_backend_eligibility(module: &ComponentModule) -> CompilerResult<()> {

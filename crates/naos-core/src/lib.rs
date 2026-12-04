@@ -3111,6 +3111,69 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_pass_child_component_props_through_batched_writes() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+            import { Card } from "./card.wc.tsx";
+
+            export function Board() {
+              const total = state(0);
+              const cards = state([{ id: 1, label: "One" }]);
+
+              return (
+                <section>
+                  <Card itemCount={total()} value={total()} disabled={total() > 3} aria-label={String(total())} />
+                  <input value={total()} />
+                  <For each={cards()}>
+                    {(card) => <Card key={card.id} label={card.label} />}
+                  </For>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "board.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        assert_contains(&result.code, "setChildAttr as __naosSetChildAttr");
+        assert_contains(&result.code, "setChildProp as __naosSetChildProp");
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"item-count\", node1_item_count_value);",
+        );
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null || node1_value_value === false ? \"\" : String(node1_value_value));",
+        );
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"disabled\", Boolean(node1_disabled_value)); __naosSetChildProp(this.#node1, \"disabled\", Boolean(node1_disabled_value));",
+        );
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"aria-label\", node1_aria_label_value, false);",
+        );
+        // List rows cache the normalized value and hand only changes to the
+        // child, created rows included.
+        assert_contains(
+            &result.code,
+            "if (for3Value0 !== null) __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);",
+        );
+        assert_contains(
+            &result.code,
+            "  __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n    }",
+        );
+        assert_not_contains(&result.code, "node3Record.for3Node0.setAttribute(");
+        // Native elements keep the plain attribute helper and live property write.
+        assert_contains(
+            &result.code,
+            "__naosSetAttr(this.#node2, \"value\", node2_value_value); this.#node2.value =",
+        );
+    }
+
+    #[test]
     fn transform_component_module_should_generate_native_jsx_spread_attributes() {
         let source = r#"
             import { computed, state } from "@naos-ui/core";
