@@ -1,5 +1,4 @@
 import {
-  effect,
   event,
   host,
   onConnected,
@@ -7,26 +6,14 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
-import "@ui-sdk/web/dialog"
-import type { DialogEvents, UiDialogElement } from "@ui-sdk/web/dialog"
+import {
+  isReopeningNativeDialog,
+  restoreNativeDialogFocus,
+  showNativeDialog,
+  syncNativeDialogScrollLock,
+} from "./internal/behavior/native-dialog.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
-import {
-  createNaosPresenceSnapshot,
-  getNaosPresenceAttributes,
-  getNaosPresenceMotionAttributes,
-  isNaosPresenceHidden,
-  isNaosPresenceOpen,
-  nextNaosPresenceSnapshot,
-  scheduleNaosPresenceFrame,
-  settleNaosPresenceSnapshot,
-  waitForNaosPresenceExit,
-} from "./internal/behavior/presence.js"
-import {
-  cancelDialogInitialFocus,
-  hasOpenNestedDialog,
-  scheduleDialogInitialFocus,
-  scheduleDialogReturnFocus,
-} from "./internal/ui-sdk/dialog-focus.js"
+import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./dialog.wc.css?inline"
 
 export type NaosDialogProps = {
@@ -42,6 +29,12 @@ export const options = {
   styles: [css],
 } satisfies ComponentOptions
 
+/**
+ * A native `<dialog>` does the work: `showModal()` puts it in the top layer,
+ * makes the rest of the page inert, keeps focus inside, closes on Escape and
+ * returns focus to the trigger. The trigger and close buttons are invoker
+ * commands. The dialog is the source of truth; its events only report changes.
+ */
 export function NaosDialog({
   alert = false,
   description = "Dialog content",
@@ -51,144 +44,110 @@ export function NaosDialog({
   title = "Dialog",
 }: NaosDialogProps = {}) {
   const expanded = state(open)
-  const presence = state(createNaosPresenceSnapshot(open))
   const changed = event<{ open: boolean }>("naos-open-change")
+  let dialog = null as HTMLDialogElement | null
+  let trigger = null as HTMLButtonElement | null
 
   onConnected(() => {
-    const control = host().root.querySelector<UiDialogElement>("ui-dialog")
-    if (control) control.open = expanded()
-    if (alert && expanded()) scheduleDialogInitialFocus(host().root)
+    const element = host().root.querySelector("dialog")
+    if (expanded() || element?.open) showNativeDialog(element, alert || modal)
+    syncNativeDialogScrollLock(host().element, element)
   })
-  onDisconnected(() => cancelDialogInitialFocus(host().root))
-  effect(() => {
-    const content = host().root.querySelector("[part~=content]")
-    if (!content) return
-    if (!alert) {
-      content.setAttribute("role", "dialog")
-      return
-    }
-    const role = "alertdialog"
-    const applyRole = () => {
-      if (content.getAttribute("role") !== role) content.setAttribute("role", role)
-    }
-    const observer = new MutationObserver(applyRole)
-    observer.observe(content, { attributes: true, attributeFilter: ["role"] })
-    applyRole()
-    return () => observer.disconnect()
-  })
-  effect(() => {
-    const next = nextNaosPresenceSnapshot(presence(), expanded())
-    if (next !== presence()) presence.set(next)
-  })
-  effect(() => {
-    const snapshot = presence()
-    if (snapshot.phase === "entering") {
-      return scheduleNaosPresenceFrame(() => {
-        if (expanded()) {
-          presence.set(settleNaosPresenceSnapshot(presence(), true))
-        }
-      })
-    }
-    if (snapshot.phase !== "closing") return
-    const content = host().root.querySelector("[part~='content']")
-    return waitForNaosPresenceExit(content instanceof Element ? content : null, () => {
-      if (!expanded()) {
-        presence.set(settleNaosPresenceSnapshot(presence(), false))
-      }
-    })
-  })
+  onDisconnected(() => host().element.removeAttribute("data-naos-scroll-lock"))
 
   return (
-    <ui-dialog
-      default-open={open}
-      {...{ modal: alert || modal ? "true" : "false" }}
-      {...{ "close-on-outside-press": alert ? "false" : "true" }}
-      onOpenchange={(event) => {
-        if (event.target !== event.currentTarget) return
-        const detail = (event as DialogEvents["openchange"]).detail
-        if (detail.reason === "outside-press" && hasOpenNestedDialog(host().element)) {
-          event.preventDefault()
-          return
-        }
-        const nextOpen = detail.value
-        if (nextOpen === expanded()) return
-        expanded.set(nextOpen)
-        changed.emit({ open: nextOpen })
-        if (alert && nextOpen) scheduleDialogInitialFocus(host().root)
-        if (!nextOpen) cancelDialogInitialFocus(host().root)
-        if (!nextOpen && (detail.reason === "outside-press" || detail.reason === "escape-key")) {
-          scheduleDialogReturnFocus(host().root)
-        }
-      }}
+    <div
       part="root"
       {...getNaosOverlayStateAttributes({
         kind: "dialog",
         modal: alert || modal,
-        open: isNaosPresenceOpen(presence()),
+        open: expanded(),
       })}
-      {...getNaosPresenceAttributes(presence())}
       {...getNaosPresenceMotionAttributes()}
     >
-      <ui-dialog-trigger>
-        <button
-          part="trigger"
-          aria-expanded={expanded() ? "true" : "false"}
-          data-state={expanded() ? "open" : "closed"}
-        >
-          <slot name="trigger">{label}</slot>
-        </button>
-      </ui-dialog-trigger>
-      <ui-dialog-backdrop
-        part="backdrop"
-        {...getNaosOverlayStateAttributes({
-          kind: "dialog",
-          modal: alert || modal,
-          open: isNaosPresenceOpen(presence()),
-        })}
-        {...getNaosPresenceAttributes(presence())}
-        hidden={isNaosPresenceHidden(presence())}
-      />
-      <div
-        part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "dialog",
-          modal: alert || modal,
-          open: isNaosPresenceOpen(presence()),
-        })}
-        {...getNaosPresenceAttributes(presence())}
-        hidden={isNaosPresenceHidden(presence())}
+      <button
+        ref={trigger}
+        part="trigger"
+        command={alert || modal ? "show-modal" : "--naos-show"}
+        commandfor="dialog"
+        aria-haspopup="dialog"
+        aria-expanded={expanded() ? "true" : "false"}
+        data-state={expanded() ? "open" : "closed"}
       >
-        <ui-dialog-content
-          keep-mounted
-          initial-focus={alert ? "[part~=close]" : undefined}
-          part="content"
-          aria-modal={alert || modal ? "true" : undefined}
+        <slot name="trigger">{label}</slot>
+      </button>
+      <dialog
+        ref={dialog}
+        id="dialog"
+        part="positioner"
+        role={alert ? "alertdialog" : undefined}
+        aria-modal={alert || modal ? "true" : undefined}
+        aria-labelledby="title"
+        aria-describedby="description"
+        {...getNaosOverlayStateAttributes({
+          kind: "dialog",
+          modal: alert || modal,
+          open: expanded(),
+        })}
+        onCommand={(event) => {
+          if ((event as Event & { command: string }).command === "--naos-show") {
+            showNativeDialog(dialog, false)
+          }
+        }}
+        // `beforetoggle` fires synchronously, so an open and a close in quick
+        // succession are both reported; `toggle` events would be coalesced.
+        onBeforeToggle={(event) => {
+          if (isReopeningNativeDialog(dialog)) return
+          const next = (event as ToggleEvent).newState === "open"
+          if (next === expanded()) return
+          expanded.set(next)
+          changed.emit({ open: next })
+        }}
+        onToggle={() => syncNativeDialogScrollLock(host().element, dialog)}
+        onClose={() => {
+          // A reconnect closes and re-opens the dialog in one go.
+          if (dialog?.open) return
+          syncNativeDialogScrollLock(host().element, dialog)
+          if (expanded()) {
+            expanded.set(false)
+            changed.emit({ open: false })
+          }
+          if (dialog) restoreNativeDialogFocus(dialog, trigger)
+        }}
+      >
+        <div
+          part="backdrop"
           {...getNaosOverlayStateAttributes({
             kind: "dialog",
             modal: alert || modal,
-            open: isNaosPresenceOpen(presence()),
+            open: expanded(),
           })}
-          {...getNaosPresenceAttributes(presence())}
-          hidden={isNaosPresenceHidden(presence())}
+          onClick={() => {
+            if (!alert) dialog?.requestClose()
+          }}
+        />
+        <div
+          part="content"
+          {...getNaosOverlayStateAttributes({
+            kind: "dialog",
+            modal: alert || modal,
+            open: expanded(),
+          })}
         >
           <div part="header">
-            <ui-dialog-title as-child>
-              <h2 part="title">
-                <slot name="title">{title}</slot>
-              </h2>
-            </ui-dialog-title>
-            <ui-dialog-close>
-              <button part="close">
-                <slot name="close">Close</slot>
-              </button>
-            </ui-dialog-close>
+            <h2 part="title" id="title">
+              <slot name="title">{title}</slot>
+            </h2>
+            <button part="close" command="request-close" commandfor="dialog" autofocus={alert}>
+              <slot name="close">Close</slot>
+            </button>
           </div>
-          <ui-dialog-description part="description">
+          <div part="description" id="description">
             <slot>{description}</slot>
-          </ui-dialog-description>
+          </div>
           <slot name="actions" />
-        </ui-dialog-content>
-      </div>
-    </ui-dialog>
+        </div>
+      </dialog>
+    </div>
   )
 }

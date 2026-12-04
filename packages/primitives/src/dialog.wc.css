@@ -34,10 +34,48 @@
   outline-offset: 2px;
 }
 
+/* The native <dialog>. It fills the viewport so the backdrop part can take
+   outside presses and the content part keeps its own box. */
+[part~="positioner"] {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 1rem;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: transparent;
+  color: inherit;
+  /* Keeps the dialog displayed and in the top layer while the parts fade out.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms))
+      allow-discrete,
+    overlay var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms))
+      allow-discrete;
+}
+
+[part~="positioner"]:not([open]) {
+  display: none;
+}
+
+[part~="positioner"]:not(:modal) {
+  z-index: 51;
+}
+
+[part~="positioner"]::backdrop {
+  background: transparent;
+}
+
 [part~="backdrop"] {
   position: fixed;
   inset: 0;
-  z-index: 50;
   background: var(--naos-dialog-backdrop-bg, rgb(15 23 42 / 0.36));
   opacity: 1;
   transition: opacity
@@ -45,20 +83,8 @@
     var(--naos-dialog-motion-easing, var(--naos-presence-motion-easing, ease));
 }
 
-[part~="backdrop"][hidden] {
-  display: none;
-}
-
-[part~="positioner"] {
-  position: fixed;
-  inset: 0;
-  z-index: 51;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-}
-
 [part~="content"] {
+  position: relative;
   display: grid;
   gap: 0.75rem;
   width: min(var(--naos-dialog-width, 28rem), calc(100vw - 2rem));
@@ -82,26 +108,28 @@
       var(--naos-dialog-motion-easing, var(--naos-presence-motion-easing, ease));
 }
 
-[part~="content"][hidden] {
-  display: none;
-}
-
-[part~="content"]:focus {
-  outline: 0;
-}
-
-[part~="backdrop"][data-starting-style],
-[part~="backdrop"][data-ending-style] {
+[part~="positioner"]:not([open]) [part~="backdrop"] {
   opacity: 0;
 }
 
-[part~="content"][data-starting-style],
-[part~="content"][data-ending-style] {
+[part~="positioner"]:not([open]) [part~="content"] {
   opacity: 0;
   transform: translateY(0.25rem) scale(0.98);
 }
 
+@starting-style {
+  [part~="positioner"][open] [part~="backdrop"] {
+    opacity: 0;
+  }
+
+  [part~="positioner"][open] [part~="content"] {
+    opacity: 0;
+    transform: translateY(0.25rem) scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [part~="positioner"],
   [part~="backdrop"],
   [part~="content"] {
     transition-duration: 1ms;
@@ -131,6 +159,3 @@
   padding: 0.25rem 0.5rem;
 }
 
-[part~="positioner"][hidden] {
-  display: none;
-}

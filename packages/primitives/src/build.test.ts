@@ -167,7 +167,6 @@ describe("@naos-ui/primitives build output", () => {
       listbox: "./internal/ui-sdk/options.js",
       combobox: "./internal/ui-sdk/options.js",
       "number-input": "@ui-sdk/web/number-input",
-      dialog: "@ui-sdk/web/dialog",
       "toggle-group": "@ui-sdk/core/toggle",
       switch: "@ui-sdk/core/switch",
       editable: "./internal/behavior/editable.js",
@@ -189,6 +188,14 @@ describe("@naos-ui/primitives build output", () => {
       expect(compiled).toContain(adapter)
       expect(compiled).not.toContain("./internal/zag/")
     }
+  })
+
+  it("builds the dialog on a native <dialog> without the SDK", () => {
+    const compiled = readFileSync(join(distRoot, "dialog.mjs"), "utf8")
+    expect(compiled).toContain('createElement("dialog")')
+    expect(compiled).toContain('setAttribute("commandfor", "dialog")')
+    expect(compiled).toContain('from "./internal/behavior/native-dialog.js"')
+    expect(compiled).not.toContain("@ui-sdk/")
   })
 
   it("backs accordion with the private UI SDK adapter", () => {

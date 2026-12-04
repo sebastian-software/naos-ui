@@ -41,8 +41,12 @@ export type IntrinsicElementAttributes = {
   action?: string | FormActionLike
   children?: JsxChild
   autocomplete?: string
+  autofocus?: boolean
   checked?: boolean
   class?: string
+  closedby?: "any" | "closerequest" | "none"
+  command?: string
+  commandfor?: string
   disabled?: boolean
   for?: string
   "fixed-weeks"?: boolean
