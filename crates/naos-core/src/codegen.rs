@@ -8,7 +8,7 @@ use oxc_ast::ast::{
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
@@ -3400,28 +3400,26 @@ fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     let mut visitor = DependencyVisitor::default();
     if let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression() {
         // `parse_expression` stops after the first expression. Statement
-        // sources such as effect bodies (`a(); b = c();`) must be read whole.
-        let covers_source = source[expression.span().end as usize..].trim().is_empty();
-        if covers_source || !parses_as_program(source) {
+        // sources such as effect bodies (`a(); b = c();`) must be read whole,
+        // so anything that is not one complete expression parses as a body.
+        if source[expression.span().end as usize..].trim().is_empty() {
             visitor.visit_expression(&expression);
             return Some(visitor.identifiers);
         }
     }
 
-    let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
+    // Effect bodies are function bodies: they may `return` a cleanup.
+    let parsed = Parser::new(&allocator, source, SourceType::tsx())
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..ParseOptions::default()
+        })
+        .parse();
     if !parsed.errors.is_empty() {
         return None;
     }
     visitor.visit_program(&parsed.program);
     Some(visitor.identifiers)
-}
-
-fn parses_as_program(source: &str) -> bool {
-    let allocator = Allocator::default();
-    Parser::new(&allocator, source, SourceType::tsx())
-        .parse()
-        .errors
-        .is_empty()
 }
 
 #[derive(Default)]
@@ -5522,6 +5520,18 @@ mod dependency_tests {
             identifiers
                 .iter()
                 .any(|identifier| identifier.name == "label" && identifier.is_call)
+        );
+    }
+
+    #[test]
+    fn ast_dependency_visitor_reads_effect_bodies_that_return_a_cleanup() {
+        let identifiers = identifier_uses("count();\nconst seen = other();\nreturn () => seen;")
+            .expect("effect bodies with a cleanup return should parse");
+
+        assert!(
+            identifiers
+                .iter()
+                .any(|identifier| identifier.name == "other" && identifier.is_call)
         );
     }
 

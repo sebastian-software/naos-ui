@@ -1546,6 +1546,36 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_track_effect_reads_after_a_leading_statement_with_cleanup()
+    {
+        let source = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Probe() {
+              const count = state(0);
+              const other = state(0);
+
+              effect(() => {
+                count();
+                const seen = other();
+                return () => seen;
+              });
+
+              return <button>{count()}</button>;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "probe.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        assert!(result.code.contains(
+            "if (__naosDirty_count || __naosDirty_other) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+        ));
+    }
+
+    #[test]
     fn transform_component_module_should_keep_host_reads_dependency_neutral() {
         let source = r#"
             import { effect, host, state } from "@naos-ui/core";
