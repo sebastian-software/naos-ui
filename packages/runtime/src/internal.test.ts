@@ -469,6 +469,42 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.keyedBindings.size).toBe(0)
   })
 
+  it("matches selector keys by identity and keeps queued changes across a failed flush", () => {
+    const updates: string[] = []
+    let failing = true
+    const instanceKernel = kernel({
+      keyedSelectors: { selected: ["isSelected"] },
+      update: () => {
+        if (failing) throw new Error("render failure")
+      },
+    })
+    instanceKernel.mounted = true
+    instanceKernel.needsFullUpdate = false
+    const first = { id: 1 }
+    const twin = { id: 1 }
+    instanceKernel.state.selected = null
+    registerKeyedBinding(instanceKernel, "isSelected", first, () => updates.push("first"))
+    registerKeyedBinding(instanceKernel, "isSelected", twin, () => updates.push("twin"))
+    registerKeyedBinding(instanceKernel, "isSelected", Number.NaN, () => updates.push("nan"))
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+
+    stateAccessor<unknown>(instanceKernel, "selected").set(first)
+    flushSync(instanceKernel)
+    expect(reporter).toHaveBeenCalledOnce()
+    expect(updates).toEqual([])
+
+    // The next successful flush still runs the selector change queued before the failure.
+    failing = false
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["first"])
+
+    stateAccessor<unknown>(instanceKernel, "selected").set(Number.NaN)
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["first", "first", "nan"])
+    vi.unstubAllGlobals()
+  })
+
   it("keeps host update scopes, queued tasks, and failures kernel-owned", async () => {
     const instanceKernel = kernel()
     instanceKernel.mounted = true
