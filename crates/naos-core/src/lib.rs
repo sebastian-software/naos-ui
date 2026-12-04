@@ -2650,6 +2650,50 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_keep_moved_components_alive_only_without_lifecycle() {
+        let plain = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Plain() {
+              const count = state(0);
+              return <button onClick={() => count.set(count() + 1)}>{count()}</button>;
+            }
+        "#;
+        let result = transform_component_module(plain, "plain.wc.tsx")
+            .expect("plain component should compile");
+        assert_contains(&result.code, "connectedMoveCallback() {}");
+
+        let with_signal = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Pending() {
+              const count = state(0);
+              return (
+                <button onClick={async (event, signal) => { if (!signal.aborted) count.set(1); }}>
+                  {count()}
+                </button>
+              );
+            }
+        "#;
+        let result = transform_component_module(with_signal, "pending.wc.tsx")
+            .expect("signal handler should compile");
+        assert_not_contains(&result.code, "connectedMoveCallback");
+
+        let with_effect = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Watcher() {
+              const count = state(0);
+              effect(() => { document.title = String(count()); });
+              return <p>{count()}</p>;
+            }
+        "#;
+        let result = transform_component_module(with_effect, "watcher.wc.tsx")
+            .expect("effect component should compile");
+        assert_not_contains(&result.code, "connectedMoveCallback");
+    }
+
+    #[test]
     fn transform_component_module_should_lower_keyed_selector_bindings() {
         let source = r#"
             import { For, state } from "@naos-ui/core";

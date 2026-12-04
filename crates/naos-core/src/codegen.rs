@@ -798,6 +798,20 @@ impl<'a> CodeGenerator<'a> {
                 .any(|prop| prop.kind != PropKind::Rich)
     }
 
+    /// A disconnect/connect pair re-runs effects and lifecycle callbacks, aborts
+    /// `host().signal` and in-flight handler signals, and re-initializes form
+    /// enhancements and row refs. Without any of those, a `moveBefore()` can
+    /// keep the element as it is.
+    fn moves_without_lifecycle(&self) -> bool {
+        self.module.effects.is_empty()
+            && self.module.connected_callbacks.is_empty()
+            && self.module.disconnected_callbacks.is_empty()
+            && !self.module.uses_host_helpers
+            && self.module.form_controls.is_empty()
+            && !self.uses_row_refs
+            && !template_handlers_may_use_signal(&self.module.template)
+    }
+
     fn uses_keyed_selectors(&self) -> bool {
         !self.module.keyed_selectors.is_empty()
     }
@@ -1196,6 +1210,11 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  disconnectedCallback() {{").map_err(format_error)?;
         writeln!(code, "    __naosDisconnect(this[__naosKernel]);").map_err(format_error)?;
         writeln!(code, "  }}").map_err(format_error)?;
+        if self.moves_without_lifecycle() {
+            // `moveBefore()` (keyed list reorders) keeps this element connected;
+            // nothing it renders depends on a disconnect/connect pair.
+            writeln!(code, "  connectedMoveCallback() {{}}").map_err(format_error)?;
+        }
         if self.has_observed_attributes() {
             writeln!(
                 code,
@@ -4931,6 +4950,58 @@ fn sole_list_child(element: &TemplateElement) -> Option<&TemplateChild> {
             Some(child)
         }
         _ => None,
+    }
+}
+
+/// Whether any JSX listener might use its invocation signal, which aborts on disconnect.
+fn template_handlers_may_use_signal(element: &TemplateElement) -> bool {
+    element.attributes.iter().any(|attribute| match attribute {
+        TemplateAttribute::Named {
+            value: AttributeValue::EventHandler(handler),
+            ..
+        } => {
+            handler.options_expression.is_some()
+                || handler_may_use_signal(&handler.handler_expression)
+        }
+        TemplateAttribute::Named {
+            value: AttributeValue::Element(fallback),
+            ..
+        } => template_handlers_may_use_signal(fallback),
+        TemplateAttribute::Named { .. } | TemplateAttribute::Spread { .. } => false,
+    }) || element.children.iter().any(|child| match child {
+        TemplateChild::Element(child) => template_handlers_may_use_signal(child),
+        TemplateChild::List(list) => template_handlers_may_use_signal(&list.template),
+        TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
+    })
+}
+
+/// Only an inline arrow function with at most one parameter provably ignores
+/// the second (signal) argument; anything else might read it.
+fn handler_may_use_signal(expression: &str) -> bool {
+    let trimmed = expression.trim();
+    let trimmed = trimmed
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(|ch: char| ch.is_whitespace() || ch == '('))
+        .map_or(trimmed, str::trim_start);
+    if trimmed.starts_with('(') {
+        let Ok(close) = find_matching_delimiter(trimmed, 0, '(', ')') else {
+            return true;
+        };
+        let parameters = &trimmed[1..close];
+        if split_top_level_commas(parameters)
+            .iter()
+            .filter(|parameter| !parameter.trim().is_empty())
+            .count()
+            > 1
+            || parameters.contains("...")
+        {
+            return true;
+        }
+        return !trimmed[close + 1..].trim_start().starts_with("=>");
+    }
+    match trimmed.split_once("=>") {
+        Some((parameter, _)) => !is_identifier(parameter.trim()),
+        None => true,
     }
 }
 
