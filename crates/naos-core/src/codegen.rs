@@ -8,7 +8,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-use oxc_span::SourceType;
+use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::error::{
@@ -3191,8 +3191,13 @@ fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     let allocator = Allocator::default();
     let mut visitor = DependencyVisitor::default();
     if let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression() {
-        visitor.visit_expression(&expression);
-        return Some(visitor.identifiers);
+        // `parse_expression` stops after the first expression. Statement
+        // sources such as effect bodies (`a(); b = c();`) must be read whole.
+        let covers_source = source[expression.span().end as usize..].trim().is_empty();
+        if covers_source || !parses_as_program(source) {
+            visitor.visit_expression(&expression);
+            return Some(visitor.identifiers);
+        }
     }
 
     let parsed = Parser::new(&allocator, source, SourceType::tsx()).parse();
@@ -3201,6 +3206,14 @@ fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     }
     visitor.visit_program(&parsed.program);
     Some(visitor.identifiers)
+}
+
+fn parses_as_program(source: &str) -> bool {
+    let allocator = Allocator::default();
+    Parser::new(&allocator, source, SourceType::tsx())
+        .parse()
+        .errors
+        .is_empty()
 }
 
 #[derive(Default)]
@@ -5186,6 +5199,20 @@ mod dependency_tests {
             !identifiers
                 .iter()
                 .any(|identifier| identifier.name == "test")
+        );
+    }
+
+    #[test]
+    fn ast_dependency_visitor_reads_every_statement_of_an_effect_body() {
+        let identifiers = identifier_uses(
+            "console.info(\"first\");\n// comment\ndocument.body.dataset.label = `${label()}`;",
+        )
+        .expect("valid effect statements should parse");
+
+        assert!(
+            identifiers
+                .iter()
+                .any(|identifier| identifier.name == "label" && identifier.is_call)
         );
     }
 
