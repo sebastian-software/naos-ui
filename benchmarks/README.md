@@ -47,10 +47,12 @@ delta whose 99% interval excludes 0, `**` one whose 99.9% interval does
 that happens by chance for a handful of them (2 to 6 of 52 in A/A runs of
 identical builds, none at 99%). Randomly splitting the samples of an A/A run
 flags about 0.7% of the operations with `*`, so expect one spurious `*` in
-every two or three full runs and no spurious `**`. Trust `**`, effects that
-repeat, and the geometric means; expect unmarked per-operation deltas of up
-to about ±4% (±6% for operations under 1 ms) between identical builds on a
-busy machine.
+every two or three full runs and no spurious `**` (the runner prints the
+expected number under each table). Trust `**`, effects that repeat, and the
+geometric means; expect unmarked per-operation deltas of up to about ±4%
+between identical builds on a busy machine. Operations under 1 ms can move
+more (their frame time is bimodal when the machine load shifts; a 0.7 ms
+operation showed 14% between identical builds, unmarked).
 
 Passing the same directory twice (`--variant a=dir --variant b=dir`) is an
 A/A test and shows the noise floor of the machine at that moment.

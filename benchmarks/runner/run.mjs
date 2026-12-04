@@ -449,6 +449,15 @@ if (measuredVariants.length > 1) {
       "sig: * = 99% bootstrap interval of the delta excludes 0, ** = 99.9% interval excludes 0" +
         (samples < 8 ? " (** needs at least 8 samples)" : ""),
     )
+    // One comparison in a hundred gets a * between identical builds; say so
+    // next to the table, where a lone * would otherwise be taken at face value.
+    const chance = report.comparisons.length / 100
+    if (chance >= 0.1) {
+      log(
+        `     ${report.comparisons.length} comparisons: expect about ${chance.toFixed(1)} of them to get a * by chance; ` +
+          "trust **, repeated effects and the geometric means",
+      )
+    }
     log("")
   }
 }
