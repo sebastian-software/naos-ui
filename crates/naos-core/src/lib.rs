@@ -1470,11 +1470,9 @@ mod tests {
             "__naosComputedAccessor(this[__naosKernel], \"doubled\", () => (count() * 2))"
         ));
         assert!(result.code.contains("#runEffects(dirtySources)"));
-        assert!(
-            result
-                .code
-                .contains("effects: (kernel, dirtySources) => kernel.element.#runEffects(dirtySources)")
-        );
+        assert!(result.code.contains(
+            "effects: (kernel, dirtySources) => kernel.element.#runEffects(dirtySources)"
+        ));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
@@ -1911,10 +1909,7 @@ mod tests {
             &result.code,
             "count: __naosStateAccessor(this[__naosKernel], \"count\"),",
         );
-        assert_contains(
-            &result.code,
-            "const count = __naosAccessors.count;",
-        );
+        assert_contains(&result.code, "const count = __naosAccessors.count;");
         assert_contains(
             &result.code,
             "return { checked, label, step, selected, text, count };",
@@ -2172,19 +2167,13 @@ mod tests {
         let code = &result.code;
 
         assert_contains(code, "listen as __naosListen");
-        assert_contains(
-            code,
-            "this.#node1.addEventListener(\"click\", (event) => {",
-        );
+        assert_contains(code, "this.#node1.addEventListener(\"click\", (event) => {");
         assert_contains(code, "((event) => event.preventDefault())(event);");
         assert_contains(
             code,
             "__naosListen(this[__naosKernel], this.#node2, \"click\", (event, __naosEventSignal) => {",
         );
-        assert_contains(
-            code,
-            "this.#node3.addEventListener(\"click\", (event) => {",
-        );
+        assert_contains(code, "this.#node3.addEventListener(\"click\", (event) => {");
         assert_contains(code, "}, { capture: true });");
         assert_contains(
             code,
@@ -2199,16 +2188,19 @@ mod tests {
             code,
             "__naosListen(this[__naosKernel], this.#node6, \"click\", (event, __naosEventSignal) => {",
         );
-        assert_contains(
-            code,
-            "this.#node7.addEventListener(\"click\", (event) => {",
-        );
+        assert_contains(code, "this.#node7.addEventListener(\"click\", (event) => {");
         // Row listeners stay disposable; only the wrapper arity changes.
         let row_listeners = code
             .lines()
-            .filter(|line| line.contains("ListenerclickDispose = __naosListen(this[__naosKernel], "))
+            .filter(|line| {
+                line.contains("ListenerclickDispose = __naosListen(this[__naosKernel], ")
+            })
             .collect::<Vec<_>>();
-        assert_eq!(row_listeners.len(), 2, "both row listeners remain disposable");
+        assert_eq!(
+            row_listeners.len(),
+            2,
+            "both row listeners remain disposable"
+        );
         assert!(row_listeners[0].ends_with("\"click\", (event) => {"));
         assert!(row_listeners[1].ends_with("\"click\", (event, __naosEventSignal) => {"));
     }
@@ -2242,56 +2234,16 @@ mod tests {
         };
 
         assert!(!result.code.contains("listen as __naosListen"));
-        assert!(
-            result
-                .code
-                .contains("\"keydown\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerdown\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointermove\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerover\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerleave\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointercancel\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"contextmenu\", (event)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"beforeinput\", (event)")
-        );
-        assert!(
-            !result
-                .code
-                .contains("\"key-down\", (event)")
-        );
-        assert!(
-            !result
-                .code
-                .contains("\"pointer-down\", (event)")
-        );
+        assert!(result.code.contains("\"keydown\", (event)"));
+        assert!(result.code.contains("\"pointerdown\", (event)"));
+        assert!(result.code.contains("\"pointermove\", (event)"));
+        assert!(result.code.contains("\"pointerover\", (event)"));
+        assert!(result.code.contains("\"pointerleave\", (event)"));
+        assert!(result.code.contains("\"pointercancel\", (event)"));
+        assert!(result.code.contains("\"contextmenu\", (event)"));
+        assert!(result.code.contains("\"beforeinput\", (event)"));
+        assert!(!result.code.contains("\"key-down\", (event)"));
+        assert!(!result.code.contains("\"pointer-down\", (event)"));
     }
 
     #[test]
@@ -2681,9 +2633,9 @@ mod tests {
                 .contains("const isSelected = (id) => selected() === id;")
         );
         assert!(
-            result.code.contains(
-                "selected: __naosStateAccessor(this[__naosKernel], \"selected\"),"
-            )
+            result
+                .code
+                .contains("selected: __naosStateAccessor(this[__naosKernel], \"selected\"),")
         );
         assert!(
             result
@@ -2947,11 +2899,7 @@ mod tests {
                 .contains("document.createElement(\"x-counter\")")
         );
         assert!(result.code.contains("initial-count"));
-        assert!(
-            result
-                .code
-                .contains("\"value-change\", (event) => {")
-        );
+        assert!(result.code.contains("\"value-change\", (event) => {"));
     }
 
     #[test]
