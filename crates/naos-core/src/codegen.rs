@@ -4937,6 +4937,12 @@ fn template_attribute_is_key(attribute: &TemplateAttribute) -> bool {
 /// Splits `{ "--x": a, color: b }` into `(property, value source)` pairs when
 /// every key is static, unique and non-empty and there are no spreads,
 /// methods or accessors. Anything else keeps the generic runtime path.
+///
+/// Per-property writes skip unchanged values, so two standard properties
+/// that overlap (`border` and `borderColor`, `margin` and `marginInlineStart`,
+/// aliases) could resolve differently from re-applying the whole object in
+/// authored order. Custom properties never overlap, so at most one standard
+/// property may join them on this path.
 fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, expression, SourceType::tsx())
@@ -4969,7 +4975,11 @@ fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>
         let value = expression.get(span.start as usize..span.end as usize)?;
         entries.push((key.to_owned(), value.to_owned()));
     }
-    (!entries.is_empty()).then_some(entries)
+    let standard_properties = entries
+        .iter()
+        .filter(|(property, _)| !property.starts_with("--"))
+        .count();
+    (!entries.is_empty() && standard_properties <= 1).then_some(entries)
 }
 
 fn has_spread_attribute(element: &TemplateElement) -> bool {

@@ -3236,6 +3236,7 @@ mod tests {
                   <div style={{ ...extra(), color: "red" }}></div>
                   <div style={{ color: "red", color: "blue" }}></div>
                   <div {...extra()} style={{ color: "red" }}></div>
+                  <div style={{ border: "1px solid", borderColor: level() > 0 ? "red" : null }}></div>
                 </section>
               );
             }
@@ -3246,7 +3247,9 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        for node in ["node1", "node2", "node3", "node4", "node5"] {
+        // Two standard properties may overlap (shorthand and longhand), so
+        // only re-applying the whole object keeps the authored order.
+        for node in ["node1", "node2", "node3", "node4", "node5", "node6"] {
             assert_contains(
                 &result.code,
                 &format!("__naosApplyStyleValue(this.#{node}, this.#{node}StyleCache, ("),
