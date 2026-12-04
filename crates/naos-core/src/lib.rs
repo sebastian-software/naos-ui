@@ -2624,6 +2624,50 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_reapply_row_attributes_beside_a_spread() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function SpreadRows() {
+              const items = state([{ id: 1, attrs: { title: "spread" }, title: "explicit", label: "One" }]);
+
+              return (
+                <ul>
+                  <For each={items()}>
+                    {(item) => (
+                      <li key={item.id} {...item.attrs} title={item.title} data-label={item.label}>
+                        <span data-label={item.label}>{item.label}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "spread-rows.wc.tsx")
+            .expect("spread rows should compile");
+        let (_, patch) = result
+            .code
+            .split_once("#node1PatchRecord(")
+            .expect("generated row patch method");
+
+        // The spread rewrites or removes `title` on every update, so the
+        // explicit attribute after it is re-applied every time, not cached.
+        assert_contains(
+            patch,
+            "__naosSetAttr(node1Record.for1Node0, \"title\", for1Node0_title_value);",
+        );
+        assert_contains(
+            patch,
+            "__naosSetAttr(node1Record.for1Node0, \"data-label\", for1Node0_data_label_value);",
+        );
+        // An element without a spread still writes only changed values.
+        assert_contains(patch, "node1Record.for1Node1.setAttribute(\"data-label\", ");
+        assert_not_contains(patch, "__naosSetAttr(node1Record.for1Node1, \"data-label\"");
+    }
+
+    #[test]
     fn transform_component_module_should_keep_the_list_wrapper_beside_siblings() {
         let source = r#"
             import { For, state } from "@naos-ui/core";

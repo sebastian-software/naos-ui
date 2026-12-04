@@ -2991,8 +2991,17 @@ impl<'a> CodeGenerator<'a> {
             }
             AttributeValue::Expression(expression) => {
                 list_row_target(build, node);
-                let write = if attribute_name == "disabled" || attribute_name == "value" {
-                    // Live properties are re-applied on every row update, as before.
+                // Live properties are re-applied on every row update, as before.
+                // So is every attribute of an element with a spread: the spread
+                // rewrites or removes the same name on each update, so a cached
+                // value cannot tell when the explicit attribute needs restoring.
+                let reapplied = attribute_name == "disabled"
+                    || attribute_name == "value"
+                    || element
+                        .attributes
+                        .iter()
+                        .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }));
+                let write = if reapplied {
                     self.uses_set_attr = true;
                     ListRowWrite::Statement(dynamic_attribute_update(
                         &format!("{record}.{variable}"),
@@ -3001,12 +3010,11 @@ impl<'a> CodeGenerator<'a> {
                         expression,
                     ))
                 } else {
-                    let initially_present = follows_spread
-                        || element_has_static_attribute(
-                            element,
-                            &attribute_name,
-                            is_component_element,
-                        );
+                    let initially_present = element_has_static_attribute(
+                        element,
+                        &attribute_name,
+                        is_component_element,
+                    );
                     ListRowWrite::Attribute {
                         target: variable,
                         name: attribute_name.clone(),
