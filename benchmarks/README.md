@@ -3,7 +3,8 @@
 Browser benchmarks for the code Naos generates and the runtime kernel it
 runs on. They measure execution time in the page, not compiler speed. The
 suite exists to compare two builds of Naos (A/B) reliably and to compare
-Naos against a hand-optimized vanilla floor.
+Naos against a hand-optimized vanilla floor and against other frameworks
+(Solid, Svelte, Vue, Vue Vapor, Lit, React, Preact, ivi, blockdom).
 
 All commands run from `benchmarks/` (or with `pnpm --filter @naos-ui/benchmarks`).
 A fresh checkout or worktree needs `pnpm install` once.
@@ -16,6 +17,11 @@ pnpm bench                            # full suite for dist/current, 15 samples 
 pnpm bench --quick --bench table      # 6 samples, one benchmark
 pnpm bench --list                     # benchmarks, operations, repetitions, throttling factors
 ```
+
+`pnpm bench:build` builds every framework in `apps/`; the reference
+frameworks add about two seconds. For a Naos A/B run pass `--framework naos`
+(or `naos,vanilla`) to `pnpm bench`, otherwise every framework in the variant
+is measured.
 
 ### Compare two builds (A/B)
 
@@ -65,8 +71,26 @@ packages; only safe when none of them changed).
 `pnpm bench` flags: `--variant name=/abs/dir` (repeatable), `--bench`,
 `--framework`, `--ops` (`op` or `bench/op`), `--samples N`, `--quick`,
 `--throttle` / `--no-throttle`, `--memory`, `--metric total|script`,
-`--out file.json`, `--seed N`, `--markdown`, `--details`, `--profile`,
-`--profile-dir`, `--list`.
+`--out file.json`, `--seed N`, `--markdown`, `--details`, `--interleave`,
+`--profile`, `--profile-dir`, `--list`.
+
+### Compare frameworks
+
+```sh
+pnpm bench:build --label reference
+pnpm bench --variant ref=$PWD/dist/reference --bench table,todomvc --interleave \
+  --out results/reference.json
+```
+
+Without `--interleave` the samples of one framework are taken back to back,
+framework after framework. That is fine for an A/B run (the two builds of a
+framework are still interleaved), but between frameworks it lets machine
+drift look like a difference. `--interleave` puts all frameworks of an
+operation into the same rotation (random order in even rounds, mirrored in
+odd rounds), so every framework is sampled once per round under the same
+conditions. The per-variant table then lists total and script medians per
+framework, the ratio to `vanilla` per operation and the geometric mean of
+those ratios.
 
 ### Profile
 
@@ -97,6 +121,58 @@ function names are readable.
 
 `vanilla` implements `table` and `todomvc` by hand (template cloning, event
 delegation, direct node writes) as the practical speed floor.
+
+### Reference frameworks
+
+`table` and `todomvc` are also implemented in other frameworks, each in
+`apps/<framework>/`. The table apps are ports of the keyed implementations in
+[js-framework-benchmark](https://github.com/krausest/js-framework-benchmark)
+and keep their optimizations; the TodoMVC apps are written for this suite,
+with one component per item like the Naos app.
+
+| framework   | packages                                 | table (ported from)                                                 | todomvc data model                                          |
+| ----------- | ---------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
+| `solid`     | `solid-js` 2, `@solidjs/web`             | `solid-next`: label signal per row, selection store, `textContent`  | list signal, `completed` signal per todo                    |
+| `svelte`    | `svelte` 5 (runes)                       | `svelte`: `$state.raw` list, raw label state per row                | `$state.raw` list, class with a reactive `completed` field  |
+| `vue`       | `vue` 3.5                                | `vue`: `shallowRef` list, `v-memo` rows                             | `shallowRef` list, `shallowReactive` todos                  |
+| `vue-vapor` | `vue` 3.6 release candidate (Vapor mode) | `vue-vapor`: `shallowRef` list, label ref per row, delegated clicks | same source as `vue`, compiled with `<script setup vapor>`  |
+| `lit`       | `lit` 3 (shadow DOM)                     | `lit`: `repeat` keyed by id, delegated click listener               | immutable todos, `repeat`, a custom element per item        |
+| `react`     | `react` 19, `react-dom`                  | `react-hooks`: `useReducer`, memoized rows                          | `useReducer`, memoized `TodoItem`                           |
+| `preact`    | `preact` 11, `@preact/signals`           | `preact-signals`: list signal, label signal per row, `<For>`        | list signal, `completed` signal per todo, computed bindings |
+| `ivi`       | `ivi` 5                                  | `ivi`: precompiled templates, reducer, synchronous root             | not implemented                                             |
+| `blockdom`  | `blockdom` 0.9                           | `blockdom`: block templates, per-row memo cache, synthetic handlers | not implemented                                             |
+
+The exact versions are the ones in `pnpm-lock.yaml`. Notes:
+
+- **Markup and data.** All apps render the markup of the Naos apps and take
+  their rows from `shared/data.js`. Ports that keep a signal or ref per row
+  wrap the generated rows after `buildData` returned.
+- **No whitespace text nodes in rows.** Builds are not minified. Lit keeps
+  the whitespace between tags as text nodes and Svelte keeps one space per
+  gap. The original implementations avoid both (with a build step or by
+  formatting), so the row templates of these two are written without
+  whitespace between tags.
+- **Lit.** `lit-html` is pinned to 3.3.0. Versions 3.3.1 to 3.3.3 leave one
+  comment node in the DOM for every item that `repeat` removes; the leaked
+  nodes make every later removal slower (clearing 1,000 rows took 46 ms
+  instead of 3 ms after the five warmup rounds).
+- **Vue Vapor** is not part of a stable Vue release yet. Vue 3.6 (release
+  candidate) is installed under the alias `vue-vapor` next to the stable Vue;
+  `apps/vue-vapor/build.mjs` compiles with its SFC compiler and resolves
+  `vue` to it.
+- **Preact.** `<For>` gets a `getKey` (the row id), unlike the original. Its
+  default key is the index at which an item was first rendered, which is not
+  unique after a removal followed by an append. The original clones the two
+  swapped row objects to re-create their rows; with real keys the two rows
+  are moved.
+- **Solid, Svelte, Vue TodoMVC.** The list is a shallow signal/ref and each
+  todo has its own reactive `completed`, the model of the table ports. The
+  deeply reactive alternatives (a Solid store, `$state([])`, `ref([])`) were
+  slower in script time for add, complete and delete: up to 4 times for
+  Solid, up to 2.6 times for Svelte and up to 1.4 times for Vue.
+- **React** applies the change of a controlled checkbox synchronously, so the
+  `complete100` loop renders once per interaction even without a microtask
+  in between. The `add100` loop is batched into one render.
 
 Operations and warmup of the table follow js-framework-benchmark
 (`webdriver-ts/src/benchmarksCommon.ts` and `benchmarksPlaywright.ts`): five
@@ -204,6 +280,8 @@ benchmarks/
   apps/<framework>/build.mjs      build entry of a framework (see below)
   apps/naos/<bench>/              idiomatic .wc.tsx apps
   apps/vanilla/<bench>/           hand-optimized reference apps
+  apps/<framework>/<bench>/       reference frameworks (solid, svelte, vue, vue-vapor, lit,
+                                  react, preact, ivi, blockdom)
   shared/                         data generator and CSS shared by all frameworks
   runner/run.mjs                  runner (pnpm bench)
   runner/build.mjs                builds all frameworks into a variant (pnpm bench:build)
@@ -273,6 +351,11 @@ appears) but pays for the extra frame.
   three filter controls `.filters a` in the order All, Active, Completed
   (the active one has the class `selected`; a click switches the filter),
   `.clear-completed` button.
+- The driver keeps the elements it clicks across repetitions: the filter
+  controls, the `.toggle` checkboxes of existing todos and the
+  `.clear-completed` button. They must stay the same elements, so hide
+  `.clear-completed` (`hidden`) when there is nothing to clear instead of
+  removing and re-creating it.
 
 **`components`**
 

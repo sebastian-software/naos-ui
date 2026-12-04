@@ -4,7 +4,7 @@
 //   node runner/run.mjs [--variant name=/abs/dir ...] [--bench a,b] [--framework a,b]
 //                       [--ops a,b] [--samples 15] [--quick] [--throttle] [--memory]
 //                       [--metric total|script] [--out results.json] [--seed 1] [--markdown]
-//                       [--profile [--profile-dir dir]] [--list] [--headed]
+//                       [--interleave] [--profile [--profile-dir dir]] [--list] [--headed]
 //
 // See ../README.md for the methodology.
 
@@ -45,6 +45,7 @@ const { options } = parseArgs(process.argv.slice(2), {
     "help",
     "markdown",
     "details",
+    "interleave",
   ],
   repeatable: ["variant", "bench", "framework", "ops"],
 })
@@ -65,6 +66,7 @@ if (options.help) {
       "  --metric total|script     metric used for the comparison table (default total; both are printed)",
       "  --out file.json           write full results as JSON",
       "  --seed N                  seed for sample order and bootstrap (default 1)",
+      "  --interleave              also interleave the frameworks of an operation (framework comparisons)",
       "  --markdown                print tables as markdown",
       "  --details                 also print n, mean, stddev, min, max and the CI bounds per operation",
       "  --profile                 write one .cpuprofile per operation for the first variant",
@@ -119,6 +121,7 @@ const benchFilter = listOption(options.bench)
 const frameworkFilter = listOption(options.framework)
 const opFilter = listOption(options.ops)
 const profile = Boolean(options.profile)
+const interleave = Boolean(options.interleave)
 const throttlingEnabled =
   !profile && (options.throttle ? true : options["no-throttle"] ? false : DEFAULT_THROTTLE)
 const samples = Number.parseInt(
@@ -328,6 +331,7 @@ try {
   log(
     `Naos benchmarks: ${tasks.length} operations x ${measuredVariants.length} variant(s) x ${samples} sample(s)` +
       `, Chromium ${browser.version()}, cpu throttling ${throttlingEnabled ? "on" : "off"}` +
+      (interleave ? ", frameworks interleaved" : "") +
       `, load ${loadavg()[0].toFixed(1)} on ${cpus().length} cores, ${slotCount()} machine-wide slot(s)`,
   )
   for (const variant of measuredVariants) {
@@ -338,23 +342,37 @@ try {
   }
   log("")
 
+  // What is sampled once per round, in an order that changes every round:
+  // by default the variants of one operation of one framework. With
+  // --interleave the frameworks of that operation join the rotation too.
+  const groups = new Map()
   for (const task of tasks) {
-    const key = `${appKey(task)}/${task.op}`
-    const entry = {
-      task,
-      variants: Object.fromEntries(
-        measuredVariants.map((variant) => [variant.name, { samples: [] }]),
-      ),
-    }
-    results.set(key, entry)
+    const groupKey = interleave ? `${task.bench}/${task.op}` : `${appKey(task)}/${task.op}`
+    if (!groups.has(groupKey)) groups.set(groupKey, [])
+    groups.get(groupKey).push(task)
+  }
 
-    let order = measuredVariants
+  for (const group of groups.values()) {
+    const units = []
+    for (const task of group) {
+      const key = `${appKey(task)}/${task.op}`
+      const entry = {
+        task,
+        variants: Object.fromEntries(
+          measuredVariants.map((variant) => [variant.name, { samples: [] }]),
+        ),
+      }
+      results.set(key, entry)
+      for (const variant of measuredVariants) units.push({ entry, key, task, variant })
+    }
+
+    let order = units
     for (let round = 0; round < samples; round += 1) {
-      // Interleave variants so drift hits all of them equally: a random order
-      // in even rounds and its mirror image in odd rounds, which also
+      // Interleave so drift hits everything that is compared equally: a random
+      // order in even rounds and its mirror image in odd rounds, which also
       // balances any effect of the position within a round.
-      order = round % 2 === 0 ? shuffle(measuredVariants, random) : order.toReversed()
-      for (const [position, variant] of order.entries()) {
+      order = round % 2 === 0 ? shuffle(units, random) : order.toReversed()
+      for (const [position, { entry, key, task, variant }] of order.entries()) {
         const target = entry.variants[variant.name]
         if (target.failed) continue
         const profilePath = profile
@@ -376,18 +394,22 @@ try {
       }
     }
 
-    const summary = measuredVariants
-      .map((variant) => {
-        const target = entry.variants[variant.name]
-        if (target.failed) return `${variant.name}: FAILED`
-        const middle = (metricName) => median(target.samples.map((sample) => sample[metricName]))
-        // More than one frame: the app rendered from a later task or frame.
-        const frames = Math.max(...target.samples.map((sample) => sample.frames))
-        if (frames > 1) deferred.add(`${variant.name} ${key}`)
-        return `${variant.name}: ${middle("total").toFixed(2)}ms (script ${middle("script").toFixed(2)}ms${frames > 1 ? `, ${frames} frames` : ""})`
-      })
-      .join("   ")
-    log(`${key.padEnd(44)} ${String(task.throttle).padStart(2)}x  ${summary}`)
+    for (const task of group) {
+      const key = `${appKey(task)}/${task.op}`
+      const entry = results.get(key)
+      const summary = measuredVariants
+        .map((variant) => {
+          const target = entry.variants[variant.name]
+          if (target.failed) return `${variant.name}: FAILED`
+          const middle = (metricName) => median(target.samples.map((sample) => sample[metricName]))
+          // More than one frame: the app rendered from a later task or frame.
+          const frames = Math.max(...target.samples.map((sample) => sample.frames))
+          if (frames > 1) deferred.add(`${variant.name} ${key}`)
+          return `${variant.name}: ${middle("total").toFixed(2)}ms (script ${middle("script").toFixed(2)}ms${frames > 1 ? `, ${frames} frames` : ""})`
+        })
+        .join("   ")
+      log(`${key.padEnd(44)} ${String(task.throttle).padStart(2)}x  ${summary}`)
+    }
   }
 } finally {
   await browser?.close().catch(() => {})
@@ -491,6 +513,7 @@ if (options.out) {
           cpu: cpus()[0]?.model,
           date: new Date().toISOString(),
           durationSeconds,
+          interleavedFrameworks: interleave,
           loadAverage: loadavg(),
           samples,
           seed,
