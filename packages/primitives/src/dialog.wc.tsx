@@ -7,6 +7,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import {
+  isReopeningNativeDialog,
   restoreNativeDialogFocus,
   showNativeDialog,
   syncNativeDialogScrollLock,
@@ -93,13 +94,16 @@ export function NaosDialog({
             showNativeDialog(dialog, false)
           }
         }}
-        onToggle={() => {
-          syncNativeDialogScrollLock(host().element, dialog)
-          const next = dialog?.open ?? false
+        // `beforetoggle` fires synchronously, so an open and a close in quick
+        // succession are both reported; `toggle` events would be coalesced.
+        onBeforeToggle={(event) => {
+          if (isReopeningNativeDialog(dialog)) return
+          const next = (event as ToggleEvent).newState === "open"
           if (next === expanded()) return
           expanded.set(next)
           changed.emit({ open: next })
         }}
+        onToggle={() => syncNativeDialogScrollLock(host().element, dialog)}
         onClose={() => {
           // A reconnect closes and re-opens the dialog in one go.
           if (dialog?.open) return

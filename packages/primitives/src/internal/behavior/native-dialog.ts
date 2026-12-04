@@ -5,10 +5,26 @@
  */
 export function showNativeDialog(dialog: HTMLDialogElement | null, modal: boolean) {
   if (!dialog?.isConnected) return
-  if (dialog.open && (!modal || dialog.matches(":modal"))) return
-  if (dialog.open) dialog.close()
-  if (modal) dialog.showModal()
-  else dialog.show()
+  const open = () => (modal ? dialog.showModal() : dialog.show())
+  if (!dialog.open) return open()
+  if (!modal || dialog.matches(":modal")) return
+  reopening.add(dialog)
+  try {
+    dialog.close()
+    open()
+  } finally {
+    reopening.delete(dialog)
+  }
+}
+
+const reopening = new WeakSet<HTMLDialogElement>()
+
+/**
+ * Whether a `beforetoggle` event belongs to a re-open after a reconnect. The
+ * dialog stays open from the user's point of view, so it isn't a state change.
+ */
+export function isReopeningNativeDialog(dialog: HTMLDialogElement | null) {
+  return !!dialog && reopening.has(dialog)
 }
 
 const SCROLL_LOCK = "data-naos-scroll-lock"

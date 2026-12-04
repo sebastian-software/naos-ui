@@ -169,3 +169,24 @@ test("modal dialog keeps the page behind it from scrolling", async ({ page }) =>
   await page.mouse.wheel(0, 600)
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
 })
+
+test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
+  await page.goto("/")
+  const changes = await page.evaluate(async () => {
+    const dialog = document.createElement("naos-dialog")
+    document.body.append(dialog)
+    const log: boolean[] = []
+    dialog.addEventListener("naos-open-change", (event) => {
+      log.push((event as CustomEvent<{ open: boolean }>).detail.open)
+    })
+    const trigger = dialog.shadowRoot!.querySelector<HTMLButtonElement>("[part~=trigger]")!
+    trigger.click()
+    dialog.shadowRoot!.querySelector("dialog")!.requestClose()
+    trigger.click()
+    dialog.remove()
+    document.body.append(dialog)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    return log
+  })
+  expect(changes).toEqual([true, false, true])
+})
