@@ -244,11 +244,13 @@ export function defineProps(
 
 /**
  * Applies a public prop write, reflects it where applicable, then flushes.
- * Writing the current value (`Object.is`) still reflects but does not flush.
+ * Writing the current value (`Object.is`) of a reflected primitive prop still
+ * reflects but does not flush. Rich props flush on every write, so assigning a
+ * mutated object or array again still updates the element.
  */
 export function setProp(kernel: Kernel, name: string, definition: PropSpec, value: unknown): void {
   const nextValue = definition.coerce(value)
-  const changed = !Object.is(kernel.props[name], nextValue)
+  const changed = !definition.reflect || !Object.is(kernel.props[name], nextValue)
   if (changed) {
     kernel.props[name] = nextValue
     markDirty(kernel, name)

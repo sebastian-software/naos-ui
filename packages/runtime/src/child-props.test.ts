@@ -8,7 +8,10 @@ import {
   connect,
   createKernel,
   defineProps,
+  disconnect,
   flushSync,
+  markDirty,
+  scheduleFlush,
   setChildAttr,
   setChildProp,
   setProp,
@@ -49,8 +52,9 @@ class FakeElement extends EventTarget {
 
 const childSpec = {
   shadow: false,
-  defaults: { label: "", count: 0, active: false },
+  defaults: { label: "", count: 0, active: false, items: undefined },
   props: {
+    items: { coerce: (value: unknown) => value, reflect: false },
     label: {
       attribute: "label",
       coerce: (value: unknown) => (value == null ? "" : String(value)),
@@ -364,5 +368,121 @@ describe("prop writes", () => {
     expect(spy).toHaveBeenCalledWith("count")
     expect(card.kernel.props.count).toBe(12)
     expect(card.passes).toHaveLength(1)
+  })
+})
+
+describe("child prop batching edge cases", () => {
+  it("still flushes the other written children when one child's update throws", () => {
+    const report = vi.fn()
+    vi.stubGlobal("reportError", report)
+    const failing = mounted({
+      update: (kernel) => {
+        if (kernel.props.label === "a") throw new Error("child failure")
+      },
+    })
+    const healthy = mounted()
+    const host = parent(() => {
+      setChildAttr(failing.element as unknown as Element, "label", "a")
+      setChildAttr(healthy.element as unknown as Element, "label", "b")
+    })
+
+    flushSync(host)
+
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(healthy.passes).toEqual([new Set(["label"])])
+    expect(failing.kernel.propFlushQueued).toBe(false)
+    expect(healthy.kernel.propFlushQueued).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it("does not leave a child queued after it disconnects within the pass", () => {
+    const effects: string[] = []
+    const card = mounted({
+      effects: (kernel) => effects.push(String(kernel.props.label)),
+    })
+    effects.length = 0
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", "gone")
+      disconnect(card.kernel)
+    })
+
+    flushSync(host)
+
+    // A disconnected child does not run effects with the deferred value.
+    expect(effects).toEqual([])
+    expect(card.kernel.propFlushQueued).toBe(false)
+
+    connect(card.kernel)
+    expect(effects).toEqual(["gone"])
+
+    // Later parent passes still batch this child.
+    const next = parent(() => setChildAttr(card.element as unknown as Element, "label", "back"))
+    card.passes.length = 0
+    flushSync(next)
+    expect(card.passes).toEqual([new Set(["label"])])
+  })
+
+  it("folds a pending scheduled child flush into the deferred flush", async () => {
+    const card = mounted()
+    markDirty(card.kernel, "label")
+    scheduleFlush(card.kernel)
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "count", 8))
+
+    flushSync(host)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(card.passes).toEqual([new Set(["label", "count"])])
+  })
+
+  it("flushes many written children once each and resets the queue", () => {
+    const cards = Array.from({ length: 50 }, () => mounted())
+    let round = 0
+    const host = parent(() => {
+      round += 1
+      for (const card of cards) {
+        setChildAttr(card.element as unknown as Element, "label", `r${round}`)
+        setChildAttr(card.element as unknown as Element, "count", round)
+      }
+    })
+
+    flushSync(host)
+    flushSync(host)
+
+    for (const card of cards) {
+      expect(card.passes).toEqual([new Set(["label", "count"]), new Set(["label", "count"])])
+      expect(card.kernel.props).toMatchObject({ label: "r2", count: 2 })
+    }
+  })
+
+  it("keeps a child that writes its own prop from an effect synchronous", () => {
+    const card = mounted({
+      effects: (kernel) => {
+        if (kernel.props.label === "derive") {
+          ;(kernel.element as unknown as Record<string, unknown>).count = 42
+        }
+      },
+    })
+    card.kernel.effectsConnected = true
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "label", "derive"))
+
+    flushSync(host)
+
+    expect(card.kernel.props.count).toBe(42)
+    expect(card.passes).toEqual([new Set(["label"]), new Set(["count"])])
+  })
+})
+
+describe("rich prop writes", () => {
+  it("rerenders when the same mutated object is assigned again", () => {
+    const card = mounted()
+    const items = ["a"]
+    card.element.items = items
+    items.push("b")
+    card.passes.length = 0
+
+    card.element.items = items
+
+    expect(card.passes).toEqual([new Set(["items"])])
   })
 })
