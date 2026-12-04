@@ -137,6 +137,8 @@ export type Kernel = {
   dirty: Set<string>
   needsFullUpdate: boolean
   flushScheduled: boolean
+  /** Queued to flush once at the end of a parent's update pass (see `setChildAttr`). */
+  propFlushQueued: boolean
   props: Record<string, unknown>
   state: Record<string, unknown>
   /** Component-owned nodes and caches, keyed by compiler-stable field names. */
@@ -175,6 +177,19 @@ type KeyedRegistry = Map<string, Map<object, Map<string, () => void>>>
 
 let registrationWarningEmitted = false
 
+/**
+ * Child prop batching. A generated parent writes child component props during
+ * its update pass; each written child flushes once when that pass ends instead
+ * of once per attribute. `deferredFlushElement` names the child a generated
+ * write is targeting, so prop and attribute writes from any other code keep
+ * flushing synchronously.
+ */
+let updatePassDepth = 0
+let deferredFlushElement: Element | null = null
+const deferredFlushes: Kernel[] = []
+/** The element whose `setProp()` is reflecting its own attribute right now. */
+let reflectingElement: Element | null = null
+
 /** Creates the complete per-instance state record. */
 export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
   const existingRoot = element.shadowRoot
@@ -190,6 +205,7 @@ export function createKernel(element: HTMLElement, spec: KernelSpec): Kernel {
     dirty: new Set(),
     needsFullUpdate: true,
     flushScheduled: false,
+    propFlushQueued: false,
     props: { ...spec.defaults },
     state: {},
     nodes: {},
@@ -226,17 +242,31 @@ export function defineProps(
   }
 }
 
-/** Applies a public prop write, reflects it where applicable, then flushes. */
+/**
+ * Applies a public prop write, reflects it where applicable, then flushes.
+ * Writing the current value (`Object.is`) still reflects but does not flush.
+ */
 export function setProp(kernel: Kernel, name: string, definition: PropSpec, value: unknown): void {
   const nextValue = definition.coerce(value)
-  kernel.props[name] = nextValue
-  markDirty(kernel, name)
-
-  if (definition.reflect && definition.attribute) {
-    reflectProp(kernel.element, definition.attribute, nextValue)
+  const changed = !Object.is(kernel.props[name], nextValue)
+  if (changed) {
+    kernel.props[name] = nextValue
+    markDirty(kernel, name)
   }
 
-  flushSync(kernel)
+  if (definition.reflect && definition.attribute) {
+    // The reflected attribute carries the value just applied; its observed
+    // callback would only re-parse it and flush a second time.
+    const previous = reflectingElement
+    reflectingElement = kernel.element
+    try {
+      reflectProp(kernel.element, definition.attribute, nextValue)
+    } finally {
+      reflectingElement = previous
+    }
+  }
+
+  if (changed) flushPropChange(kernel)
 }
 
 /** Handles an observed-attribute change using the compiler-emitted table. */
@@ -246,14 +276,70 @@ export function attrChanged(
   oldValue: string | null,
   newValue: string | null,
 ): void {
-  if (oldValue === newValue) return
+  if (oldValue === newValue || kernel.element === reflectingElement) return
 
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
-  kernel.props[definition.prop] = definition.parse(newValue)
+  const nextValue = definition.parse(newValue)
+  if (Object.is(kernel.props[definition.prop], nextValue)) return
+  kernel.props[definition.prop] = nextValue
   markDirty(kernel, definition.prop)
-  flushSync(kernel)
+  flushPropChange(kernel)
+}
+
+/**
+ * Flushes after a prop change. A change written by a generated parent's update
+ * pass is queued instead and flushed once when that pass ends.
+ */
+function flushPropChange(kernel: Kernel): void {
+  if (kernel.element !== deferredFlushElement) {
+    flushSync(kernel)
+    return
+  }
+  // An unmounted child renders everything on its first connect.
+  if (!kernel.mounted || kernel.propFlushQueued) return
+  kernel.propFlushQueued = true
+  deferredFlushes.push(kernel)
+}
+
+/**
+ * Writes a dynamic attribute of a compiler-known child component with
+ * `setAttr()` semantics. An upgraded Naos child skips an unchanged value;
+ * inside an update pass the child flushes once after the pass instead of once
+ * per written attribute. Other elements get a plain attribute write.
+ */
+export function setChildAttr(
+  element: Element,
+  name: string,
+  value: unknown,
+  removeFalse = true,
+): void {
+  const next = value == null || (removeFalse && value === false) ? null : String(value)
+  const isKernelElement = (element as KernelElement)[K] !== undefined
+  // An observed attribute write with an unchanged value is a no-op for a Naos child.
+  if (isKernelElement && element.getAttribute(name) === next) return
+  const previous = deferredFlushElement
+  if (isKernelElement && updatePassDepth > 0) deferredFlushElement = element
+  try {
+    if (next === null) element.removeAttribute(name)
+    else element.setAttribute(name, next)
+  } finally {
+    deferredFlushElement = previous
+  }
+}
+
+/** Assigns a property of a compiler-known child component, batching its flush like `setChildAttr()`. */
+export function setChildProp(element: Element, name: string, value: unknown): void {
+  const previous = deferredFlushElement
+  if (updatePassDepth > 0 && (element as KernelElement)[K] !== undefined) {
+    deferredFlushElement = element
+  }
+  try {
+    ;(element as unknown as Record<string, unknown>)[name] = value
+  } finally {
+    deferredFlushElement = previous
+  }
 }
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
@@ -355,6 +441,7 @@ export function flushSync(kernel: Kernel): void {
 
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
+  kernel.propFlushQueued = false
   if (!kernel.mounted) return
 
   let flushError: unknown
@@ -364,8 +451,7 @@ export function flush(kernel: Kernel): void {
   try {
     const dirty = consumeDirtySources(kernel)
     kernel.computed.clear()
-    kernel.spec.update?.(kernel, dirty)
-    runKeyedBindings(kernel, dirty)
+    runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
     if (kernel.effectsConnected) {
       kernel.spec.effects?.(kernel, dirty)
@@ -379,6 +465,31 @@ export function flush(kernel: Kernel): void {
   }
 
   if (didFail) reportError(kernel, flushError)
+}
+
+/** Runs the generated bindings, then flushes each child component they wrote once. */
+function runUpdatePass(kernel: Kernel, dirty: DirtySources): void {
+  const deferredStart = deferredFlushes.length
+  updatePassDepth += 1
+  try {
+    kernel.spec.update?.(kernel, dirty)
+    runKeyedBindings(kernel, dirty)
+  } finally {
+    updatePassDepth -= 1
+    if (deferredFlushes.length > deferredStart) flushDeferredChildren(deferredStart)
+  }
+}
+
+function flushDeferredChildren(start: number): void {
+  try {
+    // A child flush may queue more entries; nested passes drain their own.
+    for (let index = start; index < deferredFlushes.length; index += 1) {
+      const child = deferredFlushes[index]!
+      if (child.propFlushQueued) flushSync(child)
+    }
+  } finally {
+    deferredFlushes.length = start
+  }
 }
 
 /** Returns true when a generated guarded binding needs to run. */
@@ -979,8 +1090,8 @@ function requiredKernel(element: KernelElement): Kernel {
 
 function reflectProp(element: HTMLElement, name: string, value: unknown): void {
   if (typeof value === "boolean") {
-    if (value) element.setAttribute(name, "")
-    else element.removeAttribute(name)
+    if (!value) element.removeAttribute(name)
+    else if (element.getAttribute(name) !== "") element.setAttribute(name, "")
     return
   }
   const next = String(value)

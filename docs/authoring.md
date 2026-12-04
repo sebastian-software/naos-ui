@@ -285,6 +285,16 @@ handling for the primitive kinds. String and number props synchronize as
 string attributes. Boolean props synchronize through attribute presence.
 Rich props stay off `observedAttributes` entirely.
 
+Prop writes use `Object.is` equality on the converted value, like state
+writes. A property assignment or attribute change that leaves the value
+unchanged still reflects the attribute but does not schedule an update pass or
+rerun effects. A changed prop updates the element synchronously, in one pass.
+
+A parent component passes the props of a PascalCase child component as
+attributes. The parent skips attributes whose value did not change, and a
+child that receives several changed props during one parent update pass
+renders once, at the end of that pass and before the parent's effects run.
+
 ## State
 
 State values are local to the generated element instance. `state()` is the
