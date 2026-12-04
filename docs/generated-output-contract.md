@@ -32,6 +32,14 @@ The following generated behavior is user-facing for v0.1:
 - dynamic `aria-*` values preserve `false` as `"false"`;
 - `event()` dispatches native `CustomEvent` instances with Naos's v0.1
   defaults: bubbling, composed, and not cancelable;
+- keyed list updates move preserved rows with `Element.moveBefore()` where the
+  browser supports it; a generated element with no connection-scoped work
+  (effects, lifecycle callbacks, `host()` helpers, form controls, row refs, or
+  handlers that can read their abort signal) declares an empty
+  `connectedMoveCallback()`, so such a move keeps it connected instead of
+  running a disconnect/connect pair;
+- list row event handlers are installed once per row and read the row's
+  current item and index when they run;
 - explicit Declarative Shadow DOM prerendering emits host HTML with
   `<template shadowrootmode="open">`;
 - generated client classes reuse an existing declarative shadow root before
@@ -60,7 +68,11 @@ Generated implementation details are not semver-protected selectors:
 - `data-naos-*` hydration and control markers;
 - text marker names such as `text0`;
 - node marker names such as `node0`;
-- the exact wrapper elements used for control-flow containers;
+- the exact wrapper elements used for control-flow containers, including
+  whether a list renders its rows directly into its parent element (it does
+  when it is that element's only child);
+- list row records, row prototypes, and the DOM operations a keyed
+  reconciliation performs;
 - the exact template HTML string and clone-hole paths used by the optional
   template DOM backend.
 
