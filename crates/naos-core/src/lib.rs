@@ -1076,7 +1076,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "initFormActions: () => this.#initializeFormActions(),",
+            "initFormActions: (kernel) => kernel.element.#initializeFormActions(),",
         );
         assert_contains(
             &result.code,
@@ -1238,7 +1238,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("usesDeclarativeRoot: hasDeclarativeRoot")
+                .contains("__naosCreateKernel(this, FieldElement.#kernelSpec, undefined, undefined, hasDeclarativeRoot);")
         );
         let dsd = render_declarative_shadow_dom_module(source, "field.wc.tsx", None)
             .expect("prerender field");
@@ -1332,12 +1332,16 @@ mod tests {
         assert!(result.code.contains(
             "Object.freeze({ packageName: \"@naos-ui/test\", packageVersion: \"1.0.0\", tagName: \"x-counter\" })"
         ));
-        assert!(result.code.contains("__naosCreateKernel(this, {"));
+        assert!(result.code.contains(
+            "__naosCreateKernel(this, CounterElement.#kernelSpec, this.#props, this.#state);"
+        ));
+        assert!(result.code.contains("static #kernelSpec = {"));
+        assert!(result.code.contains("hostId: false,"));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
                 .code
-                .contains("__naosEmitter(this[__naosKernel], \"change\")")
+                .contains("change: __naosEmitter(this[__naosKernel], \"change\")")
         );
         assert!(result.code.contains("this.#text0.data"));
     }
@@ -1365,7 +1369,11 @@ mod tests {
 
         assert!(result.code.contains("this.#root = kernel.root;"));
         assert!(result.code.contains("shadow: true,"));
-        assert!(result.code.contains("hydrate: () => this.#hydrate(),"));
+        assert!(
+            result
+                .code
+                .contains("hydrate: (kernel) => kernel.element.#hydrate(),")
+        );
         assert!(result.code.contains("#requiredHydrationElement(marker)"));
         assert!(result.code.contains("this.#remount();"));
     }
@@ -1451,7 +1459,8 @@ mod tests {
         };
 
         assert!(result.code.contains("runEffect as __naosRunEffect"));
-        assert!(result.code.contains("#computedCache = new Map();"));
+        assert!(!result.code.contains("#computedCache"));
+        assert!(!result.code.contains("kernel.computed ="));
         assert!(
             result
                 .code
@@ -1461,16 +1470,14 @@ mod tests {
             "__naosComputedAccessor(this[__naosKernel], \"doubled\", () => (count() * 2))"
         ));
         assert!(result.code.contains("#runEffects(dirtySources)"));
-        assert!(
-            result
-                .code
-                .contains("effects: (_kernel, dirtySources) => this.#runEffects(dirtySources)")
-        );
+        assert!(result.code.contains(
+            "effects: (kernel, dirtySources) => kernel.element.#runEffects(dirtySources)"
+        ));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
                 .code
-                .contains("const count = __naosStateAccessor(this[__naosKernel], \"count\");")
+                .contains("count: __naosStateAccessor(this[__naosKernel], \"count\"),")
         );
         assert!(
             result
@@ -1862,7 +1869,10 @@ mod tests {
         assert!(!result.code.contains("#state = {\n    selected: checked"));
 
         assert_eq!(
-            occurrence_count(&result.code, "initState: () => this.#initializeState(),"),
+            occurrence_count(
+                &result.code,
+                "initState: (kernel) => kernel.element.#initializeState(),"
+            ),
             1,
             "state setup should be owned by the kernel mount path"
         );
@@ -1897,8 +1907,9 @@ mod tests {
         assert_contains(&result.code, "const step = this.#props.step;");
         assert_contains(
             &result.code,
-            "const count = __naosStateAccessor(this[__naosKernel], \"count\");",
+            "count: __naosStateAccessor(this[__naosKernel], \"count\"),",
         );
+        assert_contains(&result.code, "const count = __naosAccessors.count;");
         assert_contains(
             &result.code,
             "return { checked, label, step, selected, text, count };",
@@ -2121,6 +2132,88 @@ mod tests {
     }
 
     #[test]
+    fn generated_listeners_should_pass_invocation_signals_only_to_handlers_that_take_them() {
+        let source = r#"
+            import { For, on, state } from "@naos-ui/core";
+
+            function save(event: Event, signal?: AbortSignal) {}
+
+            export function SignalProbe() {
+              const rows = state([{ id: "a" }]);
+              return (
+                <section>
+                  <button onClick={(event) => event.preventDefault()}>Plain</button>
+                  <button onClick={on(async (event, signal) => { await save(event, signal); })}>Async</button>
+                  <button onClick={on((event) => save(event), { capture: true })}>Capture</button>
+                  <button onClick={save}>Reference</button>
+                  <button onClick={(...values) => save(values[0])}>Rest</button>
+                  <button onClick={function (event) { save(event, arguments[1]); }}>Arguments</button>
+                  <button onClick={function (event) { save(event); }}>Function</button>
+                  <button onClick={function (event) { eval("save(event, arguments[1])"); }}>Eval</button>
+                  <button onClick={((event = undefined) => save(event))}>Default</button>
+                  <For each={rows()}>
+                    {(row) => (
+                      <span key={row.id}>
+                        <button onClick={() => rows.set([])}>Row</button>
+                        <button onClick={on((event, signal) => save(event, signal))}>Row signal</button>
+                      </span>
+                    )}
+                  </For>
+                </section>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "signal-probe.wc.tsx")
+            .expect("signal probe should compile");
+        let code = &result.code;
+
+        assert_contains(code, "listen as __naosListen");
+        assert_contains(code, "this.#node1.addEventListener(\"click\", (event) => {");
+        assert_contains(code, "((event) => event.preventDefault())(event);");
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node2, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(code, "this.#node3.addEventListener(\"click\", (event) => {");
+        assert_contains(code, "}, { capture: true });");
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node4, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(code, "save(event, __naosEventSignal);");
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node5, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node6, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(code, "this.#node7.addEventListener(\"click\", (event) => {");
+        // A direct `eval` in a `function` body can read `arguments[1]`.
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node8, \"click\", (event, __naosEventSignal) => {",
+        );
+        assert_contains(code, "this.#node9.addEventListener(\"click\", (event) => {");
+        // Row listeners stay disposable; only the wrapper arity changes.
+        let row_listeners = code
+            .lines()
+            .filter(|line| {
+                line.contains("ListenerclickDispose = __naosListen(this[__naosKernel], ")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            row_listeners.len(),
+            2,
+            "both row listeners remain disposable"
+        );
+        assert!(row_listeners[0].ends_with("\"click\", (event) => {"));
+        assert!(row_listeners[1].ends_with("\"click\", (event, __naosEventSignal) => {"));
+    }
+
+    #[test]
     fn transform_component_module_should_map_common_dom_event_attribute_names() {
         let source = r#"
             import { on } from "@naos-ui/core";
@@ -2148,57 +2241,17 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("listen as __naosListen"));
-        assert!(
-            result
-                .code
-                .contains("\"keydown\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerdown\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointermove\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerover\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointerleave\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"pointercancel\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"contextmenu\", (event, __naosEventSignal)")
-        );
-        assert!(
-            result
-                .code
-                .contains("\"beforeinput\", (event, __naosEventSignal)")
-        );
-        assert!(
-            !result
-                .code
-                .contains("\"key-down\", (event, __naosEventSignal)")
-        );
-        assert!(
-            !result
-                .code
-                .contains("\"pointer-down\", (event, __naosEventSignal)")
-        );
+        assert!(!result.code.contains("listen as __naosListen"));
+        assert!(result.code.contains("\"keydown\", (event)"));
+        assert!(result.code.contains("\"pointerdown\", (event)"));
+        assert!(result.code.contains("\"pointermove\", (event)"));
+        assert!(result.code.contains("\"pointerover\", (event)"));
+        assert!(result.code.contains("\"pointerleave\", (event)"));
+        assert!(result.code.contains("\"pointercancel\", (event)"));
+        assert!(result.code.contains("\"contextmenu\", (event)"));
+        assert!(result.code.contains("\"beforeinput\", (event)"));
+        assert!(!result.code.contains("\"key-down\", (event)"));
+        assert!(!result.code.contains("\"pointer-down\", (event)"));
     }
 
     #[test]
@@ -2321,14 +2374,24 @@ mod tests {
         ));
         assert!(result.code.contains("data-naos-control\", \"for"));
         assert!(result.code.contains(".replaceChildren("));
-        assert!(result.code.contains("listen as __naosListen"));
-        assert!(!result.code.contains("on(\"click\""));
-        assert!(result.code.contains("__naosCreateKernel(this, {"));
+        assert!(!result.code.contains("listen as __naosListen"));
         assert!(
             result
                 .code
-                .contains("const host = __naosHostApi(this[__naosKernel]);")
+                .contains("this.#node0.addEventListener(\"click\", (event) => {")
         );
+        assert!(!result.code.contains("on(\"click\""));
+        assert!(result.code.contains(
+            "__naosCreateKernel(this, ToggleListElement.#kernelSpec, this.#props, this.#state);"
+        ));
+        // `host()` can read the instance id, so the spec keeps the id lookup.
+        assert!(!result.code.contains("hostId: false"));
+        assert!(
+            result
+                .code
+                .contains("host: __naosHostApi(this[__naosKernel]),")
+        );
+        assert!(result.code.contains("const host = __naosAccessors.host;"));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
@@ -2578,9 +2641,9 @@ mod tests {
                 .contains("const isSelected = (id) => selected() === id;")
         );
         assert!(
-            result.code.contains(
-                "const selected = __naosStateAccessor(this[__naosKernel], \"selected\");"
-            )
+            result
+                .code
+                .contains("selected: __naosStateAccessor(this[__naosKernel], \"selected\"),")
         );
         assert!(
             result
@@ -2641,7 +2704,12 @@ mod tests {
             .expect("shared-kernel probe should compile");
 
         assert_contains(&result.code, "setAttr as __naosSetAttr");
-        assert_contains(&result.code, "listen as __naosListen");
+        // The click handler cannot observe an invocation signal.
+        assert_not_contains(&result.code, "listen as __naosListen");
+        assert_contains(
+            &result.code,
+            "this.#node1.addEventListener(\"click\", (event) => {",
+        );
         assert_contains(&result.code, "runEffect as __naosRunEffect");
         assert_contains(&result.code, "reconcileKeyed as __naosReconcileKeyed");
         assert_contains(
@@ -2839,11 +2907,7 @@ mod tests {
                 .contains("document.createElement(\"x-counter\")")
         );
         assert!(result.code.contains("initial-count"));
-        assert!(
-            result
-                .code
-                .contains("\"value-change\", (event, __naosEventSignal)")
-        );
+        assert!(result.code.contains("\"value-change\", (event) => {"));
     }
 
     #[test]

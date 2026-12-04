@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, FormalParameters, Function,
-    IdentifierReference, VariableDeclarator,
+    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
+    Function, IdentifierReference, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -22,9 +22,9 @@ use crate::error::{
 use crate::model::{
     AttributeValue, ComponentModule, ComputedDefinition, DeclarativeShadowDomRenderResult,
     DiagnosticSpan, EventDefinition, FormControlDefinition, KeyedSelectorDefinition,
-    PackageContext, PropDefinition, PropKind, SourceMap, StateDefinition, TemplateAttribute,
-    TemplateChild, TemplateElement, TemplateList, TemplateListKey, TemplateListKind,
-    TemplateListMotion, TransformResult,
+    PackageContext, PropDefinition, PropKind, SourceMap, TemplateAttribute, TemplateChild,
+    TemplateElement, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
+    TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -248,6 +248,7 @@ struct CodeGenerator<'a> {
     uses_set_attr: bool,
     uses_list_reconciliation: bool,
     uses_list_event_listeners: bool,
+    uses_static_listen: bool,
     uses_row_refs: bool,
 }
 
@@ -277,6 +278,7 @@ impl<'a> CodeGenerator<'a> {
             uses_set_attr: false,
             uses_list_reconciliation: false,
             uses_list_event_listeners: false,
+            uses_static_listen: false,
             uses_row_refs: false,
         }
     }
@@ -763,7 +765,7 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn uses_event_listeners(&self) -> bool {
-        !self.listener_lines.is_empty() || self.uses_list_event_listeners
+        self.uses_static_listen || self.uses_list_event_listeners
     }
 
     fn form_model(&self) -> Option<crate::model::FormValueModel> {
@@ -888,6 +890,11 @@ impl<'a> CodeGenerator<'a> {
     fn emit_kernel_spec(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "const __naosComponentSpec = {{").map_err(format_error)?;
         writeln!(code, "  shadow: {},", self.module.options.shadow).map_err(format_error)?;
+        if !self.module.uses_host_helpers {
+            // Without `host()` nothing can read the instance id, so connecting
+            // skips the root-local order lookup.
+            writeln!(code, "  hostId: false,").map_err(format_error)?;
+        }
         writeln!(code, "  defaults: {{").map_err(format_error)?;
         for prop in &self.module.props {
             writeln!(
@@ -1008,8 +1015,8 @@ impl<'a> CodeGenerator<'a> {
         // DOM nodes, refs, and keyed-list records are component-specific.
         // Scheduling, dirty tracking, host scopes, and lifecycle state live
         // in the shared runtime kernel.
-        if !self.module.computed.is_empty() {
-            writeln!(code, "  #computedCache = new Map();").map_err(format_error)?;
+        if self.has_binding_accessors() {
+            writeln!(code, "  #bindingAccessors;").map_err(format_error)?;
         }
         if !self.element_ref_names.is_empty() {
             writeln!(code, "  #refs = {{}};").map_err(format_error)?;
@@ -1061,7 +1068,54 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
+    /// One kernel spec per class: the lifecycle callbacks reach the instance
+    /// through `kernel.element`, so constructing an element allocates no spec
+    /// copy and no per-instance callback closures.
+    fn emit_static_kernel_spec(&self, code: &mut String) -> CompilerResult<()> {
+        writeln!(code, "  static #kernelSpec = {{").map_err(format_error)?;
+        writeln!(code, "    ...__naosComponentSpec,").map_err(format_error)?;
+        let mut callbacks = Vec::new();
+        if !self.module.states.is_empty() {
+            callbacks.push(("initState", "(kernel)", "#initializeState()"));
+        }
+        callbacks.push(("mount", "(kernel)", "#mount()"));
+        callbacks.push(("hydrate", "(kernel)", "#hydrate()"));
+        if !self.form_enhancement_lines.is_empty() {
+            callbacks.push(("initFormActions", "(kernel)", "#initializeFormActions()"));
+        }
+        if !self.update_steps.is_empty() {
+            callbacks.push(("update", "(kernel, dirtySources)", "#update(dirtySources)"));
+        }
+        if !self.module.effects.is_empty() {
+            callbacks.push((
+                "effects",
+                "(kernel, dirtySources)",
+                "#runEffects(dirtySources)",
+            ));
+        }
+        if !self.module.form_controls.is_empty() {
+            callbacks.push((
+                "syncFormValue",
+                "(kernel, dirtySources)",
+                "#syncFormValue(dirtySources)",
+            ));
+        }
+        if !self.module.connected_callbacks.is_empty() {
+            callbacks.push(("connected", "(kernel)", "#runConnectedCallbacks()"));
+        }
+        if !self.module.disconnected_callbacks.is_empty() {
+            callbacks.push(("disconnected", "(kernel)", "#runDisconnectedCallbacks()"));
+        }
+        for (name, parameters, call) in callbacks {
+            writeln!(code, "    {name}: {parameters} => kernel.element.{call},")
+                .map_err(format_error)?;
+        }
+        writeln!(code, "  }};").map_err(format_error)?;
+        Ok(())
+    }
+
     fn emit_constructor(&self, code: &mut String) -> CompilerResult<()> {
+        self.emit_static_kernel_spec(code)?;
         writeln!(code, "  constructor() {{").map_err(format_error)?;
         writeln!(code, "    super();").map_err(format_error)?;
         if !self.module.form_controls.is_empty() {
@@ -1098,69 +1152,35 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
             writeln!(code, "    if (!hasDeclarativeRoot) this.attachShadow({{ mode: \"open\", delegatesFocus: true }});").map_err(format_error)?;
         }
-        writeln!(code, "    const kernel = __naosCreateKernel(this, {{").map_err(format_error)?;
-        if self.module.options.delegates_focus {
-            writeln!(code, "      usesDeclarativeRoot: hasDeclarativeRoot,")
-                .map_err(format_error)?;
-        }
-        writeln!(code, "      ...__naosComponentSpec,").map_err(format_error)?;
-        if !self.module.states.is_empty() {
-            writeln!(code, "      initState: () => this.#initializeState(),")
-                .map_err(format_error)?;
-        }
-        writeln!(code, "      mount: () => this.#mount(),").map_err(format_error)?;
-        writeln!(code, "      hydrate: () => this.#hydrate(),").map_err(format_error)?;
-        if !self.form_enhancement_lines.is_empty() {
-            writeln!(
-                code,
-                "      initFormActions: () => this.#initializeFormActions(),"
-            )
-            .map_err(format_error)?;
-        }
-        if !self.update_steps.is_empty() {
-            writeln!(
-                code,
-                "      update: (_kernel, dirtySources) => this.#update(dirtySources),"
-            )
-            .map_err(format_error)?;
-        }
-        if !self.module.effects.is_empty() {
-            writeln!(
-                code,
-                "      effects: (_kernel, dirtySources) => this.#runEffects(dirtySources),"
-            )
-            .map_err(format_error)?;
-        }
-        if !self.module.form_controls.is_empty() {
-            writeln!(
-                code,
-                "      syncFormValue: (_kernel, dirtySources) => this.#syncFormValue(dirtySources),"
-            )
-            .map_err(format_error)?;
-        }
-        if !self.module.connected_callbacks.is_empty() {
-            writeln!(
-                code,
-                "      connected: () => this.#runConnectedCallbacks(),"
-            )
-            .map_err(format_error)?;
-        }
-        if !self.module.disconnected_callbacks.is_empty() {
-            writeln!(code, "      disconnected: () => {{").map_err(format_error)?;
-            writeln!(code, "        this.#runDisconnectedCallbacks();").map_err(format_error)?;
-            writeln!(code, "      }},").map_err(format_error)?;
-        }
-        writeln!(code, "    }});").map_err(format_error)?;
+        // The kernel shares the element's own prop and state records.
+        let mut arguments = vec![
+            "this".to_owned(),
+            format!("{}.#kernelSpec", self.module.class_name),
+        ];
+        let optional_arguments = [
+            (!self.module.props.is_empty()).then_some("this.#props"),
+            (!self.module.states.is_empty()).then_some("this.#state"),
+            self.module
+                .options
+                .delegates_focus
+                .then_some("hasDeclarativeRoot"),
+        ];
+        let used_arguments = optional_arguments
+            .iter()
+            .rposition(Option::is_some)
+            .map_or(0, |index| index + 1);
+        arguments.extend(
+            optional_arguments[..used_arguments]
+                .iter()
+                .map(|argument| argument.unwrap_or("undefined").to_owned()),
+        );
+        writeln!(
+            code,
+            "    const kernel = __naosCreateKernel({});",
+            arguments.join(", ")
+        )
+        .map_err(format_error)?;
         writeln!(code, "    this.#root = kernel.root;").map_err(format_error)?;
-        if !self.module.props.is_empty() {
-            writeln!(code, "    kernel.props = this.#props;").map_err(format_error)?;
-        }
-        if !self.module.states.is_empty() {
-            writeln!(code, "    kernel.state = this.#state;").map_err(format_error)?;
-        }
-        if !self.module.computed.is_empty() {
-            writeln!(code, "    kernel.computed = this.#computedCache;").map_err(format_error)?;
-        }
         writeln!(code, "    this[__naosKernel] = kernel;").map_err(format_error)?;
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -1626,17 +1646,12 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
-        for state in &self.module.states {
-            self.emit_state_binding(code, state)?;
-        }
+        self.emit_binding_accessors(code)?;
         for computed in &self.module.computed {
             self.emit_computed_binding(code, computed)?;
         }
         for selector in &self.module.keyed_selectors {
             self.emit_keyed_selector_binding(code, selector)?;
-        }
-        for event in &self.module.events {
-            self.emit_event_binding(code, event)?;
         }
         for ref_name in &self.element_ref_names {
             writeln!(
@@ -1644,10 +1659,6 @@ impl<'a> CodeGenerator<'a> {
                 "    const {ref_name} = this.#refs.{ref_name} ?? null;"
             )
             .map_err(format_error)?;
-        }
-        if self.module.uses_host_helpers {
-            writeln!(code, "    const host = __naosHostApi(this[__naosKernel]);")
-                .map_err(format_error)?;
         }
         if let Some(clx_local) = &self.module.clx_local {
             writeln!(code, "    const {clx_local} = __naosClx;").map_err(format_error)?;
@@ -1658,13 +1669,55 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn emit_state_binding(&self, code: &mut String, state: &StateDefinition) -> CompilerResult<()> {
+    fn has_binding_accessors(&self) -> bool {
+        !self.module.states.is_empty()
+            || !self.module.events.is_empty()
+            || self.module.uses_host_helpers
+    }
+
+    /// State accessors, event emitters and the `host` handle only close over the
+    /// kernel, so one set per instance serves every update, event and effect.
+    /// Prop values and computed accessors (which capture them) stay per call.
+    fn emit_binding_accessors(&self, code: &mut String) -> CompilerResult<()> {
+        if !self.has_binding_accessors() {
+            return Ok(());
+        }
         writeln!(
             code,
-            "    const {} = __naosStateAccessor(this[__naosKernel], \"{}\");",
-            state.local_name, state.local_name
+            "    const __naosAccessors = this.#bindingAccessors ??= {{"
         )
         .map_err(format_error)?;
+        for state in &self.module.states {
+            writeln!(
+                code,
+                "      {}: __naosStateAccessor(this[__naosKernel], \"{}\"),",
+                state.local_name, state.local_name
+            )
+            .map_err(format_error)?;
+        }
+        for event in &self.module.events {
+            self.emit_event_binding(code, event)?;
+        }
+        if self.module.uses_host_helpers {
+            writeln!(code, "      host: __naosHostApi(this[__naosKernel]),")
+                .map_err(format_error)?;
+        }
+        writeln!(code, "    }};").map_err(format_error)?;
+        for name in self
+            .module
+            .states
+            .iter()
+            .map(|state| state.local_name.as_str())
+            .chain(
+                self.module
+                    .events
+                    .iter()
+                    .map(|event| event.local_name.as_str()),
+            )
+            .chain(self.module.uses_host_helpers.then_some("host"))
+        {
+            writeln!(code, "    const {name} = __naosAccessors.{name};").map_err(format_error)?;
+        }
         Ok(())
     }
 
@@ -1702,7 +1755,7 @@ impl<'a> CodeGenerator<'a> {
     fn emit_event_binding(&self, code: &mut String, event: &EventDefinition) -> CompilerResult<()> {
         writeln!(
             code,
-            "    const {} = __naosEmitter(this[__naosKernel], \"{}\");",
+            "      {}: __naosEmitter(this[__naosKernel], \"{}\"),",
             event.local_name, event.event_name
         )
         .map_err(format_error)?;
@@ -2528,14 +2581,20 @@ impl<'a> CodeGenerator<'a> {
                 .options_expression
                 .as_deref()
                 .unwrap_or("undefined");
+            let takes_signal = handler_takes_signal(&event_handler.handler_expression);
             build.update_lines.push(ListRowUpdateLine::plain(format!(
-                "{}.{listener_dispose_property} = __naosListen(this[__naosKernel], {}.{variable}, \"{event_name}\", (event, __naosEventSignal) => {{",
-                build.record_variable, build.record_variable
+                "{}.{listener_dispose_property} = __naosListen(this[__naosKernel], {}.{variable}, \"{event_name}\", {} => {{",
+                build.record_variable,
+                build.record_variable,
+                listener_parameters(takes_signal)
             )));
-            for line in handler_body(&event_handler.handler_expression, "__naosEventSignal")
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
+            for line in handler_body(
+                &event_handler.handler_expression,
+                takes_signal.then_some("__naosEventSignal"),
+            )
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
             {
                 build
                     .update_lines
@@ -2726,10 +2785,23 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             };
-            let body = handler_body(&event_handler.handler_expression, "__naosEventSignal");
-            self.listener_lines.push(format!(
-                "__naosListen(this[__naosKernel], {field_reference}, \"{event_name}\", (event, __naosEventSignal) => {{"
-            ));
+            let takes_signal = handler_takes_signal(&event_handler.handler_expression);
+            let body = handler_body(
+                &event_handler.handler_expression,
+                takes_signal.then_some("__naosEventSignal"),
+            );
+            if takes_signal {
+                self.uses_static_listen = true;
+                self.listener_lines.push(format!(
+                    "__naosListen(this[__naosKernel], {field_reference}, \"{event_name}\", (event, __naosEventSignal) => {{"
+                ));
+            } else {
+                // Static listeners live as long as the element; a handler that
+                // cannot observe the invocation signal needs no runtime wrapper.
+                self.listener_lines.push(format!(
+                    "{field_reference}.addEventListener(\"{event_name}\", (event) => {{"
+                ));
+            }
             let names = self.binding_names().join(", ");
             if !names.is_empty() {
                 self.listener_lines
@@ -4788,12 +4860,72 @@ fn normalize_jsx_text(value: &str) -> String {
     format!("{prefix}{collapsed}{suffix}")
 }
 
-fn handler_body(expression: &str, signal_argument: &str) -> String {
+fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     let trimmed = expression.trim();
+    let arguments =
+        signal_argument.map_or_else(|| "event".to_owned(), |signal| format!("event, {signal}"));
     if trimmed.contains("=>") || trimmed.starts_with("function") {
-        format!("({trimmed})(event, {signal_argument});")
+        format!("({trimmed})({arguments});")
     } else {
-        format!("{trimmed}(event, {signal_argument});")
+        format!("{trimmed}({arguments});")
+    }
+}
+
+/// Returns whether an authored event handler can observe the invocation-scoped
+/// abort signal that generated listeners pass as the second argument.
+///
+/// Only inline arrow and function expressions with at most one parameter (and,
+/// for `function` bodies, no `arguments` or `eval` reference) are proven not to
+/// read it. Arrow functions have no own `arguments`, so the same check is not
+/// needed for them.
+/// Handler references such as `onClick={save}` keep the signal because their
+/// arity is unknown here.
+fn handler_takes_signal(expression: &str) -> bool {
+    let allocator = Allocator::default();
+    let Ok(expression) =
+        Parser::new(&allocator, expression.trim(), SourceType::tsx()).parse_expression()
+    else {
+        return true;
+    };
+    let mut expression = &expression;
+    while let Expression::ParenthesizedExpression(parenthesized) = expression {
+        expression = &parenthesized.expression;
+    }
+    match expression {
+        Expression::ArrowFunctionExpression(function) => {
+            function.params.items.len() > 1 || function.params.rest.is_some()
+        }
+        Expression::FunctionExpression(function) => {
+            if function.params.items.len() > 1 || function.params.rest.is_some() {
+                return true;
+            }
+            let mut visitor = ArgumentsVisitor::default();
+            visitor.visit_function(function, ScopeFlags::Function);
+            visitor.found
+        }
+        _ => true,
+    }
+}
+
+#[derive(Default)]
+struct ArgumentsVisitor {
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ArgumentsVisitor {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        // A direct `eval` can read `arguments` from source text.
+        self.found |= identifier.name == "arguments" || identifier.name == "eval";
+    }
+}
+
+/// Parameter list of a generated listener wrapper. One parameter tells the
+/// runtime `listen()` helper to skip the per-invocation abort controller.
+fn listener_parameters(takes_signal: bool) -> &'static str {
+    if takes_signal {
+        "(event, __naosEventSignal)"
+    } else {
+        "(event)"
     }
 }
 

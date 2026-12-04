@@ -17,6 +17,7 @@ import {
   findHydrationMarker,
   flushSync,
   hostApi,
+  lifecycleSignal,
   listen,
   markAllDirty,
   prepareShadow,
@@ -356,10 +357,10 @@ describe("shared runtime kernel", () => {
     const element = new FakeElement()
     const instanceKernel = kernel()
     instanceKernel.element = element as unknown as HTMLElement
-    instanceKernel.lifecycleAbort.signal.addEventListener("abort", () => {
+    lifecycleSignal(instanceKernel).addEventListener("abort", () => {
       element.setAttribute("data-effect", "aborted")
     })
-    instanceKernel.effectCleanups.push(() => element.removeAttribute("data-effect"))
+    ;(instanceKernel.effectCleanups ??= []).push(() => element.removeAttribute("data-effect"))
 
     disconnect(instanceKernel)
 
@@ -446,7 +447,7 @@ describe("shared runtime kernel", () => {
 
     flushSync(instanceKernel)
 
-    await expect(update).resolves.toBe(instanceKernel.updateAbort.signal)
+    await expect(update).resolves.toBe(instanceKernel.updateAbort?.signal)
     expect(task).toHaveBeenCalledOnce()
     expect(reporter).toHaveBeenCalledWith(expect.any(Error))
     vi.unstubAllGlobals()
@@ -469,6 +470,232 @@ describe("shared runtime kernel", () => {
     expect(signals[1]?.aborted).toBe(true)
     target.dispatchEvent(new Event("change"))
     expect(signals).toHaveLength(2)
+  })
+
+  it("installs one-parameter handlers without per-invocation controllers", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const handler = vi.fn((_event: Event) => undefined)
+    const dispose = listen(instanceKernel, target, "change", handler)
+
+    target.dispatchEvent(new Event("change"))
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(2)
+    expect(handler.mock.calls[0]).toHaveLength(1)
+    expect(instanceKernel.eventAbortControllers).toBeNull()
+
+    disconnect(instanceKernel)
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(3)
+    dispose()
+    target.dispatchEvent(new Event("change"))
+    expect(handler).toHaveBeenCalledTimes(3)
+  })
+
+  it("aborts the latest invocation signal on disconnect with an AbortError reason", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const signals: AbortSignal[] = []
+    listen(instanceKernel, target, "change", (_event, signal) => {
+      signals.push(signal)
+    })
+
+    target.dispatchEvent(new Event("change"))
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    target.dispatchEvent(new Event("change"))
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    disconnect(instanceKernel)
+
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+    const reason: unknown = signals[1]?.reason
+    expect(reason).toBeInstanceOf(DOMException)
+    expect((reason as DOMException).name).toBe("AbortError")
+    expect(instanceKernel.eventAbortControllers).toBeNull()
+  })
+
+  it("creates lifecycle and update controllers only when a signal is requested", async () => {
+    const update = vi.fn()
+    const instanceKernel = kernel({ update })
+    expect(instanceKernel.lifecycleAbort).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    connect(instanceKernel)
+    flushSync(instanceKernel)
+    disconnect(instanceKernel)
+    expect(update).toHaveBeenCalledTimes(2)
+    expect(instanceKernel.lifecycleAbort).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    connect(instanceKernel)
+    const api = hostApi(instanceKernel)
+    const firstSignal = api().signal
+    expect(api().signal).toBe(firstSignal)
+    const updated = api().update()
+    flushSync(instanceKernel)
+    const updateSignal = await updated
+    expect(updateSignal.aborted).toBe(false)
+    flushSync(instanceKernel)
+    expect(updateSignal.aborted).toBe(true)
+    expect(instanceKernel.updateAbort).toBeNull()
+
+    disconnect(instanceKernel)
+    expect(firstSignal.aborted).toBe(true)
+    expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+    const nextSignal = api().signal
+    expect(nextSignal).not.toBe(firstSignal)
+    expect(nextSignal.aborted).toBe(false)
+  })
+
+  it("resolves pending host updates with an aborted signal on disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const pending = hostApi(instanceKernel)().update()
+    disconnect(instanceKernel)
+
+    const signal = await pending
+    expect(signal.aborted).toBe(true)
+    expect(instanceKernel.pendingUpdateResolvers).toBeNull()
+    expect(instanceKernel.updateAbort).toBeNull()
+  })
+
+  it("lets effect cleanups observe an aborted host signal on disconnect", () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const observed: boolean[] = []
+    runEffect(instanceKernel, 0, null, null, () => () => {
+      observed.push(hostApi(instanceKernel)().signal.aborted)
+    })
+
+    disconnect(instanceKernel)
+    expect(observed).toEqual([true])
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+  })
+
+  it("derives the host id on first connection unless the compiler proved it unread", () => {
+    const withId = kernel()
+    connect(withId)
+    expect(withId.hostId).toBe("x-kernel-1")
+    expect(hostApi(withId)().id).toBe("x-kernel-1")
+
+    const element = new FakeElement()
+    element.getRootNode = () => {
+      throw new Error("the root-local order must not be read")
+    }
+    const withoutId = createKernel(element as unknown as HTMLElement, {
+      shadow: false,
+      hostId: false,
+    })
+    connect(withoutId)
+    expect(withoutId.hostId).toBe("")
+  })
+
+  it("shares the element's prop and state records with the kernel", () => {
+    const props = { label: "a" }
+    const state = { count: 1 }
+    const instanceKernel = createKernel(
+      new FakeElement() as unknown as HTMLElement,
+      { shadow: false, defaults: { label: "" } },
+      props,
+      state,
+    )
+    expect(instanceKernel.props).toBe(props)
+    expect(instanceKernel.state).toBe(state)
+    expect(instanceKernel.computed).toBeNull()
+    expect(kernel({ defaults: { label: "x" } }).props).toEqual({ label: "x" })
+  })
+
+  it("aborts invocation signals on the next run and on disposal, also after a reconnect", () => {
+    const instanceKernel = kernel()
+    const target = new EventTarget()
+    const signals: AbortSignal[] = []
+    const dispose = listen(instanceKernel, target, "change", (_event, signal) => {
+      signals.push(signal)
+    })
+
+    target.dispatchEvent(new Event("change"))
+    target.dispatchEvent(new Event("change"))
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, false])
+
+    disconnect(instanceKernel)
+    connect(instanceKernel)
+    target.dispatchEvent(new Event("change"))
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false])
+    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+
+    dispose()
+    expect(signals[2]?.aborted).toBe(true)
+    expect(instanceKernel.eventAbortControllers?.size).toBe(0)
+    target.dispatchEvent(new Event("change"))
+    expect(signals).toHaveLength(3)
+  })
+
+  it("lets update-scope abort listeners observe an aborted host signal on disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const host = hostApi(instanceKernel)
+    const pending = host().update()
+    flushSync(instanceKernel)
+    const updateSignal = await pending
+    const observed: boolean[] = []
+    updateSignal.addEventListener("abort", () => {
+      observed.push(host().signal.aborted)
+    })
+
+    disconnect(instanceKernel)
+    expect(observed).toEqual([true])
+    expect(host().signal.aborted).toBe(false)
+  })
+
+  it("keeps the latest update signal live until the next pass or a disconnect", async () => {
+    const instanceKernel = kernel()
+    connect(instanceKernel)
+    const host = hostApi(instanceKernel)
+    const first = host().update()
+    const second = host().update()
+    flushSync(instanceKernel)
+    const [firstSignal, secondSignal] = await Promise.all([first, second])
+
+    expect(firstSignal).toBe(secondSignal)
+    expect(firstSignal.aborted).toBe(false)
+    disconnect(instanceKernel)
+    expect(firstSignal.aborted).toBe(true)
+    expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+  })
+
+  it("resolves updates and drops tasks queued while a pass disconnects its host", async () => {
+    let host!: ReturnType<typeof hostApi>
+    const order: string[] = []
+    const instanceKernel = kernel({
+      update: () => {
+        host().queueTask(() => order.push("task"))
+        disconnect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    const pending = host().update()
+    flushSync(instanceKernel)
+
+    const signal = await pending
+    expect(signal.aborted).toBe(true)
+    expect(order).toEqual([])
+    expect(instanceKernel.queuedHostTasks).toBeNull()
+  })
+
+  it("runs host tasks queued during an update pass in the same pass", () => {
+    let host!: ReturnType<typeof hostApi>
+    const order: string[] = []
+    const instanceKernel = kernel({
+      update: () => {
+        order.push("update")
+        if (order.length === 1) host().queueTask(() => order.push("task"))
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+
+    expect(order).toEqual(["update", "task"])
+    expect(instanceKernel.queuedHostTasks).toBeNull()
   })
 
   it("runs dependency-gated effects and replaces their cleanup", () => {
