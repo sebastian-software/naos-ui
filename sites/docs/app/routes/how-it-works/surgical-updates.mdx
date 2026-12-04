@@ -1,0 +1,105 @@
+---
+title: "No virtual DOM: surgical updates"
+description: Why Naos writes straight to the part of the page that changed, and what that saves.
+order: 2
+---
+
+import {
+  Analogy,
+  Curious,
+  Figure,
+  Metric,
+  Metrics,
+  NextPages,
+  Takeaway,
+  Term,
+  UpdateRace,
+} from "../../components/explainers"
+
+# No virtual DOM: surgical updates
+
+<Takeaway>
+  Naos changes only the parts of the page that actually changed, and it knows which parts those are
+  before anything happens.
+</Takeaway>
+
+A web page is a tree of elements called the <Term means="Document Object Model: the browser's live tree of every element on the page. Changing it is what changes the screen.">DOM</Term>.
+Changing the DOM is what changes the screen, so every framework has to answer one question
+fast: _when some data changes, which parts of the DOM need a new value?_
+
+Many popular frameworks answer it with a <Term means="An in-memory copy of the page that a framework rebuilds and compares with the previous copy to find differences.">virtual DOM</Term>.
+They run your component again, build a fresh copy of what the page should look like, and
+compare it with the previous copy. Whatever differs gets written to the real page.
+
+Naos answers it at build time. The compiler already knows that the counter's text depends on
+`count` and nothing else, so it wires the two together directly.
+
+## Try it
+
+<Figure
+  label="Updating a counter with a virtual DOM and with Naos"
+  caption="Both sides make exactly one change to the page. On the left, the framework re-runs and compares every part of the tree to find it, highlighted in amber. On the right, Naos writes straight to the one node that depends on the counter."
+>
+  <UpdateRace />
+</Figure>
+
+Both approaches end with the same single write. The difference is how much work it takes to
+find it. That work grows with the size of your component on the left, and stays at one on the
+right.
+
+<Analogy title="light switches">
+  A virtual DOM is like walking through every room of a house to check which lamps should be on,
+  every time anyone touches a switch. Naos wires each switch to its own lamp when the house is
+  built. Flip the switch, one lamp changes, and nobody walks anywhere.
+</Analogy>
+
+## Three small rules that add up
+
+The direct wiring is the big idea. Round 1 of our performance work added three smaller rules on
+top:
+
+1. **Check each change once.** When several values change together, Naos looks up each changed
+   value once per update, not once per place it's used.
+2. **Group the checks.** Bindings that depend on the same values share one check instead of
+   repeating it.
+3. **Skip values that didn't change.** If a new value equals what's already on the page, Naos
+   doesn't touch the page at all. Writing the same text again still costs the browser time.
+
+<Metrics>
+  <Metric
+    value="−47%"
+    label="100 ticks of a live dashboard"
+    detail="bindings/tick100, 14.6 → 7.7 ms"
+  />
+  <Metric
+    value="−37%"
+    label="update every 10th table row"
+    detail="table/update10th, 5.7 → 3.6 ms"
+  />
+</Metrics>
+
+<Curious>
+
+Every state value is a _dirty source_. When you call `count.set(5)`, Naos marks `count` as dirty
+and schedules one update pass. In that pass, each component asks a precomputed question per
+group of bindings:
+
+```js
+if (shouldUpdate(["count"], dirty)) {
+  const next = String(count())
+  if (this.#text0.data !== next) this.#text0.data = next
+}
+```
+
+Some expressions can't be analyzed at build time, like a call to a helper imported from another
+file. Those fall back to "rerun when anything changes", which is always correct, just not
+always minimal. Teaching the compiler more about such helpers is
+[tracked here](https://github.com/sebastian-software/naos-ui/issues/232).
+
+React can also skip work with `memo` and similar tools, and Solid and Svelte compile to direct
+updates much like Naos. The comparison above shows the plain virtual DOM model, because that's
+what the term usually means.
+
+</Curious>
+
+<NextPages current="surgical-updates" />

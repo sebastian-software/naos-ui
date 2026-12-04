@@ -1,0 +1,74 @@
+---
+title: One update instead of many
+description: How Naos collects several changes to a component and renders it once.
+order: 4
+---
+
+import {
+  Analogy,
+  BatchingTimeline,
+  Curious,
+  Figure,
+  Metric,
+  Metrics,
+  NextPages,
+  Takeaway,
+  Term,
+} from "../../components/explainers"
+
+# One update instead of many
+
+<Takeaway>
+  When a component receives several new values at once, Naos waits until it has all of them and then
+  updates the component a single time.
+</Takeaway>
+
+Components are built from other components. A table row might contain a price tag component,
+and the row passes it a label, an amount and a color. Each of those is a <Term means="A value a parent component hands to a child component, like an argument to a function.">prop</Term>.
+
+Before round 1 of our performance work, Naos reacted to every prop the moment it arrived. Three
+new props meant the child updated three times, and the first two updates were thrown away
+straight after. Now Naos notes each change, finishes the parent's update, and then updates every
+affected child once.
+
+## Watch the difference
+
+<Figure
+  label="A parent setting three props on a child, before and after batching"
+  caption="Top: each new prop triggers a full render of the child, three renders in total. Bottom: Naos collects the three props and renders the child once, after the parent is done. Press Play to watch it step by step."
+>
+  <BatchingTimeline />
+</Figure>
+
+<Analogy title="a shopping list">
+  If you need milk, bread and eggs, you write all three on a list and go to the store once. You
+  don't drive there three times because you remembered the items one by one.
+</Analogy>
+
+The same rule works throughout the app. Clicking a button can change five pieces of state, and
+Naos still runs one update pass. Within that pass, the parent goes first and its children
+follow, so a child always sees the newest values from its parent.
+
+<Metrics>
+  <Metric
+    value="−41%"
+    label="update props of 1,000 components"
+    detail="components/update-props, 26.1 → 15.5 ms"
+  />
+  <Metric value="−78%" label="script time for the same test" detail="12.5 → 2.7 ms" />
+</Metrics>
+
+<Curious>
+
+Updates are scheduled as a <Term means="A tiny job the browser runs right after the current piece of JavaScript, before it paints the screen.">microtask</Term>,
+so several state changes in one event handler end up in one pass, and the screen is up to date
+before the browser paints.
+
+When a parent sets a prop on a Naos child, the child marks the prop as changed and adds itself
+to a queue instead of rendering right away. At the end of its own update, the parent drains that
+queue. Array and object props always count as changed when they're assigned, even when it's
+the same object, so code that mutates a list and assigns it again still re-renders.
+
+</Curious>
+
+<NextPages current="batching" />

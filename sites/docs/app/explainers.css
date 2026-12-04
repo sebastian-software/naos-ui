@@ -1,0 +1,1238 @@
+/* ---------------------------------------------------------------------------
+ * "How Naos works" explainer pages
+ *
+ * Ardo theme tokens only, so every visual follows light and dark mode. All
+ * motion is user-triggered and collapses to instant state changes under
+ * prefers-reduced-motion.
+ * ------------------------------------------------------------------------- */
+
+.nx-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* --- Page building blocks ------------------------------------------------ */
+
+.nx-takeaway {
+  display: grid;
+  gap: 0.35rem;
+  margin: 1.25rem 0 1.75rem;
+  padding: 1.1rem 1.25rem;
+  border: 1px solid var(--ardo-color-border);
+  border-left: 4px solid var(--ardo-color-brand);
+  border-radius: var(--ardo-radius-lg);
+  background: var(--ardo-color-bgSoft);
+}
+
+.nx-takeaway-label {
+  color: var(--ardo-color-brand);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nx-takeaway-text {
+  color: var(--ardo-color-text);
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.nx-analogy {
+  margin: 1.5rem 0;
+  padding: 1rem 1.25rem;
+  border-radius: var(--ardo-radius-lg);
+  background: var(--ardo-color-tipBg);
+  border: 1px solid var(--ardo-color-tipBorder);
+}
+
+.nx-analogy-title {
+  margin: 0 0 0.35rem;
+  color: var(--ardo-color-tip);
+  font-weight: 700;
+}
+
+.nx-analogy-title::before {
+  content: "Think of it like this · ";
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+.nx-analogy-body > :first-child {
+  margin-top: 0;
+}
+
+.nx-analogy-body > :last-child {
+  margin-bottom: 0;
+}
+
+.nx-figure {
+  margin: 1.75rem 0;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-lg);
+  background: var(--ardo-color-bg);
+  box-shadow: 0 1px 2px var(--ardo-color-shadowSm);
+  overflow: hidden;
+}
+
+.nx-figure-body {
+  container-type: inline-size;
+  padding: 1.25rem;
+}
+
+.nx-figure-caption {
+  padding: 0.75rem 1.25rem;
+  border-top: 1px solid var(--ardo-color-divider);
+  background: var(--ardo-color-bgSoft);
+  color: var(--ardo-color-textLight);
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.nx-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+  gap: 0.75rem;
+  margin: 1.5rem 0;
+}
+
+.nx-metric {
+  display: grid;
+  gap: 0.2rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-lg);
+  background: var(--ardo-color-surfaceCard, var(--ardo-color-bgSoft));
+}
+
+.nx-metric-value {
+  color: var(--ardo-color-brand);
+  font-family: var(--ardo-font-familyHeading);
+  font-size: 1.9rem;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-metric-label {
+  color: var(--ardo-color-text);
+  font-weight: 600;
+}
+
+.nx-metric-detail {
+  color: var(--ardo-color-textLight);
+  font-size: 0.85rem;
+}
+
+.nx-curious {
+  margin: 1.75rem 0;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-lg);
+}
+
+.nx-curious > summary {
+  padding: 0.85rem 1.1rem;
+  cursor: pointer;
+  color: var(--ardo-color-text);
+  font-weight: 600;
+}
+
+.nx-curious > summary:focus-visible {
+  outline: 2px solid var(--ardo-color-ring);
+  outline-offset: 2px;
+}
+
+.nx-curious-body {
+  padding: 0 1.1rem 1rem;
+}
+
+.nx-term {
+  position: relative;
+  border-bottom: 1px dashed var(--ardo-color-brand);
+  cursor: help;
+}
+
+.nx-term dfn {
+  font-style: normal;
+}
+
+.nx-term:focus-visible {
+  outline: 2px solid var(--ardo-color-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.nx-term-tip {
+  position: absolute;
+  bottom: calc(100% + 0.5rem);
+  left: 50%;
+  z-index: 20;
+  width: max-content;
+  max-width: 18rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-text);
+  color: var(--ardo-color-bg);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.4;
+  opacity: 0;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity var(--ardo-transition-fast),
+    transform var(--ardo-transition-fast);
+}
+
+.nx-term:hover .nx-term-tip,
+.nx-term:focus .nx-term-tip {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* --- Controls -------------------------------------------------------------- */
+
+.nx-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.nx-control {
+  padding: 0.45rem 0.9rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: 999px;
+  background: var(--ardo-color-bg);
+  color: var(--ardo-color-text);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background var(--ardo-transition-fast),
+    border-color var(--ardo-transition-fast);
+}
+
+.nx-control:hover:not(:disabled) {
+  border-color: var(--ardo-color-brand);
+}
+
+.nx-control:focus-visible {
+  outline: 2px solid var(--ardo-color-ring);
+  outline-offset: 2px;
+}
+
+.nx-control[aria-pressed="true"] {
+  border-color: var(--ardo-color-brand);
+  background: var(--ardo-color-brandSubtle);
+  color: var(--ardo-color-text);
+}
+
+.nx-control:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.nx-code {
+  margin: 0;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--ardo-color-codeBorder);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-codeBg);
+  font-family: var(--ardo-font-mono);
+  font-size: 0.82rem;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.nx-race-sub {
+  margin: 0 0 0.75rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.88rem;
+}
+
+.nx-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  margin-top: 0.85rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.82rem;
+}
+
+.nx-legend-item::before {
+  content: "";
+  display: inline-block;
+  width: 0.8rem;
+  height: 0.8rem;
+  margin-right: 0.4rem;
+  border-radius: 3px;
+  vertical-align: -0.1rem;
+}
+
+.nx-legend-item.is-visited::before {
+  background: var(--ardo-color-warningBg);
+  border: 1px solid var(--ardo-color-warning);
+}
+
+.nx-legend-item.is-written::before,
+.nx-legend-item.is-script::before {
+  background: var(--ardo-color-brand);
+}
+
+.nx-legend-item.is-browser::before {
+  background: var(--ardo-color-border);
+}
+
+/* --- Pipeline -------------------------------------------------------------- */
+
+.nx-pipeline-zones {
+  display: grid;
+  grid-template-columns: 3fr 2fr;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.nx-zone {
+  padding: 0.3rem 0.6rem;
+  border-radius: var(--ardo-radius-sm);
+}
+
+.nx-zone-build {
+  background: var(--ardo-color-infoBg);
+  color: var(--ardo-color-info);
+}
+
+.nx-zone-run {
+  background: var(--ardo-color-tipBg);
+  color: var(--ardo-color-tip);
+}
+
+.nx-pipeline-track {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-pipeline-track li {
+  margin: 0;
+}
+
+.nx-pipeline-stage {
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  width: 100%;
+  height: 100%;
+  padding: 0.75rem 0.4rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bg);
+  color: var(--ardo-color-text);
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    border-color var(--ardo-transition-base),
+    background var(--ardo-transition-base),
+    transform var(--ardo-transition-base);
+}
+
+.nx-pipeline-stage:focus-visible {
+  outline: 2px solid var(--ardo-color-ring);
+  outline-offset: 2px;
+}
+
+.nx-pipeline-stage[data-done="true"] {
+  border-color: var(--ardo-color-brand);
+}
+
+.nx-pipeline-stage[data-active="true"] {
+  border-color: var(--ardo-color-brand);
+  background: var(--ardo-color-brandSubtle);
+  transform: translateY(-2px);
+}
+
+.nx-pipeline-index {
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  border-radius: 999px;
+  background: var(--ardo-color-bgMute);
+  color: var(--ardo-color-text);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+[data-active="true"] > .nx-pipeline-index,
+[data-active="true"] .nx-pipeline-index,
+[data-done="true"] .nx-pipeline-index {
+  background: var(--ardo-color-brand);
+  color: var(--ardo-color-bg);
+}
+
+.nx-pipeline-rail {
+  position: relative;
+  height: 4px;
+  margin: 1rem 10% 1.25rem;
+  border-radius: 999px;
+  background: var(--ardo-color-bgMute);
+}
+
+.nx-pipeline-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--ardo-color-brand);
+  transition: width 700ms ease;
+}
+
+.nx-pipeline-packet {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--ardo-color-brand);
+  box-shadow: 0 0 0 5px var(--ardo-color-brandSubtle);
+  transform: translate(-50%, -50%);
+  transition: left 700ms ease;
+}
+
+.nx-pipeline-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: start;
+  min-height: 9.5rem;
+  margin-bottom: 1rem;
+}
+
+.nx-pipeline-detail h4 {
+  margin: 0.15rem 0 0.4rem;
+}
+
+.nx-pipeline-detail p {
+  margin: 0;
+}
+
+.nx-pipeline-kicker {
+  color: var(--ardo-color-textLight);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+/* --- Update race ----------------------------------------------------------- */
+
+.nx-race-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.nx-race-count {
+  margin-left: auto;
+  font-family: var(--ardo-font-mono);
+  font-weight: 700;
+}
+
+.nx-race-grid,
+.nx-lists-grid,
+.nx-hostid-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.nx-race-panel,
+.nx-lists-grid > section,
+.nx-hostid-grid > section {
+  padding: 0.9rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+}
+
+.nx-race-panel.is-naos,
+.nx-lists-grid > section.is-naos,
+.nx-hostid-grid > section.is-naos {
+  border-color: var(--ardo-color-brand);
+}
+
+.nx-race-panel h4,
+.nx-lists-grid h4,
+.nx-hostid-grid h4 {
+  margin: 0 0 0.2rem;
+}
+
+.nx-tree {
+  display: block;
+  width: 100%;
+  max-width: 26rem;
+  height: auto;
+  margin-inline: auto;
+}
+
+.nx-tree-edge {
+  stroke: var(--ardo-color-border);
+  stroke-width: 1.5;
+}
+
+.nx-tree-node rect {
+  fill: var(--ardo-color-bgSoft);
+  stroke: var(--ardo-color-border);
+  stroke-width: 1.2;
+}
+
+.nx-tree-node text {
+  fill: var(--ardo-color-text);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.nx-tree-node.is-target rect {
+  stroke: var(--ardo-color-brand);
+}
+
+.nx-tree-node.is-visited rect {
+  animation: nx-flash-visit 900ms ease-out both;
+}
+
+.nx-tree-node.is-written rect {
+  animation: nx-flash-write 900ms ease-out both;
+}
+
+@keyframes nx-flash-visit {
+  0%,
+  45% {
+    fill: var(--ardo-color-warningBg);
+    stroke: var(--ardo-color-warning);
+  }
+}
+
+@keyframes nx-flash-write {
+  0%,
+  45% {
+    fill: var(--ardo-color-brand);
+    stroke: var(--ardo-color-brand);
+  }
+}
+
+.nx-race-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+}
+
+.nx-race-stats div {
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--ardo-radius-sm);
+  background: var(--ardo-color-bgSoft);
+}
+
+.nx-race-stats dt {
+  color: var(--ardo-color-textLight);
+  font-size: 0.75rem;
+}
+
+.nx-race-stats dd {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- Keyed list ------------------------------------------------------------ */
+
+.nx-lists-hint {
+  margin: 0 0 0.75rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.88rem;
+}
+
+.nx-list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-list-row {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 34px;
+  margin: 0;
+  padding: 0 0.6rem;
+  display: flex;
+  align-items: center;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-sm);
+  background: var(--ardo-color-bg);
+}
+
+.nx-list-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  cursor: pointer;
+}
+
+.nx-list-row.is-keyed {
+  transition: transform 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.nx-list-row.is-rewritten {
+  animation: nx-row-rewrite 1s ease-out both;
+}
+
+.nx-list-row.is-moved {
+  animation: nx-row-move 1.2s ease-out both;
+}
+
+@keyframes nx-row-rewrite {
+  0%,
+  40% {
+    background: var(--ardo-color-warningBg);
+    border-color: var(--ardo-color-warning);
+  }
+}
+
+@keyframes nx-row-move {
+  0%,
+  50% {
+    background: var(--ardo-color-brandSubtle);
+    border-color: var(--ardo-color-brand);
+  }
+}
+
+/* --- Batching timeline ----------------------------------------------------- */
+
+.nx-lane + .nx-lane {
+  margin-top: 1rem;
+}
+
+.nx-lane-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+.nx-lane-head h4 {
+  margin: 0;
+}
+
+.nx-lane-count {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-lane-track {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  min-height: 2.6rem;
+  margin: 0;
+  padding: 0.5rem;
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bgSoft);
+  list-style: none;
+}
+
+.nx-block {
+  margin: 0;
+  padding: 0.35rem 0.65rem;
+  border-radius: var(--ardo-radius-sm);
+  font-size: 0.82rem;
+  font-weight: 600;
+  transition:
+    opacity 300ms ease,
+    transform 300ms ease;
+}
+
+.nx-block[data-visible="false"] {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.nx-block.is-set {
+  border: 1px solid var(--ardo-color-border);
+  background: var(--ardo-color-bg);
+}
+
+.nx-block.is-render {
+  background: var(--ardo-color-brand);
+  color: var(--ardo-color-bg);
+}
+
+/* --- Host id scan ---------------------------------------------------------- */
+
+.nx-hostid-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.nx-hostid-dot {
+  fill: var(--ardo-color-bgMute);
+  stroke: var(--ardo-color-border);
+}
+
+.nx-hostid-dot.is-on {
+  fill: var(--ardo-color-brandSubtle);
+  stroke: var(--ardo-color-brand);
+}
+
+.nx-hostid-dot.is-new {
+  fill: var(--ardo-color-brand);
+}
+
+.nx-hostid-ask {
+  fill: none;
+  stroke: var(--ardo-color-warning);
+  stroke-width: 1.3;
+  stroke-dasharray: 400;
+  animation: nx-draw 700ms ease-out both;
+}
+
+.is-naos .nx-hostid-ask {
+  stroke: var(--ardo-color-brand);
+}
+
+@keyframes nx-draw {
+  from {
+    stroke-dashoffset: 400;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.nx-hostid-counter rect {
+  fill: var(--ardo-color-brandSubtle);
+  stroke: var(--ardo-color-brand);
+}
+
+.nx-hostid-counter text {
+  fill: var(--ardo-color-text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.nx-hostid-total {
+  margin: 0.5rem 0 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-table {
+  width: 100%;
+  margin-top: 1.25rem;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.nx-table caption {
+  margin-bottom: 0.4rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.nx-table th,
+.nx-table td {
+  padding: 0.45rem 0.6rem;
+  border-bottom: 1px solid var(--ardo-color-divider);
+  text-align: right;
+}
+
+.nx-table th:first-child {
+  text-align: left;
+}
+
+/* --- Shadow DOM layers ----------------------------------------------------- */
+
+.nx-shadow-stage {
+  display: grid;
+  gap: 0;
+  perspective: 1200px;
+}
+
+.nx-shadow-layer {
+  --layer: 0;
+  position: relative;
+  margin-left: calc(var(--layer) * 1.25rem);
+  margin-top: -2.25rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bg);
+  box-shadow: 0 6px 18px var(--ardo-color-shadowMd);
+  transition:
+    margin 500ms ease,
+    transform 500ms ease;
+}
+
+.nx-shadow-layer:first-child {
+  margin-top: 0;
+}
+
+.nx-shadow-stage[data-exploded="true"] .nx-shadow-layer {
+  margin-top: 0.6rem;
+}
+
+.nx-shadow-stage[data-exploded="true"] .nx-shadow-layer:first-child {
+  margin-top: 0;
+}
+
+.nx-shadow-stage[data-exploded="false"] .nx-shadow-text {
+  display: none;
+}
+
+.nx-shadow-layer[data-depth="2"] {
+  border-style: dashed;
+  border-color: var(--ardo-color-brand);
+}
+
+.nx-shadow-layer[data-depth="3"] {
+  background: var(--ardo-color-brandSubtle);
+}
+
+.nx-shadow-name {
+  margin: 0 0 0.3rem;
+  font-weight: 700;
+}
+
+.nx-shadow-num {
+  display: inline-grid;
+  place-items: center;
+  width: 1.4rem;
+  height: 1.4rem;
+  margin-right: 0.3rem;
+  border-radius: 999px;
+  background: var(--ardo-color-brand);
+  color: var(--ardo-color-bg);
+  font-size: 0.75rem;
+}
+
+.nx-shadow-layer code {
+  font-size: 0.8rem;
+}
+
+.nx-shadow-text {
+  margin: 0.35rem 0 0;
+  color: var(--ardo-color-textLight);
+  font-size: 0.88rem;
+}
+
+.nx-shadow-demo {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  margin-top: 1.25rem;
+  padding: 1rem;
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bgSoft);
+}
+
+.nx-demo-button {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bg);
+  color: var(--ardo-color-text);
+  font: inherit;
+  font-weight: 600;
+  transition:
+    background var(--ardo-transition-base),
+    color var(--ardo-transition-base);
+}
+
+.nx-demo-button.is-shadow {
+  border-color: var(--ardo-color-brand);
+  outline: 2px dashed var(--ardo-color-brand);
+  outline-offset: 4px;
+}
+
+.nx-shadow-demo[data-page-style="true"] .nx-demo-button.is-light {
+  border-color: var(--ardo-color-danger);
+  background: var(--ardo-color-danger);
+  color: var(--ardo-color-bg);
+}
+
+/* --- Hydration ------------------------------------------------------------- */
+
+.nx-hydration-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.5rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-hydration-steps li {
+  margin: 0;
+}
+
+.nx-hydration-steps button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.6rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bg);
+  color: var(--ardo-color-text);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nx-hydration-steps button:focus-visible {
+  outline: 2px solid var(--ardo-color-ring);
+  outline-offset: 2px;
+}
+
+.nx-hydration-steps [data-active="true"] button {
+  border-color: var(--ardo-color-brand);
+  background: var(--ardo-color-brandSubtle);
+}
+
+.nx-hydration-view {
+  display: grid;
+  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
+  gap: 1.25rem;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+
+.nx-hydration-screen {
+  display: grid;
+  justify-items: center;
+  gap: 0.6rem;
+  padding: 1.25rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bgSoft);
+}
+
+.nx-hydration-button {
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--ardo-color-border);
+  border-radius: var(--ardo-radius-base);
+  background: var(--ardo-color-bg);
+  font-weight: 600;
+  transition:
+    border-color var(--ardo-transition-base),
+    box-shadow var(--ardo-transition-base);
+}
+
+.nx-hydration-screen[data-step="2"] .nx-hydration-button {
+  border-color: var(--ardo-color-brand);
+  box-shadow: 0 0 0 4px var(--ardo-color-brandSubtle);
+}
+
+.nx-hydration-badge {
+  color: var(--ardo-color-textLight);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.nx-hydration-view p {
+  margin: 0;
+}
+
+/* --- Charts ---------------------------------------------------------------- */
+
+.nx-bars {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-collapse: collapse;
+}
+
+.nx-bars tr,
+.nx-bars th,
+.nx-bars td {
+  border: 0;
+  background: none;
+}
+
+.nx-bars th {
+  width: 8.5rem;
+  padding: 0.3rem 0.75rem 0.3rem 0;
+  color: var(--ardo-color-text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.nx-bars td {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.3rem 0;
+}
+
+.nx-bar-track {
+  position: relative;
+  display: flex;
+  flex: 1;
+  height: 0.95rem;
+  border-radius: 4px;
+  background: var(--ardo-color-bgSoft);
+  overflow: hidden;
+}
+
+.nx-bar {
+  display: block;
+  height: 100%;
+  background: var(--ardo-color-textLighter);
+  transition: width 600ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+.nx-bars tr[data-highlight="true"] .nx-bar:not(.is-browser),
+.nx-bar.is-script,
+.nx-ba-row.is-after .nx-bar {
+  background: var(--ardo-color-brand);
+}
+
+.nx-bars tr[data-highlight="true"] th {
+  color: var(--ardo-color-brand);
+}
+
+.nx-bars tr[data-muted="true"] th,
+.nx-bars tr[data-muted="true"] .nx-bar-value {
+  color: var(--ardo-color-textLight);
+}
+
+.nx-bars tr[data-muted="true"] .nx-bar {
+  background: repeating-linear-gradient(
+    45deg,
+    var(--ardo-color-textLighter) 0 6px,
+    var(--ardo-color-bgMute) 6px 12px
+  );
+}
+
+.nx-bar.is-browser {
+  background: var(--ardo-color-border);
+}
+
+.nx-bar-value {
+  min-width: 4.5rem;
+  color: var(--ardo-color-text);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.nx-split .nx-bar-value {
+  min-width: 12rem;
+}
+
+.nx-chart-note {
+  margin: 0.75rem 0 0;
+  color: var(--ardo-color-textLight);
+  font-size: 0.85rem;
+}
+
+.nx-beforeafter {
+  display: grid;
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nx-beforeafter li {
+  margin: 0;
+}
+
+.nx-ba-label {
+  margin: 0 0 0.3rem;
+  font-weight: 600;
+}
+
+.nx-ba-label code {
+  margin-left: 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.nx-ba-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.2rem;
+}
+
+.nx-ba-tag {
+  width: 3.2rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.78rem;
+}
+
+.nx-ba-row .nx-bar-value {
+  min-width: 11rem;
+}
+
+/* --- Page navigation ------------------------------------------------------- */
+
+.nx-next {
+  display: grid;
+  gap: 1rem;
+  margin-top: 2.5rem;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--ardo-color-divider);
+}
+
+.nx-next-primary {
+  display: grid;
+  gap: 0.2rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid var(--ardo-color-brand);
+  border-radius: var(--ardo-radius-lg);
+  color: var(--ardo-color-text);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.nx-next-primary:hover {
+  background: var(--ardo-color-brandSubtle);
+}
+
+.nx-next-kicker {
+  color: var(--ardo-color-brand);
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nx-next-list {
+  margin: 0;
+  padding-left: 1.25rem;
+  color: var(--ardo-color-textLight);
+  font-size: 0.9rem;
+}
+
+.nx-next-list [aria-current="page"] {
+  color: var(--ardo-color-text);
+  font-weight: 700;
+}
+
+/* --- Small screens and reduced motion ------------------------------------- */
+
+@container (max-width: 34rem) {
+  .nx-pipeline-detail,
+  .nx-race-grid,
+  .nx-lists-grid,
+  .nx-hostid-grid,
+  .nx-shadow-demo,
+  .nx-hydration-view {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .nx-pipeline-track {
+    grid-template-columns: 1fr;
+  }
+
+  .nx-pipeline-zones,
+  .nx-pipeline-rail {
+    display: none;
+  }
+
+  .nx-pipeline-detail,
+  .nx-race-grid,
+  .nx-lists-grid,
+  .nx-hostid-grid,
+  .nx-shadow-demo,
+  .nx-hydration-view,
+  .nx-hydration-steps {
+    grid-template-columns: 1fr;
+  }
+
+  .nx-bars th {
+    width: 6.5rem;
+  }
+
+  .nx-split .nx-bar-value,
+  .nx-ba-row .nx-bar-value {
+    min-width: 0;
+    white-space: normal;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-explainer *,
+  .nx-figure *,
+  .nx-term-tip {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+  }
+
+  .nx-pipeline-stage[data-active="true"] {
+    transform: none;
+  }
+
+  /* Keep the highlights as static states instead of flashes. */
+  .nx-tree-node.is-visited rect {
+    animation: none !important;
+    fill: var(--ardo-color-warningBg);
+    stroke: var(--ardo-color-warning);
+  }
+
+  .nx-tree-node.is-written rect {
+    animation: none !important;
+    fill: var(--ardo-color-brand);
+  }
+
+  .nx-list-row.is-rewritten {
+    animation: none !important;
+    border-color: var(--ardo-color-warning);
+  }
+
+  .nx-list-row.is-moved {
+    animation: none !important;
+    border-color: var(--ardo-color-brand);
+  }
+}
+
+/* Link from the homepage pipeline to the explainer section. */
+.naos-pipeline-more {
+  margin: 2rem 0 0;
+}
+
+.nx-takeaway-text > p {
+  margin: 0;
+}

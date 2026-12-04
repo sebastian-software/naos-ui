@@ -15,7 +15,7 @@ export default defineArdoConfig({
     repository: "https://github.com/sebastian-software/naos-ui",
     license: "Apache-2.0",
   },
-  sidebar: { sectionOrder: ["guide", "comparisons", "reference", "core-api"] },
+  sidebar: { sectionOrder: ["guide", "how-it-works", "comparisons", "reference", "core-api"] },
   markdown: { lineNumbers: true },
   api: {
     title: "Core authoring API",

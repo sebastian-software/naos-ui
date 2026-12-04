@@ -1,0 +1,107 @@
+---
+title: From TSX to the screen
+description: How Naos turns a component into native browser code, explained without framework jargon.
+order: 1
+---
+
+import {
+  Analogy,
+  Curious,
+  Figure,
+  Metric,
+  Metrics,
+  NextPages,
+  Pipeline,
+  Takeaway,
+  Term,
+} from "../../components/explainers"
+
+# From TSX to the screen
+
+<Takeaway>
+  Naos does the hard thinking once, on your machine, so every visitor's browser only has to do the
+  small part that actually changes.
+</Takeaway>
+
+Most UI frameworks ship a program to the browser that figures out, again and again, what the
+page should look like. Naos moves that work to build time. A compiler written in Rust reads
+your components once and writes plain browser code for them: native <Term means="A browser-native way to define your own HTML tags, like <naos-counter>, that work in any page and with any framework.">Custom Elements</Term>.
+What's left for the browser is a short list of exact instructions.
+
+<Analogy title="a recipe vs. a checklist">
+  A virtual DOM framework is like a cook who re-reads the whole recipe every time a guest asks for
+  more salt, then compares the new dish with the old one to see what changed. Naos hands the cook a
+  checklist instead: "when someone asks for salt, add salt here." Same result, far less reading.
+</Analogy>
+
+## Follow one click through Naos
+
+<Figure
+  label="The Naos pipeline from source code to the browser"
+  caption="Five steps, from the component you write to the one text change the visitor sees. The first three happen once when you build your app. The last two happen in the browser on every click. Use Play, or pick a step."
+>
+  <Pipeline />
+</Figure>
+
+The split is the whole idea. Steps 1 to 3 cost nothing for your visitors, because they run on
+your machine when you build. Steps 4 and 5 are as small as we can make them.
+
+## What makes it fast
+
+Each of these pages explains one technique, with a visual you can play with:
+
+- **[No virtual DOM](./surgical-updates):** Naos writes to the one place that changed, instead of
+  re-running and comparing the whole component.
+- **[Keyed lists](./keyed-lists):** when a list changes, only the rows that really moved get
+  moved, and each row keeps its own state.
+- **[Batching](./batching):** many changes to a child component turn into one update.
+- **[The kernel](./kernel):** the small shared runtime avoids work nobody sees, like making
+  objects it might never need.
+- **[Web Components](./web-components):** what the browser gives us for free, and how
+  server-rendered HTML becomes interactive without being rebuilt.
+- **[Measuring honestly](./measuring):** how we test all of this against other frameworks, and
+  what the numbers do and don't say.
+
+## Where this got us
+
+<Metrics>
+  <Metric value="2.2×" label="faster than before" detail="geomean of 34 benchmark operations" />
+  <Metric value="1.23×" label="vanilla JS time" detail="hand-written JavaScript is 1.00×" />
+  <Metric
+    value="1st"
+    label="of 8 frameworks in the table and to-do tests"
+    detail="Solid, Svelte, Vue Vapor, Lit, Preact, Vue, React"
+  />
+</Metrics>
+
+The details, the method and the caveats are on [Measuring honestly](./measuring).
+
+<Curious title="For the curious: what the compiler actually emits">
+
+The compiler output for a counter is an ordinary class. On mount it creates the DOM once. On
+update it checks which state changed and runs only the matching lines. Simplified:
+
+```js
+class CounterElement extends HTMLElement {
+  #mount() {
+    const button = document.createElement("button")
+    this.#text0 = document.createTextNode("")
+    button.append("Clicked ", this.#text0, " times")
+    this.#root.append(button)
+  }
+
+  #update(dirty) {
+    if (shouldUpdate(["count"], dirty)) {
+      this.#text0.data = String(count())
+    }
+  }
+}
+```
+
+There's no component function to call again and no tree to compare. See the
+[generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md)
+for the full shape.
+
+</Curious>
+
+<NextPages current="overview" />
