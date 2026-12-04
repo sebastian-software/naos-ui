@@ -246,6 +246,8 @@ struct CodeGenerator<'a> {
     uses_style_objects: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
+    uses_set_child_attr: bool,
+    uses_set_child_prop: bool,
     uses_list_reconciliation: bool,
     uses_list_event_listeners: bool,
     uses_row_refs: bool,
@@ -275,6 +277,8 @@ impl<'a> CodeGenerator<'a> {
             uses_style_objects: false,
             uses_motion_flip: false,
             uses_set_attr: false,
+            uses_set_child_attr: false,
+            uses_set_child_prop: false,
             uses_list_reconciliation: false,
             uses_list_event_listeners: false,
             uses_row_refs: false,
@@ -842,6 +846,12 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_set_attr {
             kernel_helpers.push("setAttr as __naosSetAttr");
+        }
+        if self.uses_set_child_attr {
+            kernel_helpers.push("setChildAttr as __naosSetChildAttr");
+        }
+        if self.uses_set_child_prop {
+            kernel_helpers.push("setChildProp as __naosSetChildProp");
         }
         if self.uses_spread_attributes {
             kernel_helpers.push("applySpreadAttributes as __naosApplySpreadAttributes");
@@ -2332,6 +2342,24 @@ impl<'a> CodeGenerator<'a> {
         })
     }
 
+    /// A compiler-known child component receives its props through
+    /// `setChildAttr()`: same attribute semantics as `setAttr()`, but an
+    /// upgraded Naos child skips unchanged values and flushes once per parent
+    /// update pass instead of once per attribute.
+    fn child_component_attribute_update(
+        &mut self,
+        target: &str,
+        target_key: &str,
+        name: &str,
+        expression: &str,
+    ) -> String {
+        self.uses_set_child_attr = true;
+        if name == "disabled" || name == "value" {
+            self.uses_set_child_prop = true;
+        }
+        dynamic_child_attribute_update(target, target_key, name, expression)
+    }
+
     fn push_list_row_update_line(&self, build: &mut ListRowBuild, expression: &str, line: String) {
         build.update_lines.push(ListRowUpdateLine {
             line,
@@ -2601,17 +2629,19 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
             AttributeValue::Expression(expression) => {
-                self.uses_set_attr = true;
-                self.push_list_row_update_line(
-                    build,
-                    expression,
-                    dynamic_attribute_update(
-                        &format!("{}.{variable}", build.record_variable),
+                let target = format!("{}.{variable}", build.record_variable);
+                let line = if is_component_element {
+                    self.child_component_attribute_update(
+                        &target,
                         variable,
                         &attribute_name,
                         expression,
-                    ),
-                );
+                    )
+                } else {
+                    self.uses_set_attr = true;
+                    dynamic_attribute_update(&target, variable, &attribute_name, expression)
+                };
+                self.push_list_row_update_line(build, expression, line);
             }
             AttributeValue::Element(_) => {
                 return Err(unsupported_at(
@@ -2836,21 +2866,28 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
             AttributeValue::Expression(expression) => {
-                self.uses_set_attr = true;
                 let dependencies = if follows_spread {
                     ReactiveDependencies::Unknown
                 } else {
                     self.dependencies_for_expression(expression)
                 };
-                self.push_update_line(
+                let line = if is_component_element {
+                    self.child_component_attribute_update(
+                        field_reference,
+                        field_name,
+                        &attribute_name,
+                        expression,
+                    )
+                } else {
+                    self.uses_set_attr = true;
                     dynamic_attribute_update(
                         field_reference,
                         field_name,
                         &attribute_name,
                         expression,
-                    ),
-                    dependencies,
-                );
+                    )
+                };
+                self.push_update_line(line, dependencies);
             }
             AttributeValue::Element(_) => {
                 return Err(unsupported_at(
@@ -4489,6 +4526,34 @@ fn dynamic_attribute_update(
     }
     format!(
         "const {value_variable} = {expression}; __naosSetAttr({target}, \"{name}\", {value_variable});"
+    )
+}
+
+/// Mirrors `dynamic_attribute_update()` for compiler-known child components.
+fn dynamic_child_attribute_update(
+    target: &str,
+    target_key: &str,
+    name: &str,
+    expression: &str,
+) -> String {
+    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    if name == "disabled" {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"disabled\", Boolean({value_variable})); __naosSetChildProp({target}, \"disabled\", Boolean({value_variable}));"
+        );
+    }
+    if name.starts_with("aria-") {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable}, false);"
+        );
+    }
+    if name == "value" {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}); __naosSetChildProp({target}, \"value\", {value_variable} == null || {value_variable} === false ? \"\" : String({value_variable}));"
+        );
+    }
+    format!(
+        "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable});"
     )
 }
 
