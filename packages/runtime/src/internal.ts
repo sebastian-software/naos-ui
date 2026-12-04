@@ -153,8 +153,10 @@ export type Kernel = {
   effectCleanups: Cleanup[]
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
-  /** Runtime-owned keyed row bindings, indexed by selector/key tokens. */
+  /** Runtime-owned keyed row bindings, indexed by selector and key. */
   keyedBindings: KeyedRegistry
+  /** Selector/key pairs whose row bindings run in the next flush. */
+  keyedPending?: unknown[]
   internals?: ElementInternals
 }
 
@@ -165,13 +167,10 @@ type StateAccessor<Value> = (() => Value) & {
 }
 
 const metadataKey = Symbol.for("naos.component.metadata")
-const keyedBindingsKey = Symbol("naos.keyed.bindings")
+type KeyedUpdate = () => void
 
-type KeyedRecord = {
-  [keyedBindingsKey]?: Map<string, string>
-}
-
-type KeyedRegistry = Map<string, Map<object, Map<string, () => void>>>
+/** Keyed-selector row bindings by selector name, then by key. */
+type KeyedRegistry = Map<string, Map<unknown, KeyedUpdate | KeyedUpdate[]>>
 
 let registrationWarningEmitted = false
 
@@ -1096,45 +1095,48 @@ function reconcileKeyedNodesByCursor(container: Node, nodes: readonly Node[]): v
   }
 }
 
-/** Registers an individual keyed-selector binding for a generated list row. */
+/**
+ * Registers one keyed-selector binding of a generated list row: `update` runs
+ * when the selector's source moves to or away from `key`. A row registers once
+ * and re-registers only when its key expression changes.
+ */
 export function registerKeyedBinding(
   kernel: Kernel,
   selector: string,
   key: unknown,
-  record: object & KeyedRecord,
-  bindingName: string,
-  update: () => void,
+  update: KeyedUpdate,
 ): void {
-  const token = keyedSelectorToken(selector, key)
-  const bindingsByName = (record[keyedBindingsKey] ??= new Map())
-  const previousToken = bindingsByName.get(bindingName)
-  if (previousToken && previousToken !== token) {
-    unregisterKeyedBindingToken(kernel, previousToken, record, bindingName)
-  }
-
-  const registry = keyedRegistry(kernel)
-  let records = registry.get(token)
-  if (!records) {
-    records = new Map()
-    registry.set(token, records)
-  }
-  let bindings = records.get(record)
+  const registry = kernel.keyedBindings
+  let bindings = registry.get(selector)
   if (!bindings) {
     bindings = new Map()
-    records.set(record, bindings)
+    registry.set(selector, bindings)
   }
-  bindings.set(bindingName, update)
-  bindingsByName.set(bindingName, token)
+  const entry = bindings.get(key)
+  if (entry === undefined) bindings.set(key, update)
+  else if (typeof entry === "function") bindings.set(key, [entry, update])
+  else entry.push(update)
 }
 
-/** Removes all keyed-selector registrations owned by a list row record. */
-export function unregisterKeyedBindings(kernel: Kernel, record: object & KeyedRecord): void {
-  const bindingsByName = record[keyedBindingsKey]
-  if (!bindingsByName) return
-  for (const [bindingName, token] of bindingsByName) {
-    unregisterKeyedBindingToken(kernel, token, record, bindingName)
+/** Removes a binding added by `registerKeyedBinding()`, for a disposed row or a changed key. */
+export function unregisterKeyedBinding(
+  kernel: Kernel,
+  selector: string,
+  key: unknown,
+  update: KeyedUpdate,
+): void {
+  const registry = kernel.keyedBindings
+  const bindings = registry.get(selector)
+  if (!bindings) return
+  const entry = bindings.get(key)
+  if (entry === update) {
+    bindings.delete(key)
+  } else if (Array.isArray(entry)) {
+    const index = entry.indexOf(update)
+    if (index >= 0) entry.splice(index, 1)
+    if (entry.length === 1) bindings.set(key, entry[0]!)
   }
-  bindingsByName.clear()
+  if (bindings.size === 0) registry.delete(selector)
 }
 
 /** Registers a Custom Element with Naos's package/version conflict guard. */
@@ -1323,44 +1325,23 @@ function markKeyedSelectorsDirty(
   if (Object.is(previousValue, nextValue)) return
   const selectors = kernel.spec.keyedSelectors?.[source]
   if (!selectors || kernel.keyedBindings.size === 0) return
+  const pending = (kernel.keyedPending ??= [])
   for (const selector of selectors) {
-    kernel.dirty.add(keyedSelectorToken(selector, previousValue))
-    kernel.dirty.add(keyedSelectorToken(selector, nextValue))
+    pending.push(selector, previousValue, selector, nextValue)
   }
 }
 
-function keyedSelectorToken(selector: string, key: unknown): string {
-  const type = key === null ? "null" : typeof key
-  return `@naos-ui:keyed:${selector}:${type}:${String(key)}`
-}
-
-function keyedRegistry(kernel: Kernel): KeyedRegistry {
-  return kernel.keyedBindings
-}
-
-function unregisterKeyedBindingToken(
-  kernel: Kernel,
-  token: string,
-  record: object,
-  bindingName: string,
-): void {
-  const records = keyedRegistry(kernel).get(token)
-  if (!records) return
-  const bindings = records.get(record)
-  if (!bindings) return
-  bindings.delete(bindingName)
-  if (bindings.size === 0) records.delete(record)
-  if (records.size === 0) keyedRegistry(kernel).delete(token)
-}
-
-function runKeyedBindings(kernel: Kernel, dirty: DirtySources): void {
-  if (dirty === null) return
-  const registry = keyedRegistry(kernel)
-  for (const source of dirty) {
-    const records = registry.get(source)
-    if (!records) continue
-    for (const bindings of Array.from(records.values())) {
-      for (const update of Array.from(bindings.values())) update()
-    }
+function runKeyedBindings(kernel: Kernel, _dirty: DirtySources): void {
+  // Selector changes queued before or during this flush. A full update has
+  // re-rendered every row already, but a change queued while rendering has not.
+  const pending = kernel.keyedPending
+  if (!pending || pending.length === 0) return
+  kernel.keyedPending = undefined
+  const registry = kernel.keyedBindings
+  for (let index = 0; index < pending.length; index += 2) {
+    const entry = registry.get(pending[index] as string)?.get(pending[index + 1])
+    if (entry === undefined) continue
+    if (typeof entry === "function") entry()
+    else for (const update of entry.slice()) update()
   }
 }

@@ -31,7 +31,7 @@ import {
   setAttr,
   shouldUpdate,
   stateAccessor,
-  unregisterKeyedBindings,
+  unregisterKeyedBinding,
 } from "./internal.js"
 
 class FakeElement extends EventTarget {
@@ -415,22 +415,58 @@ describe("shared runtime kernel", () => {
     instanceKernel.needsFullUpdate = false
     instanceKernel.state.selected = "a"
     const updates: string[] = []
-    const recordA = {}
-    const recordB = {}
-    registerKeyedBinding(instanceKernel, "isSelected", "a", recordA, "selected", () => {
+    const updateA = () => {
       updates.push("a")
-    })
-    registerKeyedBinding(instanceKernel, "isSelected", "b", recordB, "selected", () => {
+    }
+    const updateB = () => {
       updates.push("b")
-    })
+    }
+    const updateC = () => {
+      updates.push("c")
+    }
+    registerKeyedBinding(instanceKernel, "isSelected", "a", updateA)
+    registerKeyedBinding(instanceKernel, "isSelected", "b", updateB)
+    registerKeyedBinding(instanceKernel, "isSelected", "c", updateC)
 
     stateAccessor<string>(instanceKernel, "selected").set("b")
     flushSync(instanceKernel)
 
     expect(updates).toEqual(["a", "b"])
-    unregisterKeyedBindings(instanceKernel, recordA)
-    unregisterKeyedBindings(instanceKernel, recordB)
-    expect(instanceKernel.keyedBindings).toHaveLength(0)
+    expect(instanceKernel.keyedPending).toBeUndefined()
+    unregisterKeyedBinding(instanceKernel, "isSelected", "a", updateA)
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", updateB)
+    unregisterKeyedBinding(instanceKernel, "isSelected", "c", updateC)
+    expect(instanceKernel.keyedBindings.size).toBe(0)
+  })
+
+  it("keeps several keyed bindings per key and runs selector changes queued while rendering", () => {
+    const updates: string[] = []
+    const instanceKernel = kernel({
+      keyedSelectors: { selected: ["isSelected"] },
+      update: () => {
+        // A render that moves the selection queues its rows for the same flush.
+        if (instanceKernel.state.selected === "a") {
+          stateAccessor<string>(instanceKernel, "selected").set("b")
+        }
+      },
+    })
+    instanceKernel.mounted = true
+    instanceKernel.needsFullUpdate = true
+    instanceKernel.state.selected = "a"
+    const first = () => updates.push("b1")
+    const second = () => updates.push("b2")
+    registerKeyedBinding(instanceKernel, "isSelected", "b", first)
+    registerKeyedBinding(instanceKernel, "isSelected", "b", second)
+
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["b1", "b2"])
+
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", first)
+    stateAccessor<string>(instanceKernel, "selected").set("c")
+    flushSync(instanceKernel)
+    expect(updates).toEqual(["b1", "b2", "b2"])
+    unregisterKeyedBinding(instanceKernel, "isSelected", "b", second)
+    expect(instanceKernel.keyedBindings.size).toBe(0)
   })
 
   it("keeps host update scopes, queued tasks, and failures kernel-owned", async () => {
