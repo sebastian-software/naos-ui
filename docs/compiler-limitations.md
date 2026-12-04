@@ -113,6 +113,14 @@ containers, and keyed `.map()` list containers. Item-keyed lists reuse row
 nodes by key; index-keyed lists reuse row nodes by position and rebind item
 accessors on update.
 
+A list creates each row once, by cloning a prebuilt row prototype, and installs
+its event listeners at that point. A handler reads the row's current item and
+index when it runs. A later update re-evaluates the row's bindings and writes
+only the values that changed; a reorder moves only the rows that left their
+relative order, so swapping two rows moves two rows. A list that is the only
+child of a plain element (for example `<tbody>` holding a `<For>`) renders its
+rows directly into that element.
+
 `<For motion="flip">` is limited to item-keyed `<For>` lists. It uses a
 compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for

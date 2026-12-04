@@ -14,7 +14,7 @@ emits the helpers required by a component.
   exports `createNaosEvent` and `scheduleNaosUpdate`.
 - `@naos-ui/runtime/internal` is the compiler-facing kernel contract. It
   exports individually tree-shakeable functions such as `createKernel`,
-  `connect`, `listen`, `runEffect`, `reconcileKeyed`, `clx`,
+  `connect`, `listen`, `runEffect`, `reconcileKeyedNodes`, `clx`,
   `applyStyleValue`, `applySpreadAttributes`, and `lazySheet`. It is not an author-facing
   component API and carries no `HTMLElement` base class.
 

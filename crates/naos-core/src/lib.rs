@@ -1799,9 +1799,11 @@ mod tests {
         };
         let (before, after) = result
             .code
-            .split_once("__naosReconcileKeyed(this.")
+            .split_once("__naosReconcileKeyedNodes(this.")
             .expect("generated list reconciliation");
-        assert_eq!(before.matches("__naosCreateRowRef(this[").count(), 2);
+        // Row refs are created once per record and released for stale records
+        // before the reconciliation removes their rows.
+        assert_eq!(result.code.matches("__naosCreateRowRef(this[").count(), 2);
         assert_eq!(before.matches("Ref();").count(), 2);
         assert_contains(before, "if (__naosDirty_items || __naosDirty_selected) {");
         assert_contains(after, "Ref(isSelected(item.id) ? item.bind : undefined)");
@@ -2497,42 +2499,66 @@ mod tests {
 
         assert!(result.code.contains("#node1Records = new Map();"));
         assert!(result.code.contains("#node2Records = new Map();"));
-        assert!(result.code.contains("this.#node1Records.get(for1Key)"));
-        assert!(result.code.contains("this.#node2Records.get(for2Key)"));
-        assert!(
-            result
-                .code
-                .contains("const name = () => node2Record.value;")
+        assert!(result.code.contains("#node1Order = [];"));
+        assert_contains(&result.code, "const node1Previous = this.#node1Records;");
+        assert_contains(
+            &result.code,
+            "let node1Record = node1Previous.get(for1Key);",
         );
+        assert_contains(
+            &result.code,
+            "let node2Record = node2Previous.get(for2Key);",
+        );
+        assert_contains(&result.code, "node2Record.item = () => node2Record.value;");
+        assert_contains(&result.code, "const name = node2Record.item;");
         assert!(
             result.code.contains(
                 "__naosSetAttr(node2Record.for2Node0, \"value\", for2Node0_value_value);"
             )
         );
         assert!(result.code.contains("ListenerclickDispose: null"));
-        assert!(
-            result
-                .code
-                .contains("node1StaleRecord.for1Node0ListenerclickDispose?.();")
+        assert_contains(
+            &result.code,
+            "node1StaleRecord.for1Node0ListenerclickDispose();",
         );
-        assert!(result.code.contains(
-            "node1Record.for1Node0ListenerclickDispose = __naosListen(this[__naosKernel]"
-        ));
+        // The listener is installed once, when the record is created, and reads
+        // the row's current item and the latest list bindings.
+        let (_, create_method) = result
+            .code
+            .split_once("#node1CreateRecord(node1Value, node1Index) {")
+            .expect("generated row create method");
+        assert_eq!(result.code.matches("__naosListen(").count(), 1);
+        assert_contains(
+            create_method,
+            "node1Record.for1Node0ListenerclickDispose = __naosListen(this[__naosKernel]",
+        );
+        assert_contains(
+            create_method,
+            "const { rows, names } = this.#node1Bindings;",
+        );
+        assert_contains(create_method, "const row = node1Record.value;");
+        assert_contains(&result.code, "this.#node1Bindings = { rows, names };");
         assert!(result.code.contains("}, { capture: true });"));
-        assert!(
-            result
-                .code
-                .contains("reconcileKeyed as __naosReconcileKeyed")
+        // Retained rows are patched outside `#update`.
+        assert_contains(
+            &result.code,
+            "this.#node1PatchRecord(node1Record, row, node1Index);",
         );
-        assert!(
-            result
-                .code
-                .contains("__naosReconcileKeyed(this.#node1, node1Nodes);")
+        assert_contains(
+            &result.code,
+            "#node2PatchRecord(node2Record, node2Value, index) {",
         );
-        assert!(
-            result
-                .code
-                .contains("__naosReconcileKeyed(this.#node2, node2Nodes);")
+        assert_contains(
+            &result.code,
+            "reconcileKeyedNodes as __naosReconcileKeyedNodes",
+        );
+        assert_contains(
+            &result.code,
+            "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
+        );
+        assert_contains(
+            &result.code,
+            "__naosReconcileKeyedNodes(this.#node2, node2Nodes, this.#node2Order, node2Retained);",
         );
         assert!(!result.code.contains("this.#node1.replaceChildren("));
         assert!(!result.code.contains("this.#node2.replaceChildren("));
@@ -2575,16 +2601,190 @@ mod tests {
         assert!(result.code.contains(
             "node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());"
         ));
-        assert!(
-            result
-                .code
-                .contains("__naosReconcileKeyed(this.#node1, node1Nodes);")
+        assert_contains(
+            &result.code,
+            "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
         );
         assert!(
             result
                 .code
                 .contains("__naosFlipMovedElements(node1FlipRects);")
         );
+    }
+
+    #[test]
+    fn transform_component_module_should_render_a_sole_list_into_its_parent() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function RowTable() {
+              const rows = state([{ id: 1, label: "One" }]);
+              const selected = state(0);
+
+              return (
+                <table>
+                  <tbody>
+                    <For each={rows()}>
+                      {(row) => (
+                        <tr key={row.id} class={selected() === row.id ? "danger" : ""}>
+                          <td class="col-md-1">{row.id}</td>
+                          <td>{row.label}</td>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "row-table.wc.tsx")
+            .expect("row table should compile");
+
+        // `tbody > tr`, without a `display: contents` wrapper.
+        assert_contains(&result.code, "this.#node2 = node1;");
+        assert_contains(&result.code, "this.#node2 = this.#node1;");
+        assert_not_contains(&result.code, "data-naos-control");
+        assert_not_contains(&result.code, "requiredHydrationElement(\"node2\")");
+        // Rows clone one inert prototype that holds the static markup.
+        assert_contains(&result.code, "let __naosFor2Row;");
+        assert_contains(&result.code, "const document = __naosInertDocument();");
+        assert_contains(
+            &result.code,
+            "for2Node1.setAttribute(\"class\", \"col-md-1\");",
+        );
+        assert_contains(
+            &result.code,
+            "return document.importNode(__naosFor2Row, true);",
+        );
+        assert_contains(&result.code, "const for2Node1 = for2Node0.firstChild;");
+        // Retained rows write a value only when it changed.
+        assert_contains(&result.code, "if (for2Value0 !== node2Record.for2Value0) {");
+        assert_contains(&result.code, "node2Record.for2Text2.data = for2Value1;");
+
+        let dsd = render_declarative_shadow_dom_module(source, "row-table.wc.tsx", None)
+            .expect("row table should render");
+        assert!(
+            dsd.template_html
+                .contains("<tbody data-naos-node=\"node1\"></tbody>"),
+            "{}",
+            dsd.template_html
+        );
+        assert_not_contains(&dsd.template_html, "data-naos-control");
+    }
+
+    #[test]
+    fn transform_component_module_should_reapply_row_attributes_beside_a_spread() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function SpreadRows() {
+              const items = state([{ id: 1, attrs: { title: "spread" }, title: "explicit", label: "One" }]);
+
+              return (
+                <ul>
+                  <For each={items()}>
+                    {(item) => (
+                      <li key={item.id} {...item.attrs} title={item.title} data-label={item.label}>
+                        <span data-label={item.label}>{item.label}</span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "spread-rows.wc.tsx")
+            .expect("spread rows should compile");
+        let (_, patch) = result
+            .code
+            .split_once("#node1PatchRecord(")
+            .expect("generated row patch method");
+
+        // The spread rewrites or removes `title` on every update, so the
+        // explicit attribute after it is re-applied every time, not cached.
+        assert_contains(
+            patch,
+            "__naosSetAttr(node1Record.for1Node0, \"title\", for1Node0_title_value);",
+        );
+        assert_contains(
+            patch,
+            "__naosSetAttr(node1Record.for1Node0, \"data-label\", for1Node0_data_label_value);",
+        );
+        // An element without a spread still writes only changed values.
+        assert_contains(patch, "node1Record.for1Node1.setAttribute(\"data-label\", ");
+        assert_not_contains(patch, "__naosSetAttr(node1Record.for1Node1, \"data-label\"");
+    }
+
+    #[test]
+    fn transform_component_module_should_keep_the_list_wrapper_beside_siblings() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function TitledList() {
+              const items = state([{ id: 1, label: "One" }]);
+
+              return (
+                <ul>
+                  <li>Header</li>
+                  <For each={items()}>{(item) => <li key={item.id}>{item.label}</li>}</For>
+                </ul>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "titled-list.wc.tsx")
+            .expect("titled list should compile");
+
+        assert_contains(
+            &result.code,
+            "setAttribute(\"data-naos-control\", \"for\");",
+        );
+    }
+
+    #[test]
+    fn transform_component_module_should_keep_moved_components_alive_only_without_lifecycle() {
+        let plain = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Plain() {
+              const count = state(0);
+              return <button onClick={() => count.set(count() + 1)}>{count()}</button>;
+            }
+        "#;
+        let result = transform_component_module(plain, "plain.wc.tsx")
+            .expect("plain component should compile");
+        assert_contains(&result.code, "connectedMoveCallback() {}");
+
+        let with_signal = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Pending() {
+              const count = state(0);
+              return (
+                <button onClick={async (event, signal) => { if (!signal.aborted) count.set(1); }}>
+                  {count()}
+                </button>
+              );
+            }
+        "#;
+        let result = transform_component_module(with_signal, "pending.wc.tsx")
+            .expect("signal handler should compile");
+        assert_not_contains(&result.code, "connectedMoveCallback");
+
+        let with_effect = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Watcher() {
+              const count = state(0);
+              effect(() => { document.title = String(count()); });
+              return <p>{count()}</p>;
+            }
+        "#;
+        let result = transform_component_module(with_effect, "watcher.wc.tsx")
+            .expect("effect component should compile");
+        assert_not_contains(&result.code, "connectedMoveCallback");
     }
 
     #[test]
@@ -2632,22 +2832,33 @@ mod tests {
                 .code
                 .contains("selected: __naosStateAccessor(this[__naosKernel], \"selected\"),")
         );
-        assert!(
-            result
-                .code
-                .contains("__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", row.id,")
+        // Each keyed binding registers one closure per row when the row is
+        // created, and moves it only when the row's key expression changes.
+        assert_contains(&result.code, "node1Record.for1Binding0Key = row.id;");
+        assert_contains(
+            &result.code,
+            "__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", node1Record.for1Binding0Key, node1Record.for1Binding0);",
         );
-        assert_eq!(
-            result
-                .code
-                .matches("__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", row.id,")
-                .count(),
-            2
+        assert_contains(
+            &result.code,
+            "__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", node1Record.for1Binding1Key, node1Record.for1Binding1);",
         );
-        assert!(
-            result
-                .code
-                .contains("__naosUnregisterKeyedBindings(this[__naosKernel], node1StaleRecord);")
+        assert_contains(
+            &result.code,
+            "if (for1Binding0KeyNext !== node1Record.for1Binding0Key) {",
+        );
+        assert_contains(
+            &result.code,
+            "__naosUnregisterKeyedBinding(this[__naosKernel], \"isSelected\", node1StaleRecord.for1Binding0Key, node1StaleRecord.for1Binding0);",
+        );
+        assert_contains(
+            &result.code,
+            "registerKeyedBinding as __naosRegisterKeyedBinding, unregisterKeyedBinding as __naosUnregisterKeyedBinding",
+        );
+        // A keyed closure re-reads the bindings, so it never sees stale values.
+        assert_contains(
+            &result.code,
+            "node1Record.for1Binding0 = () => {\n      const { rows, selected, isSelected } = this.#createBindings();\n      const row = node1Record.value;",
         );
         assert!(result.code.contains("const row = node1Record.value;"));
         assert!(result.code.contains("if (__naosDirty_rows)"));
@@ -2694,11 +2905,17 @@ mod tests {
             "this.#node1.addEventListener(\"click\", (event) => {",
         );
         assert_contains(&result.code, "runEffect as __naosRunEffect");
-        assert_contains(&result.code, "reconcileKeyed as __naosReconcileKeyed");
+        assert_contains(
+            &result.code,
+            "reconcileKeyedNodes as __naosReconcileKeyedNodes",
+        );
+        assert_contains(&result.code, "inertDocument as __naosInertDocument");
         assert_contains(
             &result.code,
             "registerKeyedBinding as __naosRegisterKeyedBinding",
         );
+        assert_not_contains(&result.code, "function reconcileKeyedNodes");
+        assert_not_contains(&result.code, ".moveBefore(");
         assert_not_contains(&result.code, "#effectCleanups");
         assert_not_contains(&result.code, "#keyedBindingRegistry");
         assert_not_contains(&result.code, "#runKeyedBindings");
