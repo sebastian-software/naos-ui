@@ -3,8 +3,9 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, FormalParameters, Function,
-    IdentifierReference, VariableDeclarator,
+    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
+    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -236,6 +237,7 @@ struct CodeGenerator<'a> {
     list_record_fields: Vec<String>,
     spread_fields: Vec<String>,
     style_cache_fields: Vec<String>,
+    style_value_fields: Vec<String>,
     text_fields: Vec<String>,
     static_text_fields: Vec<(String, String)>,
     mount_lines: Vec<String>,
@@ -245,6 +247,9 @@ struct CodeGenerator<'a> {
     update_steps: Vec<UpdateStep>,
     uses_spread_attributes: bool,
     uses_style_objects: bool,
+    uses_style_props: bool,
+    /// Whether the element whose attributes are being emitted has a spread.
+    element_has_spread: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
     uses_list_reconciliation: bool,
@@ -266,6 +271,7 @@ impl<'a> CodeGenerator<'a> {
             list_record_fields: Vec::new(),
             spread_fields: Vec::new(),
             style_cache_fields: Vec::new(),
+            style_value_fields: Vec::new(),
             text_fields: Vec::new(),
             static_text_fields: Vec::new(),
             mount_lines: Vec::new(),
@@ -275,6 +281,8 @@ impl<'a> CodeGenerator<'a> {
             update_steps: Vec::new(),
             uses_spread_attributes: false,
             uses_style_objects: false,
+            uses_style_props: false,
+            element_has_spread: false,
             uses_motion_flip: false,
             uses_set_attr: false,
             uses_list_reconciliation: false,
@@ -494,6 +502,7 @@ impl<'a> CodeGenerator<'a> {
         if needs_hole {
             let field_reference = format!("this.#{field}");
             let mut follows_spread = false;
+            self.element_has_spread = has_spread_attribute(element);
             for attribute in &element.attributes {
                 if template_attribute_requires_hole(attribute)
                     || (follows_spread && !template_attribute_is_key(attribute))
@@ -848,6 +857,9 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_style_objects {
             kernel_helpers.push("applyStyleValue as __naosApplyStyleValue");
         }
+        if self.uses_style_props {
+            kernel_helpers.push("setStyleProp as __naosSetStyleProp");
+        }
         if !self.form_enhancement_lines.is_empty() {
             kernel_helpers.push("registerFormEnhancement as __naosRegisterFormEnhancement");
         }
@@ -1053,6 +1065,9 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.style_cache_fields {
             writeln!(code, "  #{field} = {{ styles: new Set(), raw: false }};")
                 .map_err(format_error)?;
+        }
+        for field in &self.style_value_fields {
+            writeln!(code, "  #{field} = null;").map_err(format_error)?;
         }
         for field in &self.text_fields {
             writeln!(code, "  #{field};").map_err(format_error)?;
@@ -1894,6 +1909,7 @@ impl<'a> CodeGenerator<'a> {
 
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
+        self.element_has_spread = has_spread_attribute(element);
         for attribute in &element.attributes {
             self.emit_attribute(
                 &variable,
@@ -2827,6 +2843,30 @@ impl<'a> CodeGenerator<'a> {
             let AttributeValue::Expression(expression) = value else {
                 return Err(unsupported_at("Unreachable style value shape.", span));
             };
+            // An object literal with static keys applies each property
+            // directly and writes only values that changed since the last pass.
+            if !self.element_has_spread
+                && let Some(entries) = static_style_object_entries(expression)
+            {
+                self.uses_style_props = true;
+                let mut values = Vec::new();
+                let mut writes = Vec::new();
+                for (index, (property, value)) in entries.iter().enumerate() {
+                    let local = format!("{field_name}_style{index}_value");
+                    let cache = format!("{field_name}Style{index}");
+                    self.style_value_fields.push(cache.clone());
+                    values.push(format!("{local} = ({value})"));
+                    writes.push(format!(
+                        "this.#{cache} = __naosSetStyleProp({field_reference}, \"{}\", {local}, this.#{cache});",
+                        escape_js_string(property)
+                    ));
+                }
+                self.push_update_line(
+                    format!("const {}; {}", values.join(", "), writes.join(" ")),
+                    self.dependencies_for_expression(expression),
+                );
+                return Ok(());
+            }
             // Braced style values dispatch at runtime: strings stay plain
             // attributes while objects apply per-property, which also covers
             // `--custom-property` names via style.setProperty().
@@ -2888,13 +2928,33 @@ impl<'a> CodeGenerator<'a> {
                 } else {
                     self.dependencies_for_expression(expression)
                 };
-                self.push_update_line(
-                    dynamic_attribute_update(
+                // A binding that reruns on every flush skips writes that
+                // would not change the attribute. The comparison reads the
+                // live DOM, so external edits are still overwritten as before.
+                // Spreads may rewrite the same attribute and component
+                // attributes feed child props, so both keep plain writes.
+                let line = if dependencies == ReactiveDependencies::Unknown
+                    && !self.element_has_spread
+                    && !is_component_element
+                {
+                    diffed_attribute_update(
                         field_reference,
                         field_name,
                         &attribute_name,
                         expression,
-                    ),
+                    )
+                } else {
+                    None
+                };
+                self.push_update_line(
+                    line.unwrap_or_else(|| {
+                        dynamic_attribute_update(
+                            field_reference,
+                            field_name,
+                            &attribute_name,
+                            expression,
+                        )
+                    }),
                     dependencies,
                 );
             }
@@ -2938,9 +2998,10 @@ impl<'a> CodeGenerator<'a> {
             self.static_text_fields.push((field, literal));
             return;
         }
+        let dependencies = self.dependencies_for_expression(&expression);
         self.push_update_line(
-            format!("this.#{field}.data = {expression};"),
-            self.dependencies_for_expression(&expression),
+            dynamic_text_update(&field, &expression, &dependencies),
+            dependencies,
         );
     }
 
@@ -2966,9 +3027,10 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
+        let dependencies = self.dependencies_for_expression(trimmed);
         self.push_update_line(
-            format!("this.#{field}.data = String({trimmed});"),
-            self.dependencies_for_expression(trimmed),
+            dynamic_text_update(&field, &format!("String({trimmed})"), &dependencies),
+            dependencies,
         );
         Ok(())
     }
@@ -4231,8 +4293,9 @@ fn control_flow_display(hidden: bool) -> &'static str {
 fn control_flow_visibility_update(field: &str, hidden_expression: &str) -> String {
     // An inline `display: contents` overrides the browser's default `[hidden]`
     // rule, so keep the semantic state and the effective display in sync.
+    // Branches whose visibility did not change are not written again.
     format!(
-        "this.#{field}.hidden = {hidden_expression}; this.#{field}.style.display = this.#{field}.hidden ? \"none\" : \"contents\";"
+        "if (this.#{field}.hidden !== ({hidden_expression})) {{ this.#{field}.hidden = {hidden_expression}; this.#{field}.style.display = this.#{field}.hidden ? \"none\" : \"contents\"; }}"
     )
 }
 
@@ -4651,6 +4714,48 @@ fn dynamic_attribute_update(
     )
 }
 
+/// Text update; a binding that reruns on every flush writes only changed text.
+fn dynamic_text_update(
+    field: &str,
+    expression: &str,
+    dependencies: &ReactiveDependencies,
+) -> String {
+    if *dependencies == ReactiveDependencies::Unknown {
+        return format!(
+            "const {field}_value = {expression}; if (this.#{field}.data !== {field}_value) this.#{field}.data = {field}_value;"
+        );
+    }
+    format!("this.#{field}.data = {expression};")
+}
+
+/// `setAttr` guarded by the attribute's current DOM value, for plain
+/// attributes without a live property counterpart.
+fn diffed_attribute_update(
+    target: &str,
+    target_key: &str,
+    name: &str,
+    expression: &str,
+) -> Option<String> {
+    if matches!(
+        name,
+        "disabled" | "value" | "checked" | "selected" | "indeterminate"
+    ) {
+        return None;
+    }
+    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    let (removed, remove_false) = if name.starts_with("aria-") {
+        (format!("{value_variable} == null"), ", false")
+    } else {
+        (
+            format!("{value_variable} == null || {value_variable} === false"),
+            "",
+        )
+    };
+    Some(format!(
+        "const {value_variable} = {expression}; if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});"
+    ))
+}
+
 fn template_backend_eligibility(module: &ComponentModule) -> CompilerResult<()> {
     if !module.form_controls.is_empty() {
         return template_backend_ineligible(
@@ -4829,6 +4934,51 @@ fn template_attribute_requires_hole(attribute: &TemplateAttribute) -> bool {
 
 fn template_attribute_is_key(attribute: &TemplateAttribute) -> bool {
     matches!(attribute, TemplateAttribute::Named { name, .. } if name == "key")
+}
+
+/// Splits `{ "--x": a, color: b }` into `(property, value source)` pairs when
+/// every key is static, unique and non-empty and there are no spreads,
+/// methods or accessors. Anything else keeps the generic runtime path.
+fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, expression, SourceType::tsx())
+        .parse_expression()
+        .ok()?;
+    let mut current = &parsed;
+    while let Expression::ParenthesizedExpression(inner) = current {
+        current = &inner.expression;
+    }
+    let Expression::ObjectExpression(object) = current else {
+        return None;
+    };
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.computed || property.method || property.kind != PropertyKind::Init {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+            PropertyKey::StringLiteral(value) => value.value.as_str(),
+            _ => return None,
+        };
+        if key.is_empty() || entries.iter().any(|(existing, _)| existing == key) {
+            return None;
+        }
+        let span = property.value.span();
+        let value = expression.get(span.start as usize..span.end as usize)?;
+        entries.push((key.to_owned(), value.to_owned()));
+    }
+    (!entries.is_empty()).then_some(entries)
+}
+
+fn has_spread_attribute(element: &TemplateElement) -> bool {
+    element
+        .attributes
+        .iter()
+        .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }))
 }
 
 /// JS string literal for text without expression chunks, if it is static.

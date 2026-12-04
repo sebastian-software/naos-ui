@@ -2981,6 +2981,63 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_skip_unchanged_writes_of_broad_bindings() {
+        let source = r#"
+            import { Show, state } from "@naos-ui/core";
+            import { describe } from "./describe.ts";
+
+            export function Status() {
+              const count = state(0);
+
+              return (
+                <section title={describe(count())} aria-label={describe(count())} data-count={count()}>
+                  {describe(count())}
+                  <input value={describe(count())} />
+                  <Show when={count() > 0}>
+                    <b>Positive</b>
+                  </Show>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "status.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let update = generated_update_method(&result.code);
+
+        // Helper calls cannot be classified, so these bindings run on every
+        // flush and compare against the live DOM before writing.
+        assert_contains(
+            update,
+            "const node0_title_value = describe(count()); if (this.#node0.getAttribute(\"title\") !== (node0_title_value == null || node0_title_value === false ? null : String(node0_title_value))) __naosSetAttr(this.#node0, \"title\", node0_title_value);",
+        );
+        assert_contains(
+            update,
+            "if (this.#node0.getAttribute(\"aria-label\") !== (node0_aria_label_value == null ? null : String(node0_aria_label_value))) __naosSetAttr(this.#node0, \"aria-label\", node0_aria_label_value, false);",
+        );
+        assert_contains(
+            update,
+            "const text0_value = String(describe(count())); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
+        );
+        // Known dependencies keep the direct write; live properties keep syncing.
+        assert_contains(
+            update,
+            "const node0_data_count_value = count(); __naosSetAttr(this.#node0, \"data-count\", node0_data_count_value);",
+        );
+        assert_contains(
+            update,
+            "__naosSetAttr(this.#node1, \"value\", node1_value_value); this.#node1.value =",
+        );
+        // Show branches are written only when their visibility flips.
+        assert_contains(
+            update,
+            "if (this.#node2Content.hidden !== (!node2When)) { this.#node2Content.hidden = !node2When; this.#node2Content.style.display = this.#node2Content.hidden ? \"none\" : \"contents\"; }",
+        );
+    }
+
+    #[test]
     fn transform_component_module_should_group_update_guards_by_dependency() {
         let source = r#"
             import { clx as cx, computed, state } from "@naos-ui/core";
@@ -3117,22 +3174,55 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(
-            result
-                .code
-                .contains("#node0StyleCache = { styles: new Set(), raw: false };")
+        // Static keys compile to one property write each, with the last
+        // applied value cached per property instead of a generic style cache.
+        assert_contains(&result.code, "#node0Style0 = null;");
+        assert_contains(&result.code, "#node0Style1 = null;");
+        assert_contains(
+            &result.code,
+            "const node0_style0_value = (String(level())), node0_style1_value = (level() > 0 ? \"1\" : false); this.#node0Style0 = __naosSetStyleProp(this.#node0, \"--meter-level\", node0_style0_value, this.#node0Style0); this.#node0Style1 = __naosSetStyleProp(this.#node0, \"opacity\", node0_style1_value, this.#node0Style1);",
         );
-        assert!(result.code.contains(
-            "__naosApplyStyleValue(this.#node0, this.#node0StyleCache, ({ \"--meter-level\": String(level()), opacity: level() > 0 ? \"1\" : false }));"
-        ));
-        assert!(
-            result
-                .code
-                .contains("applyStyleValue as __naosApplyStyleValue")
-        );
-        assert!(!result.code.contains("#applyStyleValue"));
+        assert_contains(&result.code, "setStyleProp as __naosSetStyleProp");
+        assert_not_contains(&result.code, "StyleCache");
+        assert_not_contains(&result.code, "applyStyleValue as");
         // Style objects alone must not import the full spread helper.
         assert!(!result.code.contains("applySpreadAttributes as"));
+    }
+
+    #[test]
+    fn transform_component_module_should_keep_dynamic_style_values_on_the_generic_path() {
+        let source = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Meter() {
+              const level = state(0);
+              const key = state("color");
+              const extra = state({});
+
+              return (
+                <section>
+                  <div style={level() > 0 ? "color: red" : { opacity: "0.5" }}></div>
+                  <div style={{ [key()]: "red" }}></div>
+                  <div style={{ ...extra(), color: "red" }}></div>
+                  <div style={{ color: "red", color: "blue" }}></div>
+                  <div {...extra()} style={{ color: "red" }}></div>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "meter.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        for node in ["node1", "node2", "node3", "node4", "node5"] {
+            assert_contains(
+                &result.code,
+                &format!("__naosApplyStyleValue(this.#{node}, this.#{node}StyleCache, ("),
+            );
+        }
+        assert_not_contains(&result.code, "__naosSetStyleProp");
     }
 
     #[test]
