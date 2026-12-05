@@ -4110,4 +4110,266 @@ mod tests {
             .expect("diagnostic should resolve a location");
         assert_eq!((loc.start_line, loc.start_column), (6, 5));
     }
+
+    #[test]
+    fn transform_component_module_should_lower_virtual_listbox_with_aria_and_structural_dirty() {
+        let source = r#"
+import { For, state } from "@naos-ui/core"
+
+export function VirtualList({ items = [] }: { items?: Array<{ id: string; label: string }> } = {}) {
+  const selected = state("")
+  const isSelected = (id: string) => selected() === id
+
+  return (
+    <ul role="listbox" part="list">
+      <For each={items} virtual={{ size: 32, overscan: 6, scroller: "self" }}>
+        {(item) => (
+          <li key={item.id} role="option" aria-selected={isSelected(item.id)}>
+            {item.label}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let transformed =
+            transform_component_module_with_package(source, "virtual-list.wc.tsx", &test_package())
+                .expect("virtual listbox should transform");
+        let js = &transformed.code;
+
+        assert!(js.contains("markStructuralDirty as __naosMarkStructuralDirty"));
+        assert!(js.contains("scheduleFlush as __naosScheduleFlush"));
+        assert!(js.contains("lifecycleSignal as __naosLifecycleSignal"));
+        assert!(js.contains("from \"@naos-ui/virtual\";"));
+        assert!(js.contains("__naosVirtualFixedLayout(32)"));
+        assert!(js.contains("scroller: \"self\""));
+        assert!(js.contains("overscan: 6"));
+        assert!(js.contains("#runConnectedCallbacks()"));
+        assert!(js.contains("\"#vlist:node1\""));
+        assert!(js.contains("setAttribute(\"aria-setsize\""));
+        assert!(js.contains("setAttribute(\"aria-posinset\""));
+        assert!(js.contains("__naosVirtualResolveFocusedChild"));
+        assert!(js.contains("__naosVirtualWatchPinnedFocusOut"));
+        assert!(js.contains("__naosRegisterKeyedBinding"));
+        // Components with virtual lists have connection-scoped observers and must not skip reconnect.
+        assert!(!js.contains("connectedMoveCallback() {}"));
+    }
+
+    #[test]
+    fn transform_component_module_should_generate_table_aria_rowcount_and_header_rowindex() {
+        let source = r#"
+import { For } from "@naos-ui/core"
+
+export function VirtualTable({ rows = [] }: { rows?: Array<{ id: string; name: string }> } = {}) {
+  return (
+    <table>
+      <thead>
+        <tr><th>Name</th></tr>
+      </thead>
+      <tbody>
+        <For each={rows} virtual={{ size: 40 }}>
+          {(row) => <tr key={row.id}><td>{row.name}</td></tr>}
+        </For>
+      </tbody>
+    </table>
+  )
+}
+"#;
+        let transformed = transform_component_module_with_package(
+            source,
+            "virtual-table.wc.tsx",
+            &test_package(),
+        )
+        .expect("virtual table should transform");
+        let js = &transformed.code;
+
+        assert!(js.contains(".setAttribute(\"aria-rowindex\", \"1\")"));
+        assert!(js.contains(".setAttribute(\"aria-rowcount\", String(1 + "));
+        assert!(js.contains(".setAttribute(\"aria-rowindex\", String(1 + "));
+        assert!(!js.contains("aria-setsize"));
+        assert!(!js.contains("aria-posinset"));
+    }
+
+    #[test]
+    fn transform_component_module_should_support_explicit_header_rows_and_respect_authored_aria() {
+        let slotted = r#"
+import { For } from "@naos-ui/core"
+
+export function SlottedTable({ rows = [] }: { rows?: Array<{ id: string; name: string }> } = {}) {
+  return (
+    <div role="grid">
+      <slot name="header" />
+      <div role="rowgroup">
+        <For each={rows} virtual={{ size: 40, headerRows: 2 }}>
+          {(row) => <div key={row.id} role="row">{row.name}</div>}
+        </For>
+      </div>
+    </div>
+  )
+}
+"#;
+        let transformed = transform_component_module_with_package(
+            slotted,
+            "slotted-table.wc.tsx",
+            &test_package(),
+        )
+        .expect("slotted grid with headerRows should transform");
+        assert!(
+            transformed
+                .code
+                .contains(".setAttribute(\"aria-rowcount\", String(2 + ")
+        );
+        assert!(
+            transformed
+                .code
+                .contains(".setAttribute(\"aria-rowindex\", String(2 + ")
+        );
+
+        let authored = r#"
+import { For } from "@naos-ui/core"
+
+export function CustomAriaList({ items = [] }: { items?: Array<{ id: string; label: string }> } = {}) {
+  return (
+    <ul role="listbox">
+      <For each={items} virtual={{ size: 32 }}>
+        {(item, index) => (
+          <li key={item.id} role="option" aria-posinset={index + 10}>
+            {item.label}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let transformed = transform_component_module_with_package(
+            authored,
+            "custom-aria.wc.tsx",
+            &test_package(),
+        )
+        .expect("custom aria list should transform");
+        // Generated aria-setsize stays, authored aria-posinset is not overwritten by virtual codegen.
+        assert!(transformed.code.contains("__vSetSize"));
+        assert!(!transformed.code.contains("__vPosInSet"));
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_invalid_virtual_usages() {
+        let cases = [
+            (
+                "dynamic options",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad({ opts }: { opts?: { size: number } } = {}) {
+  return <ul><For each={[]} virtual={opts}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "static options object literal",
+            ),
+            (
+                "motion flip combo",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} motion="flip" virtual={{ size: 32 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "combining `virtual` with `motion=\"flip\"`",
+            ),
+            (
+                "boolean virtual in phase 1",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "requires a static `size` option",
+            ),
+            (
+                "estimate in phase 1",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual={{ estimate: 32 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "planned for phase 2",
+            ),
+            (
+                "non-positive size",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual={{ size: 0 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "positive numeric literal",
+            ),
+            (
+                "unknown container role",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <div><For each={[]} virtual={{ size: 32 }}>{(x) => <div key={x}>{x}</div>}</For></div>
+}
+"#,
+                "Cannot determine ARIA list or grid semantics",
+            ),
+            (
+                "slotted grid without headerRows",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return (
+    <div role="grid">
+      <slot name="header" />
+      <div role="rowgroup">
+        <For each={[]} virtual={{ size: 32 }}>{(x) => <div key={x} role="row">{x}</div>}</For>
+      </div>
+    </div>
+  )
+}
+"#,
+                "pass `headerRows`",
+            ),
+            (
+                "scroller self with sibling",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return (
+    <ul role="listbox">
+      <li role="presentation">Header</li>
+      <For each={[]} virtual={{ size: 32, scroller: "self" }}>{(x) => <li key={x}>{x}</li>}</For>
+    </ul>
+  )
+}
+"#,
+                "sole child",
+            ),
+            (
+                "headerRows on non-table",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual={{ size: 32, headerRows: 1 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "only supported inside table or grid containers",
+            ),
+        ];
+
+        for (label, source, expected) in cases {
+            let error =
+                transform_component_module_with_package(source, "bad.wc.tsx", &test_package())
+                    .expect_err(&format!("{label} should be rejected"));
+            let message = error.to_string();
+            assert!(
+                message.contains(expected),
+                "expected `{label}` error to contain `{expected}`, got `{message}`"
+            );
+        }
+    }
 }

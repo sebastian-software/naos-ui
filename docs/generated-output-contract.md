@@ -40,6 +40,12 @@ The following generated behavior is user-facing for v0.1:
   running a disconnect/connect pair;
 - list row event handlers are installed once per row and read the row's
   current item and index when they run;
+- virtualized `<For virtual={{ size: ... }}>` lists render only the active
+  viewport window plus any persisted (focused or explicitly pinned) rows,
+  separated in normal flow by `aria-hidden="true"` spacer elements, and emit
+  logical `aria-setsize`/`aria-posinset` (for list containers) or
+  `aria-rowcount`/`aria-rowindex` (for table/grid containers) unless explicitly
+  authored;
 - explicit Declarative Shadow DOM prerendering emits host HTML with
   `<template shadowrootmode="open">`;
 - generated client classes reuse an existing declarative shadow root before
@@ -73,6 +79,8 @@ Generated implementation details are not semver-protected selectors:
   when it is that element's only child);
 - list row records, row prototypes, and the DOM operations a keyed
   reconciliation performs;
+- virtual list driver wiring, `data-naos-virtual-spacer` markers, and
+  `Symbol.for("naos.virtual")` internals;
 - the exact template HTML string and clone-hole paths used by the optional
   template DOM backend.
 

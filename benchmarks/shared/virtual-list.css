@@ -1,0 +1,58 @@
+:host {
+  display: block;
+  font-family: system-ui, -apple-system, sans-serif;
+}
+
+.vcontainer {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 12px;
+}
+
+.vactions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.vactions button {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+#vlist {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  height: 640px;
+  overflow-y: auto;
+  border: 1px solid #cbd5e1;
+  box-sizing: border-box;
+  position: relative;
+  scrollbar-gutter: stable;
+}
+
+#vlist li[role="option"] {
+  height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  border-bottom: 1px solid #f1f5f9;
+  font-size: 13px;
+  line-height: 32px;
+  white-space: nowrap;
+}
+
+#vlist li[role="option"] .vid {
+  width: 72px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+#vlist.cv-mode li[role="option"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
+}

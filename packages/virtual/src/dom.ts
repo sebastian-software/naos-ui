@@ -1,0 +1,132 @@
+import type { NaosVirtualScrollerTarget } from "./types.js"
+
+const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/
+
+function composedParent(node: Node): Node | null {
+  const parent = node.parentNode
+  if (parent && parent.nodeType === 11 && "host" in parent) {
+    return (parent as ShadowRoot).host
+  }
+  return parent
+}
+
+/**
+ * Resolves the scrollport for a list container. When `target === "parent"`,
+ * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
+ * to find the nearest scrolling ancestor.
+ */
+export function resolveScroller(
+  container: HTMLElement,
+  target: NaosVirtualScrollerTarget = "parent",
+): HTMLElement {
+  if (typeof target !== "string") return target
+  if (target === "self") return container
+
+  let node = composedParent(container)
+  while (node) {
+    if (node.nodeType === 1) {
+      const element = node as HTMLElement
+      if (typeof getComputedStyle === "function") {
+        const overflowY = getComputedStyle(element).overflowY
+        if (SCROLLABLE_OVERFLOW.test(overflowY)) return element
+      }
+    }
+    node = composedParent(node)
+  }
+
+  return container.parentElement ?? container
+}
+
+/**
+ * Returns the direct child row of `container` that currently contains focus.
+ *
+ * Uses `container.getRootNode().activeElement`, which automatically retargets
+ * focus from nested open AND closed Shadow Roots into `container`'s tree scope
+ * without piercing Shadow DOM.
+ */
+export function resolveFocusedChild(container: Element): Element | null {
+  const root = container.getRootNode() as Document | ShadowRoot
+  let active = root.activeElement
+  if (!active || active === container || !container.contains(active)) return null
+  while (active.parentElement && active.parentElement !== container) {
+    active = active.parentElement
+  }
+  return active.parentElement === container ? active : null
+}
+
+/**
+ * Watches a focused row pinned outside the active window and invokes `onLeave`
+ * once focus moves outside that row.
+ */
+export function watchPinnedFocusOut(
+  row: Element,
+  onLeave: () => void,
+  signal?: AbortSignal,
+): () => void {
+  let active = true
+  const stop = (): void => {
+    if (!active) return
+    active = false
+    row.removeEventListener("focusout", handleFocusOut)
+    signal?.removeEventListener("abort", stop)
+  }
+  const handleFocusOut = (event: Event): void => {
+    const related = (event as FocusEvent).relatedTarget as Node | null
+    if (related && row.contains(related)) return
+    stop()
+    onLeave()
+  }
+  row.addEventListener("focusout", handleFocusOut)
+  signal?.addEventListener("abort", stop, { once: true })
+  return stop
+}
+
+/**
+ * Creates or updates an `aria-hidden` flow spacer compatible with `<tbody>`,
+ * `<ul>`/`<ol>`, and generic containers.
+ */
+export function syncSpacer(
+  container: Element,
+  existing: HTMLElement | undefined,
+  size: number,
+): HTMLElement {
+  const tag = container.tagName
+  let spacer = existing
+  if (!spacer) {
+    if (tag === "TBODY" || tag === "TABLE") {
+      const tr = document.createElement("tr")
+      const td = document.createElement("td")
+      td.style.padding = "0"
+      td.style.border = "0"
+      tr.style.border = "0"
+      tr.append(td)
+      spacer = tr
+    } else if (tag === "UL" || tag === "OL") {
+      const li = document.createElement("li")
+      li.setAttribute("role", "presentation")
+      li.style.listStyle = "none"
+      li.style.padding = "0"
+      li.style.margin = "0"
+      li.style.border = "0"
+      spacer = li
+    } else {
+      const div = document.createElement("div")
+      div.style.padding = "0"
+      div.style.margin = "0"
+      div.style.border = "0"
+      spacer = div
+    }
+    spacer.setAttribute("aria-hidden", "true")
+    spacer.setAttribute("data-naos-virtual-spacer", "")
+    spacer.style.pointerEvents = "none"
+  }
+
+  const px = size > 0 ? `${size}px` : "0px"
+  if (spacer.tagName === "TR") {
+    const cell = spacer.firstElementChild as HTMLElement | null
+    if (cell) cell.style.height = px
+  } else {
+    spacer.style.blockSize = px
+  }
+  return spacer
+}

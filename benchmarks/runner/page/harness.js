@@ -1070,6 +1070,322 @@ export function installHarness(target) {
     }
   }
 
+  // ----------------------------------------------------------- virtual-list
+
+  const VLIST_ROW_HEIGHT = 32
+  const VLIST_VIEWPORT_HEIGHT = 640
+  const VLIST_WORDS = [
+    "alpha",
+    "bravo",
+    "charlie",
+    "delta",
+    "echo",
+    "foxtrot",
+    "golf",
+    "hotel",
+    "india",
+    "juliet",
+    "kilo",
+    "lima",
+    "mike",
+    "november",
+    "oscar",
+    "papa",
+  ]
+
+  function vlistExpectedLabel(id, updates) {
+    const base = `Row ${id} · ${VLIST_WORDS[(id - 1) % VLIST_WORDS.length]}`
+    return updates > 0 ? base + " !!!".repeat(updates) : base
+  }
+
+  function virtualListContext() {
+    const root = findRoot("#vlist")
+    if (!root) throw new Error("virtual-list root (#vlist) not found")
+    const list = () => root.querySelector("#vlist")
+    const button = (id) => root.querySelector(`#${id}`)
+
+    const verifyWindow = ({ total, step = 1, updates = 0, scrollTop = null }) => {
+      const container = list()
+      if (!container) return "missing #vlist"
+      const rendered = container.querySelectorAll('li[role="option"]')
+      if (total === 0) {
+        return rendered.length === 0 ? null : `expected 0 rows, found ${rendered.length}`
+      }
+
+      const effectiveScrollTop = scrollTop !== null ? scrollTop : container.scrollTop
+      const visStart = Math.max(0, Math.floor(effectiveScrollTop / VLIST_ROW_HEIGHT))
+      const visEnd = Math.min(
+        total,
+        Math.ceil((effectiveScrollTop + VLIST_VIEWPORT_HEIGHT) / VLIST_ROW_HEIGHT),
+      )
+
+      const isAllRowsDom = rendered.length === total
+      let byPos = null
+      if (!isAllRowsDom) {
+        byPos = new Map()
+        for (let i = 0; i < rendered.length; i += 1) {
+          const el = rendered[i]
+          const pos = Number(el.getAttribute("aria-posinset"))
+          if (byPos.has(pos)) return `duplicate aria-posinset ${pos}`
+          byPos.set(pos, el)
+        }
+        // Check spacer heights + rendered row heights sum to total * ROW_HEIGHT.
+        const spacers = container.querySelectorAll("[data-naos-virtual-spacer]")
+        let spacerSum = 0
+        for (let i = 0; i < spacers.length; i += 1) {
+          spacerSum += Number.parseFloat(spacers[i].style.blockSize) || 0
+        }
+        const expectedTotalPx = total * VLIST_ROW_HEIGHT
+        const actualSumPx = spacerSum + rendered.length * VLIST_ROW_HEIGHT
+        // Blink serializes CSSStyleDeclaration lengths with 6 significant digits
+        // (e.g. 3199136px -> 3199140px), so allow 6-sig-fig rounding error.
+        const tolerancePx = Math.max(1, Math.ceil(expectedTotalPx * 5e-6))
+        if (Math.abs(actualSumPx - expectedTotalPx) > tolerancePx) {
+          return `spacer+row sum ${actualSumPx}px !== expected ${expectedTotalPx}px`
+        }
+      }
+
+      const expectedSetSize = String(total)
+      for (let logical = visStart; logical < visEnd; logical += 1) {
+        const el = isAllRowsDom ? rendered[logical] : byPos.get(logical + 1)
+        if (!el) return `missing visible row at logical index ${logical} (pos ${logical + 1})`
+        if (el.getAttribute("aria-setsize") !== expectedSetSize) {
+          return `row ${logical}: aria-setsize ${el.getAttribute("aria-setsize")} !== ${expectedSetSize}`
+        }
+        if (el.getAttribute("aria-posinset") !== String(logical + 1)) {
+          return `row ${logical}: aria-posinset ${el.getAttribute("aria-posinset")} !== ${logical + 1}`
+        }
+        const expectedId = logical * step + 1
+        const actualId = el.querySelector(".vid")?.textContent ?? ""
+        if (actualId !== String(expectedId)) {
+          return `row ${logical}: id "${actualId}" !== "${expectedId}"`
+        }
+        const expectedLabel = vlistExpectedLabel(expectedId, logical % 10 === 0 ? updates : 0)
+        const actualLabel = el.querySelector(".vlabel")?.textContent ?? ""
+        if (actualLabel !== expectedLabel) {
+          return `row ${logical}: label "${actualLabel}" !== "${expectedLabel}"`
+        }
+      }
+      return null
+    }
+
+    const check = (spec) => () => verifyWindow(spec)
+    return { button, check, list, verifyWindow }
+  }
+
+  function virtualListBench() {
+    return {
+      ready: () => Boolean(findRoot("#vlist")),
+      ops: {
+        create10k: {
+          label: "create 10,000 rows",
+          throttle: 1,
+          async setup() {
+            const context = virtualListContext()
+            for (let i = 0; i < 2; i += 1) {
+              await step(
+                () => context.button("create10k").click(),
+                context.check({ total: 10_000 }),
+              )
+              await step(() => context.button("clear").click(), context.check({ total: 0 }))
+            }
+            return { context, target: context.button("create10k") }
+          },
+          run: ({ target }) => target.click(),
+          verify: ({ context }) => context.verifyWindow({ total: 10_000 }),
+        },
+        create100k: {
+          label: "create 100,000 rows",
+          throttle: 1,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            await step(() => context.button("clear").click(), context.check({ total: 0 }))
+            return { context, target: context.button("create100k") }
+          },
+          run: ({ target }) => target.click(),
+          verify: ({ context }) => context.verifyWindow({ total: 100_000 }),
+        },
+        create1m: {
+          label: "create 1,000,000 rows",
+          throttle: 1,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create1m").click(),
+              context.check({ total: 1_000_000 }),
+            )
+            await step(() => context.button("clear").click(), context.check({ total: 0 }))
+            return { context, target: context.button("create1m") }
+          },
+          run: ({ target }) => target.click(),
+          verify: ({ context }) => context.verifyWindow({ total: 1_000_000 }),
+        },
+        scrollPage: {
+          label: "scroll by one page (100k rows)",
+          throttle: 4,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            const scroller = context.list()
+            for (let i = 1; i <= 2; i += 1) {
+              const targetTop = i * VLIST_VIEWPORT_HEIGHT
+              await step(
+                () => {
+                  scroller.scrollTop = targetTop
+                },
+                context.check({ total: 100_000, scrollTop: targetTop }),
+              )
+            }
+            await step(
+              () => {
+                scroller.scrollTop = 0
+              },
+              context.check({ total: 100_000, scrollTop: 0 }),
+            )
+            return { context, scroller }
+          },
+          reps: 5,
+          run: ({ scroller }, rep) => {
+            scroller.scrollTop = (rep + 1) * VLIST_VIEWPORT_HEIGHT
+          },
+          verify: ({ context }, rep) =>
+            context.verifyWindow({
+              total: 100_000,
+              scrollTop: (rep + 1) * VLIST_VIEWPORT_HEIGHT,
+            }),
+        },
+        flingEnd: {
+          label: "fling to end (100k rows)",
+          throttle: 4,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            const scroller = context.list()
+            const endTop = 100_000 * VLIST_ROW_HEIGHT - VLIST_VIEWPORT_HEIGHT
+            await step(
+              () => {
+                scroller.scrollTop = endTop
+              },
+              context.check({ total: 100_000, scrollTop: endTop }),
+            )
+            await step(
+              () => {
+                scroller.scrollTop = 0
+              },
+              context.check({ total: 100_000, scrollTop: 0 }),
+            )
+            return { context, endTop, scroller }
+          },
+          reps: 3,
+          between: async ({ context, scroller }) => {
+            await step(
+              () => {
+                scroller.scrollTop = 0
+              },
+              context.check({ total: 100_000, scrollTop: 0 }),
+            )
+          },
+          run: ({ endTop, scroller }) => {
+            scroller.scrollTop = endTop
+          },
+          verify: ({ context, endTop }) =>
+            context.verifyWindow({ total: 100_000, scrollTop: endTop }),
+        },
+        jumpMiddle: {
+          label: "jump to index 50,000 (100k rows)",
+          throttle: 4,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            const scroller = context.list()
+            const midTop = 50_000 * VLIST_ROW_HEIGHT
+            await step(
+              () => {
+                scroller.scrollTop = midTop
+              },
+              context.check({ total: 100_000, scrollTop: midTop }),
+            )
+            await step(
+              () => {
+                scroller.scrollTop = 0
+              },
+              context.check({ total: 100_000, scrollTop: 0 }),
+            )
+            return { context, midTop, scroller }
+          },
+          reps: 3,
+          between: async ({ context, scroller }) => {
+            await step(
+              () => {
+                scroller.scrollTop = 0
+              },
+              context.check({ total: 100_000, scrollTop: 0 }),
+            )
+          },
+          run: ({ midTop, scroller }) => {
+            scroller.scrollTop = midTop
+          },
+          verify: ({ context, midTop }) =>
+            context.verifyWindow({ total: 100_000, scrollTop: midTop }),
+        },
+        filter10pct: {
+          label: "filter 100k rows to 10%",
+          throttle: 4,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            await step(
+              () => context.button("filter10").click(),
+              context.check({ total: 10_000, step: 10 }),
+            )
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            return { context, target: context.button("filter10") }
+          },
+          run: ({ target }) => target.click(),
+          verify: ({ context }) => context.verifyWindow({ total: 10_000, step: 10 }),
+        },
+        update10th: {
+          label: "update every 10th row of 100k",
+          throttle: 4,
+          async setup() {
+            const context = virtualListContext()
+            await step(
+              () => context.button("create100k").click(),
+              context.check({ total: 100_000 }),
+            )
+            await step(
+              () => context.button("update10").click(),
+              context.check({ total: 100_000, updates: 1 }),
+            )
+            return { context, target: context.button("update10") }
+          },
+          reps: 5,
+          run: ({ target }) => target.click(),
+          verify: ({ context }, rep) => context.verifyWindow({ total: 100_000, updates: 2 + rep }),
+        },
+      },
+    }
+  }
+
   // ----------------------------------------------------------------- public
 
   const benches = {
@@ -1078,6 +1394,7 @@ export function installHarness(target) {
     todomvc: todoBench(),
     components: componentsBench(),
     bindings: bindingsBench(),
+    "virtual-list": virtualListBench(),
   }
 
   function operation(bench, op) {

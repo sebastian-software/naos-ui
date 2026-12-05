@@ -14,7 +14,7 @@ import { buildStaticApp } from "../../runner/vite-build.mjs"
 import { writeBindingsSource } from "./bindings/generate.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-const benches = ["table", "table-components", "todomvc", "components", "bindings"]
+const benches = ["table", "table-components", "todomvc", "components", "bindings", "virtual-list"]
 
 export async function build({ outDir, minify }) {
   await writeBindingsSource()

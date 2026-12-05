@@ -79,7 +79,7 @@ if (!options["skip-deps"]) {
   // Order matters: the native binding first, then the packages that the Vite
   // plugin and the generated code import from their dist/ output.
   pnpm(["-w", "build:native"])
-  for (const name of ["core", "runtime", "compiler", "vite"]) {
+  for (const name of ["core", "runtime", "virtual", "compiler", "vite"]) {
     pnpm(["--filter", `@naos-ui/${name}`, "build"])
   }
 }

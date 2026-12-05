@@ -141,6 +141,8 @@ export type Kernel = {
   mounted: boolean
   dirty: Set<string>
   needsFullUpdate: boolean
+  /** True while every pending dirty source since the last flush is structural-only. */
+  structuralOnly?: boolean
   flushScheduled: boolean
   /** The microtask callback of `scheduleFlush()`, created once per instance. */
   flushTask?: () => void
@@ -470,13 +472,26 @@ export function disconnect(kernel: Kernel): void {
 /** Marks a compiler source as dirty and invalidates computed values. */
 export function markDirty(kernel: Kernel, source: string): void {
   kernel.dirty.add(source)
+  kernel.structuralOnly = false
   kernel.computed?.clear()
+}
+
+/**
+ * Marks a structural source (such as a virtual list window change) dirty
+ * without invalidating authored `computed()` caches.
+ */
+export function markStructuralDirty(kernel: Kernel, source: string): void {
+  if (kernel.dirty.size === 0 && !kernel.needsFullUpdate && kernel.structuralOnly !== false) {
+    kernel.structuralOnly = true
+  }
+  kernel.dirty.add(source)
 }
 
 /** Forces the next update pass to visit every generated binding. */
 export function markAllDirty(kernel: Kernel): void {
   kernel.needsFullUpdate = true
   kernel.dirty.clear()
+  kernel.structuralOnly = false
   kernel.computed?.clear()
 }
 
@@ -510,8 +525,10 @@ export function flush(kernel: Kernel): void {
   if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
+    const structuralOnly = kernel.structuralOnly === true && !kernel.needsFullUpdate
+    kernel.structuralOnly = undefined
     const dirty = consumeDirtySources(kernel)
-    kernel.computed?.clear()
+    if (!structuralOnly) kernel.computed?.clear()
     runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
     if (kernel.effectsConnected) {

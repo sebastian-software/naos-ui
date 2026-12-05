@@ -9,6 +9,7 @@ export const frameworkPublicEntryPoints = Object.freeze([
   "packages/data-convex/src/index.ts",
   "packages/motion/src/index.ts",
   "packages/router/src/index.ts",
+  "packages/virtual/src/index.ts",
 ])
 
 const publicTypePattern = /^export\s+(type|interface|class|enum)\s+([A-Za-z_$][\w$]*)/gm

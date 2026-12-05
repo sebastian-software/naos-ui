@@ -16,6 +16,7 @@
   "dependencies": {
     "@naos-ui/core": "workspace:^",
     "@naos-ui/runtime": "workspace:^",
+    "@naos-ui/virtual": "workspace:^",
     "@naos-ui/vite": "workspace:^"
   },
   "devDependencies": {
@@ -26,6 +27,7 @@
     "@solidjs/vite-plugin": "^3.0.1",
     "@solidjs/web": "^2.0.4",
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@tanstack/virtual-core": "^3.13.0",
     "@vitejs/plugin-vue": "^6.1.1",
     "blockdom": "^0.9.29",
     "ivi": "5.1.0",
