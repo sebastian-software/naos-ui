@@ -24,6 +24,7 @@ Browse the [core authoring API](/core-api/) for import paths, type definitions a
 | `formControl()` | Experimental | Native form submission, constraint validation, reset and browser state restoration. |
 | `formControlKey` | Experimental | Symbol for the generated form handle with native internals and synchronous form updates. |
 | `Show` | Public | Static conditional rendering primitive. |
+| `For` | Public | Keyed list rendering with optional `motion="flip"` and `virtual` windowing (`VirtualOptions`, `VirtualRange`). |
 | `ComponentOptions` | Public | Component styles, explicit registration and shadow focus delegation. |
 
 ## `@naos-ui/runtime`
@@ -90,9 +91,9 @@ The package uses native elements and Vercel UI SDK behaviors behind the Naos cus
 | `<naos-radio-group>` | `<naos-radio>` | `naos-change` | Form-associated radio collection with roving focus. |
 | `<naos-segmented-control>` | `<naos-segmented-item>` | `naos-change` | Single-selection segmented control. |
 | `<naos-toggle-group>` | `<naos-toggle-item>` | `naos-change` | Single or multiple toggle collection. |
-| `<naos-select>` | `<naos-select-item>` | `naos-change`, `naos-open-change` | Single-selection popup with typeahead and form integration. |
-| `<naos-combobox>` | `<naos-combobox-item>` | `naos-change`, `naos-input`, `naos-open-change` | Autocomplete combobox with popup items and form integration. |
-| `<naos-listbox>` | `<naos-listbox-item>` | `naos-change`, `naos-highlight-change` | Selection listbox with typeahead, disabled items, and form integration. |
+| `<naos-select>` | `<naos-select-item>` | `naos-change`, `naos-open-change`, `naos-load-more` | Single-selection popup with typeahead, form integration, and opt-in virtual `items` / `renderItem` mode. |
+| `<naos-combobox>` | `<naos-combobox-item>` | `naos-change`, `naos-input`, `naos-open-change`, `naos-load-more` | Autocomplete combobox with form integration, client/server `filter`, and opt-in virtual `items` / `renderItem` mode. |
+| `<naos-listbox>` | `<naos-listbox-item>` | `naos-change`, `naos-highlight-change`, `naos-load-more` | Selection listbox with typeahead, disabled items, form integration, and opt-in virtual `items` / `renderItem` mode. |
 
 ### Overlays And Disclosure
 
@@ -120,6 +121,28 @@ Each component exposes stable `part` names, `data-*` state attributes, and
 `--naos-*` CSS custom properties for styling. Declarative Shadow DOM output is
 covered by the package demo build, but the components are not marked stable
 until broader validation and documentation coverage are complete.
+
+## `@naos-ui/data`
+
+Optional backend-neutral data resource layer for Custom Element applications.
+
+| Export | Stability | Notes |
+| --- | --- | --- |
+| `fetchResource()` | Experimental | Pull-based resource with cache, deduplication, retry, `AbortSignal`, `refetch()`, and `mutate()`. |
+| `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `dedupeBy`, `debounce`, `reset()`). |
+| `subscriptionResource()` | Experimental | Push-based resource for WebSockets and live backend adapters. |
+| `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource` or `NaosPaginatedResource` with automatic cleanup. |
+
+## `@naos-ui/virtual`
+
+Tree-shakeable windowing engine backing `<For virtual>` and data-backed collection primitives.
+
+| Export | Stability | Notes |
+| --- | --- | --- |
+| `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.0 kB` min+gz with `containerDriver`). |
+| `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and `shiftNext()`. |
+| `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
+| `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
 
 ## `@naos-ui/compiler`
 
