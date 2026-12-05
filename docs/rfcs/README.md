@@ -18,3 +18,4 @@ sets, and phased execution plans.
 * [RFC 0009: Shared Runtime Kernel for Generated Components](0009-shared-runtime-kernel.md)
 * [RFC 0010: Migrate Naos Primitives to Vercel UI SDK](0010-ui-sdk-primitives-migration.md)
 * [RFC 0011: List Virtualization](0011-list-virtualization.md)
+* [RFC 0012: Data-Backed Collections and Async Paging](0012-data-backed-collections-and-async-paging.md)
