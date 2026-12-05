@@ -16,6 +16,7 @@
   "dependencies": {
     "@naos-ui/actions": "workspace:^",
     "@naos-ui/core": "workspace:^",
+    "@naos-ui/data": "workspace:^",
     "@naos-ui/motion": "workspace:^",
     "@naos-ui/primitives": "workspace:^",
     "@naos-ui/router": "workspace:^",

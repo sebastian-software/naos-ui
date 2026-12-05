@@ -117,6 +117,9 @@ importers:
       '@naos-ui/core':
         specifier: workspace:^
         version: link:../../packages/core
+      '@naos-ui/data':
+        specifier: workspace:^
+        version: link:../../packages/data
       '@naos-ui/motion':
         specifier: workspace:^
         version: link:../../packages/motion
