@@ -1,6 +1,6 @@
 # RFC 0012: Data-Backed Collections and Async Paging (RFC 0011 Phase 3)
 
-Status: Accepted
+Status: Implemented (#261, #262, #263)
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)

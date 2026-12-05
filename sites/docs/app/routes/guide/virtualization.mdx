@@ -1,0 +1,275 @@
+---
+title: List Virtualization & Async Paging
+description: Virtualize large lists, wire cursor-based async paging with @naos-ui/data, and drive data-backed listbox, select, and combobox primitives.
+order: 6
+---
+
+# List Virtualization & Async Paging
+
+Naos virtualizes large lists without a third-party adapter by combining three
+explicit layers:
+
+1. **`<For virtual>` + `@naos-ui/virtual`**: compiler-generated DOM windowing
+   and ARIA position attributes for arbitrary keyed lists.
+2. **`onRangeChange` + `@naos-ui/data`**: explicit cursor-based pagination via
+   `paginatedResource()` and `bindResource()`, keeping network logic completely
+   outside the virtualizer.
+3. **Data-backed `@naos-ui/primitives`**: opt-in `items`, `virtual`, `filter`,
+   `renderItem`, and `naos-load-more` support on `<naos-listbox>`,
+   `<naos-select>`, and `<naos-combobox>`.
+
+## Fixed And Measured Lists
+
+Pass `virtual` on `<For>` to mount only the items near the viewport. The
+compiler emits the matching `@naos-ui/virtual` engine call and automatically
+writes `aria-setsize` / `aria-posinset` (or `aria-rowcount` / `aria-rowindex`
+inside `role="grid"` / `<table>` containers).
+
+```tsx
+import { For, state } from "@naos-ui/core"
+
+export function LogViewer() {
+  const rows = state(
+    Array.from({ length: 100_000 }, (_, i) => ({ id: i, text: `Row #${i + 1}` })),
+  )
+
+  return (
+    <ul role="listbox" aria-label="Log entries">
+      <For each={rows()} virtual={{ size: 36, overscan: 6, scroller: "self" }}>
+        {(row) => (
+          <li key={row.id} role="option">
+            {row.text}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+```
+
+Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
+`estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
+sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz):
+
+| Option | Values | Purpose |
+| --- | --- | --- |
+| `size` | `number` | Fixed block size in pixels (selects the lightweight `fixedLayout`). |
+| `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
+| `overscan` | `number` | Extra rows mounted before and after the visible viewport. |
+| `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
+| `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
+| `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
+| `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever `{ start, end, count }` changes. |
+
+### Imperative Scroll & Prepend Handle
+
+The scroll container exposes a compiler-owned handle under
+`Symbol.for("naos.virtual")` for jumping to an index, prepending without visual
+scroll jump, or reading the current mounted window synchronously:
+
+```ts
+const handle = host().root.querySelector("ul")?.[Symbol.for("naos.virtual")]
+handle?.scrollToIndex(50_000, { align: "center" })
+
+// Before prepending older messages to a measured list:
+handle?.shiftNext()
+messages.update((prev) => [...olderBatch, ...prev])
+
+// Current window: { start, end, count }
+const visible = handle?.range()
+```
+
+## Async Cursor Paging With `@naos-ui/data`
+
+`@naos-ui/virtual` never fetches data itself. Instead, `<For virtual>` reports
+the visible window through `onRangeChange`, and `paginatedResource()` in
+`@naos-ui/data` owns cursors, deduplication, `AbortSignal`, retry, and debounced
+query changes.
+
+```tsx
+import { For, effect, state } from "@naos-ui/core"
+import { bindResource, paginatedResource } from "@naos-ui/data"
+
+type EventRow = { id: string; title: string }
+
+const feed = paginatedResource<EventRow, [string, string]>(
+  ["events", "releases"],
+  async ([, topic], { cursor, direction, signal }) => {
+    const url = `/api/events?topic=${encodeURIComponent(topic)}&cursor=${cursor ?? ""}&dir=${direction}`
+    const response = await fetch(url, { signal })
+    return response.json() as Promise<{
+      items: EventRow[]
+      nextCursor?: string | null
+      prevCursor?: string | null
+    }>
+  },
+  { dedupeBy: (item) => item.id, debounce: 150 },
+)
+
+export function EventFeed() {
+  const items = state<readonly EventRow[]>([])
+  const hasMore = state(false)
+  const loadingMore = state(false)
+
+  effect(() =>
+    bindResource(feed, (snapshot) => {
+      items.set(snapshot.items)
+      hasMore.set(snapshot.hasMore)
+      loadingMore.set(snapshot.loadingMore)
+    }),
+  )
+
+  return (
+    <ul>
+      <For
+        each={items()}
+        virtual={{
+          size: 40,
+          overscan: 6,
+          scroller: "self",
+          onRangeChange: ({ end, count }) => {
+            if (hasMore() && !loadingMore() && count - end <= 12) {
+              void feed.loadMore()
+            }
+          },
+        }}
+      >
+        {(item) => <li key={item.id}>{item.title}</li>}
+      </For>
+    </ul>
+  )
+}
+```
+
+For bidirectional feeds (such as chat history), pair `handle?.shiftNext()` with
+`feed.loadPrevious()` when `start <= threshold` and `snapshot.hasPrevious` is
+`true`.
+
+## Data-Backed Collection Primitives
+
+`<naos-listbox>`, `<naos-select>`, and `<naos-combobox>` support two explicit
+modes:
+
+* **Slotted Light DOM mode** (`<naos-select-item>`, `<naos-combobox-item>`,
+  `<naos-listbox-item>`) for small static lists.
+* **Data-backed mode** (`items` + optional `virtual`) for thousands of options
+  or server-paged search results. Keyboard navigation, typeahead, filtering,
+  and same-root `aria-activedescendant` run over the data array so unmounted
+  options never need DOM nodes.
+
+### Props And Events
+
+| Member | Applies to | Purpose |
+| --- | --- | --- |
+| `items` | `listbox`, `select`, `combobox` | `readonly NaosCollectionItem[]` (`{ value, label, description?, disabled? }`). |
+| `virtual` | `listbox`, `select`, `combobox` | `true \| { size?: number; overscan?: number }` to window option DOM nodes. |
+| `loading` | `listbox`, `select`, `combobox` | Sets `aria-busy="true"` and renders a `"Loading…"` status row. |
+| `hasMore` | `listbox`, `select`, `combobox` | Enables `naos-load-more` near the end of the scrolled window or via keyboard `End`. |
+| `selectedLabel` | `select`, `combobox` | Fallback label when the selected value is outside the currently loaded page. |
+| `filter` | `combobox` | `"contains"` (default), `"startsWith"`, custom `(item, query) => boolean \| number`, or `false` for server-side filtering. |
+| `renderItem` | `listbox`, `select`, `combobox` | Optional `(item) => Node \| string` for custom inner option content. |
+| `naos-load-more` | `listbox`, `select`, `combobox` | Fired when scrolling near the end while `hasMore && !loading` (`{ loadedCount }`, plus `query` on combobox). |
+
+### Wrapper-Owned `renderItem`
+
+When you provide `renderItem`, the primitive still owns the outer
+`<div part="option" role="option">` wrapper, ARIA attributes, pointer/keyboard
+handlers, and keyed DOM lifecycle. `renderItem` is only called when an item is
+mounted or its data changes — never on highlight or selection changes — so
+hovering and arrow-key navigation stay fast and preserve your DOM nodes.
+
+### Async Server-Search Combobox
+
+Combine `paginatedResource()` with `<naos-combobox filter={false}>` to drive
+server-filtered, cursor-paged autocomplete without coupling the primitive to
+`@naos-ui/data`:
+
+```tsx
+import { effect, host, state } from "@naos-ui/core"
+import { bindResource, paginatedResource } from "@naos-ui/data"
+import "@naos-ui/primitives/combobox"
+import type { NaosCollectionItem, NaosComboboxElement } from "@naos-ui/primitives/combobox"
+
+const resourceCache = new Map<string, ReturnType<typeof createSearchResource>>()
+
+function createSearchResource(query: string) {
+  return paginatedResource<NaosCollectionItem, [string, string]>(
+    ["cities", query],
+    async ([, term], { cursor, signal }) => {
+      const response = await fetch(
+        `/api/cities?q=${encodeURIComponent(term)}&cursor=${cursor ?? ""}`,
+        { signal },
+      )
+      return response.json() as Promise<{
+        items: NaosCollectionItem[]
+        nextCursor?: string | null
+      }>
+    },
+    { dedupeBy: (item) => item.value, debounce: 120 },
+  )
+}
+
+function getSearchResource(query: string) {
+  let resource = resourceCache.get(query)
+  if (!resource) {
+    resource = createSearchResource(query)
+    resourceCache.set(query, resource)
+  }
+  return resource
+}
+
+export function CitySearch() {
+  const query = state("")
+  const selected = state("")
+  const items = state<readonly NaosCollectionItem[]>([])
+  const loading = state(false)
+  const hasMore = state(false)
+
+  effect(() => {
+    const resource = getSearchResource(query())
+    return bindResource(resource, (snapshot) => {
+      items.set(snapshot.items)
+      loading.set(snapshot.status === "pending" || snapshot.loadingMore)
+      hasMore.set(snapshot.hasMore)
+    })
+  })
+
+  effect(() => {
+    const box = host().root.querySelector<NaosComboboxElement>("naos-combobox")
+    if (!box) return
+    box.items = items()
+    box.virtual = { size: 40, overscan: 6 }
+    box.filter = false
+    box.loading = loading()
+    box.hasMore = hasMore()
+  })
+
+  return (
+    <naos-combobox
+      label="City"
+      placeholder="Search cities..."
+      value={selected()}
+      onNaosInput={(e: Event) =>
+        query.set((e as CustomEvent<{ inputValue: string }>).detail.inputValue)
+      }
+      onNaosChange={(e: Event) =>
+        selected.set((e as CustomEvent<{ value: string }>).detail.value)
+      }
+      onNaosLoadMore={() => {
+        void getSearchResource(query()).loadMore()
+      }}
+    />
+  )
+}
+```
+
+## Try It Live
+
+* [Built-in virtualization demos](../../demos/#virtual-list-case): 100k fixed
+  list, variable-height chat feed, cursor-paged async feed, 10k `<naos-listbox>`,
+  10k `<naos-select>`, and async paged `<naos-combobox>`.
+* [Playground — Virtual list](../../playground/?example=virtual-list): edit
+  `<For virtual>` with live `onRangeChange` window tracking.
+* [Playground — Virtual combobox](../../playground/?example=virtual-combobox):
+  edit a server-paged `<naos-combobox>` powered by `paginatedResource()` and
+  custom `renderItem`.

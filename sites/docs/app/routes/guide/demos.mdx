@@ -17,7 +17,7 @@ surface is built as a separate Vite site and linked from Ardo.
 | CSS variables | [Theming](../../demos/#theme-case) | Host-provided CSS custom properties cross the Shadow DOM boundary. |
 | Packaged primitives | [Primitive package](../../demos/#primitive-package-case) | `@naos-ui/primitives` imports compiled `.wc.tsx` package components. |
 | Router package | [Custom Element router](../../demos/#router-case) | `@naos-ui/router` maps browser URLs to native Custom Element views with loaders and action forms. |
-| List virtualization | [Built-in virtualization](../../demos/#virtual-list-case) | `<For virtual>` compiles to `@naos-ui/virtual` for 100k fixed rows and measured variable-height chat feeds (`anchor: "end"` and `shiftNext()`). Also editable in the [Playground](../../playground/?example=virtual-list). |
+| List virtualization | [Built-in virtualization](../../demos/#virtual-list-case) | `<For virtual>` compiles to `@naos-ui/virtual` for 100k fixed rows, measured chat feeds (`anchor: "end"`, `shiftNext()`), cursor-paged async feeds (`onRangeChange` + `paginatedResource()`), and data-backed virtual `<naos-listbox>`, `<naos-select>`, and `<naos-combobox>` with `renderItem`. Editable in the Playground ([virtual list](../../playground/?example=virtual-list), [async combobox](../../playground/?example=virtual-combobox)). |
 | Static DSD | [DSD page](../../demos/dsd.html) | Explicit prerender output with `<template shadowrootmode="open">`. |
 | Hydration behavior | [Delayed upgrade](../../demos/dsd.html?delayUpgrade=1) | Static DOM is useful before upgrade and hydrates after the client module loads. |
 
