@@ -52,6 +52,9 @@ jobs:
       - name: Check TypeScript
         run: pnpm check-types
 
+      - name: Check virtual bundle size budget
+        run: pnpm check-virtual-size
+
       - name: Check docs types
         run: pnpm check:docs
 

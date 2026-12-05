@@ -35,6 +35,11 @@
         },
         {
           "type": "json",
+          "path": "packages/virtual/package.json",
+          "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
           "path": "packages/runtime/package.json",
           "jsonpath": "$.version"
         },

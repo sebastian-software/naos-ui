@@ -24,6 +24,7 @@ verified by `pnpm check-release-set`:
 | `@naos-ui/data` | `packages/data` |
 | `@naos-ui/data-convex` | `packages/data-convex` |
 | `@naos-ui/motion` | `packages/motion` |
+| `@naos-ui/virtual` | `packages/virtual` |
 | `@naos-ui/runtime` | `packages/runtime` |
 | `@naos-ui/primitives` | `packages/primitives` |
 | `@naos-ui/router` | `packages/router` |

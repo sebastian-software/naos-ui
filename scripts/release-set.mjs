@@ -9,6 +9,7 @@ export const javaScriptPackages = Object.freeze([
   freezeRecord({ name: "@naos-ui/data", path: "packages/data" }),
   freezeRecord({ name: "@naos-ui/data-convex", path: "packages/data-convex" }),
   freezeRecord({ name: "@naos-ui/motion", path: "packages/motion" }),
+  freezeRecord({ name: "@naos-ui/virtual", path: "packages/virtual" }),
   freezeRecord({ name: "@naos-ui/runtime", path: "packages/runtime" }),
   freezeRecord({ name: "@naos-ui/primitives", path: "packages/primitives" }),
   freezeRecord({ name: "@naos-ui/router", path: "packages/router" }),

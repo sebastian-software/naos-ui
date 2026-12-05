@@ -6,6 +6,7 @@ export const foundationPackageNames = freeze([
   "@naos-ui/core",
   "@naos-ui/runtime",
   "@naos-ui/motion",
+  "@naos-ui/virtual",
   "@naos-ui/data",
   "@naos-ui/actions",
   "@naos-ui/compiler",

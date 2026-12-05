@@ -10,6 +10,7 @@
     { "path": "./packages/motion" },
     { "path": "./packages/primitives" },
     { "path": "./packages/runtime" },
+    { "path": "./packages/virtual" },
     { "path": "./packages/vite" }
   ]
 }

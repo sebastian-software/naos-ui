@@ -1,0 +1,8 @@
+@naos-ui/virtual
+Copyright Sebastian Software GmbH
+
+Design and windowing algorithms in this package are inspired by virtua
+(https://github.com/inokawa/virtua), licensed under the MIT License:
+
+  Copyright (c) 2023 inokawa
+  MIT License
