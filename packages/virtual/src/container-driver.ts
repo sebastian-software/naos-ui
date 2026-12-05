@@ -127,21 +127,31 @@ export function containerDriver(
     if (notify && !destroyed) onRange()
   }
 
-  function schedulePostRenderScroll(targetTop: number): void {
-    const next = Math.max(0, targetTop)
+  function maxScroll(includeDom = false): number {
+    const layoutMax = layout.total() + containerOffset - viewportSize
+    return includeDom
+      ? Math.max(0, layoutMax, (scroller.scrollHeight || 0) - viewportSize)
+      : Math.max(0, layoutMax)
+  }
+
+  function applyPendingScroll(): void {
+    const target = pendingScrollTop
+    pendingScrollTop = null
+    scrollOverride = null
+    if (destroyed || target === null) return
+    const limit = maxScroll(true)
+    const clamped = target === Infinity ? limit : Math.max(0, Math.min(limit, target))
+    scroller.scrollTop = clamped
+    lastScrollTop = scroller.scrollTop || clamped
+  }
+
+  function schedulePostRenderScroll(targetTop: number, afterFlush = false): void {
+    const next = targetTop === Infinity ? Infinity : Math.max(0, targetTop)
     const hadPending = pendingScrollTop !== null
     pendingScrollTop = next
     if (hadPending) return
-    queueMicrotask(() => {
-      const target = pendingScrollTop
-      pendingScrollTop = null
-      scrollOverride = null
-      if (destroyed || target === null) return
-      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-      const clamped = Math.max(0, Math.min(maxScroll, target))
-      scroller.scrollTop = clamped
-      lastScrollTop = scroller.scrollTop || clamped
-    })
+    const run = afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll
+    queueMicrotask(run)
   }
 
   function targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null {
@@ -158,17 +168,25 @@ export function containerDriver(
     else if (itemEnd > currentTop + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-    return Math.max(0, Math.min(maxScroll, target))
+    return Math.max(0, Math.min(maxScroll(), target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(scroller, {
     getScrollOffset: () => Math.max(0, (scroller.scrollTop || 0) - containerOffset),
     setScrollOffset(px) {
-      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-      const nextTop = Math.max(0, Math.min(maxScroll, px + containerOffset))
+      if (anchor === "end" && pinnedToEnd) {
+        scrollOverride = maxScroll()
+        schedulePostRenderScroll(Infinity, true)
+        return
+      }
+      const nextTop = Math.max(0, Math.min(maxScroll(), px + containerOffset))
       scroller.scrollTop = nextTop
-      lastScrollTop = scroller.scrollTop || nextTop
+      if (Math.abs((scroller.scrollTop || 0) - nextTop) > 1) {
+        scrollOverride = nextTop
+        schedulePostRenderScroll(nextTop, true)
+      } else {
+        lastScrollTop = scroller.scrollTop || nextTop
+      }
     },
     getViewportSize: () => viewportSize,
     isAnchorEnd: () => anchor === "end",
@@ -188,9 +206,8 @@ export function containerDriver(
       direction = currentTop > lastScrollTop ? 1 : -1
       lastScrollTop = currentTop
     }
-    if (anchor === "end" && viewportSize > 0) {
-      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-      pinnedToEnd = currentTop >= maxScroll - PIN_END_THRESHOLD_PX
+    if (anchor === "end" && viewportSize > 0 && pendingScrollTop !== Infinity) {
+      pinnedToEnd = currentTop >= maxScroll(true) - PIN_END_THRESHOLD_PX
     }
     measurer?.onScroll()
     syncRange(true)
@@ -233,9 +250,8 @@ export function containerDriver(
       scrollOverride = nextTop
       schedulePostRenderScroll(nextTop)
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
-      const bottomTop = Math.max(0, layout.total() + containerOffset - viewportSize)
-      scrollOverride = bottomTop
-      schedulePostRenderScroll(bottomTop)
+      scrollOverride = maxScroll()
+      schedulePostRenderScroll(Infinity)
     }
     syncRange(false, Boolean(measurer))
   }
@@ -263,8 +279,7 @@ export function containerDriver(
     if (behavior !== "smooth") {
       lastScrollTop = scroller.scrollTop || nextTop
       if (anchor === "end" && viewportSize > 0) {
-        const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-        pinnedToEnd = lastScrollTop >= maxScroll - PIN_END_THRESHOLD_PX
+        pinnedToEnd = lastScrollTop >= maxScroll(true) - PIN_END_THRESHOLD_PX
       }
       syncRange(true)
     }
