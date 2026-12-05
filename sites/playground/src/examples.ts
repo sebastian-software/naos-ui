@@ -255,55 +255,6 @@ const virtualComboboxExample = `import { effect, host, state } from "@naos-ui/co
 import { bindResource, paginatedResource } from "@naos-ui/data"
 import "@naos-ui/primitives/combobox"
 
-type CityItem = { value: string; label: string; description: string }
-
-const REGIONS = ["Europe", "North America", "Asia-Pacific", "Nordics", "DACH"]
-const CITIES = ["Berlin", "Oslo", "Zurich", "Tokyo", "Lisbon", "Vienna", "Seattle", "Kyoto"]
-const CATALOG: readonly CityItem[] = Array.from({ length: 500 }, (_, index) => ({
-  value: \`city-\${index + 1}\`,
-  label: \`\${CITIES[index % CITIES.length]} Hub #\${index + 1}\`,
-  description: \`\${REGIONS[index % REGIONS.length]} - Server page \${Math.floor(index / 25) + 1}\`,
-}))
-
-const cache = new Map<string, ReturnType<typeof createCityResource>>()
-
-function createCityResource(query: string) {
-  const term = query.trim().toLowerCase()
-  return paginatedResource<CityItem, [string, string]>(
-    ["playground-cities", term],
-    async ([, needle], { cursor, signal }) => {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(resolve, 60)
-        signal.addEventListener("abort", () => {
-          clearTimeout(timer)
-          reject(signal.reason)
-        })
-      })
-      const matches = needle
-        ? CATALOG.filter((item) => item.label.toLowerCase().includes(needle))
-        : CATALOG
-      const offset = cursor ? Number(cursor) : 0
-      const slice = matches.slice(offset, offset + 25)
-      const nextOffset = offset + slice.length
-      return {
-        items: slice,
-        nextCursor: nextOffset < matches.length ? String(nextOffset) : null,
-      }
-    },
-    { dedupeBy: (item) => item.value, debounce: 100 },
-  )
-}
-
-function getCityResource(query: string) {
-  const key = query.trim().toLowerCase()
-  let resource = cache.get(key)
-  if (!resource) {
-    resource = createCityResource(key)
-    cache.set(key, resource)
-  }
-  return resource
-}
-
 export const options = {
   styles: [
     \`
@@ -317,12 +268,48 @@ export const options = {
 export function AsyncCityCombobox() {
   const query = state("")
   const selected = state("")
-  const items = state<readonly CityItem[]>([])
+  const items = state([])
   const loading = state(false)
   const hasMore = state(false)
+  const resources = state(new Map())
 
   effect(() => {
-    const resource = getCityResource(query())
+    const term = query().trim().toLowerCase()
+    const map = resources()
+    let resource = map.get(term)
+    if (!resource) {
+      const regions = ["Europe", "North America", "Asia-Pacific", "Nordics", "DACH"]
+      const cities = ["Berlin", "Oslo", "Zurich", "Tokyo", "Lisbon", "Vienna", "Seattle", "Kyoto"]
+      const catalog = Array.from({ length: 500 }, (_, index) => ({
+        value: \`city-\${index + 1}\`,
+        label: \`\${cities[index % cities.length]} Hub #\${index + 1}\`,
+        description: \`\${regions[index % regions.length]} - Server page \${Math.floor(index / 25) + 1}\`,
+      }))
+      resource = paginatedResource(
+        ["playground-cities", term],
+        async ([, needle], { cursor, signal }) => {
+          await new Promise((resolve, reject) => {
+            const timer = setTimeout(resolve, 60)
+            signal.addEventListener("abort", () => {
+              clearTimeout(timer)
+              reject(signal.reason)
+            })
+          })
+          const matches = needle
+            ? catalog.filter((item) => item.label.toLowerCase().includes(needle))
+            : catalog
+          const offset = cursor ? Number(cursor) : 0
+          const slice = matches.slice(offset, offset + 25)
+          const nextOffset = offset + slice.length
+          return {
+            items: slice,
+            nextCursor: nextOffset < matches.length ? String(nextOffset) : null,
+          }
+        },
+        { dedupeBy: (item) => item.value, debounce: 100 },
+      )
+      map.set(term, resource)
+    }
     return bindResource(resource, (snapshot) => {
       items.set(snapshot.items)
       loading.set(snapshot.status === "pending" || snapshot.loadingMore)
@@ -331,16 +318,7 @@ export function AsyncCityCombobox() {
   })
 
   effect(() => {
-    const box = host().root.querySelector("naos-combobox") as
-      | (HTMLElement & {
-          items?: readonly CityItem[]
-          virtual?: { size: number; overscan: number }
-          filter?: false
-          loading?: boolean
-          hasMore?: boolean
-          renderItem?: (item: CityItem) => Node
-        })
-      | null
+    const box = host().root.querySelector("naos-combobox")
     if (!box) return
     const needle = query().trim().toLowerCase()
     box.items = items()
@@ -374,14 +352,11 @@ export function AsyncCityCombobox() {
         label="Destination hub"
         placeholder="Search 500 server-paged hubs..."
         value={selected()}
-        onNaosInput={(e: Event) =>
-          query.set((e as CustomEvent<{ inputValue: string }>).detail.inputValue)
-        }
-        onNaosChange={(e: Event) =>
-          selected.set((e as CustomEvent<{ value: string }>).detail.value)
-        }
+        onNaosInput={(e) => query.set(e.detail.inputValue)}
+        onNaosChange={(e) => selected.set(e.detail.value)}
         onNaosLoadMore={() => {
-          void getCityResource(query()).loadMore()
+          const resource = resources().get(query().trim().toLowerCase())
+          if (resource) void resource.loadMore()
         }}
       />
       <div class="meta">

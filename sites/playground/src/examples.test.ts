@@ -1,3 +1,4 @@
+import { transformWithOxc } from "vite"
 import { describe, expect, it } from "vitest"
 
 import { transformComponent } from "../../../packages/compiler/dist/index.mjs"
@@ -16,7 +17,7 @@ describe("playground catalogue", () => {
     expect(new Set(examples.map((example) => example.id)).size).toBe(examples.length)
   })
 
-  it("compiles every editable example through naos-core without diagnostics", () => {
+  it("compiles every editable example into valid browser JavaScript", async () => {
     for (const example of examples) {
       const result = transformComponent({
         source: example.source,
@@ -24,6 +25,7 @@ describe("playground catalogue", () => {
       })
       expect(result.tagName, example.id).toContain("-")
       expect(result.code.length, example.id).toBeGreaterThan(0)
+      await transformWithOxc(result.code, `${example.id}.js`, { lang: "js" })
     }
   })
 })
