@@ -142,7 +142,7 @@ pub struct TemplateList {
     pub motion: Option<TemplateListMotion>,
     /// Optional list virtualization configuration.
     #[serde(default)]
-    pub r#virtual: Option<TemplateListVirtual>,
+    pub r#virtual: Option<Box<TemplateListVirtual>>,
     /// Structured JSX row template.
     pub template: TemplateElement,
 }
@@ -217,6 +217,8 @@ pub struct TemplateListVirtual {
     pub anchor: TemplateListVirtualAnchor,
     /// Optional explicit header row count for table/grid ARIA offsets.
     pub header_rows: Option<u32>,
+    /// Optional callback expression notified after flushes when `(start, end, count)` changes.
+    pub on_range_change: Option<String>,
 }
 
 /// Imported component used as a PascalCase JSX element.

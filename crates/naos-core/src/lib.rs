@@ -4424,6 +4424,16 @@ export function Bad() {
 "#,
                 "only supported inside table or grid containers",
             ),
+            (
+                "non-callable onRangeChange literal",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual={{ size: 32, onRangeChange: "nope" }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "must be a function expression or callable reference",
+            ),
         ];
 
         for (label, source, expected) in cases {
@@ -4436,5 +4446,41 @@ export function Bad() {
                 "expected `{label}` error to contain `{expected}`, got `{message}`"
             );
         }
+    }
+
+    #[test]
+    fn transform_component_module_should_lower_virtual_on_range_change_and_range_getter() {
+        let source = r#"
+import { For, event, state } from "@naos-ui/core"
+
+export function PagedList() {
+  const rows = state<Array<{ id: number; title: string }>>([])
+  const rangeChanged = event<{ start: number; end: number; count: number }>("range-change")
+  const onRangeChange = (range: { start: number; end: number; count: number }) => {
+    rangeChanged.emit(range)
+  }
+
+  return (
+    <ul role="list">
+      <For each={rows()} virtual={{ size: 36, scroller: "self", onRangeChange }}>
+        {(row) => <li key={row.id}>{row.title}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+
+        let result =
+            transform_component_module_with_package(source, "paged-list.wc.tsx", &test_package())
+                .expect("onRangeChange virtual list should compile");
+
+        assert_contains(&result.code, "Count = 0;");
+        assert_contains(&result.code, "RangeStart = -1;");
+        assert_contains(&result.code, "RangeEnd = -1;");
+        assert_contains(&result.code, "RangeCount = -1;");
+        assert_contains(&result.code, "range: () => ({ start: this.#");
+        assert_contains(&result.code, "OnRangeChange = (onRangeChange);");
+        assert_contains(&result.code, "queueMicrotask(() => {");
+        assert_contains(&result.code, "OnRangeChange({ start:");
     }
 }

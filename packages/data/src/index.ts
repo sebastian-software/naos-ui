@@ -1,3 +1,16 @@
+import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
+
+export {
+  paginatedResource,
+  type NaosPageDirection,
+  type NaosPageFetchContext,
+  type NaosPageFetcher,
+  type NaosPageResult,
+  type NaosPaginatedResource,
+  type NaosPaginatedResourceOptions,
+  type NaosPaginatedState,
+} from "./paginated.js"
+
 export type NaosDisabledResourceKey = null | undefined | false
 
 export type NaosEnabledResourceKey = string | readonly unknown[] | Record<string, unknown>
@@ -705,6 +718,17 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
 export function bindResource<Data, Error = unknown>(
   resource: NaosResource<Data, Error>,
   onChange: (state: NaosResourceState<Data, Error>) => void,
+): () => void
+export function bindResource<Item, Error = unknown>(
+  resource: NaosPaginatedResource<Item, Error>,
+  onChange: (state: NaosPaginatedState<Item, Error>) => void,
+): () => void
+export function bindResource<State>(
+  resource: {
+    snapshot(): State
+    subscribe(callback: () => void): () => void
+  },
+  onChange: (state: State) => void,
 ): () => void {
   const notify = () => onChange(resource.snapshot())
   const unsubscribe = resource.subscribe(notify)

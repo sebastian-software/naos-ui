@@ -115,6 +115,39 @@ reference plus module-level fallback constants — so the runtime's `Object.is`
 bail-out can skip redundant flushes. A fresh array or object on every call
 would re-trigger the flush loop instead.
 
+## Paginated Resources
+
+Use `paginatedResource()` for cursor-based infinite scrolling and bidirectional
+feeds (such as search results, activity timelines, or chat history prepends).
+It follows the same key normalization, disabled-key, lazy-by-default, retry,
+`AbortSignal`, and `bindResource()` conventions as `fetchResource()`.
+
+```ts
+import { bindResource, paginatedResource } from "@naos-ui/data"
+
+const feed = paginatedResource(
+  ["events", topic],
+  async ([, currentTopic], { cursor, direction, signal }) => {
+    const res = await fetch(
+      `/api/events?topic=${encodeURIComponent(currentTopic)}&cursor=${cursor ?? ""}&dir=${direction}`,
+      { signal },
+    )
+    return res.json() as Promise<{
+      items: EventItem[]
+      nextCursor?: string | null
+      prevCursor?: string | null
+      totalCount?: number
+    }>
+  },
+  { dedupeBy: (item) => item.id, debounce: 150 },
+)
+```
+
+Pair `paginatedResource()` with `<For virtual={{ size: 38, onRangeChange }}>` so
+scrolling near the end triggers `feed.loadMore()` explicitly (or
+`virtual.shiftNext()` + `feed.loadPrevious()` when prepending older history),
+keeping fetching logic completely outside `@naos-ui/virtual`.
+
 ## Subscriptions
 
 Use `subscriptionResource()` when data arrives from a push source.

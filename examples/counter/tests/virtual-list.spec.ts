@@ -156,3 +156,46 @@ test("measured chat demo mounts pinned to end, streams replies, and prepends wit
   // Confirm total DOM rows remain windowed (< total 41).
   expect(await items.count()).toBeLessThan(30)
 })
+
+test("paged virtual feed loads subsequent cursor pages via onRangeChange and resets on topic switch", async ({
+  page,
+}) => {
+  await page.goto("/")
+
+  const host = page.locator("#virtual-list-case demo-virtual-paged")
+  const viewport = host.locator("ul[part='viewport']")
+  const rows = viewport.locator("li[data-entry-id]")
+
+  // Initial page 1 loads 30 of 150 items while keeping DOM rows windowed.
+  await expect(host.locator("[data-loaded-count]")).toHaveText("30")
+  await expect(host.locator("[data-total-count]")).toHaveText("150")
+  await expect.poll(() => rows.count()).toBeGreaterThan(4)
+  expect(await rows.count()).toBeLessThan(25)
+
+  // Verify the imperative range() getter on Symbol.for("naos.virtual").
+  const initialRange = await host.evaluate((el) => {
+    const handle = (
+      el as unknown as Record<symbol, { range(): { start: number; end: number; count: number } }>
+    )[Symbol.for("naos.virtual")]
+    return handle?.range()
+  })
+  expect(initialRange?.start).toBe(0)
+  expect(initialRange?.count).toBe(30)
+  expect(initialRange?.end).toBeGreaterThan(5)
+
+  // Scroll to the bottom of page 1 -> onRangeChange fires loadMore() -> page 2 appends to 60 items.
+  await viewport.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+    el.dispatchEvent(new Event("scroll"))
+  })
+  await expect(host.locator("[data-loaded-count]")).toHaveText("60")
+  await expect.poll(() => rows.first().getAttribute("aria-setsize")).toBe("60")
+  expect(await rows.count()).toBeLessThan(25)
+
+  // Switching topic disposes the old resource and loads page 1 of Deploy (30 / 90) cleanly.
+  await host.locator("[data-topic-btn='deploy']").click()
+  await expect(host.locator("[data-loaded-count]")).toHaveText("30")
+  await expect(host.locator("[data-total-count]")).toHaveText("90")
+  await expect(rows.first()).toHaveAttribute("data-entry-topic", "deploy")
+  await expect(rows.first()).toHaveAttribute("aria-posinset", "1")
+})
