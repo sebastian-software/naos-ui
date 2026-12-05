@@ -14,9 +14,9 @@
       <p class="eyebrow">Naos demos</p>
       <h1>Typed TSX authoring, native Web Component output.</h1>
       <p class="intro">
-        These examples isolate the current compiler vertical slice: reactive
-        authoring primitives, Web Component primitive contracts, and PascalCase
-        composition that compiles to native Custom Elements.
+        These examples isolate the current compiler vertical slice: reactive authoring primitives,
+        Web Component primitive contracts, and PascalCase composition that compiles to native Custom
+        Elements.
       </p>
       <nav class="demo-nav" aria-label="Demo pages">
         <a href="./">Vite build</a>
@@ -31,9 +31,8 @@
           <p class="case-kicker">Use case 01</p>
           <h2 id="counter-title">Reactive counter</h2>
           <p>
-            A focused component that combines <code>state()</code>,
-            <code>computed()</code>, <code>effect()</code>, and a typed native
-            <code>CustomEvent</code>.
+            A focused component that combines <code>state()</code>, <code>computed()</code>,
+            <code>effect()</code>, and a typed native <code>CustomEvent</code>.
           </p>
           <ul>
             <li>Local state is read through accessors and changed with setters.</li>
@@ -58,8 +57,8 @@ const text = computed(() =&gt; `Count: ${count()}`)</code></pre>
           <p class="case-kicker">Use case 02</p>
           <h2 id="reactivity-probe-title">Reactive scheduling probe</h2>
           <p>
-            A small fixture that exercises dependency-gated updates, batched
-            state setters, effects, and synchronous host flushing.
+            A small fixture that exercises dependency-gated updates, batched state setters, effects,
+            and synchronous host flushing.
           </p>
           <ul>
             <li>Unrelated state changes leave sibling bindings untouched.</li>
@@ -83,16 +82,12 @@ host().flushSync()</code></pre>
           <p class="case-kicker">Use case 03</p>
           <h2 id="list-reconciler-probe-title">List reconcilers</h2>
           <p>
-            A fixture for item-keyed <code>&lt;For&gt;</code> rows and
-            position-keyed <code>&lt;Index&gt;</code> rows.
+            A fixture for item-keyed <code>&lt;For&gt;</code> rows and position-keyed
+            <code>&lt;Index&gt;</code> rows.
           </p>
           <ul>
-            <li>
-              <code>&lt;For&gt;</code> moves keyed nodes without recreating them.
-            </li>
-            <li>
-              <code>&lt;Index&gt;</code> keeps row nodes stable while values rebind.
-            </li>
+            <li><code>&lt;For&gt;</code> moves keyed nodes without recreating them.</li>
+            <li><code>&lt;Index&gt;</code> keeps row nodes stable while values rebind.</li>
             <li>Input focus survives state updates from editable primitive rows.</li>
           </ul>
         </div>
@@ -123,13 +118,14 @@ host().flushSync()</code></pre>
           <p class="case-kicker">Use case 04</p>
           <h2 id="toggle-title">Primitive toggle</h2>
           <p>
-            A small design-system primitive using Shadow DOM, parts, slots,
-            state attributes, typed DOM event helpers, and explicit control
-            flow.
+            A small design-system primitive using Shadow DOM, parts, slots, state attributes, typed
+            DOM event helpers, and explicit control flow.
           </p>
           <ul>
             <li><code>part</code>, <code>data-state</code>, and ARIA form the styling contract.</li>
-            <li><code>&lt;Show&gt;</code> and keyed <code>.map()</code> keep dynamic trees analyzable.</li>
+            <li>
+              <code>&lt;Show&gt;</code> and keyed <code>.map()</code> keep dynamic trees analyzable.
+            </li>
             <li><code>host()</code> and <code>AbortSignal</code> model lifecycle work.</li>
           </ul>
         </div>
@@ -141,18 +137,13 @@ host().flushSync()</code></pre>
         </div>
       </section>
 
-      <section
-        class="demo-case"
-        id="composition-case"
-        aria-labelledby="composition-title"
-      >
+      <section class="demo-case" id="composition-case" aria-labelledby="composition-title">
         <div class="case-copy">
           <p class="case-kicker">Use case 05</p>
           <h2 id="composition-title">PascalCase composition</h2>
           <p>
-            Authoring code composes imported components by their TypeScript
-            names. The native kebab-case tag names remain compiler output
-            details.
+            Authoring code composes imported components by their TypeScript names. The native
+            kebab-case tag names remain compiler output details.
           </p>
           <ul>
             <li><code>&lt;Counter /&gt;</code> compiles to the inferred counter element.</li>
@@ -173,8 +164,8 @@ return &lt;Counter label="Nested count" /&gt;</code></pre>
           <p class="case-kicker">Use case 06</p>
           <h2 id="theme-title">CSS variable theming</h2>
           <p>
-            v0.1 keeps CSS flat and bundler-owned. Host pages theme generated
-            elements through custom properties rather than an Naos CSS graph.
+            v0.1 keeps CSS flat and bundler-owned. Host pages theme generated elements through
+            custom properties rather than an Naos CSS graph.
           </p>
           <ul>
             <li>CSS text arrives from Vite <code>?inline</code> imports.</li>
@@ -209,18 +200,13 @@ return &lt;Counter label="Nested count" /&gt;</code></pre>
         </div>
       </section>
 
-      <section
-        class="demo-case"
-        id="primitive-suite-case"
-        aria-labelledby="primitive-suite-title"
-      >
+      <section class="demo-case" id="primitive-suite-case" aria-labelledby="primitive-suite-title">
         <div class="case-copy">
           <p class="case-kicker">Use case 07</p>
           <h2 id="primitive-suite-title">Design-system primitives</h2>
           <p>
-            A small primitive set shows Naos output as framework-neutral UI:
-            interactive disclosure and field controls expose native attributes,
-            events, slots, parts, and CSS variables.
+            A small primitive set shows Naos output as framework-neutral UI: interactive disclosure
+            and field controls expose native attributes, events, slots, parts, and CSS variables.
           </p>
           <ul>
             <li><code>demo-disclosure</code> pairs ARIA state with a typed event and slots.</li>
@@ -244,10 +230,7 @@ return &lt;Counter label="Nested count" /&gt;</code></pre>
 
           <demo-field
             label="Package scope"
-            style="
-              --naos-field-border: #0f766e;
-              --naos-field-status: #0f766e;
-            "
+            style="--naos-field-border: #0f766e; --naos-field-status: #0f766e"
           >
             Used by generated package names and docs examples.
           </demo-field>
@@ -266,14 +249,18 @@ dispatch native CustomEvents.</code></pre>
           <p class="case-kicker">Use case 08</p>
           <h2 id="primitive-package-title">Packaged primitives</h2>
           <p>
-            The first <code>@naos-ui/primitives</code> package ships compiled
-            Naos-authored Web Components. These are package imports, not local
-            demo fixtures.
+            The first <code>@naos-ui/primitives</code> package ships compiled Naos-authored Web
+            Components. These are package imports, not local demo fixtures.
           </p>
           <ul>
-            <li>Buttons, toggles, checkbox, field, tabs, and dropdown share parts and state attributes.</li>
+            <li>
+              Buttons, toggles, checkbox, field, tabs, and dropdown share parts and state
+              attributes.
+            </li>
             <li>The package build compiles <code>.wc.tsx</code> sources before publishing.</li>
-            <li>Checkbox and toggle use the compiler-owned Form-Associated Custom Element spike.</li>
+            <li>
+              Checkbox and toggle use the compiler-owned Form-Associated Custom Element spike.
+            </li>
           </ul>
         </div>
         <div class="case-surface package-surface">
@@ -281,16 +268,8 @@ dispatch native CustomEvents.</code></pre>
             <form id="primitive-form" class="primitive-form">
               <naos-field label="Release checklist">
                 <div class="primitive-row">
-                  <naos-checkbox
-                    name="docs"
-                    value="reviewed"
-                    label="Docs reviewed"
-                  ></naos-checkbox>
-                  <naos-toggle
-                    name="preview"
-                    value="enabled"
-                    label="Publish preview"
-                  ></naos-toggle>
+                  <naos-checkbox name="docs" value="reviewed" label="Docs reviewed"></naos-checkbox>
+                  <naos-toggle name="preview" value="enabled" label="Publish preview"></naos-toggle>
                   <naos-switch
                     name="notify"
                     value="enabled"
@@ -300,30 +279,17 @@ dispatch native CustomEvents.</code></pre>
                 </div>
                 <span slot="hint">Checkbox, toggle, and switch contribute native FormData.</span>
               </naos-field>
-              <naos-radio-group
-                name="audience"
-                label="Release audience"
-                orientation="horizontal"
-              >
+              <naos-radio-group name="audience" label="Release audience" orientation="horizontal">
                 <naos-radio value="stable" label="Stable"></naos-radio>
                 <naos-radio value="beta" label="Beta"></naos-radio>
                 <naos-radio value="canary" label="Canary" disabled></naos-radio>
               </naos-radio-group>
-              <naos-toggle-group
-                name="channels"
-                label="Release channels"
-                value="web"
-                multiple
-              >
+              <naos-toggle-group name="channels" label="Release channels" value="web" multiple>
                 <naos-toggle-item value="web" label="Web"></naos-toggle-item>
                 <naos-toggle-item value="docs" label="Docs"></naos-toggle-item>
                 <naos-toggle-item value="cli" label="CLI" disabled></naos-toggle-item>
               </naos-toggle-group>
-              <naos-segmented-control
-                name="cadence"
-                label="Release cadence"
-                value="weekly"
-              >
+              <naos-segmented-control name="cadence" label="Release cadence" value="weekly">
                 <naos-segmented-item value="daily" label="Daily"></naos-segmented-item>
                 <naos-segmented-item value="weekly" label="Weekly"></naos-segmented-item>
                 <naos-segmented-item value="monthly" label="Monthly"></naos-segmented-item>
@@ -340,11 +306,7 @@ dispatch native CustomEvents.</code></pre>
                 <naos-select-item value="apac" label="APAC"></naos-select-item>
                 <naos-select-item value="hold" label="On hold" disabled></naos-select-item>
               </naos-select>
-              <naos-listbox
-                name="lane"
-                label="Release lane"
-                value="review"
-              >
+              <naos-listbox name="lane" label="Release lane" value="review">
                 <naos-listbox-item value="dev" label="Development"></naos-listbox-item>
                 <naos-listbox-item value="review" label="Review"></naos-listbox-item>
                 <naos-listbox-item value="frozen" label="Frozen" disabled></naos-listbox-item>
@@ -471,8 +433,8 @@ dispatch native CustomEvents.</code></pre>
             </naos-accordion>
 
             <naos-popover label="Deployment hint" title="Before release">
-              Confirm that package docs, browser tests, and release metadata are
-              aligned before opening the release PR.
+              Confirm that package docs, browser tests, and release metadata are aligned before
+              opening the release PR.
             </naos-popover>
 
             <naos-dialog
@@ -492,10 +454,7 @@ dispatch native CustomEvents.</code></pre>
               text="The operations team owns the release checklist and rollback plan."
             ></naos-hover-card>
 
-            <naos-progress
-              label="Release progress"
-              value="80"
-            ></naos-progress>
+            <naos-progress label="Release progress" value="80"></naos-progress>
 
             <naos-avatar
               alt="Operations"
@@ -523,9 +482,9 @@ dispatch native CustomEvents.</code></pre>
           <p class="case-kicker">@naos-ui/actions</p>
           <h2 id="actions-title">Component-local form actions</h2>
           <p class="case-copy">
-            <code>formAction()</code> enhances the native form: invalid submits
-            stay with browser constraint validation, valid ones run the reducer
-            sequentially with pending and error reporting.
+            <code>formAction()</code> enhances the native form: invalid submits stay with browser
+            constraint validation, valid ones run the reducer sequentially with pending and error
+            reporting.
           </p>
         </header>
         <div class="case-surface">
@@ -543,7 +502,9 @@ dispatch native CustomEvents.</code></pre>
           </p>
           <ul>
             <li><code>clx()</code> joins strings, conditionals, and object maps.</li>
-            <li><code>--custom-property</code> keys go through <code>style.setProperty()</code>.</li>
+            <li>
+              <code>--custom-property</code> keys go through <code>style.setProperty()</code>.
+            </li>
             <li>Nullish or <code>false</code> property values remove the property.</li>
           </ul>
         </div>
@@ -560,8 +521,8 @@ style={{ "--probe-level": String(level()) }}</code></pre>
           <h2 id="auto-layout-title">Automatic layout motion</h2>
           <p>
             The imperative <code>autoLayout()</code> helper from
-            <code>@naos-ui/motion</code> animates direct children of a container
-            when the child list changes.
+            <code>@naos-ui/motion</code> animates direct children of a container when the child list
+            changes.
           </p>
           <ul>
             <li>Persisted children FLIP from their previous position.</li>
@@ -586,8 +547,8 @@ style={{ "--probe-level": String(level()) }}</code></pre>
           <p class="case-kicker">Use case 11</p>
           <h2 id="router-title">Custom Element router</h2>
           <p>
-            The optional <code>@naos-ui/router</code> package maps browser URLs to
-            native Custom Element views without a framework runtime.
+            The optional <code>@naos-ui/router</code> package maps browser URLs to native Custom
+            Element views without a framework runtime.
           </p>
           <ul>
             <li>Route records target custom-element tags.</li>
@@ -639,26 +600,24 @@ style={{ "--probe-level": String(level()) }}</code></pre>
           <p class="case-kicker">Use case 12</p>
           <h2 id="virtual-list-title">Built-in list virtualization</h2>
           <p>
-            Adding <code>virtual</code> to <code>&lt;For&gt;</code> compiles directly
-            to <code>@naos-ui/virtual</code> with generated ARIA positions, fixed-size
-            and measured Fenwick-tree layouts, prepend anchoring, and bottom-anchored
-            streaming feeds.
+            Adding <code>virtual</code> to <code>&lt;For&gt;</code> compiles directly to
+            <code>@naos-ui/virtual</code> with generated ARIA positions, fixed-size and measured
+            Fenwick-tree layouts, prepend anchoring, and bottom-anchored streaming feeds.
           </p>
           <ul>
             <li>
-              <strong>Fixed 100k rows:</strong> mounts only the visible window plus
-              overscan (~15&ndash;20 DOM nodes out of 100,000) with
-              <code>aria-setsize</code> and <code>aria-posinset</code>.
+              <strong>Fixed 100k rows:</strong> mounts only the visible window plus overscan
+              (~15&ndash;20 DOM nodes out of 100,000) with <code>aria-setsize</code> and
+              <code>aria-posinset</code>.
             </li>
             <li>
               <strong>Measured chat feed:</strong> observes variable heights via
-              <code>ResizeObserver</code>, pins to the end on mount
-              (<code>anchor: "end"</code>), and prepends older history via
-              <code>shiftNext()</code> without jumping the viewport.
+              <code>ResizeObserver</code>, pins to the end on mount (<code>anchor: "end"</code>),
+              and prepends older history via <code>shiftNext()</code> without jumping the viewport.
             </li>
             <li>
-              <strong>Zero-cost opt-in:</strong> non-virtual <code>&lt;For&gt;</code>
-              loops import nothing from <code>@naos-ui/virtual</code>.
+              <strong>Zero-cost opt-in:</strong> non-virtual <code>&lt;For&gt;</code> loops import
+              nothing from <code>@naos-ui/virtual</code>.
             </li>
           </ul>
           <pre><code>&lt;For each={rows()} virtual={{ size: 40 }}&gt;
@@ -679,7 +638,9 @@ style={{ "--probe-level": String(level()) }}</code></pre>
             <demo-virtual-chat></demo-virtual-chat>
           </div>
           <div class="virtual-demo-block">
-            <h3 class="virtual-demo-heading">Async cursor-paged feed (onRangeChange + @naos-ui/data)</h3>
+            <h3 class="virtual-demo-heading">
+              Async cursor-paged feed (onRangeChange + @naos-ui/data)
+            </h3>
             <demo-virtual-paged></demo-virtual-paged>
           </div>
           <div class="virtual-demo-block">
@@ -691,9 +652,23 @@ style={{ "--probe-level": String(level()) }}</code></pre>
               name="virtual-members"
               label="Workspace members (10,000)"
               multiple
-              style="--naos-listbox-max-height: 14rem; --naos-listbox-option-height: 44px;"
+              style="--naos-listbox-max-height: 14rem; --naos-listbox-option-height: 44px"
             ></naos-listbox>
             <output id="virtual-listbox-event">Selected members: none</output>
+          </div>
+          <div class="virtual-demo-block">
+            <h3 class="virtual-demo-heading">
+              Virtualized &lt;naos-select&gt; (10,000 items) &amp; async paged &lt;naos-combobox&gt;
+            </h3>
+            <naos-select
+              id="virtual-select-demo"
+              name="virtual-country"
+              label="Destination (10,000 options)"
+              placeholder="Choose destination"
+              style="--naos-select-min-width: 100%; --naos-select-max-height: 14rem"
+            ></naos-select>
+            <output id="virtual-select-event">Selected destination: none</output>
+            <demo-virtual-combobox></demo-virtual-combobox>
           </div>
         </div>
       </section>

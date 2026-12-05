@@ -13,6 +13,7 @@ import "./style-probe.wc.tsx"
 import "./toolbar.wc.tsx"
 import "./toggle.wc.tsx"
 import "./virtual-chat-demo.wc.tsx"
+import "./virtual-combobox-demo.wc.tsx"
 import "./virtual-list-demo.wc.tsx"
 import "./virtual-paged-demo.wc.tsx"
 
@@ -536,6 +537,30 @@ if (virtualListbox) {
         detail.value.length > 0
           ? `Selected members: ${detail.value.join(", ")}`
           : "Selected members: none"
+    }
+  })
+}
+
+const virtualSelect = document.querySelector("#virtual-select-demo") as
+  | (HTMLElement & {
+      items?: ReadonlyArray<{ value: string; label: string; description?: string }>
+      virtual?: boolean | { size?: number; estimate?: number; overscan?: number }
+    })
+  | null
+const virtualSelectEvent = document.querySelector("#virtual-select-event")
+
+if (virtualSelect) {
+  const zones = ["EU-West", "EU-Central", "US-East", "AP-Tokyo"] as const
+  virtualSelect.items = Array.from({ length: 10_000 }, (_, index) => ({
+    value: `dest-${index}`,
+    label: `Cluster #${index + 1}`,
+    description: zones[index % zones.length],
+  }))
+  virtualSelect.virtual = { size: 42, overscan: 4 }
+  virtualSelect.addEventListener("naos-change", (event) => {
+    const detail = (event as CustomEvent<{ value: string }>).detail
+    if (virtualSelectEvent) {
+      virtualSelectEvent.textContent = `Selected destination: ${detail.value || "none"}`
     }
   })
 }

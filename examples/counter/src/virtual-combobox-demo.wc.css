@@ -1,0 +1,29 @@
+:host {
+  display: block;
+  font-family: inherit;
+  color: #18202a;
+}
+
+.panel {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  color: #475569;
+}
+
+.meta strong {
+  color: #0f766e;
+}
+
+naos-combobox {
+  --naos-combobox-min-width: 100%;
+  --naos-combobox-max-height: 14rem;
+  --naos-combobox-option-height: 40px;
+}

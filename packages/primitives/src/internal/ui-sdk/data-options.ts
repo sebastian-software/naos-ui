@@ -109,6 +109,7 @@ export function createDataOptionView({
   let currentVirtualKey = "off"
   let loading = false
   let hasMore = false
+  let emptyText = ""
   let mounted = false
   let destroyed = false
 
@@ -250,6 +251,10 @@ export function createDataOptionView({
       list.setAttribute("aria-busy", "true")
       statusNode.textContent = "Loading…"
       statusNode.hidden = false
+    } else if (items.length === 0 && emptyText) {
+      list.removeAttribute("aria-busy")
+      statusNode.textContent = emptyText
+      statusNode.hidden = false
     } else {
       list.removeAttribute("aria-busy")
       statusNode.textContent = ""
@@ -354,6 +359,7 @@ export function createDataOptionView({
       loading?: boolean
       hasMore?: boolean
       renderItem?: NaosRenderItem
+      emptyText?: string
     }): void {
       if (destroyed) return
       if (next.items === undefined) {
@@ -370,7 +376,13 @@ export function createDataOptionView({
       loading = Boolean(next.loading)
       hasMore = Boolean(next.hasMore)
       renderItem = next.renderItem
+      emptyText = next.emptyText ?? ""
       mountDom()
+      renderNow()
+    },
+    measure(): void {
+      if (!mounted || destroyed) return
+      driver?.measure()
       renderNow()
     },
     syncStates(): HTMLDivElement | undefined {

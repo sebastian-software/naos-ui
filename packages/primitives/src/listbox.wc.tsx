@@ -79,8 +79,8 @@ export function NaosListbox({
           selected.set(values)
           changed.emit({ value: values })
         },
-        onLoadMore(detail) {
-          loadMore.emit(detail)
+        onLoadMore({ loadedCount }) {
+          loadMore.emit({ loadedCount })
         },
       }),
     )

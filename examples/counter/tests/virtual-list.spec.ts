@@ -244,3 +244,62 @@ test("virtualized naos-listbox renders 10k data items with custom renderItem and
   // Confirm DOM stays windowed (< 30 rows out of 10,000).
   expect(await options.count()).toBeLessThan(30)
 })
+
+test("virtualized naos-select opens 10k popup, navigates to End, and updates trigger label", async ({
+  page,
+}) => {
+  await page.goto("/")
+
+  const host = page.locator("#virtual-list-case #virtual-select-demo")
+  const trigger = host.locator("[part='trigger']")
+  const list = host.locator("[part='list']")
+  const options = list.locator("[role='option']")
+
+  await trigger.click()
+  await expect(host.locator("[part='content']")).toBeVisible()
+  await expect.poll(() => options.count()).toBeGreaterThan(3)
+  expect(await options.count()).toBeLessThan(30)
+  await expect(options.first()).toHaveAttribute("aria-setsize", "10000")
+
+  await page.keyboard.press("End")
+  const lastOption = list.locator("[data-value='dest-9999']")
+  await expect(lastOption).toBeVisible()
+  await expect(lastOption).toHaveAttribute("aria-posinset", "10000")
+
+  await page.keyboard.press("Enter")
+  await expect(host.locator("[part='value']")).toHaveText("Cluster #10000")
+  await expect(page.locator("#virtual-select-event")).toHaveText("Selected destination: dest-9999")
+  await expect(host.locator("[part='content']")).toBeHidden()
+})
+
+test("async paged naos-combobox searches server pages, highlights with renderItem, and loads page 2", async ({
+  page,
+}) => {
+  await page.goto("/")
+
+  const demo = page.locator("#virtual-list-case demo-virtual-combobox")
+  const combobox = demo.locator("naos-combobox")
+  const input = combobox.locator("[part='input']")
+  const list = combobox.locator("[part='list']")
+
+  // Initial page 1 loads 25 of 240 cities.
+  await expect(demo.locator("[data-city-loaded]")).toHaveText("25")
+  await expect(demo.locator("[data-city-total]")).toHaveText("240")
+
+  // Focus input and type "Neo" -> server-paged resource switches to 30 Neo* cities (25 on page 1),
+  // rendered with custom <mark> highlights via renderItem.
+  await input.click()
+  await input.fill("Neo")
+  await expect(demo.locator("[data-city-total]")).toHaveText("30")
+  await expect(demo.locator("[data-city-loaded]")).toHaveText("25")
+  await expect(list.locator("mark").first()).toHaveText("Neo")
+
+  // Navigate to the end of page 1 -> naos-load-more fetches the remaining 5 items -> 30 / 30 loaded.
+  await page.keyboard.press("End")
+  await expect(demo.locator("[data-city-loaded]")).toHaveText("30")
+
+  // Press Enter to select the highlighted match.
+  await page.keyboard.press("Enter")
+  await expect(demo.locator("[data-city-selected]")).toHaveText(/^city-\d{3}$/)
+  await expect(combobox.locator("[part='content']")).toBeHidden()
+})
