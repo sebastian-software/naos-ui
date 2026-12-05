@@ -199,3 +199,48 @@ test("paged virtual feed loads subsequent cursor pages via onRangeChange and res
   await expect(rows.first()).toHaveAttribute("data-entry-topic", "deploy")
   await expect(rows.first()).toHaveAttribute("aria-posinset", "1")
 })
+
+test("virtualized naos-listbox renders 10k data items with custom renderItem and keyboard navigation", async ({
+  page,
+}) => {
+  await page.goto("/")
+
+  const host = page.locator("#virtual-list-case #virtual-listbox-demo")
+  const content = host.locator("[part='content']")
+  const options = content.locator("[role='option']")
+
+  await expect(content).toHaveAttribute("data-virtual", "")
+  await expect.poll(() => options.count()).toBeGreaterThan(4)
+  expect(await options.count()).toBeLessThan(30)
+  await expect(options.first()).toHaveAttribute("aria-setsize", "10000")
+  await expect(options.first()).toHaveAttribute("aria-posinset", "1")
+  await expect(options.first().locator("[data-member-row='member-0']")).toBeVisible()
+
+  // Focus listbox, press End to jump across 10,000 unmounted items to member-9999, then select via Enter.
+  await content.focus()
+  await page.keyboard.press("End")
+  const lastOption = content.locator("[data-value='member-9999']")
+  await expect(lastOption).toBeVisible()
+  await expect(lastOption).toHaveAttribute("data-highlighted", "")
+  await expect(lastOption).toHaveAttribute("aria-posinset", "10000")
+  const lastId = await lastOption.getAttribute("id")
+  expect(lastId).toBeTruthy()
+  await expect(content).toHaveAttribute("aria-activedescendant", lastId!)
+
+  await page.keyboard.press("Enter")
+  await expect(lastOption).toHaveAttribute("aria-selected", "true")
+  await expect(page.locator("#virtual-listbox-event")).toHaveText("Selected members: member-9999")
+
+  // Press Home to jump back to member-0 and add it to the multiple selection.
+  await page.keyboard.press("Home")
+  const firstOption = content.locator("[data-value='member-0']")
+  await expect(firstOption).toBeVisible()
+  await page.keyboard.press("Enter")
+  await expect(firstOption).toHaveAttribute("aria-selected", "true")
+  await expect(page.locator("#virtual-listbox-event")).toHaveText(
+    "Selected members: member-9999, member-0",
+  )
+
+  // Confirm DOM stays windowed (< 30 rows out of 10,000).
+  expect(await options.count()).toBeLessThan(30)
+})
