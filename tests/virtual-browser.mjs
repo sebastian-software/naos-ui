@@ -111,6 +111,111 @@ export function VirtualBenchTable({
 }
 `
 
+const MEASURED_SOURCE = `
+import { For } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+    height: 320px;
+    box-sizing: border-box;
+  }
+  li { box-sizing: border-box; }
+\`],
+}
+
+export function VirtualMeasuredList({
+  items = [],
+}: {
+  items?: Array<{ id: number; height: number; label: string }>
+} = {}) {
+  return (
+    <ul role="list">
+      <For each={items} virtual={{ estimate: 36, overscan: 4, scroller: "self" }}>
+        {(item) => (
+          <li key={item.id} data-id={item.id}>
+            <div class="inner" style={\`height: \${item.height}px\`}>{item.label}</div>
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+`
+
+const CHAT_SOURCE = `
+import { For } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+    height: 320px;
+    box-sizing: border-box;
+  }
+  li { height: 40px; box-sizing: border-box; }
+\`],
+}
+
+export function VirtualChatList({
+  messages = [],
+}: {
+  messages?: Array<{ id: number; text: string }>
+} = {}) {
+  return (
+    <ul role="list">
+      <For each={messages} virtual={{ estimate: 40, overscan: 4, scroller: "self", anchor: "end" }}>
+        {(msg) => (
+          <li key={msg.id} data-id={msg.id}>
+            {msg.text}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+`
+
+const WINDOW_SOURCE = `
+import { For } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  .banner { height: 240px; }
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { height: 48px; box-sizing: border-box; }
+\`],
+}
+
+export function VirtualWindowList({
+  items = [],
+}: {
+  items?: Array<{ id: number; label: string }>
+} = {}) {
+  return (
+    <div>
+      <div class="banner">Header</div>
+      <ul role="list">
+        <For each={items} virtual={{ estimate: 48, overscan: 4, scroller: "window" }}>
+          {(item) => (
+            <li key={item.id} data-id={item.id}>
+              {item.label}
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
 const packageJsonPath = join(rootDir, "packages/virtual/package.json")
 const compiledList = transformComponent({
   source: LIST_SOURCE,
@@ -120,6 +225,21 @@ const compiledList = transformComponent({
 const compiledTable = transformComponent({
   source: TABLE_SOURCE,
   filename: join(rootDir, "packages/virtual/src/virtual-bench-table.wc.tsx"),
+  packageJsonPath,
+})
+const compiledMeasured = transformComponent({
+  source: MEASURED_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-measured-list.wc.tsx"),
+  packageJsonPath,
+})
+const compiledChat = transformComponent({
+  source: CHAT_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-chat-list.wc.tsx"),
+  packageJsonPath,
+})
+const compiledWindow = transformComponent({
+  source: WINDOW_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-window-list.wc.tsx"),
   packageJsonPath,
 })
 
@@ -134,6 +254,9 @@ try {
 
   writeFileSync(join(workDir, "list.mjs"), rewrite(compiledList.code))
   writeFileSync(join(workDir, "table.mjs"), rewrite(compiledTable.code))
+  writeFileSync(join(workDir, "measured.mjs"), rewrite(compiledMeasured.code))
+  writeFileSync(join(workDir, "chat.mjs"), rewrite(compiledChat.code))
+  writeFileSync(join(workDir, "window.mjs"), rewrite(compiledWindow.code))
   writeFileSync(
     join(workDir, "entry.mjs"),
     `
@@ -156,6 +279,9 @@ try {
     customElements.define("closed-focus-cell", ClosedFocusCell)
     import "./list.mjs"
     import "./table.mjs"
+    import "./measured.mjs"
+    import "./chat.mjs"
+    import "./window.mjs"
     `,
   )
 
@@ -211,7 +337,7 @@ try {
     await page.addScriptTag({ type: "module", content: bundleCode })
 
     const results = await page.evaluate(
-      async ({ listTag, tableTag }) => {
+      async ({ listTag, tableTag, measuredTag, chatTag, windowTag }) => {
         const waitFrames = async (n = 3) => {
           for (let i = 0; i < n; i += 1) {
             await new Promise((r) => requestAnimationFrame(r))
@@ -344,6 +470,88 @@ try {
           (tr) => tr.getAttribute("aria-rowindex") === String(Number(tr.dataset.id) + 2),
         )
 
+        // 11. Phase 2: Measured variable-height list + jump correction above anchor
+        const measuredItems = Array.from({ length: 5000 }, (_, i) => ({
+          id: i,
+          height: i % 3 === 0 ? 28 : i % 3 === 1 ? 56 : 96,
+          label: `Var ${i}`,
+        }))
+        const measuredEl = document.createElement(measuredTag)
+        measuredEl.items = measuredItems
+        document.body.append(measuredEl)
+        await waitFrames(4)
+        const measuredUl = measuredEl.shadowRoot.querySelector("ul")
+        const measuredMountedCount = measuredUl.querySelectorAll("li:not([aria-hidden])").length
+        const measuredScrollHeight = measuredUl.scrollHeight
+
+        // Scroll down so an observed row sits above scrollTop, then grow that row via data update by +60px
+        measuredUl.scrollTop = 260
+        await waitFrames(4)
+        const scrollTopBeforeGrow = measuredUl.scrollTop
+        const rowAbove = measuredUl.querySelector('li[data-id="1"]')
+        const rowAboveExpanded = Boolean(rowAbove)
+        if (rowAbove) {
+          measuredEl.items = measuredItems.map((it) =>
+            it.id === 1 ? { ...it, height: it.height + 60 } : it,
+          )
+          await waitFrames(4)
+        }
+        const scrollTopAfterGrow = measuredUl.scrollTop
+
+        // 12. Phase 2: Chat anchor="end" + streaming append + shift prepend
+        const chatMessages = Array.from({ length: 500 }, (_, i) => ({
+          id: i + 1,
+          text: `Msg ${i + 1}`,
+        }))
+        const chatEl = document.createElement(chatTag)
+        chatEl.messages = chatMessages
+        document.body.append(chatEl)
+        await waitFrames(4)
+        const chatUl = chatEl.shadowRoot.querySelector("ul")
+        const chatInitialHasLast = Boolean(chatUl.querySelector('li[data-id="500"]'))
+        const chatInitialAtBottom =
+          Math.abs(chatUl.scrollHeight - chatUl.clientHeight - chatUl.scrollTop) <= 2
+
+        const afterStream = [
+          ...chatMessages,
+          ...Array.from({ length: 5 }, (_, i) => ({ id: 501 + i, text: `Msg ${501 + i}` })),
+        ]
+        chatEl.messages = afterStream
+        await waitFrames(4)
+        const chatStreamHas505 = Boolean(chatUl.querySelector('li[data-id="505"]'))
+        const chatStreamAtBottom =
+          Math.abs(chatUl.scrollHeight - chatUl.clientHeight - chatUl.scrollTop) <= 2
+
+        chatUl.scrollTop = 4000
+        await waitFrames(4)
+        const chatBeforePrepend = chatUl.scrollTop
+        chatEl[Symbol.for("naos.virtual")].shiftNext()
+        chatEl.messages = [
+          ...Array.from({ length: 20 }, (_, i) => ({ id: -19 + i, text: `Old ${i}` })),
+          ...afterStream,
+        ]
+        await waitFrames(4)
+        const chatAfterPrepend = chatUl.scrollTop
+
+        // 13. Phase 2: Window-scrolled list
+        listEl.remove()
+        tableEl.remove()
+        measuredEl.remove()
+        chatEl.remove()
+        const windowEl = document.createElement(windowTag)
+        windowEl.items = Array.from({ length: 2000 }, (_, i) => ({ id: i, label: `Win ${i}` }))
+        document.body.append(windowEl)
+        await waitFrames(4)
+        const windowUl = windowEl.shadowRoot.querySelector("ul")
+        const windowInitialCount = windowUl.querySelectorAll("li:not([aria-hidden])").length
+        window.scrollTo(0, 240 + 500 * 48)
+        await waitFrames(4)
+        const windowMidHas500 = Boolean(windowUl.querySelector('li[data-id="500"]'))
+        const windowMidCount = windowUl.querySelectorAll("li:not([aria-hidden])").length
+        const windowMidPos = windowUl
+          .querySelector('li[data-id="500"]')
+          ?.getAttribute("aria-posinset")
+
         return {
           initialCount,
           initialScrollHeight,
@@ -371,9 +579,30 @@ try {
           topBodyRow0Index,
           midTableRowCount,
           midTableAriaOk,
+          measuredMountedCount,
+          measuredScrollHeight,
+          rowAboveExpanded,
+          scrollTopBeforeGrow,
+          scrollTopAfterGrow,
+          chatInitialHasLast,
+          chatInitialAtBottom,
+          chatStreamHas505,
+          chatStreamAtBottom,
+          chatBeforePrepend,
+          chatAfterPrepend,
+          windowInitialCount,
+          windowMidHas500,
+          windowMidCount,
+          windowMidPos,
         }
       },
-      { listTag: compiledList.tagName, tableTag: compiledTable.tagName },
+      {
+        listTag: compiledList.tagName,
+        tableTag: compiledTable.tagName,
+        measuredTag: compiledMeasured.tagName,
+        chatTag: compiledChat.tagName,
+        windowTag: compiledWindow.tagName,
+      },
     )
 
     assert.deepEqual(pageErrors, [], `unexpected page errors: ${pageErrors.join("; ")}`)
@@ -436,6 +665,38 @@ try {
     assert.equal(results.topBodyRow0Index, "2")
     assert.ok(results.midTableRowCount > 0 && results.midTableRowCount < 50)
     assert.equal(results.midTableAriaOk, true, "table aria-rowindex must include header row offset")
+    assert.ok(
+      results.measuredMountedCount > 0 && results.measuredMountedCount < 60,
+      `measured list mounted ${results.measuredMountedCount} rows`,
+    )
+    // Median of {28, 56, 96} is 56, so scrollHeight moves well above initial 5000*36 = 180,000
+    assert.ok(
+      results.measuredScrollHeight > 220_000,
+      `expected median adoption to raise scrollHeight above 220k, got ${results.measuredScrollHeight}`,
+    )
+    assert.equal(results.rowAboveExpanded, true)
+    assert.equal(
+      results.scrollTopAfterGrow - results.scrollTopBeforeGrow,
+      60,
+      "growing a row above the viewport must apply +60px jump correction",
+    )
+    assert.equal(results.chatInitialHasLast, true, "anchor=end must mount final message initially")
+    assert.equal(results.chatInitialAtBottom, true, "anchor=end must land scrolled to bottom")
+    assert.equal(results.chatStreamHas505, true, "streaming append must show latest message")
+    assert.equal(results.chatStreamAtBottom, true, "streaming append must remain pinned to bottom")
+    assert.equal(
+      results.chatAfterPrepend - results.chatBeforePrepend,
+      20 * 40,
+      "shift prepend of 20x40px items must shift scrollTop by +800px",
+    )
+    assert.ok(results.windowInitialCount > 0 && results.windowInitialCount < 60)
+    assert.equal(
+      results.windowMidHas500,
+      true,
+      "windowDriver must render item 500 at target scrollY",
+    )
+    assert.ok(results.windowMidCount > 0 && results.windowMidCount < 60)
+    assert.equal(results.windowMidPos, "501")
 
     console.log("ALL REAL-BROWSER VIRTUALIZATION E2E ASSERTIONS PASSED:", results)
   } finally {
