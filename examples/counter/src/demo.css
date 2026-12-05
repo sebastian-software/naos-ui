@@ -321,6 +321,25 @@ naos-toggle {
   color: #475569;
 }
 
+.virtual-surface {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.virtual-demo-block {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.virtual-demo-heading {
+  margin: 0;
+  color: #334155;
+  font-size: 0.85rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
 @media (max-width: 780px) {
   .site-header {
     padding-top: 2.5rem;

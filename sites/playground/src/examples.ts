@@ -168,6 +168,78 @@ export function ShuffleList() {
 }
 `
 
+const virtualListExample = `import { For, state } from "@naos-ui/core"
+
+export const options = {
+  styles: [
+    \`
+    :host { display: block; width: min(360px, 100%); font: 0.9rem/1.4 system-ui, sans-serif; color: #0f172a; }
+    section { display: grid; gap: 0.6rem; }
+    header { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: #475569; }
+    strong { color: #0f766e; }
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      height: 220px;
+      overflow-y: auto;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.5rem;
+      background: #ffffff;
+      box-sizing: border-box;
+    }
+    li {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      height: 36px;
+      padding: 0 0.75rem;
+      border-bottom: 1px solid #eef2f6;
+      box-sizing: border-box;
+      cursor: pointer;
+    }
+    li[aria-selected="true"] { background: #f0fdfa; color: #115e59; font-weight: 600; }
+    \`,
+  ],
+}
+
+export function VirtualRows() {
+  const rows = state(
+    Array.from({ length: 10_000 }, (_, index) => ({
+      id: index,
+      label: \`Row #\${index + 1}\`,
+      badge: index % 5 === 0 ? "pinned" : "ready",
+    })),
+  )
+  const selected = state(0)
+  const isSelected = (id: number) => selected() === id
+
+  return (
+    <section>
+      <header>
+        <span>10,000 virtualized rows</span>
+        <strong>Selected: #{selected() + 1}</strong>
+      </header>
+      <ul role="listbox" aria-label="Virtualized rows">
+        <For each={rows()} virtual={{ size: 36, overscan: 4, scroller: "self" }}>
+          {(row) => (
+            <li
+              key={row.id}
+              role="option"
+              aria-selected={isSelected(row.id)}
+              onClick={() => selected.set(row.id)}
+            >
+              <span>{row.label}</span>
+              <span>{row.badge}</span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </section>
+  )
+}
+`
+
 const eventsExample = `import { event, state } from "@naos-ui/core"
 
 export const options = {
@@ -269,6 +341,13 @@ export const examples: readonly PlaygroundExample[] = [
     label: "Keyed list - FLIP motion",
     description: '<For motion="flip"> animates keyed reorders through @naos-ui/motion.',
     source: listExample,
+  },
+  {
+    id: "virtual-list",
+    label: "Virtual list - 10,000 rows",
+    description:
+      "<For virtual={{ size: 36 }}> windows large keyed lists through @naos-ui/virtual with generated ARIA positions.",
+    source: virtualListExample,
   },
   {
     id: "events",

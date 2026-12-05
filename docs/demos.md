@@ -31,6 +31,7 @@ browser page.
 | Design-system primitives | `Disclosure` / `demo-disclosure`, `Field` / `demo-field` | Framework-free primitives with slots, parts, ARIA, `data-state`, typed events, and CSS custom properties |
 | Packaged primitives | `@naos-ui/primitives` / `naos-*` | First package-built primitive elements compiled from `.wc.tsx` sources, imported through package exports |
 | Custom Element router | `@naos-ui/router` / `router-*` | URL-to-Custom-Element routing, lazy route hooks, loaders, actions, params/search exposure, active links, scroll/focus restoration, and not-found fallback |
+| Built-in list virtualization | `VirtualList` / `demo-virtual-list`, `VirtualChat` / `demo-virtual-chat` | `<For virtual>` compiled against `@naos-ui/virtual`: 100,000 fixed-height rows with generated ARIA positions, `scrollToIndex`, measured variable heights, `anchor: "end"` chat streaming, and `shiftNext()` prepend anchoring |
 | Declarative Shadow DOM | `Counter` and `Toggle` | Prerendered static HTML, `<template shadowrootmode="open">`, DSD-only hydration markers, delayed custom-element upgrade, post-upgrade interactivity |
 
 The examples intentionally use the generated Custom Elements from regular
