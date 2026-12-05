@@ -8,9 +8,9 @@
 //
 // See ../README.md for the methodology.
 
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync } from "node:fs"
 import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { cpus, loadavg } from "node:os"
+import { cpus, homedir, loadavg } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -316,7 +316,28 @@ try {
     servers.push(server)
     variant.origin = server.origin
   }
+  function findChromiumExecutable() {
+    if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE)
+      return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+    const defaultPath = chromium.executablePath()
+    if (existsSync(defaultPath)) return undefined
+    const cacheDir = join(homedir(), "Library/Caches/ms-playwright")
+    if (!existsSync(cacheDir)) return undefined
+    const shells = readdirSync(cacheDir)
+      .filter((name) => name.startsWith("chromium_headless_shell-"))
+      .sort()
+      .reverse()
+    for (const dir of shells) {
+      for (const arch of ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64"]) {
+        const candidate = join(cacheDir, dir, arch, "chrome-headless-shell")
+        if (existsSync(candidate)) return candidate
+      }
+    }
+    return undefined
+  }
+  const executablePath = findChromiumExecutable()
   browser = await chromium.launch({
+    ...(executablePath ? { executablePath } : {}),
     args: [
       // Keep timers and rendering at full speed even though no window is visible.
       "--disable-background-timer-throttling",
