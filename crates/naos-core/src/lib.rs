@@ -4255,6 +4255,61 @@ export function CustomAriaList({ items = [] }: { items?: Array<{ id: string; lab
     }
 
     #[test]
+    fn transform_component_module_should_lower_measured_window_and_chat_anchor_lists() {
+        let measured_window = r#"
+import { For } from "@naos-ui/core"
+
+export function Feed({ posts = [] }: { posts?: Array<{ id: string; body: string }> } = {}) {
+  return (
+    <ul role="list">
+      <For each={posts} virtual={{ estimate: 72, scroller: "window", anchor: "end" }}>
+        {(post) => <li key={post.id}>{post.body}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let transformed = transform_component_module_with_package(
+            measured_window,
+            "feed.wc.tsx",
+            &test_package(),
+        )
+        .expect("measured window list should transform");
+        let js = &transformed.code;
+
+        assert!(js.contains("measuredLayout as __naosVirtualMeasuredLayout"));
+        assert!(js.contains("windowDriver as __naosVirtualWindowDriver"));
+        assert!(!js.contains("fixedLayout"));
+        assert!(!js.contains("containerDriver"));
+        assert!(js.contains("__naosVirtualMeasuredLayout(72)"));
+        assert!(js.contains("anchor: \"end\""));
+        assert!(js.contains(".observeRow("));
+        assert!(js.contains(".unobserveRow("));
+        assert!(js.contains("shiftNext:"));
+
+        // Bare `virtual` defaults to measuredLayout(32) + containerDriver("parent").
+        let bare = r#"
+import { For } from "@naos-ui/core"
+
+export function BareVirtual({ items = [] }: { items?: string[] } = {}) {
+  return (
+    <ul role="list">
+      <For each={items} virtual>
+        {(item) => <li key={item}>{item}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let bare_js = transform_component_module_with_package(bare, "bare.wc.tsx", &test_package())
+            .expect("bare virtual should transform")
+            .code;
+        assert!(bare_js.contains("__naosVirtualMeasuredLayout(32)"));
+        assert!(bare_js.contains("scroller: \"parent\""));
+        assert!(!bare_js.contains("fixedLayout"));
+    }
+
+    #[test]
     fn transform_component_module_should_reject_invalid_virtual_usages() {
         let cases = [
             (
@@ -4278,24 +4333,34 @@ export function Bad() {
                 "combining `virtual` with `motion=\"flip\"`",
             ),
             (
-                "boolean virtual in phase 1",
+                "both size and estimate",
                 r#"
 import { For } from "@naos-ui/core"
 export function Bad() {
-  return <ul><For each={[]} virtual>{(x) => <li key={x}>{x}</li>}</For></ul>
+  return <ul><For each={[]} virtual={{ size: 32, estimate: 40 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
 }
 "#,
-                "requires a static `size` option",
+                "cannot specify both `size` and `estimate`",
             ),
             (
-                "estimate in phase 1",
+                "non-positive estimate",
                 r#"
 import { For } from "@naos-ui/core"
 export function Bad() {
-  return <ul><For each={[]} virtual={{ estimate: 32 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+  return <ul><For each={[]} virtual={{ estimate: 0 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
 }
 "#,
-                "planned for phase 2",
+                "positive numeric literal",
+            ),
+            (
+                "invalid anchor",
+                r#"
+import { For } from "@naos-ui/core"
+export function Bad() {
+  return <ul><For each={[]} virtual={{ size: 32, anchor: "middle" }}>{(x) => <li key={x}>{x}</li>}</For></ul>
+}
+"#,
+                "must be \"start\" or \"end\"",
             ),
             (
                 "non-positive size",

@@ -30,8 +30,12 @@ export function fixedLayout(
   const step = itemSize + gap
   let count = 0
 
-  function setLength(nextCount: number): void {
+  function setLength(nextCount: number, shift = false): number {
+    const prev = count
+    const prevTotal = total()
     count = Number.isFinite(nextCount) && nextCount > 0 ? Math.floor(nextCount) : 0
+    if (!shift || count === prev) return 0
+    return total() - prevTotal
   }
 
   function size(index: number): number {

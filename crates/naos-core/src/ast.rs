@@ -26,7 +26,8 @@ use crate::model::{
     KeyedSelectorDefinition, LifecycleCallbackDefinition, RuntimeImport, StateDefinition,
     StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
     TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TemplateListVirtual, TemplateListVirtualScroller,
+    TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
+    TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 
@@ -1012,15 +1013,18 @@ fn lower_list_virtual(
     };
     let expression_text = match value {
         AttributeValue::Boolean => {
-            return Err(unsupported_list_at(
-                "<For> `virtual` requires a static `size` option (for example `virtual={{ size: 32 }}`); measured layouts (`estimate`) are planned for phase 2.",
-                element_span,
-            ));
+            return Ok(Some(TemplateListVirtual {
+                layout: TemplateListVirtualLayout::Measured("32".to_owned()),
+                overscan: None,
+                scroller: TemplateListVirtualScroller::Parent,
+                anchor: TemplateListVirtualAnchor::Start,
+                header_rows: None,
+            }));
         }
         AttributeValue::Expression(expression) => expression.trim(),
         _ => {
             return Err(unsupported_list_at(
-                "<For> `virtual` must use a static options object literal such as `virtual={{ size: 32 }}`.",
+                "<For> `virtual` must be a boolean attribute or a static options object literal such as `virtual={{ size: 32 }}`.",
                 element_span,
             ));
         }
@@ -1043,10 +1047,13 @@ fn lower_list_virtual(
     };
     let inner = statement.expression.get_inner_expression();
     if matches!(inner, Expression::BooleanLiteral(lit) if lit.value) {
-        return Err(unsupported_list_at(
-            "<For> `virtual` requires a static `size` option (for example `virtual={{ size: 32 }}`); measured layouts (`estimate`) are planned for phase 2.",
-            element_span,
-        ));
+        return Ok(Some(TemplateListVirtual {
+            layout: TemplateListVirtualLayout::Measured("32".to_owned()),
+            overscan: None,
+            scroller: TemplateListVirtualScroller::Parent,
+            anchor: TemplateListVirtualAnchor::Start,
+            header_rows: None,
+        }));
     }
     let Expression::ObjectExpression(object) = inner else {
         return Err(unsupported_list_at(
@@ -1056,8 +1063,10 @@ fn lower_list_virtual(
     };
 
     let mut size: Option<String> = None;
+    let mut estimate: Option<String> = None;
     let mut overscan: Option<u32> = None;
     let mut scroller = TemplateListVirtualScroller::Parent;
+    let mut anchor = TemplateListVirtualAnchor::Start;
     let mut header_rows: Option<u32> = None;
 
     for property in &object.properties {
@@ -1101,10 +1110,19 @@ fn lower_list_virtual(
                 size = Some(literal.value.to_string());
             }
             "estimate" => {
-                return Err(unsupported_list_at(
-                    "<For> `virtual.estimate` (measured layout) is planned for phase 2; use a static `size` in phase 1.",
-                    element_span,
-                ));
+                let Expression::NumericLiteral(literal) = prop_value else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.estimate` must be a positive numeric literal.",
+                        element_span,
+                    ));
+                };
+                if !literal.value.is_finite() || literal.value <= 0.0 {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.estimate` must be a positive numeric literal.",
+                        element_span,
+                    ));
+                }
+                estimate = Some(literal.value.to_string());
             }
             "overscan" => {
                 overscan = Some(parse_non_negative_u32_literal(
@@ -1123,22 +1141,35 @@ fn lower_list_virtual(
             "scroller" => {
                 let Expression::StringLiteral(literal) = prop_value else {
                     return Err(unsupported_list_at(
-                        "<For> `virtual.scroller` must be \"parent\" or \"self\".",
+                        "<For> `virtual.scroller` must be \"parent\", \"self\", or \"window\".",
                         element_span,
                     ));
                 };
                 scroller = match literal.value.as_str() {
                     "parent" => TemplateListVirtualScroller::Parent,
                     "self" => TemplateListVirtualScroller::SelfContainer,
-                    "window" => {
+                    "window" => TemplateListVirtualScroller::Window,
+                    _ => {
                         return Err(unsupported_list_at(
-                            "<For> `virtual.scroller: \"window\"` is planned for phase 2; use \"parent\" or \"self\" in phase 1.",
+                            "<For> `virtual.scroller` must be \"parent\", \"self\", or \"window\".",
                             element_span,
                         ));
                     }
+                };
+            }
+            "anchor" => {
+                let Expression::StringLiteral(literal) = prop_value else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.anchor` must be \"start\" or \"end\".",
+                        element_span,
+                    ));
+                };
+                anchor = match literal.value.as_str() {
+                    "start" => TemplateListVirtualAnchor::Start,
+                    "end" => TemplateListVirtualAnchor::End,
                     _ => {
                         return Err(unsupported_list_at(
-                            "<For> `virtual.scroller` must be \"parent\" or \"self\".",
+                            "<For> `virtual.anchor` must be \"start\" or \"end\".",
                             element_span,
                         ));
                     }
@@ -1147,7 +1178,7 @@ fn lower_list_virtual(
             other => {
                 return Err(unsupported_list_at(
                     format!(
-                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `overscan`, `scroller`, and `headerRows`."
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, and `headerRows`."
                     ),
                     element_span,
                 ));
@@ -1155,17 +1186,23 @@ fn lower_list_virtual(
         }
     }
 
-    let Some(size) = size else {
-        return Err(unsupported_list_at(
-            "<For> `virtual` requires a positive numeric `size` option.",
-            element_span,
-        ));
+    let layout = match (size, estimate) {
+        (Some(_), Some(_)) => {
+            return Err(unsupported_list_at(
+                "<For> `virtual` cannot specify both `size` and `estimate`; use `size` for fixed rows or `estimate` for measured rows.",
+                element_span,
+            ));
+        }
+        (Some(size), None) => TemplateListVirtualLayout::Fixed(size),
+        (None, Some(estimate)) => TemplateListVirtualLayout::Measured(estimate),
+        (None, None) => TemplateListVirtualLayout::Measured("32".to_owned()),
     };
 
     Ok(Some(TemplateListVirtual {
-        size,
+        layout,
         overscan,
         scroller,
+        anchor,
         header_rows,
     }))
 }

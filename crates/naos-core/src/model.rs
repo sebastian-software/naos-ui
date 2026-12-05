@@ -175,6 +175,15 @@ pub enum TemplateListMotion {
     Flip,
 }
 
+/// Layout strategy for a virtualized `<For>` list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualLayout {
+    /// Fixed uniform block size per item in pixels (serialized as JS number literal).
+    Fixed(String),
+    /// Dynamically measured block sizes with an initial pixel estimate.
+    Measured(String),
+}
+
 /// Scrollport resolution mode for a virtualized `<For>` list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TemplateListVirtualScroller {
@@ -182,17 +191,30 @@ pub enum TemplateListVirtualScroller {
     Parent,
     /// The list container element itself.
     SelfContainer,
+    /// Document viewport (`windowDriver`).
+    Window,
+}
+
+/// Scroll anchor edge for a virtualized `<For>` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualAnchor {
+    /// Keep viewport anchored to the top / start (default).
+    Start,
+    /// Keep viewport pinned to the bottom / end (chat and streaming feeds).
+    End,
 }
 
 /// Static configuration lowered from `<For virtual={...}>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateListVirtual {
-    /// Positive finite block size per item in pixels (serialized as JS number literal).
-    pub size: String,
+    /// Fixed or measured layout selection.
+    pub layout: TemplateListVirtualLayout,
     /// Optional trailing overscan count in rows.
     pub overscan: Option<u32>,
     /// Scrollport resolution mode.
     pub scroller: TemplateListVirtualScroller,
+    /// Scroll anchor edge (`start` or `end`).
+    pub anchor: TemplateListVirtualAnchor,
     /// Optional explicit header row count for table/grid ARIA offsets.
     pub header_rows: Option<u32>,
 }

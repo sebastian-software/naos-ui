@@ -42,12 +42,14 @@ export type MatchProps = {
 export type VirtualOptions = {
   /** Fixed block size per row in pixels (selects `fixedLayout`). */
   size?: number
-  /** Estimated block size per row in pixels (measured layout, phase 2). */
+  /** Estimated block size per row in pixels (selects `measuredLayout`). */
   estimate?: number
   /** Trailing overscan count in rows. */
   overscan?: number
   /** Scrollport resolution mode. Defaults to `"parent"`. */
   scroller?: "self" | "parent" | "window"
+  /** Pin scrolling to `"start"` (default) or `"end"` (chat / streaming feeds). */
+  anchor?: "start" | "end"
   /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
   headerRows?: number
 }
