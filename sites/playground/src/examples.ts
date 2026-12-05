@@ -212,16 +212,27 @@ export function VirtualRows() {
     })),
   )
   const selected = state(0)
+  const windowLabel = state("1-8 / 10,000")
   const isSelected = (id: number) => selected() === id
 
   return (
     <section>
       <header>
-        <span>10,000 virtualized rows</span>
+        <span>Window: {windowLabel()}</span>
         <strong>Selected: #{selected() + 1}</strong>
       </header>
       <ul role="listbox" aria-label="Virtualized rows">
-        <For each={rows()} virtual={{ size: 36, overscan: 4, scroller: "self" }}>
+        <For
+          each={rows()}
+          virtual={{
+            size: 36,
+            overscan: 4,
+            scroller: "self",
+            onRangeChange: ({ start, end, count }) => {
+              windowLabel.set(\`\${start + 1}-\${end} / \${count.toLocaleString()}\`)
+            },
+          }}
+        >
           {(row) => (
             <li
               key={row.id}
@@ -235,6 +246,148 @@ export function VirtualRows() {
           )}
         </For>
       </ul>
+    </section>
+  )
+}
+`
+
+const virtualComboboxExample = `import { effect, host, state } from "@naos-ui/core"
+import { bindResource, paginatedResource } from "@naos-ui/data"
+import "@naos-ui/primitives/combobox"
+
+type CityItem = { value: string; label: string; description: string }
+
+const REGIONS = ["Europe", "North America", "Asia-Pacific", "Nordics", "DACH"]
+const CITIES = ["Berlin", "Oslo", "Zurich", "Tokyo", "Lisbon", "Vienna", "Seattle", "Kyoto"]
+const CATALOG: readonly CityItem[] = Array.from({ length: 500 }, (_, index) => ({
+  value: \`city-\${index + 1}\`,
+  label: \`\${CITIES[index % CITIES.length]} Hub #\${index + 1}\`,
+  description: \`\${REGIONS[index % REGIONS.length]} - Server page \${Math.floor(index / 25) + 1}\`,
+}))
+
+const cache = new Map<string, ReturnType<typeof createCityResource>>()
+
+function createCityResource(query: string) {
+  const term = query.trim().toLowerCase()
+  return paginatedResource<CityItem, [string, string]>(
+    ["playground-cities", term],
+    async ([, needle], { cursor, signal }) => {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 60)
+        signal.addEventListener("abort", () => {
+          clearTimeout(timer)
+          reject(signal.reason)
+        })
+      })
+      const matches = needle
+        ? CATALOG.filter((item) => item.label.toLowerCase().includes(needle))
+        : CATALOG
+      const offset = cursor ? Number(cursor) : 0
+      const slice = matches.slice(offset, offset + 25)
+      const nextOffset = offset + slice.length
+      return {
+        items: slice,
+        nextCursor: nextOffset < matches.length ? String(nextOffset) : null,
+      }
+    },
+    { dedupeBy: (item) => item.value, debounce: 100 },
+  )
+}
+
+function getCityResource(query: string) {
+  const key = query.trim().toLowerCase()
+  let resource = cache.get(key)
+  if (!resource) {
+    resource = createCityResource(key)
+    cache.set(key, resource)
+  }
+  return resource
+}
+
+export const options = {
+  styles: [
+    \`
+    :host { display: block; width: min(360px, 100%); font: 0.9rem/1.45 system-ui, sans-serif; color: #0f172a; }
+    section { display: grid; gap: 0.65rem; }
+    .meta { display: flex; justify-content: space-between; font-size: 0.8rem; color: #475569; }
+    \`,
+  ],
+}
+
+export function AsyncCityCombobox() {
+  const query = state("")
+  const selected = state("")
+  const items = state<readonly CityItem[]>([])
+  const loading = state(false)
+  const hasMore = state(false)
+
+  effect(() => {
+    const resource = getCityResource(query())
+    return bindResource(resource, (snapshot) => {
+      items.set(snapshot.items)
+      loading.set(snapshot.status === "pending" || snapshot.loadingMore)
+      hasMore.set(snapshot.hasMore)
+    })
+  })
+
+  effect(() => {
+    const box = host().root.querySelector("naos-combobox") as
+      | (HTMLElement & {
+          items?: readonly CityItem[]
+          virtual?: { size: number; overscan: number }
+          filter?: false
+          loading?: boolean
+          hasMore?: boolean
+          renderItem?: (item: CityItem) => Node
+        })
+      | null
+    if (!box) return
+    const needle = query().trim().toLowerCase()
+    box.items = items()
+    box.virtual = { size: 42, overscan: 6 }
+    box.filter = false
+    box.loading = loading()
+    box.hasMore = hasMore()
+    box.renderItem = (item) => {
+      const wrap = document.createElement("span")
+      wrap.style.cssText = "display:grid;gap:2px"
+      const title = document.createElement("span")
+      const idx = needle ? item.label.toLowerCase().indexOf(needle) : -1
+      if (idx >= 0) {
+        const mark = document.createElement("mark")
+        mark.textContent = item.label.slice(idx, idx + needle.length)
+        title.append(item.label.slice(0, idx), mark, item.label.slice(idx + needle.length))
+      } else {
+        title.textContent = item.label
+      }
+      const sub = document.createElement("small")
+      sub.style.cssText = "font-size:0.75rem;opacity:0.7"
+      sub.textContent = item.description
+      wrap.append(title, sub)
+      return wrap
+    }
+  })
+
+  return (
+    <section>
+      <naos-combobox
+        label="Destination hub"
+        placeholder="Search 500 server-paged hubs..."
+        value={selected()}
+        onNaosInput={(e: Event) =>
+          query.set((e as CustomEvent<{ inputValue: string }>).detail.inputValue)
+        }
+        onNaosChange={(e: Event) =>
+          selected.set((e as CustomEvent<{ value: string }>).detail.value)
+        }
+        onNaosLoadMore={() => {
+          void getCityResource(query()).loadMore()
+        }}
+      />
+      <div class="meta">
+        <span>Loaded: {items().length}</span>
+        <strong>{selected() ? \`Value: \${selected()}\` : "Pick an option"}</strong>
+      </div>
     </section>
   )
 }
@@ -346,8 +499,15 @@ export const examples: readonly PlaygroundExample[] = [
     id: "virtual-list",
     label: "Virtual list - 10,000 rows",
     description:
-      "<For virtual={{ size: 36 }}> windows large keyed lists through @naos-ui/virtual with generated ARIA positions.",
+      "<For virtual={{ size: 36, onRangeChange }}> windows large keyed lists through @naos-ui/virtual with live range updates and ARIA positions.",
     source: virtualListExample,
+  },
+  {
+    id: "virtual-combobox",
+    label: "Virtual combobox - async paging",
+    description:
+      "<naos-combobox filter={false} virtual> driven by @naos-ui/data paginatedResource(), bindResource(), renderItem, and naos-load-more.",
+    source: virtualComboboxExample,
   },
   {
     id: "events",
