@@ -97,8 +97,7 @@ export type FormControlOptions = {
   restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
   /** Return the validation anchor to also use it for custom messages. */
   validate?:
-    | ((internals: ElementInternals) => void)
-    | ((internals: ElementInternals) => HTMLElement)
+    ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
   /** Runs synchronously after field constraints and the stored custom message are applied. */
   afterValidate?(internals: ElementInternals): void
   reset?(): void
