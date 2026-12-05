@@ -20,6 +20,8 @@ import {
   lifecycleSignal,
   listen,
   markAllDirty,
+  markDirty,
+  markStructuralDirty,
   prepareShadow,
   registerFormEnhancement,
   registerKeyedBinding,
@@ -1207,5 +1209,71 @@ describe("reconcileKeyedNodes", () => {
       )
       expect(moves.length).toBeLessThanOrEqual(retained)
     }
+  })
+
+  it("keeps leading and trailing spacers untouched when rows change in between", () => {
+    const { container, nodes } = setup(5, true)
+    const [leading, , , , trailing] = nodes
+    const r3 = new FakeListNode("r3")
+    const r4 = new FakeListNode("r4")
+
+    // Disjoint jump: spacers stay, every row inside swaps out.
+    const next = [leading!, r3, r4, trailing!]
+    reconcile(container, next, nodes, 2)
+
+    expect(container.children).toEqual(next)
+    expect(container.operations.some((op) => op.includes(leading!.name))).toBe(false)
+    expect(container.operations.some((op) => op.includes(trailing!.name))).toBe(false)
+  })
+})
+
+describe("markStructuralDirty", () => {
+  it("preserves computed caches on structural-only flushes and invalidates them when mixed with markDirty", () => {
+    let computeRuns = 0
+    const seenDirty: Array<string[] | null> = []
+    let readDerived!: () => number
+
+    const element = new FakeElement() as unknown as HTMLElement
+    const kernel = createKernel(element, {
+      shadow: false,
+      hostId: false,
+      initState(k) {
+        k.state.count = 1
+        readDerived = computedAccessor(k, "derived", () => {
+          computeRuns += 1
+          return (k.state.count as number) * 10
+        })
+      },
+      update(_k, dirty) {
+        seenDirty.push(dirty === null ? null : [...dirty])
+        readDerived()
+      },
+    })
+
+    connect(kernel)
+    expect(computeRuns).toBe(1)
+    expect(seenDirty).toEqual([null])
+
+    // Pure structural invalidation: update runs for #vlist:node0, computed cache stays warm.
+    markStructuralDirty(kernel, "#vlist:node0")
+    flushSync(kernel)
+    expect(computeRuns).toBe(1)
+    expect(seenDirty).toEqual([null, ["#vlist:node0"]])
+
+    // Mixed structural + data invalidation in the same turn must invalidate computed.
+    markStructuralDirty(kernel, "#vlist:node0")
+    kernel.state.count = 2
+    markDirty(kernel, "count")
+    flushSync(kernel)
+    expect(computeRuns).toBe(2)
+    expect(readDerived()).toBe(20)
+
+    // Reverse order (markDirty first, then markStructuralDirty) must also invalidate computed.
+    kernel.state.count = 3
+    markDirty(kernel, "count")
+    markStructuralDirty(kernel, "#vlist:node0")
+    flushSync(kernel)
+    expect(computeRuns).toBe(3)
+    expect(readDerived()).toBe(30)
   })
 })
