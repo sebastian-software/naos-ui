@@ -8,16 +8,26 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import type {
+  NaosCollectionItem,
+  NaosPrimitiveVirtualOptions,
+  NaosRenderItem,
+} from "./internal/ui-sdk/data-options.js"
 import { bindOptions, listFormValue } from "./internal/ui-sdk/options.js"
 import css from "./listbox.wc.css?inline"
 
 export type NaosListboxProps = {
   disabled?: boolean
+  hasMore?: boolean
+  items?: readonly NaosCollectionItem[]
   label?: string
+  loading?: boolean
   multiple?: boolean
   name?: string
   orientation?: "horizontal" | "vertical"
+  renderItem?: NaosRenderItem
   value?: string
+  virtual?: boolean | NaosPrimitiveVirtualOptions
 }
 
 export const options = {
@@ -26,15 +36,21 @@ export const options = {
 
 export function NaosListbox({
   disabled = false,
+  hasMore = false,
+  items,
   label = "Options",
+  loading = false,
   multiple = false,
   name = "",
   orientation = "vertical",
+  renderItem,
   value = "",
+  virtual = false,
 }: NaosListboxProps = {}) {
   const selected = state(value.split(/\s+/).filter(Boolean))
   const binding = state<ReturnType<typeof bindOptions> | null>(null)
   const changed = event<{ value: string[] }>("naos-change")
+  const loadMore = event<{ loadedCount: number }>("naos-load-more")
   const form = formControl({
     value: () => listFormValue(selected(), multiple, name),
     reset: () => {
@@ -54,9 +70,17 @@ export function NaosListbox({
         element: host().element,
         root: host().root,
         value: selected(),
+        items,
+        virtual,
+        loading,
+        hasMore,
+        renderItem,
         onValue(values) {
           selected.set(values)
           changed.emit({ value: values })
+        },
+        onLoadMore(detail) {
+          loadMore.emit(detail)
         },
       }),
     )
@@ -67,6 +91,9 @@ export function NaosListbox({
   })
   effect(() => {
     binding()?.syncDisabled(disabled)
+  })
+  effect(() => {
+    binding()?.syncData({ items, virtual, loading, hasMore, renderItem })
   })
 
   return (

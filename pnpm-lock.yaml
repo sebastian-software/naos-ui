@@ -399,6 +399,9 @@ importers:
       '@naos-ui/runtime':
         specifier: workspace:^
         version: link:../runtime
+      '@naos-ui/virtual':
+        specifier: workspace:^
+        version: link:../virtual
       '@ui-sdk/core':
         specifier: 0.1.0-beta.14
         version: 0.1.0-beta.14

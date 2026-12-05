@@ -212,6 +212,7 @@
     "@naos-ui/core": "workspace:^",
     "@naos-ui/motion": "workspace:^",
     "@naos-ui/runtime": "workspace:^",
+    "@naos-ui/virtual": "workspace:^",
     "@ui-sdk/core": "0.1.0-beta.14",
     "@ui-sdk/web": "0.1.0-beta.14"
   },
