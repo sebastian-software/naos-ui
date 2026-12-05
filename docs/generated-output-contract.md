@@ -40,12 +40,12 @@ The following generated behavior is user-facing for v0.1:
   running a disconnect/connect pair;
 - list row event handlers are installed once per row and read the row's
   current item and index when they run;
-- virtualized `<For virtual={{ size: ... }}>` lists render only the active
-  viewport window plus any persisted (focused or explicitly pinned) rows,
-  separated in normal flow by `aria-hidden="true"` spacer elements, and emit
-  logical `aria-setsize`/`aria-posinset` (for list containers) or
-  `aria-rowcount`/`aria-rowindex` (for table/grid containers) unless explicitly
-  authored;
+- virtualized `<For virtual>` / `<For virtual={{ size | estimate, ... }}>` lists
+  render only the active viewport window plus any persisted (focused or
+  explicitly pinned) rows, separated in normal flow by `aria-hidden="true"`
+  spacer elements, and emit logical `aria-setsize`/`aria-posinset` (for list
+  containers) or `aria-rowcount`/`aria-rowindex` (for table/grid containers)
+  unless explicitly authored;
 - explicit Declarative Shadow DOM prerendering emits host HTML with
   `<template shadowrootmode="open">`;
 - generated client classes reuse an existing declarative shadow root before

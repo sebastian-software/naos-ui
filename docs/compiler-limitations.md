@@ -127,21 +127,27 @@ compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for
 reduced-motion users. `<Index>` and keyed `.map()` do not expose this option.
 
-`<For virtual={{ size, overscan?, scroller?, headerRows? }}>` windows item-keyed
-`<For>` lists via `@naos-ui/virtual` and emits logical ARIA attributes
-(`aria-setsize`/`aria-posinset` on list containers, `aria-rowcount`/`aria-rowindex`
-on table/grid containers). Current phase-1 boundaries:
+`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows? }}>`
+windows item-keyed `<For>` lists via `@naos-ui/virtual` and emits logical ARIA
+attributes (`aria-setsize`/`aria-posinset` on list containers,
+`aria-rowcount`/`aria-rowindex` on table/grid containers). Current boundaries:
 
-* `virtual` must be a static object literal with a positive numeric `size`;
-  dynamic option objects, `estimate` (measured layout), `scroller: "window"`,
-  and combining `virtual` with `motion="flip"` are rejected with diagnostics.
+* `virtual` must be a boolean attribute (defaults to `{ estimate: 32 }`) or a
+  static object literal; dynamic option objects, specifying both `size` and
+  `estimate`, and combining `virtual` with `motion="flip"` are rejected with
+  diagnostics.
+* `size` selects `fixedLayout` (no row ResizeObserver); `estimate` (or bare
+  `virtual`) selects `measuredLayout` (Fenwick-tree prefix sums, median
+  estimation, jump-based scroll correction).
+* `scroller` accepts `"parent"` (default), `"self"`, or `"window"`.
+  `scroller: "self"` requires `<For>` to be the sole child of its container;
+  authors always own scroller layout and `overflow` in CSS.
+* `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
 * The container must have statically resolvable list or table/grid semantics
   (`<ul>`, `<ol>`, `<tbody>`, `<table>`, or a static `role` such as `listbox`,
   `menu`, `tree`, `list`, `grid`, `table`, or `treegrid`). Tables/grids with
   non-static header siblings (such as `<slot>` or a header component) require
   an explicit `headerRows` count unless `aria-rowindex` is authored manually.
-* `scroller: "self"` requires `<For>` to be the sole child of its container;
-  authors always own scroller layout and `overflow` in CSS.
 * `<Index>` and keyed `.map()` stay non-virtual.
 
 Item-keyed list row bindings can use a local keyed selector helper when the

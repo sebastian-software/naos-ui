@@ -127,6 +127,19 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         ],
         expected_dependency_guards: "",
     },
+    AcceptedFixture {
+        filename: "virtual-measured-window.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/virtual-measured-window.wc.tsx"),
+        snippets: &[
+            "measuredLayout as __naosVirtualMeasuredLayout",
+            "windowDriver as __naosVirtualWindowDriver",
+            "__naosVirtualMeasuredLayout(64)",
+            "anchor: \"end\"",
+            ".observeRow(",
+            ".unobserveRow(",
+        ],
+        expected_dependency_guards: "",
+    },
 ];
 
 const REJECTED_FIXTURES: &[RejectedFixture] = &[

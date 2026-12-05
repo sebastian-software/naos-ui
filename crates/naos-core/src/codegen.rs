@@ -25,7 +25,8 @@ use crate::model::{
     DiagnosticSpan, EventDefinition, FormControlDefinition, KeyedSelectorDefinition,
     PackageContext, PropDefinition, PropKind, SourceMap, TemplateAttribute, TemplateChild,
     TemplateElement, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TemplateListVirtual, TemplateListVirtualScroller, TransformResult,
+    TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
+    TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -943,9 +944,46 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
         }
         if !self.virtual_lists.is_empty() {
+            let mut virtual_imports = Vec::new();
+            let uses_container = self.virtual_lists.iter().any(|spec| {
+                matches!(
+                    spec.config.scroller,
+                    TemplateListVirtualScroller::Parent
+                        | TemplateListVirtualScroller::SelfContainer
+                )
+            });
+            let uses_window = self
+                .virtual_lists
+                .iter()
+                .any(|spec| spec.config.scroller == TemplateListVirtualScroller::Window);
+            let uses_fixed = self
+                .virtual_lists
+                .iter()
+                .any(|spec| matches!(spec.config.layout, TemplateListVirtualLayout::Fixed(_)));
+            let uses_measured = self
+                .virtual_lists
+                .iter()
+                .any(|spec| matches!(spec.config.layout, TemplateListVirtualLayout::Measured(_)));
+
+            if uses_container {
+                virtual_imports.push("containerDriver as __naosVirtualContainerDriver");
+            }
+            if uses_fixed {
+                virtual_imports.push("fixedLayout as __naosVirtualFixedLayout");
+            }
+            if uses_measured {
+                virtual_imports.push("measuredLayout as __naosVirtualMeasuredLayout");
+            }
+            virtual_imports.push("resolveFocusedChild as __naosVirtualResolveFocusedChild");
+            virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
+            virtual_imports.push("watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut");
+            if uses_window {
+                virtual_imports.push("windowDriver as __naosVirtualWindowDriver");
+            }
             writeln!(
                 code,
-                "import {{ containerDriver as __naosVirtualContainerDriver, fixedLayout as __naosVirtualFixedLayout, resolveFocusedChild as __naosVirtualResolveFocusedChild, syncSpacer as __naosVirtualSyncSpacer, watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut }} from \"@naos-ui/virtual\";"
+                "import {{ {} }} from \"@naos-ui/virtual\";",
+                virtual_imports.join(", ")
             )
             .map_err(format_error)?;
         }
@@ -1137,6 +1175,7 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
+            writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
         }
@@ -1278,7 +1317,7 @@ impl<'a> CodeGenerator<'a> {
             let field = &first_virtual.field;
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options) }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure() }};"
             )
             .map_err(format_error)?;
         }
@@ -1331,21 +1370,46 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  #runConnectedCallbacks() {{").map_err(format_error)?;
         for spec in &self.virtual_lists {
             let field = &spec.field;
-            let scroller = match spec.config.scroller {
-                TemplateListVirtualScroller::Parent => "\"parent\"",
-                TemplateListVirtualScroller::SelfContainer => "\"self\"",
+            let layout_expr = match &spec.config.layout {
+                TemplateListVirtualLayout::Fixed(size) => {
+                    format!("__naosVirtualFixedLayout({size})")
+                }
+                TemplateListVirtualLayout::Measured(estimate) => {
+                    format!("__naosVirtualMeasuredLayout({estimate})")
+                }
             };
             let overscan_part = spec
                 .config
                 .overscan
                 .map_or_else(String::new, |overscan| format!(" overscan: {overscan},"));
+            let anchor_part = match spec.config.anchor {
+                TemplateListVirtualAnchor::Start => "",
+                TemplateListVirtualAnchor::End => " anchor: \"end\",",
+            };
             writeln!(code, "    this.#{field}Virtual?.destroy();").map_err(format_error)?;
-            writeln!(
-                code,
-                "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: __naosVirtualFixedLayout({}), scroller: {scroller},{overscan_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});",
-                spec.config.size
-            )
-            .map_err(format_error)?;
+            match spec.config.scroller {
+                TemplateListVirtualScroller::Window => {
+                    writeln!(
+                        code,
+                        "    this.#{field}Virtual = __naosVirtualWindowDriver(this.#{field}, {{ layout: {layout_expr},{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                    )
+                    .map_err(format_error)?;
+                }
+                TemplateListVirtualScroller::Parent => {
+                    writeln!(
+                        code,
+                        "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                    )
+                    .map_err(format_error)?;
+                }
+                TemplateListVirtualScroller::SelfContainer => {
+                    writeln!(
+                        code,
+                        "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                    )
+                    .map_err(format_error)?;
+                }
+            }
         }
         self.emit_lifecycle_callback_lines(code, &self.module.connected_callbacks)?;
         writeln!(code, "  }}").map_err(format_error)?;
@@ -2674,8 +2738,17 @@ impl<'a> CodeGenerator<'a> {
             if listener_bindings_line.is_some() {
                 virtual_update_lines.push(format!("  this.#{bindings_field} = {{ {names} }};"));
             }
+            let is_measured = matches!(
+                virtual_config.layout,
+                TemplateListVirtualLayout::Measured(_)
+            );
+            let shift_variable = format!("{field}Shift");
             virtual_update_lines.push(format!(
-                "  {driver_variable}.setLength({items_variable}.length);"
+                "  const {shift_variable} = this.#{field}ShiftNext;"
+            ));
+            virtual_update_lines.push(format!("  this.#{field}ShiftNext = false;"));
+            virtual_update_lines.push(format!(
+                "  {driver_variable}.setLength({items_variable}.length, {shift_variable});"
             ));
             if let VirtualAriaMode::TableRow {
                 rowcount_target_field: Some(ref target_field),
@@ -2910,6 +2983,11 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
 
+            if is_measured {
+                virtual_update_lines.push(format!(
+                    "      {driver_variable}.observeRow({record_variable}.node, {loop_index_variable});"
+                ));
+            }
             virtual_update_lines.push(format!(
                 "      {next_records_variable}.set({render_prefix}Key, {record_variable});"
             ));
@@ -2922,7 +3000,12 @@ impl<'a> CodeGenerator<'a> {
                 "  this.#{field}SpacerCount = {spacer_index_variable};"
             ));
 
-            let dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
+            let mut dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
+            if is_measured {
+                dispose_lines.push(format!(
+                    "{driver_variable}.unobserveRow({stale_record_variable}.node);"
+                ));
+            }
             if !dispose_lines.is_empty() {
                 virtual_update_lines.push(format!(
                     "  if ({retained_variable} !== {previous_records_variable}.size || {next_records_variable}.size + {spacer_index_variable} !== {nodes_variable}.length) {{"
