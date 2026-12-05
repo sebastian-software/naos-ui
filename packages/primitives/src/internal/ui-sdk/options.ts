@@ -6,6 +6,7 @@ import {
   isTypeaheadKey,
   position,
   type ListData,
+  type ListFilter,
 } from "@ui-sdk/core"
 import {
   createDataOptionView,
@@ -18,12 +19,17 @@ import { selectionArrowStep } from "./selection-key.js"
 
 type Kind = "select" | "combobox" | "listbox"
 
+export type NaosCollectionFilter<T extends NaosCollectionItem = NaosCollectionItem> =
+  "contains" | "startsWith" | false | ((item: T, query: string) => boolean | number)
+
 export type DataCollectionSync = {
   readonly items?: readonly NaosCollectionItem[]
   readonly virtual?: boolean | NaosPrimitiveVirtualOptions
+  readonly filter?: NaosCollectionFilter
   readonly loading?: boolean
   readonly hasMore?: boolean
   readonly renderItem?: NaosRenderItem
+  readonly selectedLabel?: string
 }
 
 type BindOptions = {
@@ -34,16 +40,18 @@ type BindOptions = {
   value: string[]
   items?: readonly NaosCollectionItem[]
   virtual?: boolean | NaosPrimitiveVirtualOptions
+  filter?: NaosCollectionFilter
   loading?: boolean
   hasMore?: boolean
   renderItem?: NaosRenderItem
+  selectedLabel?: string
   onValue(values: string[]): void
   onLabel?(label: string): void
   onInput?(input: string): void
   onDraft?(input: string): void
   onCommit?(input: string): void
   onOpen?(open: boolean): void
-  onLoadMore?(detail: { loadedCount: number }): void
+  onLoadMore?(detail: { loadedCount: number; query: string }): void
 }
 
 export function listFormValue(values: string[], multiple: boolean, name: string) {
@@ -62,9 +70,11 @@ export function bindOptions({
   value,
   items: initialDataItems,
   virtual: initialVirtual,
+  filter: initialFilter,
   loading: initialLoading = false,
   hasMore: initialHasMore = false,
   renderItem: initialRenderItem,
+  selectedLabel: initialSelectedLabel = "",
   onValue,
   onLabel,
   onInput,
@@ -99,9 +109,12 @@ export function bindOptions({
   let dataByValue = new Map<string, NaosCollectionItem>()
   const rememberedLabels = new Map<string, string>()
   let dataVirtual: boolean | NaosPrimitiveVirtualOptions | undefined = initialVirtual
+  let dataFilter: NaosCollectionFilter = initialFilter ?? (kind === "combobox" ? "contains" : false)
   let dataLoading = Boolean(initialLoading)
   let dataHasMore = Boolean(initialHasMore)
   let dataRenderItem: NaosRenderItem | undefined = initialRenderItem
+  let externalSelectedLabel = initialSelectedLabel
+  let activeQuery = ""
   let lastLoadMoreCount = -1
   let observingLightDom = false
 
@@ -114,7 +127,7 @@ export function bindOptions({
       return
     }
     lastLoadMoreCount = loadedCount
-    onLoadMore?.({ loadedCount })
+    onLoadMore?.({ loadedCount, query: activeQuery })
   }
 
   const navigation = definePrimitive({
@@ -125,6 +138,8 @@ export function bindOptions({
         key: "highlighted",
         focus: "virtual",
         items: () => dataItems as unknown as ListData<string>,
+        query: () => (kind === "combobox" ? activeQuery : ""),
+        filter: () => (kind === "combobox" ? dataFilter : false) as unknown as ListFilter<string>,
         onHighlight: (_key, { index }) => {
           if (dataItems !== undefined && index >= 0) {
             dataView.scrollToIndex(index)
@@ -139,6 +154,14 @@ export function bindOptions({
       }),
     slots: () => ({}),
   })({ id: primitiveId(kind) })
+
+  function visibleDataItems(): readonly NaosCollectionItem[] {
+    if (dataItems === undefined) return []
+    if (kind !== "combobox" || dataFilter === false || activeQuery.trim() === "") {
+      return dataItems
+    }
+    return navigation.api.items() as unknown as readonly NaosCollectionItem[]
+  }
 
   const optionIdFor = (val: string) =>
     navigation.api.attrs(navigation.get(), { key: val, props: { value: val } }).id
@@ -170,14 +193,14 @@ export function bindOptions({
     const first = selected[0]
     if (!first) return ""
     if (dataItems !== undefined) {
-      return dataByValue.get(first)?.label ?? rememberedLabels.get(first) ?? ""
+      return dataByValue.get(first)?.label ?? rememberedLabels.get(first) ?? externalSelectedLabel
     }
     const item = items.find((item) => key(item) === first)
-    return item ? label(item) : ""
+    return item ? label(item) : externalSelectedLabel
   }
 
   const available = () => items.filter((item) => !item.hasAttribute("disabled"))
-  const availableData = () => (dataItems ?? []).filter((item) => !item.disabled)
+  const availableData = () => visibleDataItems().filter((item) => !item.disabled)
   const itemFrom = (event: Event) => items.find((item) => event.composedPath().includes(item))
 
   const render = () => {
@@ -296,14 +319,29 @@ export function bindOptions({
     }
   }
 
+  function syncVisibleDataView() {
+    if (dataItems === undefined) return
+    const shown = visibleDataItems()
+    dataView.update({
+      items: shown,
+      virtual: dataVirtual,
+      loading: dataLoading,
+      hasMore: dataHasMore,
+      renderItem: dataRenderItem,
+      emptyText: kind === "combobox" && activeQuery.trim() !== "" ? "No matching options" : "",
+    })
+  }
+
   function applyDataSync(next: DataCollectionSync) {
     const prevLength = dataItems?.length ?? -1
     const wasLoading = dataLoading
     dataItems = next.items
     dataVirtual = next.virtual
+    dataFilter = next.filter ?? (kind === "combobox" ? "contains" : false)
     dataLoading = Boolean(next.loading)
     dataHasMore = Boolean(next.hasMore)
     dataRenderItem = next.renderItem
+    externalSelectedLabel = next.selectedLabel ?? ""
 
     if (dataItems !== undefined) {
       ensureLightDomObserver(false)
@@ -320,18 +358,12 @@ export function bindOptions({
       }
       const highlighted = navigation.get().highlighted
       if (highlighted !== null) {
-        const matched = dataByValue.get(highlighted)
+        const matched = visibleDataItems().find((item) => item.value === highlighted)
         if (!matched || matched.disabled) {
           navigation.api.highlight(null)
         }
       }
-      dataView.update({
-        items: dataItems,
-        virtual: dataVirtual,
-        loading: dataLoading,
-        hasMore: dataHasMore,
-        renderItem: dataRenderItem,
-      })
+      syncVisibleDataView()
       render()
       syncLabelsAfterRefresh()
       return
@@ -374,6 +406,10 @@ export function bindOptions({
     stopLayer = undefined
     stopPosition = undefined
     if (next) {
+      if (dataItems !== undefined) {
+        syncVisibleDataView()
+        dataView.measure()
+      }
       const selectedHighlight =
         dataItems !== undefined
           ? (availableData().find((item) => selected.includes(item.value))?.value ?? null)
@@ -391,6 +427,7 @@ export function bindOptions({
         align: "start",
       })
     } else {
+      activeQuery = ""
       navigation.api.highlight(null)
       search.reset()
       if (freeText && input) {
@@ -512,6 +549,16 @@ export function bindOptions({
   focusTarget.addEventListener("keydown", keydown, { signal })
 
   list.addEventListener(
+    "pointerdown",
+    (event) => {
+      if (dataItems === undefined || kind === "listbox") return
+      if (dataView.optionValueFromEvent(event) !== undefined) {
+        event.preventDefault()
+      }
+    },
+    { signal },
+  )
+  list.addEventListener(
     "click",
     (event) => {
       if (dataItems === undefined || event.defaultPrevented) return
@@ -585,9 +632,13 @@ export function bindOptions({
         onInput?.(input.value)
         setOpen(true)
         if (dataItems !== undefined) {
-          const match = availableData().find((item) =>
-            item.label.toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
-          )
+          activeQuery = input.value
+          syncVisibleDataView()
+          const enabled = availableData()
+          const match =
+            enabled.find((item) =>
+              item.label.toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
+            ) ?? enabled[0]
           navigation.api.highlight(match ? match.value : null)
           return
         }

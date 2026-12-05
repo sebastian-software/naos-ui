@@ -8,17 +8,29 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
-import { bindOptions } from "./internal/ui-sdk/options.js"
+import type {
+  NaosCollectionItem,
+  NaosPrimitiveVirtualOptions,
+  NaosRenderItem,
+} from "./internal/ui-sdk/data-options.js"
+import { bindOptions, type NaosCollectionFilter } from "./internal/ui-sdk/options.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import css from "./combobox.wc.css?inline"
 
 export type NaosComboboxProps = {
   disabled?: boolean
+  filter?: NaosCollectionFilter
   freeText?: boolean
+  hasMore?: boolean
+  items?: readonly NaosCollectionItem[]
   label?: string
+  loading?: boolean
   name?: string
   placeholder?: string
+  renderItem?: NaosRenderItem
+  selectedLabel?: string
   value?: string
+  virtual?: boolean | NaosPrimitiveVirtualOptions
 }
 
 export const options = {
@@ -27,11 +39,18 @@ export const options = {
 
 export function NaosCombobox({
   disabled = false,
+  filter = "contains",
   freeText = false,
+  hasMore = false,
+  items,
   label = "Options",
+  loading = false,
   name = "",
   placeholder = "Search options",
+  renderItem,
+  selectedLabel = "",
   value = "",
+  virtual = false,
 }: NaosComboboxProps = {}) {
   const selected = state(value)
   const committed = state(value)
@@ -40,6 +59,7 @@ export function NaosCombobox({
   const changed = event<{ value: string }>("naos-change")
   const inputChanged = event<{ inputValue: string }>("naos-input")
   const opened = event<{ open: boolean }>("naos-open-change")
+  const loadMore = event<{ loadedCount: number; query: string }>("naos-load-more")
   const form = formControl({
     value: () => (freeText ? selected() : selected() || null),
     reset: () => {
@@ -60,6 +80,13 @@ export function NaosCombobox({
         element: host().element,
         root: host().root,
         value: selected() ? [selected()] : [],
+        items,
+        virtual,
+        filter,
+        loading,
+        hasMore,
+        renderItem,
+        selectedLabel,
         onValue(values) {
           const next = values[0] ?? ""
           selected.set(next)
@@ -88,6 +115,9 @@ export function NaosCombobox({
         onInput(next) {
           inputChanged.emit({ inputValue: next })
         },
+        onLoadMore(detail) {
+          loadMore.emit(detail)
+        },
       }),
     )
   })
@@ -98,6 +128,17 @@ export function NaosCombobox({
   })
   effect(() => {
     binding()?.syncDisabled(disabled)
+  })
+  effect(() => {
+    binding()?.syncData({
+      items,
+      virtual,
+      filter,
+      loading,
+      hasMore,
+      renderItem,
+      selectedLabel,
+    })
   })
 
   return (

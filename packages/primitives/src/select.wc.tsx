@@ -8,16 +8,27 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import type {
+  NaosCollectionItem,
+  NaosPrimitiveVirtualOptions,
+  NaosRenderItem,
+} from "./internal/ui-sdk/data-options.js"
 import { bindOptions } from "./internal/ui-sdk/options.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import css from "./select.wc.css?inline"
 
 export type NaosSelectProps = {
   disabled?: boolean
+  hasMore?: boolean
+  items?: readonly NaosCollectionItem[]
   label?: string
+  loading?: boolean
   name?: string
   placeholder?: string
+  renderItem?: NaosRenderItem
+  selectedLabel?: string
   value?: string
+  virtual?: boolean | NaosPrimitiveVirtualOptions
 }
 
 export const options = {
@@ -26,17 +37,24 @@ export const options = {
 
 export function NaosSelect({
   disabled = false,
+  hasMore = false,
+  items,
   label = "Options",
+  loading = false,
   name = "",
   placeholder = "Select an option",
+  renderItem,
+  selectedLabel: fallbackSelectedLabel = "",
   value = "",
+  virtual = false,
 }: NaosSelectProps = {}) {
   const selected = state(value)
   const open = state(false)
-  const selectedLabel = state("")
+  const selectedLabel = state(fallbackSelectedLabel)
   const binding = state<ReturnType<typeof bindOptions> | null>(null)
   const changed = event<{ value: string }>("naos-change")
   const opened = event<{ open: boolean }>("naos-open-change")
+  const loadMore = event<{ loadedCount: number }>("naos-load-more")
   const form = formControl({
     value: () => selected() || null,
     reset: () => {
@@ -55,6 +73,12 @@ export function NaosSelect({
         element: host().element,
         root: host().root,
         value: selected() ? [selected()] : [],
+        items,
+        virtual,
+        loading,
+        hasMore,
+        renderItem,
+        selectedLabel: fallbackSelectedLabel,
         onValue(values) {
           const next = values[0] ?? ""
           selected.set(next)
@@ -67,6 +91,9 @@ export function NaosSelect({
         onLabel(next) {
           selectedLabel.set(next)
         },
+        onLoadMore({ loadedCount }) {
+          loadMore.emit({ loadedCount })
+        },
       }),
     )
   })
@@ -77,6 +104,16 @@ export function NaosSelect({
   })
   effect(() => {
     binding()?.syncDisabled(disabled)
+  })
+  effect(() => {
+    binding()?.syncData({
+      items,
+      virtual,
+      loading,
+      hasMore,
+      renderItem,
+      selectedLabel: fallbackSelectedLabel,
+    })
   })
 
   return (
