@@ -3,10 +3,12 @@ import {
   computeVirtualSegments,
   containerDriver,
   fixedLayout,
+  measuredLayout,
   resolveFocusedChild,
   resolveScroller,
   syncSpacer,
   watchPinnedFocusOut,
+  windowDriver,
 } from "./index.js"
 
 describe("fixedLayout", () => {
@@ -438,5 +440,305 @@ describe("containerDriver & DOM helpers", () => {
     } finally {
       globalThis.document = prevDocument
     }
+  })
+})
+
+describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
+  it("validates constructor parameters", () => {
+    expect(() => measuredLayout(0)).toThrow(RangeError)
+    expect(() => measuredLayout(-5)).toThrow(RangeError)
+    expect(() => measuredLayout(32, { gap: -1 })).toThrow(RangeError)
+    expect(() => measuredLayout(32, { padding: [0, -1] })).toThrow(RangeError)
+  })
+
+  it("matches a brute-force prefix-sum oracle across randomized updates, prepends, and median adoption", () => {
+    let seed = 0x91e1_2026
+    const nextInt = (max: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0
+      return seed % max
+    }
+
+    for (let trial = 0; trial < 80; trial += 1) {
+      const initialEst = 24 + nextInt(40)
+      const gap = nextInt(3) === 0 ? 0 : nextInt(10)
+      const padStart = nextInt(16)
+      const padEnd = nextInt(16)
+      const layout = measuredLayout(initialEst, { gap, padding: [padStart, padEnd] })
+
+      let oracleEst = initialEst
+      let oracleSizes: number[] = []
+      let medianAdopted = false
+
+      const oracleSize = (i: number) => (oracleSizes[i] === -1 ? oracleEst : oracleSizes[i]!)
+      const oracleOffset = (index: number) => {
+        if (oracleSizes.length === 0 || index <= 0) return padStart
+        let sum = padStart
+        const limit = Math.min(index, oracleSizes.length)
+        for (let i = 0; i < limit; i += 1) {
+          sum += oracleSize(i) + gap
+        }
+        return index >= oracleSizes.length ? sum - gap : sum
+      }
+      const oracleTotal = () =>
+        oracleSizes.length === 0 ? padStart + padEnd : oracleOffset(oracleSizes.length) + padEnd
+
+      const steps = 15 + nextInt(20)
+      for (let s = 0; s < steps; s += 1) {
+        const op = nextInt(5)
+        if (op === 0) {
+          // Grow or shrink (non-shift)
+          const nextLen = nextInt(80)
+          layout.setLength(nextLen, false)
+          if (nextLen > oracleSizes.length) {
+            while (oracleSizes.length < nextLen) oracleSizes.push(-1)
+          } else {
+            oracleSizes = oracleSizes.slice(0, nextLen)
+          }
+        } else if (op === 1) {
+          // Prepend or head-drop (shift: true)
+          const prevTotal = oracleTotal()
+          const nextLen = nextInt(80)
+          const delta = nextLen - oracleSizes.length
+          const shiftPx = layout.setLength(nextLen, true)
+          if (delta > 0) {
+            oracleSizes = [...Array.from({ length: delta }, () => -1), ...oracleSizes]
+          } else if (delta < 0) {
+            oracleSizes = oracleSizes.slice(-delta)
+          }
+          expect(shiftPx).toBeCloseTo(oracleTotal() - prevTotal, 5)
+        } else if (op === 2 && oracleSizes.length > 0) {
+          // Measure random item
+          const idx = nextInt(oracleSizes.length)
+          const px = 16 + nextInt(120)
+          const expectedDelta = px - oracleSize(idx)
+          const actualDelta = layout.setSize(idx, px)
+          oracleSizes[idx] = px
+          expect(actualDelta).toBeCloseTo(Math.abs(expectedDelta) > 0.01 ? expectedDelta : 0, 5)
+        } else if (op === 3 && !medianAdopted) {
+          // Attempt median adoption
+          const measured = oracleSizes.filter((v) => v > 0)
+          const viewportPx = 200
+          const sumMeasured = measured.reduce((a, b) => a + b, 0)
+          const adopted = layout.adoptMedian!(viewportPx)
+          if (measured.length >= 8 && sumMeasured >= viewportPx) {
+            medianAdopted = true
+            measured.sort((a, b) => a - b)
+            const mid = measured.length >> 1
+            const med =
+              measured.length % 2 === 1 ? measured[mid]! : (measured[mid - 1]! + measured[mid]!) / 2
+            const expectedAdopted = Math.abs(med - oracleEst) >= 1
+            expect(adopted).toBe(expectedAdopted)
+            if (expectedAdopted) oracleEst = med
+          } else {
+            expect(adopted).toBe(false)
+          }
+        }
+
+        // Verify full oracle parity
+        expect(layout.length()).toBe(oracleSizes.length)
+        expect(layout.total()).toBeCloseTo(oracleTotal(), 5)
+        for (let i = 0; i < oracleSizes.length; i += 1) {
+          expect(layout.size(i)).toBeCloseTo(oracleSize(i), 5)
+          expect(layout.offset(i)).toBeCloseTo(oracleOffset(i), 5)
+        }
+
+        // Verify range + segments telescoping invariant
+        const tot = oracleTotal()
+        const startPx = nextInt(Math.max(1, Math.floor(tot)))
+        const endPx = startPx + 100 + nextInt(300)
+        const [rStart, rEnd] = layout.range(startPx, endPx)
+        const segments = computeVirtualSegments(
+          layout,
+          rStart,
+          rEnd,
+          oracleSizes.length > 0 ? [0, oracleSizes.length - 1] : [],
+        )
+        let cursor = 0
+        for (const seg of segments) {
+          if (seg.kind === "spacer") {
+            cursor += seg.size
+          } else {
+            for (let i = seg.start; i < seg.end; i += 1) {
+              expect(cursor).toBeCloseTo(oracleOffset(i), 5)
+              cursor += oracleSize(i)
+              if (i + 1 < seg.end) cursor += gap
+            }
+          }
+        }
+        expect(cursor).toBeCloseTo(tot, 5)
+      }
+    }
+  })
+
+  it("applies jump-based scroll correction above anchor and defers until scrollend when smooth/iOS", () => {
+    const roCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
+    const prevRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: (entries: ResizeObserverEntry[]) => void) {
+        roCallbacks.push(cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      const layout = measuredLayout(32)
+      layout.setLength(100)
+      const scroller = createFakeElement("ul", { clientHeight: 320, scrollTop: 320 }) // anchored at item 10
+      const onRange = vi.fn()
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange,
+      })
+
+      const rowRoCallback = roCallbacks[0]!
+      const rowAbove = createFakeElement("li")
+      const rowBelow = createFakeElement("li")
+      driver.observeRow(rowAbove as unknown as Element, 5)
+      driver.observeRow(rowBelow as unknown as Element, 15)
+
+      // Row 5 (above scrollTop=320) grows from 32px -> 82px (+50px): scrollTop adjusts +50px!
+      rowRoCallback([
+        {
+          target: rowAbove as unknown as Element,
+          borderBoxSize: [{ blockSize: 82 }],
+          contentRect: { height: 82 },
+        } as unknown as ResizeObserverEntry,
+      ])
+      expect(scroller.scrollTop).toBe(370)
+      expect(onRange).toHaveBeenCalled()
+
+      // Row 15 (below scrollTop=370) grows from 32px -> 64px (+32px): scrollTop stays 370!
+      rowRoCallback([
+        {
+          target: rowBelow as unknown as Element,
+          borderBoxSize: [{ blockSize: 64 }],
+          contentRect: { height: 64 },
+        } as unknown as ResizeObserverEntry,
+      ])
+      expect(scroller.scrollTop).toBe(370)
+
+      // During programmatic smooth scroll, jumps are deferred until scrollend
+      driver.scrollToIndex(30, { align: "start", behavior: "smooth" })
+      const topDuringSmooth = scroller.scrollTop
+      rowRoCallback([
+        {
+          target: rowAbove as unknown as Element,
+          borderBoxSize: [{ blockSize: 102 }], // +20px above anchor
+          contentRect: { height: 102 },
+        } as unknown as ResizeObserverEntry,
+      ])
+      expect(scroller.scrollTop).toBe(topDuringSmooth)
+
+      scroller.dispatch("scrollend")
+      expect(scroller.scrollTop).toBe(topDuringSmooth + 20)
+
+      driver.destroy()
+    } finally {
+      globalThis.ResizeObserver = prevRO
+    }
+  })
+
+  it("supports shift prepends and anchor: end for chat/streaming", async () => {
+    const layout = measuredLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const onRange = vi.fn()
+    const driver = containerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      anchor: "end",
+      overscan: 3,
+      onRange,
+    })
+
+    // Initial 100 messages with anchor="end" starts at the bottom window!
+    driver.setLength(100)
+    expect(driver.end).toBe(100)
+    expect(driver.start).toBeLessThan(100)
+    await Promise.resolve()
+    expect(scroller.scrollTop).toBe(100 * 40 - 400)
+
+    // Streaming append of 5 more messages stays pinned to end
+    driver.setLength(105)
+    await Promise.resolve()
+    expect(scroller.scrollTop).toBe(105 * 40 - 400)
+
+    // User scrolls up away from bottom -> unpins
+    scroller.scrollTop = 1000
+    scroller.dispatch("scroll")
+    driver.setLength(110)
+    await Promise.resolve()
+    expect(scroller.scrollTop).toBe(1000)
+
+    // Prepend 20 older messages via shift=true -> scrollTop shifts by +800px
+    driver.setLength(130, true)
+    await Promise.resolve()
+    expect(scroller.scrollTop).toBe(1800)
+
+    driver.destroy()
+  })
+})
+
+describe("windowDriver", () => {
+  it("tracks window scrollY, containerOffset, resize, scrollToIndex, and AbortSignal teardown", () => {
+    const listeners = new Map<string, Set<FakeEventListener>>()
+    const fakeWindow = {
+      scrollY: 0,
+      innerHeight: 500,
+      scrollTo: ({ top }: { top?: number }) => {
+        if (typeof top === "number") fakeWindow.scrollY = top
+      },
+      addEventListener: (type: string, fn: FakeEventListener) => {
+        let set = listeners.get(type)
+        if (!set) {
+          set = new Set()
+          listeners.set(type, set)
+        }
+        set.add(fn)
+      },
+      removeEventListener: (type: string, fn: FakeEventListener) => {
+        listeners.get(type)?.delete(fn)
+      },
+      dispatch: (type: string) => {
+        for (const fn of Array.from(listeners.get(type) ?? [])) fn({} as Event)
+      },
+    }
+
+    const container = createFakeElement("ul", { top: 200 })
+    ;(container as unknown as { ownerDocument: unknown }).ownerDocument = {
+      defaultView: fakeWindow,
+      documentElement: { style: {} },
+    }
+
+    const layout = fixedLayout(50)
+    layout.setLength(1000)
+    const onRange = vi.fn()
+    const controller = new AbortController()
+
+    const driver = windowDriver(container as unknown as HTMLElement, {
+      layout,
+      overscan: 4,
+      signal: controller.signal,
+      onRange,
+    })
+
+    // Container starts at y=200; at scrollY=0, 300px of the list is visible (items 0..6 + overscan)
+    expect(driver.start).toBe(0)
+    expect(driver.end).toBeGreaterThanOrEqual(10)
+
+    // Scroll window to y=2700 -> list offset is 2500 -> item 50 at top
+    fakeWindow.scrollY = 2700
+    fakeWindow.dispatch("scroll")
+    expect(onRange).toHaveBeenCalledTimes(1)
+    expect(driver.start).toBe(46)
+
+    driver.scrollToIndex(200, { align: "start" })
+    expect(fakeWindow.scrollY).toBe(200 * 50 + 200)
+
+    controller.abort()
+    expect(listeners.get("scroll")?.size ?? 0).toBe(0)
+    expect(listeners.get("resize")?.size ?? 0).toBe(0)
   })
 })

@@ -8,20 +8,19 @@ import { build } from "tsdown"
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
 
-/** Hard ceiling for the fixed-size virtualization path (ADR 0026 / RFC 0011). */
+/** Hard ceilings from ADR 0026 / RFC 0011. */
 export const FIXED_PATH_MAX_GZIP_BYTES = 3072
+export const MEASURED_PATH_MAX_GZIP_BYTES = 4608
 
-export async function measureVirtualFixedPath() {
+async function measureEntry(exportsList, budgetBytes) {
   const workDir = mkdtempSync(join(tmpdir(), "naos-virtual-size-"))
   const entryPath = join(workDir, "entry.mjs")
   const outDir = join(workDir, "out")
   try {
+    const names = exportsList.join(", ")
     writeFileSync(
       entryPath,
-      [
-        `import { fixedLayout, containerDriver, computeVirtualSegments, resolveFocusedChild, watchPinnedFocusOut, syncSpacer } from ${JSON.stringify(distEntry)}`,
-        `export { fixedLayout, containerDriver, computeVirtualSegments, resolveFocusedChild, watchPinnedFocusOut, syncSpacer }`,
-      ].join("\n"),
+      [`import { ${names} } from ${JSON.stringify(distEntry)}`, `export { ${names} }`].join("\n"),
     )
     await build({
       clean: true,
@@ -40,24 +39,56 @@ export async function measureVirtualFixedPath() {
     return {
       rawBytes: code.byteLength,
       gzipBytes: gzip.byteLength,
-      budgetBytes: FIXED_PATH_MAX_GZIP_BYTES,
+      budgetBytes,
     }
   } finally {
     rmSync(workDir, { force: true, recursive: true })
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const { rawBytes, gzipBytes, budgetBytes } = await measureVirtualFixedPath()
-  const kb = (gzipBytes / 1024).toFixed(2)
-  const limitKb = (budgetBytes / 1024).toFixed(2)
-  console.log(
-    `@naos-ui/virtual fixed-size path: ${gzipBytes} B (${kb} kB) min+gzip / ${rawBytes} B raw (budget <= ${budgetBytes} B / ${limitKb} kB)`,
+export async function measureVirtualFixedPath() {
+  return measureEntry(
+    [
+      "fixedLayout",
+      "containerDriver",
+      "computeVirtualSegments",
+      "resolveFocusedChild",
+      "watchPinnedFocusOut",
+      "syncSpacer",
+    ],
+    FIXED_PATH_MAX_GZIP_BYTES,
   )
-  if (gzipBytes > budgetBytes) {
-    console.error(
-      `virtual-size: fixed-size path (${gzipBytes} B) exceeded budget (${budgetBytes} B)`,
+}
+
+export async function measureVirtualMeasuredPath() {
+  return measureEntry(
+    [
+      "measuredLayout",
+      "containerDriver",
+      "computeVirtualSegments",
+      "resolveFocusedChild",
+      "watchPinnedFocusOut",
+      "syncSpacer",
+    ],
+    MEASURED_PATH_MAX_GZIP_BYTES,
+  )
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const checks = [
+    ["fixed-size path", await measureVirtualFixedPath()],
+    ["measured-size path", await measureVirtualMeasuredPath()],
+  ]
+
+  for (const [label, { rawBytes, gzipBytes, budgetBytes }] of checks) {
+    const kb = (gzipBytes / 1024).toFixed(2)
+    const limitKb = (budgetBytes / 1024).toFixed(2)
+    console.log(
+      `@naos-ui/virtual ${label}: ${gzipBytes} B (${kb} kB) min+gzip / ${rawBytes} B raw (budget <= ${budgetBytes} B / ${limitKb} kB)`,
     )
-    process.exitCode = 1
+    if (gzipBytes > budgetBytes) {
+      console.error(`virtual-size: ${label} (${gzipBytes} B) exceeded budget (${budgetBytes} B)`)
+      process.exitCode = 1
+    }
   }
 }

@@ -7,13 +7,38 @@ export type NaosVirtualFixedOptions = {
   padding?: NaosVirtualPadding
 }
 
+export type NaosVirtualMeasuredOptions = NaosVirtualFixedOptions
+
+/** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
+export type NaosVirtualMeasureHooks = {
+  getScrollOffset(): number
+  setScrollOffset(px: number): void
+  getViewportSize(): number
+  isAnchorEnd(): boolean
+  isPinnedToEnd(): boolean
+  targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
+  onLayoutChanged(): void
+}
+
+export type NaosVirtualRowMeasurer = {
+  observe(element: Element, index: number): void
+  unobserve(element: Element): void
+  onScroll(): void
+  onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void
+  destroy(): void
+}
+
 export type NaosVirtualLayout = {
   /** Whether item sizes are measured dynamically instead of fixed. */
   readonly measured: boolean
   /** Current logical item count. */
   length(): number
-  /** Updates the logical item count. `shift` is reserved for prepend anchoring in phase 2. */
-  setLength(count: number, shift?: boolean): void
+  /**
+   * Updates the logical item count. When `shift` is true, treats the count delta
+   * as an insertion/removal at the start of the list (prepends) and returns the
+   * pixel delta to apply to the scroll offset to keep the viewport anchored.
+   */
+  setLength(count: number, shift?: boolean): number
   /** Records a measured block size for `index` and returns the delta in pixels. */
   setSize(index: number, size: number): number
   /** Block size of a single item (excluding gap) in pixels. */
@@ -26,6 +51,10 @@ export type NaosVirtualLayout = {
   findIndex(px: number): number
   /** Half-open item range `[start, end)` intersecting `[startPx, endPx)`. */
   range(startPx: number, endPx: number): readonly [start: number, end: number]
+  /** Switches unmeasured item estimates to the median of measured sizes once enough content is measured. */
+  adoptMedian?(viewportPx: number): boolean
+  /** Attaches batched row ResizeObserver, jump correction, and iOS/smooth deferral for measured layouts. */
+  bindMeasurer?(target: EventTarget, hooks: NaosVirtualMeasureHooks): NaosVirtualRowMeasurer
 }
 
 export type NaosVirtualSegment =
@@ -33,6 +62,8 @@ export type NaosVirtualSegment =
   | { readonly kind: "items"; readonly start: number; readonly end: number }
 
 export type NaosVirtualScrollerTarget = "parent" | "self" | HTMLElement
+
+export type NaosVirtualAnchor = "start" | "end"
 
 export type NaosVirtualScrollAlign = "start" | "center" | "end" | "nearest"
 
@@ -47,25 +78,33 @@ export type NaosVirtualDriverOptions = {
   scroller?: NaosVirtualScrollerTarget
   /** Trailing overscan buffer in items. Defaults to `5`. */
   overscan?: number
+  /** Pin scrolling to `"start"` (default) or `"end"` (chat / streaming feeds). */
+  anchor?: NaosVirtualAnchor
   /** Lifecycle abort signal used to disconnect observers and listeners. */
   signal?: AbortSignal
-  /** Invoked when `start` or `end` changes due to scroll, resize, or `scrollToIndex`. */
+  /** Invoked when `start`, `end`, or `total` changes due to scroll, resize, or measurement. */
   onRange: () => void
 }
 
-export type NaosVirtualDriver = {
+export type NaosVirtualWindowDriverOptions = Omit<NaosVirtualDriverOptions, "scroller">
+
+export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElement> = {
   /** Current inclusive window start index. */
   readonly start: number
   /** Current exclusive window end index. */
   readonly end: number
   /** Current total content size in pixels. */
   readonly total: number
-  /** Resolved scrollport element. */
-  readonly scroller: HTMLElement
+  /** Resolved scrollport element or window. */
+  readonly scroller: Scroller
   /** Updates the logical item count and recalculates the active window synchronously. */
   setLength(count: number, shift?: boolean): void
   /** Computes alternating spacer and contiguous item-run segments for the current window. */
   segments(persistedIndices?: readonly number[]): NaosVirtualSegment[]
+  /** Registers a mounted row element for measurement (no-op for fixed layouts). */
+  observeRow(element: Element, index: number): void
+  /** Unregisters a removed row element from measurement (no-op for fixed layouts). */
+  unobserveRow(element: Element): void
   /** Scrolls the resolved scrollport so `index` is aligned within the viewport. */
   scrollToIndex(index: number, options?: NaosVirtualScrollToOptions): void
   /** Forces a geometry measurement and range refresh (useful after layout changes). */
