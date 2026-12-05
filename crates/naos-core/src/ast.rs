@@ -932,7 +932,7 @@ fn lower_list_callback(
         index_name: index_name.to_owned(),
         kind,
         motion,
-        r#virtual: virtual_config,
+        r#virtual: virtual_config.map(Box::new),
         template,
     })
 }
@@ -1019,6 +1019,7 @@ fn lower_list_virtual(
                 scroller: TemplateListVirtualScroller::Parent,
                 anchor: TemplateListVirtualAnchor::Start,
                 header_rows: None,
+                on_range_change: None,
             }));
         }
         AttributeValue::Expression(expression) => expression.trim(),
@@ -1053,6 +1054,7 @@ fn lower_list_virtual(
             scroller: TemplateListVirtualScroller::Parent,
             anchor: TemplateListVirtualAnchor::Start,
             header_rows: None,
+            on_range_change: None,
         }));
     }
     let Expression::ObjectExpression(object) = inner else {
@@ -1068,6 +1070,7 @@ fn lower_list_virtual(
     let mut scroller = TemplateListVirtualScroller::Parent;
     let mut anchor = TemplateListVirtualAnchor::Start;
     let mut header_rows: Option<u32> = None;
+    let mut on_range_change: Option<String> = None;
 
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
@@ -1076,9 +1079,9 @@ fn lower_list_virtual(
                 element_span,
             ));
         };
-        if property.computed || property.shorthand || property.method {
+        if property.computed || property.method {
             return Err(unsupported_list_at(
-                "<For> `virtual` accepts only static literal property values.",
+                "<For> `virtual` accepts only static option keys and non-method property values.",
                 element_span,
             ));
         }
@@ -1092,6 +1095,12 @@ fn lower_list_virtual(
                 ));
             }
         };
+        if property.shorthand && key_name != "onRangeChange" {
+            return Err(unsupported_list_at(
+                "<For> `virtual` accepts only static literal property values (except `onRangeChange`).",
+                element_span,
+            ));
+        }
         let prop_value = property.value.get_inner_expression();
         match key_name {
             "size" => {
@@ -1175,10 +1184,39 @@ fn lower_list_virtual(
                     }
                 };
             }
+            "onRangeChange" => {
+                if matches!(
+                    prop_value,
+                    Expression::NumericLiteral(_)
+                        | Expression::StringLiteral(_)
+                        | Expression::BooleanLiteral(_)
+                        | Expression::NullLiteral(_)
+                        | Expression::ObjectExpression(_)
+                        | Expression::ArrayExpression(_)
+                        | Expression::TemplateLiteral(_)
+                ) {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.onRangeChange` must be a function expression or callable reference.",
+                        element_span,
+                    ));
+                }
+                let span = property.value.span();
+                let handler_source = wrapped
+                    .get(span.start as usize..span.end as usize)
+                    .map(str::trim)
+                    .unwrap_or_default();
+                if handler_source.is_empty() {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.onRangeChange` must not be empty.",
+                        element_span,
+                    ));
+                }
+                on_range_change = Some(handler_source.to_owned());
+            }
             other => {
                 return Err(unsupported_list_at(
                     format!(
-                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, and `headerRows`."
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, and `onRangeChange`."
                     ),
                     element_span,
                 ));
@@ -1204,6 +1242,7 @@ fn lower_list_virtual(
         scroller,
         anchor,
         header_rows,
+        on_range_change,
     }))
 }
 

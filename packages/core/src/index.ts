@@ -39,6 +39,15 @@ export type MatchProps = {
   children?: JsxChild
 }
 
+export type VirtualRange = {
+  /** First rendered index in the active window (inclusive). */
+  readonly start: number
+  /** Last rendered index in the active window (exclusive). */
+  readonly end: number
+  /** Total item count of the virtualized list. */
+  readonly count: number
+}
+
 export type VirtualOptions = {
   /** Fixed block size per row in pixels (selects `fixedLayout`). */
   size?: number
@@ -52,6 +61,8 @@ export type VirtualOptions = {
   anchor?: "start" | "end"
   /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
   headerRows?: number
+  /** Invoked after a flush whenever `(start, end, count)` changes. */
+  onRangeChange?: (range: VirtualRange) => void
 }
 
 export type ForProps<T> = {

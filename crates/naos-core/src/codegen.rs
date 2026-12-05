@@ -1174,10 +1174,16 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #{field}Virtual;").map_err(format_error)?;
             writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
+            writeln!(code, "  #{field}Count = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
             writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
+            if spec.config.on_range_change.is_some() {
+                writeln!(code, "  #{field}RangeStart = -1;").map_err(format_error)?;
+                writeln!(code, "  #{field}RangeEnd = -1;").map_err(format_error)?;
+                writeln!(code, "  #{field}RangeCount = -1;").map_err(format_error)?;
+            }
         }
         for field in &self.spread_fields {
             writeln!(
@@ -1317,7 +1323,7 @@ impl<'a> CodeGenerator<'a> {
             let field = &first_virtual.field;
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure() }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
             )
             .map_err(format_error)?;
         }
@@ -2700,7 +2706,7 @@ impl<'a> CodeGenerator<'a> {
         method.push("}".to_owned());
         self.list_methods.push(method);
 
-        if let Some(virtual_config) = &renderer.r#virtual {
+        if let Some(virtual_config) = renderer.r#virtual.as_deref() {
             let aria_mode = self.resolve_virtual_aria_mode(
                 virtual_config,
                 container.is_some(),
@@ -3080,6 +3086,44 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!("    this.#{field}FocusCleanup = undefined;"));
             virtual_update_lines.push(format!("    this.#{field}FocusPinnedNode = undefined;"));
             virtual_update_lines.push("  }".to_owned());
+            virtual_update_lines.push(format!("  this.#{field}Count = {items_variable}.length;"));
+            if let Some(on_range_change) = &virtual_config.on_range_change {
+                let range_start_variable = format!("{field}RangeStart");
+                let range_end_variable = format!("{field}RangeEnd");
+                let range_count_variable = format!("{field}RangeCount");
+                let range_cb_variable = format!("{field}OnRangeChange");
+                virtual_update_lines.push(format!(
+                    "  const {range_start_variable} = {driver_variable}.start;"
+                ));
+                virtual_update_lines.push(format!(
+                    "  const {range_end_variable} = {driver_variable}.end;"
+                ));
+                virtual_update_lines.push(format!(
+                    "  const {range_count_variable} = {items_variable}.length;"
+                ));
+                virtual_update_lines.push(format!(
+                    "  if ({range_start_variable} !== this.#{field}RangeStart || {range_end_variable} !== this.#{field}RangeEnd || {range_count_variable} !== this.#{field}RangeCount) {{"
+                ));
+                virtual_update_lines.push(format!(
+                    "    this.#{field}RangeStart = {range_start_variable};"
+                ));
+                virtual_update_lines
+                    .push(format!("    this.#{field}RangeEnd = {range_end_variable};"));
+                virtual_update_lines.push(format!(
+                    "    this.#{field}RangeCount = {range_count_variable};"
+                ));
+                virtual_update_lines.push(format!(
+                    "    const {range_cb_variable} = ({on_range_change});"
+                ));
+                virtual_update_lines.push(format!(
+                    "    if (typeof {range_cb_variable} === \"function\") {{"
+                ));
+                virtual_update_lines.push(format!(
+                    "      queueMicrotask(() => {{ {range_cb_variable}({{ start: {range_start_variable}, end: {range_end_variable}, count: {range_count_variable} }}); }});"
+                ));
+                virtual_update_lines.push("    }".to_owned());
+                virtual_update_lines.push("  }".to_owned());
+            }
             virtual_update_lines.push("}".to_owned());
 
             let dependencies =
@@ -4456,6 +4500,13 @@ fn collect_template_expressions<'a>(element: &'a TemplateElement, expressions: &
                 } = &renderer.kind
                 {
                     expressions.push(key);
+                }
+                if let Some(on_range_change) = renderer
+                    .r#virtual
+                    .as_ref()
+                    .and_then(|config| config.on_range_change.as_deref())
+                {
+                    expressions.push(on_range_change);
                 }
                 collect_template_expressions(&renderer.template, expressions);
             }
