@@ -5,30 +5,45 @@ import {
   definePrimitive,
   isTypeaheadKey,
   position,
+  type ListData,
 } from "@ui-sdk/core"
+import {
+  createDataOptionView,
+  type NaosCollectionItem,
+  type NaosPrimitiveVirtualOptions,
+  type NaosRenderItem,
+} from "./data-options.js"
 import { primitiveId } from "./id.js"
 import { selectionArrowStep } from "./selection-key.js"
 
-const optionNavigation = definePrimitive({
-  name: "naos-option-navigation",
-  state: () => ({ highlighted: null as string | null }),
-  api: (context) => createListbox(context, { key: "highlighted", focus: "virtual" }),
-  slots: () => ({}),
-})
-
 type Kind = "select" | "combobox" | "listbox"
+
+export type DataCollectionSync = {
+  readonly items?: readonly NaosCollectionItem[]
+  readonly virtual?: boolean | NaosPrimitiveVirtualOptions
+  readonly loading?: boolean
+  readonly hasMore?: boolean
+  readonly renderItem?: NaosRenderItem
+}
+
 type BindOptions = {
   kind: Kind
   freeText?: boolean
   element: HTMLElement
   root: ParentNode
   value: string[]
+  items?: readonly NaosCollectionItem[]
+  virtual?: boolean | NaosPrimitiveVirtualOptions
+  loading?: boolean
+  hasMore?: boolean
+  renderItem?: NaosRenderItem
   onValue(values: string[]): void
   onLabel?(label: string): void
   onInput?(input: string): void
   onDraft?(input: string): void
   onCommit?(input: string): void
   onOpen?(open: boolean): void
+  onLoadMore?(detail: { loadedCount: number }): void
 }
 
 export function listFormValue(values: string[], multiple: boolean, name: string) {
@@ -45,12 +60,18 @@ export function bindOptions({
   kind,
   freeText = false,
   value,
+  items: initialDataItems,
+  virtual: initialVirtual,
+  loading: initialLoading = false,
+  hasMore: initialHasMore = false,
+  renderItem: initialRenderItem,
   onValue,
   onLabel,
   onInput,
   onDraft,
   onCommit,
   onOpen,
+  onLoadMore,
 }: BindOptions) {
   const part = (name: string) => root.querySelector<HTMLElement>(`[part~="${name}"]`)!
   const content = part("content")
@@ -58,11 +79,11 @@ export function bindOptions({
   const input = root.querySelector("input")
   const focusTarget = input ?? trigger
   const list = kind === "listbox" ? content : part("list")
-  const navigation = optionNavigation({ id: primitiveId(kind) })
   const search = createTypeahead()
   const listeners = new AbortController()
   const signal = listeners.signal
   const disabled = () => groupDisabled || disabledFromHost()
+
   let selected = value
   let open = false
   let choosing = false
@@ -73,9 +94,67 @@ export function bindOptions({
   let currentLabel = ""
   let initialRefresh = true
   let groupDisabled = disabledFromHost()
+
+  let dataItems: readonly NaosCollectionItem[] | undefined = initialDataItems
+  let dataByValue = new Map<string, NaosCollectionItem>()
+  const rememberedLabels = new Map<string, string>()
+  let dataVirtual: boolean | NaosPrimitiveVirtualOptions | undefined = initialVirtual
+  let dataLoading = Boolean(initialLoading)
+  let dataHasMore = Boolean(initialHasMore)
+  let dataRenderItem: NaosRenderItem | undefined = initialRenderItem
+  let lastLoadMoreCount = -1
+  let observingLightDom = false
+
   function disabledFromHost() {
     return element.matches(":disabled,[disabled]")
   }
+
+  function maybeEmitLoadMore(loadedCount = dataItems?.length ?? 0) {
+    if (!dataHasMore || dataLoading || loadedCount <= 0 || lastLoadMoreCount === loadedCount) {
+      return
+    }
+    lastLoadMoreCount = loadedCount
+    onLoadMore?.({ loadedCount })
+  }
+
+  const navigation = definePrimitive({
+    name: "naos-option-navigation",
+    state: () => ({ highlighted: null as string | null }),
+    api: (context) =>
+      createListbox(context, {
+        key: "highlighted",
+        focus: "virtual",
+        items: () => dataItems as unknown as ListData<string>,
+        onHighlight: (_key, { index }) => {
+          if (dataItems !== undefined && index >= 0) {
+            dataView.scrollToIndex(index)
+            render()
+          }
+        },
+        onEnd: () => {
+          if (dataItems !== undefined) {
+            maybeEmitLoadMore(dataItems.length)
+          }
+        },
+      }),
+    slots: () => ({}),
+  })({ id: primitiveId(kind) })
+
+  const optionIdFor = (val: string) =>
+    navigation.api.attrs(navigation.get(), { key: val, props: { value: val } }).id
+
+  const dataView = createDataOptionView({
+    list,
+    getOptionId: optionIdFor,
+    getState: (item) => {
+      const checked = selected.includes(item.value)
+      const blocked = disabled() || Boolean(item.disabled)
+      const highlighted = !blocked && navigation.get().highlighted === item.value
+      return { blocked, checked, highlighted }
+    },
+    onNearEnd: (loadedCount) => maybeEmitLoadMore(loadedCount),
+  })
+
   const bindings = new Map<
     HTMLElement,
     {
@@ -86,13 +165,35 @@ export function bindOptions({
   const key = (item: HTMLElement) => item.getAttribute("value") ?? ""
   const label = (item: HTMLElement) =>
     item.getAttribute("label") || item.textContent?.trim() || key(item)
+
   const selectedLabel = () => {
-    const item = items.find((item) => key(item) === selected[0])
+    const first = selected[0]
+    if (!first) return ""
+    if (dataItems !== undefined) {
+      return dataByValue.get(first)?.label ?? rememberedLabels.get(first) ?? ""
+    }
+    const item = items.find((item) => key(item) === first)
     return item ? label(item) : ""
   }
+
   const available = () => items.filter((item) => !item.hasAttribute("disabled"))
+  const availableData = () => (dataItems ?? []).filter((item) => !item.disabled)
   const itemFrom = (event: Event) => items.find((item) => event.composedPath().includes(item))
+
   const render = () => {
+    if (dataItems !== undefined) {
+      const active = dataView.syncStates()
+      if (Reflect.has(focusTarget, "ariaActiveDescendantElement")) {
+        focusTarget.ariaActiveDescendantElement = null
+      }
+      if (active) {
+        focusTarget.setAttribute("aria-activedescendant", active.id)
+      } else {
+        focusTarget.removeAttribute("aria-activedescendant")
+      }
+      return
+    }
+
     let active: HTMLElement | undefined
     for (const item of items) {
       const checked = selected.includes(key(item))
@@ -116,7 +217,29 @@ export function bindOptions({
       focusTarget.removeAttribute("aria-activedescendant")
     }
   }
-  const refresh = () => {
+
+  function releaseLightDomBindings() {
+    for (const binding of bindings.values()) binding.release()
+    bindings.clear()
+    items = []
+  }
+
+  function syncLabelsAfterRefresh() {
+    const nextLabel = selectedLabel()
+    if (input && !freeText && (!open || input.value === currentLabel)) input.value = nextLabel
+    if (
+      input &&
+      freeText &&
+      (initialRefresh || (!open && selected.length > 0 && input.value === currentLabel))
+    )
+      input.value = nextLabel || selected[0] || ""
+    initialRefresh = false
+    currentLabel = nextLabel
+    onLabel?.(nextLabel)
+  }
+
+  const refreshLightDom = () => {
+    if (dataItems !== undefined) return
     const itemTag = `naos-${kind}-item`
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
       (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
@@ -153,18 +276,73 @@ export function bindOptions({
       navigation.api.highlight(null)
     }
     render()
-    const nextLabel = selectedLabel()
-    if (input && !freeText && (!open || input.value === currentLabel)) input.value = nextLabel
-    if (
-      input &&
-      freeText &&
-      (initialRefresh || (!open && selected.length > 0 && input.value === currentLabel))
-    )
-      input.value = nextLabel || selected[0] || ""
-    initialRefresh = false
-    currentLabel = nextLabel
-    onLabel?.(nextLabel)
+    syncLabelsAfterRefresh()
   }
+
+  const observer = new MutationObserver(refreshLightDom)
+  function ensureLightDomObserver(active: boolean) {
+    if (active === observingLightDom) return
+    observingLightDom = active
+    if (active) {
+      observer.observe(element, {
+        attributes: true,
+        attributeFilter: ["value", "disabled", "label"],
+        childList: true,
+        characterData: true,
+        subtree: true,
+      })
+    } else {
+      observer.disconnect()
+    }
+  }
+
+  function applyDataSync(next: DataCollectionSync) {
+    const prevLength = dataItems?.length ?? -1
+    const wasLoading = dataLoading
+    dataItems = next.items
+    dataVirtual = next.virtual
+    dataLoading = Boolean(next.loading)
+    dataHasMore = Boolean(next.hasMore)
+    dataRenderItem = next.renderItem
+
+    if (dataItems !== undefined) {
+      ensureLightDomObserver(false)
+      releaseLightDomBindings()
+      dataByValue = new Map()
+      for (const item of dataItems) {
+        dataByValue.set(item.value, item)
+        if (selected.includes(item.value)) {
+          rememberedLabels.set(item.value, item.label)
+        }
+      }
+      if (dataItems.length !== prevLength || (wasLoading && !dataLoading)) {
+        lastLoadMoreCount = -1
+      }
+      const highlighted = navigation.get().highlighted
+      if (highlighted !== null) {
+        const matched = dataByValue.get(highlighted)
+        if (!matched || matched.disabled) {
+          navigation.api.highlight(null)
+        }
+      }
+      dataView.update({
+        items: dataItems,
+        virtual: dataVirtual,
+        loading: dataLoading,
+        hasMore: dataHasMore,
+        renderItem: dataRenderItem,
+      })
+      render()
+      syncLabelsAfterRefresh()
+      return
+    }
+
+    dataByValue.clear()
+    dataView.update({ items: undefined })
+    ensureLightDomObserver(true)
+    refreshLightDom()
+  }
+
   list.id = navigation.id + "-list"
   focusTarget.setAttribute("aria-controls", list.id)
   const labelNode = part("label")
@@ -196,11 +374,13 @@ export function bindOptions({
     stopLayer = undefined
     stopPosition = undefined
     if (next) {
-      navigation.api.highlight(
-        available()
-          .find((item) => selected.includes(key(item)))
-          ?.getAttribute("value") ?? null,
-      )
+      const selectedHighlight =
+        dataItems !== undefined
+          ? (availableData().find((item) => selected.includes(item.value))?.value ?? null)
+          : (available()
+              .find((item) => selected.includes(key(item)))
+              ?.getAttribute("value") ?? null)
+      navigation.api.highlight(selectedHighlight)
       stopLayer = bindLayer(content, {
         contains: (target) =>
           target === element || element.contains(target) || part("control").contains(target),
@@ -221,11 +401,12 @@ export function bindOptions({
     }
     onOpen?.(next)
   }
-  function choose(item: HTMLElement) {
-    if (disabled() || item.hasAttribute("disabled")) return
-    const next = key(item)
+
+  function chooseEntry(next: string, nextLabel: string, isItemDisabled: boolean) {
+    if (disabled() || isItemDisabled) return
     choosing = true
     textDraft = false
+    rememberedLabels.set(next, nextLabel)
     if (kind === "select") setOpen(false, true)
     if (kind === "listbox" && element.hasAttribute("multiple")) {
       selected = selected.includes(next) ? selected.filter((v) => v !== next) : [...selected, next]
@@ -234,22 +415,36 @@ export function bindOptions({
       selected = [next]
       onValue(selected)
     }
-    writeInput(label(item))
+    writeInput(nextLabel)
     onLabel?.(selectedLabel())
     if (kind === "listbox") navigation.api.highlight(next)
     setOpen(false, true)
     choosing = false
     render()
   }
+
+  function choose(item: HTMLElement) {
+    chooseEntry(key(item), label(item), item.hasAttribute("disabled"))
+  }
+
+  function chooseData(item: NaosCollectionItem) {
+    chooseEntry(item.value, item.label, Boolean(item.disabled))
+  }
+
   function keydown(event: KeyboardEvent) {
     if (disabled() || event.isComposing || event.defaultPrevented) return
     if (kind !== "listbox" && event.key === "Tab") {
       setOpen(false)
       return
     }
-    const active = items.find((item) => key(item) === navigation.get().highlighted)
+    const highlightedKey = navigation.get().highlighted
+    const activeData = highlightedKey !== null ? dataByValue.get(highlightedKey) : undefined
+    const active =
+      dataItems === undefined ? items.find((item) => key(item) === highlightedKey) : undefined
+    const hasActive = dataItems !== undefined ? activeData !== undefined : active !== undefined
+
     if (event.key === "Enter" || (!input && event.key === " " && !search.active())) {
-      if (freeText && input && !active) {
+      if (freeText && input && !hasActive) {
         if (open) {
           event.preventDefault()
           setOpen(false)
@@ -258,6 +453,7 @@ export function bindOptions({
       }
       event.preventDefault()
       if (!open && kind !== "listbox") setOpen(true)
+      else if (activeData) chooseData(activeData)
       else if (active) choose(active)
       return
     }
@@ -267,6 +463,20 @@ export function bindOptions({
       setOpen(true)
       navigation.api.move(event.key === "Home" ? "first" : "last", event)
     } else if (!input && isTypeaheadKey(event)) {
+      if (dataItems !== undefined) {
+        const enabled = availableData()
+        const idx = search(
+          event.key,
+          enabled.map((item) => item.label),
+          enabled.findIndex((item) => item.value === highlightedKey),
+        )
+        if (idx < 0) return
+        event.preventDefault()
+        const match = enabled[idx]!
+        if (kind === "select" && !open) chooseData(match)
+        else navigation.api.highlight(match.value, { event })
+        return
+      }
       const enabled = available()
       const idx = search(
         event.key,
@@ -298,10 +508,40 @@ export function bindOptions({
       navigation.api.keydown(event)
     }
   }
+
   focusTarget.addEventListener("keydown", keydown, { signal })
+
+  list.addEventListener(
+    "click",
+    (event) => {
+      if (dataItems === undefined || event.defaultPrevented) return
+      if (kind !== "listbox" && !open) return
+      const optionValue = dataView.optionValueFromEvent(event)
+      if (optionValue === undefined) return
+      const item = dataByValue.get(optionValue)
+      if (item) chooseData(item)
+    },
+    { signal },
+  )
+  list.addEventListener(
+    "pointermove",
+    (event) => {
+      if (dataItems === undefined || disabled()) return
+      if (kind !== "listbox" && !open) return
+      const optionValue = dataView.optionValueFromEvent(event)
+      if (optionValue === undefined) return
+      const item = dataByValue.get(optionValue)
+      if (item && !item.disabled && navigation.get().highlighted !== item.value) {
+        navigation.api.highlight(item.value, { event })
+      }
+    },
+    { signal },
+  )
+
   element.addEventListener(
     "click",
     (event) => {
+      if (dataItems !== undefined) return
       const item = itemFrom(event)
       if (item && !event.defaultPrevented && (kind === "listbox" || open)) choose(item)
     },
@@ -310,12 +550,14 @@ export function bindOptions({
   element.addEventListener(
     "pointermove",
     (event) => {
+      if (dataItems !== undefined) return
       const item = itemFrom(event)
       if (item && (kind === "listbox" || open) && !disabled() && !item.hasAttribute("disabled"))
         navigation.api.highlight(key(item), { event })
     },
     { signal },
   )
+
   if (kind !== "listbox") {
     trigger.addEventListener(
       "click",
@@ -342,6 +584,13 @@ export function bindOptions({
         }
         onInput?.(input.value)
         setOpen(true)
+        if (dataItems !== undefined) {
+          const match = availableData().find((item) =>
+            item.label.toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
+          )
+          navigation.api.highlight(match ? match.value : null)
+          return
+        }
         const match = available().find((item) =>
           label(item).toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
         )
@@ -350,16 +599,16 @@ export function bindOptions({
       { signal },
     )
   }
+
   const unsubscribe = navigation.subscribe(render)
-  refresh()
-  const observer = new MutationObserver(refresh)
-  observer.observe(element, {
-    attributes: true,
-    attributeFilter: ["value", "disabled", "label"],
-    childList: true,
-    characterData: true,
-    subtree: true,
+  applyDataSync({
+    items: dataItems,
+    virtual: dataVirtual,
+    loading: dataLoading,
+    hasMore: dataHasMore,
+    renderItem: dataRenderItem,
   })
+
   return {
     reset(values: string[]) {
       const changed =
@@ -373,7 +622,15 @@ export function bindOptions({
       setOpen(false)
       choosing = false
       navigation.api.highlight(null)
-      refresh()
+      if (dataItems !== undefined) {
+        render()
+        syncLabelsAfterRefresh()
+      } else {
+        refreshLightDom()
+      }
+    },
+    syncData(next: DataCollectionSync) {
+      applyDataSync(next)
     },
     syncDisabled(blocked: boolean) {
       groupDisabled = blocked
@@ -382,11 +639,12 @@ export function bindOptions({
     },
     destroy() {
       listeners.abort()
-      observer.disconnect()
+      ensureLightDomObserver(false)
       stopLayer?.()
       stopPosition?.()
       unsubscribe()
-      for (const binding of bindings.values()) binding.release()
+      dataView.destroy()
+      releaseLightDomBindings()
       navigation.destroy()
       search.reset()
     },

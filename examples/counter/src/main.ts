@@ -462,3 +462,80 @@ if (autoLayoutList instanceof HTMLElement) {
     autoLayoutList.append(item)
   })
 }
+
+type VirtualMemberItem = {
+  readonly value: string
+  readonly label: string
+  readonly description: string
+  readonly initials: string
+  readonly role: string
+  readonly disabled?: boolean
+}
+
+const virtualListbox = document.querySelector("#virtual-listbox-demo") as
+  | (HTMLElement & {
+      items?: readonly VirtualMemberItem[]
+      virtual?: boolean | { size?: number; estimate?: number; overscan?: number }
+      renderItem?: (item: VirtualMemberItem) => Node | string
+    })
+  | null
+const virtualListboxEvent = document.querySelector("#virtual-listbox-event")
+
+if (virtualListbox) {
+  const names = [
+    ["Ada Lovelace", "AL", "Core"],
+    ["Grace Hopper", "GH", "Compiler"],
+    ["Alan Turing", "AT", "Runtime"],
+    ["Margaret Hamilton", "MH", "Systems"],
+    ["Donald Knuth", "DK", "Algorithms"],
+  ] as const
+
+  virtualListbox.items = Array.from({ length: 10_000 }, (_, index) => {
+    const [name, initials, role] = names[index % names.length]!
+    return {
+      value: `member-${index}`,
+      label: `${name} #${index + 1}`,
+      description: `${role} · member-${index}`,
+      initials,
+      role,
+      disabled: index === 2,
+    }
+  })
+  virtualListbox.virtual = { size: 44, overscan: 4 }
+  virtualListbox.renderItem = (item) => {
+    const row = document.createElement("span")
+    row.dataset.memberRow = item.value
+    row.style.cssText =
+      "display:flex;align-items:center;justify-content:space-between;gap:0.5rem;width:100%;font-size:0.84rem;"
+
+    const left = document.createElement("span")
+    left.style.cssText = "display:flex;align-items:center;gap:0.5rem;min-width:0;"
+
+    const avatar = document.createElement("span")
+    avatar.textContent = item.initials
+    avatar.style.cssText =
+      "display:inline-grid;place-items:center;width:1.5rem;height:1.5rem;border-radius:999px;background:#ccfbf1;color:#115e59;font-size:0.7rem;font-weight:700;flex:none;"
+
+    const title = document.createElement("span")
+    title.textContent = item.label
+    title.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
+
+    const tag = document.createElement("span")
+    tag.textContent = item.role
+    tag.style.cssText = "font-size:0.72rem;color:#475569;flex:none;"
+
+    left.append(avatar, title)
+    row.append(left, tag)
+    return row
+  }
+
+  virtualListbox.addEventListener("naos-change", (event) => {
+    const detail = (event as CustomEvent<{ value: string[] }>).detail
+    if (virtualListboxEvent) {
+      virtualListboxEvent.textContent =
+        detail.value.length > 0
+          ? `Selected members: ${detail.value.join(", ")}`
+          : "Selected members: none"
+    }
+  })
+}

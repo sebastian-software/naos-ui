@@ -24,9 +24,59 @@
   background: var(--naos-listbox-bg, #ffffff);
 }
 
+[part~="content"][data-virtual] {
+  display: block;
+  overflow-y: auto;
+  width: var(--naos-listbox-width, auto);
+  max-height: var(--naos-listbox-max-height, 18rem);
+  box-sizing: border-box;
+}
+
 [part~="content"]:focus-visible {
   outline: 2px solid var(--naos-focus-ring, #0f766e);
   outline-offset: 2px;
+}
+
+[part~="option"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-height: var(--naos-listbox-option-height, 2.25rem);
+  padding: var(--naos-listbox-option-padding, 0.35rem 0.65rem);
+  border-radius: var(--naos-listbox-option-radius, 0.25rem);
+  box-sizing: border-box;
+  cursor: pointer;
+  user-select: none;
+}
+
+[part~="option"][data-highlighted] {
+  background: var(--naos-listbox-option-highlight-bg, #e6f4f1);
+  color: var(--naos-listbox-option-highlight-fg, #0f4c46);
+}
+
+[part~="option"][data-state="checked"] {
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--naos-listbox-option-checked-accent, #0f766e);
+}
+
+[part~="option"][data-disabled] {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+[part~="option-label"] {
+  line-height: 1.3;
+}
+
+[part~="option-description"] {
+  font-size: 0.8em;
+  color: var(--naos-listbox-option-description-fg, #52605a);
+}
+
+[part~="status"] {
+  padding: 0.4rem 0.65rem;
+  font-size: 0.82rem;
+  color: var(--naos-listbox-status-fg, #52605a);
 }
 
 [part~="root"][data-disabled] {
