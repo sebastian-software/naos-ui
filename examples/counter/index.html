@@ -633,6 +633,53 @@ style={{ "--probe-level": String(level()) }}</code></pre>
 })</code></pre>
         </div>
       </section>
+
+      <section class="demo-case" id="virtual-list-case" aria-labelledby="virtual-list-title">
+        <div class="case-copy">
+          <p class="case-kicker">Use case 12</p>
+          <h2 id="virtual-list-title">Built-in list virtualization</h2>
+          <p>
+            Adding <code>virtual</code> to <code>&lt;For&gt;</code> compiles directly
+            to <code>@naos-ui/virtual</code> with generated ARIA positions, fixed-size
+            and measured Fenwick-tree layouts, prepend anchoring, and bottom-anchored
+            streaming feeds.
+          </p>
+          <ul>
+            <li>
+              <strong>Fixed 100k rows:</strong> mounts only the visible window plus
+              overscan (~15&ndash;20 DOM nodes out of 100,000) with
+              <code>aria-setsize</code> and <code>aria-posinset</code>.
+            </li>
+            <li>
+              <strong>Measured chat feed:</strong> observes variable heights via
+              <code>ResizeObserver</code>, pins to the end on mount
+              (<code>anchor: "end"</code>), and prepends older history via
+              <code>shiftNext()</code> without jumping the viewport.
+            </li>
+            <li>
+              <strong>Zero-cost opt-in:</strong> non-virtual <code>&lt;For&gt;</code>
+              loops import nothing from <code>@naos-ui/virtual</code>.
+            </li>
+          </ul>
+          <pre><code>&lt;For each={rows()} virtual={{ size: 40 }}&gt;
+  {(row) =&gt; &lt;li key={row.id}&gt;{row.title}&lt;/li&gt;}
+&lt;/For&gt;
+
+&lt;For each={messages()} virtual={{ estimate: 72, anchor: "end" }}&gt;
+  {(msg) =&gt; &lt;li key={msg.id}&gt;{msg.body}&lt;/li&gt;}
+&lt;/For&gt;</code></pre>
+        </div>
+        <div class="case-surface virtual-surface">
+          <div class="virtual-demo-block">
+            <h3 class="virtual-demo-heading">100,000 fixed-height rows</h3>
+            <demo-virtual-list></demo-virtual-list>
+          </div>
+          <div class="virtual-demo-block">
+            <h3 class="virtual-demo-heading">Variable-height chat feed (anchor: "end")</h3>
+            <demo-virtual-chat></demo-virtual-chat>
+          </div>
+        </div>
+      </section>
     </main>
 
     <script type="module" src="/src/main.ts"></script>

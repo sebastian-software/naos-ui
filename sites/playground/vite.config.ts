@@ -8,6 +8,7 @@ const entries: Record<string, string> = {
   runtime: "runtime/dist/runtime.mjs",
   "runtime/internal": "runtime/dist/internal.mjs",
   motion: "motion/dist/index.mjs",
+  virtual: "virtual/dist/index.mjs",
 }
 for (const [subpath, target] of Object.entries(primitives.exports)) {
   const name = subpath === "." ? "primitives" : "primitives" + subpath.slice(1)

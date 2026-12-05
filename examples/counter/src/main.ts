@@ -12,6 +12,8 @@ import "./reactivity-probe.wc.tsx"
 import "./style-probe.wc.tsx"
 import "./toolbar.wc.tsx"
 import "./toggle.wc.tsx"
+import "./virtual-chat-demo.wc.tsx"
+import "./virtual-list-demo.wc.tsx"
 
 const counterEvent = document.querySelector("#counter-event")
 const disclosureEvent = document.querySelector("#disclosure-event")

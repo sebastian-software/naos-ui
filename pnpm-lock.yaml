@@ -129,6 +129,9 @@ importers:
       '@naos-ui/runtime':
         specifier: workspace:^
         version: link:../../packages/runtime
+      '@naos-ui/virtual':
+        specifier: workspace:^
+        version: link:../../packages/virtual
       '@naos-ui/vite':
         specifier: workspace:^
         version: link:../../packages/vite
