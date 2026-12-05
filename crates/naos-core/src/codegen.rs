@@ -25,7 +25,7 @@ use crate::model::{
     DiagnosticSpan, EventDefinition, FormControlDefinition, KeyedSelectorDefinition,
     PackageContext, PropDefinition, PropKind, SourceMap, TemplateAttribute, TemplateChild,
     TemplateElement, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TransformResult,
+    TemplateListVirtual, TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -267,6 +267,9 @@ struct CodeGenerator<'a> {
     uses_list_event_listeners: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
+    virtual_lists: Vec<VirtualListSpec>,
+    element_ancestors: Vec<ElementAncestor>,
+    virtual_thead_row_index: Option<u32>,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -308,6 +311,9 @@ impl<'a> CodeGenerator<'a> {
             uses_list_event_listeners: false,
             uses_static_listen: false,
             uses_row_refs: false,
+            virtual_lists: Vec::new(),
+            element_ancestors: Vec::new(),
+            virtual_thead_row_index: None,
         }
     }
 
@@ -826,6 +832,7 @@ impl<'a> CodeGenerator<'a> {
             && !self.module.uses_host_helpers
             && self.module.form_controls.is_empty()
             && !self.uses_row_refs
+            && self.virtual_lists.is_empty()
             && !template_handlers_may_use_signal(&self.module.template)
     }
 
@@ -917,6 +924,11 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.options.styles.is_empty() {
             kernel_helpers.push("lazySheet as __naosLazySheet");
         }
+        if !self.virtual_lists.is_empty() {
+            kernel_helpers.push("lifecycleSignal as __naosLifecycleSignal");
+            kernel_helpers.push("markStructuralDirty as __naosMarkStructuralDirty");
+            kernel_helpers.push("scheduleFlush as __naosScheduleFlush");
+        }
         writeln!(
             code,
             "import {{ {} }} from \"@naos-ui/runtime/internal\";",
@@ -930,10 +942,20 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
+        if !self.virtual_lists.is_empty() {
+            writeln!(
+                code,
+                "import {{ containerDriver as __naosVirtualContainerDriver, fixedLayout as __naosVirtualFixedLayout, resolveFocusedChild as __naosVirtualResolveFocusedChild, syncSpacer as __naosVirtualSyncSpacer, watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut }} from \"@naos-ui/virtual\";"
+            )
+            .map_err(format_error)?;
+        }
         for runtime_import in &self.module.runtime_imports {
             writeln!(code, "{}", runtime_import.source).map_err(format_error)?;
         }
-        if self.uses_motion_flip || !self.module.runtime_imports.is_empty() {
+        if self.uses_motion_flip
+            || !self.virtual_lists.is_empty()
+            || !self.module.runtime_imports.is_empty()
+        {
             writeln!(code).map_err(format_error)?;
         }
         Ok(())
@@ -1109,6 +1131,15 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.list_binding_fields {
             writeln!(code, "  #{field};").map_err(format_error)?;
         }
+        for spec in &self.virtual_lists {
+            let field = &spec.field;
+            writeln!(code, "  #{field}Virtual;").map_err(format_error)?;
+            writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
+            writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
+            writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
+            writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
+            writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
+        }
         for field in &self.spread_fields {
             writeln!(
                 code,
@@ -1161,7 +1192,7 @@ impl<'a> CodeGenerator<'a> {
                 "#syncFormValue(dirtySources)",
             ));
         }
-        if !self.module.connected_callbacks.is_empty() {
+        if !self.module.connected_callbacks.is_empty() || !self.virtual_lists.is_empty() {
             callbacks.push(("connected", "(kernel)", "#runConnectedCallbacks()"));
         }
         if !self.module.disconnected_callbacks.is_empty() {
@@ -1243,6 +1274,14 @@ impl<'a> CodeGenerator<'a> {
         .map_err(format_error)?;
         writeln!(code, "    this.#root = kernel.root;").map_err(format_error)?;
         writeln!(code, "    this[__naosKernel] = kernel;").map_err(format_error)?;
+        if let Some(first_virtual) = self.virtual_lists.first() {
+            let field = &first_virtual.field;
+            writeln!(
+                code,
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options) }};"
+            )
+            .map_err(format_error)?;
+        }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
     }
@@ -1276,16 +1315,40 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
             writeln!(code, "  }}").map_err(format_error)?;
         }
-        self.emit_lifecycle_callback_method(
-            code,
-            "#runConnectedCallbacks",
-            &self.module.connected_callbacks,
-        )?;
+        self.emit_connected_method(code)?;
         self.emit_lifecycle_callback_method(
             code,
             "#runDisconnectedCallbacks",
             &self.module.disconnected_callbacks,
         )?;
+        Ok(())
+    }
+
+    fn emit_connected_method(&self, code: &mut String) -> CompilerResult<()> {
+        if self.module.connected_callbacks.is_empty() && self.virtual_lists.is_empty() {
+            return Ok(());
+        }
+        writeln!(code, "  #runConnectedCallbacks() {{").map_err(format_error)?;
+        for spec in &self.virtual_lists {
+            let field = &spec.field;
+            let scroller = match spec.config.scroller {
+                TemplateListVirtualScroller::Parent => "\"parent\"",
+                TemplateListVirtualScroller::SelfContainer => "\"self\"",
+            };
+            let overscan_part = spec
+                .config
+                .overscan
+                .map_or_else(String::new, |overscan| format!(" overscan: {overscan},"));
+            writeln!(code, "    this.#{field}Virtual?.destroy();").map_err(format_error)?;
+            writeln!(
+                code,
+                "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: __naosVirtualFixedLayout({}), scroller: {scroller},{overscan_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});",
+                spec.config.size
+            )
+            .map_err(format_error)?;
+        }
+        self.emit_lifecycle_callback_lines(code, &self.module.connected_callbacks)?;
+        writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
     }
 
@@ -2055,6 +2118,46 @@ impl<'a> CodeGenerator<'a> {
             }
         }
 
+        let lower_tag = tag_name.to_ascii_lowercase();
+        let static_role = static_string_attribute(element, "role");
+        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
+
+        if lower_tag == "tr"
+            && let Some(next_row_index) = self.virtual_thead_row_index.as_mut()
+        {
+            if !element_has_named_attribute(element, "aria-rowindex") {
+                self.mount_lines.push(format!(
+                    "{variable}.setAttribute(\"aria-rowindex\", \"{next_row_index}\");"
+                ));
+            }
+            *next_row_index += 1;
+        }
+
+        let previous_thead_row_index = self.virtual_thead_row_index;
+        if lower_tag == "thead"
+            && self
+                .element_ancestors
+                .last()
+                .is_some_and(|parent| parent.contains_virtual_list)
+        {
+            self.virtual_thead_row_index = Some(1);
+        }
+
+        let contains_virtual = element_contains_virtual_list(element);
+        let header_rows = if is_table_or_grid_container(&lower_tag, static_role.as_deref()) {
+            count_static_table_header_rows(element)
+        } else {
+            None
+        };
+        self.element_ancestors.push(ElementAncestor {
+            tag_name: lower_tag,
+            field: field.clone(),
+            static_role,
+            has_aria_rowcount,
+            header_rows,
+            contains_virtual_list: contains_virtual,
+        });
+
         let parent_svg = self.svg_children;
         self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
         let parent = if !parent_svg && tag_name == "template" {
@@ -2074,6 +2177,8 @@ impl<'a> CodeGenerator<'a> {
             }
         }
 
+        self.element_ancestors.pop();
+        self.virtual_thead_row_index = previous_thead_row_index;
         self.svg_children = parent_svg;
         Ok(variable)
     }
@@ -2531,6 +2636,381 @@ impl<'a> CodeGenerator<'a> {
         method.push("}".to_owned());
         self.list_methods.push(method);
 
+        if let Some(virtual_config) = &renderer.r#virtual {
+            let aria_mode = self.resolve_virtual_aria_mode(
+                virtual_config,
+                container.is_some(),
+                &renderer.template,
+                renderer.span,
+            )?;
+            self.virtual_lists.push(VirtualListSpec {
+                field: field.clone(),
+                config: virtual_config.clone(),
+            });
+            let mut virtual_update_lines = Vec::new();
+            let driver_variable = format!("{field}Driver");
+            let focused_node_variable = format!("{field}FocusedNode");
+            let focused_key_variable = format!("{field}FocusedKey");
+            let focused_index_variable = format!("{field}FocusedIndex");
+            let focused_next_index_variable = format!("{field}FocusedNextIndex");
+            let persisted_indices_variable = format!("{field}PersistedIndices");
+            let segments_variable = format!("{field}Segments");
+            let segment_variable = format!("{field}Segment");
+            let spacer_index_variable = format!("{field}SpacerIndex");
+            let retained_spacers_variable = format!("{field}RetainedSpacers");
+            let prev_spacer_count_variable = format!("{field}PrevSpacerCount");
+            let spacer_variable = format!("{field}Spacer");
+            let prev_spacer_variable = format!("{field}PrevSpacer");
+
+            virtual_update_lines.push(format!("const {driver_variable} = this.#{field}Virtual;"));
+            virtual_update_lines.push(format!("if ({driver_variable}) {{"));
+            virtual_update_lines.push(format!(
+                "  const {source_variable} = ({}) ?? [];",
+                renderer.each_expression
+            ));
+            virtual_update_lines.push(format!(
+                "  const {items_variable} = Array.isArray({source_variable}) ? {source_variable} : Array.from({source_variable});"
+            ));
+            if listener_bindings_line.is_some() {
+                virtual_update_lines.push(format!("  this.#{bindings_field} = {{ {names} }};"));
+            }
+            virtual_update_lines.push(format!(
+                "  {driver_variable}.setLength({items_variable}.length);"
+            ));
+            if let VirtualAriaMode::TableRow {
+                rowcount_target_field: Some(ref target_field),
+                header_rows,
+                ..
+            } = aria_mode
+            {
+                virtual_update_lines.push(format!(
+                    "  this.#{target_field}.setAttribute(\"aria-rowcount\", String({header_rows} + {items_variable}.length));"
+                ));
+            }
+            virtual_update_lines.push(format!(
+                "  const {previous_records_variable} = this.#{records_field};"
+            ));
+            virtual_update_lines.push(format!(
+                "  const {focused_node_variable} = __naosVirtualResolveFocusedChild(this.#{field});"
+            ));
+            virtual_update_lines.push(format!("  let {focused_key_variable};"));
+            virtual_update_lines.push(format!("  let {focused_index_variable} = -1;"));
+            virtual_update_lines.push(format!("  if ({focused_node_variable} !== null) {{"));
+            virtual_update_lines.push(format!(
+                "    for (const [{stale_key_variable}, {stale_record_variable}] of {previous_records_variable}) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "      if ({stale_record_variable}.node === {focused_node_variable}) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "        {focused_key_variable} = {stale_key_variable};"
+            ));
+            virtual_update_lines.push(format!(
+                "        {focused_index_variable} = {stale_record_variable}.index;"
+            ));
+            virtual_update_lines.push("        break;".to_owned());
+            virtual_update_lines.push("      }".to_owned());
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push("  }".to_owned());
+
+            let key_expr_for_lookup = match &renderer.kind {
+                TemplateListKind::ItemKeyed { key } => list_key_expression(key),
+                TemplateListKind::IndexKeyed => renderer.index_name.clone(),
+            };
+            virtual_update_lines.push(format!("  let {focused_next_index_variable} = -1;"));
+            virtual_update_lines.push(format!("  let {persisted_indices_variable};"));
+            virtual_update_lines.push(format!("  if ({focused_key_variable} !== undefined) {{"));
+            virtual_update_lines.push(format!(
+                "    if ({focused_index_variable} >= 0 && {focused_index_variable} < {items_variable}.length) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "      const {} = {items_variable}[{focused_index_variable}];",
+                renderer.item_name
+            ));
+            virtual_update_lines.push(format!(
+                "      const {} = {focused_index_variable};",
+                renderer.index_name
+            ));
+            virtual_update_lines.push(format!(
+                "      if (({key_expr_for_lookup}) === {focused_key_variable}) {focused_next_index_variable} = {focused_index_variable};"
+            ));
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!("    if ({focused_next_index_variable} === -1) {{"));
+            virtual_update_lines.push(format!(
+                "      for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "        const {} = {items_variable}[{loop_index_variable}];",
+                renderer.item_name
+            ));
+            virtual_update_lines.push(format!(
+                "        const {} = {loop_index_variable};",
+                renderer.index_name
+            ));
+            virtual_update_lines.push(format!(
+                "        if (({key_expr_for_lookup}) === {focused_key_variable}) {{ {focused_next_index_variable} = {loop_index_variable}; break; }}"
+            ));
+            virtual_update_lines.push("      }".to_owned());
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!(
+                "    if ({focused_next_index_variable} !== -1) ({persisted_indices_variable} ??= []).push({focused_next_index_variable});"
+            ));
+            virtual_update_lines.push("  }".to_owned());
+
+            virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
+            virtual_update_lines.push(format!(
+                "    for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "      const {} = {items_variable}[{loop_index_variable}];",
+                renderer.item_name
+            ));
+            virtual_update_lines.push(format!(
+                "      const {} = {loop_index_variable};",
+                renderer.index_name
+            ));
+            virtual_update_lines.push(format!(
+                "      if (this.#{field}Persisted.has({key_expr_for_lookup})) ({persisted_indices_variable} ??= []).push({loop_index_variable});"
+            ));
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push("  }".to_owned());
+
+            virtual_update_lines.push(format!(
+                "  const {segments_variable} = {driver_variable}.segments({persisted_indices_variable});"
+            ));
+            virtual_update_lines.push(format!("  const {next_records_variable} = new Map();"));
+            virtual_update_lines.push(format!("  const {nodes_variable} = [];"));
+            virtual_update_lines.push(format!("  let {retained_variable} = 0;"));
+            virtual_update_lines.push(format!("  let {spacer_index_variable} = 0;"));
+            virtual_update_lines.push(format!("  let {retained_spacers_variable} = 0;"));
+            virtual_update_lines.push(format!(
+                "  const {prev_spacer_count_variable} = this.#{field}SpacerCount;"
+            ));
+            virtual_update_lines.push(format!(
+                "  for (const {segment_variable} of {segments_variable}) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "    if ({segment_variable}.kind === \"spacer\") {{"
+            ));
+            virtual_update_lines.push(format!(
+                "      const {prev_spacer_variable} = this.#{field}Spacers[{spacer_index_variable}];"
+            ));
+            virtual_update_lines.push(format!(
+                "      const {spacer_variable} = __naosVirtualSyncSpacer(this.#{field}, {prev_spacer_variable}, {segment_variable}.size);"
+            ));
+            virtual_update_lines.push(format!(
+                "      this.#{field}Spacers[{spacer_index_variable}] = {spacer_variable};"
+            ));
+            virtual_update_lines.push(format!(
+                "      if ({prev_spacer_variable} === {spacer_variable} && {spacer_index_variable} < {prev_spacer_count_variable}) {retained_spacers_variable} += 1;"
+            ));
+            virtual_update_lines.push(format!("      {spacer_index_variable} += 1;"));
+            virtual_update_lines.push(format!("      {nodes_variable}.push({spacer_variable});"));
+            virtual_update_lines.push("      continue;".to_owned());
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!(
+                "    for (let {loop_index_variable} = {segment_variable}.start; {loop_index_variable} < {segment_variable}.end; {loop_index_variable} += 1) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "      const {} = {loop_index_variable};",
+                renderer.index_name
+            ));
+            let item_value = match &renderer.kind {
+                TemplateListKind::ItemKeyed { key } => {
+                    let key_expression = list_key_expression(key);
+                    virtual_update_lines.push(format!(
+                        "      const {} = {items_variable}[{loop_index_variable}];",
+                        renderer.item_name
+                    ));
+                    virtual_update_lines.push(format!(
+                        "      const {render_prefix}Key = {key_expression};"
+                    ));
+                    renderer.item_name.clone()
+                }
+                TemplateListKind::IndexKeyed => {
+                    virtual_update_lines.push(format!(
+                        "      const {render_prefix}Key = {loop_index_variable};"
+                    ));
+                    format!("{items_variable}[{loop_index_variable}]")
+                }
+            };
+            let item_accessor_line = matches!(renderer.kind, TemplateListKind::IndexKeyed)
+                .then(|| format!("const {} = {record_variable}.item;", renderer.item_name));
+            virtual_update_lines.push(format!(
+                "      let {record_variable} = {previous_records_variable}.get({render_prefix}Key);"
+            ));
+            virtual_update_lines.push(format!("      if ({record_variable} === undefined) {{"));
+            virtual_update_lines.push(format!(
+                "        {record_variable} = this.#{create_method}({item_value}, {loop_index_variable});"
+            ));
+            if let Some(line) = &item_accessor_line {
+                virtual_update_lines.push(format!("        {line}"));
+            }
+            for binding in &row_template.bindings {
+                for line in binding.create_lines(&record_variable) {
+                    virtual_update_lines.push(format!("        {line}"));
+                }
+                if let Some(keyed) = &binding.keyed {
+                    virtual_update_lines.push(format!(
+                        "        {record_variable}.{} = {};",
+                        keyed.key_property, keyed.key_expression
+                    ));
+                    virtual_update_lines.push(format!(
+                        "        __naosRegisterKeyedBinding(this[__naosKernel], \"{}\", {record_variable}.{}, {record_variable}.{});",
+                        escape_js_string(&keyed.selector_name),
+                        keyed.key_property,
+                        keyed.function_property
+                    ));
+                }
+            }
+            let patch_arguments = self.emit_list_patch_method(
+                renderer,
+                &row_template,
+                &patch_method,
+                &record_variable,
+                &value_parameter,
+                &loop_index_variable,
+                &item_value,
+                item_accessor_line.as_deref(),
+            );
+            virtual_update_lines.push("      } else {".to_owned());
+            virtual_update_lines.push(format!("        {retained_variable} += 1;"));
+            virtual_update_lines.push(format!(
+                "        this.#{patch_method}({});",
+                patch_arguments.join(", ")
+            ));
+            virtual_update_lines.push("      }".to_owned());
+
+            match &aria_mode {
+                VirtualAriaMode::SetPos {
+                    write_setsize,
+                    write_posinset,
+                } => {
+                    if *write_setsize {
+                        virtual_update_lines.push(format!(
+                            "      if ({record_variable}.__vSetSize !== {items_variable}.length) {{ {record_variable}.__vSetSize = {items_variable}.length; {record_variable}.node.setAttribute(\"aria-setsize\", String({items_variable}.length)); }}"
+                        ));
+                    }
+                    if *write_posinset {
+                        virtual_update_lines.push(format!(
+                            "      if ({record_variable}.__vPosInSet !== {loop_index_variable}) {{ {record_variable}.__vPosInSet = {loop_index_variable}; {record_variable}.node.setAttribute(\"aria-posinset\", String({loop_index_variable} + 1)); }}"
+                        ));
+                    }
+                }
+                VirtualAriaMode::TableRow {
+                    header_rows,
+                    write_rowindex,
+                    ..
+                } => {
+                    if *write_rowindex {
+                        virtual_update_lines.push(format!(
+                            "      if ({record_variable}.__vRowIndex !== {loop_index_variable}) {{ {record_variable}.__vRowIndex = {loop_index_variable}; {record_variable}.node.setAttribute(\"aria-rowindex\", String({header_rows} + {loop_index_variable} + 1)); }}"
+                        ));
+                    }
+                }
+            }
+
+            virtual_update_lines.push(format!(
+                "      {next_records_variable}.set({render_prefix}Key, {record_variable});"
+            ));
+            virtual_update_lines.push(format!(
+                "      {nodes_variable}.push({record_variable}.node);"
+            ));
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push("  }".to_owned());
+            virtual_update_lines.push(format!(
+                "  this.#{field}SpacerCount = {spacer_index_variable};"
+            ));
+
+            let dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
+            if !dispose_lines.is_empty() {
+                virtual_update_lines.push(format!(
+                    "  if ({retained_variable} !== {previous_records_variable}.size || {next_records_variable}.size + {spacer_index_variable} !== {nodes_variable}.length) {{"
+                ));
+                virtual_update_lines.push(format!(
+                    "    for (const [{stale_key_variable}, {stale_record_variable}] of {previous_records_variable}) {{"
+                ));
+                virtual_update_lines.push(format!(
+                    "      if ({next_records_variable}.get({stale_key_variable}) !== {stale_record_variable}) {{"
+                ));
+                for line in dispose_lines {
+                    virtual_update_lines.push(format!("        {line}"));
+                }
+                virtual_update_lines.push("      }".to_owned());
+                virtual_update_lines.push("    }".to_owned());
+                virtual_update_lines.push("  }".to_owned());
+            }
+
+            virtual_update_lines.push(format!(
+                "  this.#{records_field} = {next_records_variable};"
+            ));
+            virtual_update_lines.push(format!(
+                "  if ({next_records_variable}.size + {spacer_index_variable} === {nodes_variable}.length) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "    __naosReconcileKeyedNodes(this.#{field}, {nodes_variable}, this.#{order_field}, {retained_variable} + {retained_spacers_variable});"
+            ));
+            virtual_update_lines.push(format!("    this.#{order_field} = {nodes_variable};"));
+            virtual_update_lines.push("  } else {".to_owned());
+            virtual_update_lines.push(format!(
+                "    __naosReconcileKeyedNodes(this.#{field}, {nodes_variable});"
+            ));
+            virtual_update_lines.push(format!("    this.#{order_field} = undefined;"));
+            virtual_update_lines.push("  }".to_owned());
+
+            if !row_template.refs.is_empty() {
+                virtual_update_lines.push(format!(
+                    "  for (const {record_variable} of {next_records_variable}.values()) {{"
+                ));
+                for line in list_row_binding_scope_lines(renderer, &record_variable) {
+                    virtual_update_lines.push(format!("    {line}"));
+                }
+                for binding in &row_template.refs {
+                    virtual_update_lines.push(format!(
+                        "    {record_variable}.{}({});",
+                        binding.property, binding.expression
+                    ));
+                }
+                virtual_update_lines.push("  }".to_owned());
+            }
+
+            // Lazy focusout cleanup (Option B2): only watch when the focused row is pinned outside [start, end).
+            virtual_update_lines.push(format!(
+                "  if ({focused_key_variable} !== undefined && {focused_next_index_variable} !== -1 && ({focused_next_index_variable} < {driver_variable}.start || {focused_next_index_variable} >= {driver_variable}.end)) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "    const {record_variable} = {next_records_variable}.get({focused_key_variable});"
+            ));
+            virtual_update_lines.push(format!(
+                "    if ({record_variable} && this.#{field}FocusPinnedNode !== {record_variable}.node) {{"
+            ));
+            virtual_update_lines.push(format!("      this.#{field}FocusCleanup?.();"));
+            virtual_update_lines.push(format!(
+                "      this.#{field}FocusPinnedNode = {record_variable}.node;"
+            ));
+            virtual_update_lines.push(format!(
+                "      this.#{field}FocusCleanup = __naosVirtualWatchPinnedFocusOut({record_variable}.node, () => {{ this.#{field}FocusCleanup = undefined; this.#{field}FocusPinnedNode = undefined; __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, __naosLifecycleSignal(this[__naosKernel]));"
+            ));
+            virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!("  }} else if (this.#{field}FocusCleanup) {{"));
+            virtual_update_lines.push(format!("    this.#{field}FocusCleanup();"));
+            virtual_update_lines.push(format!("    this.#{field}FocusCleanup = undefined;"));
+            virtual_update_lines.push(format!("    this.#{field}FocusPinnedNode = undefined;"));
+            virtual_update_lines.push("  }".to_owned());
+            virtual_update_lines.push("}".to_owned());
+
+            let dependencies =
+                match self.dependencies_for_list_renderer(renderer, &row_template.refs) {
+                    ReactiveDependencies::Known(mut sources) => {
+                        sources.insert(format!("#vlist:{field}"));
+                        ReactiveDependencies::Known(sources)
+                    }
+                    ReactiveDependencies::Unknown => ReactiveDependencies::Unknown,
+                };
+            self.push_update_lines(virtual_update_lines, dependencies);
+            return Ok(variable);
+        }
+
         let mut update_lines = vec![
             format!(
                 "const {source_variable} = ({}) ?? [];",
@@ -2779,6 +3259,195 @@ impl<'a> CodeGenerator<'a> {
         );
 
         Ok(variable)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_list_patch_method(
+        &mut self,
+        renderer: &ListRenderer,
+        row_template: &ListRowTemplate,
+        patch_method: &str,
+        record_variable: &str,
+        value_parameter: &str,
+        loop_index_variable: &str,
+        item_value: &str,
+        item_accessor_line: Option<&str>,
+    ) -> Vec<String> {
+        let mut patch_body = Vec::new();
+        let (value_name, index_name) = match &renderer.kind {
+            TemplateListKind::ItemKeyed { .. } => {
+                (renderer.item_name.clone(), loop_index_variable.to_owned())
+            }
+            TemplateListKind::IndexKeyed => {
+                (value_parameter.to_owned(), renderer.index_name.clone())
+            }
+        };
+        patch_body.push(format!("{record_variable}.value = {value_name};"));
+        patch_body.push(format!("{record_variable}.index = {index_name};"));
+        if let Some(line) = item_accessor_line {
+            patch_body.push(line.to_owned());
+        }
+        let index_line_position = patch_body.len();
+        for binding in &row_template.bindings {
+            patch_body.extend(binding.update_lines(record_variable));
+            if let Some(keyed) = &binding.keyed {
+                let key_variable = format!("{}Next", keyed.key_property);
+                let selector = escape_js_string(&keyed.selector_name);
+                patch_body.push(format!("const {key_variable} = {};", keyed.key_expression));
+                patch_body.push(format!(
+                    "if ({key_variable} !== {record_variable}.{}) {{",
+                    keyed.key_property
+                ));
+                patch_body.push(format!(
+                    "  __naosUnregisterKeyedBinding(this[__naosKernel], \"{selector}\", {record_variable}.{}, {record_variable}.{});",
+                    keyed.key_property, keyed.function_property
+                ));
+                patch_body.push(format!(
+                    "  {record_variable}.{} = {key_variable};",
+                    keyed.key_property
+                ));
+                patch_body.push(format!(
+                    "  __naosRegisterKeyedBinding(this[__naosKernel], \"{selector}\", {key_variable}, {record_variable}.{});",
+                    keyed.function_property
+                ));
+                patch_body.push("}".to_owned());
+            }
+        }
+        if matches!(renderer.kind, TemplateListKind::ItemKeyed { .. })
+            && mentions_identifier(
+                &patch_body[index_line_position..].join("\n"),
+                &renderer.index_name,
+            )
+        {
+            patch_body.insert(
+                index_line_position,
+                format!("const {} = {loop_index_variable};", renderer.index_name),
+            );
+        }
+        let patch_text = patch_body.join("\n");
+        let patch_bindings: Vec<String> = self
+            .binding_names()
+            .into_iter()
+            .filter(|name| {
+                *name != renderer.item_name
+                    && *name != renderer.index_name
+                    && mentions_identifier(&patch_text, name)
+            })
+            .collect();
+        let mut patch_parameters = vec![record_variable.to_owned(), value_name, index_name];
+        patch_parameters.extend(patch_bindings.iter().cloned());
+        let mut patch_arguments = vec![
+            record_variable.to_owned(),
+            item_value.to_owned(),
+            loop_index_variable.to_owned(),
+        ];
+        patch_arguments.extend(patch_bindings);
+        let mut patch_lines = vec![format!(
+            "#{patch_method}({}) {{",
+            patch_parameters.join(", ")
+        )];
+        patch_lines.extend(patch_body.into_iter().map(|line| format!("  {line}")));
+        patch_lines.push("}".to_owned());
+        self.list_methods.push(patch_lines);
+        patch_arguments
+    }
+
+    fn resolve_virtual_aria_mode(
+        &self,
+        config: &TemplateListVirtual,
+        is_sole_child: bool,
+        row_template: &TemplateElement,
+        span: Option<DiagnosticSpan>,
+    ) -> CompilerResult<VirtualAriaMode> {
+        if config.scroller == TemplateListVirtualScroller::SelfContainer && !is_sole_child {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "<For> `virtual.scroller: \"self\"` requires <For> to be the sole child of its container element.",
+                DIAGNOSTIC_HINT_LISTS,
+                span,
+            ));
+        }
+
+        let Some(parent) = self.element_ancestors.last() else {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "Cannot determine ARIA list or grid semantics for a root-level virtual <For>; wrap it in a list (`<ul>`, `<ol>`, `role=\"listbox\"`) or table/grid container.",
+                DIAGNOSTIC_HINT_LISTS,
+                span,
+            ));
+        };
+
+        let parent_role = parent.static_role.as_deref();
+        let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
+            || matches!(
+                parent_role,
+                Some("grid" | "table" | "treegrid" | "rowgroup")
+            );
+
+        if is_table_body_or_grid {
+            let table_ancestor = self.element_ancestors.iter().rev().find(|ancestor| {
+                is_table_or_grid_container(&ancestor.tag_name, ancestor.static_role.as_deref())
+            });
+            let write_rowindex = !element_has_named_attribute(row_template, "aria-rowindex");
+            let header_rows = if let Some(explicit) = config.header_rows {
+                explicit
+            } else if let Some(ancestor) = table_ancestor {
+                if let Some(counted) = ancestor.header_rows {
+                    counted
+                } else if !write_rowindex {
+                    0
+                } else {
+                    return Err(unsupported_with_code_at(
+                        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                        "Virtual table/grid header rows cannot be counted statically; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
+                        DIAGNOSTIC_HINT_LISTS,
+                        span,
+                    ));
+                }
+            } else if !write_rowindex {
+                0
+            } else {
+                return Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                    "Virtual table/grid body has no enclosing table or grid in this template; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
+                    DIAGNOSTIC_HINT_LISTS,
+                    span,
+                ));
+            };
+            let rowcount_target_field = table_ancestor
+                .filter(|ancestor| !ancestor.has_aria_rowcount)
+                .map(|ancestor| ancestor.field.clone());
+            return Ok(VirtualAriaMode::TableRow {
+                rowcount_target_field,
+                header_rows,
+                write_rowindex,
+            });
+        }
+
+        let is_list_container = matches!(parent_role, Some("listbox" | "menu" | "tree" | "list"))
+            || matches!(parent.tag_name.as_str(), "ul" | "ol");
+
+        if is_list_container {
+            if config.header_rows.is_some() {
+                return Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                    "<For> `virtual.headerRows` is only supported inside table or grid containers.",
+                    DIAGNOSTIC_HINT_LISTS,
+                    span,
+                ));
+            }
+            return Ok(VirtualAriaMode::SetPos {
+                write_setsize: !element_has_named_attribute(row_template, "aria-setsize"),
+                write_posinset: !element_has_named_attribute(row_template, "aria-posinset"),
+            });
+        }
+
+        Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "Cannot determine ARIA list or grid semantics for virtual <For>; add a static `role` (for example `role=\"listbox\"`, `role=\"list\"`, or `role=\"grid\"`) or render inside `<ul>`, `<ol>`, or `<tbody>`.",
+            DIAGNOSTIC_HINT_LISTS,
+            span,
+        ))
     }
 
     fn emit_list_row_template(
@@ -5020,6 +5689,153 @@ fn optional_attribute<'a>(
 struct ListContainer {
     variable: String,
     field: String,
+}
+
+struct VirtualListSpec {
+    field: String,
+    config: TemplateListVirtual,
+}
+
+struct ElementAncestor {
+    tag_name: String,
+    field: String,
+    static_role: Option<String>,
+    has_aria_rowcount: bool,
+    header_rows: Option<u32>,
+    contains_virtual_list: bool,
+}
+
+enum VirtualAriaMode {
+    SetPos {
+        write_setsize: bool,
+        write_posinset: bool,
+    },
+    TableRow {
+        rowcount_target_field: Option<String>,
+        header_rows: u32,
+        write_rowindex: bool,
+    },
+}
+
+fn static_string_attribute(element: &TemplateElement, name: &str) -> Option<String> {
+    element
+        .attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            TemplateAttribute::Named {
+                name: attribute_name,
+                value: AttributeValue::Static(value),
+            } if attribute_name == name => Some(value.clone()),
+            _ => None,
+        })
+}
+
+fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
+    element.attributes.iter().any(|attribute| {
+        matches!(
+            attribute,
+            TemplateAttribute::Named {
+                name: attribute_name,
+                ..
+            } if attribute_name == name
+        )
+    })
+}
+
+fn is_table_or_grid_container(lower_tag: &str, static_role: Option<&str>) -> bool {
+    lower_tag == "table" || matches!(static_role, Some("grid" | "table" | "treegrid"))
+}
+
+fn element_contains_virtual_list(element: &TemplateElement) -> bool {
+    element.children.iter().any(|child| match child {
+        TemplateChild::List(list) => list.r#virtual.is_some(),
+        TemplateChild::Element(child_element) => element_contains_virtual_list(child_element),
+        TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
+    })
+}
+
+/// Counts static header rows in a table or grid before its virtualized body.
+/// Returns `None` when header rows cannot be counted statically (for example
+/// when a `<slot>`, imported component, or dynamic control flow precedes the body).
+fn count_static_table_header_rows(element: &TemplateElement) -> Option<u32> {
+    let mut count = 0u32;
+    for child in &element.children {
+        match child {
+            TemplateChild::Text(text) if text.trim().is_empty() => {}
+            TemplateChild::Element(child_el) => {
+                let tag = child_el.tag_name.to_ascii_lowercase();
+                if is_pascal_case_identifier(&child_el.tag_name)
+                    || matches!(tag.as_str(), "slot" | "show" | "switch" | "for" | "index")
+                {
+                    if element_contains_virtual_list(child_el) {
+                        return Some(count);
+                    }
+                    return None;
+                }
+                if element_contains_virtual_list(child_el) {
+                    return Some(count);
+                }
+                if tag == "thead" {
+                    for head_child in &child_el.children {
+                        match head_child {
+                            TemplateChild::Text(text) if text.trim().is_empty() => {}
+                            TemplateChild::Element(row)
+                                if row.tag_name.eq_ignore_ascii_case("tr") =>
+                            {
+                                count += 1;
+                            }
+                            _ => return None,
+                        }
+                    }
+                } else if tag == "tr"
+                    || static_string_attribute(child_el, "role").as_deref() == Some("row")
+                {
+                    count += 1;
+                } else if static_string_attribute(child_el, "role").as_deref() == Some("rowgroup") {
+                    for group_child in &child_el.children {
+                        match group_child {
+                            TemplateChild::Text(text) if text.trim().is_empty() => {}
+                            TemplateChild::Element(row)
+                                if row.tag_name.eq_ignore_ascii_case("tr")
+                                    || static_string_attribute(row, "role").as_deref()
+                                        == Some("row") =>
+                            {
+                                count += 1;
+                            }
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+            TemplateChild::List(list) if list.r#virtual.is_some() => return Some(count),
+            _ => return None,
+        }
+    }
+    Some(count)
+}
+
+fn list_dispose_lines(row_template: &ListRowTemplate, stale_record_variable: &str) -> Vec<String> {
+    let mut dispose_lines = Vec::new();
+    for binding in &row_template.bindings {
+        if let Some(keyed) = &binding.keyed {
+            dispose_lines.push(format!(
+                "__naosUnregisterKeyedBinding(this[__naosKernel], \"{}\", {stale_record_variable}.{}, {stale_record_variable}.{});",
+                escape_js_string(&keyed.selector_name),
+                keyed.key_property,
+                keyed.function_property
+            ));
+        }
+    }
+    for binding in &row_template.refs {
+        dispose_lines.push(format!("{stale_record_variable}.{}();", binding.property));
+    }
+    for listener in &row_template.listeners {
+        dispose_lines.push(format!(
+            "{stale_record_variable}.{}();",
+            listener.dispose_property
+        ));
+    }
+    dispose_lines
 }
 
 struct ListRowTemplate {

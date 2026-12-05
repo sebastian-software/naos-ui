@@ -140,6 +140,9 @@ pub struct TemplateList {
     pub kind: TemplateListKind,
     /// Optional list motion behavior.
     pub motion: Option<TemplateListMotion>,
+    /// Optional list virtualization configuration.
+    #[serde(default)]
+    pub r#virtual: Option<TemplateListVirtual>,
     /// Structured JSX row template.
     pub template: TemplateElement,
 }
@@ -170,6 +173,28 @@ pub enum TemplateListKey {
 pub enum TemplateListMotion {
     /// Animate retained rows from their previous to their next position.
     Flip,
+}
+
+/// Scrollport resolution mode for a virtualized `<For>` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualScroller {
+    /// Nearest scrolling ancestor in the composed tree.
+    Parent,
+    /// The list container element itself.
+    SelfContainer,
+}
+
+/// Static configuration lowered from `<For virtual={...}>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateListVirtual {
+    /// Positive finite block size per item in pixels (serialized as JS number literal).
+    pub size: String,
+    /// Optional trailing overscan count in rows.
+    pub overscan: Option<u32>,
+    /// Scrollport resolution mode.
+    pub scroller: TemplateListVirtualScroller,
+    /// Optional explicit header row count for table/grid ARIA offsets.
+    pub header_rows: Option<u32>,
 }
 
 /// Imported component used as a PascalCase JSX element.

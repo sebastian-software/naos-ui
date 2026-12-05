@@ -26,6 +26,7 @@ use crate::model::{
     KeyedSelectorDefinition, LifecycleCallbackDefinition, RuntimeImport, StateDefinition,
     StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
     TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
+    TemplateListVirtual, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 
@@ -771,6 +772,7 @@ fn lower_map_list(source: &str, call: &CallExpression<'_>) -> CompilerResult<Opt
         each_expression,
         ListControlKind::ItemKeyed,
         None,
+        None,
         ".map() callback",
         SourceSpan::from_oxc(call.span).to_diagnostic(),
     )
@@ -796,7 +798,7 @@ fn lower_list_control(
         "<Index>"
     };
     let allowed = if tag_name == "For" {
-        &["each", "motion"][..]
+        &["each", "motion", "virtual"][..]
     } else {
         &["each"][..]
     };
@@ -807,6 +809,17 @@ fn lower_list_control(
     } else {
         None
     };
+    let virtual_config = if tag_name == "For" {
+        lower_list_virtual(attributes, element_span)?
+    } else {
+        None
+    };
+    if motion.is_some() && virtual_config.is_some() {
+        return Err(unsupported_list_at(
+            "<For> does not yet support combining `virtual` with `motion=\"flip\"`.",
+            element_span,
+        ));
+    }
     let mut callback_expression = None;
     for child in children {
         match child {
@@ -841,6 +854,7 @@ fn lower_list_control(
         each_expression,
         kind,
         motion,
+        virtual_config,
         &format!("{label} child"),
         element_span,
     )
@@ -853,6 +867,7 @@ fn lower_list_callback(
     each_expression: String,
     kind: ListControlKind,
     motion: Option<TemplateListMotion>,
+    virtual_config: Option<TemplateListVirtual>,
     label: &str,
     list_span: DiagnosticSpan,
 ) -> CompilerResult<TemplateList> {
@@ -916,6 +931,7 @@ fn lower_list_callback(
         index_name: index_name.to_owned(),
         kind,
         motion,
+        r#virtual: virtual_config,
         template,
     })
 }
@@ -982,6 +998,195 @@ fn lower_list_motion(
             "<For> `motion` currently supports only the static value \"flip\".",
         )),
     }
+}
+
+fn lower_list_virtual(
+    attributes: &[TemplateAttribute],
+    element_span: DiagnosticSpan,
+) -> CompilerResult<Option<TemplateListVirtual>> {
+    let Some(value) = attributes.iter().find_map(|attribute| match attribute {
+        TemplateAttribute::Named { name, value } if name == "virtual" => Some(value),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let expression_text = match value {
+        AttributeValue::Boolean => {
+            return Err(unsupported_list_at(
+                "<For> `virtual` requires a static `size` option (for example `virtual={{ size: 32 }}`); measured layouts (`estimate`) are planned for phase 2.",
+                element_span,
+            ));
+        }
+        AttributeValue::Expression(expression) => expression.trim(),
+        _ => {
+            return Err(unsupported_list_at(
+                "<For> `virtual` must use a static options object literal such as `virtual={{ size: 32 }}`.",
+                element_span,
+            ));
+        }
+    };
+
+    let wrapped = format!("({expression_text});");
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &wrapped, SourceType::ts()).parse();
+    if !parsed.errors.is_empty() || parsed.program.body.len() != 1 {
+        return Err(unsupported_list_at(
+            "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
+            element_span,
+        ));
+    }
+    let Statement::ExpressionStatement(statement) = &parsed.program.body[0] else {
+        return Err(unsupported_list_at(
+            "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
+            element_span,
+        ));
+    };
+    let inner = statement.expression.get_inner_expression();
+    if matches!(inner, Expression::BooleanLiteral(lit) if lit.value) {
+        return Err(unsupported_list_at(
+            "<For> `virtual` requires a static `size` option (for example `virtual={{ size: 32 }}`); measured layouts (`estimate`) are planned for phase 2.",
+            element_span,
+        ));
+    }
+    let Expression::ObjectExpression(object) = inner else {
+        return Err(unsupported_list_at(
+            "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
+            element_span,
+        ));
+    };
+
+    let mut size: Option<String> = None;
+    let mut overscan: Option<u32> = None;
+    let mut scroller = TemplateListVirtualScroller::Parent;
+    let mut header_rows: Option<u32> = None;
+
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return Err(unsupported_list_at(
+                "<For> `virtual` does not support spread properties in its static options object.",
+                element_span,
+            ));
+        };
+        if property.computed || property.shorthand || property.method {
+            return Err(unsupported_list_at(
+                "<For> `virtual` accepts only static literal property values.",
+                element_span,
+            ));
+        }
+        let key_name = match &property.key {
+            PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+            PropertyKey::StringLiteral(literal) => literal.value.as_str(),
+            _ => {
+                return Err(unsupported_list_at(
+                    "<For> `virtual` option keys must be static identifiers or string literals.",
+                    element_span,
+                ));
+            }
+        };
+        let prop_value = property.value.get_inner_expression();
+        match key_name {
+            "size" => {
+                let Expression::NumericLiteral(literal) = prop_value else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.size` must be a positive numeric literal.",
+                        element_span,
+                    ));
+                };
+                if !literal.value.is_finite() || literal.value <= 0.0 {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.size` must be a positive numeric literal.",
+                        element_span,
+                    ));
+                }
+                size = Some(literal.value.to_string());
+            }
+            "estimate" => {
+                return Err(unsupported_list_at(
+                    "<For> `virtual.estimate` (measured layout) is planned for phase 2; use a static `size` in phase 1.",
+                    element_span,
+                ));
+            }
+            "overscan" => {
+                overscan = Some(parse_non_negative_u32_literal(
+                    prop_value,
+                    "<For> `virtual.overscan` must be a non-negative integer literal.",
+                    element_span,
+                )?);
+            }
+            "headerRows" => {
+                header_rows = Some(parse_non_negative_u32_literal(
+                    prop_value,
+                    "<For> `virtual.headerRows` must be a non-negative integer literal.",
+                    element_span,
+                )?);
+            }
+            "scroller" => {
+                let Expression::StringLiteral(literal) = prop_value else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.scroller` must be \"parent\" or \"self\".",
+                        element_span,
+                    ));
+                };
+                scroller = match literal.value.as_str() {
+                    "parent" => TemplateListVirtualScroller::Parent,
+                    "self" => TemplateListVirtualScroller::SelfContainer,
+                    "window" => {
+                        return Err(unsupported_list_at(
+                            "<For> `virtual.scroller: \"window\"` is planned for phase 2; use \"parent\" or \"self\" in phase 1.",
+                            element_span,
+                        ));
+                    }
+                    _ => {
+                        return Err(unsupported_list_at(
+                            "<For> `virtual.scroller` must be \"parent\" or \"self\".",
+                            element_span,
+                        ));
+                    }
+                };
+            }
+            other => {
+                return Err(unsupported_list_at(
+                    format!(
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `overscan`, `scroller`, and `headerRows`."
+                    ),
+                    element_span,
+                ));
+            }
+        }
+    }
+
+    let Some(size) = size else {
+        return Err(unsupported_list_at(
+            "<For> `virtual` requires a positive numeric `size` option.",
+            element_span,
+        ));
+    };
+
+    Ok(Some(TemplateListVirtual {
+        size,
+        overscan,
+        scroller,
+        header_rows,
+    }))
+}
+
+fn parse_non_negative_u32_literal(
+    expression: &Expression<'_>,
+    message: &str,
+    span: DiagnosticSpan,
+) -> CompilerResult<u32> {
+    let Expression::NumericLiteral(literal) = expression else {
+        return Err(unsupported_list_at(message, span));
+    };
+    if !literal.value.is_finite()
+        || literal.value < 0.0
+        || literal.value.fract() != 0.0
+        || literal.value > f64::from(u32::MAX)
+    {
+        return Err(unsupported_list_at(message, span));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Ok(literal.value as u32)
 }
 
 fn required_list_key(element: &TemplateElement) -> CompilerResult<TemplateListKey> {

@@ -93,7 +93,8 @@ The owned template IR supports:
 * Explicit `<Switch>` / `<Match when={...}>` multi-way control flow with one
   optional trailing default `<Match>`.
 * Item-keyed `<For each={...}>...</For>` list control flow, with optional
-  `motion="flip"` move animation for preserved keyed rows.
+  `motion="flip"` move animation for preserved keyed rows or optional
+  `virtual={{ size: ... }}` list virtualization.
 * Position-keyed `<Index each={...}>...</Index>` list control flow.
 * Keyed `.map()` list control flow shorthand, for example
   `{items().map((item, index) => <span key={item.id} />)}`.
@@ -125,6 +126,23 @@ rows directly into that element.
 compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for
 reduced-motion users. `<Index>` and keyed `.map()` do not expose this option.
+
+`<For virtual={{ size, overscan?, scroller?, headerRows? }}>` windows item-keyed
+`<For>` lists via `@naos-ui/virtual` and emits logical ARIA attributes
+(`aria-setsize`/`aria-posinset` on list containers, `aria-rowcount`/`aria-rowindex`
+on table/grid containers). Current phase-1 boundaries:
+
+* `virtual` must be a static object literal with a positive numeric `size`;
+  dynamic option objects, `estimate` (measured layout), `scroller: "window"`,
+  and combining `virtual` with `motion="flip"` are rejected with diagnostics.
+* The container must have statically resolvable list or table/grid semantics
+  (`<ul>`, `<ol>`, `<tbody>`, `<table>`, or a static `role` such as `listbox`,
+  `menu`, `tree`, `list`, `grid`, `table`, or `treegrid`). Tables/grids with
+  non-static header siblings (such as `<slot>` or a header component) require
+  an explicit `headerRows` count unless `aria-rowindex` is authored manually.
+* `scroller: "self"` requires `<For>` to be the sole child of its container;
+  authors always own scroller layout and `overflow` in CSS.
+* `<Index>` and keyed `.map()` stay non-virtual.
 
 Item-keyed list row bindings can use a local keyed selector helper when the
 helper is a one-argument arrow function that directly compares a state accessor

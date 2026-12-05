@@ -113,6 +113,20 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
             "fixtures/conformance/accepted/dependency-ast-edge-cases.expected.txt"
         ),
     },
+    AcceptedFixture {
+        filename: "virtual-listbox.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/virtual-listbox.wc.tsx"),
+        snippets: &[
+            "from \"@naos-ui/virtual\";",
+            "markStructuralDirty as __naosMarkStructuralDirty",
+            "__naosVirtualFixedLayout(32)",
+            "scroller: \"self\"",
+            "aria-setsize",
+            "aria-posinset",
+            "\"#vlist:node1\"",
+        ],
+        expected_dependency_guards: "",
+    },
 ];
 
 const REJECTED_FIXTURES: &[RejectedFixture] = &[
@@ -227,6 +241,14 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         message: "declares a number type but its default literal",
         hint: "TypeScript annotation",
         span_starts_with: None,
+    },
+    RejectedFixture {
+        filename: "virtual-dynamic-options.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/virtual-dynamic-options.wc.tsx"),
+        code: "NAOS_UNSUPPORTED_LIST_RENDERER",
+        message: "static options object literal",
+        hint: "<For> child",
+        span_starts_with: Some("<For each={[]} virtual={opts}>"),
     },
     RejectedFixture {
         filename: "no-template.wc.tsx",

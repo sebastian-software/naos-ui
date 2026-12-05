@@ -39,9 +39,23 @@ export type MatchProps = {
   children?: JsxChild
 }
 
+export type VirtualOptions = {
+  /** Fixed block size per row in pixels (selects `fixedLayout`). */
+  size?: number
+  /** Estimated block size per row in pixels (measured layout, phase 2). */
+  estimate?: number
+  /** Trailing overscan count in rows. */
+  overscan?: number
+  /** Scrollport resolution mode. Defaults to `"parent"`. */
+  scroller?: "self" | "parent" | "window"
+  /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
+  headerRows?: number
+}
+
 export type ForProps<T> = {
   each: readonly T[] | null | undefined
   motion?: "flip"
+  virtual?: true | VirtualOptions
   children: (item: T, index: number) => JSX.Element
 }
 
@@ -83,7 +97,8 @@ export type FormControlOptions = {
   restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
   /** Return the validation anchor to also use it for custom messages. */
   validate?:
-    ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
+    | ((internals: ElementInternals) => void)
+    | ((internals: ElementInternals) => HTMLElement)
   /** Runs synchronously after field constraints and the stored custom message are applied. */
   afterValidate?(internals: ElementInternals): void
   reset?(): void
