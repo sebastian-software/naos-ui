@@ -115,9 +115,11 @@ windowDriver(anchor: HTMLElement, options: DriverOptions): Driver
 
 **`Driver`** owns scroll state and correction:
 
-- **Range:** computed from `scrollTop`/`scrollLeft`, coalesced to one
-  `requestAnimationFrame`. IntersectionObserver sentinels are not used, because
-  fast flings jump past them.
+- **Range:** computed from `scrollTop`/`scrollLeft` directly inside the
+  browser's frame-coalesced `scroll` event step (avoiding an extra
+  `requestAnimationFrame` hop that adds a full 16.7 ms frame of scroll latency),
+  then batched into one microtask via `scheduleFlush`. IntersectionObserver
+  sentinels are not used, because fast flings jump past them.
 - **Overscan:** depends on scroll direction. It adds about a third of a viewport
   ahead of the scroll direction and a small fixed buffer behind it.
 - **ResizeObserver:** one observer per driver, watching the viewport and the
@@ -165,11 +167,17 @@ stays in generated code.
 - `ForProps<T>` gains `virtual?: true | VirtualOptions`
   (`packages/core/src/index.ts:42`).
 - `VirtualOptions` is
-  `{ size?: number; estimate?: number; overscan?: number; scroller?: "self" | "parent" | "window" }`.
-- `size` selects `fixedLayout`. `estimate` selects `measuredLayout`.
+  `{ size?: number; estimate?: number; overscan?: number; scroller?: "self" | "parent" | "window"; headerRows?: number }`.
+- `size` selects `fixedLayout`. `estimate` selects `measuredLayout` (phase 2).
+  In phase 1, `size` is required because `measuredLayout` has not landed yet.
 - The default `scroller` is `"parent"`: the list container's nearest scrolling
-  ancestor.
-- Plain `virtual` means `{ estimate: 32 }`.
+  ancestor in the composed tree (walking across Shadow DOM boundaries via
+  `ShadowRoot.host`).
+- `scroller: "self"` designates the list container itself as the scrollport.
+  Authors always own layout and `overflow` in CSS; the driver only applies
+  `overflow-anchor: none` for scroll-correction correctness.
+- Plain `virtual` means `{ estimate: 32 }` (phase 2). The compiler never infers
+  `size` statically from CSS.
 
 **Lowering**
 
@@ -189,15 +197,22 @@ stays in generated code.
   selectors, row refs, disposal and `reconcileKeyedNodes` are reused unchanged.
   Updates that only change the data become cheaper too, because they patch only
   the window.
-- **Positioning:** rows stay in normal flow between two `aria-hidden` spacer
-  elements whose block sizes are `offset(start)` and `total() - offset(end)`.
-  This keeps DOM order equal to logical order, which assistive technology
-  depends on, and it lets `<tbody>` rows remain real table rows. Absolute
-  positioning with transforms is not used in the first slice.
-- **Container:** the sole-child case writes rows straight into the parent
-  element (`<tbody>`, `<ul>`). In that case the spacers are siblings of the
-  rows. For a `<tbody>`, each spacer is a `<tr aria-hidden="true">` with a
-  single cell.
+- **Positioning:** rows stay in normal flow separated by `aria-hidden` spacer
+  elements so DOM order equals logical order and `<tbody>` rows remain real
+  table rows. In the common case there are two spacers (`offset(start)` before
+  the window and `total() - offset(end)` after it). When a persisted row lies
+  outside `[start, end)`, the layout splits into alternating spacer and
+  contiguous-row segments (`spacer(0..p)`, `row(p)`, `spacer(p+1..start)`, …)
+  so the persisted row stays at its true scroll coordinate without shifting or
+  entering the visible viewport. Spacers with height `0` are hidden so CSS
+  `border-spacing` on tables never adds phantom gaps. Absolute positioning with
+  transforms is not used in the first slice.
+- **Container & reconciliation:** the sole-child case writes rows straight into
+  the parent element (`<tbody>`, `<ul>`). In that case spacers are siblings of
+  the rows and participate in `reconcileKeyedNodes` alongside the row nodes (so
+  prefix/suffix trimming skips unchanged spacers in O(1) without clobbering
+  them). For a `<tbody>`, each spacer is a `<tr aria-hidden="true">` with a
+  single cell (`padding: 0; border: 0`).
 - **Measurement:** with `size`, no ResizeObserver is emitted and no rows are
   measured. With `estimate`, each mounted row is registered with the driver
   through the row ref mechanism (`createRowRef`). The ref observes the row on
@@ -207,17 +222,24 @@ stays in generated code.
   | Container | Generated attributes |
   | --- | --- |
   | `role="listbox"`, `"menu"`, `"tree"` or `"list"`, or `<ul>`/`<ol>` | `aria-setsize` and `aria-posinset` on each row |
-  | `<tbody>`, `<table>`, `role="grid"`, `"table"` or `"treegrid"` | `aria-rowcount` on the closest table/grid ancestor the compiler can see; `aria-rowindex` on each row, counting header rows the compiler can see in the same template |
+  | `<tbody>`, `<table>`, `role="grid"`, `"table"` or `"treegrid"` | `aria-rowcount` on the closest table/grid ancestor the compiler can see; `aria-rowindex` on each row, counting static header rows in the same template or using explicit `headerRows` |
 
-  When the container's role cannot be resolved statically, the compiler emits a
-  diagnostic and writes no attributes.
+  When the container's role cannot be resolved statically, or when a table/grid
+  has non-static header siblings (e.g. a component or `<slot>`) without
+  `headerRows`, the compiler emits a diagnostic. Author-provided `aria-setsize`,
+  `aria-posinset`, `aria-rowcount`, or `aria-rowindex` attributes are respected
+  and never overwritten.
+- **Lifecycle:** the driver attaches in the kernel `connected` hook using
+  `lifecycleSignal(kernel)` so disconnect/reconnect cycles rebind observers and
+  listeners cleanly. Components with a virtual `<For>` do not emit an empty
+  `connectedMoveCallback()`.
 - **Invalidation:**
   - The driver's `onRange` marks a dedicated list source dirty and schedules a
     normal flush.
-  - The new source key looks like `#vlist:<node>`. Today `markDirty`
-    (`internal.ts:471`) also clears the computed cache. A range change cannot
-    affect any authored `computed`, so the RFC adds a
-    `markStructuralDirty(kernel, source)` helper that skips that clear.
+  - The new source key looks like `#vlist:<node>`. `markStructuralDirty(kernel, source)`
+    marks the source without clearing the `computed` cache, and `flush()` skips
+    clearing `kernel.computed` when a flush contains only structural dirty
+    sources.
   - The list renderer's dependency set is extended with this source. Nothing
     else depends on it.
 - **Imports:**
@@ -239,9 +261,15 @@ stays in generated code.
 
 **Focus and active-descendant safety**
 
-- A row that contains `document.activeElement` (including within shadow roots
-  rendered by the row) is added to the persisted indices before the window
-  shifts. It stays mounted until focus leaves it.
+- `container.getRootNode().activeElement` is the single source of truth during
+  reconciliation. Because `ShadowRoot.activeElement` retargets focus to the host
+  in the container's tree scope, this works for both open and closed shadow
+  roots without piercing shadow DOM. The focused row is mapped back to its
+  record **key** (not only its index), so it stays mounted across scrolls and
+  data mutations (filtering, sorting, prepending).
+- When a focused row is pinned outside `[start, end)`, a lazy `focusout`
+  listener on that row schedules a structural cleanup once focus actually leaves
+  the row (`!row.contains(event.relatedTarget)`).
 - Primitives and authors can add their own persisted keys through a
   package-private `persist(key)` hook on the host. This hook is the basis for
   layer 3.
@@ -306,6 +334,20 @@ This RFC adds a `virtual-list` benchmark with its own verifier:
 The numbers from this benchmark decide whether to recommend a hybrid mode for
 lists below a threshold, and where that threshold should sit.
 
+**Phase 1 measurements** (Chromium 159, minified, interleaved, 32 px rows, 640 px viewport):
+
+- **Size:** `@naos-ui/virtual` fixed-size path is **2.48 kB min+gzip** (total compiled
+  app **7.96 kB** vs. **10.90 kB** for vanilla DOM + `@tanstack/virtual-core`).
+- **vs. TanStack Virtual Core:** Naos `<For virtual>` beats vanilla TanStack on every
+  data operation (`create10k`: 2.19 vs. 2.59 ms, `create100k`: 7.82 vs. 9.75 ms,
+  `create1m`: 87.3 vs. 94.2 ms, `filter10pct`: 1.83 vs. 2.01 ms, `update10th`:
+  1.22 vs. 1.44 ms) with lower JS heap, and matches it at the single-vsync floor
+  on scroll (`scrollPage`: 17.9 vs. 17.8 ms, `flingEnd`: 17.4 vs. 17.4 ms). Keyed
+  create/destroy needs no DOM recycling pool.
+- **vs. `content-visibility: auto`:** Already at 10k rows `content-visibility` takes
+  67.7 ms (~31–42× slower); at 100k rows it reaches 850 ms create, 155 ms page scroll,
+  162 ms update, and 21 MB heap. Any future hybrid mode belongs well below ~2–3k rows.
+
 ## Alternatives Considered
 
 - **Depend on TanStack virtual-core.** This is the safest dependency, but it
@@ -358,17 +400,23 @@ lists below a threshold, and where that threshold should sit.
 - A new ADR records the decision to build the engine in-house and the size
   budget.
 
-## Open Questions
+## Resolved Decisions
 
-1. Should `scroller: "self"` turn the list container itself into a scroller
-   (setting `overflow: auto` and a required block size)? Or should authors
-   always style the scroller themselves?
-2. Should the compiler infer `size` from a static block-size in the row's
-   stylesheet? That would make the fixed-size path automatic.
-3. How should `aria-rowindex` offsets for header rows be expressed when the
-   header lives in a different component from the body?
-4. Can the focus-persistence check use `focusin`/`focusout` on the container
-   alone, or does it need to handle focus that moves within shadow roots?
+1. **`scroller: "self"` ownership:** Authors always own layout sizing and
+   `overflow` in CSS. The driver only sets `overflow-anchor: none` for
+   scroll-correction correctness.
+2. **Static CSS `size` inference:** Rejected. CSS sizing depends on tokens,
+   `rem`, box-sizing, media queries, and `::part()` overrides; `size` stays
+   explicit for the fixed-size fast path.
+3. **Cross-component header row offsets:** Static header rows in the same
+   template are counted automatically; cross-component or slotted headers use an
+   explicit `headerRows?: number` option (with a diagnostic when missing), and
+   explicitly authored `aria-rowindex`/`aria-rowcount` attributes are respected.
+4. **Focus persistence across shadow roots:** `container.getRootNode().activeElement`
+   is the single source of truth at reconcile time (key-based, works for open
+   and closed shadow roots), paired with a lazy `focusout` cleanup whenever a
+   focused row is pinned outside the active window. No focus trap is used,
+   preserving WCAG 2.1.2 keyboard exit semantics.
 
 ## Acceptance Criteria (phase 1)
 
