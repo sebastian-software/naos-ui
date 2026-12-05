@@ -1,6 +1,6 @@
 # RFC 0012: Data-Backed Collections and Async Paging (RFC 0011 Phase 3)
 
-Status: Draft
+Status: Accepted
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)
@@ -239,19 +239,27 @@ export type NaosPrimitiveVirtualOptions = {
 }
 
 // Added to NaosComboboxProps / NaosSelectProps / NaosListboxProps:
-type DataCollectionProps = {
+type DataCollectionProps<T extends NaosCollectionItem = NaosCollectionItem> = {
   /** Data-backed options. When defined, renders inside Shadow DOM instead of scanning <slot name="item">. */
-  items?: readonly NaosCollectionItem[]
+  items?: readonly T[]
   /** Enables <For virtual> for data-backed items. Defaults to { size: 36 } when `true`. */
   virtual?: boolean | NaosPrimitiveVirtualOptions
   /** Client filtering mode (combobox only). Pass `false` for server-side filtering. Defaults to "contains". */
-  filter?: "contains" | "startsWith" | false | ((item: NaosCollectionItem, query: string) => boolean | number)
+  filter?: "contains" | "startsWith" | false | ((item: T, query: string) => boolean | number)
   /** Shows an accessible loading indicator / busy state on the listbox. */
   loading?: boolean
   /** Enables `naos-load-more` emission near the end of `items`. */
   hasMore?: boolean
   /** Fallback display label when the selected value is not present in the current `items` page. */
   selectedLabel?: string
+  /**
+   * Optional custom renderer for an option's inner content (`Node | string`, never `innerHTML`).
+   * The primitive retains ownership of the `<div part="option" role="option">` wrapper, ARIA,
+   * pointer/keyboard wiring, and keyed lifecycle. Highlight/selection state is styled through
+   * `[part="option"][data-highlighted]` and `[part="option"][data-state="checked"]`, so arrow-key
+   * navigation never re-invokes `renderItem`.
+   */
+  renderItem?: (item: T) => Node | string
 }
 ```
 
@@ -319,25 +327,14 @@ const results = computed(() =>
 - **Replace `@ui-sdk/core`'s `createListbox` with a custom Naos navigation engine:** Rejected for Phase 3. `@ui-sdk/core` already provides tested data-backed navigation, filtering, ranking, typeahead, `onHighlight(key, { index })`, and `onEnd`. Reusing it keeps primitive maintenance low and aligns with RFC 0010.
 - **Virtualize Light DOM `<slot name="item">` children:** Impossible without forcing consumers to mount all Light DOM nodes first (defeating virtualization) or hijacking the host's Light DOM tree. Keeping Light DOM slots for small declarative lists and Shadow DOM `<For virtual>` for `items` gives both ergonomics without compromise.
 
-## Open Questions
+## Resolved Decisions
 
-These four decisions should be settled before Phase 3 implementation starts:
+All four design questions were resolved before starting Slice 3.1:
 
-1. **Where should `onRangeChange` live?**
-   - **Option A (Recommended):** Declarative `virtual={{ size: 36, onRangeChange }}` compiler option plus a synchronous `range()` getter on `Symbol.for("naos.virtual")`. Zero `Symbol.for` boilerplate for the common infinite-scroll case.
-   - **Option B:** Imperative-only subscription on `Symbol.for("naos.virtual")` (keeps `VirtualOptions` smaller, but requires `effect()` + `host().element` wiring in every paged list).
-
-2. **Scope of `@naos-ui/data` paging helpers in Phase 3:**
-   - **Option A (Recommended):** Ship `paginatedResource()` (cursor / bidirectional infinite scroll) in Phase 3 and defer `pagedWindowResource()` (sparse offset random-access) to Phase 4 alongside the Table/Grid primitive.
-   - **Option B:** Ship both `paginatedResource()` and `pagedWindowResource()` in Phase 3.
-
-3. **Async integration surface on `naos-combobox` / `naos-select` / `naos-listbox`:**
-   - **Option A (Recommended):** Pure data/event contract (`items`, `loading`, `hasMore`, `filter={false}`, `naos-input`, `naos-load-more`) with zero coupling to `@naos-ui/data`, plus a documented `paginatedResource()` recipe and demo. Predictable, testable, works with any backend or push subscription.
-   - **Option B:** Also accept a `loader?: (query, ctx) => Promise<...>` prop directly on `<naos-combobox>` (convenient for simple cases, but adds hidden debounce/abort/error state inside the primitive).
-
-4. **Custom option markup in data-backed primitives:**
-   - **Option A (Recommended):** Start with structured `NaosCollectionItem` (`value`, `label`, `description?`, `disabled?`, `keywords?`, `group?`) styled via CSS parts (`option`, `option-label`, `option-description`). Keeps Shadow DOM output deterministic, serializable, and fast; revisit `renderItem` only if concrete apps hit a ceiling.
-   - **Option B:** Add an imperative `renderItem?: (item, state) => Node` callback prop from day one (maximally flexible, but introduces DOM-ownership / recycling edge cases inside `<For virtual>`).
+1. **Where `onRangeChange` lives — Option A (Accepted):** Declarative `virtual={{ size: 36, onRangeChange }}` compiler option plus a synchronous `range()` getter on `Symbol.for("naos.virtual")`. Keeps infinite-scroll wiring concise without requiring `effect()` + `Symbol.for` boilerplate on every paged list.
+2. **Scope of `@naos-ui/data` paging helpers in Phase 3 — Option A (Accepted):** Ship `paginatedResource()` (cursor / bidirectional infinite scroll) in Phase 3 and defer `pagedWindowResource()` (sparse offset random-access) to Phase 4 alongside the Table/Grid primitive.
+3. **Async integration surface on `naos-combobox` / `naos-select` / `naos-listbox` — Option A (Accepted):** Pure data/event contract (`items`, `loading`, `hasMore`, `filter={false}`, `naos-input`, `naos-load-more`) with zero coupling to `@naos-ui/data`, keeping primitives explicit, predictable, and compatible with any data source or push subscription.
+4. **Custom option markup in data-backed primitives — Option B (Accepted, wrapper-owned):** Keep structured `NaosCollectionItem` (`label`, `description?`) as the zero-config default **and** support `renderItem?: (item: T) => Node | string` from day one for rich rows (avatars, badges, icons, `<mark>` search highlights). The primitive owns the `<div part="option" role="option">` wrapper, ARIA attributes, events, and keyed lifecycle; `renderItem` populates inner content only (no `innerHTML`) and does not re-run on highlight/selection changes.
 
 ## Implementation Plan (Phased)
 
