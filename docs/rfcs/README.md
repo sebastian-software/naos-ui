@@ -19,3 +19,4 @@ sets, and phased execution plans.
 * [RFC 0010: Migrate Naos Primitives to Vercel UI SDK](0010-ui-sdk-primitives-migration.md)
 * [RFC 0011: List Virtualization](0011-list-virtualization.md)
 * [RFC 0012: Data-Backed Collections and Async Paging](0012-data-backed-collections-and-async-paging.md)
+* [RFC 0013: Grids, Sparse Paging, Scaled Scrolling, and Virtualization Modes](0013-grids-sparse-paging-scaled-scrolling-and-modes.md)
