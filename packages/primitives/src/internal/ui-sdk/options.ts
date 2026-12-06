@@ -406,6 +406,12 @@ export function bindOptions({
     stopLayer = undefined
     stopPosition = undefined
     if (next) {
+      const control = part("control")
+      const positioner = part("positioner")
+      const anchorWidth = control.getBoundingClientRect().width
+      if (anchorWidth > 0) {
+        positioner.style.setProperty("--naos-anchor-width", `${anchorWidth}px`)
+      }
       if (dataItems !== undefined) {
         syncVisibleDataView()
         dataView.measure()
@@ -419,14 +425,15 @@ export function bindOptions({
       navigation.api.highlight(selectedHighlight)
       stopLayer = bindLayer(content, {
         contains: (target) =>
-          target === element || element.contains(target) || part("control").contains(target),
+          target === element || element.contains(target) || control.contains(target),
         onDismiss: (reason) => setOpen(false, reason === "escape-key"),
       })
-      stopPosition = position(part("control"), part("positioner"), {
+      stopPosition = position(control, positioner, {
         side: "bottom",
         align: "start",
       })
     } else {
+      part("positioner").style.removeProperty("--naos-anchor-width")
       activeQuery = ""
       navigation.api.highlight(null)
       search.reset()
