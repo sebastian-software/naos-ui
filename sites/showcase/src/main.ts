@@ -1,0 +1,168 @@
+import "./showcase.css"
+import "./xray-hud.wc.tsx"
+import "./relay-board.wc.tsx"
+
+import { createRouter, defineRoutes } from "@naos-ui/router"
+import { getRelayIssueResource } from "./relay-store.ts"
+import {
+  getXraySnapshot,
+  measureShowcaseDom,
+  setXrayOpen,
+  setXrayRoute,
+  subscribeXray,
+} from "./xray-store.ts"
+
+const basePath = import.meta.env.BASE_URL || "/"
+const outlet = document.querySelector("[data-showcase-outlet]")
+if (!outlet) {
+  throw new Error("Missing [data-showcase-outlet] element.")
+}
+
+function joinBase(subpath: string): string {
+  const cleanBase = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath
+  const cleanSub = subpath.startsWith("/") ? subpath : `/${subpath}`
+  return `${cleanBase}${cleanSub}` || "/"
+}
+
+const routes = defineRoutes([
+  {
+    path: "/",
+    tag: "showcase-relay-board",
+    title: "Relay — Naos UI Showcase",
+  },
+  {
+    path: "/relay",
+    tag: "showcase-relay-board",
+    title: "Relay — Naos UI Showcase",
+  },
+  {
+    path: "/relay/issues/:id",
+    tag: "showcase-relay-detail",
+    load: () => import("./relay-detail.wc.tsx"),
+    loader: async ({ params }) => {
+      const resource = getRelayIssueResource(params.id)
+      const snap = resource.snapshot()
+      if (snap.status === "success") return snap.data
+      return new Promise((resolve, reject) => {
+        const unsub = resource.subscribe(() => {
+          const next = resource.snapshot()
+          if (next.status === "success") {
+            unsub()
+            resolve(next.data)
+          } else if (next.status === "error") {
+            unsub()
+            reject(next.error)
+          }
+        })
+      })
+    },
+    props: ({ params }) => ({
+      issueId: params.id,
+    }),
+    title: ({ params }) => `${params.id} · Relay — Naos UI Showcase`,
+  },
+  {
+    path: "/launchpad",
+    tag: "showcase-launchpad-app",
+    load: () => import("./launchpad-app.wc.tsx"),
+    title: "Launchpad — Naos UI Showcase",
+  },
+  {
+    path: "/pulse",
+    tag: "showcase-pulse-app",
+    load: () => import("./pulse-app.wc.tsx"),
+    title: "Pulse — Naos UI Showcase",
+  },
+])
+
+const router = createRouter({
+  basePath,
+  outlet,
+  routes,
+  notFound: {
+    tag: "showcase-relay-board",
+    title: "Relay — Naos UI Showcase",
+  },
+})
+
+// Wire top navigation hrefs with the active Vite base path.
+const homeLink = document.querySelector<HTMLAnchorElement>("[data-nav-home]")
+if (homeLink) homeLink.href = joinBase("/")
+
+const appLinks = document.querySelectorAll<HTMLAnchorElement>("[data-app-nav]")
+for (const link of appLinks) {
+  const app = link.dataset.appNav
+  if (app === "relay") link.href = joinBase("/")
+  else if (app === "launchpad") link.href = joinBase("/launchpad")
+  else if (app === "pulse") link.href = joinBase("/pulse")
+}
+
+function syncActiveNav(routePath: string): void {
+  const activeApp = routePath.startsWith("/launchpad")
+    ? "launchpad"
+    : routePath.startsWith("/pulse")
+      ? "pulse"
+      : "relay"
+
+  for (const link of appLinks) {
+    if (link.dataset.appNav === activeApp) {
+      link.setAttribute("aria-current", "page")
+    } else {
+      link.removeAttribute("aria-current")
+    }
+  }
+}
+
+router.addEventListener("naos:routechange", (event) => {
+  const detail = (
+    event as CustomEvent<{
+      match: { route: { path: string }; url: URL }
+    }>
+  ).detail
+  const path = detail.match.route.path
+  setXrayRoute(detail.match.url.pathname)
+  syncActiveNav(path)
+  window.setTimeout(measureShowcaseDom, 50)
+})
+
+outlet.addEventListener("naos-relay-open-issue", (openEvent) => {
+  if (!(openEvent instanceof CustomEvent)) return
+  const detail = openEvent.detail as { id?: string } | undefined
+  if (detail?.id) {
+    void router.navigate(router.href("/relay/issues/:id", { id: detail.id }))
+  }
+})
+
+outlet.addEventListener("naos-relay-back", () => {
+  void router.navigate(router.href("/"))
+})
+
+// Wire X-Ray toggle button.
+const xrayBtn = document.querySelector<HTMLButtonElement>("#xray-toggle")
+const xrayLabel = document.querySelector<HTMLElement>("#xray-toggle-label")
+if (xrayBtn) {
+  xrayBtn.addEventListener("click", () => {
+    const nextOpen = !getXraySnapshot().open
+    setXrayOpen(nextOpen)
+    if (nextOpen) {
+      measureShowcaseDom()
+    }
+  })
+
+  subscribeXray((snap) => {
+    xrayBtn.setAttribute("aria-pressed", String(snap.open))
+    if (xrayLabel) {
+      xrayLabel.textContent = snap.open ? "X-Ray: On" : "X-Ray: Off"
+    }
+  })
+}
+
+router.start()
+
+// Support static deep-linking from Docs (?app=launchpad or ?app=pulse) without GitHub Pages 404s.
+const queryApp = new URLSearchParams(window.location.search).get("app")
+if (queryApp === "launchpad") {
+  void router.replace(router.href("/launchpad"))
+} else if (queryApp === "pulse") {
+  void router.replace(router.href("/pulse"))
+}
