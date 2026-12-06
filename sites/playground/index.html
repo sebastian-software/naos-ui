@@ -6,55 +6,186 @@
     <title>Naos Playground</title>
     <meta
       name="description"
-      content="Compile Naos TSX components to native Custom Elements directly in the browser."
+      content="Interactive Naos Studio: author native Custom Elements, native forms, Shadow DOM themes, and 10k virtual lists directly in the browser."
     />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
     <header class="topbar">
-      <a class="wordmark" href="../">Naos</a>
-      <span class="topbar-title">Playground</span>
-      <label class="example-picker">
-        <span>Example</span>
+      <div class="topbar-brand">
+        <a class="wordmark" href="../">Naos</a>
+        <span class="brand-badge">Playground</span>
+        <nav class="topbar-nav" aria-label="Site navigation">
+          <a class="topbar-link" href="../showcase/">Showcase Apps</a>
+          <a class="topbar-link" href="../guide/getting-started/">Docs</a>
+          <a class="topbar-link" href="../reference/components/">Components</a>
+        </nav>
+      </div>
+
+      <div class="topbar-mobile-picker">
+        <label class="sr-only" for="example-select">Choose an example</label>
         <select id="example-select" aria-label="Choose an example"></select>
-      </label>
-      <p id="example-description" class="example-description"></p>
-      <span id="status-chip" class="status-chip" data-state="loading">Loading compiler...</span>
-      <a class="topbar-link" href="../guide/getting-started/">Docs</a>
-      <a class="topbar-link" href="../reference/components/">Components</a>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="reset-button" class="ghost-btn" type="button" title="Reset current example">
+          Reset
+        </button>
+        <button id="share-button" class="ghost-btn" type="button" title="Copy link to this example">
+          Copy link
+        </button>
+        <span id="status-chip" class="status-chip" data-state="loading">Loading compiler...</span>
+      </div>
     </header>
 
-    <main class="workbench">
-      <section class="pane pane-editor" aria-label="Component source">
-        <div class="pane-header">
-          <h2>Source</h2>
-          <div class="pane-tools">
-            <kbd>Cmd/Ctrl + Enter</kbd>
-            <button id="run-button" type="button" disabled>Run</button>
-          </div>
+    <main class="studio">
+      <aside class="gallery" aria-label="Examples">
+        <div class="gallery-header">
+          <span class="gallery-title">Examples</span>
+          <span id="example-count" class="gallery-count"></span>
         </div>
-        <div id="editor" class="editor-host"></div>
-      </section>
+        <div id="example-list" class="gallery-list"></div>
+      </aside>
 
-      <section class="pane pane-output" aria-label="Compiler output">
-        <div class="pane-header">
-          <h2>Preview</h2>
-          <code id="tag-chip" class="tag-chip" hidden></code>
-        </div>
-        <div class="stage">
-          <div id="preview"></div>
-        </div>
-        <p id="preview-error" class="notice" role="alert" hidden></p>
-        <div id="diagnostics" class="diagnostics" role="alert" hidden>
-          <h3>Diagnostics</h3>
-          <ul id="diagnostics-list"></ul>
-        </div>
-        <div class="pane-header pane-header-code">
-          <h2>Generated module</h2>
-          <span id="core-chip" class="core-chip"></span>
-        </div>
-        <div id="generated" class="generated"></div>
-      </section>
+      <div class="workspace" id="workspace">
+        <section class="pane pane-editor" aria-label="Component source">
+          <div class="pane-header">
+            <div class="pane-heading">
+              <h1 id="example-heading" class="example-heading">Source</h1>
+              <p id="example-description" class="example-description"></p>
+            </div>
+            <div class="pane-tools">
+              <kbd title="Run shortcut">⌘/Ctrl+↵</kbd>
+              <button id="run-button" class="run-btn" type="button" disabled>Run</button>
+            </div>
+          </div>
+          <div id="editor" class="editor-host"></div>
+        </section>
+
+        <div
+          id="splitter"
+          class="splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize editor and preview"
+          tabindex="0"
+        ></div>
+
+        <section class="pane pane-output" aria-label="Live preview and inspector">
+          <div class="pane-header pane-header-tabs">
+            <div class="tab-bar" role="tablist" aria-label="Output view">
+              <button
+                id="tab-preview"
+                class="tab-btn"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                aria-controls="panel-preview"
+                data-tab="preview"
+              >
+                Preview
+              </button>
+              <button
+                id="tab-inspector"
+                class="tab-btn"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-inspector"
+                data-tab="inspector"
+              >
+                Events &amp; FormData
+                <span id="event-badge" class="tab-badge" hidden>0</span>
+              </button>
+              <button
+                id="tab-compiled"
+                class="tab-btn"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                aria-controls="panel-compiled"
+                data-tab="compiled"
+              >
+                Compiled JS
+              </button>
+            </div>
+            <code id="tag-chip" class="tag-chip" hidden></code>
+          </div>
+
+          <div id="panel-preview" class="tab-panel" role="tabpanel" aria-labelledby="tab-preview">
+            <div class="stage-toolbar">
+              <div class="segmented" role="group" aria-label="Stage theme">
+                <button class="seg-btn" type="button" data-theme="light" aria-pressed="true">
+                  Light
+                </button>
+                <button class="seg-btn" type="button" data-theme="dark" aria-pressed="false">
+                  Dark
+                </button>
+                <button class="seg-btn" type="button" data-theme="indigo" aria-pressed="false">
+                  Indigo
+                </button>
+              </div>
+              <div class="segmented" role="group" aria-label="Stage viewport">
+                <button class="seg-btn" type="button" data-viewport="desktop" aria-pressed="true">
+                  Desktop
+                </button>
+                <button class="seg-btn" type="button" data-viewport="mobile" aria-pressed="false">
+                  Mobile
+                </button>
+              </div>
+            </div>
+
+            <div id="stage" class="stage" data-theme="light" data-viewport="desktop">
+              <div id="preview" class="preview-frame"></div>
+            </div>
+
+            <p id="preview-error" class="notice" role="alert" hidden></p>
+            <div id="diagnostics" class="diagnostics" role="alert" hidden>
+              <h3>Compiler diagnostics</h3>
+              <ul id="diagnostics-list"></ul>
+            </div>
+          </div>
+
+          <div
+            id="panel-inspector"
+            class="tab-panel inspector-panel"
+            role="tabpanel"
+            aria-labelledby="tab-inspector"
+            hidden
+          >
+            <div class="inspector-section">
+              <div class="inspector-head">
+                <h2>Live FormData snapshot</h2>
+                <button id="refresh-formdata" class="mini-btn" type="button">Read forms</button>
+              </div>
+              <pre id="formdata-output" class="inspector-pre">No &lt;form&gt; found in the current preview.</pre>
+            </div>
+            <div class="inspector-section inspector-events">
+              <div class="inspector-head">
+                <h2>Captured CustomEvents</h2>
+                <button id="clear-events" class="mini-btn" type="button">Clear</button>
+              </div>
+              <ul id="event-log" class="event-log">
+                <li class="event-empty">Interact with the preview to capture bubbling native events.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div
+            id="panel-compiled"
+            class="tab-panel compiled-panel"
+            role="tabpanel"
+            aria-labelledby="tab-compiled"
+            hidden
+          >
+            <div class="compiled-bar">
+              <span>Generated platform ES module (zero virtual DOM)</span>
+              <span id="core-chip" class="core-chip"></span>
+            </div>
+            <div id="generated" class="generated"></div>
+          </div>
+        </section>
+      </div>
     </main>
 
     <p id="unavailable" class="notice notice-page" role="alert" hidden></p>
