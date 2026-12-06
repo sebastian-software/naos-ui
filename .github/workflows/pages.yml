@@ -73,7 +73,7 @@ jobs:
         run: pnpm --filter @naos-ui/playground-site test:browser
 
       - name: Test showcase
-        run: pnpm --filter @naos-ui/showcase-site exec playwright test --project=chromium
+        run: pnpm --filter @naos-ui/showcase-site prepare:hydration && pnpm --filter @naos-ui/showcase-site exec playwright test --project=chromium
 
       - name: Build docs site
         run: pnpm build:docs

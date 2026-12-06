@@ -200,6 +200,11 @@ const showcaseApps = [
     line: "Streaming telemetry via subscriptionResource(), a 100,000-row virtualized log console with zero width shift, and a bottom-anchored incident chat with history prepend.",
   },
   {
+    href: "showcase/hydration.html",
+    name: "Hydration — DSD + Code Splitting",
+    line: 'Interactive walkthrough of prerendered <template shadowrootmode="open"> HTML, #naos-snapshot cache hydration, in-place Custom Element upgrade, and on-demand route chunks.',
+  },
+  {
     href: "playground/",
     name: "Playground 2.0 — Live Studio",
     line: "Preview-first browser compiler with live theme and mobile toggles, an Events & FormData inspector, and optional compiled JS inspection.",
