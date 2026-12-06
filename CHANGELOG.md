@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.2.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.1.0...naos-ui-v1.2.0) (2026-12-06)
+
+
+### Features
+
+* **demos:** add virtualization demos, Playground example, and 3-browser tests ([#259](https://github.com/sebastian-software/naos-ui/issues/259)) ([cd5a15f](https://github.com/sebastian-software/naos-ui/commit/cd5a15f865e55abdea10dd65871eb5ad92185b37))
+* extend form controls and keyed row refs for HTML+ ([c86cef3](https://github.com/sebastian-software/naos-ui/commit/c86cef39cc4aecbefd8e3dd08e6d5d5e511fca1f))
+* generate live and default form properties ([46ee156](https://github.com/sebastian-software/naos-ui/commit/46ee1564af46ce8952347ee8ddf6e72540d45c2c))
+* generate the native form control API and custom validity ([e2a5974](https://github.com/sebastian-software/naos-ui/commit/e2a597427142a2702808bf9144375f7a11049404))
+* **primitives:** add data-backed virtual naos-listbox with renderItem (RFC 0012 slice 3.2) ([#262](https://github.com/sebastian-software/naos-ui/issues/262)) ([ae03a49](https://github.com/sebastian-software/naos-ui/commit/ae03a49253289bc3403a44eb37f091a5d5bfdf64))
+* **primitives:** build naos-dialog on a native &lt;dialog&gt; without timers ([#254](https://github.com/sebastian-software/naos-ui/issues/254)) ([4b69c5d](https://github.com/sebastian-software/naos-ui/commit/4b69c5d12fdf6f0147e12d34c6c2d36f49727157))
+* **primitives:** data-backed virtual naos-select and naos-combobox (RFC 0012 Slice 3.3) ([#263](https://github.com/sebastian-software/naos-ui/issues/263)) ([3c7f80b](https://github.com/sebastian-software/naos-ui/commit/3c7f80b81a6916aaab707ee77ff4db0d767dc566))
+* **router:** render request-scoped app snapshots ([0ada76b](https://github.com/sebastian-software/naos-ui/commit/0ada76b145d6a4f30702a074a8ba5c8a51ac683d))
+* run form presentation after native validation ([983a5d0](https://github.com/sebastian-software/naos-ui/commit/983a5d0ec3ae0e7a51db33f20afb9fd1428f17c8))
+* **virtual,data:** add onRangeChange, paginatedResource(), and paged virtual demo (RFC 0012 slice 3.1) ([#261](https://github.com/sebastian-software/naos-ui/issues/261)) ([02811bb](https://github.com/sebastian-software/naos-ui/commit/02811bb31e3b09519c8fe52c53f76ff8e29e6308))
+* **virtual:** add built-in fixed-size list virtualization in &lt;For&gt; (RFC 0011 phase 1) ([#257](https://github.com/sebastian-software/naos-ui/issues/257)) ([5aafeb3](https://github.com/sebastian-software/naos-ui/commit/5aafeb3220a3188174389d9356ddbe4fd81352cf))
+* **virtual:** add measured sizes, jump correction, window scrolling, and chat anchoring (RFC 0011 phase 2) ([#258](https://github.com/sebastian-software/naos-ui/issues/258)) ([9368821](https://github.com/sebastian-software/naos-ui/commit/93688217f341f48c2c9643e1b0a4c136ef9d2c13))
+* **virtual:** horizontal driver and tree-shakeable scaled scrolling (RFC 0013 Slice 4.1) ([#266](https://github.com/sebastian-software/naos-ui/issues/266)) ([e87be8d](https://github.com/sebastian-software/naos-ui/commit/e87be8d60e87233df4cf44b369905481edf192a8))
+
+
+### Bug Fixes
+
+* **data:** expire idle restored resources ([065207f](https://github.com/sebastian-software/naos-ui/commit/065207fbedc2acec3b7e5183c26b76cf8e6d946c))
+* **primitives,demos:** lock virtual scroll widths and polish virtual demos ([#267](https://github.com/sebastian-software/naos-ui/issues/267)) ([9dccb9d](https://github.com/sebastian-software/naos-ui/commit/9dccb9d4bbc9d85bb454f182563e0ed1abf81d4b))
+* **primitives:** keep switch and toggle values in sync with forms ([#208](https://github.com/sebastian-software/naos-ui/issues/208)) ([0492e13](https://github.com/sebastian-software/naos-ui/commit/0492e13c63c02c3c58d4115f04230bfed1d68271))
+
 ## [1.1.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.0.0...naos-ui-v1.1.0) (2026-07-21)
 
 
