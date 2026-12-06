@@ -303,3 +303,76 @@ test("async paged naos-combobox searches server pages, highlights with renderIte
   await expect(demo.locator("[data-city-selected]")).toHaveText(/^city-\d{3}$/)
   await expect(combobox.locator("[part='content']")).toBeHidden()
 })
+
+test("virtual demos and popups keep constant width while scrolling", async ({ page }) => {
+  await page.goto("/")
+
+  const measureWidth = async (locator: ReturnType<typeof page.locator>) => {
+    const box = await locator.boundingBox()
+    expect(box).not.toBeNull()
+    return box!.width
+  }
+
+  // 1. 100k fixed virtual list
+  const fixedList = page.locator("#virtual-list-case demo-virtual-list ul")
+  const fixedBefore = await measureWidth(fixedList)
+  await fixedList.evaluate((el) => {
+    el.scrollTop = 2_000_000
+  })
+  await expect
+    .poll(() => fixedList.locator("li").first().getAttribute("aria-posinset"))
+    .not.toBe("1")
+  const fixedAfter = await measureWidth(fixedList)
+  expect(Math.abs(fixedAfter - fixedBefore)).toBeLessThanOrEqual(0.5)
+
+  // 2. Virtualized naos-listbox (10k items)
+  const listboxContent = page.locator("#virtual-list-case #virtual-listbox-demo [part='content']")
+  const listboxBefore = await measureWidth(listboxContent)
+  await listboxContent.evaluate((el) => {
+    el.scrollTop = 220_000
+  })
+  await expect
+    .poll(() => listboxContent.locator("[role='option']").first().getAttribute("aria-posinset"))
+    .not.toBe("1")
+  const listboxAfter = await measureWidth(listboxContent)
+  expect(Math.abs(listboxAfter - listboxBefore)).toBeLessThanOrEqual(0.5)
+
+  // 3. Virtualized naos-select popup (10k items) matches trigger width and never shifts on scroll
+  const selectHost = page.locator("#virtual-list-case #virtual-select-demo")
+  const selectTrigger = selectHost.locator("[part='trigger']")
+  const selectContent = selectHost.locator("[part='content']")
+  const selectList = selectHost.locator("[part='list']")
+  const triggerWidth = await measureWidth(selectTrigger)
+  await selectTrigger.click()
+  await expect(selectContent).toBeVisible()
+  const selectBefore = await measureWidth(selectContent)
+  expect(Math.abs(selectBefore - triggerWidth)).toBeLessThanOrEqual(1)
+  await selectList.evaluate((el) => {
+    el.scrollTop = 210_000
+  })
+  await expect
+    .poll(() => selectList.locator("[role='option']").first().getAttribute("aria-posinset"))
+    .not.toBe("1")
+  const selectAfter = await measureWidth(selectContent)
+  expect(Math.abs(selectAfter - selectBefore)).toBeLessThanOrEqual(0.5)
+  await page.keyboard.press("Escape")
+
+  // 4. Async virtualized naos-combobox popup matches control width and never shifts on scroll
+  const comboHost = page.locator("#virtual-list-case demo-virtual-combobox naos-combobox")
+  const comboControl = comboHost.locator("[part='control']")
+  const comboContent = comboHost.locator("[part='content']")
+  const comboList = comboHost.locator("[part='list']")
+  const controlWidth = await measureWidth(comboControl)
+  await comboHost.locator("[part='input']").click()
+  await expect(comboContent).toBeVisible()
+  const comboBefore = await measureWidth(comboContent)
+  expect(Math.abs(comboBefore - controlWidth)).toBeLessThanOrEqual(1)
+  await comboList.evaluate((el) => {
+    el.scrollTop = 600
+  })
+  await expect(
+    page.locator("#virtual-list-case demo-virtual-combobox [data-city-loaded]"),
+  ).toHaveText("50")
+  const comboAfter = await measureWidth(comboContent)
+  expect(Math.abs(comboAfter - comboBefore)).toBeLessThanOrEqual(0.5)
+})

@@ -6,6 +6,7 @@
 [part~="root"] {
   display: grid;
   gap: var(--naos-listbox-gap, 0.55rem);
+  min-width: 0;
   color: var(--naos-listbox-fg, #17201b);
 }
 
@@ -27,7 +28,13 @@
 [part~="content"][data-virtual] {
   display: block;
   overflow-y: auto;
-  width: var(--naos-listbox-width, auto);
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  contain: layout style;
+  width: var(--naos-listbox-width, 100%);
+  min-width: 0;
+  max-width: 100%;
   max-height: var(--naos-listbox-max-height, 18rem);
   box-sizing: border-box;
 }
@@ -41,9 +48,11 @@
   display: flex;
   flex-direction: column;
   justify-content: center;
+  min-width: 0;
   min-height: var(--naos-listbox-option-height, 2.25rem);
   padding: var(--naos-listbox-option-padding, 0.35rem 0.65rem);
   border-radius: var(--naos-listbox-option-radius, 0.25rem);
+  overflow: hidden;
   box-sizing: border-box;
   cursor: pointer;
   user-select: none;
@@ -65,10 +74,18 @@
 }
 
 [part~="option-label"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   line-height: 1.3;
 }
 
 [part~="option-description"] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.8em;
   color: var(--naos-listbox-option-description-fg, #52605a);
 }
