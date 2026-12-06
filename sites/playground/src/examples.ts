@@ -117,14 +117,51 @@ export const options = {
     \`
     :host { display: block; width: min(460px, 100%); font: 0.92rem/1.5 system-ui, sans-serif; }
     .shell {
+      --card-bg: #ffffff;
+      --card-fg: #0f172a;
+      --card-border: #dce3ec;
+      --naos-focus-ring: #0d7468;
+      --naos-button-primary-bg: #0d7468;
+      --naos-switch-checked-bg: #0d7468;
+      --naos-slider-range-bg: #0d7468;
+      --naos-progress-range-bg: #0d7468;
       display: grid;
       gap: 1rem;
       padding: 1.25rem;
-      border: 1px solid var(--card-border, #dce3ec);
+      border: 1px solid var(--card-border);
       border-radius: 0.75rem;
-      background: var(--card-bg, #ffffff);
-      color: var(--card-fg, #0f172a);
+      background: var(--card-bg);
+      color: var(--card-fg);
       transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
+    }
+    .shell[data-theme="obsidian"] {
+      --card-bg: #111827;
+      --card-fg: #f1f5f9;
+      --card-border: #334155;
+      --naos-focus-ring: #2dd4bf;
+      --naos-button-primary-bg: #14b8a6;
+      --naos-button-primary-fg: #042f2e;
+      --naos-switch-fg: #f1f5f9;
+      --naos-switch-checked-bg: #14b8a6;
+      --naos-slider-fg: #f1f5f9;
+      --naos-slider-range-bg: #14b8a6;
+      --naos-progress-fg: #f1f5f9;
+      --naos-progress-range-bg: #14b8a6;
+      --naos-select-fg: #f1f5f9;
+      --naos-select-label-fg: #f1f5f9;
+      --naos-select-bg: #1e293b;
+      --naos-select-border: #475569;
+      --naos-tabs-fg: #f1f5f9;
+    }
+    .shell[data-theme="indigo"] {
+      --card-bg: #faf8ff;
+      --card-fg: #1e1b4b;
+      --card-border: #ddd6fe;
+      --naos-focus-ring: #6d28d9;
+      --naos-button-primary-bg: #6d28d9;
+      --naos-switch-checked-bg: #6d28d9;
+      --naos-slider-range-bg: #6d28d9;
+      --naos-progress-range-bg: #6d28d9;
     }
     .swatches { display: flex; flex-wrap: wrap; gap: 0.45rem; }
     .swatch {
@@ -150,54 +187,8 @@ export function ShadowThemeStudio() {
   const theme = state("teal")
   const level = state(64)
 
-  const themeVars = () => {
-    if (theme() === "obsidian") {
-      return {
-        "--card-bg": "#111827",
-        "--card-fg": "#f1f5f9",
-        "--card-border": "#334155",
-        "--naos-focus-ring": "#2dd4bf",
-        "--naos-button-primary-bg": "#14b8a6",
-        "--naos-button-primary-fg": "#042f2e",
-        "--naos-switch-fg": "#f1f5f9",
-        "--naos-switch-checked-bg": "#14b8a6",
-        "--naos-slider-fg": "#f1f5f9",
-        "--naos-slider-range-bg": "#14b8a6",
-        "--naos-progress-fg": "#f1f5f9",
-        "--naos-progress-range-bg": "#14b8a6",
-        "--naos-select-fg": "#f1f5f9",
-        "--naos-select-label-fg": "#f1f5f9",
-        "--naos-select-bg": "#1e293b",
-        "--naos-select-border": "#475569",
-        "--naos-tabs-fg": "#f1f5f9",
-      }
-    }
-    if (theme() === "indigo") {
-      return {
-        "--card-bg": "#faf8ff",
-        "--card-fg": "#1e1b4b",
-        "--card-border": "#ddd6fe",
-        "--naos-focus-ring": "#6d28d9",
-        "--naos-button-primary-bg": "#6d28d9",
-        "--naos-switch-checked-bg": "#6d28d9",
-        "--naos-slider-range-bg": "#6d28d9",
-        "--naos-progress-range-bg": "#6d28d9",
-      }
-    }
-    return {
-      "--card-bg": "#ffffff",
-      "--card-fg": "#0f172a",
-      "--card-border": "#dce3ec",
-      "--naos-focus-ring": "#0d7468",
-      "--naos-button-primary-bg": "#0d7468",
-      "--naos-switch-checked-bg": "#0d7468",
-      "--naos-slider-range-bg": "#0d7468",
-      "--naos-progress-range-bg": "#0d7468",
-    }
-  }
-
   return (
-    <section class="shell" style={themeVars()}>
+    <section class="shell" data-theme={theme()}>
       <div class="swatches" role="group" aria-label="Shadow DOM theme presets">
         <button class="swatch" type="button" aria-pressed={theme() === "teal"} onClick={() => theme.set("teal")}>
           Architectural Teal
