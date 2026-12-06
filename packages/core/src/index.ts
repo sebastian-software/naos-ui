@@ -61,6 +61,8 @@ export type VirtualOptions = {
   anchor?: "start" | "end"
   /** Explicit header row count for table/grid `aria-rowindex` and `aria-rowcount` offsets. */
   headerRows?: number
+  /** Opt-in scaled scrolling for lists exceeding browser height limits (> 10M px). */
+  scaled?: boolean | { maxSize?: number }
   /** Invoked after a flush whenever `(start, end, count)` changes. */
   onRangeChange?: (range: VirtualRange) => void
 }

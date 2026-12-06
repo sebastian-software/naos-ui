@@ -61,6 +61,8 @@ export type NaosVirtualSegment =
   | { readonly kind: "spacer"; readonly size: number }
   | { readonly kind: "items"; readonly start: number; readonly end: number }
 
+export type NaosVirtualAxis = "vertical" | "horizontal"
+
 export type NaosVirtualScrollerTarget = "parent" | "self" | HTMLElement
 
 export type NaosVirtualAnchor = "start" | "end"
@@ -74,6 +76,8 @@ export type NaosVirtualScrollToOptions = {
 
 export type NaosVirtualDriverOptions = {
   layout: NaosVirtualLayout
+  /** Scroll axis. Defaults to `"vertical"`. */
+  axis?: NaosVirtualAxis
   /** Scroller resolution mode or explicit scrollport element. Defaults to `"parent"`. */
   scroller?: NaosVirtualScrollerTarget
   /** Trailing overscan buffer in items. Defaults to `5`. */
@@ -84,6 +88,11 @@ export type NaosVirtualDriverOptions = {
   signal?: AbortSignal
   /** Invoked when `start`, `end`, or `total` changes due to scroll, resize, or measurement. */
   onRange: () => void
+}
+
+export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
+  /** Maximum DOM scroll size in pixels before coordinate scaling engages. Defaults to `10_000_000`. */
+  maxScrollSize?: number
 }
 
 export type NaosVirtualWindowDriverOptions = Omit<NaosVirtualDriverOptions, "scroller">

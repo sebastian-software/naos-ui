@@ -26,7 +26,7 @@ use crate::model::{
     PackageContext, PropDefinition, PropKind, SourceMap, TemplateAttribute, TemplateChild,
     TemplateElement, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
     TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
-    TemplateListVirtualScroller, TransformResult,
+    TemplateListVirtualScaled, TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -946,11 +946,20 @@ impl<'a> CodeGenerator<'a> {
         if !self.virtual_lists.is_empty() {
             let mut virtual_imports = Vec::new();
             let uses_container = self.virtual_lists.iter().any(|spec| {
-                matches!(
-                    spec.config.scroller,
-                    TemplateListVirtualScroller::Parent
-                        | TemplateListVirtualScroller::SelfContainer
-                )
+                spec.config.scaled.is_none()
+                    && matches!(
+                        spec.config.scroller,
+                        TemplateListVirtualScroller::Parent
+                            | TemplateListVirtualScroller::SelfContainer
+                    )
+            });
+            let uses_scaled_container = self.virtual_lists.iter().any(|spec| {
+                spec.config.scaled.is_some()
+                    && matches!(
+                        spec.config.scroller,
+                        TemplateListVirtualScroller::Parent
+                            | TemplateListVirtualScroller::SelfContainer
+                    )
             });
             let uses_window = self
                 .virtual_lists
@@ -975,6 +984,9 @@ impl<'a> CodeGenerator<'a> {
                 virtual_imports.push("measuredLayout as __naosVirtualMeasuredLayout");
             }
             virtual_imports.push("resolveFocusedChild as __naosVirtualResolveFocusedChild");
+            if uses_scaled_container {
+                virtual_imports.push("scaledContainerDriver as __naosVirtualScaledContainerDriver");
+            }
             virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
             virtual_imports.push("watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut");
             if uses_window {
@@ -1392,6 +1404,17 @@ impl<'a> CodeGenerator<'a> {
                 TemplateListVirtualAnchor::Start => "",
                 TemplateListVirtualAnchor::End => " anchor: \"end\",",
             };
+            let driver_fn = if spec.config.scaled.is_some() {
+                "__naosVirtualScaledContainerDriver"
+            } else {
+                "__naosVirtualContainerDriver"
+            };
+            let max_size_part = match &spec.config.scaled {
+                Some(TemplateListVirtualScaled::MaxSize(max)) => {
+                    format!(" maxScrollSize: {max},")
+                }
+                _ => String::new(),
+            };
             writeln!(code, "    this.#{field}Virtual?.destroy();").map_err(format_error)?;
             match spec.config.scroller {
                 TemplateListVirtualScroller::Window => {
@@ -1404,14 +1427,14 @@ impl<'a> CodeGenerator<'a> {
                 TemplateListVirtualScroller::Parent => {
                     writeln!(
                         code,
-                        "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "    this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
                 TemplateListVirtualScroller::SelfContainer => {
                     writeln!(
                         code,
-                        "    this.#{field}Virtual = __naosVirtualContainerDriver(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "    this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }

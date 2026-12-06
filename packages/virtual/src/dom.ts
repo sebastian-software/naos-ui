@@ -15,6 +15,11 @@ function composedParent(node: Node): Node | null {
  * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
  * to find the nearest scrolling ancestor.
  */
+/**
+ * Resolves the vertical scrollport for a list container. When `target === "parent"`,
+ * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
+ * to find the nearest scrolling ancestor.
+ */
 export function resolveScroller(
   container: HTMLElement,
   target: NaosVirtualScrollerTarget = "parent",
@@ -27,8 +32,31 @@ export function resolveScroller(
     if (node.nodeType === 1) {
       const element = node as HTMLElement
       if (typeof getComputedStyle === "function") {
-        const overflowY = getComputedStyle(element).overflowY
-        if (SCROLLABLE_OVERFLOW.test(overflowY)) return element
+        if (SCROLLABLE_OVERFLOW.test(getComputedStyle(element).overflowY)) return element
+      }
+    }
+    node = composedParent(node)
+  }
+
+  return container.parentElement ?? container
+}
+
+/**
+ * Resolves a horizontal scrollport for inline-axis lists and grid columns.
+ */
+export function resolveHorizontalScroller(
+  container: HTMLElement,
+  target: NaosVirtualScrollerTarget = "parent",
+): HTMLElement {
+  if (typeof target !== "string") return target
+  if (target === "self") return container
+
+  let node = composedParent(container)
+  while (node) {
+    if (node.nodeType === 1) {
+      const element = node as HTMLElement
+      if (typeof getComputedStyle === "function") {
+        if (SCROLLABLE_OVERFLOW.test(getComputedStyle(element).overflowX)) return element
       }
     }
     node = composedParent(node)
@@ -128,5 +156,34 @@ export function syncSpacer(
   } else {
     spacer.style.blockSize = px
   }
+  return spacer
+}
+
+/**
+ * Creates or updates an `aria-hidden` inline-axis spacer for horizontal
+ * virtualized strips and virtualized grid columns.
+ */
+export function syncHorizontalSpacer(
+  container: Element,
+  existing: HTMLElement | undefined,
+  size: number,
+): HTMLElement {
+  let spacer = existing
+  if (!spacer) {
+    const tag = container.tagName
+    spacer = document.createElement(tag === "UL" || tag === "OL" ? "li" : "div")
+    if (spacer.tagName === "LI") {
+      spacer.setAttribute("role", "presentation")
+      spacer.style.listStyle = "none"
+    }
+    spacer.setAttribute("aria-hidden", "true")
+    spacer.setAttribute("data-naos-virtual-spacer", "")
+    spacer.style.padding = "0"
+    spacer.style.margin = "0"
+    spacer.style.border = "0"
+    spacer.style.pointerEvents = "none"
+    spacer.style.flexShrink = "0"
+  }
+  spacer.style.inlineSize = size > 0 ? `${size}px` : "0px"
   return spacer
 }
