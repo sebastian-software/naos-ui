@@ -27,7 +27,7 @@ use crate::model::{
     StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
     TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
     TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
-    TemplateListVirtualScroller,
+    TemplateListVirtualScaled, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 
@@ -1019,6 +1019,7 @@ fn lower_list_virtual(
                 scroller: TemplateListVirtualScroller::Parent,
                 anchor: TemplateListVirtualAnchor::Start,
                 header_rows: None,
+                scaled: None,
                 on_range_change: None,
             }));
         }
@@ -1054,6 +1055,7 @@ fn lower_list_virtual(
             scroller: TemplateListVirtualScroller::Parent,
             anchor: TemplateListVirtualAnchor::Start,
             header_rows: None,
+            scaled: None,
             on_range_change: None,
         }));
     }
@@ -1070,6 +1072,7 @@ fn lower_list_virtual(
     let mut scroller = TemplateListVirtualScroller::Parent;
     let mut anchor = TemplateListVirtualAnchor::Start;
     let mut header_rows: Option<u32> = None;
+    let mut scaled: Option<TemplateListVirtualScaled> = None;
     let mut on_range_change: Option<String> = None;
 
     for property in &object.properties {
@@ -1184,6 +1187,75 @@ fn lower_list_virtual(
                     }
                 };
             }
+            "scaled" => match prop_value {
+                Expression::BooleanLiteral(literal) => {
+                    scaled = if literal.value {
+                        Some(TemplateListVirtualScaled::Default)
+                    } else {
+                        None
+                    };
+                }
+                Expression::ObjectExpression(scaled_obj) => {
+                    let mut max_size: Option<String> = None;
+                    for scaled_prop in &scaled_obj.properties {
+                        let ObjectPropertyKind::ObjectProperty(scaled_prop) = scaled_prop else {
+                            return Err(unsupported_list_at(
+                                "<For> `virtual.scaled` does not support spread properties.",
+                                element_span,
+                            ));
+                        };
+                        if scaled_prop.computed || scaled_prop.method || scaled_prop.shorthand {
+                            return Err(unsupported_list_at(
+                                "<For> `virtual.scaled` accepts only a static `{ maxSize }` object literal.",
+                                element_span,
+                            ));
+                        }
+                        let scaled_key = match &scaled_prop.key {
+                            PropertyKey::StaticIdentifier(ident) => ident.name.as_str(),
+                            PropertyKey::StringLiteral(lit) => lit.value.as_str(),
+                            _ => {
+                                return Err(unsupported_list_at(
+                                    "<For> `virtual.scaled` keys must be static identifiers or string literals.",
+                                    element_span,
+                                ));
+                            }
+                        };
+                        if scaled_key != "maxSize" {
+                            return Err(unsupported_list_at(
+                                format!(
+                                    "<For> `virtual.scaled` does not support option `{scaled_key}`. Supported option is `maxSize`."
+                                ),
+                                element_span,
+                            ));
+                        }
+                        let Expression::NumericLiteral(literal) =
+                            scaled_prop.value.get_inner_expression()
+                        else {
+                            return Err(unsupported_list_at(
+                                "<For> `virtual.scaled.maxSize` must be a positive numeric literal.",
+                                element_span,
+                            ));
+                        };
+                        if !literal.value.is_finite() || literal.value <= 0.0 {
+                            return Err(unsupported_list_at(
+                                "<For> `virtual.scaled.maxSize` must be a positive numeric literal.",
+                                element_span,
+                            ));
+                        }
+                        max_size = Some(literal.value.to_string());
+                    }
+                    scaled = Some(match max_size {
+                        Some(value) => TemplateListVirtualScaled::MaxSize(value),
+                        None => TemplateListVirtualScaled::Default,
+                    });
+                }
+                _ => {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.scaled` must be a boolean literal or a static `{ maxSize }` object literal.",
+                        element_span,
+                    ));
+                }
+            },
             "onRangeChange" => {
                 if matches!(
                     prop_value,
@@ -1216,12 +1288,19 @@ fn lower_list_virtual(
             other => {
                 return Err(unsupported_list_at(
                     format!(
-                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, and `onRangeChange`."
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, and `onRangeChange`."
                     ),
                     element_span,
                 ));
             }
         }
+    }
+
+    if scaled.is_some() && scroller == TemplateListVirtualScroller::Window {
+        return Err(unsupported_list_at(
+            "<For> `virtual.scaled` cannot be combined with `scroller: \"window\"`; use `scroller: \"parent\"` or `scroller: \"self\"`.",
+            element_span,
+        ));
     }
 
     let layout = match (size, estimate) {
@@ -1242,6 +1321,7 @@ fn lower_list_virtual(
         scroller,
         anchor,
         header_rows,
+        scaled,
         on_range_change,
     }))
 }

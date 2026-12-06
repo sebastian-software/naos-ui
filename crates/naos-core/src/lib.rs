@@ -4483,4 +4483,114 @@ export function PagedList() {
         assert_contains(&result.code, "queueMicrotask(() => {");
         assert_contains(&result.code, "OnRangeChange({ start:");
     }
+
+    #[test]
+    fn transform_component_module_should_lower_virtual_scaled_true_and_max_size() {
+        let source_default = r#"
+import { For, state } from "@naos-ui/core"
+
+export function MillionList() {
+  const rows = state<Array<{ id: number; label: string }>>([])
+  return (
+    <ul>
+      <For each={rows()} virtual={{ size: 36, scroller: "self", scaled: true }}>
+        {(row) => <li key={row.id}>{row.label}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let result_default = transform_component_module_with_package(
+            source_default,
+            "million-list.wc.tsx",
+            &test_package(),
+        )
+        .expect("scaled: true virtual list should compile");
+        assert_contains(
+            &result_default.code,
+            "scaledContainerDriver as __naosVirtualScaledContainerDriver",
+        );
+        assert!(
+            !result_default.code.contains("__naosVirtualContainerDriver"),
+            "scaled-only component should not import containerDriver"
+        );
+        assert_contains(&result_default.code, "__naosVirtualScaledContainerDriver(");
+        assert!(!result_default.code.contains("maxScrollSize:"));
+
+        let source_custom = r#"
+import { For, state } from "@naos-ui/core"
+
+export function CustomScaledList() {
+  const rows = state<Array<{ id: number; label: string }>>([])
+  return (
+    <ul>
+      <For each={rows()} virtual={{ size: 36, scroller: "self", scaled: { maxSize: 8000000 } }}>
+        {(row) => <li key={row.id}>{row.label}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let result_custom = transform_component_module_with_package(
+            source_custom,
+            "custom-scaled-list.wc.tsx",
+            &test_package(),
+        )
+        .expect("scaled: { maxSize } virtual list should compile");
+        assert_contains(&result_custom.code, "__naosVirtualScaledContainerDriver(");
+        assert_contains(&result_custom.code, "maxScrollSize: 8000000,");
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_invalid_virtual_scaled_options() {
+        let window_scaled = r#"
+import { For, state } from "@naos-ui/core"
+
+export function BadWindowScaled() {
+  const rows = state<Array<{ id: number }>>([])
+  return (
+    <ul>
+      <For each={rows()} virtual={{ size: 36, scroller: "window", scaled: true }}>
+        {(row) => <li key={row.id}>{row.id}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let err = transform_component_module_with_package(
+            window_scaled,
+            "bad-window-scaled.wc.tsx",
+            &test_package(),
+        )
+        .expect_err("scaled + scroller: window should fail");
+        assert!(
+            err.to_string().contains("scroller: \"window\""),
+            "unexpected error: {err}"
+        );
+
+        let negative_max = r#"
+import { For, state } from "@naos-ui/core"
+
+export function BadMaxSize() {
+  const rows = state<Array<{ id: number }>>([])
+  return (
+    <ul>
+      <For each={rows()} virtual={{ size: 36, scaled: { maxSize: 0 } }}>
+        {(row) => <li key={row.id}>{row.id}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let err = transform_component_module_with_package(
+            negative_max,
+            "bad-max-size.wc.tsx",
+            &test_package(),
+        )
+        .expect_err("maxSize: 0 should fail");
+        assert!(
+            err.to_string().contains("maxSize"),
+            "unexpected error: {err}"
+        );
+    }
 }

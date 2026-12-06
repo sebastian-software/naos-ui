@@ -204,6 +204,15 @@ pub enum TemplateListVirtualAnchor {
     End,
 }
 
+/// Scaled-scrolling opt-in for a virtualized `<For>` list exceeding browser height caps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualScaled {
+    /// Use the default max DOM scroll size (`10_000_000` px).
+    Default,
+    /// Use an explicit max DOM scroll size in pixels (serialized as JS number literal).
+    MaxSize(String),
+}
+
 /// Static configuration lowered from `<For virtual={...}>`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateListVirtual {
@@ -217,6 +226,8 @@ pub struct TemplateListVirtual {
     pub anchor: TemplateListVirtualAnchor,
     /// Optional explicit header row count for table/grid ARIA offsets.
     pub header_rows: Option<u32>,
+    /// Optional scaled scrolling opt-in (`scaledContainerDriver`).
+    pub scaled: Option<TemplateListVirtualScaled>,
     /// Optional callback expression notified after flushes when `(start, end, count)` changes.
     pub on_range_change: Option<String>,
 }
