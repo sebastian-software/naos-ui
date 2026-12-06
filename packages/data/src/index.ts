@@ -1,4 +1,5 @@
 import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
+import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
 
 export {
   paginatedResource,
@@ -10,6 +11,17 @@ export {
   type NaosPaginatedResourceOptions,
   type NaosPaginatedState,
 } from "./paginated.js"
+export {
+  pagedWindowResource,
+  type NaosPagedWindowFetchContext,
+  type NaosPagedWindowFetcher,
+  type NaosPagedWindowPageResult,
+  type NaosPagedWindowRange,
+  type NaosPagedWindowResource,
+  type NaosPagedWindowResourceOptions,
+  type NaosPagedWindowRow,
+  type NaosPagedWindowState,
+} from "./paged-window.js"
 
 export type NaosDisabledResourceKey = null | undefined | false
 
@@ -722,6 +734,10 @@ export function bindResource<Data, Error = unknown>(
 export function bindResource<Item, Error = unknown>(
   resource: NaosPaginatedResource<Item, Error>,
   onChange: (state: NaosPaginatedState<Item, Error>) => void,
+): () => void
+export function bindResource<Item, Error = unknown>(
+  resource: NaosPagedWindowResource<Item, Error>,
+  onChange: (state: NaosPagedWindowState<Item, Error>) => void,
 ): () => void
 export function bindResource<State>(
   resource: {

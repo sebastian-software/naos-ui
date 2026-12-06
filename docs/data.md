@@ -148,6 +148,33 @@ scrolling near the end triggers `feed.loadMore()` explicitly (or
 `virtual.shiftNext()` + `feed.loadPrevious()` when prepending older history),
 keeping fetching logic completely outside `@naos-ui/virtual`.
 
+## Sparse Windowed Paging
+
+Use `pagedWindowResource()` for server-backed tables and grids with a known
+`totalCount` where users jump to arbitrary offsets (e.g., dragging a scrollbar
+straight to row 34,000 out of 50,000):
+
+```ts
+import { bindResource, pagedWindowResource } from "@naos-ui/data"
+
+const table = pagedWindowResource(
+  ["orders", sortKey],
+  async ([, sort], { offset, limit, signal }) => {
+    const res = await fetch(`/api/orders?sort=${sort}&offset=${offset}&limit=${limit}`, { signal })
+    return res.json() as Promise<{ items: OrderRow[]; totalCount?: number }>
+  },
+  { totalCount: 50_000, pageSize: 100, prefetchPages: 1, maxCachedPages: 20, debounce: 50 },
+)
+```
+
+Pass `{ start, end }` from `<For virtual={{ onRangeChange }}>` or
+`<naos-data-grid>` into `table.setRange({ start, end })`. In-flight pages
+outside the active window + prefetch band are aborted immediately via
+`AbortSignal`, memory stays bounded by an LRU page cache that protects active
+visible pages, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
+resolve items or `{ kind: "placeholder", index }` without allocating a dense
+`totalCount`-length array.
+
 ## Subscriptions
 
 Use `subscriptionResource()` when data arrives from a push source.

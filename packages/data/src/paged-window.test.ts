@@ -1,0 +1,249 @@
+import { describe, expect, it, vi } from "vitest"
+import { bindResource, pagedWindowResource, type NaosPagedWindowPageResult } from "./index.js"
+
+type Row = { readonly id: number; readonly label: string }
+
+function makePage(pageIndex: number, pageSize: number, totalCount: number): Row[] {
+  const offset = pageIndex * pageSize
+  const limit = Math.min(pageSize, Math.max(0, totalCount - offset))
+  return Array.from({ length: limit }, (_, i) => ({
+    id: offset + i,
+    label: `Row #${offset + i}`,
+  }))
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
+describe("pagedWindowResource", () => {
+  it("validates constructor options", () => {
+    const noop = async () => ({ items: [] })
+    expect(() => pagedWindowResource("k", noop, { totalCount: -1 })).toThrow(RangeError)
+    expect(() => pagedWindowResource("k", noop, { totalCount: 100, pageSize: 0 })).toThrow(
+      RangeError,
+    )
+    expect(() => pagedWindowResource("k", noop, { totalCount: 100, prefetchPages: -1 })).toThrow(
+      RangeError,
+    )
+    expect(() => pagedWindowResource("k", noop, { totalCount: 100, maxCachedPages: 0 })).toThrow(
+      RangeError,
+    )
+  })
+
+  it("handles disabled keys without fetching", () => {
+    const fetcher = vi.fn(async () => ({ items: [] as Row[] }))
+    const resource = pagedWindowResource(null, fetcher, { totalCount: 50_000, pageSize: 100 })
+
+    expect(resource.key).toBeUndefined()
+    expect(resource.snapshot().totalCount).toBe(0)
+    expect(resource.snapshot().rowAt(0)).toEqual({ kind: "placeholder", index: 0 })
+    expect(resource.snapshot().slice(0, 2)).toEqual([
+      { kind: "placeholder", index: 0 },
+      { kind: "placeholder", index: 1 },
+    ])
+
+    const stop = resource.subscribe(() => {})
+    resource.setRange({ start: 0, end: 25 })
+    stop()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it("fetches lazily on subscribe with prefetch band and resolves rowAt/slice without dense arrays", async () => {
+    const totalCount = 50_000
+    const pageSize = 100
+    const requestedPages: number[] = []
+
+    const resource = pagedWindowResource(
+      ["orders", "all"],
+      async (_key, { pageIndex, offset, limit }) => {
+        requestedPages.push(pageIndex)
+        expect(offset).toBe(pageIndex * pageSize)
+        expect(limit).toBe(pageSize)
+        return { items: makePage(pageIndex, pageSize, totalCount) }
+      },
+      { totalCount, pageSize, prefetchPages: 1 },
+    )
+
+    // Lazy by default: zero fetches before subscribe()
+    expect(requestedPages).toEqual([])
+    expect(resource.snapshot().status).toBe("pending")
+    expect(resource.snapshot().rowAt(0)).toEqual({ kind: "placeholder", index: 0 })
+
+    const snapshots: number[] = []
+    const unbind = bindResource(resource, (snap) => {
+      snapshots.push(snap.loadedPageCount)
+    })
+
+    await flushMicrotasks()
+
+    // Initial range defaults to page 0; prefetchPages=1 also fetches page 1
+    expect(requestedPages).toEqual([0, 1])
+    const snap = resource.snapshot()
+    expect(snap.status).toBe("success")
+    expect(snap.loadedPageCount).toBe(2)
+    expect(snap.fetchingPages).toEqual([])
+    expect(snap.rowAt(0)).toEqual({ kind: "item", index: 0, item: { id: 0, label: "Row #0" } })
+    expect(snap.rowAt(150)).toEqual({
+      kind: "item",
+      index: 150,
+      item: { id: 150, label: "Row #150" },
+    })
+    // Far-away uncached index stays a lightweight placeholder
+    expect(snap.rowAt(34_000)).toEqual({ kind: "placeholder", index: 34_000 })
+    expect(snap.slice(99, 101)).toEqual([
+      { kind: "item", index: 99, item: { id: 99, label: "Row #99" } },
+      { kind: "item", index: 100, item: { id: 100, label: "Row #100" } },
+    ])
+    expect(snapshots.length).toBeGreaterThan(1)
+
+    unbind()
+    resource.dispose()
+  })
+
+  it("aborts skipped in-flight page fetches immediately during rapid scrollbar flings", async () => {
+    const totalCount = 50_000
+    const pageSize = 100
+    const resolvers = new Map<
+      number,
+      { resolve: (value: NaosPagedWindowPageResult<Row>) => void; signal: AbortSignal }
+    >()
+
+    const resource = pagedWindowResource(
+      "grid-fling",
+      (_key, { pageIndex, signal }) =>
+        new Promise<NaosPagedWindowPageResult<Row>>((resolve) => {
+          resolvers.set(pageIndex, { resolve, signal })
+        }),
+      { totalCount, pageSize, prefetchPages: 1, lazy: false },
+    )
+
+    // Initial band: pages 0 & 1 in flight
+    expect(resource.snapshot().fetchingPages).toEqual([0, 1])
+    expect(resolvers.get(0)?.signal.aborted).toBe(false)
+    expect(resolvers.get(1)?.signal.aborted).toBe(false)
+
+    // User flings scrollbar straight to row 34,000 (page 340, band 339..341)
+    resource.setRange({ start: 34_000, end: 34_025 })
+    expect(resolvers.get(0)?.signal.aborted).toBe(true)
+    expect(resolvers.get(1)?.signal.aborted).toBe(true)
+    expect(resource.snapshot().fetchingPages).toEqual([339, 340, 341])
+
+    // Even if stale page 0 resolves late, it must be ignored
+    resolvers.get(0)?.resolve({ items: makePage(0, pageSize, totalCount) })
+    await flushMicrotasks()
+    expect(resource.snapshot().rowAt(0)).toEqual({ kind: "placeholder", index: 0 })
+
+    // Resolve page 340 -> visible rows become items immediately
+    resolvers.get(340)?.resolve({ items: makePage(340, pageSize, totalCount) })
+    await flushMicrotasks()
+    expect(resource.snapshot().rowAt(34_012)).toEqual({
+      kind: "item",
+      index: 34_012,
+      item: { id: 34_012, label: "Row #34012" },
+    })
+
+    resource.dispose()
+    expect(resolvers.get(339)?.signal.aborted).toBe(true)
+    expect(resolvers.get(341)?.signal.aborted).toBe(true)
+  })
+
+  it("evicts least-recently-used pages while protecting active visible pages", async () => {
+    const totalCount = 1_000
+    const pageSize = 100
+    const resource = pagedWindowResource(
+      "lru-grid",
+      async (_key, { pageIndex }) => ({ items: makePage(pageIndex, pageSize, totalCount) }),
+      { totalCount, pageSize, prefetchPages: 0, maxCachedPages: 3, lazy: false },
+    )
+
+    await flushMicrotasks()
+    expect(resource.snapshot().loadedPageCount).toBe(1) // [0]
+
+    resource.setRange({ start: 100, end: 120 })
+    await flushMicrotasks() // [0, 1]
+
+    resource.setRange({ start: 200, end: 220 })
+    await flushMicrotasks() // [0, 1, 2]
+    expect(resource.snapshot().loadedPageCount).toBe(3)
+
+    // Touch page 0 so page 1 becomes oldest
+    resource.setRange({ start: 0, end: 20 })
+    await flushMicrotasks()
+
+    // Jump to page 4 -> evicts page 1 (oldest), retains 2, 0, 4
+    resource.setRange({ start: 400, end: 420 })
+    await flushMicrotasks()
+
+    const snap = resource.snapshot()
+    expect(snap.loadedPageCount).toBe(3)
+    expect(snap.rowAt(100)).toEqual({ kind: "placeholder", index: 100 }) // evicted
+    expect(snap.rowAt(0).kind).toBe("item") // touched -> kept
+    expect(snap.rowAt(400).kind).toBe("item") // active -> protected
+
+    resource.dispose()
+  })
+
+  it("debounces rapid range updates, supports retry, invalidatePage, refetch, and dynamic totalCount", async () => {
+    vi.useFakeTimers()
+    try {
+      let currentTotal = 500
+      let failOnce = true
+      const calls: number[] = []
+
+      const resource = pagedWindowResource(
+        "debounced-grid",
+        async (_key, { pageIndex }) => {
+          calls.push(pageIndex)
+          if (pageIndex === 3 && failOnce) {
+            failOnce = false
+            throw new Error("Transient 503")
+          }
+          return { items: makePage(pageIndex, 100, currentTotal), totalCount: currentTotal }
+        },
+        {
+          totalCount: 500,
+          pageSize: 100,
+          prefetchPages: 0,
+          debounce: 50,
+          retry: { attempts: 1, delay: 10 },
+          lazy: false,
+        },
+      )
+
+      await vi.runAllTimersAsync()
+      expect(calls).toEqual([0])
+
+      // Rapid drag across pages 1 -> 2 -> 3 within debounce window only fetches page 3
+      resource.setRange({ start: 100, end: 120 })
+      vi.advanceTimersByTime(20)
+      resource.setRange({ start: 200, end: 220 })
+      vi.advanceTimersByTime(20)
+      resource.setRange({ start: 300, end: 320 })
+
+      expect(calls).toEqual([0])
+      await vi.runAllTimersAsync()
+      // Page 3 failed once, then retried and succeeded
+      expect(calls).toEqual([0, 3, 3])
+      expect(resource.snapshot().status).toBe("success")
+      expect(resource.snapshot().rowAt(305).kind).toBe("item")
+
+      // invalidatePage(3) drops cached page 3 and re-fetches immediately since it is active
+      resource.invalidatePage(3)
+      await vi.runAllTimersAsync()
+      expect(calls).toEqual([0, 3, 3, 3])
+
+      // Server shrinks totalCount on refetch
+      currentTotal = 250
+      await resource.refetch()
+      expect(resource.snapshot().totalCount).toBe(250)
+      expect(resource.snapshot().range.end).toBeLessThanOrEqual(250)
+
+      resource.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
