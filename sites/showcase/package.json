@@ -1,0 +1,31 @@
+{
+  "name": "@naos-ui/showcase-site",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "naos": {
+    "tagPrefix": "showcase"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:browser": "playwright test",
+    "type-check": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@naos-ui/core": "workspace:^",
+    "@naos-ui/data": "workspace:^",
+    "@naos-ui/motion": "workspace:^",
+    "@naos-ui/primitives": "workspace:^",
+    "@naos-ui/router": "workspace:^",
+    "@naos-ui/runtime": "workspace:^",
+    "@naos-ui/virtual": "workspace:^",
+    "@naos-ui/vite": "workspace:^"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.60.0",
+    "typescript": "^6.0.3",
+    "vite": "^8.0.16"
+  }
+}

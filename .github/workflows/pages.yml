@@ -54,6 +54,9 @@ jobs:
       - name: Check demo types
         run: pnpm --filter @naos-ui/example-counter type-check
 
+      - name: Check showcase types
+        run: pnpm --filter @naos-ui/showcase-site type-check
+
       - name: Install Playwright Chromium
         run: pnpm --filter @naos-ui/example-counter exec playwright install --with-deps chromium
 
@@ -69,6 +72,9 @@ jobs:
       - name: Test the production playground
         run: pnpm --filter @naos-ui/playground-site test:browser
 
+      - name: Test showcase
+        run: pnpm --filter @naos-ui/showcase-site exec playwright test --project=chromium
+
       - name: Build docs site
         run: pnpm build:docs
         env:
@@ -81,6 +87,12 @@ jobs:
           NAOS_GITHUB_PAGES: "true"
           NAOS_DEMO_BASE: "/demos/"
 
+      - name: Build showcase site
+        run: pnpm --filter @naos-ui/showcase-site build
+        env:
+          NAOS_GITHUB_PAGES: "true"
+          NAOS_SHOWCASE_BASE: "/showcase/"
+
       - name: Copy demo into docs artifact
         run: |
           mkdir -p sites/docs/build/client/demos
@@ -90,6 +102,11 @@ jobs:
         run: |
           mkdir -p sites/docs/build/client/playground
           cp -R sites/playground/dist/. sites/docs/build/client/playground/
+
+      - name: Copy showcase into docs artifact
+        run: |
+          mkdir -p sites/docs/build/client/showcase
+          cp -R sites/showcase/dist/. sites/docs/build/client/showcase/
 
       - name: Add custom domain (CNAME)
         run: echo "naos-ui.dev" > sites/docs/build/client/CNAME

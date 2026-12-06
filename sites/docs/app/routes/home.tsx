@@ -183,6 +183,29 @@ const features = [
   },
 ]
 
+const showcaseApps = [
+  {
+    href: "showcase/",
+    name: "Relay — Issue Workspace",
+    line: "Client-side @naos-ui/router with lazy routes and loaders, optimistic @naos-ui/data mutations with error rollback, FLIP sprint reordering, and a 10,000-row virtual backlog.",
+  },
+  {
+    href: "showcase/?app=launchpad",
+    name: "Launchpad — Native Form Studio",
+    line: "12 Form-Associated Custom Elements inside one native <form> with live FormData inspection, <fieldset disabled>, native reset, and live --naos-* Shadow DOM themes.",
+  },
+  {
+    href: "showcase/?app=pulse",
+    name: "Pulse — Live Ops Console",
+    line: "Streaming telemetry via subscriptionResource(), a 100,000-row virtualized log console with zero width shift, and a bottom-anchored incident chat with history prepend.",
+  },
+  {
+    href: "playground/",
+    name: "Playground 2.0 — Live Studio",
+    line: "Preview-first browser compiler with live theme and mobile toggles, an Events & FormData inspector, and optional compiled JS inspection.",
+  },
+]
+
 const comparisons = [
   {
     slug: "stencil",
@@ -323,8 +346,11 @@ export default function HomePage() {
                 Get started
                 <ArrowRight size={17} aria-hidden="true" />
               </a>
+              <a className="naos-btn" data-variant="secondary" href={withBase("showcase/")}>
+                Explore showcase apps
+              </a>
               <a className="naos-btn" data-variant="secondary" href={withBase("playground/")}>
-                Open the playground
+                Playground
               </a>
               <a
                 className="naos-btn"
@@ -390,6 +416,28 @@ export default function HomePage() {
               <ArrowRight size={17} aria-hidden="true" />
             </a>
           </p>
+        </div>
+      </section>
+
+      <section className="naos-section naos-compare" aria-label="Live Showcase Applications">
+        <div className="naos-container">
+          <p className="naos-eyebrow">Built with Naos</p>
+          <h2>Real applications, zero framework runtime.</h2>
+          <p className="naos-section-lead">
+            Explore three complete applications authored strictly in Naos Custom Elements — with a
+            toggleable X-Ray HUD to inspect live DOM counts, router state, and optimistic rollbacks.
+          </p>
+          <div className="naos-compare-grid">
+            {showcaseApps.map((app) => (
+              <a key={app.name} className="naos-compare-card" href={withBase(app.href)}>
+                <span className="naos-compare-head">
+                  <span className="naos-compare-name">{app.name}</span>
+                  <ArrowUpRight size={17} aria-hidden="true" />
+                </span>
+                <span className="naos-compare-line">{app.line}</span>
+              </a>
+            ))}
+          </div>
         </div>
       </section>
 
@@ -469,6 +517,9 @@ export default function HomePage() {
             <a className="naos-btn" data-variant="inverse" href={withBase("guide/getting-started")}>
               Get started
               <ArrowRight size={17} aria-hidden="true" />
+            </a>
+            <a className="naos-btn" data-variant="ghost" href={withBase("showcase/")}>
+              Explore showcase apps
             </a>
             <a className="naos-btn" data-variant="ghost" href={withBase("comparisons/overview")}>
               Read the comparisons

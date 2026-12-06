@@ -26,6 +26,6 @@ export default defineArdoConfig({
   // The authoring helper Index is emitted as components/index.md, a directory index.
   redirects: [{ from: "/core-api/components/index/", to: base + "core-api/components/" }],
   seo: { llms: { includeFull: true } },
-  // Pages mounts both standalone applications after the docs build.
-  linkCheck: { level: "error", exclude: ["demos/**", "playground/**"] },
+  // Pages mounts all standalone applications after the docs build.
+  linkCheck: { level: "error", exclude: ["demos/**", "playground/**", "showcase/**"] },
 })

@@ -1,0 +1,94 @@
+:host {
+  display: block;
+}
+
+.xray-bar {
+  background: #0f172a;
+  color: #e2e8f0;
+  border-bottom: 1px solid #1e293b;
+}
+
+.xray-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 0.65rem 1.25rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.25rem;
+}
+
+.xray-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem 1.25rem;
+}
+
+.xray-metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+}
+
+.xray-label {
+  color: #94a3b8;
+}
+
+.xray-value {
+  font-family: var(--sc-font-mono, ui-monospace, monospace);
+  font-weight: 600;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+
+.xray-value--accent {
+  color: #2dd4bf;
+}
+
+.xray-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.xray-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.75rem;
+  color: #94a3b8;
+}
+
+.xray-chip {
+  height: 26px;
+  padding: 0 0.55rem;
+  border-radius: 6px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #cbd5e1;
+  font-family: var(--sc-font-mono, ui-monospace, monospace);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.xray-chip:hover {
+  border-color: #475569;
+  color: #ffffff;
+}
+
+.xray-chip[aria-pressed="true"] {
+  background: #0d7468;
+  border-color: #14b8a6;
+  color: #ffffff;
+}
+
+.xray-chip--danger[aria-pressed="true"] {
+  background: #991b1b;
+  border-color: #ef4444;
+  color: #ffffff;
+}

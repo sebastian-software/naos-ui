@@ -1,5 +1,10 @@
 import { createEditor } from "./editor"
-import { examples } from "./examples"
+import {
+  categoryLabels,
+  examples,
+  type PlaygroundCategory,
+  type PlaygroundExample,
+} from "./examples"
 import { highlightGeneratedModule } from "./highlight"
 import { PlaygroundCompiler, type PlaygroundDiagnostic, mountPlaygroundModule } from "./compiler"
 
@@ -14,11 +19,17 @@ function element<T extends HTMLElement>(id: string): T {
 }
 
 const exampleSelect = element<HTMLSelectElement>("example-select")
+const exampleList = element<HTMLDivElement>("example-list")
+const exampleCount = element<HTMLSpanElement>("example-count")
+const exampleHeading = element<HTMLHeadingElement>("example-heading")
 const exampleDescription = element<HTMLParagraphElement>("example-description")
 const statusChip = element<HTMLSpanElement>("status-chip")
 const runButton = element<HTMLButtonElement>("run-button")
+const resetButton = element<HTMLButtonElement>("reset-button")
+const shareButton = element<HTMLButtonElement>("share-button")
 const editorHost = element<HTMLDivElement>("editor")
 const tagChip = element<HTMLElement>("tag-chip")
+const stage = element<HTMLDivElement>("stage")
 const preview = element<HTMLDivElement>("preview")
 const previewError = element<HTMLParagraphElement>("preview-error")
 const diagnosticsPanel = element<HTMLDivElement>("diagnostics")
@@ -26,6 +37,48 @@ const diagnosticsList = element<HTMLUListElement>("diagnostics-list")
 const coreChip = element<HTMLSpanElement>("core-chip")
 const generated = element<HTMLDivElement>("generated")
 const unavailable = element<HTMLParagraphElement>("unavailable")
+const workspace = element<HTMLDivElement>("workspace")
+const splitter = element<HTMLDivElement>("splitter")
+const eventBadge = element<HTMLSpanElement>("event-badge")
+const eventLog = element<HTMLUListElement>("event-log")
+const clearEventsButton = element<HTMLButtonElement>("clear-events")
+const formDataOutput = element<HTMLPreElement>("formdata-output")
+const refreshFormDataButton = element<HTMLButtonElement>("refresh-formdata")
+
+const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-tab]"))
+const tabPanels: Record<string, HTMLElement> = {
+  preview: element<HTMLDivElement>("panel-preview"),
+  inspector: element<HTMLDivElement>("panel-inspector"),
+  compiled: element<HTMLDivElement>("panel-compiled"),
+}
+const themeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-theme]"))
+const viewportButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-viewport]"))
+
+const OBSERVED_EVENTS = [
+  "change",
+  "announce",
+  "naos-change",
+  "naos-input",
+  "naos-select",
+  "naos-press",
+  "naos-open-change",
+  "naos-load-more",
+  "naos-submit",
+  "naos-cancel",
+  "naos-complete",
+  "naos-invalid",
+  "naos-create",
+]
+
+let compiler: PlaygroundCompiler | null = null
+let nextInstanceId = 1
+let debounceTimer: number | undefined
+let runToken = 0
+let activeTab = "preview"
+let activeExample: PlaygroundExample = examples[0]!
+let latestGeneratedCode = ""
+let highlightedCode = ""
+let capturedEventCount = 0
 
 function renderGeneratedPlain(code: string) {
   const pre = document.createElement("pre")
@@ -35,55 +88,319 @@ function renderGeneratedPlain(code: string) {
   generated.replaceChildren(pre)
 }
 
-let compiler: PlaygroundCompiler | null = null
-let nextInstanceId = 1
-let debounceTimer: number | undefined
-let runToken = 0
+async function ensureCompiledHighlighted() {
+  if (!latestGeneratedCode || highlightedCode === latestGeneratedCode) return
+  const codeToHighlight = latestGeneratedCode
+  renderGeneratedPlain(codeToHighlight)
+  try {
+    const html = await highlightGeneratedModule(codeToHighlight)
+    if (latestGeneratedCode === codeToHighlight) {
+      generated.innerHTML = html
+      highlightedCode = codeToHighlight
+    }
+  } catch {
+    // Best-effort syntax highlighting; plain <pre> stays rendered.
+  }
+}
 
-const authoringGroup = document.createElement("optgroup")
-authoringGroup.label = "Authoring"
-const componentGroup = document.createElement("optgroup")
-componentGroup.label = "Components"
-exampleSelect.append(authoringGroup, componentGroup)
-for (const example of examples) {
-  const option = document.createElement("option")
-  option.value = example.id
-  option.textContent = example.label
-  const group = example.kind === "component" ? componentGroup : authoringGroup
-  group.append(option)
+function setActiveTab(next: string) {
+  activeTab = next
+  for (const button of tabButtons) {
+    const selected = button.dataset.tab === next
+    button.setAttribute("aria-selected", String(selected))
+  }
+  for (const [key, panel] of Object.entries(tabPanels)) {
+    panel.hidden = key !== next
+  }
+  if (next === "inspector") {
+    refreshFormDataSnapshot()
+  } else if (next === "compiled") {
+    void ensureCompiledHighlighted()
+  }
+}
+
+for (const button of tabButtons) {
+  button.addEventListener("click", () => {
+    if (button.dataset.tab) setActiveTab(button.dataset.tab)
+  })
+}
+
+for (const button of themeButtons) {
+  button.addEventListener("click", () => {
+    const theme = button.dataset.theme ?? "light"
+    stage.dataset.theme = theme
+    for (const candidate of themeButtons) {
+      candidate.setAttribute("aria-pressed", String(candidate === button))
+    }
+  })
+}
+
+for (const button of viewportButtons) {
+  button.addEventListener("click", () => {
+    const viewport = button.dataset.viewport ?? "desktop"
+    stage.dataset.viewport = viewport
+    for (const candidate of viewportButtons) {
+      candidate.setAttribute("aria-pressed", String(candidate === button))
+    }
+  })
+}
+
+// Populate both the desktop curated sidebar and the synced <select> picker.
+const categoryOrder: PlaygroundCategory[] = ["featured", "data-virtual", "core", "components"]
+const sidebarButtons = new Map<string, HTMLButtonElement>()
+exampleCount.textContent = String(examples.length)
+
+for (const category of categoryOrder) {
+  const items = examples.filter((item) => item.category === category)
+  if (items.length === 0) continue
+
+  const optgroup = document.createElement("optgroup")
+  optgroup.label = categoryLabels[category]
+  exampleSelect.append(optgroup)
+
+  const group = document.createElement("div")
+  group.className = "gallery-group"
+  const heading = document.createElement("div")
+  heading.className = "gallery-group-label"
+  heading.textContent = categoryLabels[category]
+  group.append(heading)
+
+  for (const example of items) {
+    const option = document.createElement("option")
+    option.value = example.id
+    option.textContent = example.label
+    optgroup.append(option)
+
+    const button = document.createElement("button")
+    button.type = "button"
+    button.className = "gallery-item"
+    button.dataset.exampleId = example.id
+    const name = document.createElement("span")
+    name.className = "gallery-item-name"
+    name.textContent = example.label
+    const hint = document.createElement("span")
+    hint.className = "gallery-item-hint"
+    hint.textContent = example.description
+    button.append(name, hint)
+    button.addEventListener("click", () => selectExample(example.id))
+    group.append(button)
+    sidebarButtons.set(example.id, button)
+  }
+
+  exampleList.append(group)
+}
+
+function syncExampleUI(example: PlaygroundExample) {
+  activeExample = example
+  exampleSelect.value = example.id
+  exampleHeading.textContent = example.label
+  exampleDescription.textContent = example.description
+  for (const [id, button] of sidebarButtons) {
+    if (id === example.id) button.setAttribute("aria-current", "true")
+    else button.removeAttribute("aria-current")
+  }
 }
 
 const initialId = new URL(location.href).searchParams.get("example")
-const initialExample = examples.find(({ id }) => id === initialId) ?? examples[0]
-if (initialExample) {
-  exampleSelect.value = initialExample.id
-  exampleDescription.textContent = initialExample.description
-}
+const initialExample = examples.find(({ id }) => id === initialId) ?? examples[0]!
+syncExampleUI(initialExample)
 
 const editor = createEditor({
   parent: editorHost,
-  doc: initialExample?.source ?? "",
+  doc: initialExample.source,
   onChange: scheduleRun,
   onSubmit: run,
 })
 
-exampleSelect.addEventListener("change", () => {
-  const example = examples.find(({ id }) => id === exampleSelect.value)
+function selectExample(id: string) {
+  const example = examples.find((item) => item.id === id)
   if (!example) return
-  exampleDescription.textContent = example.description
+  syncExampleUI(example)
   const url = new URL(location.href)
   url.searchParams.set("example", example.id)
   history.replaceState(history.state, "", url)
+  clearCapturedEvents()
   editor.setValue(example.source)
-  run()
+  void run()
+}
+
+exampleSelect.addEventListener("change", () => {
+  selectExample(exampleSelect.value)
 })
 
-runButton.addEventListener("click", run)
+runButton.addEventListener("click", () => {
+  void run()
+})
+
+resetButton.addEventListener("click", () => {
+  editor.setValue(activeExample.source)
+  clearCapturedEvents()
+  void run()
+})
+
+shareButton.addEventListener("click", () => {
+  const url = new URL(location.href)
+  url.searchParams.set("example", activeExample.id)
+  void navigator.clipboard
+    ?.writeText(url.href)
+    .then(() => {
+      shareButton.textContent = "Copied!"
+      window.setTimeout(() => {
+        shareButton.textContent = "Copy link"
+      }, 1600)
+    })
+    .catch(() => {
+      history.replaceState(history.state, "", url)
+    })
+})
 
 function scheduleRun() {
   window.clearTimeout(debounceTimer)
-  debounceTimer = window.setTimeout(run, 350)
+  debounceTimer = window.setTimeout(() => {
+    void run()
+  }, 350)
 }
+
+// --- Live Events & FormData Inspector ------------------------------------
+
+function clearCapturedEvents() {
+  capturedEventCount = 0
+  eventBadge.hidden = true
+  eventBadge.textContent = "0"
+  eventLog.innerHTML =
+    '<li class="event-empty">Interact with the preview to capture bubbling native events.</li>'
+}
+
+function appendCapturedEvent(event: Event) {
+  if (capturedEventCount === 0) {
+    eventLog.replaceChildren()
+  }
+  capturedEventCount += 1
+  eventBadge.hidden = false
+  eventBadge.textContent = String(capturedEventCount)
+
+  const item = document.createElement("li")
+  item.className = "event-item"
+  const type = document.createElement("span")
+  type.className = "event-type"
+  type.textContent = event.type
+
+  const detail = document.createElement("span")
+  detail.className = "event-detail"
+  if (event instanceof CustomEvent) {
+    try {
+      detail.textContent = JSON.stringify(event.detail)
+    } catch {
+      detail.textContent = String(event.detail)
+    }
+  } else {
+    detail.textContent = "(native Event)"
+  }
+
+  const time = document.createElement("span")
+  time.className = "event-time"
+  time.textContent = new Date().toLocaleTimeString([], {
+    hour12: false,
+    minute: "2-digit",
+    second: "2-digit",
+  })
+
+  item.append(type, detail, time)
+  eventLog.prepend(item)
+  while (eventLog.childElementCount > 40) {
+    eventLog.lastElementChild?.remove()
+  }
+}
+
+function findPreviewForms(): HTMLFormElement[] {
+  const forms: HTMLFormElement[] = []
+  const hostEl = preview.firstElementChild
+  const root = hostEl?.shadowRoot
+  if (root) {
+    forms.push(...Array.from(root.querySelectorAll("form")))
+  }
+  forms.push(...Array.from(preview.querySelectorAll("form")))
+  return forms
+}
+
+function refreshFormDataSnapshot() {
+  const forms = findPreviewForms()
+  if (forms.length === 0) {
+    formDataOutput.textContent = "No <form> found in the current preview."
+    return
+  }
+  const snapshots = forms.map((form) => {
+    const record: Record<string, string | string[]> = {}
+    for (const [key, value] of new FormData(form).entries()) {
+      const formatted = typeof value === "string" ? value : `[File: ${value.name}]`
+      const prev = record[key]
+      if (prev === undefined) record[key] = formatted
+      else if (Array.isArray(prev)) prev.push(formatted)
+      else record[key] = [prev, formatted]
+    }
+    return record
+  })
+  formDataOutput.textContent = JSON.stringify(
+    snapshots.length === 1 ? snapshots[0] : snapshots,
+    null,
+    2,
+  )
+}
+
+for (const eventName of OBSERVED_EVENTS) {
+  preview.addEventListener(eventName, (event) => {
+    appendCapturedEvent(event)
+    if (activeTab === "inspector") {
+      refreshFormDataSnapshot()
+    }
+  })
+}
+
+clearEventsButton.addEventListener("click", clearCapturedEvents)
+refreshFormDataButton.addEventListener("click", refreshFormDataSnapshot)
+
+// --- Resizable Split Pane ------------------------------------------------
+
+let splitPercent = 46
+
+function applySplit(next: number) {
+  splitPercent = Math.max(24, Math.min(72, next))
+  workspace.style.setProperty("--split", `${splitPercent}%`)
+}
+
+splitter.addEventListener("pointerdown", (event) => {
+  event.preventDefault()
+  splitter.dataset.dragging = "true"
+  splitter.setPointerCapture(event.pointerId)
+
+  const onMove = (moveEvent: PointerEvent) => {
+    const rect = workspace.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const pct = ((moveEvent.clientX - rect.left) / rect.width) * 100
+    applySplit(pct)
+  }
+  const onUp = () => {
+    delete splitter.dataset.dragging
+    splitter.removeEventListener("pointermove", onMove)
+    splitter.removeEventListener("pointerup", onUp)
+    splitter.removeEventListener("pointercancel", onUp)
+  }
+  splitter.addEventListener("pointermove", onMove)
+  splitter.addEventListener("pointerup", onUp)
+  splitter.addEventListener("pointercancel", onUp)
+})
+
+splitter.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowLeft") {
+    event.preventDefault()
+    applySplit(splitPercent - 3)
+  } else if (event.key === "ArrowRight") {
+    event.preventDefault()
+    applySplit(splitPercent + 3)
+  }
+})
+
+// --- Compiler Run Loop ---------------------------------------------------
 
 function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[]) {
   diagnosticsList.replaceChildren()
@@ -115,8 +432,6 @@ async function run() {
   window.clearTimeout(debounceTimer)
   const token = (runToken += 1)
 
-  // A fresh tag prefix per run sidesteps the one-shot customElements.define
-  // registry when the module is re-imported.
   const result = compiler.transform(editor.getValue(), `play${nextInstanceId}`)
   nextInstanceId += 1
 
@@ -137,7 +452,6 @@ async function run() {
   } catch (error) {
     mountError = error
   }
-  // A newer run owns the panes from here on.
   if (token !== runToken) return
   if (mountError) {
     previewError.textContent = `Preview failed: ${
@@ -148,14 +462,12 @@ async function run() {
     previewError.hidden = true
   }
 
-  renderGeneratedPlain(result.code)
-  try {
-    const html = await highlightGeneratedModule(result.code)
-    if (token === runToken) {
-      generated.innerHTML = html
-    }
-  } catch {
-    // Highlighting is best-effort; the plain <pre> stays in place.
+  latestGeneratedCode = result.code
+  highlightedCode = ""
+  if (activeTab === "compiled") {
+    void ensureCompiledHighlighted()
+  } else if (activeTab === "inspector") {
+    refreshFormDataSnapshot()
   }
 }
 
@@ -163,7 +475,7 @@ PlaygroundCompiler.load(assetUrl("naos-compiler.wasm"))
   .then((loaded) => {
     compiler = loaded
     statusChip.dataset.state = "ready"
-    statusChip.textContent = "WebAssembly compiler ready"
+    statusChip.textContent = "Compiler ready"
     runButton.disabled = false
     void run()
   })

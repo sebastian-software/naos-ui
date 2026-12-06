@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Naos UI Showcase — Real Web Component Applications</title>
+    <meta
+      name="description"
+      content="Three complete applications authored in Naos Web Components: Relay issue workspace, Launchpad native form configurator, and Pulse live ops console."
+    />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div class="showcase-shell">
+      <header class="showcase-header">
+        <div class="showcase-brand-group">
+          <a class="showcase-brand" data-nav-home href="/">
+            <span class="showcase-brand-mark" aria-hidden="true">N</span>
+            <span class="showcase-brand-name">Naos</span>
+            <span class="showcase-brand-sep" aria-hidden="true">/</span>
+            <span class="showcase-brand-context">Showcase</span>
+          </a>
+        </div>
+
+        <nav class="showcase-app-nav" aria-label="Showcase applications">
+          <a class="app-nav-link" data-app-nav="relay" data-naos-prefetch="hover" href="/">
+            <span class="app-nav-title">Relay</span>
+            <span class="app-nav-meta">Router · Data · 10k</span>
+          </a>
+          <a class="app-nav-link" data-app-nav="launchpad" data-naos-prefetch="hover" href="/launchpad">
+            <span class="app-nav-title">Launchpad</span>
+            <span class="app-nav-meta">Native Forms · Tokens</span>
+          </a>
+          <a class="app-nav-link" data-app-nav="pulse" data-naos-prefetch="hover" href="/pulse">
+            <span class="app-nav-title">Pulse</span>
+            <span class="app-nav-meta">Streams · 100k Logs</span>
+          </a>
+        </nav>
+
+        <div class="showcase-actions">
+          <button
+            id="xray-toggle"
+            class="xray-toggle-btn"
+            type="button"
+            aria-pressed="false"
+            title="Inspect live DOM count, custom elements, router state, and simulated latency"
+          >
+            <span class="xray-dot" aria-hidden="true"></span>
+            <span id="xray-toggle-label">X-Ray: Off</span>
+          </button>
+          <a class="header-ext-link" data-ext-link="playground" href="../playground/">Playground</a>
+          <a class="header-ext-link" data-ext-link="docs" href="../">Docs</a>
+          <a
+            class="header-ext-link header-ext-link--subtle"
+            data-ext-link="dsd"
+            href="../demos/dsd.html?delayUpgrade=1"
+          >
+            DSD proof
+          </a>
+        </div>
+      </header>
+
+      <showcase-xray-hud id="xray-hud"></showcase-xray-hud>
+
+      <main class="showcase-stage" data-showcase-outlet></main>
+    </div>
+  </body>
+</html>

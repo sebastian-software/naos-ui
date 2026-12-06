@@ -82,6 +82,12 @@ jobs:
       - name: Build tasks example
         run: pnpm --filter @naos-ui/example-tasks build
 
+      - name: Check showcase types
+        run: pnpm --filter @naos-ui/showcase-site type-check
+
+      - name: Build showcase site
+        run: pnpm --filter @naos-ui/showcase-site build
+
       - name: Build playground assets
         run: pnpm build:playground
 
@@ -234,3 +240,6 @@ jobs:
 
       - name: Run tasks example browser tests
         run: pnpm --filter @naos-ui/example-tasks exec playwright test --project=${{ matrix.browser }}
+
+      - name: Run showcase browser tests
+        run: pnpm --filter @naos-ui/showcase-site exec playwright test --project=${{ matrix.browser }}
