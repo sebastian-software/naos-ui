@@ -141,4 +141,78 @@ test.describe("Naos UI Showcase Hub", () => {
     )
     expect(pageErrors).toEqual([])
   })
+
+  test("Hydration renders prerendered DSD before JS, hydrates in-place from snapshot, and lazy-loads secondary route chunks", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.message))
+
+    await page.goto("/hydration.html")
+
+    // Phase 0: Before router boot, element is NOT defined yet, but Shadow DOM is already rendered via DSD
+    await expect(page.locator("[data-metric-el-status]")).toHaveText(":not(:defined)")
+    await expect(page.locator("[data-metric-shadow]")).toHaveText("Active (DSD)")
+    await expect(page.locator("[data-metric-chunks]")).toHaveText("0 / 3")
+    await expect(page.locator("[data-metric-fetches]")).toHaveText("0")
+
+    const preBootCheck = await page.evaluate(() => {
+      const el = document.querySelector("[data-hydration-outlet] showcase-hydration-overview")
+      return {
+        defined: customElements.get("showcase-hydration-overview") !== undefined,
+        hasShadow: Boolean(el?.shadowRoot),
+        titleText:
+          el?.shadowRoot?.querySelector("[data-overview-title]")?.textContent?.trim() ?? "",
+      }
+    })
+    expect(preBootCheck.defined).toBe(false)
+    expect(preBootCheck.hasShadow).toBe(true)
+    expect(preBootCheck.titleText).toBe("Naos v1.2 Platform Rollout")
+
+    // Inspect raw DSD HTML drawer
+    await page.locator("[data-raw-dsd-toggle]").click()
+    await expect(page.locator("[data-raw-dsd-drawer]")).toContainText(
+      '<template shadowrootmode="open">',
+    )
+
+    // Phase 1: Boot router & hydrate Chunk 1 in-place from #naos-snapshot (0 client loader fetches)
+    await page.locator("[data-boot-router-btn]").click()
+    await expect(page.locator("[data-metric-el-status]")).toHaveText(":defined")
+    await expect(page.locator("[data-metric-chunks]")).toHaveText("1 / 3")
+    await expect(page.locator("[data-metric-fetches]")).toHaveText("0")
+
+    const proof = page.locator("[data-hydration-proof]")
+    await expect(proof).toBeVisible()
+    await expect(proof).toHaveAttribute("data-host-preserved", "true")
+    await expect(proof).toHaveAttribute("data-shadow-preserved", "true")
+    await expect(proof).toHaveAttribute("data-snapshot-used", "true")
+
+    // Hydrated Overview component is immediately interactive
+    const overview = page.locator("showcase-hydration-overview")
+    await expect(overview.locator("[data-overview-approvals]")).toHaveText("3")
+    await overview.locator("[data-approve-btn]").click()
+    await expect(overview.locator("[data-overview-approvals]")).toHaveText("4")
+    await expect(overview.locator("[data-overview-status]")).toHaveText("Approved for production")
+
+    // Phase 2: Navigate to Chunk 2 (Edge Metrics) — lazy-loaded on demand
+    await page.locator("[data-hydration-route='metrics']").click()
+    const metrics = page.locator("showcase-hydration-metrics")
+    await expect(metrics).toBeVisible()
+    await expect(page.locator("[data-metric-chunks]")).toHaveText("2 / 3")
+    await expect(metrics.locator("[data-metric-row='eu-central']")).toBeVisible()
+
+    // Phase 3: Navigate to Chunk 3 (Rollout Checklist) — lazy-loaded on demand
+    await page.locator("[data-hydration-route='changelog']").click()
+    const changelog = page.locator("showcase-hydration-changelog")
+    await expect(changelog).toBeVisible()
+    await expect(page.locator("[data-metric-chunks]")).toHaveText("3 / 3")
+    await expect(changelog.locator("[data-checklist-progress]")).toHaveText("3 / 4 complete")
+    await changelog.locator("[data-checklist-toggle='lazy-chunks']").click()
+    await expect(changelog.locator("[data-checklist-progress]")).toHaveText("4 / 4 complete")
+
+    // Navigate back to Overview — shared NaosResourceCache retains approval count (4)
+    await page.locator("[data-hydration-route='overview']").click()
+    await expect(overview.locator("[data-overview-approvals]")).toHaveText("4")
+    expect(pageErrors).toEqual([])
+  })
 })

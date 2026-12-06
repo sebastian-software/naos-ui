@@ -95,6 +95,7 @@ for (const link of appLinks) {
   if (app === "relay") link.href = joinBase("/")
   else if (app === "launchpad") link.href = joinBase("/launchpad")
   else if (app === "pulse") link.href = joinBase("/pulse")
+  else if (app === "hydration") link.href = joinBase("/hydration.html")
 }
 
 function syncActiveNav(routePath: string): void {
