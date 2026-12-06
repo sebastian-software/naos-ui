@@ -137,7 +137,7 @@ export function LaunchpadApp() {
               aria-pressed={theme() === "slate"}
               onClick={() => theme.set("slate")}
             >
-              Slate Teal
+              Kerameikos
             </button>
             <button
               type="button"

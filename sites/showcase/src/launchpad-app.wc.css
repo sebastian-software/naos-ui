@@ -3,25 +3,30 @@
 }
 
 .launchpad-surface {
-  --lp-bg: #ffffff;
-  --lp-subtle: #f8fafc;
-  --lp-border: #dce3ec;
-  --lp-text: #0f172a;
-  --lp-muted: #475569;
-  --lp-accent: #0d7468;
-  --lp-accent-soft: #e6f6f3;
-  --lp-accent-border: #99ddd1;
+  --lp-bg: #faf9f4;
+  --lp-subtle: #f3efe3;
+  --lp-border: #ddd6c6;
+  --lp-text: #0e2a4d;
+  --lp-muted: #3f5471;
+  --lp-accent: #866026;
+  --lp-accent-soft: #f4ecda;
+  --lp-accent-border: #cfa96b;
 
-  --naos-accent: #0d7468;
+  --naos-accent: #866026;
   --naos-accent-contrast: #ffffff;
-  --naos-accent-soft: #e6f6f3;
-  --naos-surface: #ffffff;
-  --naos-surface-subtle: #f8fafc;
-  --naos-border: #cbd5e1;
-  --naos-border-strong: #94a3b8;
-  --naos-text: #0f172a;
-  --naos-text-muted: #475569;
-  --naos-radius: 8px;
+  --naos-accent-soft: #f4ecda;
+  --naos-focus-ring: #866026;
+  --naos-button-primary-bg: #866026;
+  --naos-switch-checked-bg: #866026;
+  --naos-slider-range-bg: #866026;
+  --naos-progress-range-bg: #866026;
+  --naos-surface: #faf9f4;
+  --naos-surface-subtle: #f3efe3;
+  --naos-border: #ddd6c6;
+  --naos-border-strong: #b9ae97;
+  --naos-text: #0e2a4d;
+  --naos-text-muted: #3f5471;
+  --naos-radius: 4px;
 
   display: flex;
   flex-direction: column;

@@ -3,9 +3,9 @@
 }
 
 .xray-bar {
-  background: #0f172a;
-  color: #e2e8f0;
-  border-bottom: 1px solid #1e293b;
+  background: #0c1724;
+  color: #ece6d6;
+  border-bottom: 1px solid #2a3d55;
 }
 
 .xray-inner {
@@ -34,18 +34,18 @@
 }
 
 .xray-label {
-  color: #94a3b8;
+  color: #a3afbe;
 }
 
 .xray-value {
   font-family: var(--sc-font-mono, ui-monospace, monospace);
   font-weight: 600;
-  color: #f8fafc;
+  color: #ece6d6;
   font-variant-numeric: tabular-nums;
 }
 
 .xray-value--accent {
-  color: #2dd4bf;
+  color: #d2a660;
 }
 
 .xray-controls {
@@ -60,16 +60,16 @@
   align-items: center;
   gap: 0.35rem;
   font-size: 0.75rem;
-  color: #94a3b8;
+  color: #a3afbe;
 }
 
 .xray-chip {
   height: 26px;
   padding: 0 0.55rem;
-  border-radius: 6px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #cbd5e1;
+  border-radius: 4px;
+  border: 1px solid #2a3d55;
+  background: #111e2e;
+  color: #bcc4cf;
   font-family: var(--sc-font-mono, ui-monospace, monospace);
   font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
@@ -77,14 +77,14 @@
 }
 
 .xray-chip:hover {
-  border-color: #475569;
-  color: #ffffff;
+  border-color: #d2a660;
+  color: #ece6d6;
 }
 
 .xray-chip[aria-pressed="true"] {
-  background: #0d7468;
-  border-color: #14b8a6;
-  color: #ffffff;
+  background: #d2a660;
+  border-color: #d2a660;
+  color: #0c1724;
 }
 
 .xray-chip--danger[aria-pressed="true"] {

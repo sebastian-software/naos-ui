@@ -1,8 +1,9 @@
 /* ---------------------------------------------------------------------------
- * Homepage
+ * Naos Docs & Homepage — Kerameikos Editorial System
+ * "Inscription and ledger, opened up."
  *
- * Styled exclusively with Ardo theme tokens (--ardo-*) so every section keeps
- * working in light and dark mode and follows the site brand automatically.
+ * Uses Kerameikos tokens (--kr-*) and Ardo theme tokens (--ardo-*) so light
+ * (Paper/Parchment/Navy/Bronze) and dark (Night Watch) stay consistent.
  * ------------------------------------------------------------------------- */
 
 .naos-home {
@@ -10,193 +11,51 @@
   overflow-x: clip;
 }
 
-.naos-container {
-  width: 100%;
-  max-width: 74rem;
-  margin-inline: auto;
-  padding-inline: clamp(1.25rem, 4vw, 2.5rem);
-}
-
-/* --- Shared section scaffolding --------------------------------------- */
-
-.naos-section {
-  padding-block: var(--ardo-space-section);
-}
-
-.naos-eyebrow {
-  margin: 0 0 0.75rem;
-  color: var(--ardo-color-brand);
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.09em;
-  text-transform: uppercase;
-}
-
-.naos-section h2 {
-  max-width: 46rem;
-  margin: 0;
-  color: var(--ardo-color-text);
-  font-family: var(--ardo-font-familyHeading);
-  font-size: clamp(1.85rem, 3.2vw, 2.55rem);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.12;
-}
-
-.naos-section-lead {
-  max-width: 44rem;
-  margin: 1rem 0 0;
-  color: var(--ardo-color-textLight);
-  font-size: var(--ardo-fontSize-lg);
-  line-height: 1.65;
-}
-
-/* --- Buttons ------------------------------------------------------------ */
-
-.naos-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-height: 2.75rem;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  padding: 0.6rem 1.35rem;
-  font-size: 0.95rem;
-  font-weight: 700;
-  text-decoration: none;
-  transition:
-    transform var(--ardo-transition-fast),
-    box-shadow var(--ardo-transition-fast),
-    background var(--ardo-transition-fast),
-    border-color var(--ardo-transition-fast);
-}
-
-.naos-btn:hover {
-  transform: translateY(-1px);
-}
-
-.naos-btn:focus-visible {
-  outline: 2px solid var(--ardo-color-brand);
-  outline-offset: 2px;
-}
-
-.naos-btn[data-variant="primary"] {
-  background: var(--ardo-color-brandGradient);
-  color: white;
-  box-shadow: 0 4px 14px color-mix(in oklch, var(--ardo-color-brand) 35%, transparent);
-}
-
-.dark .naos-btn[data-variant="primary"] {
-  color: oklch(0.16 0.01 356);
-}
-
-.naos-btn[data-variant="primary"]:hover {
-  box-shadow: 0 6px 20px color-mix(in oklch, var(--ardo-color-brand) 45%, transparent);
-}
-
-.naos-btn[data-variant="secondary"] {
-  border-color: var(--ardo-color-border);
-  background: var(--ardo-color-bg);
-  color: var(--ardo-color-text);
-}
-
-.naos-btn[data-variant="secondary"]:hover {
-  border-color: color-mix(in oklch, var(--ardo-color-brand) 45%, var(--ardo-color-border));
-  box-shadow: var(--ardo-color-shadowSm);
+/* Tabular figures across all Markdown/MDX tables. */
+article table td,
+article table th {
+  font-variant-numeric: tabular-nums;
 }
 
 /* --- Hero --------------------------------------------------------------- */
 
 .naos-hero {
-  position: relative;
-  padding-block: clamp(3.5rem, 7vw, 5.5rem) clamp(4.5rem, 8vw, 6.5rem);
-  background:
-    radial-gradient(
-      44rem 24rem at 8% -12%,
-      color-mix(in oklch, var(--ardo-color-brand) 11%, transparent),
-      transparent 70%
-    ),
-    radial-gradient(
-      40rem 22rem at 96% 4%,
-      color-mix(in oklch, var(--ardo-color-accent) 12%, transparent),
-      transparent 70%
-    );
+  padding-block: clamp(3rem, 6vw, 4.75rem);
 }
 
 .naos-hero-inner {
   display: grid;
   grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
-  gap: clamp(2rem, 4vw, 3.5rem);
-  align-items: center;
+  gap: clamp(2rem, 4.5vw, 3.75rem);
+  align-items: start;
 }
 
 .naos-hero-copy {
   display: grid;
   justify-items: start;
-  gap: 1.4rem;
+  gap: 1.35rem;
   min-width: 0;
 }
 
-.naos-pill {
-  display: inline-flex;
+.naos-hero-mark-row {
+  display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin: 0;
-  border: 1px solid color-mix(in oklch, var(--ardo-color-brand) 30%, var(--ardo-color-border));
-  border-radius: 999px;
-  padding: 0.35rem 0.9rem;
-  background: color-mix(in oklch, var(--ardo-color-brand) 7%, var(--ardo-color-bg));
-  color: var(--ardo-color-brand);
-  font-size: 0.8rem;
-  font-weight: 700;
+  gap: 1rem;
 }
 
-.naos-pill-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  background: currentColor;
-  animation: naos-pulse 2.4s ease-in-out infinite;
+.naos-hero-mark {
+  flex: none;
+  width: 4.25rem;
+  height: 4.25rem;
 }
 
-@keyframes naos-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-.naos-hero h1 {
-  margin: 0;
-  color: var(--ardo-color-text);
-  font-family: var(--ardo-font-familyHeading);
-  font-size: clamp(2.3rem, 3.75vw, 3rem);
-  font-weight: 800;
-  letter-spacing: -0.035em;
-  line-height: 1.06;
-  text-wrap: balance;
+.naos-hero-title {
+  font-size: clamp(2.25rem, 4.4vw, 3.55rem);
+  letter-spacing: 0.015em;
 }
 
 .naos-nowrap {
   white-space: nowrap;
-}
-
-.naos-gradient-text {
-  background: var(--ardo-color-brandGradient);
-  background-clip: text;
-  -webkit-background-clip: text;
-  color: transparent;
-}
-
-.naos-hero-lead {
-  max-width: 34rem;
-  margin: 0;
-  color: var(--ardo-color-textLight);
-  font-size: var(--ardo-fontSize-lg);
-  line-height: 1.65;
 }
 
 .naos-hero-actions {
@@ -211,21 +70,21 @@
   gap: 0.65rem;
   max-width: 100%;
   overflow-x: auto;
-  border: 1px solid var(--ardo-color-border);
-  border-radius: var(--ardo-radius-base);
+  border: var(--kr-rule);
   padding: 0.5rem 0.6rem 0.5rem 0.95rem;
-  background: var(--ardo-color-bgSoft);
-  font-family: var(--ardo-font-mono);
+  background: var(--kr-listing);
+  font-family: var(--kr-font-mono);
   font-size: 0.85rem;
 }
 
 .naos-install-prompt {
-  color: var(--ardo-color-brand);
+  color: var(--kr-accent);
   font-weight: 700;
 }
 
 .naos-install code {
-  color: var(--ardo-color-text);
+  color: var(--kr-ink);
+  font-size: inherit;
 }
 
 .naos-install-copy {
@@ -235,745 +94,276 @@
   width: 1.9rem;
   height: 1.9rem;
   border: 0;
-  border-radius: var(--ardo-radius-sm);
   background: transparent;
-  color: var(--ardo-color-textLighter);
+  color: var(--kr-ink-3);
   cursor: pointer;
   transition:
-    background var(--ardo-transition-fast),
-    color var(--ardo-transition-fast);
+    background-color var(--kr-ease),
+    color var(--kr-ease);
 }
 
 .naos-install-copy:hover {
-  background: var(--ardo-color-bgMute);
-  color: var(--ardo-color-text);
-}
-
-.naos-install-copy:focus-visible {
-  outline: 2px solid var(--ardo-color-brand);
-  outline-offset: 1px;
+  background: var(--kr-parchment);
+  color: var(--kr-ink);
 }
 
 .naos-hero-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.25rem;
   width: 100%;
-  max-width: 34rem;
-  margin: 0.5rem 0 0;
-  border-top: 1px solid var(--ardo-color-divider);
-  padding-top: 1.4rem;
+  max-width: 38rem;
+  margin: 0.35rem 0 0;
+  --kr-grid-min: 9.5rem;
 }
 
-.naos-hero-stats dt {
-  color: var(--ardo-color-brand);
-  font-family: var(--ardo-font-familyHeading);
+.naos-stat-cell {
+  padding: 1rem 1.1rem;
+  background: var(--kr-paper);
+}
+
+.naos-stat-cell dt {
+  color: var(--kr-accent);
   font-size: 1.45rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  line-height: 1.1;
 }
 
-.naos-hero-stats dd {
-  margin: 0.2rem 0 0;
-  color: var(--ardo-color-textLighter);
+.naos-stat-cell dd {
+  margin: 0.35rem 0 0;
+  color: var(--kr-ink-2);
   font-size: 0.82rem;
   line-height: 1.45;
 }
 
-/* --- Hero code windows -------------------------------------------------- */
+/* --- Printed code specimens --------------------------------------------- */
 
 .naos-hero-code {
-  position: relative;
-  padding: 0 0 4.5rem clamp(0rem, 2vw, 1.5rem);
+  display: grid;
+  gap: 1.1rem;
+  min-width: 0;
 }
 
-.naos-window {
+.naos-specimen {
   margin: 0;
-  border: 1px solid oklch(0.32 0.012 260);
-  border-radius: var(--ardo-radius-lg);
-  background: oklch(0.235 0.012 260);
-  box-shadow: var(--ardo-color-shadowLg);
-  overflow: hidden;
+  border: var(--kr-rule);
+  background: var(--kr-listing);
+  min-width: 0;
 }
 
-.naos-window-bar {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  border-bottom: 1px solid oklch(0.3 0.012 260);
-  padding: 0.6rem 0.9rem;
-  background: oklch(0.27 0.012 260);
-}
-
-.naos-window-dots {
-  display: inline-flex;
-  gap: 0.4rem;
-}
-
-.naos-window-dots i {
-  width: 0.65rem;
-  height: 0.65rem;
-  border-radius: 999px;
-  background: #ff5f57;
-}
-
-.naos-window-dots i:nth-child(2) {
-  background: #febc2e;
-}
-
-.naos-window-dots i:nth-child(3) {
-  background: #28c840;
-}
-
-.naos-window-file {
-  color: oklch(0.72 0.01 260);
-  font-family: var(--ardo-font-mono);
-  font-size: 0.78rem;
-}
-
-.naos-window-badge {
-  --badge-color: color-mix(in oklch, var(--ardo-color-brand), white 40%);
-  margin-left: auto;
-  border: 1px solid color-mix(in oklch, var(--badge-color) 45%, transparent);
-  border-radius: 999px;
-  padding: 0.12rem 0.6rem;
-  color: var(--badge-color);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
-.naos-window pre {
-  margin: 0;
-  padding: 1.05rem 1.25rem;
-  overflow-x: auto;
-  background: transparent;
-  color: oklch(0.83 0.01 260);
-  font-family: var(--ardo-font-mono);
-  font-size: 0.8rem;
-  line-height: 1.68;
-  tab-size: 2;
-}
-
-.naos-window code {
-  display: block;
-  background: transparent;
-}
-
-.naos-window .tk-k {
-  color: #c678dd;
-}
-
-.naos-window .tk-f {
-  color: #61afef;
-}
-
-.naos-window .tk-s {
-  color: #98c379;
-}
-
-.naos-window .tk-n {
-  color: #d19a66;
-}
-
-.naos-window .tk-t {
-  color: #e06c75;
-}
-
-.naos-window .tk-a {
-  color: #d19a66;
-}
-
-.naos-window .tk-y {
-  color: #56b6c2;
-}
-
-.naos-window .tk-c {
-  color: #7f848e;
-  font-style: italic;
-}
-
-.naos-window-host {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  width: min(26rem, 94%);
-}
-
-/* --- Pipeline ----------------------------------------------------------- */
-
-.naos-pipeline {
-  border-block: 1px solid var(--ardo-color-borderLight);
-  background: var(--ardo-color-bgSoft);
-}
-
-.naos-pipeline-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.25rem;
-  margin: 2.25rem 0 0;
-  padding: 0;
-  list-style: none;
-  counter-reset: naos-step;
-}
-
-.naos-step {
-  position: relative;
-  display: grid;
-  justify-items: start;
-  gap: 0.55rem;
-  border: 1px solid var(--ardo-color-border);
-  border-radius: var(--ardo-radius-lg);
-  padding: 1.5rem;
-  background: var(--ardo-color-bg);
-}
-
-.naos-step-index {
-  position: absolute;
-  top: 1.15rem;
-  right: 1.25rem;
-  color: color-mix(in oklch, var(--ardo-color-brand) 55%, var(--ardo-color-bgSoft));
-  font-family: var(--ardo-font-familyHeading);
-  font-size: 2rem;
-  font-weight: 800;
-  line-height: 1;
-}
-
-.naos-step-icon,
-.naos-feature-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: var(--ardo-radius-base);
-  background: color-mix(in oklch, var(--ardo-color-brand) 11%, var(--ardo-color-bg));
-  color: var(--ardo-color-brand);
-}
-
-.naos-step h3,
-.naos-feature h3 {
-  margin: 0.4rem 0 0;
-  color: var(--ardo-color-text);
-  font-family: var(--ardo-font-familyHeading);
-  font-size: 1.08rem;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-
-.naos-step p,
-.naos-feature p {
-  margin: 0;
-  color: var(--ardo-color-textLight);
-  font-size: 0.92rem;
-  line-height: 1.62;
-}
-
-/* --- Features ----------------------------------------------------------- */
-
-.naos-feature-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.25rem;
-  margin-top: 2.5rem;
-}
-
-.naos-feature {
-  display: grid;
-  justify-items: start;
-  gap: 0.55rem;
-  border: 1px solid var(--ardo-color-border);
-  border-radius: var(--ardo-radius-lg);
-  padding: 1.5rem;
-  background: var(--ardo-color-bg);
-  transition:
-    transform var(--ardo-transition-base),
-    border-color var(--ardo-transition-base),
-    box-shadow var(--ardo-transition-base);
-}
-
-.naos-feature:hover {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklch, var(--ardo-color-brand) 40%, var(--ardo-color-border));
-  box-shadow: var(--ardo-color-shadowMd);
-}
-
-/* --- Comparisons -------------------------------------------------------- */
-
-.naos-compare {
-  border-top: 1px solid var(--ardo-color-borderLight);
-  background: var(--ardo-color-bgSoft);
-}
-
-.naos-compare-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.25rem;
-  margin-top: 2.5rem;
-}
-
-.naos-compare-card {
-  display: grid;
-  align-content: start;
-  gap: 0.6rem;
-  border: 1px solid var(--ardo-color-border);
-  border-radius: var(--ardo-radius-lg);
-  padding: 1.4rem 1.5rem;
-  background: var(--ardo-color-bg);
-  color: inherit;
-  text-decoration: none;
-  transition:
-    transform var(--ardo-transition-base),
-    border-color var(--ardo-transition-base),
-    box-shadow var(--ardo-transition-base);
-}
-
-.naos-compare-card:hover,
-.naos-compare-card:focus-visible {
-  transform: translateY(-2px);
-  border-color: color-mix(in oklch, var(--ardo-color-brand) 40%, var(--ardo-color-border));
-  box-shadow: var(--ardo-color-shadowMd);
-}
-
-.naos-compare-card:focus-visible {
-  outline: 2px solid var(--ardo-color-brand);
-  outline-offset: 2px;
-}
-
-.naos-compare-head {
+.naos-specimen-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
-  color: var(--ardo-color-brand);
+  border-bottom: var(--kr-rule);
+  padding: 0.55rem 0.95rem;
+  background: var(--kr-parchment);
 }
 
-.naos-compare-head svg {
-  opacity: 0;
-  transform: translate(-0.2rem, 0.2rem);
-  transition:
-    opacity var(--ardo-transition-base),
-    transform var(--ardo-transition-base);
+.naos-specimen-file {
+  color: var(--kr-ink-2);
+  font-family: var(--kr-font-mono);
+  font-size: 0.78rem;
 }
 
-.naos-compare-card:hover .naos-compare-head svg,
-.naos-compare-card:focus-visible .naos-compare-head svg {
-  opacity: 1;
-  transform: translate(0, 0);
+.naos-listing-pre {
+  border: 0;
+  padding: 1rem 1.15rem;
+  font-size: 0.8rem;
+  line-height: 1.65;
 }
 
-.naos-compare-name {
-  font-family: var(--ardo-font-familyHeading);
-  font-size: 1.05rem;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+/* Printed editorial syntax palette (light) */
+.naos-listing-pre .tk-k {
+  color: #7c3f00;
+  font-weight: 600;
+}
+.naos-listing-pre .tk-f {
+  color: #0e2a4d;
+  font-weight: 600;
+}
+.naos-listing-pre .tk-s {
+  color: #2c5e3b;
+}
+.naos-listing-pre .tk-n {
+  color: #866026;
+}
+.naos-listing-pre .tk-t {
+  color: #8b2e2e;
+}
+.naos-listing-pre .tk-a {
+  color: #5b4520;
+}
+.naos-listing-pre .tk-y {
+  color: #1f546b;
+}
+.naos-listing-pre .tk-c {
+  color: #6b7687;
+  font-style: italic;
 }
 
-.naos-compare-line {
-  color: var(--ardo-color-textLight);
+/* Night Watch syntax palette (dark) */
+:root.dark .naos-listing-pre .tk-k {
+  color: #e2bd80;
+}
+:root.dark .naos-listing-pre .tk-f {
+  color: #9dc4ec;
+}
+:root.dark .naos-listing-pre .tk-s {
+  color: #9fd0a8;
+}
+:root.dark .naos-listing-pre .tk-n {
+  color: #d2a660;
+}
+:root.dark .naos-listing-pre .tk-t {
+  color: #e59999;
+}
+:root.dark .naos-listing-pre .tk-a {
+  color: #d9c296;
+}
+:root.dark .naos-listing-pre .tk-y {
+  color: #86cad6;
+}
+:root.dark .naos-listing-pre .tk-c {
+  color: #8695a8;
+}
+
+/* --- Hairline grids & cells --------------------------------------------- */
+
+.naos-grid-3 {
+  --kr-grid-columns: 3;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.naos-cell {
+  display: grid;
+  align-content: start;
+  gap: 0.55rem;
+  padding: 1.5rem;
+  background: var(--kr-paper);
+}
+
+.naos-cell h3 {
+  margin: 0;
+  color: var(--kr-ink);
+  font-family: var(--kr-font-body);
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.naos-cell p {
+  margin: 0;
+  color: var(--kr-ink-2);
   font-size: 0.92rem;
   line-height: 1.62;
 }
 
-.naos-compare-card[data-variant="overview"] {
-  border-style: dashed;
-  border-color: color-mix(in oklch, var(--ardo-color-brand) 35%, var(--ardo-color-border));
-  background: color-mix(in oklch, var(--ardo-color-brand) 5%, var(--ardo-color-bg));
+.naos-band-more {
+  margin: 1.75rem 0 0;
 }
 
-/* --- Closing CTA -------------------------------------------------------- */
-
-.naos-cta {
-  padding-block: clamp(3.5rem, 7vw, 5.5rem);
-  background: var(--ardo-color-brandGradient);
-  color: white;
-}
-
-.dark .naos-cta {
-  color: oklch(0.16 0.01 356);
-}
-
-.naos-cta-inner {
+.naos-link-cell {
   display: grid;
-  justify-items: center;
-  gap: 1.1rem;
-  text-align: center;
+  align-content: start;
+  gap: 0.55rem;
+  padding: 1.5rem;
+  background: var(--kr-paper);
+  color: inherit;
+  text-decoration: none;
+  transition: background-color var(--kr-ease);
 }
 
-.naos-cta h2 {
-  max-width: 40rem;
-  margin: 0;
-  font-family: var(--ardo-font-familyHeading);
-  font-size: clamp(1.85rem, 3.4vw, 2.6rem);
-  font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.12;
-}
-
-.naos-cta p {
-  max-width: 42rem;
-  margin: 0;
-  font-size: var(--ardo-fontSize-lg);
-  line-height: 1.65;
-  opacity: 0.88;
-}
-
-.naos-cta-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
-}
-
-.naos-btn[data-variant="inverse"] {
-  background: var(--ardo-color-bg);
-  color: var(--ardo-color-brand);
-}
-
-.naos-btn[data-variant="inverse"]:hover {
-  box-shadow: 0 6px 20px oklch(0 0 0 / 0.2);
-}
-
-.naos-btn[data-variant="ghost"] {
-  border-color: color-mix(in oklch, currentColor 55%, transparent);
+.naos-link-cell:hover,
+.naos-link-cell:focus-visible {
+  background: var(--kr-parchment);
   color: inherit;
 }
 
-.naos-btn[data-variant="ghost"]:hover {
-  border-color: currentColor;
+.naos-link-cell--wash {
+  background: var(--kr-accent-wash);
 }
 
-.naos-cta .naos-btn:focus-visible {
-  outline-color: currentColor;
+.naos-link-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  color: var(--kr-accent);
 }
 
-/* --- Homepage responsive + motion --------------------------------------- */
-
-@media (max-width: 1100px) {
-  .naos-feature-grid,
-  .naos-compare-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+.naos-link-head svg {
+  flex: none;
+  transition: transform var(--kr-ease);
 }
 
-@media (max-width: 960px) {
+.naos-link-cell:hover .naos-link-head svg,
+.naos-link-cell:focus-visible .naos-link-head svg {
+  transform: translate(2px, -2px);
+}
+
+.naos-link-name {
+  color: var(--kr-ink);
+  font-family: var(--kr-font-body);
+  font-size: 1.02rem;
+  font-weight: 700;
+}
+
+.naos-link-line {
+  color: var(--kr-ink-2);
+  font-size: 0.91rem;
+  line-height: 1.6;
+}
+
+/* --- Closing Night Watch band ------------------------------------------- */
+
+.naos-closing {
+  border-bottom: 0;
+}
+
+.naos-closing-inner {
+  display: grid;
+  gap: 2.5rem;
+}
+
+.naos-closing-copy {
+  display: grid;
+  justify-items: start;
+  gap: 1.1rem;
+  max-width: 48rem;
+}
+
+/* --- Responsive --------------------------------------------------------- */
+
+@media (max-width: 1040px) {
   .naos-hero-inner {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .naos-hero-code {
-    padding-left: 0;
-  }
-
-  .naos-pipeline-grid {
-    grid-template-columns: 1fr;
+  .naos-grid-3 {
+    --kr-grid-columns: 2;
   }
 }
 
 @media (max-width: 640px) {
-  .naos-feature-grid,
-  .naos-compare-grid {
-    grid-template-columns: 1fr;
+  .naos-grid-3 {
+    --kr-grid-columns: 1;
   }
 
-  .naos-hero-stats {
-    gap: 0.9rem;
-  }
-
-  .naos-hero-code {
-    padding-bottom: 0;
-  }
-
-  .naos-window-host {
-    position: static;
-    width: 100%;
-    margin-top: 1rem;
+  .naos-hero-mark {
+    width: 3.25rem;
+    height: 3.25rem;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .naos-pill-dot {
-    animation: none;
-  }
-
-  .naos-btn,
-  .naos-feature,
-  .naos-compare-card,
-  .naos-compare-head svg {
+  .naos-link-cell,
+  .naos-link-head svg,
+  .naos-install-copy {
     transition: none;
   }
 
-  .naos-btn:hover,
-  .naos-feature:hover,
-  .naos-compare-card:hover {
+  .naos-link-cell:hover .naos-link-head svg {
     transform: none;
-  }
-}
-
-.naos-playground {
-  display: grid;
-  gap: 1.25rem;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  padding: 1.5rem 0 3rem;
-}
-
-.naos-playground-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 1rem;
-  flex-wrap: wrap;
-}
-
-.naos-playground-header h1 {
-  margin: 0 0 0.4rem;
-  color: #111827;
-  letter-spacing: 0;
-}
-
-.naos-playground-header p {
-  max-width: 640px;
-  margin: 0;
-  color: #475569;
-}
-
-.naos-playground-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  margin-top: 0.5rem;
-  border-radius: 999px;
-  padding: 0.35rem 0.8rem;
-  font-size: 0.78rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.naos-playground-chip::before {
-  content: "";
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.naos-playground-chip[data-state="ready"] {
-  background: #ccfbf1;
-  color: #0f766e;
-}
-
-.naos-playground-chip[data-state="loading"] {
-  background: #e2e8f0;
-  color: #475569;
-}
-
-.naos-playground-chip[data-state="unavailable"] {
-  background: #fee2e2;
-  color: #b91c1c;
-}
-
-.naos-playground-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: 1rem;
-  align-items: stretch;
-  width: 100%;
-  min-width: 0;
-}
-
-.naos-playground-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  min-width: 0;
-  border: 1px solid #d7dde5;
-  border-radius: 0.75rem;
-  background: #ffffff;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
-}
-
-.naos-playground-pane-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  border-bottom: 1px solid #e5eaf0;
-  padding: 0.65rem 1rem;
-  background: #f8fafc;
-}
-
-.naos-playground-pane-header h2 {
-  margin: 0;
-  color: #334155;
-  font-size: 0.82rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.naos-playground-pane-header code {
-  color: #0f766e;
-  font-size: 0.82rem;
-  font-weight: 600;
-}
-
-.naos-playground-pane-tools {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-
-.naos-playground-pane-tools kbd {
-  border: 1px solid #d7dde5;
-  border-radius: 0.3rem;
-  padding: 0.15rem 0.4rem;
-  color: #64748b;
-  font-size: 0.7rem;
-}
-
-.naos-playground-pane-tools button {
-  min-height: 1.9rem;
-  border: 0;
-  border-radius: 0.4rem;
-  padding: 0.3rem 1rem;
-  background: #0f766e;
-  color: white;
-  font-size: 0.82rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 120ms ease;
-}
-
-.naos-playground-pane-tools button:hover {
-  background: #115e59;
-}
-
-.naos-playground-pane-tools button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.naos-playground-editor {
-  min-width: 0;
-  flex: 1;
-}
-
-.naos-playground-editor .cm-editor {
-  height: 100%;
-  min-height: 26rem;
-  max-height: 34rem;
-}
-
-.naos-playground-editor .cm-scroller {
-  overflow: auto;
-}
-
-.naos-playground-stage {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  min-height: 11rem;
-  padding: 1.5rem;
-  background:
-    radial-gradient(circle at 1px 1px, #dbe3ec 1px, transparent 0) 0 0 / 18px 18px,
-    linear-gradient(180deg, #fbfdff, #f2f6fa);
-}
-
-.naos-playground-hint {
-  margin: 0;
-  border-top: 1px solid #e5eaf0;
-  padding: 0.6rem 1rem;
-  color: #94a3b8;
-  font-size: 0.78rem;
-}
-
-.naos-playground-notice {
-  margin: 0;
-  border: 1px solid #f4c7ab;
-  border-radius: 0.5rem;
-  padding: 0.75rem 1rem;
-  background: #fff7ed;
-  color: #9a3412;
-}
-
-.naos-playground-pane .naos-playground-notice {
-  margin: 0.75rem;
-}
-
-.naos-playground-diagnostics {
-  margin: 0.75rem;
-  border: 1px solid #fecaca;
-  border-radius: 0.5rem;
-  padding: 0.75rem;
-  background: #fef2f2;
-  color: #991b1b;
-}
-
-.naos-playground-diagnostics h3 {
-  margin: 0 0 0.5rem;
-  font-size: 0.85rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.naos-playground-diagnostics ul {
-  margin: 0;
-  padding-left: 1.1rem;
-  font-size: 0.85rem;
-}
-
-.naos-playground-code {
-  min-width: 0;
-  border: 1px solid #d7dde5;
-  border-radius: 0.75rem;
-  background: #ffffff;
-  overflow: hidden;
-  box-shadow: 0 1px 2px rgb(15 23 42 / 0.05);
-}
-
-.naos-playground-code summary {
-  padding: 0.65rem 1rem;
-  background: #f8fafc;
-  color: #334155;
-  font-size: 0.82rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-
-.naos-playground-code[open] summary {
-  border-bottom: 1px solid #e5eaf0;
-}
-
-.naos-playground-code pre,
-.naos-playground-code .shiki {
-  max-height: 26rem;
-  overflow: auto;
-  margin: 0;
-  padding: 1rem;
-  font-size: 0.8rem;
-  line-height: 1.55;
-}
-
-/* Keep the one-dark surface even where the docs theme restyles pre/shiki. */
-.naos-playground-code pre {
-  background: #282c34 !important;
-  color: #abb2bf;
-}
-
-@media (max-width: 780px) {
-  .naos-playground-columns {
-    grid-template-columns: 1fr;
-  }
-
-  .naos-playground-editor .cm-editor {
-    min-height: 18rem;
   }
 }
