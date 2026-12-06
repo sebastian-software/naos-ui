@@ -1,13 +1,30 @@
 ---
-title: Static Demos
-description: Linked public demos for v0.1 without inline Ardo demos.
+title: Showcase & Demos
+description: Interactive Naos applications, Playground 2.0, and static DSD proof pages.
 order: 4
 ---
 
-# Static Demos
+# Showcase & Demos
 
-The v0.1 docs intentionally do not embed live demos inline. The public demo
-surface is built as a separate Vite site and linked from Ardo.
+Naos ships three public interactive surfaces built as standalone Vite sites and mounted alongside the documentation:
+
+## Showcase Applications
+
+Three complete applications authored in `.wc.tsx` with zero React, Vue, or Angular host adapter, plus a toggleable **Naos X-Ray** HUD to inspect live DOM node counts, Custom Element tags, active routes, and simulated network errors.
+
+| App | Link | Highlights |
+| --- | --- | --- |
+| **Relay** | [Open Relay](../../showcase/) | `@naos-ui/router` lazy routes & loaders, `@naos-ui/data` optimistic mutations with rollback, `@naos-ui/motion` FLIP sprint queue (`moveBefore()`), `<naos-dialog>`, and a 10,000-row virtual backlog. |
+| **Launchpad** | [Open Launchpad](../../showcase/?app=launchpad) | 12 Form-Associated Custom Elements (`ElementInternals`) inside one native `<form>`, live `new FormData(form)` table, `<fieldset disabled>`, native `<button type="reset">`, and 4 live `--naos-*` Shadow DOM themes. |
+| **Pulse** | [Open Pulse](../../showcase/?app=pulse) | Live `subscriptionResource()` telemetry stream, 100,000-row virtualized log console with severity filters & jump controls, and a variable-height bottom-anchored incident chat with history prepend. |
+
+## Playground 2.0
+
+The [Interactive Studio](../../playground/) runs the Rust/WASM Naos compiler directly in the browser with a preview-first layout, categorized examples (Native Forms, Shadow DOM Theming, `moveBefore()` FLIP, Optimistic Data, Virtualization, Primitives), live light/dark/indigo theme presets, a mobile viewport toggle, an **Events & FormData** inspector, and an optional **Compiled JS** tab.
+
+## Static & DSD Verification Demos
+
+The original verification fixtures remain live as direct compiler and Declarative Shadow DOM proofs:
 
 | Demo | Link | Proves |
 | --- | --- | --- |
