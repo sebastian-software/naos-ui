@@ -1,5 +1,7 @@
 :host {
   display: block;
+  width: 100%;
+  min-width: 0;
   font-family: inherit;
   color: #18202a;
 }
@@ -7,6 +9,7 @@
 .panel {
   display: grid;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .meta {
@@ -15,6 +18,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
   color: #475569;
 }
 
@@ -23,6 +27,7 @@
 }
 
 naos-combobox {
+  --naos-combobox-width: 100%;
   --naos-combobox-min-width: 100%;
   --naos-combobox-max-height: 14rem;
   --naos-combobox-option-height: 40px;

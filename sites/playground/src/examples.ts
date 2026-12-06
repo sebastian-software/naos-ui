@@ -174,15 +174,20 @@ export const options = {
   styles: [
     \`
     :host { display: block; width: min(360px, 100%); font: 0.9rem/1.4 system-ui, sans-serif; color: #0f172a; }
-    section { display: grid; gap: 0.6rem; }
-    header { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; color: #475569; }
+    section { display: grid; gap: 0.6rem; min-width: 0; }
+    header { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-variant-numeric: tabular-nums; color: #475569; }
     strong { color: #0f766e; }
     ul {
       margin: 0;
       padding: 0;
       list-style: none;
+      width: 100%;
       height: 220px;
       overflow-y: auto;
+      overflow-x: hidden;
+      scrollbar-gutter: stable;
+      overscroll-behavior: contain;
+      contain: layout style;
       border: 1px solid #cbd5e1;
       border-radius: 0.5rem;
       background: #ffffff;
@@ -192,10 +197,12 @@ export const options = {
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 0.5rem;
       height: 36px;
       padding: 0 0.75rem;
       border-bottom: 1px solid #eef2f6;
       box-sizing: border-box;
+      font-variant-numeric: tabular-nums;
       cursor: pointer;
     }
     li[aria-selected="true"] { background: #f0fdfa; color: #115e59; font-weight: 600; }
@@ -259,8 +266,9 @@ export const options = {
   styles: [
     \`
     :host { display: block; width: min(360px, 100%); font: 0.9rem/1.45 system-ui, sans-serif; color: #0f172a; }
-    section { display: grid; gap: 0.65rem; }
-    .meta { display: flex; justify-content: space-between; font-size: 0.8rem; color: #475569; }
+    section { display: grid; gap: 0.65rem; min-width: 0; }
+    naos-combobox { --naos-combobox-width: 100%; --naos-combobox-min-width: 100%; --naos-combobox-max-height: 14rem; --naos-combobox-option-height: 42px; }
+    .meta { display: flex; justify-content: space-between; font-size: 0.8rem; font-variant-numeric: tabular-nums; color: #475569; }
     \`,
   ],
 }
