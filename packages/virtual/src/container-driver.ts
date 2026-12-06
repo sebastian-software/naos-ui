@@ -23,7 +23,7 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
- * Binds a headless layout to a scrolling container element.
+ * Binds a headless layout to a vertically scrolling container element.
  *
  * - Reacts directly in the browser's frame-coalesced `scroll` step so range
  *   updates paint in the same frame instead of deferring an extra 16.7 ms.

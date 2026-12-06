@@ -3,9 +3,13 @@ import {
   computeVirtualSegments,
   containerDriver,
   fixedLayout,
+  horizontalContainerDriver,
   measuredLayout,
   resolveFocusedChild,
+  resolveHorizontalScroller,
   resolveScroller,
+  scaledContainerDriver,
+  syncHorizontalSpacer,
   syncSpacer,
   watchPinnedFocusOut,
   windowDriver,
@@ -177,8 +181,11 @@ function createFakeElement(
   tagName: string,
   options: {
     clientHeight?: number
+    clientWidth?: number
     scrollTop?: number
+    scrollLeft?: number
     top?: number
+    left?: number
     parentNode?: FakeElement | null
     attrs?: Record<string, string>
   } = {},
@@ -191,15 +198,18 @@ function createFakeElement(
     parentNode: options.parentNode ?? null,
     parentElement: options.parentNode?.nodeType === 1 ? options.parentNode : null,
     clientHeight: options.clientHeight ?? 0,
+    clientWidth: options.clientWidth ?? 0,
     scrollTop: options.scrollTop ?? 0,
+    scrollLeft: options.scrollLeft ?? 0,
     style: {} as CSSStyleDeclaration,
     getAttribute: (name: string) => attrs.get(name) ?? null,
     setAttribute: (name: string, value: string) => {
       attrs.set(name, value)
     },
-    getBoundingClientRect: () => ({ top: options.top ?? 0 }) as DOMRect,
-    scrollTo: ({ top }: { top?: number; behavior?: ScrollBehavior }) => {
+    getBoundingClientRect: () => ({ top: options.top ?? 0, left: options.left ?? 0 }) as DOMRect,
+    scrollTo: ({ top, left }: { top?: number; left?: number; behavior?: ScrollBehavior }) => {
       if (typeof top === "number") el.scrollTop = top
+      if (typeof left === "number") el.scrollLeft = left
     },
     addEventListener: (type: string, fn: FakeEventListener) => {
       let set = listeners.get(type)
@@ -232,12 +242,14 @@ type FakeElement = {
   parentNode: FakeElement | { nodeType: number; host: FakeElement } | null
   parentElement: FakeElement | null
   clientHeight: number
+  clientWidth: number
   scrollTop: number
+  scrollLeft: number
   style: CSSStyleDeclaration
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   getBoundingClientRect(): DOMRect
-  scrollTo(options: { top?: number; behavior?: ScrollBehavior }): void
+  scrollTo(options: { top?: number; left?: number; behavior?: ScrollBehavior }): void
   addEventListener(type: string, fn: FakeEventListener, options?: AddEventListenerOptions): void
   removeEventListener(type: string, fn: FakeEventListener): void
   dispatch(type: string, event?: Partial<Event>): void
@@ -740,5 +752,135 @@ describe("windowDriver", () => {
     controller.abort()
     expect(listeners.get("scroll")?.size ?? 0).toBe(0)
     expect(listeners.get("resize")?.size ?? 0).toBe(0)
+  })
+})
+
+describe("horizontalContainerDriver & horizontal DOM helpers", () => {
+  it("tracks scrollLeft, clientWidth, overflowX scroller resolution, and inline spacers", () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    const prevDocument = globalThis.document
+    const scroller = createFakeElement("div", { clientWidth: 400 })
+    const container = createFakeElement("div", { parentNode: scroller })
+
+    globalThis.getComputedStyle = ((el: Element) => {
+      if ((el as unknown) === scroller) return { overflowX: "auto", overflowY: "hidden" }
+      return { overflowX: "visible", overflowY: "visible" }
+    }) as typeof getComputedStyle
+    globalThis.document = {
+      createElement: (tag: string) => createFakeElement(tag),
+    } as unknown as Document
+
+    try {
+      expect(resolveHorizontalScroller(container as unknown as HTMLElement, "parent")).toBe(
+        scroller,
+      )
+
+      const layout = fixedLayout(100)
+      layout.setLength(200)
+      const onRange = vi.fn()
+      const driver = horizontalContainerDriver(container as unknown as HTMLElement, {
+        layout,
+        scroller: "parent",
+        overscan: 2,
+        onRange,
+      })
+
+      expect(driver.scroller).toBe(scroller)
+      expect(driver.start).toBe(0)
+      expect(driver.end).toBeGreaterThanOrEqual(6)
+
+      // Scroll horizontally to column 50 (5000px)
+      scroller.scrollLeft = 5000
+      scroller.dispatch("scroll")
+      expect(onRange).toHaveBeenCalled()
+      expect(driver.start).toBe(48)
+      expect(driver.end).toBeGreaterThanOrEqual(56)
+
+      // scrollToIndex updates scrollLeft
+      driver.scrollToIndex(120, { align: "start" })
+      expect(scroller.scrollLeft).toBe(12_000)
+      expect(driver.start).toBeLessThanOrEqual(120)
+      expect(driver.end).toBeGreaterThan(120)
+
+      const spacer = syncHorizontalSpacer(container as unknown as Element, undefined, 480)
+      expect(spacer.style.inlineSize).toBe("480px")
+      expect(spacer.style.flexShrink).toBe("0")
+      expect(spacer.getAttribute("aria-hidden")).toBe("true")
+
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+      globalThis.document = prevDocument
+    }
+  })
+})
+
+describe("scaledContainerDriver", () => {
+  it("stays 1:1 below maxScrollSize and scales coordinates accurately across 1,000,000 rows", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const onRange = vi.fn()
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      overscan: 4,
+      maxScrollSize: 10_000_000,
+      onRange,
+    })
+
+    // Below ceiling (1,000 rows = 36,000px): exact 1:1 behavior
+    driver.setLength(1_000)
+    expect(driver.total).toBe(36_000)
+    driver.scrollToIndex(500, { align: "start" })
+    expect(scroller.scrollTop).toBe(18_000)
+
+    // Above ceiling: 1,000,000 rows * 36px = 36,000,000px > 10,000,000px maxScrollSize
+    scroller.scrollTop = 0
+    driver.setLength(1_000_000)
+    expect(driver.total).toBe(10_000_000)
+    expect(driver.start).toBe(0)
+
+    const sumSegments = (persisted?: readonly number[]) =>
+      driver.segments(persisted).reduce((acc, seg) => {
+        if (seg.kind === "spacer") return acc + seg.size
+        let itemsHeight = 0
+        for (let i = seg.start; i < seg.end; i += 1) itemsHeight += layout.size(i)
+        return acc + itemsHeight
+      }, 0)
+
+    expect(sumSegments()).toBeCloseTo(10_000_000, 3)
+
+    // Scroll to midpoint of DOM scroll range (~5,000,000px) -> mounts around row 500,000
+    const maxDomScroll = 10_000_000 - 400
+    scroller.scrollTop = maxDomScroll / 2
+    scroller.dispatch("scroll")
+    expect(driver.start).toBeGreaterThan(499_900)
+    expect(driver.end).toBeLessThan(500_100)
+    expect(sumSegments()).toBeCloseTo(10_000_000, 3)
+
+    // Persisted outside-window rows preserve exact total DOM height
+    expect(sumSegments([10, 999_990])).toBeCloseTo(10_000_000, 3)
+
+    // Scroll to bottom -> reaches row 999,999 with zero trailing spacer
+    scroller.scrollTop = maxDomScroll
+    scroller.dispatch("scroll")
+    expect(driver.end).toBe(1_000_000)
+    const bottomSegs = driver.segments()
+    expect(bottomSegs[bottomSegs.length - 1]).toEqual({
+      kind: "items",
+      start: driver.start,
+      end: 1_000_000,
+    })
+    expect(sumSegments()).toBeCloseTo(10_000_000, 3)
+
+    // scrollToIndex(750_000) maps cleanly into scaled DOM scroll space and mounts row 750,000
+    driver.scrollToIndex(750_000, { align: "start" })
+    expect(scroller.scrollTop).toBeGreaterThan(7_400_000)
+    expect(scroller.scrollTop).toBeLessThan(7_600_000)
+    expect(driver.start).toBeLessThanOrEqual(750_000)
+    expect(driver.end).toBeGreaterThan(750_000)
+    expect(sumSegments()).toBeCloseTo(10_000_000, 3)
+
+    driver.destroy()
   })
 })

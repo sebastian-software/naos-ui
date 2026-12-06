@@ -45,28 +45,13 @@ crates/naos-core   (compiler)   -> lowers scaled, mode: "hybrid" | "searchable",
 
 ### Part 1: Axis Support & Tree-Shakeable Scaled Scrolling (`@naos-ui/virtual`)
 
-#### 1A. Horizontal Axis on `containerDriver()`
+#### 1A. Tree-Shakeable Horizontal Driver (`horizontalContainerDriver()`)
 
-Extend `NaosVirtualDriverOptions`:
+To keep the default vertical fixed-size bundle strictly `<= 3.00 kB` min+gz, horizontal scrolling is exported as a tree-shakeable pair alongside `containerDriver`:
 
-```ts
-export type NaosVirtualAxis = "vertical" | "horizontal"
-
-export type NaosVirtualDriverOptions = {
-  layout: NaosVirtualLayout
-  axis?: NaosVirtualAxis // defaults to "vertical"
-  scroller?: NaosVirtualScrollerTarget
-  overscan?: number
-  anchor?: NaosVirtualAnchor
-  signal?: AbortSignal
-  onRange: () => void
-}
-```
-
-When `axis === "horizontal"`:
-- Geometry reads `clientWidth`, `scrollLeft`, `scrollWidth`, and `getBoundingClientRect().left`.
-- `overflowX` is checked instead of `overflowY`.
-- `syncSpacer(element, size, axis)` writes `style.width = "${size}px"; style.flexShrink = "0"` (instead of `style.height`).
+- `horizontalContainerDriver(container, options)` — inline-axis container driver reading `clientWidth`, `scrollLeft`, `scrollWidth`, `overflowX`, and `getBoundingClientRect().left` (delegating to the shared axis-aware driver in `scaled-driver.ts`).
+- `resolveHorizontalScroller(container, target)` and `syncHorizontalSpacer(container, existing, size)` — inline-axis scrollport resolution and `inlineSize` / `flexShrink: "0"` spacer helper.
+- `scaledContainerDriver()` also accepts `axis?: "vertical" | "horizontal"`.
 
 #### 1B. Tree-Shakeable Scaled Scrolling (`scaledContainerDriver()`)
 

@@ -1,11 +1,20 @@
 export { containerDriver } from "./container-driver.js"
-export { resolveFocusedChild, resolveScroller, syncSpacer, watchPinnedFocusOut } from "./dom.js"
+export {
+  resolveFocusedChild,
+  resolveHorizontalScroller,
+  resolveScroller,
+  syncHorizontalSpacer,
+  syncSpacer,
+  watchPinnedFocusOut,
+} from "./dom.js"
 export { fixedLayout } from "./fixed-layout.js"
 export { measuredLayout } from "./measured-layout.js"
+export { horizontalContainerDriver, scaledContainerDriver } from "./scaled-driver.js"
 export { computeVirtualSegments } from "./segments.js"
 export { windowDriver } from "./window-driver.js"
 export type {
   NaosVirtualAnchor,
+  NaosVirtualAxis,
   NaosVirtualDriver,
   NaosVirtualDriverOptions,
   NaosVirtualFixedOptions,
@@ -14,6 +23,7 @@ export type {
   NaosVirtualMeasuredOptions,
   NaosVirtualPadding,
   NaosVirtualRowMeasurer,
+  NaosVirtualScaledDriverOptions,
   NaosVirtualScrollAlign,
   NaosVirtualScrollToOptions,
   NaosVirtualScrollerTarget,
