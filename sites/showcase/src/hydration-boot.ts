@@ -1,7 +1,20 @@
+import "kerameikos/tokens.css"
+import "kerameikos/font.css"
+import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
+import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
+
 // Zero-Naos-dependency boot harness for hydration.html.
 // At T=0ms, zero @naos-ui/* modules (router, runtime, or route components) have
 // been loaded. The user can inspect the native browser-parsed Declarative Shadow
 // DOM before clicking "Boot router & hydrate" to trigger dynamic import().
+
+const markImg = document.querySelector<HTMLImageElement>("[data-naos-mark]")
+if (markImg) markImg.src = markSmallUrl
+const favicon = document.createElement("link")
+favicon.rel = "icon"
+favicon.type = "image/svg+xml"
+favicon.href = markSmallOnDarkUrl
+document.head.append(favicon)
 
 type ChunkId = "overview" | "metrics" | "changelog"
 type ChunkStatus = "unloaded" | "prefetched" | "loaded"

@@ -22,7 +22,8 @@
     "@naos-ui/router": "workspace:^",
     "@naos-ui/runtime": "workspace:^",
     "@naos-ui/virtual": "workspace:^",
-    "@naos-ui/vite": "workspace:^"
+    "@naos-ui/vite": "workspace:^",
+    "kerameikos": "github:sebastian-software/kerameikos"
   },
   "devDependencies": {
     "@naos-ui/compiler": "workspace:^",

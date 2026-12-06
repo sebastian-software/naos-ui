@@ -2,7 +2,7 @@ export type ThemeKey = "slate" | "midnight" | "indigo" | "warm"
 export type FormEntry = { readonly key: string; readonly value: string }
 
 export const THEME_TOKENS: Record<ThemeKey, string> = {
-  slate: `--naos-accent: #0d7468;\n--naos-surface: #ffffff;\n--naos-border: #cbd5e1;\n--naos-radius: 8px;`,
+  slate: `--naos-accent: #866026;\n--naos-surface: #faf9f4;\n--naos-border: #ddd6c6;\n--naos-radius: 4px;`,
   midnight: `--naos-accent: #14b8a6;\n--naos-surface: #1e293b;\n--naos-border: #334155;\n--naos-radius: 8px;`,
   indigo: `--naos-accent: #4338ca;\n--naos-surface: #ffffff;\n--naos-border: #c7d2fe;\n--naos-radius: 10px;`,
   warm: `--naos-accent: #b45309;\n--naos-surface: #fffdf9;\n--naos-border: #d6ccc0;\n--naos-radius: 6px;`,

@@ -81,7 +81,7 @@ const html = `<!doctype html>
       <header class="showcase-header">
         <div class="showcase-brand-group">
           <a class="showcase-brand" rel="external" href="./">
-            <span class="showcase-brand-mark" aria-hidden="true">N</span>
+            <img class="showcase-brand-mark" data-naos-mark alt="" width="28" height="28" />
             <span class="showcase-brand-name">Naos</span>
             <span class="showcase-brand-sep" aria-hidden="true">/</span>
             <span class="showcase-brand-context">Showcase</span>

@@ -1,18 +1,9 @@
 import { useState } from "ardo/react"
-import {
-  Activity,
-  ArrowRight,
-  ArrowUpRight,
-  Blocks,
-  Box,
-  Check,
-  Copy,
-  Cpu,
-  Feather,
-  FileCode,
-  Layers,
-  PackageCheck,
-} from "lucide-react"
+import sebastianConsultingLogo from "kerameikos/brands/sebastian-consulting.svg"
+import sebastianSoftwareLogo from "kerameikos/brands/sebastian-software.svg"
+import markOnDarkUrl from "kerameikos/marks/naos/mark-on-dark.svg"
+import markUrl from "kerameikos/marks/naos/mark.svg"
+import { ArrowRight, ArrowUpRight, Check, Copy } from "lucide-react"
 import config from "virtual:ardo/config"
 
 function withBase(path: string): string {
@@ -22,10 +13,6 @@ function withBase(path: string): string {
 
 const INSTALL_COMMAND = "pnpm add @naos-ui/core @naos-ui/runtime"
 
-/**
- * One highlighted code token: a token class suffix (`tk-<cls>`) or null for
- * plain text. Hand-tokenized so the hero ships zero highlighting runtime.
- */
 type CodeToken = [cls: string | null, text: string]
 
 const counterCode: CodeToken[][] = [
@@ -134,17 +121,17 @@ const hostCode: CodeToken[][] = [
 
 const pipeline = [
   {
-    icon: FileCode,
+    num: "01",
     title: "Author",
     text: "Write typed PascalCase component functions with state(), computed(), and typed events — a strict, React-like TSX subset.",
   },
   {
-    icon: Cpu,
+    num: "02",
     title: "Compile",
     text: "The Rust/OXC compiler analyzes your TSX and generates native Custom Element modules. No virtual DOM anywhere in the output.",
   },
   {
-    icon: PackageCheck,
+    num: "03",
     title: "Ship",
     text: "Deliver real Custom Elements with Shadow DOM, slots, and Declarative Shadow DOM prerendering. Consumers share a small runtime kernel, not a framework.",
   },
@@ -152,62 +139,67 @@ const pipeline = [
 
 const features = [
   {
-    icon: Box,
     title: "Native Custom Elements",
-    text: "Shadow DOM, slots, part, CSS custom properties, form association. One tag that works wherever HTML works.",
+    text: "Shadow DOM, slots, part, CSS custom properties, and ElementInternals form association. One tag that works wherever HTML works.",
   },
   {
-    icon: Feather,
     title: "Small shared runtime",
     text: "A tree-shakeable kernel handles lifecycle, updates, styles, and DOM spreads. The complete internal kernel is about 6 kB gzip — not a framework runtime.",
   },
   {
-    icon: Activity,
     title: "Signals reactivity",
-    text: "state(), computed(), and effect() update exactly what changed. No re-render cycles, no reconciliation passes.",
+    text: "state(), computed(), and effect() update exactly what changed. No re-render cycles, no virtual-DOM diffing passes.",
   },
   {
-    icon: Cpu,
     title: "Rust-powered compiler",
     text: "A Rust/OXC core behind a thin TypeScript surface: fast parses, precise diagnostics, and a typed N-API boundary.",
   },
   {
-    icon: Layers,
     title: "Prerender & DSD",
-    text: "Static HTML with <template shadowrootmode> by default — markup that renders before JavaScript and hydrates on upgrade.",
+    text: "Static HTML with <template shadowrootmode> by default — markup that renders before JavaScript and hydrates in-place on upgrade.",
   },
   {
-    icon: Blocks,
     title: "Every stack welcome",
-    text: "React, Vue, Angular, CMS pages, plain HTML. Build a component once, consume it as a native element everywhere.",
+    text: "React, Vue, Angular, CMS pages, plain HTML. Author a component once, consume it as a native element everywhere.",
   },
 ]
 
 const showcaseApps = [
   {
     href: "showcase/",
+    kicker: "App 01 · Router & Data",
     name: "Relay — Issue Workspace",
     line: "Client-side @naos-ui/router with lazy routes and loaders, optimistic @naos-ui/data mutations with error rollback, FLIP sprint reordering, and a 10,000-row virtual backlog.",
   },
   {
     href: "showcase/?app=launchpad",
+    kicker: "App 02 · Forms & Tokens",
     name: "Launchpad — Native Form Studio",
     line: "12 Form-Associated Custom Elements inside one native <form> with live FormData inspection, <fieldset disabled>, native reset, and live --naos-* Shadow DOM themes.",
   },
   {
     href: "showcase/?app=pulse",
+    kicker: "App 03 · Streams & Virtual",
     name: "Pulse — Live Ops Console",
     line: "Streaming telemetry via subscriptionResource(), a 100,000-row virtualized log console with zero width shift, and a bottom-anchored incident chat with history prepend.",
   },
   {
     href: "showcase/hydration.html",
+    kicker: "App 04 · DSD & Splitting",
     name: "Hydration — DSD + Code Splitting",
     line: 'Interactive walkthrough of prerendered <template shadowrootmode="open"> HTML, #naos-snapshot cache hydration, in-place Custom Element upgrade, and on-demand route chunks.',
   },
   {
     href: "playground/",
+    kicker: "Browser Compiler",
     name: "Playground 2.0 — Live Studio",
     line: "Preview-first browser compiler with live theme and mobile toggles, an Events & FormData inspector, and optional compiled JS inspection.",
+  },
+  {
+    href: "reference/components/",
+    kicker: "Design-System Primitives",
+    name: "44 Native Primitives",
+    line: "Accessible dialog, select, combobox, date picker, tabs, slider, tags input, and more — all authored in Naos TSX with ElementInternals form support.",
   },
 ]
 
@@ -241,7 +233,7 @@ const comparisons = [
 
 function CodeLines({ lines }: { lines: CodeToken[][] }) {
   return (
-    <pre>
+    <pre className="kr-listing naos-listing-pre">
       <code>
         {lines.map((line, lineIndex) => (
           <span key={lineIndex} className="naos-code-line">
@@ -262,27 +254,20 @@ function CodeLines({ lines }: { lines: CodeToken[][] }) {
   )
 }
 
-function CodeWindow({
+function CodeSpecimen({
   file,
   lines,
   badge,
-  className,
 }: {
   file: string
   lines: CodeToken[][]
   badge?: string
-  className?: string
 }) {
   return (
-    <figure className={`naos-window ${className ?? ""}`}>
-      <figcaption className="naos-window-bar">
-        <span className="naos-window-dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span className="naos-window-file">{file}</span>
-        {badge === undefined ? null : <span className="naos-window-badge">{badge}</span>}
+    <figure className="naos-specimen">
+      <figcaption className="naos-specimen-bar">
+        <span className="naos-specimen-file">{file}</span>
+        {badge === undefined ? null : <span className="kr-badge kr-badge-accent">{badge}</span>}
       </figcaption>
       <CodeLines lines={lines} />
     </figure>
@@ -324,142 +309,148 @@ function InstallCommand() {
 
 export default function HomePage() {
   return (
-    <main className="naos-home">
-      <section className="naos-hero">
-        <div className="naos-container naos-hero-inner">
+    <main className="naos-home kr-page">
+      <section className="kr-band naos-hero">
+        <div className="kr-wrap naos-hero-inner">
           <div className="naos-hero-copy">
-            <p className="naos-pill">
-              <span className="naos-pill-dot" aria-hidden="true" />
-              v0.1 prerelease — Rust/OXC compiler
-            </p>
-            <h1>
+            <div className="naos-hero-mark-row">
+              <img
+                src={markUrl}
+                alt="Naos mark — a master builder setting a block into a wall"
+                className="naos-hero-mark kr-only-light"
+                width={72}
+                height={72}
+              />
+              <img
+                src={markOnDarkUrl}
+                alt="Naos mark — a master builder setting a block into a wall"
+                className="naos-hero-mark kr-only-dark"
+                width={72}
+                height={72}
+              />
+              <div>
+                <p className="kr-kicker">Naos · Rust/OXC Compiler</p>
+                <p className="kr-eyebrow">Uniform building blocks that fit any stack</p>
+              </div>
+            </div>
+
+            <h1 className="kr-display naos-hero-title">
               <span className="naos-nowrap">React-like</span> TSX in.
               <br />
-              <span className="naos-gradient-text">Native elements out.</span>
+              Native elements out.
             </h1>
-            <p className="naos-hero-lead">
+
+            <p className="kr-lede">
               Naos compiles typed component functions into platform-native Web Components — Shadow
-              DOM, slots, events, and static HTML when you prerender. No virtual DOM. A small shared
-              runtime kernel, not a framework runtime.
+              DOM, slots, ElementInternals forms, and Declarative Shadow DOM HTML when you
+              prerender. No virtual DOM. A small shared runtime kernel, not a framework runtime.
             </p>
+
             <div className="naos-hero-actions">
-              <a
-                className="naos-btn"
-                data-variant="primary"
-                href={withBase("guide/getting-started")}
-              >
+              <a className="kr-action" href={withBase("guide/getting-started")}>
                 Get started
-                <ArrowRight size={17} aria-hidden="true" />
+                <ArrowRight size={16} aria-hidden="true" />
               </a>
-              <a className="naos-btn" data-variant="secondary" href={withBase("showcase/")}>
+              <a className="kr-action kr-action-quiet" href={withBase("showcase/")}>
                 Explore showcase apps
               </a>
-              <a className="naos-btn" data-variant="secondary" href={withBase("playground/")}>
+              <a className="kr-action kr-action-quiet" href={withBase("playground/")}>
                 Playground
               </a>
-              <a
-                className="naos-btn"
-                data-variant="secondary"
-                href={withBase("reference/components/")}
-              >
-                Components
-              </a>
             </div>
+
             <InstallCommand />
-            <dl className="naos-hero-stats">
-              <div>
-                <dt>≈6 kB</dt>
+
+            <dl className="naos-hero-stats kr-grid">
+              <div className="naos-stat-cell">
+                <dt className="kr-nums">≈6 kB</dt>
                 <dd>gzip for the complete shared runtime kernel</dd>
               </div>
-              <div>
-                <dt>1×</dt>
+              <div className="naos-stat-cell">
+                <dt className="kr-nums">1×</dt>
                 <dd>authored — runs in every stack, or none</dd>
               </div>
-              <div>
-                <dt>100%</dt>
+              <div className="naos-stat-cell">
+                <dt className="kr-nums">100%</dt>
                 <dd>platform output: real Custom Elements</dd>
               </div>
             </dl>
           </div>
+
           <div className="naos-hero-code">
-            <CodeWindow file="counter.wc.tsx" lines={counterCode} />
-            <CodeWindow
-              file="index.html"
-              lines={hostCode}
-              badge="shared runtime"
-              className="naos-window-host"
-            />
+            <CodeSpecimen file="counter.wc.tsx" lines={counterCode} badge="TSX input" />
+            <CodeSpecimen file="index.html" lines={hostCode} badge="Native output" />
           </div>
         </div>
       </section>
 
-      <section className="naos-section naos-pipeline" aria-label="How Naos works">
-        <div className="naos-container">
-          <p className="naos-eyebrow">How it works</p>
-          <h2>From typed functions to platform code.</h2>
-          <ol className="naos-pipeline-grid">
-            {pipeline.map((step, index) => (
-              <li key={step.title} className="naos-step">
-                <span className="naos-step-index" aria-hidden="true">
-                  {index + 1}
-                </span>
-                <span className="naos-step-icon" aria-hidden="true">
-                  <step.icon size={22} />
-                </span>
+      <section className="kr-band kr-band-parchment" aria-label="How Naos works">
+        <div className="kr-wrap">
+          <header className="kr-band-header">
+            <p className="kr-kicker">How it works</p>
+            <h2 className="kr-headline">From typed functions to platform code.</h2>
+          </header>
+
+          <ol className="kr-grid kr-grid-columns naos-grid-3">
+            {pipeline.map((step) => (
+              <li key={step.title} className="naos-cell">
+                <span className="kr-kicker kr-nums">{step.num}</span>
                 <h3>{step.title}</h3>
                 <p>{step.text}</p>
               </li>
             ))}
           </ol>
-          <p className="naos-pipeline-more">
-            <a
-              className="naos-btn"
-              data-variant="secondary"
-              href={withBase("how-it-works/overview")}
-            >
+
+          <p className="naos-band-more">
+            <a className="kr-action kr-action-quiet" href={withBase("how-it-works/overview")}>
               See how Naos works, step by step
-              <ArrowRight size={17} aria-hidden="true" />
+              <ArrowRight size={16} aria-hidden="true" />
             </a>
           </p>
         </div>
       </section>
 
-      <section className="naos-section naos-compare" aria-label="Live Showcase Applications">
-        <div className="naos-container">
-          <p className="naos-eyebrow">Built with Naos</p>
-          <h2>Real applications, zero framework runtime.</h2>
-          <p className="naos-section-lead">
-            Explore three complete applications authored strictly in Naos Custom Elements — with a
-            toggleable X-Ray HUD to inspect live DOM counts, router state, and optimistic rollbacks.
-          </p>
-          <div className="naos-compare-grid">
+      <section className="kr-band" aria-label="Live Showcase Applications">
+        <div className="kr-wrap">
+          <header className="kr-band-header">
+            <p className="kr-kicker">Built with Naos</p>
+            <h2 className="kr-headline">Real applications, zero framework runtime.</h2>
+            <p className="kr-lede">
+              Explore complete applications authored strictly in Naos Custom Elements — with live
+              DOM diagnostics, Declarative Shadow DOM hydration, and route-level code splitting.
+            </p>
+          </header>
+
+          <div className="kr-grid kr-grid-columns naos-grid-3">
             {showcaseApps.map((app) => (
-              <a key={app.name} className="naos-compare-card" href={withBase(app.href)}>
-                <span className="naos-compare-head">
-                  <span className="naos-compare-name">{app.name}</span>
-                  <ArrowUpRight size={17} aria-hidden="true" />
+              <a key={app.name} className="naos-link-cell" href={withBase(app.href)}>
+                <span className="kr-eyebrow">{app.kicker}</span>
+                <span className="naos-link-head">
+                  <span className="naos-link-name">{app.name}</span>
+                  <ArrowUpRight size={16} aria-hidden="true" />
                 </span>
-                <span className="naos-compare-line">{app.line}</span>
+                <span className="naos-link-line">{app.line}</span>
               </a>
             ))}
           </div>
         </div>
       </section>
 
-      <section className="naos-section naos-features" aria-label="Why Naos">
-        <div className="naos-container">
-          <p className="naos-eyebrow">Why Naos</p>
-          <h2>The platform is the framework.</h2>
-          <p className="naos-section-lead">
-            Everything Naos generates is standard browser technology. Your components do not depend
-            on Naos being fashionable in five years — only on the web platform still existing.
-          </p>
-          <div className="naos-feature-grid">
+      <section className="kr-band kr-band-parchment" aria-label="Why Naos">
+        <div className="kr-wrap">
+          <header className="kr-band-header">
+            <p className="kr-kicker">Why Naos</p>
+            <h2 className="kr-headline">The platform is the framework.</h2>
+            <p className="kr-lede">
+              Everything Naos generates is standard browser technology. Your components do not
+              depend on Naos being fashionable in five years — only on the web platform still
+              existing.
+            </p>
+          </header>
+
+          <div className="kr-grid kr-grid-columns naos-grid-3">
             {features.map((feature) => (
-              <article key={feature.title} className="naos-feature">
-                <span className="naos-feature-icon" aria-hidden="true">
-                  <feature.icon size={22} />
-                </span>
+              <article key={feature.title} className="naos-cell">
                 <h3>{feature.title}</h3>
                 <p>{feature.text}</p>
               </article>
@@ -468,68 +459,95 @@ export default function HomePage() {
         </div>
       </section>
 
-      <section className="naos-section naos-compare" aria-label="How Naos compares to other tools">
-        <div className="naos-container">
-          <p className="naos-eyebrow">Where Naos fits</p>
-          <h2>Familiar words, a different core bet.</h2>
-          <p className="naos-section-lead">
-            Naos shares the "compiler-first, no virtual DOM" vocabulary of today's tools — but it
-            compiles to native Custom Elements, ships a small shared runtime rather than a framework
-            runtime, and updates with signals. Here is how that lands next to the tools you already
-            know.
-          </p>
-          <div className="naos-compare-grid">
+      <section className="kr-band" aria-label="How Naos compares to other tools">
+        <div className="kr-wrap">
+          <header className="kr-band-header">
+            <p className="kr-kicker">Where Naos fits</p>
+            <h2 className="kr-headline">Familiar words, a different core bet.</h2>
+            <p className="kr-lede">
+              Naos shares the &ldquo;compiler-first, no virtual DOM&rdquo; vocabulary of modern
+              tools — but it compiles to native Custom Elements, ships a small shared kernel rather
+              than a framework runtime, and updates with signals.
+            </p>
+          </header>
+
+          <div className="kr-grid kr-grid-columns naos-grid-3">
             {comparisons.map((item) => (
               <a
                 key={item.slug}
-                className="naos-compare-card"
+                className="naos-link-cell"
                 href={withBase(`comparisons/${item.slug}`)}
               >
-                <span className="naos-compare-head">
-                  <span className="naos-compare-name">{item.name}</span>
-                  <ArrowUpRight size={17} aria-hidden="true" />
+                <span className="naos-link-head">
+                  <span className="naos-link-name">{item.name}</span>
+                  <ArrowUpRight size={16} aria-hidden="true" />
                 </span>
-                <span className="naos-compare-line">{item.line}</span>
+                <span className="naos-link-line">{item.line}</span>
               </a>
             ))}
             <a
-              className="naos-compare-card"
-              data-variant="overview"
+              className="naos-link-cell naos-link-cell--wash"
               href={withBase("comparisons/overview")}
             >
-              <span className="naos-compare-head">
-                <span className="naos-compare-name">All comparisons</span>
-                <ArrowUpRight size={17} aria-hidden="true" />
+              <span className="naos-link-head">
+                <span className="naos-link-name">All comparisons</span>
+                <ArrowUpRight size={16} aria-hidden="true" />
               </span>
-              <span className="naos-compare-line">
-                Side-by-side tables and sourced claims — every statement backed by the other tool's
-                own documentation.
+              <span className="naos-link-line">
+                Side-by-side tables and sourced claims — every statement backed by the other
+                tool&apos;s own documentation.
               </span>
             </a>
           </div>
         </div>
       </section>
 
-      <section className="naos-cta" aria-label="Get started with Naos">
-        <div className="naos-container naos-cta-inner">
-          <h2>Build components that outlive the framework.</h2>
-          <p>
-            If a component should outlive the framework that renders it, author it once in Naos and
-            ship it as a native element — instead of rebuilding it for React, Vue, and Angular in
-            turn.
-          </p>
-          <div className="naos-cta-actions">
-            <a className="naos-btn" data-variant="inverse" href={withBase("guide/getting-started")}>
-              Get started
-              <ArrowRight size={17} aria-hidden="true" />
-            </a>
-            <a className="naos-btn" data-variant="ghost" href={withBase("showcase/")}>
-              Explore showcase apps
-            </a>
-            <a className="naos-btn" data-variant="ghost" href={withBase("comparisons/overview")}>
-              Read the comparisons
-            </a>
+      <section className="kr-band kr-dark naos-closing" aria-label="Get started with Naos">
+        <div className="kr-wrap naos-closing-inner">
+          <div className="naos-closing-copy">
+            <p className="kr-kicker">Start building</p>
+            <h2 className="kr-headline">Build components that outlive the framework.</h2>
+            <p className="kr-lede">
+              If a component should outlive the framework that renders it, author it once in Naos
+              and ship it as a native element — instead of rebuilding it for React, Vue, and Angular
+              in turn.
+            </p>
+            <div className="naos-hero-actions">
+              <a className="kr-action" href={withBase("guide/getting-started")}>
+                Get started
+                <ArrowRight size={16} aria-hidden="true" />
+              </a>
+              <a className="kr-action kr-action-quiet" href={withBase("showcase/")}>
+                Explore showcase apps
+              </a>
+              <a className="kr-action kr-action-quiet" href={withBase("comparisons/overview")}>
+                Read the comparisons
+              </a>
+            </div>
           </div>
+
+          <ul className="kr-workshop" aria-label="Sebastian Software">
+            <li>
+              <a className="kr-workshop-card kr-light" href="https://www.sebastian-software.com/">
+                <img
+                  className="kr-workshop-logo"
+                  src={sebastianSoftwareLogo}
+                  alt="Sebastian Software"
+                />
+                <span>Open-source developer tools and compilers from Mainz, Germany.</span>
+              </a>
+            </li>
+            <li>
+              <a className="kr-workshop-card kr-light" href="https://www.sebastian-consulting.com/">
+                <img
+                  className="kr-workshop-logo"
+                  src={sebastianConsultingLogo}
+                  alt="Sebastian Consulting"
+                />
+                <span>Frontend architecture, design systems, and Web Component engineering.</span>
+              </a>
+            </li>
+          </ul>
         </div>
       </section>
     </main>

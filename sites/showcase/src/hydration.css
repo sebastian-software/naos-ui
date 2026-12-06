@@ -110,7 +110,7 @@
 }
 
 .hyd-metric-value[data-tone="ok"] {
-  color: #0d7468;
+  color: var(--sc-accent, #866026);
 }
 
 .hyd-metric-value[data-tone="warn"] {

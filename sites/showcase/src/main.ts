@@ -1,3 +1,7 @@
+import "kerameikos/tokens.css"
+import "kerameikos/font.css"
+import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
+import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
 import "./showcase.css"
 import "./xray-hud.wc.tsx"
 import "./relay-board.wc.tsx"
@@ -11,6 +15,14 @@ import {
   setXrayRoute,
   subscribeXray,
 } from "./xray-store.ts"
+
+const markImg = document.querySelector<HTMLImageElement>("[data-naos-mark]")
+if (markImg) markImg.src = markSmallUrl
+const favicon = document.createElement("link")
+favicon.rel = "icon"
+favicon.type = "image/svg+xml"
+favicon.href = markSmallOnDarkUrl
+document.head.append(favicon)
 
 const basePath = import.meta.env.BASE_URL || "/"
 const outlet = document.querySelector("[data-showcase-outlet]")

@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "ardo": "^6.9.1",
+    "kerameikos": "github:sebastian-software/kerameikos",
     "lucide-react": "^1.14.0"
   },
   "devDependencies": {

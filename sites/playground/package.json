@@ -19,6 +19,7 @@
     "@codemirror/view": "^6.39.1",
     "@shikijs/langs": "^4.1.0",
     "@shikijs/themes": "^4.1.0",
+    "kerameikos": "github:sebastian-software/kerameikos",
     "shiki": "^4.1.0"
   },
   "devDependencies": {

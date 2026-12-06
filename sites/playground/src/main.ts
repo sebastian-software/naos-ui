@@ -1,3 +1,7 @@
+import "kerameikos/tokens.css"
+import "kerameikos/font.css"
+import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
+import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
 import { createEditor } from "./editor"
 import {
   categoryLabels,
@@ -7,6 +11,17 @@ import {
 } from "./examples"
 import { highlightGeneratedModule } from "./highlight"
 import { PlaygroundCompiler, type PlaygroundDiagnostic, mountPlaygroundModule } from "./compiler"
+
+// Attach official Naos brand mark & favicon from Kerameikos.
+const brandMark = document.getElementById("brand-mark")
+if (brandMark instanceof HTMLImageElement) {
+  brandMark.src = markSmallUrl
+}
+const favicon = document.createElement("link")
+favicon.rel = "icon"
+favicon.type = "image/svg+xml"
+favicon.href = markSmallOnDarkUrl
+document.head.append(favicon)
 
 function assetUrl(path: string): string {
   return new URL(`${import.meta.env.BASE_URL}${path}`, window.location.origin).href
