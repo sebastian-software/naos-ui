@@ -36,6 +36,7 @@ export type DataOptionState = {
 export type DataOptionViewConfig = {
   readonly list: HTMLElement
   readonly getOptionId: (value: string) => string
+  readonly getHighlightedValue: () => string | null
   readonly getState: (item: NaosCollectionItem) => DataOptionState
   readonly onNearEnd: (loadedCount: number) => void
 }
@@ -89,6 +90,7 @@ function renderDefaultOptionContent(node: HTMLDivElement, item: NaosCollectionIt
 export function createDataOptionView({
   list,
   getOptionId,
+  getHighlightedValue,
   getState,
   onNearEnd,
 }: DataOptionViewConfig) {
@@ -104,6 +106,7 @@ export function createDataOptionView({
   const slot = list.querySelector<HTMLSlotElement>('slot[name="item"]')
 
   let items: readonly NaosCollectionItem[] = []
+  let virtualIndices: Map<string, number> | undefined
   let renderItem: NaosRenderItem | undefined
   let virtual: boolean | NaosPrimitiveVirtualOptions | undefined
   let currentVirtualKey = "off"
@@ -278,7 +281,13 @@ export function createDataOptionView({
 
     if (driver) {
       driver.setLength(totalCount)
-      const segments = driver.segments()
+      const highlighted = getHighlightedValue()
+      const index = highlighted === null ? undefined : virtualIndices?.get(highlighted)
+      const active = index === undefined ? undefined : items[index]
+      // Keep the referenced option in the DOM without widening the visible window.
+      const segments = driver.segments(
+        index !== undefined && active && getState(active).highlighted ? [index] : undefined,
+      )
       const prevSpacerCount = spacerCount
       for (const segment of segments) {
         if (segment.kind === "spacer") {
@@ -364,12 +373,18 @@ export function createDataOptionView({
       if (destroyed) return
       if (next.items === undefined) {
         items = []
+        virtualIndices = undefined
         lastNotifiedEndCount = -1
         unmountDom()
         return
       }
       if (next.items.length !== items.length) {
         lastNotifiedEndCount = -1
+      }
+      if (!next.virtual) {
+        virtualIndices = undefined
+      } else if (!virtualIndices || items !== next.items) {
+        virtualIndices = new Map(next.items.map((item, index) => [item.value, index]))
       }
       items = next.items
       virtual = next.virtual
