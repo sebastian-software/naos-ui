@@ -169,6 +169,7 @@ export function bindOptions({
   const dataView = createDataOptionView({
     list,
     getOptionId: optionIdFor,
+    getHighlightedValue: () => navigation.get().highlighted,
     getState: (item) => {
       const checked = selected.includes(item.value)
       const blocked = disabled() || Boolean(item.disabled)
