@@ -2272,7 +2272,8 @@ impl<'a> CodeGenerator<'a> {
 
         let parent_svg = self.svg_children;
         let is_svg_element = parent_svg || tag_name == "svg";
-        self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
+        self.svg_children =
+            tag_name == "svg" || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             format!("{variable}.content")
         } else {
@@ -3749,7 +3750,8 @@ impl<'a> CodeGenerator<'a> {
         }
 
         let parent_svg = self.svg_children;
-        self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
+        self.svg_children =
+            tag_name == "svg" || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
@@ -5117,7 +5119,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         output.push('>');
         let parent_svg = self.svg_children;
-        let is_svg_element = parent_svg || tag_name == "svg";
+        let is_svg_element = parent_svg || tag_name.eq_ignore_ascii_case("svg");
         if !is_svg_element && tag_name.eq_ignore_ascii_case("plaintext") {
             return Err(unsupported_at(
                 "<plaintext> cannot be prerendered: it turns the rest of the document into text.",
@@ -5136,8 +5138,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             return Ok(output);
         }
         let parent_math = self.in_math;
-        self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
-        self.in_math = parent_math || tag_name == "math";
+        // The parser matches these names case-insensitively, so the
+        // namespace tracking does too.
+        self.svg_children = tag_name.eq_ignore_ascii_case("svg")
+            || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.in_math = parent_math || tag_name.eq_ignore_ascii_case("math");
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
@@ -7016,11 +7021,22 @@ enum TextOnlyKind {
     ForeignText,
 }
 
+/// Whether the children of an SVG element are parsed as HTML. These are the
+/// SVG HTML integration points of the HTML parser.
+fn is_svg_html_integration_point(tag_name: &str) -> bool {
+    matches!(
+        tag_name.to_ascii_lowercase().as_str(),
+        "foreignobject" | "desc" | "title"
+    )
+}
+
 fn text_only_element_kind(tag_name: &str, is_svg_element: bool) -> Option<TextOnlyKind> {
+    let tag_name = tag_name.to_ascii_lowercase();
     if is_svg_element {
-        return matches!(tag_name, "style" | "script").then_some(TextOnlyKind::ForeignText);
+        return matches!(tag_name.as_str(), "style" | "script")
+            .then_some(TextOnlyKind::ForeignText);
     }
-    match tag_name.to_ascii_lowercase().as_str() {
+    match tag_name.as_str() {
         "textarea" => Some(TextOnlyKind::Escaped("textarea")),
         "title" => Some(TextOnlyKind::Escaped("title")),
         "noscript" => Some(TextOnlyKind::Escaped("noscript")),

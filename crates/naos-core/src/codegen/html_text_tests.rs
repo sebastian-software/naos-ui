@@ -420,3 +420,75 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
         "{code}"
     );
 }
+
+#[test]
+fn dsd_foreign_content_tracking_should_ignore_tag_case() {
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <div>
+              <sVg><script type="application/json">{label}</script></sVg>
+              <mAth><style>{label}</style></mAth>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
+    assert!(!html.contains("<b>"), "{html}");
+    assert_eq!(
+        html.matches("&lt;b&gt;hello&lt;/b&gt;").count(),
+        2,
+        "{html}"
+    );
+}
+
+#[test]
+fn svg_html_integration_points_should_hold_html_on_both_sides() {
+    let source = r#"
+        export function A({ label = "Hi" }: { label?: string } = {}) {
+          return (
+            <svg viewBox="0 0 10 10">
+              <desc><textarea>{label}</textarea></desc>
+              <title>{label}</title>
+              <text>{label}</text>
+            </svg>
+          );
+        }
+    "#;
+    let html = render(source, None).template_html;
+    // <desc> and <title> children are parsed as HTML: the textarea holds one
+    // unmarked text node and the title text uses an HTML span marker.
+    assert!(
+        html.contains(r#"<textarea data-naos-node="node2">Hi</textarea>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<title data-naos-node="node3"><span style="display: contents" data-naos-text="text1">Hi</span></title>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<tspan data-naos-text="text2">Hi</tspan>"#),
+        "{html}"
+    );
+
+    let code = transform(source);
+    assert!(
+        code.contains(r#"const node2 = document.createElement("textarea");"#),
+        "{code}"
+    );
+    assert!(
+        code.contains("this.#text0 = this.#requiredHydrationChildText(this.#node2);"),
+        "{code}"
+    );
+
+    let plaintext = r#"
+        export function A() {
+          return <svg><desc><plaintext>x</plaintext></desc></svg>;
+        }
+    "#;
+    let error = render_declarative_shadow_dom_module(plaintext, "a.wc.tsx", &package(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("plaintext"), "{error}");
+}
