@@ -61,6 +61,8 @@ export function measuredLayout(
   let measuredCount = 0
   let measuredSum = 0
   let medianAdopted = false
+  /** Lets a bound measurer move its row indices along with a shifted `setLength`. */
+  let shiftRows: ((delta: number) => void) | undefined
 
   function updateHighestBit(): void {
     let bit = 1
@@ -171,6 +173,7 @@ export function measuredLayout(
 
     count = nextCount
     rebuildTree()
+    if (shift) shiftRows?.(nextCount - prevCount)
     return shift ? total() - prevTotal : 0
   }
 
@@ -198,8 +201,9 @@ export function measuredLayout(
 
   /** Forgets the measured size at `index` so it falls back to the estimate. */
   function clearSize(index: number): void {
+    if (index < 0 || index >= count) return
     const raw = sizes[index]!
-    if (index >= count || raw === UNMEASURED) return
+    if (raw === UNMEASURED) return
     measuredCount -= 1
     measuredSum -= raw
     sizes[index] = UNMEASURED
@@ -324,6 +328,16 @@ export function measuredLayout(
       if (destroyed) return
       deferringJump = true
       bumpScrollEndFallback()
+    }
+
+    // Sizes moved with the shift; keep observed rows on the same items.
+    shiftRows = (delta) => {
+      elementAt.clear()
+      for (const element of observed) {
+        const index = indexByElement.get(element)! + delta
+        indexByElement.set(element, index)
+        elementAt.set(index, element)
+      }
     }
 
     target.addEventListener("scrollend", finishDeferral, { passive: true })
@@ -452,7 +466,8 @@ export function measuredLayout(
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }
         // A smooth scroll is still at its start; remember where it is headed.
-        alignAt = (smooth && hooks.targetOffsetForIndex(index, align)) || hooks.getScrollOffset()
+        const smoothTarget = smooth ? hooks.targetOffsetForIndex(index, align) : null
+        alignAt = smoothTarget ?? hooks.getScrollOffset()
         if (smooth) {
           deferringJump = true
           bumpScrollEndFallback()
@@ -474,6 +489,7 @@ export function measuredLayout(
         }
         observed.clear()
         elementAt.clear()
+        shiftRows = undefined
         ro?.disconnect()
       },
     }

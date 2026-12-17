@@ -237,20 +237,30 @@ function createFakeElement(
 }
 
 function installFakeResizeObserver() {
-  const callbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
+  type Record = { cb: (entries: ResizeObserverEntry[]) => void; targets: Set<unknown> }
+  const observers: Record[] = []
   const prevRO = globalThis.ResizeObserver
   globalThis.ResizeObserver = class {
+    #record: Record
     constructor(cb: (entries: ResizeObserverEntry[]) => void) {
-      callbacks.push(cb)
+      this.#record = { cb, targets: new Set() }
+      observers.push(this.#record)
     }
-    observe() {}
-    unobserve() {}
-    disconnect() {}
+    observe(target: unknown) {
+      this.#record.targets.add(target)
+    }
+    unobserve(target: unknown) {
+      this.#record.targets.delete(target)
+    }
+    disconnect() {
+      this.#record.targets.clear()
+    }
   } as unknown as typeof ResizeObserver
   return {
-    /** Delivers one batch to the first observer created (the row measurer). */
+    /** Delivers one batch to the observer watching the first target (a row measurer). */
     measure(pairs: ReadonlyArray<readonly [FakeElement, number]>) {
-      callbacks[0]!(
+      const observer = observers.find((o) => o.targets.has(pairs[0]![0]))!
+      observer.cb(
         pairs.map(
           ([target, px]) =>
             ({
@@ -356,11 +366,16 @@ describe("containerDriver & DOM helpers", () => {
 
     const overflow = new Map<unknown, string>()
     const overflowX = new Map<unknown, string>()
+    const contain = new Map<unknown, string>()
     const prevGetComputedStyle = globalThis.getComputedStyle
     globalThis.getComputedStyle = ((el: unknown) => {
       const x = overflowX.get(el) ?? "visible"
       const y = overflow.get(el) ?? "visible"
-      return { overflowY: y, overflow: x === y ? y : `${x} ${y}` }
+      return {
+        overflowY: y,
+        overflow: x === y ? y : `${x} ${y}`,
+        contain: contain.get(el) ?? "none",
+      }
     }) as typeof getComputedStyle
     try {
       // Nothing scrolls: the list shadow root's parent is not an element, so the
@@ -377,6 +392,14 @@ describe("containerDriver & DOM helpers", () => {
       overflowX.set(html, "clip")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
       overflowX.delete(html)
+      // Layout or paint containment on either element stops the propagation too.
+      contain.set(body, "paint")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+      contain.delete(body)
+      contain.set(html, "content")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+      contain.delete(html)
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
       overflow.set(html, "hidden")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
     } finally {
@@ -843,6 +866,45 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
     }
   })
 
+  it("keeps measured sizes on their rows across a shifted prepend (#346)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(36)
+      layout.setLength(100)
+      const scroller = createFakeElement("ul", { clientHeight: 320 })
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange: () => {},
+      })
+      const rows = Array.from({ length: 20 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, i)
+        return row
+      })
+      ro.measure(rows.map((row, i) => [row, 30 + i]))
+      const totalBefore = layout.total()
+      const estimate = layout.size(50)
+
+      // Five items prepended with `shiftNext()`: every row moves down by five.
+      // The first five rows leave the window; the rest are re-observed.
+      driver.setLength(105, true)
+      rows.slice(0, 5).forEach((row) => driver.unobserveRow(row as unknown as Element))
+      rows.slice(5).forEach((row, i) => driver.observeRow(row as unknown as Element, i + 10))
+
+      // The unmounted rows' sizes stay in the cache at their shifted indices.
+      expect(rows.map((_, i) => layout.size(i + 5))).toEqual(rows.map((_, i) => 30 + i))
+      expect(layout.total()).toBe(totalBefore + 5 * estimate)
+
+      // A row measured after the shift lands on its new index.
+      ro.measure([[rows[5]!, 80]])
+      expect(layout.size(10)).toBe(80)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
   it("drops the pending target when the user interrupts a smooth scrollToIndex (#342)", () => {
     const ro = installFakeResizeObserver()
     try {
@@ -876,6 +938,14 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       driver.observeRow(other as unknown as Element, 245)
       ro.measure([[other, 36]])
       expect(scroller.scrollTop).toBe(8700)
+
+      // A smooth scroll toward offset 0 that the user stops right away.
+      scroller.scrollTop = 1800
+      scroller.dispatch("scroll")
+      driver.scrollToIndex(0, { align: "start", behavior: "smooth" })
+      scroller.dispatch("scrollend")
+      ro.measure([[other, 40]])
+      expect(scroller.scrollTop).toBe(1800)
 
       driver.destroy()
     } finally {
@@ -923,7 +993,31 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       chat.setLength(100)
       await Promise.resolve()
       expect(html.scrollTop).toBe(100 * 40 - 600)
+      // Reading the content after the list unpins it; later updates leave the reader there.
+      html.scrollTop = 5000
+      win.dispatch("scroll")
+      chat.setLength(100)
+      chat.setLength(101)
+      await Promise.resolve()
+      expect(html.scrollTop).toBe(5000)
       chat.destroy()
+
+      // scaledContainerDriver behaves the same while scaling is inactive.
+      html.scrollTop = 5000
+      const scaledLayout = measuredLayout(36)
+      scaledLayout.setLength(100)
+      const scaled = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout: scaledLayout,
+        scroller: html as unknown as HTMLElement,
+        onRange: () => {},
+      })
+      const scaledLast = createFakeElement("li")
+      scaled.observeRow(scaledLast as unknown as Element, 99)
+      ro.measure([[scaledLast, 46]])
+      expect(html.scrollTop).toBe(5010)
+      scaled.scrollToIndex(99, { align: "start" })
+      expect(html.scrollTop).toBe(99 * 36)
+      scaled.destroy()
     } finally {
       ro.restore()
     }

@@ -120,7 +120,8 @@ export function scaledContainerDriver(
   function logicalToDom(logicalScrollPos: number): number {
     const clampedLogical = Math.max(0, logicalScrollPos)
     const domMax = maxDomScroll()
-    if (!isScaled()) return Math.max(0, Math.min(domMax, clampedLogical))
+    // Unscaled on the document, content after the list is still reachable.
+    if (!isScaled()) return isRoot ? clampedLogical : Math.min(domMax, clampedLogical)
     const logicalMax = maxLogicalScroll()
     if (logicalMax <= 0 || domMax <= 0) return 0
     return Math.max(0, Math.min(domMax, (clampedLogical / logicalMax) * domMax))
@@ -216,6 +217,12 @@ export function scaledContainerDriver(
       : Math.max(0, layoutMax)
   }
 
+  /** Within the pin threshold of the list end (on the document, from either side). */
+  function isAtEnd(pos: number): boolean {
+    const end = maxScroll(!isRoot)
+    return pos >= end - PIN_END_THRESHOLD_PX && (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
+  }
+
   function applyPendingScroll(): void {
     const target = pendingScroll
     pendingScroll = null
@@ -253,7 +260,7 @@ export function scaledContainerDriver(
     else if (itemEnd > currentLogical + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    return Math.max(0, Math.min(maxLogicalScroll(), target))
+    return Math.max(0, Math.min(isRoot && !isScaled() ? target : maxLogicalScroll(), target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
@@ -289,7 +296,7 @@ export function scaledContainerDriver(
       lastScroll = current
     }
     if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = current >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
+      pinnedToEnd = isAtEnd(current)
     }
     measurer?.onScroll()
     syncRange(true)
@@ -374,7 +381,7 @@ export function scaledContainerDriver(
       }
       lastScroll = applied || next
       if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = lastScroll >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
+        pinnedToEnd = isAtEnd(lastScroll)
       }
       syncRange(true, true)
     }

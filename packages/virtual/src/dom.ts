@@ -1,6 +1,7 @@
 import type { NaosVirtualScrollerTarget } from "./types.js"
 
 const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/
+const CONTAINS_OVERFLOW = /layout|paint|content|strict/
 
 function composedParent(node: Node): Node | null {
   const parent = node.parentNode
@@ -33,8 +34,15 @@ export function resolveScroller(
       typeof getComputedStyle === "function" &&
       SCROLLABLE_OVERFLOW.test(getComputedStyle(node as Element).overflowY) &&
       // `<body>` overflow propagates to the viewport unless the root sets its own
-      // overflow on either axis; then `<body>` scrolls itself.
-      !(node === doc?.body && getComputedStyle(root!).overflow === "visible")
+      // overflow on either axis or either element has layout/paint containment;
+      // then `<body>` scrolls itself.
+      !(
+        node === doc?.body &&
+        getComputedStyle(root!).overflow === "visible" &&
+        !CONTAINS_OVERFLOW.test(
+          getComputedStyle(root!).contain + getComputedStyle(node as Element).contain,
+        )
+      )
     ) {
       return node as HTMLElement
     }

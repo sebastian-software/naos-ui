@@ -142,6 +142,12 @@ export function containerDriver(
       : Math.max(0, layoutMax)
   }
 
+  /** Within the pin threshold of the list end (on the document, from either side). */
+  function isAtEnd(top: number): boolean {
+    const end = maxScroll(!isRoot)
+    return top >= end - PIN_END_THRESHOLD_PX && (!isRoot || top <= end + PIN_END_THRESHOLD_PX)
+  }
+
   function applyPendingScroll(): void {
     const target = pendingScrollTop
     pendingScrollTop = null
@@ -215,7 +221,7 @@ export function containerDriver(
       lastScrollTop = currentTop
     }
     if (anchor === "end" && viewportSize > 0 && pendingScrollTop !== Infinity) {
-      pinnedToEnd = currentTop >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
+      pinnedToEnd = isAtEnd(currentTop)
     }
     measurer?.onScroll()
     syncRange(true)
@@ -290,7 +296,7 @@ export function containerDriver(
     if (behavior !== "smooth") {
       lastScrollTop = scroller.scrollTop || nextTop
       if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = lastScrollTop >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
+        pinnedToEnd = isAtEnd(lastScrollTop)
       }
       syncRange(true)
     }
