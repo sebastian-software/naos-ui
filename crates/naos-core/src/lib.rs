@@ -4780,6 +4780,45 @@ export function BadMaxSize() {
     }
 
     #[test]
+    fn effect_dependencies_should_be_read_from_the_callback_body() {
+        // Analyzing the whole arrow put its locals in a function scope, which
+        // hid reads through local aliases and leaked loop bindings past the
+        // loop. Both effects must rerun when `n` changes.
+        let source = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Deps() {
+              const n = state(0);
+              const rows = state([1]);
+              effect(() => {
+                const read = n;
+                console.log(read());
+              });
+              effect(() => {
+                for (const n of rows()) {
+                  void n;
+                }
+                console.log(n());
+              });
+              return <span>{n()}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "deps.wc.tsx");
+
+        assert!(
+            code.contains("    __naosRunEffect(this[__naosKernel], 0, null, null, () => {"),
+            "an effect reading through a local alias must rerun conservatively:\n{code}"
+        );
+        assert!(
+            code.contains(
+                "    if (__naosDirty_n || __naosDirty_rows) __naosRunEffect(this[__naosKernel], 1, null, null, () => {"
+            ),
+            "the second effect must track `n` after the loop:\n{code}"
+        );
+    }
+
+    #[test]
     fn callback_helpers_should_reject_non_arrow_callbacks() {
         // Regression for #311: function callbacks whose body contains a nested
         // arrow used to slip through and emit a broken module.

@@ -2000,7 +2000,7 @@ impl<'a> CodeGenerator<'a> {
             .module
             .effects
             .iter()
-            .map(|effect| self.dependencies_for_expression(&effect.callback))
+            .map(|effect| self.dependencies_for_expression(callback_body_source(&effect.callback)))
             .collect::<Vec<_>>();
         // Dirty checks are evaluated once per flush into locals; an effect
         // whose sources are clean costs one branch and allocates nothing.
@@ -6951,6 +6951,32 @@ fn normalize_jsx_text(value: &str) -> String {
         .map(|_| " ")
         .unwrap_or("");
     format!("{prefix}{collapsed}{suffix}")
+}
+
+/// Returns the body of an authored callback arrow for dependency analysis:
+/// the returned expression, or the statements inside the braces.
+///
+/// The body is analyzed as top-level statements, not inside the arrow's own
+/// scope: the dependency visitor treats function-scope locals as shadowing,
+/// which would hide reads through local aliases (`const read = n; read()`) or
+/// leak loop bindings past their loop. Falls back to the whole callback.
+fn callback_body_source(callback: &str) -> &str {
+    let allocator = Allocator::default();
+    let Ok(parsed) = Parser::new(&allocator, callback, SourceType::tsx()).parse_expression() else {
+        return callback;
+    };
+    let Expression::ArrowFunctionExpression(arrow) = parsed.without_parentheses() else {
+        return callback;
+    };
+    if let Some(expression) = arrow.get_expression() {
+        let span = expression.span();
+        return &callback[span.start as usize..span.end as usize];
+    }
+    let span = arrow.body.span;
+    let body = &callback[span.start as usize..span.end as usize];
+    body.strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+        .unwrap_or(body)
 }
 
 fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
