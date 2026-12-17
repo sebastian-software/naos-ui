@@ -71,6 +71,7 @@ export function Teardown() {
     throw new Error("connected boom")
   })
   onConnected(() => record("connected second"))
+  onConnected(() => record("connected third"))
   onDisconnected(() => {
     throw new Error("disconnected boom")
   })
@@ -163,6 +164,8 @@ describe("compiled component lifecycle edge cases", () => {
       items: string[]
       label: string
     }
+    // The markup attribute is older than the property write, which wins.
+    element.setAttribute("label", "markup")
     document.body.append(element)
     element.items = ["a", "b"]
     element.label = "early"
@@ -172,6 +175,7 @@ describe("compiled component lifecycle edge cases", () => {
     expect(Object.keys(element)).toEqual([])
     expect(element.shadowRoot!.textContent).toBe("early:2")
     expect(element.label).toBe("early")
+    expect(element.getAttribute("label")).toBe("early")
 
     element.items = ["a", "b", "c"]
     element.label = "late"
@@ -197,12 +201,13 @@ describe("compiled component lifecycle edge cases", () => {
     expect(view.element.shadowRoot!.textContent).toBe("rendered")
 
     // A throwing callback does not skip the next callback of the same kind.
-    expect(log).toEqual(["connected false", "connected second"])
+    // An expression-bodied callback does not end the generated method either.
+    expect(log).toEqual(["connected false", "connected second", "connected third"])
     view.element.remove()
-    expect(log.slice(2)).toEqual(["disconnected second", "cleanup B"])
+    expect(log.slice(3)).toEqual(["disconnected second", "cleanup B"])
 
     document.body.append(view.element)
-    expect(log.slice(4)).toEqual(["connected false", "connected second"])
+    expect(log.slice(5)).toEqual(["connected false", "connected second", "connected third"])
     // connected, cleanup, disconnected, connected
     expect(reporter).toHaveBeenCalledTimes(4)
   })

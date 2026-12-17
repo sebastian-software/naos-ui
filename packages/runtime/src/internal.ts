@@ -165,6 +165,13 @@ export type Kernel = {
   /** Controllers of listener invocations whose handler takes the invocation signal. */
   eventAbortControllers: Set<AbortController> | null
   effectsConnected: boolean
+  /**
+   * Counts connects and disconnects, so an effect pass or a teardown can tell
+   * that user code moved the host while it ran.
+   */
+  connection: number
+  /** The `connection` of the effect pass that is running. */
+  effectPass?: number
   effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
@@ -242,6 +249,7 @@ export function createKernel(
     queuedHostTasks: null,
     eventAbortControllers: null,
     effectsConnected: false,
+    connection: 0,
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
@@ -340,7 +348,15 @@ export function attrChanged(
   oldValue: string | null,
   newValue: string | null,
 ): void {
-  if (oldValue === newValue || kernel.element === reflectingElement) return
+  // A reaction queued before the attribute changed again is stale, such as the
+  // upgrade's initial one after an adopted pre-upgrade prop reflected.
+  if (
+    oldValue === newValue ||
+    kernel.element === reflectingElement ||
+    newValue !== kernel.element.getAttribute(name)
+  ) {
+    return
+  }
 
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
@@ -434,6 +450,7 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
+  kernel.connection += 1
   // The previous connection's aborted signal; this one creates its own on request.
   if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
   if (!kernel.mounted) {
@@ -467,9 +484,12 @@ export function registerFormEnhancement(kernel: Kernel, enhance: () => () => voi
 
 /** Releases lifecycle-scoped work while preserving DOM for a later reconnect. */
 export function disconnect(kernel: Kernel): void {
+  const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
   runCallback(kernel, kernel.spec.disconnected)
+  // The callback reconnected the host; that connection owns its state now.
+  if (kernel.connection !== connection) return
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
   // Effect cleanups and code running while disconnected observe an aborted
   // `host().signal`; the next connection replaces it.
@@ -477,11 +497,14 @@ export function disconnect(kernel: Kernel): void {
   if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
     abortHostUpdateScope(kernel)
   }
-  if (kernel.effectCleanups) cleanupEffects(kernel)
+  if (kernel.effectCleanups) cleanupEffects(kernel, connection)
 }
 
 /** Runs a generated lifecycle callback, reporting instead of propagating its error. */
-function runCallback(kernel: Kernel, callback: ((kernel: Kernel) => void) | undefined): void {
+export function runCallback(
+  kernel: Kernel,
+  callback: ((kernel: Kernel) => void) | undefined,
+): void {
   try {
     callback?.(kernel)
   } catch (error) {
@@ -552,7 +575,13 @@ export function flush(kernel: Kernel): void {
     runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
     if (kernel.effectsConnected) {
-      kernel.spec.effects?.(kernel, dirty)
+      const outerPass = kernel.effectPass
+      kernel.effectPass = kernel.connection
+      try {
+        kernel.spec.effects?.(kernel, dirty)
+      } finally {
+        kernel.effectPass = outerPass
+      }
     }
   } catch (error) {
     flushError = error
@@ -728,10 +757,11 @@ export function runEffect(
   dependencies: readonly string[] | null,
   body: () => Cleanup,
 ): void {
-  if (!kernel.effectsConnected || !shouldUpdate(dependencies, dirty)) return
+  const pass = kernel.effectPass ?? kernel.connection
+  if (isStalePass(kernel, pass) || !shouldUpdate(dependencies, dirty)) return
   if (kernel.effectCleanups) cleanupEffect(kernel, index)
-  // The previous cleanup may have disconnected the host.
-  if (!kernel.effectsConnected) return
+  // The previous cleanup may have disconnected or moved the host.
+  if (isStalePass(kernel, pass)) return
   let cleanup: Cleanup
   try {
     cleanup = body()
@@ -741,14 +771,18 @@ export function runEffect(
   }
   if (typeof cleanup !== "function") return
   const cleanups = (kernel.effectCleanups ??= [])
-  // The effect disconnected its host after the disconnect cleaned up, or a
-  // nested pass (such as a reconnect) already ran this effect again: this
-  // run is stale, so release it instead of replacing the newer cleanup.
-  if (!kernel.effectsConnected || cleanups[index] !== undefined) {
+  // The effect disconnected or moved its host, or a nested pass already ran
+  // it again: release this run instead of keeping or replacing a cleanup.
+  if (isStalePass(kernel, pass) || cleanups[index] !== undefined) {
     runCallback(kernel, () => cleanup())
   } else {
     cleanups[index] = cleanup
   }
+}
+
+/** True when the host disconnected or reconnected since the effect pass began. */
+function isStalePass(kernel: Kernel, pass: number): boolean {
+  return !kernel.effectsConnected || kernel.connection !== pass
 }
 
 /** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
@@ -1550,10 +1584,11 @@ function abortEventHandlers(kernel: Kernel): void {
   for (const controller of Array.from(controllers)) controller.abort(reason)
 }
 
-function cleanupEffects(kernel: Kernel): void {
+function cleanupEffects(kernel: Kernel, connection: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
-  for (let index = 0; index < cleanups.length; index += 1) {
+  // Stops if a cleanup reconnected the host; its new effects own the slots.
+  for (let index = 0; index < cleanups.length && kernel.connection === connection; index += 1) {
     cleanupEffect(kernel, index)
   }
 }

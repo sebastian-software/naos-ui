@@ -245,7 +245,12 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(4)
     expect(instance.getAttribute("count")).toBe("4")
 
+    instance.setAttribute("count", "6")
     attrChanged(instanceKernel, "count", "4", "6")
+    expect(instanceKernel.props.count).toBe(6)
+
+    // A reaction queued before the attribute changed again is ignored.
+    attrChanged(instanceKernel, "count", "6", "9")
     expect(instanceKernel.props.count).toBe(6)
   })
 
@@ -978,6 +983,81 @@ describe("shared runtime kernel", () => {
     disconnect(instanceKernel)
     // Every run is cleaned up exactly once; the stale outer run right away.
     expect(calls).toEqual(["run 1", "cleanup 1", "run 2", "run 3", "cleanup 2", "cleanup 3"])
+  })
+
+  it("stops a stale effect pass after an effect reconnects its host", () => {
+    const calls: string[] = []
+    let move = false
+    let pass = 0
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        const current = ++pass
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push(`A${current}`)
+          if (move) {
+            move = false
+            disconnect(owner)
+            connect(owner)
+          }
+          // The reconnect's nested run returns no cleanup.
+          if (current !== 3) return () => calls.push(`cleanup A${current}`)
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push(`B${current}`)
+          return () => calls.push(`cleanup B${current}`)
+        })
+      },
+    })
+    connect(instanceKernel)
+    calls.length = 0
+    move = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    // Pass 2 reconnects; pass 3 is the reconnect's. Pass 2 runs nothing after
+    // A and releases A's stale cleanup, and pass 3's B cleanup survives.
+    expect(calls).toEqual(["cleanup A1", "A2", "cleanup B1", "A3", "B3", "cleanup A2"])
+    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+
+    calls.length = 0
+    disconnect(instanceKernel)
+    expect(calls).toEqual(["cleanup B3"])
+  })
+
+  it("keeps a connection made from a disconnected callback or a cleanup", () => {
+    const calls: string[] = []
+    let reconnectFrom = ""
+    const instanceKernel: Kernel = kernel({
+      disconnected: () => {
+        if (reconnectFrom !== "callback") return
+        reconnectFrom = ""
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => () => {
+          calls.push("cleanup A")
+          if (reconnectFrom !== "cleanup") return
+          reconnectFrom = ""
+          connect(owner)
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push("B")
+          return () => calls.push("cleanup B")
+        })
+      },
+    })
+    connect(instanceKernel)
+
+    for (const source of ["callback", "cleanup"]) {
+      calls.length = 0
+      reconnectFrom = source
+      disconnect(instanceKernel)
+      expect(instanceKernel.effectsConnected).toBe(true)
+      expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+      expect(calls.at(-1)).toBe("B")
+      expect(instanceKernel.effectCleanups?.every((cleanup) => typeof cleanup === "function")).toBe(
+        true,
+      )
+    }
   })
 
   it("finishes disconnecting when a lifecycle callback or an effect cleanup throws", () => {
