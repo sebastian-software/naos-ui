@@ -326,6 +326,7 @@ const ROUTER_EVENT_NAMES = new Set<string>([
 
 const MAX_REDIRECTS = 10
 const VIEWPORT_PREFETCH_SELECTOR = 'a[data-naos-prefetch="viewport"]'
+const SHADOW_ROOT_EVENTS = ["submit", "pointerover", "focusin"] as const
 const SCROLL_STATE_KEY = "__naosScrollKey"
 const DEFAULT_PREFETCH_TTL = 30_000
 
@@ -395,8 +396,10 @@ export class NaosRouter<
   #snapshotCache: NaosSnapshotCache | undefined
   #onSnapshotMismatch: ((reason: NaosSnapshotMismatchReason) => void) | undefined
   #hydrating = false
-  /** Open shadow roots that already carry the router's `submit` listener. */
-  #submitShadowRoots = new WeakSet<ShadowRoot>()
+  /** Open shadow roots inside the link root that carry the router's listeners. */
+  #shadowRoots = new Set<ShadowRoot>()
+  /** Events already handled, so a shadow root and the link root never both act. */
+  #handledEvents = new WeakSet<Event>()
 
   constructor(options: InternalRouterOptions<Routes>) {
     super()
@@ -451,6 +454,7 @@ export class NaosRouter<
     this.#linkRoot?.removeEventListener("pointerover", this.#onPointerOver)
     this.#linkRoot?.removeEventListener("focusin", this.#onFocusIn)
     this.#platform.removeEventListener("popstate", this.#onPopState)
+    for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
@@ -659,7 +663,7 @@ export class NaosRouter<
   }
 
   #onClick = (event: Event): void => {
-    this.#listenToShadowSubmits(shadowRootsOnPath(event, this.#linkRoot))
+    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     if (event.defaultPrevented || !isPlainLeftClick(event)) return
     const anchor = findEventAnchor(event)
     if (!anchor || !isRoutableAnchor(anchor)) return
@@ -670,7 +674,12 @@ export class NaosRouter<
       return
     }
 
-    if (url.pathname === currentUrl.pathname && url.search === currentUrl.search && url.hash) {
+    // `href="#"` has an empty `hash` but is still a fragment navigation.
+    if (
+      url.pathname === currentUrl.pathname &&
+      url.search === currentUrl.search &&
+      (url.hash || url.href.endsWith("#"))
+    ) {
       return
     }
 
@@ -681,7 +690,7 @@ export class NaosRouter<
   }
 
   #onSubmit = (event: Event): void => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || !this.#claimEvent(event)) return
     const form = event.target instanceof HTMLFormElement ? event.target : null
     if (!form?.hasAttribute("data-naos-action")) return
 
@@ -726,30 +735,65 @@ export class NaosRouter<
     })
   }
 
-  // `submit` is not composed, so forms inside shadow roots never reach the
-  // link root. Composed events (click, focus, hover) that precede any user
-  // submission reveal the open shadow roots on their way up; the router
-  // listens for `submit` on each of those roots as well.
-  #onShadowSubmit = (event: Event): void => {
-    if (this.#started) this.#onSubmit(event)
+  #claimEvent(event: Event): boolean {
+    if (this.#handledEvents.has(event)) return false
+    this.#handledEvents.add(event)
+    return true
   }
 
-  #listenToShadowSubmits(roots: readonly ShadowRoot[]): void {
+  // Some events never reach the link root from inside a shadow root: `submit`
+  // is not composed, and pointerover/focusin between two elements of the same
+  // shadow tree stop at its root (target and relatedTarget retarget to the
+  // same host). Composed events on their way up, plus a scan at every commit,
+  // reveal the open shadow roots; the router listens on each of them too.
+  #onShadowRootEvent = (event: Event): void => {
+    const root = event.currentTarget
+    if (!this.#started || !isShadowRoot(root)) return
+    // A host moved out of the link root is no longer the router's business.
+    if (!this.#isInsideLinkRoot(root.host)) {
+      this.#unwatchShadowRoot(root)
+      return
+    }
+    if (event.type === "submit") this.#onSubmit(event)
+    else if (event.type === "pointerover") this.#onPointerOver(event)
+    else if (event.type === "focusin") this.#onFocusIn(event)
+  }
+
+  #watchShadowRoots(roots: readonly ShadowRoot[]): void {
     if (!this.#started) return
     for (const root of roots) {
-      if (this.#submitShadowRoots.has(root)) continue
-      this.#submitShadowRoots.add(root)
-      root.addEventListener("submit", this.#onShadowSubmit)
+      if (this.#shadowRoots.has(root)) continue
+      this.#shadowRoots.add(root)
+      for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
     }
   }
 
+  #unwatchShadowRoot(root: ShadowRoot): void {
+    this.#shadowRoots.delete(root)
+    for (const type of SHADOW_ROOT_EVENTS) root.removeEventListener(type, this.#onShadowRootEvent)
+  }
+
+  #isInsideLinkRoot(node: Node): boolean {
+    const linkRoot = this.#linkRoot
+    if (!linkRoot || typeof (linkRoot as Node).contains !== "function") return false
+    let current: Node | null = node
+    while (current) {
+      if ((linkRoot as Node).contains(current)) return true
+      const root = current.getRootNode()
+      current = isShadowRoot(root) ? root.host : null
+    }
+    return false
+  }
+
   #onPointerOver = (event: Event): void => {
-    this.#listenToShadowSubmits(shadowRootsOnPath(event, this.#linkRoot))
+    if (!this.#claimEvent(event)) return
+    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     this.#prefetchFromTrigger(findEventAnchor(event), "hover")
   }
 
   #onFocusIn = (event: Event): void => {
-    this.#listenToShadowSubmits(shadowRootsOnPath(event, this.#linkRoot))
+    if (!this.#claimEvent(event)) return
+    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     this.#prefetchFromTrigger(findEventAnchor(event), "focus")
   }
 
@@ -837,6 +881,15 @@ export class NaosRouter<
       url.pathname === current.url.pathname &&
       url.search === current.url.search
     ) {
+      // Like any newer navigation, the fragment navigation supersedes a
+      // navigation that is still loading.
+      if (this.#activeController && this.#activeNavigation) {
+        const previousNavigation = this.#activeNavigation
+        this.#activeController.abort()
+        this.#activeController = null
+        this.#activeNavigation = null
+        this.#dispatchRouterEvent("naos:navigationabort", { navigation: previousNavigation })
+      }
       this.#currentMatch = { ...current, url }
       if (this.#scrollRestoration !== false) {
         this.#currentScrollKey = this.#resolveScrollKey(url, null)
@@ -1512,8 +1565,12 @@ export class NaosRouter<
     if (currentPath === null) return
 
     const shadowRoots = openShadowRootsWithin(this.#linkRoot)
-    // The same scan also covers forms in components that were just mounted.
-    this.#listenToShadowSubmits(shadowRoots)
+    // The same scan also covers forms in components that were just mounted,
+    // and drops roots whose host has left the document.
+    for (const root of this.#shadowRoots) {
+      if (!root.host.isConnected) this.#unwatchShadowRoot(root)
+    }
+    this.#watchShadowRoots(shadowRoots)
     const anchors = [
       ...this.#linkRoot.querySelectorAll("a[href]"),
       ...shadowRoots.flatMap((root) => [...root.querySelectorAll("a[href]")]),

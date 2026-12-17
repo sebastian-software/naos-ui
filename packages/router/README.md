@@ -76,10 +76,11 @@ is left to the browser, instead of re-running the navigation.
 
 Links and `data-naos-action` forms inside open shadow roots are handled like
 light DOM ones, so links rendered by components route normally. `submit` events
-don't leave a shadow root, so the router listens on each open shadow root it
-finds: roots inside mounted route elements and anywhere in the link root at
-commit time, plus any root a click, focus or hover passes through first.
-Content in closed shadow roots stays with the browser.
+don't leave a shadow root, and neither do hover and focus moves between two
+elements of the same shadow tree, so the router also listens on each open
+shadow root it finds inside the link root: the ones present at each commit,
+plus any root a click, focus or hover passes through first. Content in closed
+shadow roots stays with the browser.
 
 Route events are dispatched from the router and the outlet:
 `naos:navigationstart`, `naos:navigationcommit`, `naos:navigationabort`,

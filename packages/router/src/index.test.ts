@@ -1741,6 +1741,78 @@ describe("same-page hash navigation", () => {
   })
 })
 
+describe("same-page hash navigation edge cases", () => {
+  it("lets empty fragment links use native navigation", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="#" data-top>Top</a>
+        <main data-outlet></main>
+      </section>
+    `
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const anchor = document.querySelector("[data-top]")
+    if (!outlet || !linkRoot || !anchor) throw new Error("Missing empty-hash setup.")
+
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "*", tag: "app-hash-home" }] as const),
+    })
+    router.start()
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+    anchor.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    router.stop()
+  })
+
+  it("aborts a pending navigation when a fragment navigation supersedes it", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    class AppHashSlow extends HTMLElement {}
+    if (!customElements.get("app-hash-slow")) customElements.define("app-hash-slow", AppHashSlow)
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const platform = setupPlatform("https://naos.test/page")
+    let release: () => void = () => {}
+    const slowLoader = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve("slow")
+        }),
+    )
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/page", tag: "app-hash-page" },
+        { path: "/slow", tag: "app-hash-slow", loader: slowLoader },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await waitForRouterWork()
+    const mounted = outlet.firstElementChild
+    const aborted = vi.fn()
+    router.addEventListener("naos:navigationabort", aborted)
+
+    const pending = router.navigate("/slow")
+    await waitForRouterWork()
+    expect(slowLoader).toHaveBeenCalledTimes(1)
+
+    platform.history.pushState(null, "", "https://naos.test/page#later")
+    platform.dispatchPopState()
+    release()
+
+    await expect(pending).resolves.toBeNull()
+    expect(
+      aborted.mock.calls.map(([event]) => String((event as CustomEvent).detail.navigation.url)),
+    ).toContain("https://naos.test/slow")
+    expect(outlet.firstElementChild).toBe(mounted)
+    expect(platform.location.href).toBe("https://naos.test/page#later")
+    router.stop()
+  })
+})
+
 describe("shadow DOM links and forms", () => {
   // Browsers retarget events leaving a shadow tree to its host; happy-dom
   // keeps the inner target, so tests mimic the browser to reach the fix.
@@ -1941,6 +2013,85 @@ describe("shadow DOM links and forms", () => {
 
       expect(event.defaultPrevented).toBe(true)
       await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("prefetches when the pointer or focus moves between links of one shadow root", async () => {
+    defineShadowHost(
+      "app-shadow-siblings",
+      `<a href="/items/11" data-naos-prefetch="hover">11</a>
+       <a href="/items/12" data-naos-prefetch="hover">12</a>
+       <a href="/items/13" data-naos-prefetch="focus">13</a>`,
+    )
+    document.body.innerHTML = `<app-shadow-siblings></app-shadow-siblings><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const host = document.querySelector("app-shadow-siblings")
+    const [first, second, third] = [...(host?.shadowRoot?.querySelectorAll("a") ?? [])]
+    if (!outlet || !host || !first || !second || !third) throw new Error("Missing sibling setup.")
+
+    const loader = vi.fn(({ params }: { params: { id?: string } }) => ({ id: params.id }))
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/items/:id", tag: "app-shadow-prefetched", loader }] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      loader.mockClear()
+      // Entering the component crosses the shadow boundary...
+      first.dispatchEvent(
+        retargetToHost(new Event("pointerover", { bubbles: true, composed: true }), host),
+      )
+      await waitForRouterWork()
+      // ...but moving to a sibling link stops at the shadow root in browsers
+      // (target and relatedTarget retarget to the same host).
+      second.dispatchEvent(new Event("pointerover", { bubbles: true, composed: false }))
+      third.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: false }))
+      await waitForRouterWork()
+
+      expect(
+        loader.mock.calls.map(([args]) => (args as { params: { id?: string } }).params.id),
+      ).toEqual(["11", "12", "13"])
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("ignores shadow root forms whose host left the link root", async () => {
+    defineShadowHost(
+      "app-shadow-moved",
+      `<form data-naos-action action="/moved" method="post"><button>Save</button></form>`,
+    )
+    document.body.innerHTML = `
+      <section data-root><app-shadow-moved></app-shadow-moved><main data-outlet></main></section>
+      <aside data-elsewhere></aside>
+    `
+    const linkRoot = document.querySelector("[data-root]")
+    const elsewhere = document.querySelector("[data-elsewhere]")
+    const outlet = document.querySelector("[data-outlet]")
+    const host = document.querySelector("app-shadow-moved")
+    const form = host?.shadowRoot?.querySelector("form")
+    const button = host?.shadowRoot?.querySelector("button")
+    if (!linkRoot || !elsewhere || !outlet || !host || !form || !button)
+      throw new Error("Missing moved-host setup.")
+
+    const action = vi.fn(() => ({ saved: true }))
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "/moved", tag: "app-shadow-saved", action }] as const),
+    })
+    router.start()
+    try {
+      button.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: true }))
+      elsewhere.append(host)
+
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      form.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+      expect(action).not.toHaveBeenCalled()
     } finally {
       router.stop()
     }
