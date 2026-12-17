@@ -823,41 +823,41 @@ export class NaosRouter<
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         observer.unobserve(entry.target)
+        // A shadow host may have moved out of the link root since then.
+        if (!this.#isInsideLinkRoot(entry.target)) continue
         this.#prefetchFromTrigger(findAnchor(entry.target), "viewport")
       }
     })
     this.#prefetchObserver = observer
 
-    const mutationObserver =
-      typeof MutationObserver !== "undefined" && root instanceof Node
-        ? new MutationObserver((mutations) => {
-            for (const mutation of mutations) {
-              for (const added of mutation.addedNodes) {
-                if (!(added instanceof Element)) continue
-                if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) observer.observe(added)
-                observeWithin(added)
-              }
-            }
-          })
-        : null
-    this.#prefetchMutationObserver = mutationObserver
+    if (typeof MutationObserver !== "undefined" && root instanceof Node) {
+      this.#prefetchMutationObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (!this.#isInsideLinkRoot(mutation.target)) continue
+          for (const added of mutation.addedNodes) {
+            if (!(added instanceof Element)) continue
+            if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) observer.observe(added)
+            this.#observeViewportLinks(added, openShadowRootsWithin(added))
+          }
+        }
+      })
+      this.#prefetchMutationObserver.observe(root, { childList: true, subtree: true })
+    }
+    this.#observeViewportLinks(root, openShadowRootsWithin(root))
+  }
 
-    // Links inside open shadow roots count too: each discovered root is
-    // scanned and watched for later additions like the link root itself.
-    const observeWithin = (node: ParentNode) => {
-      for (const anchor of node.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+  // Links inside open shadow roots count too: each discovered root is scanned
+  // and watched for later additions like the link root itself.
+  #observeViewportLinks(node: ParentNode | null, shadowRoots: readonly ShadowRoot[]): void {
+    const observer = this.#prefetchObserver
+    if (!observer) return
+    for (const scope of node ? [node, ...shadowRoots] : shadowRoots) {
+      for (const anchor of scope.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
         observer.observe(anchor)
       }
-      for (const shadowRoot of openShadowRootsWithin(node)) {
-        for (const anchor of shadowRoot.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
-          observer.observe(anchor)
-        }
-        mutationObserver?.observe(shadowRoot, { childList: true, subtree: true })
-      }
     }
-    observeWithin(root)
-    if (mutationObserver && root instanceof Node) {
-      mutationObserver.observe(root, { childList: true, subtree: true })
+    for (const shadowRoot of shadowRoots) {
+      this.#prefetchMutationObserver?.observe(shadowRoot, { childList: true, subtree: true })
     }
   }
 
@@ -891,6 +891,11 @@ export class NaosRouter<
         this.#dispatchRouterEvent("naos:navigationabort", { navigation: previousNavigation })
       }
       this.#currentMatch = { ...current, url }
+      // Mounted levels see the new URL too, without remounting or reloading.
+      for (const level of this.#mountedLevels) {
+        const mounted = level.element.naosRoute
+        if (mounted) level.element.naosRoute = { ...mounted, url }
+      }
       if (this.#scrollRestoration !== false) {
         this.#currentScrollKey = this.#resolveScrollKey(url, null)
       }
@@ -1280,6 +1285,9 @@ export class NaosRouter<
       commit()
     }
 
+    // A newer navigation (or a fragment navigation) may have superseded this
+    // one while its view transition ran; it owns scroll and focus now.
+    if (match.navigation.signal.aborted) return
     this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
     if (options.scroll) this.#restoreScroll(match)
     if (options.focus) this.#restoreFocus(match, route)
@@ -1494,10 +1502,14 @@ export class NaosRouter<
     if (!route.load) return Promise.resolve()
     const cached = this.#loadPromises.get(route)
     if (cached) return cached
-    const promise = Promise.resolve(route.load(navigation)).catch((error: unknown) => {
-      this.#loadPromises.delete(route)
-      throw error
-    })
+    // A synchronous throw becomes a rejection, so parallel loads of a nested
+    // chain all settle through Promise.all.
+    const promise = new Promise((resolve) => resolve(route.load?.(navigation))).catch(
+      (error: unknown) => {
+        this.#loadPromises.delete(route)
+        throw error
+      },
+    )
     this.#loadPromises.set(route, promise)
     return promise
   }
@@ -1571,6 +1583,9 @@ export class NaosRouter<
       if (!root.host.isConnected) this.#unwatchShadowRoot(root)
     }
     this.#watchShadowRoots(shadowRoots)
+    // Hosts upgraded after startup attach their shadow root without a
+    // child-list mutation, so commits also hand new roots to viewport prefetch.
+    this.#observeViewportLinks(null, shadowRoots)
     const anchors = [
       ...this.#linkRoot.querySelectorAll("a[href]"),
       ...shadowRoots.flatMap((root) => [...root.querySelectorAll("a[href]")]),
