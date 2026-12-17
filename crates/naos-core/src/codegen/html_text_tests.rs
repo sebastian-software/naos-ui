@@ -142,10 +142,14 @@ fn escape_raw_text_should_only_touch_closing_tags_of_its_element() {
         r"<\/style ><\/StYlE>"
     );
     assert_eq!(escape_raw_text("</script>", "style"), "</script>");
-    assert_eq!(
-        escape_raw_text(r#"{"a":"</script><!--"}"#, "script"),
-        r#"{"a":"<\/script><\!--"}"#
-    );
+    let json = escape_raw_text(r#"{"a":"</script><!--<script>"}"#, "script");
+    assert_eq!(json, r#"{"a":"<\/script>\u003C!--<script>"}"#);
+    // The escaped payload is still valid JSON with the original value.
+    let parsed: serde_json::Value = match serde_json::from_str(&json) {
+        Ok(value) => value,
+        Err(error) => panic!("invalid JSON {json}: {error}"),
+    };
+    assert_eq!(parsed["a"], "</script><!--<script>");
     assert_eq!(escape_raw_text("<", "style"), "<");
     assert_eq!(escape_raw_text("</sty", "style"), "</sty");
 }
@@ -214,7 +218,7 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
         "{html}"
     );
     assert!(
-        html.contains(r#"type="application/json">{"x":"<\/script><\!--"}</script>"#),
+        html.contains(r#"type="application/json">{"x":"<\/script>\u003C!--"}</script>"#),
         "{html}"
     );
     assert!(html.contains(">static &amp; text</textarea>"), "{html}");
@@ -265,6 +269,90 @@ fn dsd_textarea_should_keep_a_leading_newline() {
     "#;
     let html = render(source, Some(r#"{"label":"\nfirst"}"#)).template_html;
     assert!(html.contains(">\n\nfirst</textarea>"), "{html:?}");
+    // CRLF is normalized to LF before the parser drops the first newline.
+    let html = render(source, Some(r#"{"label":"\r\nfirst"}"#)).template_html;
+    assert!(html.contains(">\n\r\nfirst</textarea>"), "{html:?}");
+    let html = render(source, Some(r#"{"label":"first"}"#)).template_html;
+    assert!(html.contains(">first</textarea>"), "{html:?}");
+}
+
+#[test]
+fn dsd_noscript_and_math_text_should_stay_escaped() {
+    // <noscript> is ordinary HTML when scripting is disabled, and <style>
+    // inside <math> is MathML foreign content: raw text would become markup.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <div>
+              <noscript>{label}</noscript>
+              <math><style>{label}</style></math>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"<b>x</b> & </noscript>"}"#)).template_html;
+    assert!(
+        html.contains(r#"<noscript data-naos-node="node1">&lt;b&gt;x&lt;/b&gt; &amp; &lt;/noscript&gt;</noscript>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<style data-naos-node="node3">&lt;b&gt;x&lt;/b&gt; &amp; &lt;/noscript&gt;</style>"#
+        ),
+        "{html}"
+    );
+    assert!(!html.contains("<b>"), "{html}");
+}
+
+#[test]
+fn template_backend_should_merge_adjacent_static_text_in_hole_paths() {
+    let source = r#"
+        export function Doc({ label = "" }: { label?: string } = {}) {
+          return <div>Write {/* note */}&#123;label&#125;{label}<span>{label}</span></div>;
+        }
+    "#;
+    let code = match transform_component_module_with_dom_backend(
+        source,
+        "doc.wc.tsx",
+        &package(),
+        DomBackend::Template,
+    ) {
+        Ok(result) => result.code,
+        Err(error) => panic!("transform failed: {error}"),
+    };
+    // "Write " and "{label}" parse as one text node, so the hole is child 1
+    // and the span child 2.
+    assert!(code.contains("[[0, 1], [0, 2, 0]]"), "{code}");
+}
+
+#[test]
+fn dsd_empty_static_show_fallback_should_not_consume_a_text_marker() {
+    let source = r#"
+        import { Show } from "@naos-ui/core";
+
+        export function A({ label = "Hi" }: { label?: string } = {}) {
+          return (
+            <div>
+              <Show when={label === "Hi"} fallback=" ">
+                <b>x</b>
+              </Show>
+              <p>{label}</p>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, None).template_html;
+    assert!(
+        html.contains(r#"data-naos-text="text1">Hi</span></p>"#),
+        "{html}"
+    );
+    assert!(!html.contains("text2"), "{html}");
+    let code = transform(source);
+    assert!(
+        code.contains(r#"this.#text1 = this.#requiredHydrationText("text1");"#),
+        "{code}"
+    );
+    assert!(!code.contains("text2"), "{code}");
 }
 
 #[test]

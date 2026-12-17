@@ -519,14 +519,22 @@ impl<'a> CodeGenerator<'a> {
         write!(plan.html, ">").map_err(format_error)?;
         if !is_void_html_element(&tag_name) {
             let mut child_index = 0usize;
+            let mut follows_static_text = false;
             for child in &element.children {
+                let is_text = matches!(child, TemplateChild::Text(_));
+                // The HTML parser merges adjacent static text (for example
+                // around a `{/* comment */}`) into one node.
+                let merges = is_text && follows_static_text;
                 let child_path = {
                     let mut child_path = path.clone();
-                    child_path.push(child_index);
+                    child_path.push(if merges { child_index - 1 } else { child_index });
                     child_path
                 };
                 if self.serialize_template_child(child, child_path, plan, element.span)? {
-                    child_index += 1;
+                    if !merges {
+                        child_index += 1;
+                    }
+                    follows_static_text = is_text;
                 }
             }
             write!(plan.html, "</{tag_name}>").map_err(format_error)?;
@@ -4981,6 +4989,9 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// Whether children are parsed as SVG foreign content, where an HTML
     /// `<span>` marker would break out of the `<svg>`.
     svg_children: bool,
+    /// Whether an ancestor is `<math>`. The client builds no MathML, but the
+    /// parser does, so text-only content is always entity-escaped there.
+    in_math: bool,
 }
 
 impl<'a> DeclarativeShadowDomRenderer<'a> {
@@ -4995,6 +5006,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_node_index: 0,
             next_text_index: 0,
             svg_children: false,
+            in_math: false,
         })
     }
 
@@ -5123,9 +5135,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             return Ok(output);
         }
+        let parent_math = self.in_math;
         self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
+        self.in_math = parent_math || tag_name == "math";
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
+        self.in_math = parent_math;
         output.push_str(&rendered?);
         write!(output, "</{tag_name}>").map_err(format_error)?;
         Ok(output)
@@ -5202,12 +5217,18 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         // Keep the text field numbering aligned with the client.
         self.next_text_field();
+        if self.in_math {
+            // Inside <math> the element may be MathML foreign content, where
+            // markup in unescaped text would be parsed as elements.
+            return Ok(escape_html_text(&value));
+        }
         Ok(match kind {
             TextOnlyKind::RawText(tag_name) => escape_raw_text(&value, tag_name),
-            TextOnlyKind::Rcdata(tag_name) => {
+            TextOnlyKind::Escaped(tag_name) => {
                 let escaped = escape_html_text(&value);
-                // The parser drops one newline right after `<textarea>`.
-                if tag_name == "textarea" && value.starts_with('\n') {
+                // The parser drops one newline (after CRLF normalization)
+                // right after `<textarea>`.
+                if tag_name == "textarea" && value.starts_with(['\n', '\r']) {
                     format!("\n{escaped}")
                 } else {
                     escaped
@@ -5368,7 +5389,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 self.render_expression_text(trimmed, span)
             }
             AttributeValue::Element(fallback) => self.render_element(fallback, false),
-            AttributeValue::Static(value) => Ok(self.text_marker(value)),
+            // Mirrors the client, which emits a static fallback as JSX text.
+            AttributeValue::Static(value) => Ok(self.render_text(value)),
             AttributeValue::Boolean => Err(unsupported_with_code_at(
                 DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
                 "Show fallback must have a value.",
@@ -5948,8 +5970,9 @@ fn escape_html_attribute(value: &str) -> String {
 /// does not decode entities there, so the value is written unchanged except
 /// for a case-insensitive `</tag`, which would end the element early and is
 /// written as `<\/tag` (a valid escape in CSS, JavaScript and JSON strings).
-/// In `<script>`, `<!--` is written as `<\!--` so it cannot switch the
-/// parser into the escaped script states.
+/// In `<script>`, `<!--` is written as `\u003C!--` (valid in JavaScript and
+/// JSON strings) so it cannot switch the parser into the escaped script
+/// states, where the real end tag could be swallowed.
 fn escape_raw_text(value: &str, tag_name: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut rest = value;
@@ -5964,8 +5987,8 @@ fn escape_raw_text(value: &str, tag_name: &str) -> String {
             output.push_str("<\\/");
             rest = &after[1..];
         } else if tag_name == "script" && after.starts_with("!--") {
-            output.push_str("<\\!");
-            rest = &after[1..];
+            output.push_str("\\u003C");
+            rest = after;
         } else {
             output.push('<');
             rest = after;
@@ -6984,8 +7007,10 @@ mod html_text_tests;
 enum TextOnlyKind {
     /// Raw text: no entity decoding, ends at the matching end tag.
     RawText(&'static str),
-    /// Escapable raw text (`<textarea>`, `<title>`): entities are decoded.
-    Rcdata(&'static str),
+    /// Entity-escaped text: RCDATA (`<textarea>`, `<title>`), and
+    /// `<noscript>`, which is raw text with scripting enabled but ordinary
+    /// HTML with scripting disabled, so its text must be escaped either way.
+    Escaped(&'static str),
     /// SVG `<style>`/`<script>`: parsed as foreign content, but only direct
     /// text children count as the sheet or script.
     ForeignText,
@@ -6996,15 +7021,15 @@ fn text_only_element_kind(tag_name: &str, is_svg_element: bool) -> Option<TextOn
         return matches!(tag_name, "style" | "script").then_some(TextOnlyKind::ForeignText);
     }
     match tag_name.to_ascii_lowercase().as_str() {
-        "textarea" => Some(TextOnlyKind::Rcdata("textarea")),
-        "title" => Some(TextOnlyKind::Rcdata("title")),
+        "textarea" => Some(TextOnlyKind::Escaped("textarea")),
+        "title" => Some(TextOnlyKind::Escaped("title")),
+        "noscript" => Some(TextOnlyKind::Escaped("noscript")),
         "style" => Some(TextOnlyKind::RawText("style")),
         "script" => Some(TextOnlyKind::RawText("script")),
         "xmp" => Some(TextOnlyKind::RawText("xmp")),
         "iframe" => Some(TextOnlyKind::RawText("iframe")),
         "noembed" => Some(TextOnlyKind::RawText("noembed")),
         "noframes" => Some(TextOnlyKind::RawText("noframes")),
-        "noscript" => Some(TextOnlyKind::RawText("noscript")),
         _ => None,
     }
 }
