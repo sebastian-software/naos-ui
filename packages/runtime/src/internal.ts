@@ -450,13 +450,15 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
-  kernel.connection += 1
+  const connection = ++kernel.connection
   // The previous connection's aborted signal; this one creates its own on request.
   if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
   if (!kernel.mounted) {
     if (kernel.spec.hostId !== false) ensureHostId(kernel)
     prepareDom(kernel)
     kernel.mounted = true
+    // Mounting a child that removed this host disconnected it again.
+    if (kernel.connection !== connection) return
   } else {
     markAllDirty(kernel)
   }
@@ -487,13 +489,17 @@ export function disconnect(kernel: Kernel): void {
   const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
+  // User code below (the callback, abort listeners, cleanups) may reconnect
+  // the host synchronously. That cancels the rest of the teardown, like a
+  // move: the connection continues and owns the signals and effects.
   runCallback(kernel, kernel.spec.disconnected)
-  // The callback reconnected the host; that connection owns its state now.
   if (kernel.connection !== connection) return
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+  if (kernel.connection !== connection) return
   // Effect cleanups and code running while disconnected observe an aborted
   // `host().signal`; the next connection replaces it.
   ;(kernel.lifecycleAbort ??= abortedLifecycle ??= new AbortController()).abort(abortReason())
+  if (kernel.connection !== connection) return
   if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
     abortHostUpdateScope(kernel)
   }

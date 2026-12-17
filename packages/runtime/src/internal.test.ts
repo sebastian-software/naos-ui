@@ -1047,10 +1047,17 @@ describe("shared runtime kernel", () => {
     })
     connect(instanceKernel)
 
+    // A reconnect from the callback cancels the rest of the teardown, like a
+    // move: the signal stays live and the reconnect reruns every effect.
+    const signal = hostApi(instanceKernel)().signal
     for (const source of ["callback", "cleanup"]) {
       calls.length = 0
       reconnectFrom = source
       disconnect(instanceKernel)
+      if (source === "callback") {
+        expect(hostApi(instanceKernel)().signal).toBe(signal)
+        expect(calls).toEqual(["cleanup A", "cleanup B", "B"])
+      }
       expect(instanceKernel.effectsConnected).toBe(true)
       expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
       expect(calls.at(-1)).toBe("B")
@@ -1058,6 +1065,46 @@ describe("shared runtime kernel", () => {
         true,
       )
     }
+  })
+
+  it("keeps a connection made from an abort listener during teardown", () => {
+    let host!: ReturnType<typeof hostApi>
+    let reconnect = false
+    const instanceKernel: Kernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          host().signal.addEventListener("abort", () => {
+            if (!reconnect) return
+            reconnect = false
+            connect(instanceKernel)
+          })
+        })
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    const pending = host().update()
+    reconnect = true
+    disconnect(instanceKernel)
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(host().signal.aborted).toBe(false)
+    // The reconnect's flush resolved the update; the outer teardown left it alone.
+    return expect(pending.then((signal) => signal.aborted)).resolves.toBe(false)
+  })
+
+  it("does not start effects when mounting disconnected the host", () => {
+    const effect = vi.fn()
+    const instanceKernel: Kernel = kernel({
+      mount: () => disconnect(instanceKernel),
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    expect(instanceKernel.mounted).toBe(true)
+    expect(instanceKernel.effectsConnected).toBe(false)
+    expect(effect).not.toHaveBeenCalled()
+
+    connect(instanceKernel)
+    expect(effect).toHaveBeenCalledOnce()
   })
 
   it("finishes disconnecting when a lifecycle callback or an effect cleanup throws", () => {
