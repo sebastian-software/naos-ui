@@ -5,6 +5,7 @@ import type {
   NaosResourceRetryOptions,
 } from "./index.js"
 import { normalizeResourceKey } from "./index.js"
+import { notifyListeners } from "./notify.js"
 
 export type NaosPagedWindowRange = {
   readonly start: number
@@ -285,9 +286,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
   function emit(): void {
     currentSnapshot = buildSnapshot()
-    for (const listener of Array.from(listeners)) {
-      listener()
-    }
+    notifyListeners(Array.from(listeners))
   }
 
   function computeBands(): {

@@ -908,6 +908,205 @@ describe("subscriptionResource", () => {
   })
 })
 
+describe("handle ownership", () => {
+  function controlledFetcher() {
+    const calls: Array<{
+      resolve: (value: string) => void
+      reject: (error: unknown) => void
+      signal: AbortSignal
+    }> = []
+    const fetcher = vi.fn(
+      (_key: string, context: { signal: AbortSignal }) =>
+        new Promise<string>((resolve, reject) => {
+          calls.push({ resolve, reject, signal: context.signal })
+        }),
+    )
+    return { calls, fetcher }
+  }
+
+  it("does not abort a newer consumer's revalidation when an old handle is disposed late", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+
+    const a = fetchResource("user", fetcher, { cache })
+    a.subscribe(() => {})
+    calls[0]!.resolve("v1")
+    await flush()
+    expect(a.snapshot()).toEqual({ data: "v1", status: "success" })
+
+    const b = fetchResource("user", fetcher, { cache })
+    b.subscribe(() => {})
+    expect(calls).toHaveLength(2)
+
+    a.dispose()
+    expect(calls[1]!.signal.aborted).toBe(false)
+
+    calls[1]!.resolve("v2")
+    await waitForSnapshot(b, { data: "v2", status: "success" })
+  })
+
+  it("releases a fetch handle at most once", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+
+    const first = cache.startFetch("once", "once", fetcher)
+    cache.startFetch("once", "once", fetcher)
+    first.release()
+    first.release()
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.signal.aborted).toBe(false)
+  })
+
+  it("does not tear down a newer subscription when an old handle is disposed after clear", () => {
+    const cache = new NaosResourceCache()
+    let active = 0
+    const subscriber = vi.fn(() => {
+      active += 1
+      return () => {
+        active -= 1
+      }
+    })
+
+    const a = subscriptionResource("feed", subscriber, { cache })
+    cache.clear()
+    expect(active).toBe(0)
+
+    const b = subscriptionResource("feed", subscriber, { cache })
+    expect(active).toBe(1)
+
+    a.dispose()
+    expect(active).toBe(1)
+
+    b.dispose()
+    expect(active).toBe(0)
+  })
+
+  it("releases a subscription handle at most once", () => {
+    const cache = new NaosResourceCache()
+    const dispose = vi.fn()
+
+    const release = cache.attachSubscription("twice", "twice", () => dispose)
+    cache.attachSubscription("twice", "twice", () => dispose)
+    release()
+    release()
+
+    expect(dispose).not.toHaveBeenCalled()
+  })
+
+  it("keeps the newer fetch registered when a superseded fetch settles", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+
+    const list = fetchResource("todos", fetcher, { cache })
+    list.subscribe(() => {})
+    void list.refetch?.().catch(() => {})
+    expect(calls).toHaveLength(2)
+    expect(calls[0]!.signal.aborted).toBe(true)
+
+    calls[0]!.reject(new DOMException("aborted", "AbortError"))
+    await flush()
+
+    const badge = fetchResource("todos", fetcher, { cache })
+    badge.subscribe(() => {})
+    expect(calls).toHaveLength(2)
+
+    calls[1]!.resolve("new")
+    await waitForSnapshot(list, { data: "new", status: "success" })
+    expect(badge.snapshot()).toEqual({ data: "new", status: "success" })
+  })
+
+  it("never lets an orphaned fetch overwrite newer data", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+
+    const list = fetchResource("todos", fetcher, { cache })
+    list.subscribe(() => {})
+    void list.refetch?.().catch(() => {})
+    calls[0]!.reject(new DOMException("aborted", "AbortError"))
+    await flush()
+
+    const badge = fetchResource("todos", fetcher, { cache })
+    badge.subscribe(() => {})
+    calls.at(-1)!.resolve("new")
+    await flush()
+    calls[1]!.resolve("old")
+    await flush()
+
+    expect(cache.snapshot("todos")).toEqual({ data: "new", status: "success" })
+  })
+
+  it("aborts the replacement fetch once every handle is disposed", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+
+    const list = fetchResource("todos", fetcher, { cache })
+    list.subscribe(() => {})
+    void list.refetch?.().catch(() => {})
+    calls[0]!.reject(new DOMException("aborted", "AbortError"))
+    await flush()
+
+    list.dispose()
+    expect(calls[1]!.signal.aborted).toBe(true)
+
+    calls[1]!.resolve("late")
+    await flush()
+    expect(cache.snapshot("todos")).not.toMatchObject({ data: "late" })
+  })
+})
+
+describe("listener isolation", () => {
+  it("keeps a successful fetch successful when a listener throws", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const cache = new NaosResourceCache()
+      const failure = new Error("render bug")
+      const resource = fetchResource("f", async () => "ok", { cache })
+      const later = vi.fn()
+      resource.subscribe(() => {
+        if (resource.snapshot().status === "success") throw failure
+      })
+      resource.subscribe(later)
+
+      await waitForSnapshot(resource, { data: "ok", status: "success" })
+
+      expect(later).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(failure)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("notifies every listener on delete when one throws", () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const cache = new NaosResourceCache()
+      const failure = new Error("boom")
+      const later = vi.fn()
+      cache.set("k", { data: 1, status: "success" })
+      cache.subscribe("k", () => {
+        throw failure
+      })
+      cache.subscribe("k", later)
+
+      cache.delete("k")
+
+      expect(later).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(failure)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+async function flush(): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await Promise.resolve()
+  }
+}
+
 async function waitForSnapshot(
   resource: { snapshot(): unknown },
   expected: unknown,

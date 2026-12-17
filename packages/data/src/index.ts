@@ -1,5 +1,6 @@
 import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
 import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
+import { notifyListeners } from "./notify.js"
 
 export {
   paginatedResource,
@@ -221,9 +222,7 @@ export class NaosResourceCache {
     this.#restored.delete(key)
     const entry = this.#entry<Data, Error>(key)
     entry.state = state
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   subscribe(key: string | undefined, callback: () => void): () => void {
@@ -277,9 +276,7 @@ export class NaosResourceCache {
     }
 
     entry.state = { status: "pending" }
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   clear(): void {
@@ -404,7 +401,7 @@ export class NaosResourceCache {
       existing.references += 1
       return {
         promise: existing.promise,
-        release: () => this.#releaseFetch(key),
+        release: once(() => this.#releaseFetch(key, existing)),
       }
     }
 
@@ -422,15 +419,19 @@ export class NaosResourceCache {
     }
 
     const controller = new AbortController()
+    // A fetch only owns the key while its record is the one registered for it:
+    // a superseded (aborted and replaced) fetch must neither write its result
+    // nor remove the newer fetch's record when it settles.
+    const owns = () => !controller.signal.aborted && this.#fetches.get(key) === record
     const promise = runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
       .then((data) => {
-        if (!controller.signal.aborted) {
+        if (owns()) {
           this.set<Data, Error>(key, { data, status: "success" })
         }
         return data
       })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) {
+        if (owns()) {
           const data = stateData(this.snapshot<Data, Error>(key))
           this.#write<Data, Error>(
             key,
@@ -440,14 +441,17 @@ export class NaosResourceCache {
         throw error
       })
       .finally(() => {
-        this.#fetches.delete(key)
+        if (this.#fetches.get(key) === record) {
+          this.#fetches.delete(key)
+        }
       })
 
     promise.catch(() => {})
-    this.#fetches.set(key, { controller, promise, references: 1 })
+    const record: InflightFetch<Data> = { controller, promise, references: 1 }
+    this.#fetches.set(key, record)
     return {
       promise,
-      release: () => this.#releaseFetch(key),
+      release: once(() => this.#releaseFetch(key, record)),
     }
   }
 
@@ -459,7 +463,7 @@ export class NaosResourceCache {
     const existing = this.#subscriptions.get(key)
     if (existing) {
       existing.references += 1
-      return () => this.#releaseSubscription(key)
+      return once(() => this.#releaseSubscription(key, existing))
     }
 
     const controller = new AbortController()
@@ -494,8 +498,9 @@ export class NaosResourceCache {
     }
 
     const dispose = subscriber(argument, { next, signal: controller.signal })
-    this.#subscriptions.set(key, { controller, dispose, references: 1 })
-    return () => this.#releaseSubscription(key)
+    const record: ActiveSubscription = { controller, dispose, references: 1 }
+    this.#subscriptions.set(key, record)
+    return once(() => this.#releaseSubscription(key, record))
   }
 
   #entry<Data, Error = unknown>(key: string): CacheEntry<Data, Error> {
@@ -508,9 +513,12 @@ export class NaosResourceCache {
     return entry as CacheEntry<Data, Error>
   }
 
-  #releaseFetch(key: string): void {
+  // Handles release the record they joined, not whatever is registered under
+  // the key at release time: once that record settled or was replaced, a late
+  // release must not drop a newer consumer's reference.
+  #releaseFetch(key: string, record: InflightFetch<unknown>): void {
     const fetch = this.#fetches.get(key)
-    if (fetch) {
+    if (fetch === record) {
       fetch.references -= 1
       if (fetch.references > 0) {
         return
@@ -520,9 +528,9 @@ export class NaosResourceCache {
     this.#scheduleEviction(key)
   }
 
-  #releaseSubscription(key: string): void {
+  #releaseSubscription(key: string, record: ActiveSubscription): void {
     const subscription = this.#subscriptions.get(key)
-    if (subscription) {
+    if (subscription === record) {
       subscription.references -= 1
       if (subscription.references > 0) {
         return
@@ -811,6 +819,17 @@ function disabledResource<Data, Error = unknown>(): NaosResource<Data, Error> {
     subscribe() {
       return () => {}
     },
+  }
+}
+
+function once(callback: () => void): () => void {
+  let called = false
+  return () => {
+    if (called) {
+      return
+    }
+    called = true
+    callback()
   }
 }
 
