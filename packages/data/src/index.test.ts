@@ -1055,6 +1055,121 @@ describe("handle ownership", () => {
     expect(joined!.snapshot()).toEqual({ data: "shared", status: "success" })
   })
 
+  it("keeps cache writes the fetcher makes synchronously", async () => {
+    const cache = new NaosResourceCache()
+    const offline = new Error("offline")
+    const resource = fetchResource(
+      "disk-seeded",
+      () => {
+        cache.set("disk-seeded", { data: "from disk", status: "success" })
+        return Promise.reject(offline)
+      },
+      { cache, initialData: "initial" },
+    )
+    resource.subscribe(() => {})
+    await flush()
+
+    expect(resource.snapshot()).toEqual({ data: "from disk", error: offline, status: "error" })
+  })
+
+  it("aborts the fetch when a listener refetched re-entrantly and the resource is disposed", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+    const resource = fetchResource("reentrant-refetch", fetcher, { cache })
+    let refetched = false
+    cache.subscribe("reentrant-refetch", () => {
+      if (!refetched && resource.snapshot().fetching) {
+        refetched = true
+        void resource.refetch?.().catch(() => {})
+      }
+    })
+    resource.subscribe(() => {})
+    expect(refetched).toBe(true)
+
+    resource.dispose()
+
+    expect(calls.every((call) => call.signal.aborted)).toBe(true)
+  })
+
+  it("releases a fetch started while the resource is disposed re-entrantly", () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+    const resource = fetchResource("reentrant-dispose", fetcher, { cache })
+    cache.subscribe("reentrant-dispose", () => {
+      if (resource.snapshot().fetching) resource.dispose()
+    })
+    resource.subscribe(() => {})
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.signal.aborted).toBe(true)
+  })
+
+  it("joins the subscription when a listener opens another during a synchronous emit", () => {
+    const cache = new NaosResourceCache()
+    let active = 0
+    let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
+    const subscriber = (_key: string, { next }: { next: (e: null, d: string) => void }) => {
+      active += 1
+      next(null, "hello")
+      return () => {
+        active -= 1
+      }
+    }
+    cache.subscribe("sync-feed", () => {
+      nested ??= subscriptionResource("sync-feed", subscriber, { cache })
+    })
+
+    const outer = subscriptionResource("sync-feed", subscriber, { cache })
+    expect(active).toBe(1)
+
+    outer.dispose()
+    nested!.dispose()
+    expect(active).toBe(0)
+  })
+
+  it("disposes the upstream when a subscription is released while starting", () => {
+    const cache = new NaosResourceCache()
+    const dispose = vi.fn()
+    let deleted = false
+    cache.subscribe("starting-feed", () => {
+      if (deleted) return
+      deleted = true
+      cache.delete("starting-feed")
+    })
+
+    subscriptionResource<string, string>(
+      "starting-feed",
+      (_key, { next }) => {
+        next(null, "first")
+        return dispose
+      },
+      { cache },
+    )
+
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not leave a record behind when the subscriber throws", () => {
+    const cache = new NaosResourceCache()
+    const failure = new Error("cannot connect")
+    expect(() =>
+      subscriptionResource(
+        "broken-feed",
+        () => {
+          throw failure
+        },
+        { cache },
+      ),
+    ).toThrow(failure)
+
+    const dispose = vi.fn()
+    const subscriber = vi.fn(() => dispose)
+    const retry = subscriptionResource("broken-feed", subscriber, { cache })
+    expect(subscriber).toHaveBeenCalledTimes(1)
+    retry.dispose()
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
   it("releases a subscription handle at most once", () => {
     const cache = new NaosResourceCache()
     const dispose = vi.fn()

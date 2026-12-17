@@ -406,11 +406,40 @@ export class NaosResourceCache {
     }
 
     const controller = new AbortController()
+    let settle!: { resolve: (data: Data) => void; reject: (error: unknown) => void }
+    const promise = new Promise<Data>((resolve, reject) => {
+      settle = { resolve, reject }
+    })
+    promise.catch(() => {})
+
+    // Register the record before notifying listeners, so a listener that
+    // synchronously starts another consumer of this key joins this fetch.
+    const record: InflightFetch<Data> = { controller, promise, references: 1 }
+    this.#fetches.set(key, record)
+
+    // Publish the fetching state before invoking the fetcher, so synchronous
+    // cache writes made by the fetcher itself are not overwritten.
+    const previousData = stateData(previous)
+    const initialData = previousData ?? options.initialData
+    if (initialData !== undefined) {
+      this.#write<Data, Error>(key, {
+        data: initialData,
+        fetching: true,
+        stale: true,
+        status: "success",
+      })
+    } else {
+      this.#write<Data, Error>(key, { fetching: true, status: "pending" })
+    }
+
     // A fetch only owns the key while its record is the one registered for it:
     // a superseded (aborted and replaced) fetch must neither write its result
     // nor remove the newer fetch's record when it settles.
     const owns = () => !controller.signal.aborted && this.#fetches.get(key) === record
-    const promise = runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    const run = controller.signal.aborted
+      ? Promise.reject(new DOMException("The fetch was aborted before it started.", "AbortError"))
+      : runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    run
       .then((data) => {
         if (owns()) {
           this.set<Data, Error>(key, { data, status: "success" })
@@ -432,25 +461,8 @@ export class NaosResourceCache {
           this.#fetches.delete(key)
         }
       })
+      .then(settle.resolve, settle.reject)
 
-    promise.catch(() => {})
-    const record: InflightFetch<Data> = { controller, promise, references: 1 }
-    this.#fetches.set(key, record)
-
-    // Register the record before notifying listeners, so a listener that
-    // synchronously starts another consumer of this key joins this fetch.
-    const previousData = stateData(previous)
-    const initialData = previousData ?? options.initialData
-    if (initialData !== undefined) {
-      this.#write<Data, Error>(key, {
-        data: initialData,
-        fetching: true,
-        stale: true,
-        status: "success",
-      })
-    } else {
-      this.#write<Data, Error>(key, { fetching: true, status: "pending" })
-    }
     return {
       promise,
       release: once(() => this.#releaseFetch(key, record)),
@@ -499,9 +511,27 @@ export class NaosResourceCache {
       }
     }
 
-    const dispose = subscriber(argument, { next, signal: controller.signal })
-    const record: ActiveSubscription = { controller, dispose, references: 1 }
+    // Register the record before invoking the subscriber, so a listener that
+    // opens another subscription for this key during a synchronous emit joins
+    // this one instead of starting a second upstream subscription.
+    const record: ActiveSubscription = { controller, dispose: () => {}, references: 1 }
     this.#subscriptions.set(key, record)
+    let dispose: () => void
+    try {
+      dispose = subscriber(argument, { next, signal: controller.signal })
+    } catch (error) {
+      if (this.#subscriptions.get(key) === record) {
+        this.#subscriptions.delete(key)
+      }
+      controller.abort()
+      throw error
+    }
+    if (controller.signal.aborted) {
+      // Released or deleted while the subscriber was still starting up.
+      dispose()
+    } else {
+      record.dispose = dispose
+    }
     return once(() => this.#releaseSubscription(key, record))
   }
 
@@ -660,32 +690,44 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
   let started = false
   let disposed = false
 
-  function startFetch(force: boolean): { promise: Promise<Data>; release: () => void } {
-    return cache.startFetch(
+  // Swaps the held fetch reference for a new one. Starting a fetch notifies
+  // listeners synchronously, and a listener may re-enter (refetch, dispose);
+  // keep whatever reference it acquired so none is dropped unreleased.
+  function startFetch(force: boolean): Promise<Data> {
+    const previous = releaseFetch
+    releaseFetch = () => {}
+    previous()
+    started = true
+    const fetch = cache.startFetch(
       resourceKey,
       resourceArgument,
       fetcher,
       force ? { ...options, revalidateIfStale: true } : options,
     )
+    if (disposed) {
+      fetch.release()
+      return fetch.promise
+    }
+    const nested = releaseFetch
+    releaseFetch = () => {
+      nested()
+      fetch.release()
+    }
+    return fetch.promise
   }
 
   function ensureStarted(): void {
     if (started || disposed) {
       return
     }
-    started = true
-    releaseFetch = startFetch(false).release
+    void startFetch(false)
   }
 
   function refetch(): Promise<Data> {
     if (disposed) {
       return Promise.reject(new Error("Cannot refetch a disposed resource."))
     }
-    releaseFetch()
-    started = true
-    const fetch = startFetch(true)
-    releaseFetch = fetch.release
-    return fetch.promise
+    return startFetch(true)
   }
 
   if (options.lazy === false) {
