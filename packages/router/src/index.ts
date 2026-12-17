@@ -819,12 +819,13 @@ export class NaosRouter<
     this.#discoverShadowRoots(openShadowRootsWithin(root))
   }
 
-  /** Drops roots whose host has left the document or the link root. */
+  /**
+   * Drops roots whose host is no longer inside the link root. A link root that
+   * is itself detached for a moment keeps its roots: they still belong to it.
+   */
   #pruneShadowRoots(): void {
     for (const root of this.#shadowRoots) {
-      if (!root.host.isConnected || !this.#isInsideLinkRoot(root.host)) {
-        this.#unwatchShadowRoot(root)
-      }
+      if (!this.#isInsideLinkRoot(root.host)) this.#unwatchShadowRoot(root)
     }
   }
 
@@ -1302,12 +1303,22 @@ export class NaosRouter<
     levelData?: readonly unknown[],
   ): Promise<boolean> {
     let committed = false
+    let historyFailed = false
+    let historyError: unknown
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor.
       if (match.navigation.signal.aborted) return
+      try {
+        options.updateHistory?.()
+      } catch (error) {
+        // A view transition swallows errors from its callback; keep this one
+        // and rethrow it below so the navigation fails as it would without.
+        historyFailed = true
+        historyError = error
+        return
+      }
       committed = true
-      options.updateHistory?.()
       this.#initialTitle ??= this.#platform.document.title
       this.#mount(match, route, chain, levelData)
       this.#currentMatch = match
@@ -1348,6 +1359,7 @@ export class NaosRouter<
     } else {
       commit()
     }
+    if (historyFailed) throw historyError
 
     // A newer navigation (or a fragment navigation, which replaces the current
     // match) may have superseded this one while its view transition ran; it
@@ -1646,7 +1658,7 @@ export class NaosRouter<
 
     const shadowRoots = openShadowRootsWithin(this.#linkRoot)
     // The same scan also covers forms in components that were just mounted,
-    // and drops roots whose host has left the document.
+    // and drops roots whose host has left the link root.
     this.#pruneShadowRoots()
     this.#discoverShadowRoots(shadowRoots)
     const anchors = [

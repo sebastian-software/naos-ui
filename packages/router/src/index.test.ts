@@ -2016,6 +2016,56 @@ describe("superseded navigations", () => {
     }
   })
 
+  it("reports a history failure inside a view transition as a navigation error", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    // Like browsers, errors from the update callback only reject the
+    // transition's promises, which the router does not rethrow.
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => {
+      try {
+        callback()
+        return { finished: Promise.resolve() }
+      } catch (error) {
+        return { finished: Promise.reject(error) }
+      }
+    }
+
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-vt-page" },
+        { path: "/next", tag: "app-vt-live" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+      const mounted = outlet.firstElementChild
+      const errors = vi.fn()
+      router.addEventListener("naos:navigationerror", errors)
+      platform.history.pushState = () => {
+        throw new Error("history blocked")
+      }
+
+      await expect(router.navigate("/next", { viewTransition: true })).rejects.toThrow(
+        "history blocked",
+      )
+      expect(errors).toHaveBeenCalledTimes(1)
+      expect(outlet.firstElementChild).toBe(mounted)
+      expect(router.currentMatch?.url.pathname).toBe("/home")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
   it("does not commit a navigation aborted before its view transition callback runs", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
@@ -2645,6 +2695,46 @@ describe("shadow DOM links and forms", () => {
       router.stop()
       add.mockRestore()
       remove.mockRestore()
+    }
+  })
+
+  it("keeps shadow root listeners while a scoped link root is detached for a moment", async () => {
+    defineShadowHost(
+      "app-shadow-detached-root",
+      `<form data-naos-action action="/detached" method="post"><button>Save</button></form>`,
+    )
+    document.body.innerHTML = `<div data-root><span data-sibling></span><app-shadow-detached-root></app-shadow-detached-root></div><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const form = document
+      .querySelector("app-shadow-detached-root")
+      ?.shadowRoot?.querySelector("form")
+    if (!outlet || !linkRoot || !form) throw new Error("Missing detached-root setup.")
+
+    const action = vi.fn(() => ({ saved: true }))
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([
+        { path: "/detached", tag: "app-shadow-saved", action },
+        { path: "*", tag: "app-shadow-item" },
+      ] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      linkRoot.remove()
+      linkRoot.querySelector("[data-sibling]")?.remove()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      document.body.prepend(linkRoot)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      form.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+    } finally {
+      router.stop()
     }
   })
 
