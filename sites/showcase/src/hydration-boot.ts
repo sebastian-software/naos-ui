@@ -2,11 +2,16 @@ import "kerameikos/tokens.css"
 import "kerameikos/font.css"
 import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
 import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
+import { restorePagesRedirect } from "./pages-redirect.ts"
 
 // Zero-Naos-dependency boot harness for hydration.html.
 // At T=0ms, zero @naos-ui/* modules (router, runtime, or route components) have
 // been loaded. The user can inspect the native browser-parsed Declarative Shadow
 // DOM before clicking "Boot router & hydrate" to trigger dynamic import().
+
+// A deep link such as /showcase/hydration/metrics arrives here through the
+// Pages 404 fallback. Restore it and boot right away so that route renders.
+const restoredDeepLink = restorePagesRedirect(import.meta.env.BASE_URL || "/")
 
 const markImg = document.querySelector<HTMLImageElement>("[data-naos-mark]")
 if (markImg) markImg.src = markSmallUrl
@@ -164,6 +169,6 @@ rawToggleBtn?.addEventListener("click", () => {
   rawToggleBtn.textContent = nextHidden ? "Inspect DSD HTML" : "Hide DSD HTML"
 })
 
-if (new URLSearchParams(window.location.search).has("autoBoot")) {
+if (restoredDeepLink || new URLSearchParams(window.location.search).has("autoBoot")) {
   void bootNow()
 }

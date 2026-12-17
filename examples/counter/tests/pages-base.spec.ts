@@ -1,0 +1,42 @@
+import { expect, test } from "@playwright/test"
+
+// Production build under /demos/, served like GitHub Pages: unknown paths get
+// a 404 page with the SPA fallback script (see playwright.config.ts).
+const origin = "http://127.0.0.1:4176"
+test.use({ baseURL: origin })
+
+test.describe("Demos under /demos/ on a Pages-like server", () => {
+  // The demo page is heavy and every deep link loads it twice (404 page, then app).
+  test.slow()
+
+  for (const { path, view } of [
+    { path: "/demos/products/42?tab=details", view: "product" },
+    { path: "/demos/settings/appearance", view: "settings" },
+    { path: "/demos/missing", view: "not-found" },
+  ]) {
+    test(`deep link ${path} survives a reload`, async ({ page }) => {
+      const pageErrors: string[] = []
+      page.on("pageerror", (error) => pageErrors.push(error.message))
+
+      await page.goto(path)
+      const outlet = page.locator("#router-outlet")
+      await expect(outlet.locator(`[data-view='${view}']`)).toBeVisible()
+      await expect(page).toHaveURL(`${origin}${path}`)
+
+      await page.reload()
+      await expect(outlet.locator(`[data-view='${view}']`)).toBeVisible()
+      await expect(page).toHaveURL(`${origin}${path}`)
+
+      // Page links still resolve against /demos/ on a nested route.
+      const demoNav = await page
+        .locator(".demo-nav a")
+        .evaluateAll((links) => links.map((link) => (link as HTMLAnchorElement).href))
+      expect(demoNav).toEqual([
+        `${origin}/demos/`,
+        `${origin}/demos/dsd.html`,
+        `${origin}/demos/dsd.html?delayUpgrade=1`,
+      ])
+      expect(pageErrors).toEqual([])
+    })
+  }
+})
