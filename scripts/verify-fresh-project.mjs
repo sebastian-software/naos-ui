@@ -1,5 +1,15 @@
 import { spawn } from "node:child_process"
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
@@ -13,11 +23,6 @@ const smokePackageName = "naos-fresh-project-smoke"
 // The project is scaffolded by create-naos, so the smoke component is the
 // starter template's counter.
 const smokeTagName = "app-counter"
-
-const thirdPartyVersions = {
-  typescript: "^6.0.3",
-  vite: "^8.0.16",
-}
 
 const workspace = await mkdtemp(join(tmpdir(), "naos-fresh-project-"))
 const artifactsDir = join(workspace, "artifacts")
@@ -91,8 +96,55 @@ try {
     await run("pnpm", ["exec", "naos", "info", "--json"], { cwd: appDir })
   })
 
+  await phase("verify CLI bin through an npm-style symlink", async () => {
+    // pnpm's .bin shim calls the real file; npm and Yarn link a symlink
+    // instead, so process.argv[1] is the link path (#335).
+    const cliPackageDir = await realpath(join(appDir, "node_modules", "@naos-ui", "cli"))
+    const cliPackageJson = JSON.parse(await readFile(join(cliPackageDir, "package.json"), "utf8"))
+    const link = join(workspace, "naos-bin-link")
+    await symlink(join(cliPackageDir, cliPackageJson.bin.naos), link)
+    const stdout = await capture("node", [link, "info", "--json"], { cwd: appDir })
+    const info = JSON.parse(stdout)
+    if (typeof info.native?.coreVersion !== "string") {
+      throw new Error(`naos info through a symlink printed unexpected output: ${stdout}`)
+    }
+  })
+
+  await phase("verify CLI writes into missing output directories", async () => {
+    await run(
+      "pnpm",
+      ["exec", "naos", "compile", "src/app-counter.wc.tsx", "-o", "cli-out/js/app-counter.js"],
+      { cwd: appDir },
+    )
+    await run(
+      "pnpm",
+      [
+        "exec",
+        "naos",
+        "prerender",
+        "src/app-counter.wc.tsx",
+        "-o",
+        "cli-out/html/app-counter.html",
+      ],
+      { cwd: appDir },
+    )
+    assertIncludes(
+      await readFile(join(appDir, "cli-out", "js", "app-counter.js"), "utf8"),
+      smokeTagName,
+    )
+    assertIncludes(
+      await readFile(join(appDir, "cli-out", "html", "app-counter.html"), "utf8"),
+      smokeTagName,
+    )
+    await access(join(appDir, "cli-out", "js", "app-counter.js.map"))
+  })
+
+  await phase("type-check temporary project", async () => {
+    await run("pnpm", ["run", "type-check"], { cwd: appDir })
+  })
+
   await phase("build temporary Vite project", async () => {
-    await run("pnpm", ["exec", "vite", "build"], { cwd: appDir })
+    await run("pnpm", ["run", "build"], { cwd: appDir })
   })
 
   await phase("inspect Vite output", async () => {
@@ -132,23 +184,30 @@ async function phase(name, action) {
 }
 
 async function writeVerifierOverlay(projectDir, tarballs) {
-  // The scaffolded template declares registry versions; the verifier pins
-  // every public package to the freshly packed tarballs (also enforced via
-  // pnpm overrides) and adds the CLI plus the native binding for its extra
-  // checks.
+  // The scaffolded template declares registry versions; the verifier points
+  // the template's own Naos dependencies at the freshly packed tarballs (also
+  // enforced for transitive dependencies via pnpm overrides) and adds only the
+  // CLI, the compiler, and the native binding for its extra checks. It must not
+  // add other packages directly: pnpm's strict layout then catches template
+  // dependencies that only resolve by accident through hoisting (#338).
   const packageJsonPath = join(projectDir, "package.json")
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"))
+  const javaScriptPackageNames = new Set(javaScriptPackages.map(({ name }) => name))
+  const pinToTarballs = (dependencies = {}) =>
+    Object.fromEntries(
+      Object.entries(dependencies).map(([name, spec]) => [
+        name,
+        javaScriptPackageNames.has(name) ? fileSpec(tarballs.get(name)) : spec,
+      ]),
+    )
   packageJson.name = smokePackageName
   packageJson.dependencies = {
-    ...packageJson.dependencies,
-    ...Object.fromEntries(
-      javaScriptPackages.map(({ name }) => [name, fileSpec(tarballs.get(name))]),
-    ),
+    ...pinToTarballs(packageJson.dependencies),
+    "@naos-ui/cli": fileSpec(tarballs.get("@naos-ui/cli")),
+    "@naos-ui/compiler": fileSpec(tarballs.get("@naos-ui/compiler")),
     [currentNativePackageName()]: fileSpec(tarballs.get(currentNativePackageName())),
-    typescript: thirdPartyVersions.typescript,
-    vite: thirdPartyVersions.vite,
   }
-  delete packageJson.devDependencies
+  packageJson.devDependencies = pinToTarballs(packageJson.devDependencies)
   packageJson.scripts = {
     ...packageJson.scripts,
     "check-native": "node verify-native.mjs",
@@ -286,6 +345,29 @@ function assertIncludes(value, expected) {
   if (!value.includes(expected)) {
     throw new Error(`Expected output to include ${JSON.stringify(expected)}.`)
   }
+}
+
+function capture(command, args, options) {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      env: process.env,
+      stdio: ["ignore", "pipe", "inherit"],
+    })
+    let stdout = ""
+    child.stdout.setEncoding("utf8")
+    child.stdout.on("data", (chunk) => {
+      stdout += chunk
+    })
+    child.on("error", reject)
+    child.on("exit", (code, signal) => {
+      if (code === 0) {
+        resolvePromise(stdout)
+        return
+      }
+      reject(new Error(`${command} ${args.join(" ")} failed with ${signal ?? `exit ${code}`}`))
+    })
+  })
 }
 
 function run(command, args, options) {
