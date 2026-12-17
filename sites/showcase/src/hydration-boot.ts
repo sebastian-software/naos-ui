@@ -143,7 +143,9 @@ async function bootNow(): Promise<void> {
         metricElStatus.dataset.tone = "ok"
       }
       if (bootBtn) {
-        bootBtn.textContent = "Hydrated in-place"
+        // A direct load of another route replaces the DSD host before Overview commits.
+        bootBtn.textContent =
+          hostPreserved && shadowPreserved ? "Hydrated in-place" : "Router booted"
       }
       if (proofBanner) {
         proofBanner.hidden = false

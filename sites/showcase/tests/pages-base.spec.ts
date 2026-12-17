@@ -73,6 +73,20 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
     expect(pageErrors).toEqual([])
   })
 
+  test("a deep link to an unknown issue shows a not-found view with a way back", async ({
+    page,
+  }) => {
+    const pageErrors = collectPageErrors(page)
+    await page.goto("/showcase/relay/issues/RLY-99999")
+
+    const detail = page.locator("showcase-relay-detail")
+    await expect(detail.locator("[data-detail-missing]")).toContainText("RLY-99999 was not found")
+    await detail.locator("[data-relay-back-btn]").click()
+    await expect(page.locator("showcase-relay-board")).toBeVisible()
+    await expect(page).toHaveURL(`${origin}/showcase/`)
+    expect(pageErrors).toEqual([])
+  })
+
   test("the fallback ignores paths outside the app and off-site targets", async ({ page }) => {
     const response = await page.goto("/not-an-app/page")
     expect(response?.status()).toBe(404)
@@ -119,6 +133,15 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
 
     await expect(page.locator("showcase-hydration-changelog")).toBeVisible()
     await expect(page).toHaveURL(`${origin}/showcase/hydration/checklist`)
+    await expect(page.locator("[data-boot-router-btn]")).toHaveText("Router booted")
+
+    // The DSD host was replaced, so Overview must not claim an in-place upgrade.
+    await page.locator("[data-hydration-route='overview']").click()
+    await expect(page.locator("showcase-hydration-overview")).toBeVisible()
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-host-preserved",
+      "false",
+    )
     await expect(page.locator("[data-boot-router-btn]")).toHaveText("Router booted")
     expect(pageErrors).toEqual([])
   })

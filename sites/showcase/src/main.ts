@@ -63,15 +63,19 @@ const routes = defineRoutes([
       const resource = getRelayIssueResource(params.id)
       const snap = resource.snapshot()
       if (snap.status === "success") return snap.data
-      return new Promise((resolve, reject) => {
+      if (snap.status === "error") return undefined
+      return new Promise((resolve) => {
         const unsub = resource.subscribe(() => {
           const next = resource.snapshot()
           if (next.status === "success") {
             unsub()
             resolve(next.data)
           } else if (next.status === "error") {
+            // Unknown IDs (for example a shared link to an issue created in
+            // another tab) still mount the detail view, which shows a
+            // not-found message with a way back to the board.
             unsub()
-            reject(next.error)
+            resolve(undefined)
           }
         })
       })
