@@ -795,6 +795,11 @@ export class NaosRouter<
     if (!root || typeof root.querySelectorAll !== "function") return
     if (typeof MutationObserver !== "undefined" && root instanceof Node) {
       this.#domObserver = new MutationObserver((mutations) => {
+        // Removed component trees must not stay registered (and reachable)
+        // until the next commit.
+        if (mutations.some((mutation) => mutation.removedNodes.length > 0)) {
+          this.#pruneShadowRoots()
+        }
         for (const mutation of mutations) {
           if (!this.#isInsideLinkRoot(mutation.target)) continue
           for (const added of mutation.addedNodes) {
@@ -812,6 +817,15 @@ export class NaosRouter<
       this.#domObserver.observe(root, { childList: true, subtree: true })
     }
     this.#discoverShadowRoots(openShadowRootsWithin(root))
+  }
+
+  /** Drops roots whose host has left the document or the link root. */
+  #pruneShadowRoots(): void {
+    for (const root of this.#shadowRoots) {
+      if (!root.host.isConnected || !this.#isInsideLinkRoot(root.host)) {
+        this.#unwatchShadowRoot(root)
+      }
+    }
   }
 
   #unwatchShadowRoot(root: ShadowRoot): void {
@@ -901,8 +915,13 @@ export class NaosRouter<
       url.search === current.url.search
     ) {
       // Like any newer navigation, the fragment navigation supersedes a
-      // navigation that is still loading.
-      if (this.#activeController && this.#activeNavigation) {
+      // navigation that is still loading. One that already mounted (its view
+      // transition is still finishing) is the live route: keep its signal.
+      if (
+        this.#activeController &&
+        this.#activeNavigation &&
+        current.navigation !== this.#activeNavigation
+      ) {
         const previousNavigation = this.#activeNavigation
         this.#activeController.abort()
         this.#activeController = null
@@ -1027,16 +1046,6 @@ export class NaosRouter<
       } satisfies NaosRouteMatch<Routes[number]>
       this.#hydrating = Boolean(snapshot)
 
-      if (options.history === "push") {
-        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-      } else if (options.history === "replace") {
-        this.#platform.history.replaceState(
-          this.#historyStateFor(url, navigation, "replace"),
-          "",
-          url,
-        )
-      }
-
       const committed = await this.#commit(
         match,
         route,
@@ -1044,6 +1053,21 @@ export class NaosRouter<
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
+          updateHistory: () => {
+            if (options.history === "push") {
+              this.#platform.history.pushState(
+                this.#historyStateFor(url, navigation, "push"),
+                "",
+                url,
+              )
+            } else if (options.history === "replace") {
+              this.#platform.history.replaceState(
+                this.#historyStateFor(url, navigation, "replace"),
+                "",
+                url,
+              )
+            }
+          },
         },
         matched?.chain,
         levelData,
@@ -1186,17 +1210,6 @@ export class NaosRouter<
         data: levelData.at(-1),
       } satisfies NaosRouteMatch<Routes[number]>
 
-      const currentUrl = this.#currentUrl()
-      if (options.replace) {
-        this.#platform.history.replaceState(
-          this.#historyStateFor(url, navigation, "replace"),
-          "",
-          url,
-        )
-      } else if (currentUrl.href !== url.href) {
-        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-      }
-
       const committed = await this.#commit(
         match,
         route,
@@ -1204,6 +1217,21 @@ export class NaosRouter<
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
+          updateHistory: () => {
+            if (options.replace) {
+              this.#platform.history.replaceState(
+                this.#historyStateFor(url, navigation, "replace"),
+                "",
+                url,
+              )
+            } else if (this.#currentUrl().href !== url.href) {
+              this.#platform.history.pushState(
+                this.#historyStateFor(url, navigation, "push"),
+                "",
+                url,
+              )
+            }
+          },
         },
         matched.chain,
         levelData,
@@ -1264,6 +1292,11 @@ export class NaosRouter<
       readonly focus: boolean
       readonly scroll: boolean
       readonly viewTransition: boolean
+      /**
+       * Moves history to the new URL. It runs with the mount, so a navigation
+       * skipped by its view transition leaves no history entry behind.
+       */
+      readonly updateHistory?: () => void
     },
     chain?: readonly NaosRoute[],
     levelData?: readonly unknown[],
@@ -1274,6 +1307,7 @@ export class NaosRouter<
       // the meantime must not mount over its successor.
       if (match.navigation.signal.aborted) return
       committed = true
+      options.updateHistory?.()
       this.#initialTitle ??= this.#platform.document.title
       this.#mount(match, route, chain, levelData)
       this.#currentMatch = match
@@ -1315,9 +1349,12 @@ export class NaosRouter<
       commit()
     }
 
-    // A newer navigation (or a fragment navigation) may have superseded this
-    // one while its view transition ran; it owns scroll and focus now.
-    if (!committed || match.navigation.signal.aborted) return committed
+    // A newer navigation (or a fragment navigation, which replaces the current
+    // match) may have superseded this one while its view transition ran; it
+    // owns scroll and focus now.
+    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) {
+      return committed
+    }
     this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
     if (options.scroll) this.#restoreScroll(match)
     if (options.focus) this.#restoreFocus(match, route)
@@ -1610,9 +1647,7 @@ export class NaosRouter<
     const shadowRoots = openShadowRootsWithin(this.#linkRoot)
     // The same scan also covers forms in components that were just mounted,
     // and drops roots whose host has left the document.
-    for (const root of this.#shadowRoots) {
-      if (!root.host.isConnected) this.#unwatchShadowRoot(root)
-    }
+    this.#pruneShadowRoots()
     this.#discoverShadowRoots(shadowRoots)
     const anchors = [
       ...this.#linkRoot.querySelectorAll("a[href]"),

@@ -1916,6 +1916,106 @@ describe("superseded navigations", () => {
     }
   })
 
+  it("keeps a mounted navigation's signal live when a fragment changes during its view transition", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    class AppVtLive extends HTMLElement {}
+    if (!customElements.get("app-vt-live")) customElements.define("app-vt-live", AppVtLive)
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let finish: () => void = () => {}
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => {
+      callback()
+      return { finished: new Promise((resolve) => (finish = () => resolve(undefined))) }
+    }
+
+    const platform = setupPlatform("https://naos.test/page")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/page", tag: "app-vt-page" },
+        { path: "/next", tag: "app-vt-live" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+      const events: string[] = []
+      router.addEventListener("naos:navigationcommit", () => events.push("commit"))
+      router.addEventListener("naos:navigationabort", () => events.push("abort"))
+
+      const pending = router.navigate("/next", { viewTransition: true })
+      await vi.waitFor(() => expect(events).toEqual(["commit"]))
+      const mounted = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+      expect(mounted.tagName.toLowerCase()).toBe("app-vt-live")
+
+      platform.history.pushState(null, "", "https://naos.test/next#install")
+      platform.dispatchPopState()
+      finish()
+      await expect(pending).resolves.not.toBeNull()
+
+      expect(events).toEqual(["commit"])
+      expect(outlet.firstElementChild).toBe(mounted)
+      expect(mounted.naosRoute?.navigation.signal.aborted).toBe(false)
+      expect(mounted.naosRoute?.url.hash).toBe("#install")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
+  it("leaves no history entry for a navigation skipped by its view transition", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let runUpdate: () => void = () => {}
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => ({
+      finished: new Promise((resolve) => {
+        runUpdate = () => {
+          callback()
+          resolve(undefined)
+        }
+      }),
+    })
+
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-vt-page" },
+        { path: "/a", tag: "app-vt-page" },
+        { path: "/denied", tag: "app-vt-page", canEnter: () => false },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await waitForRouterWork()
+      const mounted = outlet.firstElementChild
+
+      const pending = router.navigate("/a", { viewTransition: true })
+      await vi.waitFor(() => expect(router.activeViewTransition).not.toBeNull())
+      await expect(router.navigate("/denied")).resolves.toBeNull()
+      runUpdate()
+      await expect(pending).resolves.toBeNull()
+
+      expect(outlet.firstElementChild).toBe(mounted)
+      expect(router.currentMatch?.url.pathname).toBe("/home")
+      expect(platform.location.href).toBe("https://naos.test/home")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
   it("does not commit a navigation aborted before its view transition callback runs", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
@@ -2500,6 +2600,51 @@ describe("shadow DOM links and forms", () => {
       router.stop()
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops listening on shadow roots whose host was removed, without waiting for a commit", async () => {
+    defineShadowHost("app-shadow-removed", `<a href="/items/1">1</a>`)
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    // Router listener registrations per shadow root, minus removals.
+    const registered = new Map<EventTarget, Set<string>>()
+    const add = vi.spyOn(ShadowRoot.prototype, "addEventListener").mockImplementation(function (
+      this: ShadowRoot,
+      type: string,
+    ) {
+      const types = registered.get(this) ?? new Set<string>()
+      types.add(type)
+      registered.set(this, types)
+    })
+    const remove = vi
+      .spyOn(ShadowRoot.prototype, "removeEventListener")
+      .mockImplementation(function (this: ShadowRoot, type: string) {
+        registered.get(this)?.delete(type)
+      })
+    const listenerCount = () => [...registered.values()].reduce((sum, types) => sum + types.size, 0)
+
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      const hosts = Array.from({ length: 100 }, () => document.createElement("app-shadow-removed"))
+      document.body.append(...hosts)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(listenerCount()).toBe(300)
+
+      for (const host of hosts) host.remove()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(listenerCount()).toBe(0)
+    } finally {
+      router.stop()
+      add.mockRestore()
+      remove.mockRestore()
     }
   })
 
