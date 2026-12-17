@@ -9,6 +9,9 @@ import "../dist/collapsible.mjs"
 import "../dist/dropdown.mjs"
 import "../dist/radio.mjs"
 import "../dist/radio-group.mjs"
+import "../dist/rating-group.mjs"
+import "../dist/segmented-control.mjs"
+import "../dist/segmented-item.mjs"
 import "../dist/select.mjs"
 import "../dist/select-item.mjs"
 import "../dist/switch.mjs"
@@ -128,7 +131,45 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
     component.unmount()
   })
 
+  it("naos-tabs ignores a value prop whose tab was removed while detached", async () => {
+    const tabs = document.createElement("naos-tabs")
+    tabs.innerHTML = `
+      <naos-tab value="alpha">Alpha</naos-tab>
+      <naos-tab value="beta">Beta</naos-tab>
+      <naos-tab-panel value="alpha">Alpha panel</naos-tab-panel>
+      <naos-tab-panel value="beta">Beta panel</naos-tab-panel>`
+    const component = await mount(tabs, { props: { value: "beta" } })
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("beta")
+
+    tabs.remove()
+    tabs.querySelector('naos-tab[value="beta"]')!.remove()
+    tabs.querySelector('naos-tab-panel[value="beta"]')!.remove()
+    await move(tabs)
+
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("alpha")
+    expect(tabs.querySelector<HTMLElement>('naos-tab[value="alpha"]')!.tabIndex).toBe(0)
+    component.unmount()
+  })
+
+  it("naos-rating-group keeps its rating", async () => {
+    const component = await mount("naos-rating-group")
+    component.queryAll<HTMLElement>('[part~="item"]')[2]?.click()
+    await flush()
+    expect(component.queryPart("root")?.getAttribute("data-value")).toBe("3")
+
+    await move(component.element)
+
+    expect(component.queryPart("root")?.getAttribute("data-value")).toBe("3")
+    component.unmount()
+  })
+
   it.each([
+    {
+      tag: "naos-segmented-control",
+      items: `<naos-segmented-item value="one" label="One"></naos-segmented-item>
+        <naos-segmented-item value="two" label="Two"></naos-segmented-item>`,
+      item: "naos-segmented-item",
+    },
     {
       tag: "naos-accordion",
       items: `<naos-accordion-item value="one" label="One">One</naos-accordion-item>
