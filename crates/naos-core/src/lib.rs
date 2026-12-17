@@ -1665,6 +1665,32 @@ mod tests {
     }
 
     #[test]
+    fn transform_component_module_should_isolate_each_of_several_lifecycle_callbacks() {
+        let source = r#"
+            import { onConnected, onDisconnected } from "@naos-ui/core";
+
+            export function SeveralCallbacks() {
+              onConnected(() => console.log("first"));
+              onConnected(() => console.log("second"));
+              onDisconnected(() => console.log("gone"));
+
+              return <span />;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "several-callbacks.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let isolated = "__naosRunCallback(this[__naosKernel], () => (";
+
+        assert!(result.code.contains("runCallback as __naosRunCallback"));
+        // Two connected callbacks are isolated; the single disconnected one is
+        // already isolated by the runtime.
+        assert_eq!(result.code.matches(isolated).count(), 2);
+    }
+
+    #[test]
     fn transform_component_module_should_generate_element_refs() {
         let source = r#"
             import { onConnected, state } from "@naos-ui/core";

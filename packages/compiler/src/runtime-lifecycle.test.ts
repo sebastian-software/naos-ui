@@ -27,8 +27,8 @@ import { record } from "./log.js"
 
 export type LazyProps = { items?: string[]; label?: string }
 
-export function Lazy({ items = [], label = "none" }: LazyProps = {}) {
-  return <p>{label}:{items.length}</p>
+export function Lazy({ items = [], label: text = "none" }: LazyProps = {}) {
+  return <p>{text}:{items.length}</p>
 }
 `,
   isolated: `
@@ -70,9 +70,11 @@ export function Teardown() {
     record("connected " + host().signal.aborted)
     throw new Error("connected boom")
   })
+  onConnected(() => record("connected second"))
   onDisconnected(() => {
     throw new Error("disconnected boom")
   })
+  onDisconnected(() => record("disconnected second"))
   return <p>rendered</p>
 }
 `,
@@ -169,10 +171,12 @@ describe("compiled component lifecycle edge cases", () => {
     expect(customElements.get(tags.lazy)).toBeDefined()
     expect(Object.keys(element)).toEqual([])
     expect(element.shadowRoot!.textContent).toBe("early:2")
+    expect(element.label).toBe("early")
 
     element.items = ["a", "b", "c"]
     element.label = "late"
     expect(element.shadowRoot!.textContent).toBe("late:3")
+    expect(element.label).toBe("late")
   })
 
   it("keeps running later effects when an earlier effect throws", async () => {
@@ -192,11 +196,13 @@ describe("compiled component lifecycle edge cases", () => {
     const view = mount("teardown")
     expect(view.element.shadowRoot!.textContent).toBe("rendered")
 
+    // A throwing callback does not skip the next callback of the same kind.
+    expect(log).toEqual(["connected false", "connected second"])
     view.element.remove()
-    expect(log).toEqual(["connected false", "cleanup B"])
+    expect(log.slice(2)).toEqual(["disconnected second", "cleanup B"])
 
     document.body.append(view.element)
-    expect(log).toEqual(["connected false", "cleanup B", "connected false"])
+    expect(log.slice(4)).toEqual(["connected false", "connected second"])
     // connected, cleanup, disconnected, connected
     expect(reporter).toHaveBeenCalledTimes(4)
   })

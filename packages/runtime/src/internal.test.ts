@@ -285,6 +285,7 @@ describe("shared runtime kernel", () => {
     element.label = "late"
     expect(instanceKernel.props).toEqual({ count: 5, text: "late" })
     expect(element.count).toBe(5)
+    expect(element.label).toBe("late")
   })
 
   it("uses the compiler-provided declarative-root marker for mount selection", () => {
@@ -928,6 +929,55 @@ describe("shared runtime kernel", () => {
     flushSync(instanceKernel)
     expect(calls).toEqual(["cleanup A", "A", "cleanup B", "cleanup A"])
     expect(instanceKernel.effectCleanups?.every((cleanup) => cleanup === undefined)).toBe(true)
+  })
+
+  it("does not rerun an effect whose previous cleanup disconnected the host", () => {
+    const calls: string[] = []
+    let remove = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push("run")
+          return () => {
+            calls.push("cleanup")
+            if (remove) disconnect(owner)
+          }
+        })
+      },
+    })
+    connect(instanceKernel)
+    remove = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    expect(calls).toEqual(["run", "cleanup"])
+    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+  })
+
+  it("keeps the newer cleanup when an effect reconnects its host", () => {
+    const calls: string[] = []
+    let runs = 0
+    let move = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          const run = ++runs
+          calls.push("run " + run)
+          if (move) {
+            move = false
+            disconnect(owner)
+            connect(owner)
+          }
+          return () => calls.push("cleanup " + run)
+        })
+      },
+    })
+    connect(instanceKernel)
+    move = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    disconnect(instanceKernel)
+    // Every run is cleaned up exactly once; the stale outer run right away.
+    expect(calls).toEqual(["run 1", "cleanup 1", "run 2", "run 3", "cleanup 2", "cleanup 3"])
   })
 
   it("finishes disconnecting when a lifecycle callback or an effect cleanup throws", () => {

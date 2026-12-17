@@ -295,7 +295,7 @@ export function defineProps(
     Object.defineProperty(elementConstructor.prototype, name, {
       configurable: true,
       get(this: KernelElement) {
-        return requiredKernel(this).props[name]
+        return requiredKernel(this).props[definition.source ?? name]
       },
       set(this: KernelElement, value: unknown) {
         setProp(requiredKernel(this), definition.source ?? name, definition, value)
@@ -730,6 +730,8 @@ export function runEffect(
 ): void {
   if (!kernel.effectsConnected || !shouldUpdate(dependencies, dirty)) return
   if (kernel.effectCleanups) cleanupEffect(kernel, index)
+  // The previous cleanup may have disconnected the host.
+  if (!kernel.effectsConnected) return
   let cleanup: Cleanup
   try {
     cleanup = body()
@@ -737,10 +739,15 @@ export function runEffect(
     reportError(kernel, error)
     return
   }
-  if (typeof cleanup === "function") {
-    ;(kernel.effectCleanups ??= [])[index] = cleanup
-    // The effect disconnected its own host, after the disconnect cleaned up.
-    if (!kernel.effectsConnected) cleanupEffect(kernel, index)
+  if (typeof cleanup !== "function") return
+  const cleanups = (kernel.effectCleanups ??= [])
+  // The effect disconnected its host after the disconnect cleaned up, or a
+  // nested pass (such as a reconnect) already ran this effect again: this
+  // run is stale, so release it instead of replacing the newer cleanup.
+  if (!kernel.effectsConnected || cleanups[index] !== undefined) {
+    runCallback(kernel, () => cleanup())
+  } else {
+    cleanups[index] = cleanup
   }
 }
 
