@@ -1,9 +1,11 @@
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "jsxImportSource": "@naos-ui/core",
     "module": "ESNext",
     "moduleResolution": "Bundler",
+    "noEmit": true,
     "strict": true,
     "target": "ES2022",
     "types": ["vite/client"]
