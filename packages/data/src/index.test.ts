@@ -996,6 +996,42 @@ describe("handle ownership", () => {
     expect(cache.snapshot("hit")).toEqual({ data: "newer", status: "success" })
   })
 
+  it("keeps a live resource's entry when a stale resource is disposed after clear", async () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    let active = 0
+    const subscriber = () => {
+      active += 1
+      return () => {
+        active -= 1
+      }
+    }
+
+    const staleFetch = fetchResource("cleared", async () => "old", { cache })
+    staleFetch.subscribe(() => {})
+    const staleFeed = subscriptionResource("cleared-feed", subscriber, { cache })
+    await flush()
+    cache.clear()
+
+    const liveFetch = fetchResource("cleared", async () => "new", { cache })
+    liveFetch.subscribe(() => {})
+    const liveFeed = subscriptionResource<string, string>(
+      "cleared-feed",
+      (_key, { next }) => {
+        next(null, "live")
+        return subscriber()
+      },
+      { cache },
+    )
+    await flush()
+
+    staleFetch.dispose()
+    staleFeed.dispose()
+
+    expect(liveFetch.snapshot()).toEqual({ data: "new", status: "success" })
+    expect(liveFeed.snapshot()).toEqual({ data: "live", status: "success" })
+    expect(active).toBe(1)
+  })
+
   it("releases a subscription handle at most once", () => {
     const cache = new NaosResourceCache()
     const dispose = vi.fn()
