@@ -1,4 +1,4 @@
-import { effect, event, host, state, type ComponentOptions } from "@naos-ui/core"
+import { event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
 import {
   nextDisclosureOpen,
   shouldCloseDisclosureForKey,
@@ -19,13 +19,15 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
   const expanded = state(open)
   const changed = event<{ open: boolean }>("naos-open-change")
 
-  effect(() => {
+  // Registered once per connection: the listener reads `expanded()`, so inside
+  // an effect it would re-run and add another listener on every change (#441).
+  onConnected(() => {
     const { element, signal } = host()
     document.addEventListener(
       "pointerdown",
       (event) => {
         if (!expanded()) return
-        if (shouldIgnoreOutsidePointer(element, event.target)) return
+        if (shouldIgnoreOutsidePointer(element, event)) return
         expanded.set(false)
         changed.emit({ open: expanded() })
         const focusTrigger = () => {

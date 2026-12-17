@@ -44,6 +44,11 @@
   transform: translateX(var(--naos-switch-thumb-offset, 1.12rem));
 }
 
+/* In RTL the thumb starts at the inline-start (right) edge, so it travels left. */
+[part~="thumb"][data-state="checked"]:dir(rtl) {
+  transform: translateX(calc(-1 * var(--naos-switch-thumb-offset, 1.12rem)));
+}
+
 [part~="root"]:focus-within [part~="track"] {
   outline: 2px solid var(--naos-focus-ring, #0f766e);
   outline-offset: 3px;

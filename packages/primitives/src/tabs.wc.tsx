@@ -40,6 +40,7 @@ export function NaosTabs({
   const customTabs = state(false)
   const childObserver = state<MutationObserver | null>(null)
   const controller = state<NaosTabsController | null>(null)
+  const seeded = state(false)
   const changed = event<{ value: string }>("naos-change")
 
   onConnected(() => {
@@ -47,7 +48,12 @@ export function NaosTabs({
     const updateHasCustomTabs = () => {
       customTabs.set(hasCustomTabs(hostElement))
     }
-    const initialValue = value || firstCustomTabValue(hostElement) || "first"
+    // Seed from props only on the first connection. A move in the DOM is a
+    // disconnect plus a connect and must keep the user's selection.
+    const initialValue = seeded()
+      ? selected()
+      : value || firstCustomTabValue(hostElement) || "first"
+    seeded.set(true)
     selected.set(initialValue)
     updateHasCustomTabs()
     const observer = new MutationObserver(updateHasCustomTabs)
