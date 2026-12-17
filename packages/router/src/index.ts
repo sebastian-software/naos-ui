@@ -1037,7 +1037,7 @@ export class NaosRouter<
         )
       }
 
-      await this.#commit(
+      const committed = await this.#commit(
         match,
         route,
         {
@@ -1049,7 +1049,8 @@ export class NaosRouter<
         levelData,
       )
       this.#hydrating = false
-      return match
+      // Superseded before its view transition mounted it: nothing committed.
+      return committed ? match : null
     } catch (error) {
       this.#hydrating = false
       if (!this.#isCurrent(navigation)) return null
@@ -1196,7 +1197,7 @@ export class NaosRouter<
         this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
       }
 
-      await this.#commit(
+      const committed = await this.#commit(
         match,
         route,
         {
@@ -1207,6 +1208,7 @@ export class NaosRouter<
         matched.chain,
         levelData,
       )
+      if (!committed) return null
       this.#dispatchRouterEvent("naos:actioncommit", {
         data: actionData,
         match,
@@ -1265,11 +1267,13 @@ export class NaosRouter<
     },
     chain?: readonly NaosRoute[],
     levelData?: readonly unknown[],
-  ): Promise<void> {
+  ): Promise<boolean> {
+    let committed = false
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor.
       if (match.navigation.signal.aborted) return
+      committed = true
       this.#initialTitle ??= this.#platform.document.title
       this.#mount(match, route, chain, levelData)
       this.#currentMatch = match
@@ -1313,10 +1317,11 @@ export class NaosRouter<
 
     // A newer navigation (or a fragment navigation) may have superseded this
     // one while its view transition ran; it owns scroll and focus now.
-    if (match.navigation.signal.aborted) return
+    if (!committed || match.navigation.signal.aborted) return committed
     this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
     if (options.scroll) this.#restoreScroll(match)
     if (options.focus) this.#restoreFocus(match, route)
+    return true
   }
 
   #mount(

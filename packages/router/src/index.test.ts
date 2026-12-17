@@ -1952,11 +1952,61 @@ describe("superseded navigations", () => {
       platform.history.pushState(null, "", "https://naos.test/page#later")
       platform.dispatchPopState()
       runUpdate()
-      await pending
+      await expect(pending).resolves.toBeNull()
 
       expect(commits).not.toHaveBeenCalled()
       expect(outlet.firstElementChild).toBe(mounted)
       expect(router.currentMatch?.url.hash).toBe("#later")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
+  it("does not report an action superseded before its view transition callback runs", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let runUpdate: () => void = () => {}
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => ({
+      finished: new Promise((resolve) => {
+        runUpdate = () => {
+          callback()
+          resolve(undefined)
+        }
+      }),
+    })
+
+    const platform = setupPlatform("https://naos.test/page")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/page", tag: "app-vt-page", action: () => ({ saved: true }) },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await waitForRouterWork()
+      const actionCommits = vi.fn()
+      router.addEventListener("naos:actioncommit", actionCommits)
+
+      const pending = router.submit("/page", {
+        formData: {},
+        method: "post",
+        viewTransition: true,
+      })
+      await vi.waitFor(() => expect(router.activeViewTransition).not.toBeNull())
+      platform.history.pushState(null, "", "https://naos.test/page#later")
+      platform.dispatchPopState()
+      runUpdate()
+
+      await expect(pending).resolves.toBeNull()
+      expect(actionCommits).not.toHaveBeenCalled()
     } finally {
       delete transitionDocument.startViewTransition
       router.stop()
