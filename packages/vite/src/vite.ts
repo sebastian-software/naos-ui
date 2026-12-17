@@ -229,19 +229,18 @@ function stripQuery(id: string): string {
  * such as `?raw` text or a `?url` asset. Such modules are not component
  * source, even when the file itself is a component.
  */
-const ASSET_QUERY_KEYS = new Set(["inline", "raw", "sharedworker", "url", "worker"])
+const ASSET_QUERY_FLAGS = new Set(["inline", "raw", "sharedworker", "url", "worker"])
 
+/** Matches bare flags only (`?raw`, `&url`), as Vite does; `?url=x` is not one. */
 function hasAssetQuery(id: string): boolean {
   const queryIndex = id.indexOf("?")
   if (queryIndex === -1) {
     return false
   }
-  for (const key of new URLSearchParams(id.slice(queryIndex + 1)).keys()) {
-    if (ASSET_QUERY_KEYS.has(key)) {
-      return true
-    }
-  }
-  return false
+  return id
+    .slice(queryIndex + 1)
+    .split("&")
+    .some((part) => ASSET_QUERY_FLAGS.has(part))
 }
 
 function normalizePrerenderOptions(

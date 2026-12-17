@@ -87,19 +87,19 @@ describe("naosPlugin", () => {
 
   it("leaves ?raw and ?url imports of component files untouched", async () => {
     const source = await readFile(counterEntry, "utf8")
-    const asText = (id: string) => (/\?(?:raw|url)$/.test(id) ? id : null)
+    const assetIds = new Set(["virtual:counter.wc.tsx?raw", "virtual:counter.wc.tsx?url"])
     const bundle = await rollup({
       input: "entry.js",
       plugins: [
         {
           name: "virtual-asset-queries",
-          resolveId: (id) => (id === "entry.js" ? id : id.startsWith("/") ? asText(id) : null),
+          resolveId: (id) => (id === "entry.js" || assetIds.has(id) ? id : null),
           load: (id) => {
             if (id === "entry.js") {
-              return `import source from "${counterEntry}?raw"\nimport href from "${counterEntry}?url"\nexport { href, source }\n`
+              return 'import source from "virtual:counter.wc.tsx?raw"\nimport href from "virtual:counter.wc.tsx?url"\nexport { href, source }\n'
             }
             // Mirrors Vite: both queries load the file as a string module.
-            return asText(id) ? `export default ${JSON.stringify(source)}` : null
+            return assetIds.has(id) ? `export default ${JSON.stringify(source)}` : null
           },
         },
         naosPlugin.rollup(),
@@ -110,6 +110,9 @@ describe("naosPlugin", () => {
       const chunk = output.find((entry) => entry.type === "chunk")
       if (chunk?.type !== "chunk") throw new Error("Rollup produced no chunk output.")
       expect(chunk.code).not.toMatch(/[Dd]efineComponent\(/)
+      // Both string modules were bundled, not left external.
+      expect(chunk.code).toContain("counter.wc.css?inline")
+      expect(chunk.imports).toEqual([])
     } finally {
       await bundle.close()
     }

@@ -491,6 +491,25 @@ describe("naos", () => {
     },
   )
 
+  it.each(["url=x", "worker=0", "v=raw", "rawish"])(
+    "still transforms component files imported with ?%s",
+    async (query) => {
+      const calls = stubNativeBindings()
+      const plugin = naos({ prerender: false })
+      const transform = plugin.transform
+      if (typeof transform !== "function") throw new Error("Expected transform hook")
+
+      const result = await transform.call(
+        mockPluginContext(),
+        "source",
+        `${fixtureFilename}?${query}`,
+      )
+
+      expect(result).toEqual({ code: "compiled", map: null })
+      expect(calls.transform).toBe(1)
+    },
+  )
+
   it("resolves inline CSS imports through Vite's resolver", async () => {
     const root = await mkdtemp(join(tmpdir(), "naos-vite-"))
     try {

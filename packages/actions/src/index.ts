@@ -271,7 +271,12 @@ export function formAction<State>(
  * DOM implementations without full `formMethod` reflection agree.
  */
 function submissionMethod(form: HTMLFormElement, submitter: HTMLElement | undefined): string {
-  const method = submitter?.getAttribute("formmethod") ?? form.getAttribute("method") ?? "get"
+  // A control named "getAttribute" shadows the form's method, so call the
+  // Element method directly.
+  const method =
+    submitter?.getAttribute("formmethod") ??
+    Element.prototype.getAttribute.call(form, "method") ??
+    "get"
   // Enumerated attribute keywords match ASCII case-insensitively, untrimmed.
   return method.toLowerCase()
 }
