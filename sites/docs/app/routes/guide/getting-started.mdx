@@ -22,7 +22,7 @@ Read the docs in this order when you are new to the project:
 
 ```sh
 pnpm add @naos-ui/core @naos-ui/runtime
-pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli
+pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli @types/node
 ```
 
 `@naos-ui/compiler` installs one optional native package for the current platform.
@@ -33,8 +33,10 @@ There is no npm source-build fallback in v0.1.
 ```json
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "jsxImportSource": "@naos-ui/core",
+    "noEmit": true,
     "types": ["vite/client"]
   }
 }

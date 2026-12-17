@@ -24,7 +24,7 @@ adding Naos to an existing project.
 
 ```sh
 pnpm add @naos-ui/core @naos-ui/runtime
-pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli
+pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli @types/node
 ```
 
 `@naos-ui/compiler` resolves the matching optional native package for the current
@@ -64,12 +64,19 @@ Use the automatic JSX runtime and point `jsxImportSource` at `@naos-ui/core`.
 ```json
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "jsxImportSource": "@naos-ui/core",
+    "noEmit": true,
     "types": ["vite/client"]
   }
 }
 ```
+
+`allowImportingTsExtensions` lets app code import components as
+`./counter.wc.tsx`. TypeScript only allows it with `noEmit`, which fits because
+Vite does the bundling. `@types/node` is there for `vite.config.ts`: Vite's
+config types reference Node's types.
 
 ## Configure Vite
 

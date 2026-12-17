@@ -57,8 +57,10 @@ Use the automatic JSX runtime and point `jsxImportSource` at `@naos-ui/core`.
 ```json
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
     "jsxImportSource": "@naos-ui/core",
+    "noEmit": true,
     "types": ["vite/client"]
   }
 }
