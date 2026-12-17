@@ -1,0 +1,213 @@
+// @vitest-environment happy-dom
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { transformComponent } from "./index.js"
+
+// Compiles real components with the native compiler and runs them against the
+// runtime source to cover lifecycle edge cases: props assigned before the
+// element upgrades, throwing effects, cleanups and lifecycle callbacks, and a
+// host removed in the middle of an effect pass.
+
+// happy-dom replaces the global URL, so resolve paths from the module path string.
+const sourceDirectory = dirname(fileURLToPath(import.meta.url))
+const runtimeEntry = resolve(sourceDirectory, "../../runtime/src/internal.ts")
+const packageJsonPath = resolve(sourceDirectory, "../package.json")
+
+const logModule = `
+export const log = []
+export function record(entry) { log.push(entry) }
+`
+
+const sources = {
+  lazy: `
+import { record } from "./log.js"
+
+export type LazyProps = { items?: string[]; label?: string }
+
+export function Lazy({ items = [], label = "none" }: LazyProps = {}) {
+  return <p>{label}:{items.length}</p>
+}
+`,
+  isolated: `
+import { effect, state } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export function Isolated() {
+  const n = state(0)
+  const other = state(0)
+  effect(() => {
+    if (n() === 1) throw new Error("boom")
+    record("A " + n())
+  })
+  effect(() => {
+    record("B " + other())
+  })
+  return (
+    <section>
+      <button class="other" onClick={() => other.set(other() + 1)}>other</button>
+      <button class="fail" onClick={() => n.set(1)}>fail</button>
+    </section>
+  )
+}
+`,
+  teardown: `
+import { effect, host, onConnected, onDisconnected } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export function Teardown() {
+  effect(() => {
+    return () => {
+      throw new Error("cleanup boom")
+    }
+  })
+  effect(() => {
+    return () => record("cleanup B")
+  })
+  onConnected(() => {
+    record("connected " + host().signal.aborted)
+    throw new Error("connected boom")
+  })
+  onDisconnected(() => {
+    throw new Error("disconnected boom")
+  })
+  return <p>rendered</p>
+}
+`,
+  removal: `
+import { effect, event, state } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export function Removal() {
+  const done = event<void>("removal-done")
+  const n = state(0)
+  effect(() => {
+    if (n() === 1) done.emit()
+  })
+  effect(() => {
+    record("B run " + n())
+    return () => record("B cleanup " + n())
+  })
+  return <button onClick={() => n.set(1)}>x</button>
+}
+`,
+} as const
+
+type Name = keyof typeof sources
+
+let directory = ""
+let log: string[]
+const tags = {} as Record<Name, string>
+const reporter = vi.fn()
+
+const fileUrl = (path: string) => pathToFileURL(path).href
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+const load = (name: Name) => import(/* @vite-ignore */ fileUrl(join(directory, `${name}.gen.js`)))
+
+beforeAll(async () => {
+  // Removing a throwing fixture between tests reports again; keep the stub for the file.
+  vi.stubGlobal("reportError", reporter)
+  // Vite transforms modules inside the workspace (outside node_modules), so
+  // the generated modules go to the package's git-ignored build folder.
+  const buildDirectory = resolve(sourceDirectory, "../build")
+  mkdirSync(buildDirectory, { recursive: true })
+  directory = mkdtempSync(join(buildDirectory, "runtime-lifecycle-"))
+  writeFileSync(join(directory, "log.js"), logModule)
+  for (const name of Object.keys(sources) as Name[]) {
+    const result = transformComponent({
+      filename: join(sourceDirectory, `${name}.wc.tsx`),
+      packageJsonPath,
+      source: sources[name],
+    })
+    const code = result.code
+      .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
+      .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
+    writeFileSync(join(directory, `${name}.gen.js`), code)
+    tags[name] = result.tagName
+  }
+  log = ((await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as { log: string[] })
+    .log
+  // `lazy` stays undefined until its test defines it.
+  await Promise.all((["isolated", "teardown", "removal"] as const).map(load))
+})
+
+afterAll(() => {
+  document.body.replaceChildren()
+  vi.unstubAllGlobals()
+  if (directory) rmSync(directory, { force: true, recursive: true })
+})
+
+beforeEach(() => {
+  document.body.replaceChildren()
+  log.length = 0
+  reporter.mockClear()
+})
+
+function mount(name: Name) {
+  const element = document.createElement(tags[name])
+  document.body.append(element)
+  const click = async (selector: string) => {
+    element.shadowRoot!.querySelector<HTMLElement>(selector)!.click()
+    await tick()
+  }
+  return { element, click }
+}
+
+describe("compiled component lifecycle edge cases", () => {
+  it("keeps props assigned before the element upgrades", async () => {
+    const element = document.createElement(tags.lazy) as HTMLElement & {
+      items: string[]
+      label: string
+    }
+    document.body.append(element)
+    element.items = ["a", "b"]
+    element.label = "early"
+
+    await load("lazy")
+    expect(customElements.get(tags.lazy)).toBeDefined()
+    expect(Object.keys(element)).toEqual([])
+    expect(element.shadowRoot!.textContent).toBe("early:2")
+
+    element.items = ["a", "b", "c"]
+    element.label = "late"
+    expect(element.shadowRoot!.textContent).toBe("late:3")
+  })
+
+  it("keeps running later effects when an earlier effect throws", async () => {
+    const view = mount("isolated")
+    expect(log).toEqual(["A 0", "B 0"])
+
+    // The compiler cannot narrow these effects' sources, so both run on every
+    // pass: A throws each time, and B still runs after it.
+    await view.click(".fail")
+    await view.click(".other")
+    await view.click(".other")
+    expect(log).toEqual(["A 0", "B 0", "B 0", "B 1", "B 2"])
+    expect(reporter).toHaveBeenCalledTimes(3)
+  })
+
+  it("finishes connecting and disconnecting when callbacks and cleanups throw", () => {
+    const view = mount("teardown")
+    expect(view.element.shadowRoot!.textContent).toBe("rendered")
+
+    view.element.remove()
+    expect(log).toEqual(["connected false", "cleanup B"])
+
+    document.body.append(view.element)
+    expect(log).toEqual(["connected false", "cleanup B", "connected false"])
+    // connected, cleanup, disconnected, connected
+    expect(reporter).toHaveBeenCalledTimes(4)
+  })
+
+  it("skips effects after the host is removed in the middle of an effect pass", async () => {
+    const view = mount("removal")
+    view.element.addEventListener("removal-done", () => view.element.remove())
+
+    await view.click("button")
+    expect(view.element.isConnected).toBe(false)
+    // The disconnect cleaned up B's first run; B did not run again for a removed host.
+    expect(log).toEqual(["B run 0", "B cleanup 1"])
+  })
+})

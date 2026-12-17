@@ -222,7 +222,7 @@ export function createKernel(
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
 
-  return {
+  const kernel: Kernel = ((element as KernelElement)[K] = {
     element,
     spec,
     root,
@@ -245,10 +245,22 @@ export function createKernel(
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
+  })
+  // A prop assigned before the element upgraded is an own data property that
+  // shadows the prototype accessor; replay it through the accessor.
+  for (const name in spec.props) {
+    if (Object.hasOwn(element, name)) {
+      const value = (element as unknown as Record<string, unknown>)[name]
+      delete (element as unknown as Record<string, unknown>)[name]
+      ;(element as unknown as Record<string, unknown>)[name] = value
+    }
   }
+  return kernel
 }
 
 let sharedAbortReason: unknown
+/** Stands in for `host().signal` of a host that disconnected before requesting one. */
+let abortedLifecycle: AbortController | undefined
 
 /**
  * One `AbortError` reason for every kernel-owned abort. `abort()` without a
@@ -266,7 +278,10 @@ function abortReason(): unknown {
   return sharedAbortReason
 }
 
-/** Returns the signal aborted on the next disconnect, creating it on first request. */
+/**
+ * Returns the signal aborted on the next disconnect, creating it on first
+ * request. While the host is disconnected it returns an aborted signal.
+ */
 export function lifecycleSignal(kernel: Kernel): AbortSignal {
   return (kernel.lifecycleAbort ??= new AbortController()).signal
 }
@@ -419,6 +434,8 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
+  // The previous connection's aborted signal; this one creates its own on request.
+  if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
   if (!kernel.mounted) {
     if (kernel.spec.hostId !== false) ensureHostId(kernel)
     prepareDom(kernel)
@@ -438,7 +455,7 @@ export function connect(kernel: Kernel): void {
       else signal.addEventListener("abort", cleanup, { once: true })
     }
   }
-  kernel.spec.connected?.(kernel)
+  runCallback(kernel, kernel.spec.connected)
   flushSync(kernel)
 }
 
@@ -452,21 +469,24 @@ export function registerFormEnhancement(kernel: Kernel, enhance: () => () => voi
 export function disconnect(kernel: Kernel): void {
   kernel.effectsConnected = false
   kernel.flushScheduled = false
-  kernel.spec.disconnected?.(kernel)
+  runCallback(kernel, kernel.spec.disconnected)
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
-  const cleanups = kernel.effectCleanups
-  // Effect cleanups observe an aborted `host().signal`, so they need the
-  // controller even when no signal was requested while connected.
-  const lifecycle = cleanups
-    ? (kernel.lifecycleAbort ??= new AbortController())
-    : kernel.lifecycleAbort
-  lifecycle?.abort(abortReason())
+  // Effect cleanups and code running while disconnected observe an aborted
+  // `host().signal`; the next connection replaces it.
+  ;(kernel.lifecycleAbort ??= abortedLifecycle ??= new AbortController()).abort(abortReason())
   if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
     abortHostUpdateScope(kernel)
   }
-  if (cleanups) cleanupEffects(kernel)
-  // The next connection's signal is created when it is first requested.
-  kernel.lifecycleAbort = null
+  if (kernel.effectCleanups) cleanupEffects(kernel)
+}
+
+/** Runs a generated lifecycle callback, reporting instead of propagating its error. */
+function runCallback(kernel: Kernel, callback: ((kernel: Kernel) => void) | undefined): void {
+  try {
+    callback?.(kernel)
+  } catch (error) {
+    reportError(kernel, error)
+  }
 }
 
 /** Marks a compiler source as dirty and invalidates computed values. */
@@ -696,7 +716,11 @@ export function listen(
   }
 }
 
-/** Runs one generated effect with cleanup and dependency gating. */
+/**
+ * Runs one generated effect with cleanup and dependency gating. Effects of a
+ * host that disconnected earlier in the pass are skipped; a throwing effect is
+ * reported without stopping the effects after it.
+ */
 export function runEffect(
   kernel: Kernel,
   index: number,
@@ -704,11 +728,19 @@ export function runEffect(
   dependencies: readonly string[] | null,
   body: () => Cleanup,
 ): void {
-  if (!shouldUpdate(dependencies, dirty)) return
+  if (!kernel.effectsConnected || !shouldUpdate(dependencies, dirty)) return
   if (kernel.effectCleanups) cleanupEffect(kernel, index)
-  const cleanup = body()
+  let cleanup: Cleanup
+  try {
+    cleanup = body()
+  } catch (error) {
+    reportError(kernel, error)
+    return
+  }
   if (typeof cleanup === "function") {
     ;(kernel.effectCleanups ??= [])[index] = cleanup
+    // The effect disconnected its own host, after the disconnect cleaned up.
+    if (!kernel.effectsConnected) cleanupEffect(kernel, index)
   }
 }
 
@@ -1523,8 +1555,8 @@ function cleanupEffect(kernel: Kernel, index: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
   const cleanup = cleanups[index]
-  if (typeof cleanup === "function") cleanup()
   cleanups[index] = undefined
+  if (typeof cleanup === "function") runCallback(kernel, () => cleanup())
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {

@@ -249,6 +249,44 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(6)
   })
 
+  it("replays props assigned before the element upgraded through their accessors", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0, text: "" },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        label: { source: "text", coerce: (value) => String(value) },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    // Before the upgrade the writes land as own data properties.
+    Object.defineProperty(element, "count", {
+      value: "3",
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+    Object.defineProperty(element, "label", {
+      value: 7,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    expect(Object.keys(element)).not.toContain("count")
+    expect(Object.keys(element)).not.toContain("label")
+    expect(instanceKernel.props).toEqual({ count: 3, text: "7" })
+    expect(element.getAttribute("count")).toBe("3")
+
+    element.count = 5
+    element.label = "late"
+    expect(instanceKernel.props).toEqual({ count: 5, text: "late" })
+    expect(element.count).toBe(5)
+  })
+
   it("uses the compiler-provided declarative-root marker for mount selection", () => {
     const element = new FakeElement()
     element.shadowRoot = {} as ShadowRoot
@@ -599,7 +637,10 @@ describe("shared runtime kernel", () => {
     flushSync(instanceKernel)
     disconnect(instanceKernel)
     expect(update).toHaveBeenCalledTimes(2)
-    expect(instanceKernel.lifecycleAbort).toBeNull()
+    // A disconnect without a requested signal shares one pre-aborted controller.
+    const disconnectedAbort = instanceKernel.lifecycleAbort
+    expect(disconnectedAbort?.signal.aborted).toBe(true)
+    expect(kernel().lifecycleAbort).toBeNull()
     expect(instanceKernel.updateAbort).toBeNull()
 
     connect(instanceKernel)
@@ -617,9 +658,34 @@ describe("shared runtime kernel", () => {
     disconnect(instanceKernel)
     expect(firstSignal.aborted).toBe(true)
     expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+    // Read while disconnected, the signal is already aborted.
+    expect(api().signal).toBe(firstSignal)
+
+    connect(instanceKernel)
     const nextSignal = api().signal
     expect(nextSignal).not.toBe(firstSignal)
     expect(nextSignal.aborted).toBe(false)
+  })
+
+  it("returns an aborted host signal while disconnected and a live one after reconnecting", () => {
+    const first = kernel()
+    const second = kernel()
+    connect(first)
+    connect(second)
+    disconnect(first)
+    disconnect(second)
+
+    const signal = hostApi(first)().signal
+    expect(signal.aborted).toBe(true)
+    expect((signal.reason as DOMException).name).toBe("AbortError")
+    expect(hostApi(second)().signal).toBe(signal)
+
+    connect(first)
+    const live = hostApi(first)().signal
+    expect(live.aborted).toBe(false)
+    expect(hostApi(second)().signal.aborted).toBe(true)
+    disconnect(first)
+    expect(live.aborted).toBe(true)
   })
 
   it("resolves pending host updates with an aborted signal on disconnect", async () => {
@@ -644,6 +710,8 @@ describe("shared runtime kernel", () => {
 
     disconnect(instanceKernel)
     expect(observed).toEqual([true])
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(true)
+    connect(instanceKernel)
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
@@ -719,6 +787,8 @@ describe("shared runtime kernel", () => {
 
     disconnect(instanceKernel)
     expect(observed).toEqual([true])
+    expect(host().signal.aborted).toBe(true)
+    connect(instanceKernel)
     expect(host().signal.aborted).toBe(false)
   })
 
@@ -776,6 +846,7 @@ describe("shared runtime kernel", () => {
 
   it("runs dependency-gated effects and replaces their cleanup", () => {
     const instanceKernel = kernel()
+    connect(instanceKernel)
     const calls: string[] = []
 
     runEffect(instanceKernel, 0, new Set(["count"]), ["count"], () => {
@@ -793,6 +864,113 @@ describe("shared runtime kernel", () => {
     expect(calls).toEqual(["first", "cleanup-first", "second"])
     disconnect(instanceKernel)
     expect(calls).toEqual(["first", "cleanup-first", "second", "cleanup-second"])
+  })
+
+  it("isolates a throwing effect from the effects after it", () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      const calls: string[] = []
+      let fail = false
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            if (fail) throw new Error("boom")
+            calls.push("A")
+          })
+          runEffect(owner, 1, dirty, ["other"], () => {
+            calls.push("B")
+            return () => calls.push("cleanup B")
+          })
+        },
+      })
+      connect(instanceKernel)
+      expect(calls).toEqual(["A", "B"])
+
+      fail = true
+      markDirty(instanceKernel, "n")
+      flushSync(instanceKernel)
+      expect(reporter).toHaveBeenCalledOnce()
+      // An effect error does not force the next pass into a full update.
+      expect(instanceKernel.needsFullUpdate).toBe(false)
+
+      markDirty(instanceKernel, "other")
+      flushSync(instanceKernel)
+      expect(calls).toEqual(["A", "B", "cleanup B", "B"])
+      expect(reporter).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("skips effects after a mid-pass disconnect and cleans up the disconnecting effect", () => {
+    const calls: string[] = []
+    let remove = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push("A")
+          if (remove) disconnect(owner)
+          return () => calls.push("cleanup A")
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push("B")
+          return () => calls.push("cleanup B")
+        })
+      },
+    })
+    connect(instanceKernel)
+    expect(calls).toEqual(["A", "B"])
+
+    calls.length = 0
+    remove = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    expect(calls).toEqual(["cleanup A", "A", "cleanup B", "cleanup A"])
+    expect(instanceKernel.effectCleanups?.every((cleanup) => cleanup === undefined)).toBe(true)
+  })
+
+  it("finishes disconnecting when a lifecycle callback or an effect cleanup throws", () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      const calls: string[] = []
+      const update = vi.fn()
+      let host!: ReturnType<typeof hostApi>
+      const instanceKernel = kernel({
+        update,
+        connected: () => {
+          calls.push("connected " + host().signal.aborted)
+          throw new Error("connected")
+        },
+        disconnected: () => {
+          throw new Error("disconnected")
+        },
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, null, () => () => {
+            throw new Error("cleanup")
+          })
+          runEffect(owner, 1, dirty, null, () => () => calls.push("cleanup B"))
+        },
+      })
+      host = hostApi(instanceKernel)
+
+      connect(instanceKernel)
+      // A throwing connected callback does not skip the first render.
+      expect(update).toHaveBeenCalledOnce()
+      const signal = host().signal
+
+      disconnect(instanceKernel)
+      expect(signal.aborted).toBe(true)
+      expect(calls).toEqual(["connected false", "cleanup B"])
+      expect(reporter).toHaveBeenCalledTimes(3)
+
+      connect(instanceKernel)
+      expect(calls.at(-1)).toBe("connected false")
+      expect(host().signal.aborted).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("shares attribute and registration guards through the runtime contract", () => {
