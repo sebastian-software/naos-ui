@@ -2167,6 +2167,12 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn create_dom_element(&self, tag_name: &str, variable: &str) -> String {
+        // The HTML parser lowercases `<sVg>`; build the same element.
+        let tag_name = if is_svg_root(tag_name) {
+            "svg"
+        } else {
+            tag_name
+        };
         let tag = escape_js_string(tag_name);
         if self.svg_children || tag_name == "svg" {
             format!(
@@ -2271,9 +2277,9 @@ impl<'a> CodeGenerator<'a> {
         });
 
         let parent_svg = self.svg_children;
-        let is_svg_element = parent_svg || tag_name == "svg";
+        let is_svg_element = parent_svg || is_svg_root(&tag_name);
         self.svg_children =
-            tag_name == "svg" || (parent_svg && !is_svg_html_integration_point(&tag_name));
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             format!("{variable}.content")
         } else {
@@ -3751,7 +3757,7 @@ impl<'a> CodeGenerator<'a> {
 
         let parent_svg = self.svg_children;
         self.svg_children =
-            tag_name == "svg" || (parent_svg && !is_svg_html_integration_point(&tag_name));
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
@@ -4994,6 +5000,9 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// Whether an ancestor is `<math>`. The client builds no MathML, but the
     /// parser does, so text-only content is always entity-escaped there.
     in_math: bool,
+    /// Whether an ancestor is `<select>`, where the parser drops most start
+    /// tags, including raw-text elements other than `<script>`.
+    in_select: bool,
 }
 
 impl<'a> DeclarativeShadowDomRenderer<'a> {
@@ -5009,6 +5018,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_text_index: 0,
             svg_children: false,
             in_math: false,
+            in_select: false,
         })
     }
 
@@ -5119,7 +5129,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         output.push('>');
         let parent_svg = self.svg_children;
-        let is_svg_element = parent_svg || tag_name.eq_ignore_ascii_case("svg");
+        let is_svg_element = parent_svg || is_svg_root(&tag_name);
         if !is_svg_element && tag_name.eq_ignore_ascii_case("plaintext") {
             return Err(unsupported_at(
                 "<plaintext> cannot be prerendered: it turns the rest of the document into text.",
@@ -5137,15 +5147,33 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             return Ok(output);
         }
+        if self.in_select
+            && matches!(
+                text_only_element_kind(&tag_name, is_svg_element),
+                Some(TextOnlyKind::RawText(raw)) if raw != "script"
+            )
+        {
+            // Inside <select> the parser drops this start tag and would read
+            // the unescaped content as markup.
+            return Err(unsupported_at(
+                format!("<{tag_name}> cannot be prerendered inside <select>."),
+                element.span,
+            ));
+        }
         let parent_math = self.in_math;
+        let parent_select = self.in_select;
         // The parser matches these names case-insensitively, so the
         // namespace tracking does too.
-        self.svg_children = tag_name.eq_ignore_ascii_case("svg")
-            || (parent_svg && !is_svg_html_integration_point(&tag_name));
-        self.in_math = parent_math || tag_name.eq_ignore_ascii_case("math");
+        self.svg_children =
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.in_math = tag_name.eq_ignore_ascii_case("math")
+            || (parent_math && !is_mathml_html_integration_point(element, &tag_name));
+        self.in_select =
+            parent_select || (!is_svg_element && tag_name.eq_ignore_ascii_case("select"));
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
+        self.in_select = parent_select;
         output.push_str(&rendered?);
         write!(output, "</{tag_name}>").map_err(format_error)?;
         Ok(output)
@@ -7019,6 +7047,24 @@ enum TextOnlyKind {
     /// SVG `<style>`/`<script>`: parsed as foreign content, but only direct
     /// text children count as the sheet or script.
     ForeignText,
+}
+
+/// Whether a tag opens an `<svg>` root. The HTML parser lowercases tag names.
+fn is_svg_root(tag_name: &str) -> bool {
+    tag_name.eq_ignore_ascii_case("svg")
+}
+
+/// Whether the children of a MathML element are parsed as HTML: the MathML
+/// text integration points, and `<annotation-xml>` with an HTML encoding.
+fn is_mathml_html_integration_point(element: &TemplateElement, tag_name: &str) -> bool {
+    match tag_name.to_ascii_lowercase().as_str() {
+        "mi" | "mo" | "mn" | "ms" | "mtext" => true,
+        "annotation-xml" => static_string_attribute(element, "encoding").is_some_and(|encoding| {
+            encoding.eq_ignore_ascii_case("text/html")
+                || encoding.eq_ignore_ascii_case("application/xhtml+xml")
+        }),
+        _ => false,
+    }
 }
 
 /// Whether the children of an SVG element are parsed as HTML. These are the

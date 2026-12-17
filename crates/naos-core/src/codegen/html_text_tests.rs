@@ -492,3 +492,77 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         .unwrap_or_default();
     assert!(error.contains("plaintext"), "{error}");
 }
+
+#[test]
+fn dsd_raw_text_inside_select_should_be_rejected() {
+    // The parser drops a <style> start tag inside <select>, so its content
+    // would be read as markup.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return <select><option>a</option><style>{label}</style></select>;
+        }
+    "#;
+    let error = render_declarative_shadow_dom_module(source, "a.wc.tsx", &package(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("inside <select>"), "{error}");
+
+    // <script> keeps its raw-text parsing inside <select>.
+    let script = r#"
+        export function A() {
+          return <select><script type="application/json">{"{}"}</script></select>;
+        }
+    "#;
+    let html = render(script, None).template_html;
+    assert!(
+        html.contains(r#"type="application/json">{}</script>"#),
+        "{html}"
+    );
+}
+
+#[test]
+fn mathml_html_integration_points_should_keep_raw_css() {
+    let source = r#"
+        export function A({ css = "" }: { css?: string } = {}) {
+          return (
+            <math>
+              <mtext><style>{css}</style></mtext>
+              <annotation-xml encoding="text/html"><style>{css}</style></annotation-xml>
+              <mrow><style>{css}</style></mrow>
+            </math>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"css":"p > b {}"}"#)).template_html;
+    // Inside the integration points <style> is HTML raw text.
+    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
+    // Elsewhere in <math> it is foreign content and stays escaped.
+    assert_eq!(html.matches(">p &gt; b {}</style>").count(), 1, "{html}");
+}
+
+#[test]
+fn mixed_case_svg_should_match_between_server_and_client() {
+    let source = r#"
+        export function A({ label = "Hi" }: { label?: string } = {}) {
+          return <sVg><title>{label}</title></sVg>;
+        }
+    "#;
+    let html = render(source, None).template_html;
+    assert!(
+        html.contains(
+            r#"<span style="display: contents" data-naos-text="text0">Hi</span></title>"#
+        ),
+        "{html}"
+    );
+    let code = transform(source);
+    assert!(
+        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "svg")"#),
+        "{code}"
+    );
+    assert!(
+        code.contains(r#"this.#text0 = this.#requiredHydrationText("text0");"#),
+        "{code}"
+    );
+    assert!(!code.contains("requiredHydrationChildText"), "{code}");
+}
