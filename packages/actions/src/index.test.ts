@@ -253,6 +253,63 @@ describe("formAction", () => {
     },
   )
 
+  it("leaves formmethod=dialog submitters to the browser", async () => {
+    const form = setupForm(`
+      <input name="note" value="x">
+      <button value="save">Save</button>
+      <button formmethod="dialog" value="cancel">Cancel</button>
+    `)
+    const [save, cancel] = form.querySelectorAll("button")
+    if (!save || !cancel) throw new Error("Missing test submitters.")
+    const reducer = vi.fn((previous: number) => previous + 1)
+    const submit = formAction(reducer, 0)
+    const cleanup = submit.enhance(form)
+
+    const dispatchWith = (submitter: HTMLButtonElement) =>
+      form.dispatchEvent(new SubmitEvent("submit", { submitter, bubbles: true, cancelable: true }))
+    expect(dispatchWith(cancel)).toBe(true)
+    expect(reducer).not.toHaveBeenCalled()
+
+    expect(dispatchWith(save)).toBe(false)
+    await vi.waitFor(() => expect(submit.state()).toBe(1))
+    cleanup()
+  })
+
+  it.each(["dialog", "DIALOG"])(
+    'leaves <form method="%s"> submissions to the browser',
+    async (method) => {
+      const form = setupForm(`
+        <input name="note" value="x">
+        <button value="close">Close</button>
+        <button formmethod="post" value="save">Save</button>
+      `)
+      form.setAttribute("method", method)
+      const [close, save] = form.querySelectorAll("button")
+      if (!close || !save) throw new Error("Missing test submitters.")
+      const reducer = vi.fn((previous: number) => previous + 1)
+      const submit = formAction(reducer, 0)
+      const cleanup = submit.enhance(form)
+
+      const plain = new Event("submit", { bubbles: true, cancelable: true })
+      expect(form.dispatchEvent(plain)).toBe(true)
+      expect(
+        form.dispatchEvent(
+          new SubmitEvent("submit", { submitter: close, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(true)
+      expect(reducer).not.toHaveBeenCalled()
+
+      // A submitter that overrides the method with a non-dialog one is enhanced.
+      expect(
+        form.dispatchEvent(
+          new SubmitEvent("submit", { submitter: save, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(false)
+      await vi.waitFor(() => expect(submit.state()).toBe(1))
+      cleanup()
+    },
+  )
+
   it("is brand-detectable without importing the package", () => {
     const save = formAction((previous: number) => previous, 0)
     expect(isNaosFormAction(save)).toBe(true)

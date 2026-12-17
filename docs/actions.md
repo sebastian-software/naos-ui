@@ -12,16 +12,16 @@ transport.
 
 Both exist on purpose, and they do different jobs:
 
-* **Route actions** (`@naos-ui/router`) are URL-bound navigation mutations.
+- **Route actions** (`@naos-ui/router`) are URL-bound navigation mutations.
   A submission targets a route, runs the route's `action()`, revalidates the
   loader, advances history with push/replace semantics, and commits a view.
   `data-naos-action` forms remain the router's territory, unchanged.
-* **Component-local actions** (`@naos-ui/actions`) are element-scoped
+- **Component-local actions** (`@naos-ui/actions`) are element-scoped
   mutations with no navigation, history, or router dependency: a reducer
   over local state. They pair with `@naos-ui/data`'s `mutate()` in app code
   when a mutation should update cached resources.
 
-Choose a route action when the mutation semantically *is* a navigation
+Choose a route action when the mutation semantically _is_ a navigation
 (create-then-redirect, URL-addressable forms). Choose a component-local
 action when the mutation stays inside one component (inline edits, toggles,
 composer forms) and the URL must not change.
@@ -33,12 +33,12 @@ The reducer is `(previousState, payload, { signal }) => State | Promise<State>`
 `state()`, `data()` (alias), `pending()`, `error()`, `submit(payload)`,
 `reset()`, `subscribe(listener)`, and `dispose()`.
 
-* Submissions run **sequentially**: a submit during a running submission
+- Submissions run **sequentially**: a submit during a running submission
   queues behind it and receives the committed state of its predecessor.
-* Every invocation receives a fresh `AbortSignal`. `reset()` aborts in-flight
+- Every invocation receives a fresh `AbortSignal`. `reset()` aborts in-flight
   work, clears the queue, and restores the initial state; `dispose()` aborts
   and detaches permanently.
-* Rejections settle the returned promise *and* are reported through
+- Rejections settle the returned promise _and_ are reported through
   `error()`; the previous committed state stays intact.
 
 `bindAction(action, onChange)` mirrors `bindResource`: it subscribes,
@@ -56,17 +56,24 @@ reducer while “Publish” still requires valid fields. The listener prevents
 navigation and calls `submit(new FormData(form, submitter))` for each accepted
 submission.
 
+Dialog submissions are left alone. When the effective method is `dialog`
+(`<form method="dialog">`, or a submit button with `formmethod="dialog"` such
+as a Cancel button), the listener neither prevents the event nor runs the
+action, so the browser closes the surrounding `<dialog>`. A submit button's
+`formaction` and `formtarget` are not honored: an enhanced form routes every
+other accepted submission through its action.
+
 ## `<form action={save}>` in TSX
 
 The compiler lowers a braced `action` value on a native `<form>` with a
 runtime dispatch in the generated mount code:
 
-* string values keep the native `action` attribute and full browser
+- string values keep the native `action` attribute and full browser
   submission behavior;
-* Naos form actions — detected via the `Symbol.for("naos.form.action")`
+- Naos form actions — detected via the `Symbol.for("naos.form.action")`
   brand, so generated code needs no import from `@naos-ui/actions` — are
   wired through `enhance(form)`;
-* any other value fails fast with a descriptive error.
+- any other value fails fast with a descriptive error.
 
 Static string attributes (`action="/api/save"`) compile to a plain attribute
 exactly as before. The braced value is read once at mount; actions are
@@ -114,14 +121,14 @@ The profile form example keeps presentation state in the application.
 input owns its value and constraint validation. The checkbox owns its live
 checkedness and contributes its value through the browser's form machinery.
 
-| Interaction | Field behavior in the profile form |
-| --- | --- |
-| Initial value | The field is untouched and clean. Its hint describes the input. |
-| Edit | Compare the current value with the reset default to determine dirty state. Returning to the default clears dirty. Editing a field clears its server error. |
-| Blur or native validation failure | Blur marks the field touched. A submit attempt can also reveal a constraint error. An invalid required input blocks submission. |
-| Submit again | Clear the previous server error and allow the browser to validate again. Associate the submitted field with the current edit revision. |
-| Server validation response | Show the field message only if its revision is still current. An edit, another submission or a reset supersedes the earlier result, even when the text matches again. |
-| Reset | An accepted reset restores control defaults. The example also clears touched, dirty and errors, and calls the action’s `reset()` to abort outstanding work. |
+| Interaction                       | Field behavior in the profile form                                                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Initial value                     | The field is untouched and clean. Its hint describes the input.                                                                                                       |
+| Edit                              | Compare the current value with the reset default to determine dirty state. Returning to the default clears dirty. Editing a field clears its server error.            |
+| Blur or native validation failure | Blur marks the field touched. A submit attempt can also reveal a constraint error. An invalid required input blocks submission.                                       |
+| Submit again                      | Clear the previous server error and allow the browser to validate again. Associate the submitted field with the current edit revision.                                |
+| Server validation response        | Show the field message only if its revision is still current. An edit, another submission or a reset supersedes the earlier result, even when the text matches again. |
+| Reset                             | An accepted reset restores control defaults. The example also clears touched, dirty and errors, and calls the action’s `reset()` to abort outstanding work.           |
 
 Use a real label with `for` pointing to the input in the same tree. Put
 `aria-invalid` and `aria-describedby` on the focusable input. When a message
