@@ -1680,6 +1680,58 @@ describe("nested route guards, modules and loaders", () => {
   })
 })
 
+describe("prefetch and actions", () => {
+  it("drops prefetched loader data once an action ran", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    class AppCartLayout extends HTMLElement {
+      connectedCallback() {
+        if (!this.querySelector("[data-naos-router-outlet]")) {
+          this.innerHTML = `<section data-naos-router-outlet></section>`
+        }
+      }
+    }
+    class AppCartPage extends HTMLElement {}
+    if (!customElements.get("app-cart-layout"))
+      customElements.define("app-cart-layout", AppCartLayout)
+    if (!customElements.get("app-cart-page")) customElements.define("app-cart-page", AppCartPage)
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let count = 0
+    const router = createRouter({
+      outlet,
+      routes: [
+        {
+          path: "/cart",
+          tag: "app-cart-layout",
+          loader: () => ({ count }),
+          children: [
+            { path: "summary", tag: "app-cart-page" },
+            {
+              path: "edit",
+              tag: "app-cart-page",
+              action: () => {
+                count += 1
+                return { saved: true }
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    await router.prefetch("/cart/summary")
+    await router.navigate("/cart/edit")
+    await router.submit("/cart/edit", { formData: {}, method: "post" })
+    const layout = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+    expect(layout.naosRoute?.data).toEqual({ count: 1 })
+
+    await router.navigate("/cart/summary")
+    expect(outlet.firstElementChild).toBe(layout)
+    expect(layout.naosRoute?.data).toEqual({ count: 1 })
+  })
+})
+
 describe("same-page hash navigation", () => {
   it("keeps the route mounted when popstate only changes the hash", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
@@ -1858,6 +1910,53 @@ describe("superseded navigations", () => {
 
       expect(platform.scrollToCalls).toHaveLength(scrollCalls)
       expect(router.currentMatch?.url.hash).toBe("#install")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
+  it("does not commit a navigation aborted before its view transition callback runs", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let runUpdate: () => void = () => {}
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => ({
+      finished: new Promise((resolve) => {
+        runUpdate = () => {
+          callback()
+          resolve(undefined)
+        }
+      }),
+    })
+
+    const platform = setupPlatform("https://naos.test/page")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/page", tag: "app-vt-page" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await waitForRouterWork()
+      const mounted = outlet.firstElementChild
+      const commits = vi.fn()
+      router.addEventListener("naos:navigationcommit", commits)
+
+      const pending = router.reload({ viewTransition: true })
+      await waitForRouterWork()
+      platform.history.pushState(null, "", "https://naos.test/page#later")
+      platform.dispatchPopState()
+      runUpdate()
+      await pending
+
+      expect(commits).not.toHaveBeenCalled()
+      expect(outlet.firstElementChild).toBe(mounted)
+      expect(router.currentMatch?.url.hash).toBe("#later")
     } finally {
       delete transitionDocument.startViewTransition
       router.stop()
@@ -2281,6 +2380,73 @@ describe("shadow DOM links and forms", () => {
 
       await router.navigate("/somewhere")
       expect(io.observed).toContain(anchor)
+      router.stop()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("intercepts forms in shadow hosts inserted after a commit without prior interaction", async () => {
+    defineShadowHost(
+      "app-shadow-inserted",
+      `<form data-naos-action action="/inserted" method="post"><button>Save</button></form>`,
+    )
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const action = vi.fn(() => ({ saved: true }))
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/inserted", tag: "app-shadow-saved", action },
+        { path: "*", tag: "app-shadow-item" },
+      ] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      const host = document.createElement("app-shadow-inserted")
+      document.body.append(host)
+      // Let the mutation observer deliver the insertion.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      const form = host.shadowRoot?.querySelector("form")
+      if (!form) throw new Error("Missing inserted form.")
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      form.dispatchEvent(event)
+
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("does not observe a shadow root's viewport links again on every commit", async () => {
+    const io = stubIntersectionObserver()
+    try {
+      defineShadowHost(
+        "app-shadow-viewport-once",
+        `<a href="/items/41" data-naos-prefetch="viewport">41</a>`,
+      )
+      document.body.innerHTML = `<app-shadow-viewport-once></app-shadow-viewport-once><main data-outlet></main>`
+      const outlet = document.querySelector("[data-outlet]")
+      const anchor = document
+        .querySelector("app-shadow-viewport-once")
+        ?.shadowRoot?.querySelector("a")
+      if (!outlet || !anchor) throw new Error("Missing viewport-once setup.")
+
+      const router = createRouter({
+        outlet,
+        routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
+      })
+      router.start()
+      await waitForRouterWork()
+      await router.navigate("/one")
+      await router.navigate("/two")
+
+      expect(io.observed.filter((target) => target === anchor)).toHaveLength(1)
       router.stop()
     } finally {
       vi.unstubAllGlobals()

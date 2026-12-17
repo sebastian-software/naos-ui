@@ -384,7 +384,10 @@ export class NaosRouter<
   #platform: RouterPlatform
   #prefetchCache = new Map<string, PrefetchEntry>()
   #prefetchObserver: IntersectionObserver | null = null
-  #prefetchMutationObserver: MutationObserver | null = null
+  /** Watches the link root (and discovered shadow roots) for inserted content. */
+  #domObserver: MutationObserver | null = null
+  /** Shadow roots already scanned for viewport links and watched for insertions. */
+  #observedShadowRoots = new WeakSet<ShadowRoot>()
   #prefetchTtl: number
   #activeViewTransition: NaosViewTransitionState | null = null
   #previousNativeScrollRestoration: History["scrollRestoration"] | null = null
@@ -436,6 +439,7 @@ export class NaosRouter<
     this.#linkRoot?.addEventListener("focusin", this.#onFocusIn)
     this.#platform.addEventListener("popstate", this.#onPopState)
     this.#startViewportPrefetch()
+    this.#startDomObserver()
     this.#startNativeScrollRestoration()
     void this.#navigateToUrl(this.#currentUrl(), {
       focus: false,
@@ -456,6 +460,9 @@ export class NaosRouter<
     this.#platform.removeEventListener("popstate", this.#onPopState)
     for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
+    this.#domObserver?.disconnect()
+    this.#domObserver = null
+    this.#observedShadowRoots = new WeakSet()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -663,7 +670,7 @@ export class NaosRouter<
   }
 
   #onClick = (event: Event): void => {
-    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     if (event.defaultPrevented || !isPlainLeftClick(event)) return
     const anchor = findEventAnchor(event)
     if (!anchor || !isRoutableAnchor(anchor)) return
@@ -759,13 +766,52 @@ export class NaosRouter<
     else if (event.type === "focusin") this.#onFocusIn(event)
   }
 
-  #watchShadowRoots(roots: readonly ShadowRoot[]): void {
+  /**
+   * Starts handling open shadow roots inside the link root: event listeners,
+   * insertion watching and viewport links. Roots are discovered by composed
+   * events, by insertions into watched trees, and by the scan at each commit
+   * (which also catches hosts that attached a shadow root after an upgrade).
+   */
+  #discoverShadowRoots(roots: readonly ShadowRoot[]): void {
     if (!this.#started) return
     for (const root of roots) {
-      if (this.#shadowRoots.has(root)) continue
-      this.#shadowRoots.add(root)
-      for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
+      if (!this.#shadowRoots.has(root)) {
+        this.#shadowRoots.add(root)
+        for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
+      }
+      if (this.#observedShadowRoots.has(root)) continue
+      this.#observedShadowRoots.add(root)
+      this.#domObserver?.observe(root, { childList: true, subtree: true })
+      // Only newly seen roots are scanned, so links that were already
+      // prefetched (and unobserved) are not fetched again on every commit.
+      for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+        this.#prefetchObserver?.observe(anchor)
+      }
     }
+  }
+
+  #startDomObserver(): void {
+    const root = this.#linkRoot
+    if (!root || typeof root.querySelectorAll !== "function") return
+    if (typeof MutationObserver !== "undefined" && root instanceof Node) {
+      this.#domObserver = new MutationObserver((mutations) => {
+        for (const mutation of mutations) {
+          if (!this.#isInsideLinkRoot(mutation.target)) continue
+          for (const added of mutation.addedNodes) {
+            if (!(added instanceof Element)) continue
+            if (this.#prefetchObserver) {
+              if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+              for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+                this.#prefetchObserver.observe(anchor)
+              }
+            }
+            this.#discoverShadowRoots(openShadowRootsWithin(added))
+          }
+        }
+      })
+      this.#domObserver.observe(root, { childList: true, subtree: true })
+    }
+    this.#discoverShadowRoots(openShadowRootsWithin(root))
   }
 
   #unwatchShadowRoot(root: ShadowRoot): void {
@@ -787,13 +833,13 @@ export class NaosRouter<
 
   #onPointerOver = (event: Event): void => {
     if (!this.#claimEvent(event)) return
-    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     this.#prefetchFromTrigger(findEventAnchor(event), "hover")
   }
 
   #onFocusIn = (event: Event): void => {
     if (!this.#claimEvent(event)) return
-    this.#watchShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     this.#prefetchFromTrigger(findEventAnchor(event), "focus")
   }
 
@@ -829,43 +875,16 @@ export class NaosRouter<
       }
     })
     this.#prefetchObserver = observer
-
-    if (typeof MutationObserver !== "undefined" && root instanceof Node) {
-      this.#prefetchMutationObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          if (!this.#isInsideLinkRoot(mutation.target)) continue
-          for (const added of mutation.addedNodes) {
-            if (!(added instanceof Element)) continue
-            if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) observer.observe(added)
-            this.#observeViewportLinks(added, openShadowRootsWithin(added))
-          }
-        }
-      })
-      this.#prefetchMutationObserver.observe(root, { childList: true, subtree: true })
-    }
-    this.#observeViewportLinks(root, openShadowRootsWithin(root))
-  }
-
-  // Links inside open shadow roots count too: each discovered root is scanned
-  // and watched for later additions like the link root itself.
-  #observeViewportLinks(node: ParentNode | null, shadowRoots: readonly ShadowRoot[]): void {
-    const observer = this.#prefetchObserver
-    if (!observer) return
-    for (const scope of node ? [node, ...shadowRoots] : shadowRoots) {
-      for (const anchor of scope.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
-        observer.observe(anchor)
-      }
-    }
-    for (const shadowRoot of shadowRoots) {
-      this.#prefetchMutationObserver?.observe(shadowRoot, { childList: true, subtree: true })
+    // Light DOM links; shadow roots are scanned as they are discovered, and
+    // later insertions arrive through the DOM observer.
+    for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+      observer.observe(anchor)
     }
   }
 
   #stopViewportPrefetch(): void {
     this.#prefetchObserver?.disconnect()
     this.#prefetchObserver = null
-    this.#prefetchMutationObserver?.disconnect()
-    this.#prefetchMutationObserver = null
   }
 
   #onPopState = (): void => {
@@ -1132,6 +1151,10 @@ export class NaosRouter<
         request: createActionRequest(url, navigation, submission),
         ...submission,
       })
+      // An action may change what any loader returns (shared layouts
+      // included), so prefetched loader data is no longer trustworthy.
+      this.#abortPrefetches(null)
+      this.#prefetchCache.clear()
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {
@@ -1244,6 +1267,9 @@ export class NaosRouter<
     levelData?: readonly unknown[],
   ): Promise<void> {
     const commit = () => {
+      // View transitions run this callback later; a navigation superseded in
+      // the meantime must not mount over its successor.
+      if (match.navigation.signal.aborted) return
       this.#initialTitle ??= this.#platform.document.title
       this.#mount(match, route, chain, levelData)
       this.#currentMatch = match
@@ -1582,10 +1608,7 @@ export class NaosRouter<
     for (const root of this.#shadowRoots) {
       if (!root.host.isConnected) this.#unwatchShadowRoot(root)
     }
-    this.#watchShadowRoots(shadowRoots)
-    // Hosts upgraded after startup attach their shadow root without a
-    // child-list mutation, so commits also hand new roots to viewport prefetch.
-    this.#observeViewportLinks(null, shadowRoots)
+    this.#discoverShadowRoots(shadowRoots)
     const anchors = [
       ...this.#linkRoot.querySelectorAll("a[href]"),
       ...shadowRoots.flatMap((root) => [...root.querySelectorAll("a[href]")]),
