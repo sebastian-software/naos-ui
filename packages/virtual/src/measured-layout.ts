@@ -196,6 +196,16 @@ export function measuredLayout(
     return 0
   }
 
+  /** Forgets the measured size at `index` so it falls back to the estimate. */
+  function clearSize(index: number): void {
+    const raw = sizes[index]!
+    if (index >= count || raw === UNMEASURED) return
+    measuredCount -= 1
+    measuredSum -= raw
+    sizes[index] = UNMEASURED
+    bitAdd(index, estimate - raw)
+  }
+
   function size(index: number): number {
     if (index < 0 || index >= count) return 0
     const raw = sizes[index]!
@@ -268,6 +278,7 @@ export function measuredLayout(
   ): NaosVirtualRowMeasurer {
     const indexByElement = new WeakMap<Element, number>()
     const sizeByElement = new WeakMap<Element, number>()
+    const elementAt = new Map<number, Element>()
     const observed = new Set<Element>()
     const watchIosTouch = isIosTouchPlatform()
     let pendingJump = 0
@@ -296,6 +307,9 @@ export function measuredLayout(
       }
       if (!deferringJump) return
       deferringJump = false
+      // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
+      // the user took over mid-flight.
+      if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
       flushPendingJump()
       alignAt = hooks.getScrollOffset()
     }
@@ -398,10 +412,17 @@ export function measuredLayout(
         if (destroyed) return
         const prevIndex = indexByElement.get(element)
         indexByElement.set(element, index)
-        // A retained row moved (sort, filter, insert): ResizeObserver won't fire
-        // again for an unchanged size, so carry its measured size to the new index.
-        const px = sizeByElement.get(element)
-        if (prevIndex !== index && px !== undefined && setSize(index, px) !== 0) {
+        if (prevIndex !== undefined && prevIndex !== index) {
+          // A retained row moved (sort, filter, insert). The old index now holds
+          // another item: unless a row already claimed it, fall back to the
+          // estimate there. ResizeObserver won't fire again for an unchanged
+          // size, so carry the row's measured size to its new index.
+          if (elementAt.get(prevIndex) === element) {
+            elementAt.delete(prevIndex)
+            clearSize(prevIndex)
+          }
+          const px = sizeByElement.get(element)
+          if (px !== undefined) setSize(index, px)
           if (!layoutChangeQueued) {
             layoutChangeQueued = true
             queueMicrotask(() => {
@@ -410,6 +431,7 @@ export function measuredLayout(
             })
           }
         }
+        elementAt.set(index, element)
         if (ro && !observed.has(element)) {
           observed.add(element)
           ro.observe(element)
@@ -417,6 +439,8 @@ export function measuredLayout(
       },
       unobserve(element: Element): void {
         if (!observed.delete(element)) return
+        const index = indexByElement.get(element)
+        if (index !== undefined && elementAt.get(index) === element) elementAt.delete(index)
         indexByElement.delete(element)
         ro?.unobserve(element)
       },
@@ -427,7 +451,8 @@ export function measuredLayout(
       },
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }
-        alignAt = hooks.getScrollOffset()
+        // A smooth scroll is still at its start; remember where it is headed.
+        alignAt = (smooth && hooks.targetOffsetForIndex(index, align)) || hooks.getScrollOffset()
         if (smooth) {
           deferringJump = true
           bumpScrollEndFallback()
@@ -448,6 +473,7 @@ export function measuredLayout(
           target.removeEventListener("touchcancel", handleTouchEnd)
         }
         observed.clear()
+        elementAt.clear()
         ro?.disconnect()
       },
     }

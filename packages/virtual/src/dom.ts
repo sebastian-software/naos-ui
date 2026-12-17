@@ -32,8 +32,9 @@ export function resolveScroller(
       node.nodeType === 1 &&
       typeof getComputedStyle === "function" &&
       SCROLLABLE_OVERFLOW.test(getComputedStyle(node as Element).overflowY) &&
-      // `<body>` only scrolls itself when the root's overflow doesn't propagate it to the viewport.
-      !(node === doc?.body && getComputedStyle(root!).overflowY === "visible")
+      // `<body>` overflow propagates to the viewport unless the root sets its own
+      // overflow on either axis; then `<body>` scrolls itself.
+      !(node === doc?.body && getComputedStyle(root!).overflow === "visible")
     ) {
       return node as HTMLElement
     }

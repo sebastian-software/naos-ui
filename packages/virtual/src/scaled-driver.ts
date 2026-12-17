@@ -62,6 +62,9 @@ export function scaledContainerDriver(
   // reach the window, which also reports viewport resizes.
   const doc = scroller.ownerDocument
   const events: EventTarget = (scroller === doc?.scrollingElement && doc.defaultView) || scroller
+  // On the document, content after the list scrolls too: corrections clamp to
+  // the DOM, while the "end" for `anchor: "end"` is the end of the list.
+  const isRoot = events !== scroller
 
   const getScroll = (): number => (horizontal ? scroller.scrollLeft : scroller.scrollTop) || 0
   const setScroll = (px: number): void => {
@@ -144,8 +147,7 @@ export function scaledContainerDriver(
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const scrollerRect =
-      events === scroller ? scroller.getBoundingClientRect() : { left: 0, top: 0 }
+    const scrollerRect = isRoot ? { left: 0, top: 0 } : scroller.getBoundingClientRect()
     containerOffset =
       (horizontal ? containerRect.left - scrollerRect.left : containerRect.top - scrollerRect.top) +
       getScroll()
@@ -219,8 +221,8 @@ export function scaledContainerDriver(
     pendingScroll = null
     scrollOverride = null
     if (destroyed || target === null) return
-    const limit = maxScroll(true)
-    const clamped = target === Infinity ? limit : Math.max(0, Math.min(limit, target))
+    const clamped =
+      target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     setScroll(clamped)
     lastScroll = getScroll() || clamped
   }
@@ -262,7 +264,7 @@ export function scaledContainerDriver(
         schedulePostRenderScroll(Infinity, true)
         return
       }
-      const next = Math.max(0, Math.min(maxScroll(), logicalToDom(px) + containerOffset))
+      const next = Math.max(0, Math.min(maxScroll(isRoot), logicalToDom(px) + containerOffset))
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next
@@ -287,7 +289,7 @@ export function scaledContainerDriver(
       lastScroll = current
     }
     if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = current >= maxScroll(true) - PIN_END_THRESHOLD_PX
+      pinnedToEnd = current >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
     }
     measurer?.onScroll()
     syncRange(true)
@@ -348,7 +350,10 @@ export function scaledContainerDriver(
     const align = scrollOptions?.align ?? "nearest"
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
     if (targetLogical === null) return
-    const next = Math.max(0, Math.min(maxScroll(), logicalToDom(targetLogical) + containerOffset))
+    const next = Math.max(
+      0,
+      Math.min(maxScroll(isRoot), logicalToDom(targetLogical) + containerOffset),
+    )
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
@@ -369,7 +374,7 @@ export function scaledContainerDriver(
       }
       lastScroll = applied || next
       if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = lastScroll >= maxScroll(true) - PIN_END_THRESHOLD_PX
+        pinnedToEnd = lastScroll >= maxScroll(!isRoot) - PIN_END_THRESHOLD_PX
       }
       syncRange(true, true)
     }

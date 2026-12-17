@@ -355,10 +355,13 @@ describe("containerDriver & DOM helpers", () => {
     for (const el of [html, body, host, list]) Object.assign(el, { ownerDocument: doc })
 
     const overflow = new Map<unknown, string>()
+    const overflowX = new Map<unknown, string>()
     const prevGetComputedStyle = globalThis.getComputedStyle
-    globalThis.getComputedStyle = ((el: unknown) => ({
-      overflowY: overflow.get(el) ?? "visible",
-    })) as typeof getComputedStyle
+    globalThis.getComputedStyle = ((el: unknown) => {
+      const x = overflowX.get(el) ?? "visible"
+      const y = overflow.get(el) ?? "visible"
+      return { overflowY: y, overflow: x === y ? y : `${x} ${y}` }
+    }) as typeof getComputedStyle
     try {
       // Nothing scrolls: the list shadow root's parent is not an element, so the
       // old fallback picked the list itself.
@@ -370,7 +373,10 @@ describe("containerDriver & DOM helpers", () => {
       overflow.set(html, "visible")
       overflow.set(body, "auto")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
-      // ...but is its own scroll container once the root clips.
+      // ...but is its own scroll container once the root sets overflow on either axis.
+      overflowX.set(html, "clip")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+      overflowX.delete(html)
       overflow.set(html, "hidden")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
     } finally {
@@ -837,6 +843,92 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
     }
   })
 
+  it("drops the pending target when the user interrupts a smooth scrollToIndex (#342)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(36)
+      layout.setLength(10_000)
+      const scroller = createFakeElement("ul", { clientHeight: 320 })
+      // A smooth scroll starts where it is and moves later.
+      scroller.scrollTo = () => {}
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange: () => {},
+      })
+      const row = createFakeElement("li")
+      driver.observeRow(row as unknown as Element, 498)
+
+      // Completed smooth scroll: the target survives scrollend and is re-applied.
+      driver.scrollToIndex(500, { align: "start", behavior: "smooth" })
+      scroller.scrollTop = 500 * 36
+      scroller.dispatch("scroll")
+      scroller.dispatch("scrollend")
+      ro.measure([[row, 56]])
+      expect(scroller.scrollTop).toBe(500 * 36 + 20)
+
+      // Interrupted smooth scroll: the user stops it halfway.
+      driver.scrollToIndex(2000, { align: "start", behavior: "smooth" })
+      scroller.scrollTop = 8700
+      scroller.dispatch("scroll")
+      scroller.dispatch("scrollend")
+      const other = createFakeElement("li")
+      driver.observeRow(other as unknown as Element, 245)
+      ro.measure([[other, 36]])
+      expect(scroller.scrollTop).toBe(8700)
+
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps document scrolling past the list when correcting or pinning (#341)", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      Object.assign(html, { ownerDocument: doc, scrollHeight: 6000 })
+      html.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+
+      // 100 rows of 36px at the top of a 6,000px page; the reader is below the list.
+      const list = createFakeElement("ul")
+      list.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+      const layout = measuredLayout(36)
+      layout.setLength(100)
+      const driver = containerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        onRange: () => {},
+      })
+      html.scrollTop = 5000
+      win.dispatch("scroll")
+      const last = createFakeElement("li")
+      driver.observeRow(last as unknown as Element, 99)
+      ro.measure([[last, 46]])
+      // The list grew by 10px above the reader; the page must not snap to the list end.
+      expect(html.scrollTop).toBe(5010)
+      driver.destroy()
+
+      // anchor: "end" pins to the end of the list, not the end of the page.
+      html.scrollTop = 0
+      const chatLayout = measuredLayout(40)
+      const chat = containerDriver(list as unknown as HTMLElement, {
+        layout: chatLayout,
+        scroller: html as unknown as HTMLElement,
+        anchor: "end",
+        onRange: () => {},
+      })
+      chat.setLength(100)
+      await Promise.resolve()
+      expect(html.scrollTop).toBe(100 * 40 - 600)
+      chat.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
   it("carries measured sizes with retained rows when they move to a new index (#346)", async () => {
     const ro = installFakeResizeObserver()
     try {
@@ -854,8 +946,8 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
         driver.observeRow(row as unknown as Element, i)
         return row
       })
-      // Rows 0..2 are tall, the rest short.
-      ro.measure(rows.map((row, i) => [row, i < 3 ? 150 : 20]))
+      // Rows 0..2 are tall, the rest short (20..28px, so the median estimate is 27).
+      ro.measure(rows.map((row, i) => [row, i < 3 ? 150 : 20 + 2 * (i - 3)]))
       expect(layout.offset(3)).toBe(450)
 
       // Sort: the short rows move to the front, the tall rows to the end.
@@ -863,8 +955,14 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       for (let i = 3; i < 8; i += 1) driver.observeRow(rows[i] as unknown as Element, i - 3)
       for (let i = 0; i < 3; i += 1) driver.observeRow(rows[i] as unknown as Element, 197 + i)
 
-      expect([0, 1, 2, 3, 4].map((i) => layout.size(i))).toEqual([20, 20, 20, 20, 20])
+      expect([0, 1, 2, 3, 4].map((i) => layout.size(i))).toEqual([20, 22, 24, 26, 28])
       expect([197, 198, 199].map((i) => layout.size(i))).toEqual([150, 150, 150])
+      // Indices the moved rows left behind now hold unmeasured items, so they fall
+      // back to the estimate instead of keeping a duplicate of the moved size.
+      const estimate = layout.size(100)
+      expect(estimate).toBe(27)
+      expect([5, 6, 7].map((i) => layout.size(i))).toEqual([27, 27, 27])
+      expect(layout.total()).toBe(120 + 3 * 150 + 192 * 27)
       // The driver re-syncs its window once, after the render pass that moved the rows.
       expect(onRange).not.toHaveBeenCalled()
       await Promise.resolve()
