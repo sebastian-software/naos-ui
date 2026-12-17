@@ -1,6 +1,6 @@
 import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
 import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
-import { notifyListeners } from "./notify.js"
+import { notifyListeners, reportListenerError } from "./notify.js"
 
 export {
   paginatedResource,
@@ -480,45 +480,53 @@ export class NaosResourceCache {
       return once(() => this.#releaseSubscription(key, existing))
     }
 
-    const controller = new AbortController()
-    const next: NaosResourceSubscriptionNext<Data, Error> = (error, data) => {
-      if (controller.signal.aborted) {
-        return
-      }
+    // Each connection attempt gets its own signal, so a failed attempt's
+    // callbacks are cut off before another attempt takes over the key.
+    const nextFor =
+      (signal: AbortSignal): NaosResourceSubscriptionNext<Data, Error> =>
+      (error, data) => {
+        if (signal.aborted) {
+          return
+        }
 
-      if (error !== null && error !== undefined) {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.#write<Data, Error>(
-          key,
-          previousData === undefined
-            ? { error, status: "error" }
-            : { data: previousData, error, status: "error" },
-        )
-        return
-      }
+        if (error !== null && error !== undefined) {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.#write<Data, Error>(
+            key,
+            previousData === undefined
+              ? { error, status: "error" }
+              : { data: previousData, error, status: "error" },
+          )
+          return
+        }
 
-      if (typeof data === "function") {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.set<Data, Error>(key, {
-          data: (data as (current: Data | undefined) => Data)(previousData),
-          status: "success",
-        })
-        return
-      }
+        if (typeof data === "function") {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.set<Data, Error>(key, {
+            data: (data as (current: Data | undefined) => Data)(previousData),
+            status: "success",
+          })
+          return
+        }
 
-      if (data !== undefined) {
-        this.set<Data, Error>(key, { data, status: "success" })
+        if (data !== undefined) {
+          this.set<Data, Error>(key, { data, status: "success" })
+        }
       }
-    }
 
     // Register the record before invoking the subscriber, so a listener that
     // opens another subscription for this key during a synchronous emit joins
     // this one instead of starting a second upstream subscription.
-    const record: ActiveSubscription = { controller, dispose: () => {}, references: 1 }
+    const record: ActiveSubscription = {
+      controller: new AbortController(),
+      dispose: () => {},
+      references: 1,
+    }
     this.#subscriptions.set(key, record)
     const connect = (): void => {
-      const dispose = subscriber(argument, { next, signal: controller.signal })
-      if (controller.signal.aborted) {
+      const { signal } = record.controller
+      const dispose = subscriber(argument, { next: nextFor(signal), signal })
+      if (signal.aborted) {
         // Released or deleted while the subscriber was still starting up.
         dispose()
       } else {
@@ -528,38 +536,29 @@ export class NaosResourceCache {
     try {
       connect()
     } catch (error) {
-      // The caller gets no handle. Consumers that joined while the subscriber
-      // was starting already hold handles to this record, so connect once
-      // more on their behalf, as each would have done had it not joined.
+      // The caller gets no handle; invalidate the failed attempt. Consumers
+      // that joined while the subscriber was starting already hold handles to
+      // this record, so connect once more on their behalf, as each would have
+      // done had it not joined.
       record.references -= 1
-      let retryError: unknown
-      let retried = false
+      record.controller.abort()
       let connected = false
       if (record.references > 0 && this.#subscriptions.get(key) === record) {
-        retried = true
+        record.controller = new AbortController()
         try {
           connect()
           connected = true
-        } catch (failure) {
-          retryError = failure
+        } catch (retryError) {
+          // The caller gets its own error below; this one belongs to the
+          // joined consumers, which have no call to throw it from.
+          reportListenerError(retryError)
         }
       }
       if (!connected) {
         if (this.#subscriptions.get(key) === record) {
           this.#subscriptions.delete(key)
         }
-        controller.abort()
-        if (retried) {
-          // Joined consumers are left without an upstream: surface that.
-          const data = stateData(this.snapshot<Data, Error>(key))
-          const failure = retryError as Error
-          this.#write<Data, Error>(
-            key,
-            data === undefined
-              ? { error: failure, status: "error" }
-              : { data, error: failure, status: "error" },
-          )
-        }
+        record.controller.abort()
       }
       throw error
     }

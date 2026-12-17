@@ -1202,26 +1202,67 @@ describe("handle ownership", () => {
     expect(active).toBe(0)
   })
 
-  it("reports an error to joined consumers when reconnecting for them fails too", () => {
-    const cache = new NaosResourceCache()
-    const failure = new Error("cannot connect")
-    let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
-    const subscriber = (_key: string, { next }: { next: (e: null, d: string) => void }) => {
-      next(null, "hello")
-      throw failure
+  it("reports a failed reconnect for joined consumers without touching their state", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const cache = new NaosResourceCache()
+      const failure = new Error("cannot connect")
+      const retryFailure = new Error("still cannot connect")
+      let calls = 0
+      let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
+      const subscriber = (_key: string, { next }: { next: (e: null, d: string) => void }) => {
+        calls += 1
+        next(null, "hello")
+        throw calls === 1 ? failure : retryFailure
+      }
+      cache.subscribe("down-feed", () => {
+        nested ??= subscriptionResource("down-feed", subscriber, { cache })
+      })
+
+      expect(() => subscriptionResource("down-feed", subscriber, { cache })).toThrow(failure)
+      expect(calls).toBe(2)
+      expect(nested!.snapshot()).toEqual({ data: "hello", status: "success" })
+      await flush()
+      expect(reportError).toHaveBeenCalledWith(retryFailure)
+
+      const dispose = vi.fn()
+      const retry = subscriptionResource("down-feed", () => dispose, { cache })
+      retry.dispose()
+      nested!.dispose()
+      expect(dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
     }
-    cache.subscribe("down-feed", () => {
-      nested ??= subscriptionResource("down-feed", subscriber, { cache })
+  })
+
+  it("cuts off a failed attempt before reconnecting for joined consumers", () => {
+    const cache = new NaosResourceCache()
+    const failure = new Error("half open")
+    const attempts: Array<{ next: (e: null, d: string) => void; signal: AbortSignal }> = []
+    let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
+    const subscriber = (
+      _key: string,
+      context: { next: (e: null, d: string) => void; signal: AbortSignal },
+    ) => {
+      attempts.push(context)
+      context.next(null, attempts.length === 1 ? "first" : "second")
+      if (attempts.length === 1) throw failure
+      return () => {}
+    }
+    cache.subscribe("half-open-feed", () => {
+      nested ??= subscriptionResource("half-open-feed", subscriber, { cache })
     })
 
-    expect(() => subscriptionResource("down-feed", subscriber, { cache })).toThrow(failure)
+    expect(() => subscriptionResource("half-open-feed", subscriber, { cache })).toThrow(failure)
+    expect(attempts).toHaveLength(2)
+    expect(attempts[0]!.signal.aborted).toBe(true)
+    expect(attempts[1]!.signal.aborted).toBe(false)
 
-    expect(nested!.snapshot()).toEqual({ data: "hello", error: failure, status: "error" })
-    const dispose = vi.fn()
-    const retry = subscriptionResource("down-feed", () => dispose, { cache })
-    retry.dispose()
+    attempts[0]!.next(null, "late")
+    expect(nested!.snapshot()).toEqual({ data: "second", status: "success" })
     nested!.dispose()
-    expect(dispose).toHaveBeenCalledTimes(1)
+    expect(attempts[1]!.signal.aborted).toBe(true)
   })
 
   it("releases the cache entry when the subscriber throws", () => {
