@@ -15,13 +15,15 @@ export function notifyListeners(listeners: Iterable<() => void>): void {
   }
 }
 
+// Deferred so neither the error nor a misbehaving reporter can interrupt the
+// listener loop or the write that triggered it.
 function reportListenerError(error: unknown): void {
-  const report = (globalThis as { reportError?: (error: unknown) => void }).reportError
-  if (typeof report === "function") {
-    report(error)
-    return
-  }
   queueMicrotask(() => {
+    const report = (globalThis as { reportError?: (error: unknown) => void }).reportError
+    if (typeof report === "function") {
+      report(error)
+      return
+    }
     throw error
   })
 }

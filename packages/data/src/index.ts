@@ -392,7 +392,7 @@ export class NaosResourceCache {
     ) {
       return {
         promise: Promise.resolve(previous.data),
-        release: () => this.#scheduleEviction(key),
+        release: once(() => this.#scheduleEviction(key)),
       }
     }
 

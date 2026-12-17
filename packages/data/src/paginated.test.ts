@@ -303,8 +303,7 @@ describe("paginatedResource listener isolation", () => {
       })
       resource.subscribe(later)
 
-      await Promise.resolve()
-      await Promise.resolve()
+      for (let i = 0; i < 5; i += 1) await Promise.resolve()
 
       expect(resource.snapshot()).toMatchObject({ status: "success", items: [{ id: 1 }] })
       expect(later).toHaveBeenCalledTimes(1)

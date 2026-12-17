@@ -982,6 +982,20 @@ describe("handle ownership", () => {
     expect(active).toBe(0)
   })
 
+  it("releases a cache-hit fetch handle at most once", () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    cache.set("hit", { data: "cached", status: "success" })
+
+    const handle = cache.startFetch("hit", "hit", async () => "fresh", {
+      revalidateIfStale: false,
+    })
+    handle.release()
+    cache.set("hit", { data: "newer", status: "success" })
+    handle.release()
+
+    expect(cache.snapshot("hit")).toEqual({ data: "newer", status: "success" })
+  })
+
   it("releases a subscription handle at most once", () => {
     const cache = new NaosResourceCache()
     const dispose = vi.fn()
@@ -1078,13 +1092,15 @@ describe("listener isolation", () => {
     }
   })
 
-  it("notifies every listener on delete when one throws", () => {
+  it("notifies every listener on delete when one throws and reports afterwards", async () => {
     const reportError = vi.fn()
     vi.stubGlobal("reportError", reportError)
     try {
       const cache = new NaosResourceCache()
       const failure = new Error("boom")
-      const later = vi.fn()
+      const later = vi.fn(() => {
+        expect(reportError).not.toHaveBeenCalled()
+      })
       cache.set("k", { data: 1, status: "success" })
       cache.subscribe("k", () => {
         throw failure
@@ -1094,6 +1110,9 @@ describe("listener isolation", () => {
       cache.delete("k")
 
       expect(later).toHaveBeenCalledTimes(1)
+      expect(later).toHaveReturned()
+      expect(reportError).not.toHaveBeenCalled()
+      await Promise.resolve()
       expect(reportError).toHaveBeenCalledWith(failure)
     } finally {
       vi.unstubAllGlobals()
