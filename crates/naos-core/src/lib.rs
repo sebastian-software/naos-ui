@@ -4594,11 +4594,25 @@ export function BadMaxSize() {
         );
     }
 
+    /// Transforms a component and checks that the generated module parses.
     fn transform_ok(source: &str, filename: &str) -> String {
-        match transform_component_module(source, filename) {
+        let code = match transform_component_module(source, filename) {
             Ok(result) => result.code,
             Err(error) => panic!("transform failed: {error}"),
-        }
+        };
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(
+            &allocator,
+            &code,
+            oxc_span::SourceType::tsx().with_module(true),
+        )
+        .parse();
+        assert!(
+            parsed.errors.is_empty(),
+            "generated module should parse: {:?}\n{code}",
+            parsed.errors
+        );
+        code
     }
 
     #[test]
@@ -4624,6 +4638,8 @@ export function BadMaxSize() {
                   <button class="optional" onClick={actions?.save}>Optional</button>
                   <button class="optional-computed" onClick={actions?.["save"]}>Optional computed</button>
                   <button class="computed-member" onClick={actions["save"]}>Computed</button>
+                  <button class="bound" onClick={function () { save(); }.bind(null)}>Bound</button>
+                  <button class="instantiated" onClick={actions?.save<string>}>Instantiated</button>
                 </div>
               );
             }
@@ -4643,6 +4659,11 @@ export function BadMaxSize() {
         // `actions` is absent.
         assert!(code.contains("  actions?.[\"save\"](event, __naosEventSignal);"));
         assert!(code.contains("  actions[\"save\"](event, __naosEventSignal);"));
+        // A chain on a function literal must not start the statement with
+        // `function`, so the whole call is parenthesized.
+        assert!(code.contains("  (function () { save(); }.bind(null)(event, __naosEventSignal));"));
+        // A `<T>` instantiation keeps the optional chain's short-circuit.
+        assert!(code.contains("  actions?.save<string>(event, __naosEventSignal);"));
     }
 
     #[test]
@@ -4662,6 +4683,7 @@ export function BadMaxSize() {
                     {(row) => (
                       <li key={row.id}>
                         <button onClick={busy() ? cancel : save}>Go</button>
+                        <button onClick={function () { save(); }.bind(null)}>Bound</button>
                       </li>
                     )}
                   </For>
@@ -4673,6 +4695,7 @@ export function BadMaxSize() {
         let code = transform_ok(source, "rows.wc.tsx");
 
         assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
+        assert!(code.contains("(function () { save(); }.bind(null)(event, __naosEventSignal));"));
         assert!(!code.contains("busy() ? cancel : save(event"));
     }
 

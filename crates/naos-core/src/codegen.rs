@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
-    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    ArrowFunctionExpression, BlockStatement, CallExpression, ChainElement, Expression,
+    FormalParameters, Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -6957,39 +6957,67 @@ fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     let trimmed = expression.trim();
     let arguments =
         signal_argument.map_or_else(|| "event".to_owned(), |signal| format!("event, {signal}"));
-    if is_plain_handler_reference(trimmed) {
-        format!("{trimmed}({arguments});")
-    } else {
+    match handler_call_shape(trimmed) {
+        HandlerCallShape::Bare => format!("{trimmed}({arguments});"),
+        HandlerCallShape::WrappedCall => format!("({trimmed}({arguments}));"),
         // Conditionals, logical operators, `async function`, `as` casts, and
         // every other expression must be evaluated before the call.
-        format!("({trimmed})({arguments});")
+        HandlerCallShape::WrappedCallee => format!("({trimmed})({arguments});"),
     }
 }
 
-/// Returns whether a handler can take `(args)` appended as-is: an identifier,
-/// a member access, a call, or an optional chain (`save`, `actions.save`,
-/// `actions["save"]`, `make(id)`, `actions?.save`). Appending a call to these
-/// binds to the whole expression, and an optional chain keeps its
-/// short-circuit.
-fn is_plain_handler_reference(expression: &str) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandlerCallShape {
+    /// `save(args);`
+    Bare,
+    /// `(function () {}.bind(null)(args));`
+    WrappedCall,
+    /// `(busy() ? cancel : save)(args);`
+    WrappedCallee,
+}
+
+/// Decides how to call an authored handler expression.
+///
+/// Identifiers, member accesses, calls, optional chains, `!` assertions, and
+/// `<T>` instantiations take `(args)` appended as-is: the call binds to the
+/// whole expression and an optional chain keeps its short-circuit. When such
+/// a chain does not start with an identifier or `this` (for example
+/// `function () {}.bind(null)`), the whole call is parenthesized so the
+/// statement does not start with `function`, `class`, or `{`.
+fn handler_call_shape(expression: &str) -> HandlerCallShape {
     let allocator = Allocator::default();
     let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
     else {
-        return false;
+        return HandlerCallShape::WrappedCallee;
     };
     if parsed.span().end as usize != expression.len() {
-        return false;
+        return HandlerCallShape::WrappedCallee;
     }
-    matches!(
-        parsed,
-        Expression::Identifier(_)
-            | Expression::ThisExpression(_)
-            | Expression::StaticMemberExpression(_)
-            | Expression::ComputedMemberExpression(_)
-            | Expression::PrivateFieldExpression(_)
-            | Expression::CallExpression(_)
-            | Expression::ChainExpression(_)
-    )
+    let mut current = &parsed;
+    let mut appendable = false;
+    loop {
+        current = match current {
+            Expression::Identifier(_) | Expression::ThisExpression(_) => {
+                return HandlerCallShape::Bare;
+            }
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::PrivateFieldExpression(member) => &member.object,
+            Expression::CallExpression(call) => &call.callee,
+            Expression::TSNonNullExpression(assertion) => &assertion.expression,
+            Expression::TSInstantiationExpression(instantiation) => &instantiation.expression,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => &call.callee,
+                ChainElement::TSNonNullExpression(assertion) => &assertion.expression,
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                ChainElement::PrivateFieldExpression(member) => &member.object,
+            },
+            _ if appendable => return HandlerCallShape::WrappedCall,
+            _ => return HandlerCallShape::WrappedCallee,
+        };
+        appendable = true;
+    }
 }
 
 /// Returns whether an authored event handler can observe the invocation-scoped
