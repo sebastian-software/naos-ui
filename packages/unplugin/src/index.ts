@@ -52,7 +52,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
     },
     transform(code, id) {
       const filename = stripQuery(id)
-      if (!include.test(filename) || exclude.test(filename)) {
+      if (!include.test(filename) || exclude.test(filename) || hasAssetQuery(id)) {
         return null
       }
 
@@ -83,6 +83,26 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
 function stripQuery(id: string): string {
   const queryIndex = id.indexOf("?")
   return queryIndex === -1 ? id : id.slice(0, queryIndex)
+}
+
+/**
+ * Bundler queries that load a module as something other than its JavaScript,
+ * such as `?raw` text or a `?url` asset. Such modules are not component
+ * source, even when the file itself is a component.
+ */
+const ASSET_QUERY_KEYS = new Set(["inline", "raw", "sharedworker", "url", "worker"])
+
+function hasAssetQuery(id: string): boolean {
+  const queryIndex = id.indexOf("?")
+  if (queryIndex === -1) {
+    return false
+  }
+  for (const key of new URLSearchParams(id.slice(queryIndex + 1)).keys()) {
+    if (ASSET_QUERY_KEYS.has(key)) {
+      return true
+    }
+  }
+  return false
 }
 
 function formatDiagnostics(diagnostics: readonly NaosDiagnostic[], filename: string): string {

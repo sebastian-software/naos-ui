@@ -85,6 +85,36 @@ describe("naosPlugin", () => {
     ).rejects.toThrow(/NAOS_UNSUPPORTED_CONDITIONAL_JSX/)
   })
 
+  it("leaves ?raw and ?url imports of component files untouched", async () => {
+    const source = await readFile(counterEntry, "utf8")
+    const asText = (id: string) => (/\?(?:raw|url)$/.test(id) ? id : null)
+    const bundle = await rollup({
+      input: "entry.js",
+      plugins: [
+        {
+          name: "virtual-asset-queries",
+          resolveId: (id) => (id === "entry.js" ? id : id.startsWith("/") ? asText(id) : null),
+          load: (id) => {
+            if (id === "entry.js") {
+              return `import source from "${counterEntry}?raw"\nimport href from "${counterEntry}?url"\nexport { href, source }\n`
+            }
+            // Mirrors Vite: both queries load the file as a string module.
+            return asText(id) ? `export default ${JSON.stringify(source)}` : null
+          },
+        },
+        naosPlugin.rollup(),
+      ],
+    })
+    try {
+      const { output } = await bundle.generate({ format: "esm" })
+      const chunk = output.find((entry) => entry.type === "chunk")
+      if (chunk?.type !== "chunk") throw new Error("Rollup produced no chunk output.")
+      expect(chunk.code).not.toMatch(/[Dd]efineComponent\(/)
+    } finally {
+      await bundle.close()
+    }
+  })
+
   it("leaves non-component modules untouched", async () => {
     outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-plain-"))
     const outfile = join(outDir, "plain.js")
