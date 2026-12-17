@@ -236,6 +236,37 @@ function createFakeElement(
   return el
 }
 
+function installFakeResizeObserver() {
+  const callbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
+  const prevRO = globalThis.ResizeObserver
+  globalThis.ResizeObserver = class {
+    constructor(cb: (entries: ResizeObserverEntry[]) => void) {
+      callbacks.push(cb)
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver
+  return {
+    /** Delivers one batch to the first observer created (the row measurer). */
+    measure(pairs: ReadonlyArray<readonly [FakeElement, number]>) {
+      callbacks[0]!(
+        pairs.map(
+          ([target, px]) =>
+            ({
+              target,
+              borderBoxSize: [{ blockSize: px }],
+              contentRect: { height: px },
+            }) as unknown as ResizeObserverEntry,
+        ),
+      )
+    },
+    restore() {
+      globalThis.ResizeObserver = prevRO
+    },
+  }
+}
+
 type FakeElement = {
   nodeType: number
   tagName: string
@@ -312,6 +343,84 @@ describe("containerDriver & DOM helpers", () => {
     } finally {
       globalThis.getComputedStyle = prevGetComputedStyle
     }
+  })
+
+  it("falls back to the document scrolling element when no ancestor scrolls (#341)", () => {
+    const html = createFakeElement("html")
+    const body = createFakeElement("body", { parentNode: html })
+    const host = createFakeElement("my-feed", { parentNode: body })
+    const list = createFakeElement("ul")
+    list.parentNode = { nodeType: 11, host }
+    const doc = { documentElement: html, body, scrollingElement: html }
+    for (const el of [html, body, host, list]) Object.assign(el, { ownerDocument: doc })
+
+    const overflow = new Map<unknown, string>()
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = ((el: unknown) => ({
+      overflowY: overflow.get(el) ?? "visible",
+    })) as typeof getComputedStyle
+    try {
+      // Nothing scrolls: the list shadow root's parent is not an element, so the
+      // old fallback picked the list itself.
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
+      // `html { overflow-y: scroll }` still scrolls the viewport.
+      overflow.set(html, "scroll")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
+      // `body { overflow-y: auto }` propagates to the viewport while the root is `visible`...
+      overflow.set(html, "visible")
+      overflow.set(body, "auto")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
+      // ...but is its own scroll container once the root clips.
+      overflow.set(html, "hidden")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it("drives the document scroller through window scroll and resize events (#341)", () => {
+    const win = createFakeElement("window")
+    const html = createFakeElement("html", { clientHeight: 600 })
+    const list = createFakeElement("ul", { top: 200 })
+    const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+    Object.assign(html, { ownerDocument: doc })
+    // The root's own box scrolls with the page; the driver must not use it.
+    html.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+
+    const layout = fixedLayout(36)
+    layout.setLength(20_000)
+    const onRange = vi.fn()
+    const driver = containerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      overscan: 5,
+      onRange,
+    })
+    expect(driver.scroller).toBe(html)
+    expect(win.listenerCount("scroll")).toBe(1)
+    expect(win.listenerCount("resize")).toBe(1)
+    expect(html.listenerCount("scroll")).toBe(0)
+
+    // The list starts 200px down the page; scroll so row 1000 is at the top.
+    html.scrollTop = 200 + 36_000
+    list.getBoundingClientRect = () => ({ top: 200 - html.scrollTop }) as DOMRect
+    win.dispatch("scroll")
+    expect(driver.start).toBeLessThanOrEqual(1000)
+    expect(driver.end).toBeGreaterThan(1000 + 600 / 36)
+    expect(driver.start).toBeGreaterThan(990)
+
+    // A taller window widens the window of rows.
+    const endBefore = driver.end
+    html.clientHeight = 1200
+    win.dispatch("resize")
+    expect(driver.end).toBeGreaterThan(endBefore + 10)
+
+    driver.scrollToIndex(5000, { align: "start" })
+    expect(html.scrollTop).toBe(200 + 5000 * 36)
+
+    driver.destroy()
+    expect(win.listenerCount("scroll")).toBe(0)
+    expect(win.listenerCount("resize")).toBe(0)
   })
 
   it("applies direction-aware overscan, scrollToIndex alignment, and AbortSignal teardown", () => {
@@ -650,6 +759,121 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       driver.destroy()
     } finally {
       globalThis.ResizeObserver = prevRO
+    }
+  })
+
+  it("corrects the jump once per batch when several rows above the anchor are measured together (#344)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(32)
+      layout.setLength(1000)
+      // Row 15 sits exactly at the top edge.
+      const scroller = createFakeElement("ul", { clientHeight: 320, scrollTop: 480 })
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange: () => {},
+      })
+      const rows = [10, 11, 12, 13, 14].map((index) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, index)
+        return row
+      })
+
+      // All five rows are above the anchor, so each 28px of growth is compensated.
+      ro.measure(rows.map((row) => [row, 60]))
+      expect(scroller.scrollTop).toBe(480 + 5 * 28)
+      expect(layout.offset(15)).toBe(scroller.scrollTop)
+
+      // A mixed batch: rows above the anchor shrink, rows below it grow.
+      const below = createFakeElement("li")
+      driver.observeRow(below as unknown as Element, 20)
+      ro.measure([...rows.map((row): [FakeElement, number] => [row, 40]), [below, 90]])
+      expect(scroller.scrollTop).toBe(480 + 5 * 8)
+      expect(layout.offset(15)).toBe(scroller.scrollTop)
+
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("drops the pending scrollToIndex target once the user scrolls away (#342)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(36)
+      layout.setLength(10_000)
+      const scroller = createFakeElement("ul", { clientHeight: 320 })
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange: () => {},
+      })
+      const target = createFakeElement("li")
+      driver.observeRow(target as unknown as Element, 500)
+
+      driver.scrollToIndex(500, { align: "center" })
+      expect(scroller.scrollTop).toBe(500 * 36 - (320 - 36) / 2)
+      // The scroll event for the programmatic jump keeps the target alive...
+      scroller.dispatch("scroll")
+      // ...so measuring the target row still re-centers it.
+      ro.measure([[target, 100]])
+      expect(scroller.scrollTop).toBe(500 * 36 - (320 - 100) / 2)
+      const aligned = scroller.scrollTop
+      scroller.dispatch("scroll")
+
+      // The user scrolls elsewhere; the next measurement batch must not yank them back.
+      scroller.scrollTop = 50_000
+      scroller.dispatch("scroll")
+      const other = createFakeElement("li")
+      driver.observeRow(other as unknown as Element, 1390)
+      ro.measure([[other, 36]])
+      expect(scroller.scrollTop).toBe(50_000)
+      expect(aligned).not.toBe(50_000)
+
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("carries measured sizes with retained rows when they move to a new index (#346)", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(32)
+      layout.setLength(200)
+      const scroller = createFakeElement("ul", { clientHeight: 320 })
+      const onRange = vi.fn()
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange,
+      })
+      const rows = Array.from({ length: 8 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, i)
+        return row
+      })
+      // Rows 0..2 are tall, the rest short.
+      ro.measure(rows.map((row, i) => [row, i < 3 ? 150 : 20]))
+      expect(layout.offset(3)).toBe(450)
+
+      // Sort: the short rows move to the front, the tall rows to the end.
+      onRange.mockClear()
+      for (let i = 3; i < 8; i += 1) driver.observeRow(rows[i] as unknown as Element, i - 3)
+      for (let i = 0; i < 3; i += 1) driver.observeRow(rows[i] as unknown as Element, 197 + i)
+
+      expect([0, 1, 2, 3, 4].map((i) => layout.size(i))).toEqual([20, 20, 20, 20, 20])
+      expect([197, 198, 199].map((i) => layout.size(i))).toEqual([150, 150, 150])
+      // The driver re-syncs its window once, after the render pass that moved the rows.
+      expect(onRange).not.toHaveBeenCalled()
+      await Promise.resolve()
+      expect(onRange).toHaveBeenCalledTimes(1)
+      expect(driver.end).toBeGreaterThan(10)
+
+      driver.destroy()
+    } finally {
+      ro.restore()
     }
   })
 

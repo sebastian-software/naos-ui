@@ -236,8 +236,8 @@ export function windowDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
     scrollWindowTo(target, behavior)
+    measurer?.onScrollTo(clamped, align, behavior === "smooth")
     if (behavior !== "smooth") {
       lastScrollY = win?.scrollY || target
       syncRange(true)

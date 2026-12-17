@@ -58,6 +58,10 @@ export function scaledContainerDriver(
   if (scroller.style) {
     scroller.style.overflowAnchor = "none"
   }
+  // The document's scrolling element scrolls the viewport: its scroll events
+  // reach the window, which also reports viewport resizes.
+  const doc = scroller.ownerDocument
+  const events: EventTarget = (scroller === doc?.scrollingElement && doc.defaultView) || scroller
 
   const getScroll = (): number => (horizontal ? scroller.scrollLeft : scroller.scrollTop) || 0
   const setScroll = (px: number): void => {
@@ -140,7 +144,8 @@ export function scaledContainerDriver(
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const scrollerRect = scroller.getBoundingClientRect()
+    const scrollerRect =
+      events === scroller ? scroller.getBoundingClientRect() : { left: 0, top: 0 }
     containerOffset =
       (horizontal ? containerRect.left - scrollerRect.left : containerRect.top - scrollerRect.top) +
       getScroll()
@@ -249,7 +254,7 @@ export function scaledContainerDriver(
     return Math.max(0, Math.min(maxLogicalScroll(), target))
   }
 
-  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(scroller, {
+  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     getScrollOffset: () => domToLogical(currentDomContentScroll()),
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
@@ -295,7 +300,8 @@ export function scaledContainerDriver(
     destroyed = true
     pendingScroll = null
     scrollOverride = null
-    scroller.removeEventListener("scroll", handleScroll)
+    events.removeEventListener("scroll", handleScroll)
+    events.removeEventListener("resize", handleResize)
     resizeObserver?.disconnect()
     resizeObserver = undefined
     measurer?.destroy()
@@ -305,14 +311,17 @@ export function scaledContainerDriver(
   measureGeometry()
   syncRange(false)
 
+  function handleResize(): void {
+    if (destroyed) return
+    measureGeometry()
+    syncRange(true, Boolean(measurer))
+  }
+
   if (!destroyed) {
-    scroller.addEventListener("scroll", handleScroll, { passive: true })
+    events.addEventListener("scroll", handleScroll, { passive: true })
+    events.addEventListener("resize", handleResize, { passive: true })
     if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(() => {
-        if (destroyed) return
-        measureGeometry()
-        syncRange(true, Boolean(measurer))
-      })
+      resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
     }
     signal?.addEventListener("abort", destroy, { once: true })
@@ -345,13 +354,12 @@ export function scaledContainerDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
-
     if (typeof scroller.scrollTo === "function") {
       scroller.scrollTo(horizontal ? { left: next, behavior } : { top: next, behavior })
     } else {
       setScroll(next)
     }
+    measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
     if (behavior !== "smooth") {
       const applied = getScroll()

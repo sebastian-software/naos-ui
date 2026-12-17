@@ -11,14 +11,11 @@ function composedParent(node: Node): Node | null {
 }
 
 /**
- * Resolves the scrollport for a list container. When `target === "parent"`,
- * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
- * to find the nearest scrolling ancestor.
- */
-/**
  * Resolves the vertical scrollport for a list container. When `target === "parent"`,
  * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
- * to find the nearest scrolling ancestor.
+ * to find the nearest scrolling ancestor. When no ancestor below the root scrolls
+ * (including a `<body>` whose overflow propagates to the viewport), returns the
+ * document's scrolling element so the list follows document scrolling.
  */
 export function resolveScroller(
   container: HTMLElement,
@@ -27,18 +24,25 @@ export function resolveScroller(
   if (typeof target !== "string") return target
   if (target === "self") return container
 
+  const doc = container.ownerDocument
+  const root = doc?.documentElement
   let node = composedParent(container)
-  while (node) {
-    if (node.nodeType === 1) {
-      const element = node as HTMLElement
-      if (typeof getComputedStyle === "function") {
-        if (SCROLLABLE_OVERFLOW.test(getComputedStyle(element).overflowY)) return element
-      }
+  while (node && node !== root) {
+    if (
+      node.nodeType === 1 &&
+      typeof getComputedStyle === "function" &&
+      SCROLLABLE_OVERFLOW.test(getComputedStyle(node as Element).overflowY) &&
+      // `<body>` only scrolls itself when the root's overflow doesn't propagate it to the viewport.
+      !(node === doc?.body && getComputedStyle(root!).overflowY === "visible")
+    ) {
+      return node as HTMLElement
     }
     node = composedParent(node)
   }
 
-  return container.parentElement ?? container
+  return root
+    ? ((doc.scrollingElement as HTMLElement | null) ?? root)
+    : (container.parentElement ?? container)
 }
 
 /**

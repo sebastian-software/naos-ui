@@ -172,7 +172,8 @@ stays in generated code.
   In phase 1, `size` is required because `measuredLayout` has not landed yet.
 - The default `scroller` is `"parent"`: the list container's nearest scrolling
   ancestor in the composed tree (walking across Shadow DOM boundaries via
-  `ShadowRoot.host`).
+  `ShadowRoot.host`). When no ancestor below the root scrolls, the list follows
+  document scrolling through `document.scrollingElement`.
 - `scroller: "self"` designates the list container itself as the scrollport.
   Authors always own layout and `overflow` in CSS; the driver only applies
   `overflow-anchor: none` for scroll-correction correctness.
