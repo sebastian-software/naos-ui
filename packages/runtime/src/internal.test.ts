@@ -1047,15 +1047,15 @@ describe("shared runtime kernel", () => {
     })
     connect(instanceKernel)
 
-    // A reconnect from the callback cancels the rest of the teardown, like a
-    // move: the signal stays live and the reconnect reruns every effect.
+    // A reconnect from the callback ends the old connection's signal, skips
+    // the rest of the teardown and reruns every effect.
     const signal = hostApi(instanceKernel)().signal
     for (const source of ["callback", "cleanup"]) {
       calls.length = 0
       reconnectFrom = source
       disconnect(instanceKernel)
       if (source === "callback") {
-        expect(hostApi(instanceKernel)().signal).toBe(signal)
+        expect(signal.aborted).toBe(true)
         expect(calls).toEqual(["cleanup A", "cleanup B", "B"])
       }
       expect(instanceKernel.effectsConnected).toBe(true)
@@ -1104,6 +1104,70 @@ describe("shared runtime kernel", () => {
     expect(effect).not.toHaveBeenCalled()
 
     connect(instanceKernel)
+    expect(effect).toHaveBeenCalledOnce()
+  })
+
+  it("does not keep connection-scoped listeners of a host reinserted while disconnecting", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    let reinsert = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      // A fresh listener per connection, as an authored callback would add.
+      connected: () =>
+        target.addEventListener("resize", () => handler(), { signal: host().signal }),
+      disconnected: () => {
+        if (reinsert) connect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    reinsert = true
+    disconnect(instanceKernel)
+    disconnect(instanceKernel)
+    reinsert = false
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("mounts once when a child moves the host during its first mount", () => {
+    const mount = vi.fn()
+    const effect = vi.fn()
+    let move = true
+    const instanceKernel: Kernel = kernel({
+      mount: () => {
+        mount()
+        if (!move) return
+        move = false
+        disconnect(instanceKernel)
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    expect(mount).toHaveBeenCalledOnce()
+    expect(effect).toHaveBeenCalledOnce()
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+  })
+
+  it("runs effects once when rendering moves the host", () => {
+    const effect = vi.fn()
+    let move = false
+    const instanceKernel: Kernel = kernel({
+      update: (owner) => {
+        if (!move) return
+        move = false
+        disconnect(owner)
+        connect(owner)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    effect.mockClear()
+    move = true
+    markDirty(instanceKernel, "label")
+    flushSync(instanceKernel)
     expect(effect).toHaveBeenCalledOnce()
   })
 

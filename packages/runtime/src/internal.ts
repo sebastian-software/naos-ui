@@ -424,20 +424,28 @@ export function setChildProp(element: Element, name: string, value: unknown): vo
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
 function prepareDom(kernel: Kernel): void {
-  if (kernel.domPrepared) return
-  if (!kernel.stylesAdopted) {
-    adoptStyles(kernel)
-    kernel.stylesAdopted = true
+  if (kernel.domPrepared !== undefined) return
+  // `false` while mounting, so a reentrant connect cannot mount a second copy;
+  // a failed mount is retried on the next connect.
+  let prepared: boolean | undefined
+  kernel.domPrepared = false
+  try {
+    if (!kernel.stylesAdopted) {
+      adoptStyles(kernel)
+      kernel.stylesAdopted = true
+    }
+    kernel.spec.initState?.(kernel)
+    if (kernel.usesDeclarativeRoot) {
+      kernel.spec.hydrate?.(kernel)
+    } else {
+      kernel.spec.mount?.(kernel)
+    }
+    // Hydration can remount before returning. Initialize against the final nodes.
+    kernel.spec.initFormActions?.(kernel)
+    prepared = true
+  } finally {
+    kernel.domPrepared = prepared
   }
-  kernel.spec.initState?.(kernel)
-  if (kernel.usesDeclarativeRoot) {
-    kernel.spec.hydrate?.(kernel)
-  } else {
-    kernel.spec.mount?.(kernel)
-  }
-  // Hydration can remount before returning. Initialize against the final nodes.
-  kernel.spec.initFormActions?.(kernel)
-  kernel.domPrepared = true
 }
 
 /** Lets a custom element subclass wire its compiled shadow controls during construction. */
@@ -450,18 +458,25 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
-  const connection = ++kernel.connection
-  // The previous connection's aborted signal; this one creates its own on request.
-  if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
+  // Connects and disconnects alternate, so an odd count means connected.
+  kernel.connection += 1
   if (!kernel.mounted) {
+    // A child that moved this host while it mounts: the outer connect finishes.
+    if (kernel.domPrepared === false) return
     if (kernel.spec.hostId !== false) ensureHostId(kernel)
     prepareDom(kernel)
     kernel.mounted = true
-    // Mounting a child that removed this host disconnected it again.
-    if (kernel.connection !== connection) return
+    // Mounting a child that removed this host left it disconnected.
+    if (kernel.connection % 2 === 0) return
   } else {
+    // A reconnect ends the previous connection, also one whose teardown is
+    // still running because user code reinserted the host during it.
+    if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+    kernel.lifecycleAbort?.abort(abortReason())
     markAllDirty(kernel)
   }
+  // The previous connection's aborted signal; this one creates its own on request.
+  if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
 
   kernel.effectsConnected = true
   const enhancements = kernel.formEnhancements
@@ -490,8 +505,8 @@ export function disconnect(kernel: Kernel): void {
   kernel.effectsConnected = false
   kernel.flushScheduled = false
   // User code below (the callback, abort listeners, cleanups) may reconnect
-  // the host synchronously. That cancels the rest of the teardown, like a
-  // move: the connection continues and owns the signals and effects.
+  // the host synchronously. That reconnect ended this connection's signals
+  // and reruns every effect, so the rest of the teardown is skipped.
   runCallback(kernel, kernel.spec.disconnected)
   if (kernel.connection !== connection) return
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
@@ -571,6 +586,7 @@ export function flush(kernel: Kernel): void {
 
   let flushError: unknown
   let didFail = false
+  const connection = kernel.connection
   if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
@@ -580,9 +596,10 @@ export function flush(kernel: Kernel): void {
     if (!structuralOnly) kernel.computed?.clear()
     runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
-    if (kernel.effectsConnected) {
+    // A host moved while rendering already ran its effects in the reconnect.
+    if (kernel.effectsConnected && kernel.connection === connection) {
       const outerPass = kernel.effectPass
-      kernel.effectPass = kernel.connection
+      kernel.effectPass = connection
       try {
         kernel.spec.effects?.(kernel, dirty)
       } finally {

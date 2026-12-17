@@ -465,9 +465,9 @@ Moving a live host with DOM APIs or a keyed-list reconciliation may produce a
 disconnect/reconnect pair. The same connection-scoped rules apply: cleanup
 runs before the move completes and setup runs after reconnection. A host that
 user code reinserts synchronously during its own teardown (from
-`onDisconnected()`, an abort listener or an effect cleanup) keeps its
-connection: the rest of the teardown is skipped, `host().signal` stays live,
-and the reconnection reruns every effect after its cleanup. Keyed lists
+`onDisconnected()`, an abort listener or an effect cleanup) stays connected:
+the reconnection aborts the previous connection's `host().signal`, reruns every
+effect after its cleanup, and the rest of the teardown is skipped. Keyed lists
 move rows with `Element.moveBefore()` where the browser supports it. A
 component without connection-scoped work (no effects, lifecycle callbacks,
 `host()` helpers, form controls, row refs, or handlers that read their abort
