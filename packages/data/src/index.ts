@@ -405,19 +405,6 @@ export class NaosResourceCache {
       }
     }
 
-    const previousData = stateData(previous)
-    const initialData = previousData ?? options.initialData
-    if (initialData !== undefined) {
-      this.#write<Data, Error>(key, {
-        data: initialData,
-        fetching: true,
-        stale: true,
-        status: "success",
-      })
-    } else {
-      this.#write<Data, Error>(key, { fetching: true, status: "pending" })
-    }
-
     const controller = new AbortController()
     // A fetch only owns the key while its record is the one registered for it:
     // a superseded (aborted and replaced) fetch must neither write its result
@@ -449,6 +436,21 @@ export class NaosResourceCache {
     promise.catch(() => {})
     const record: InflightFetch<Data> = { controller, promise, references: 1 }
     this.#fetches.set(key, record)
+
+    // Register the record before notifying listeners, so a listener that
+    // synchronously starts another consumer of this key joins this fetch.
+    const previousData = stateData(previous)
+    const initialData = previousData ?? options.initialData
+    if (initialData !== undefined) {
+      this.#write<Data, Error>(key, {
+        data: initialData,
+        fetching: true,
+        stale: true,
+        status: "success",
+      })
+    } else {
+      this.#write<Data, Error>(key, { fetching: true, status: "pending" })
+    }
     return {
       promise,
       release: once(() => this.#releaseFetch(key, record)),

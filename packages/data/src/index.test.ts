@@ -1032,6 +1032,29 @@ describe("handle ownership", () => {
     expect(active).toBe(1)
   })
 
+  it("lets a listener that starts another consumer join the in-flight fetch", async () => {
+    const cache = new NaosResourceCache()
+    const { calls, fetcher } = controlledFetcher()
+    let joined: ReturnType<typeof fetchResource<string, string>> | undefined
+    cache.subscribe("reentrant", () => {
+      if (!joined) {
+        joined = fetchResource("reentrant", fetcher, { cache })
+        joined.subscribe(() => {})
+      }
+    })
+
+    const first = fetchResource("reentrant", fetcher, { cache })
+    first.subscribe(() => {})
+    expect(calls).toHaveLength(1)
+
+    first.dispose()
+    expect(calls[0]!.signal.aborted).toBe(false)
+
+    calls[0]!.resolve("shared")
+    await flush()
+    expect(joined!.snapshot()).toEqual({ data: "shared", status: "success" })
+  })
+
   it("releases a subscription handle at most once", () => {
     const cache = new NaosResourceCache()
     const dispose = vi.fn()
