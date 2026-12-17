@@ -70,7 +70,16 @@ position, and focus moves to the route `focusTarget`, then `[autofocus]`, `main`
 the first heading, or the outlet. Apps that own this behavior can pass
 `scrollRestoration: false`, `focusRestoration: false`, or per-navigation
 `{ scroll: false, focus: false }`. Same-page hash links still fall through to
-native fragment navigation.
+native fragment navigation: when a fragment link or back/forward only changes
+the hash, the mounted route and its loader data stay as they are and scrolling
+is left to the browser, instead of re-running the navigation.
+
+Links and `data-naos-action` forms inside open shadow roots are handled like
+light DOM ones, so links rendered by components route normally. `submit` events
+don't leave a shadow root, so the router listens on each open shadow root it
+finds: roots inside mounted route elements and anywhere in the link root at
+commit time, plus any root a click, focus or hover passes through first.
+Content in closed shadow roots stays with the browser.
 
 Route events are dispatched from the router and the outlet:
 `naos:navigationstart`, `naos:navigationcommit`, `naos:navigationabort`,
@@ -133,6 +142,14 @@ child outlet. The outlet contract is explicit: the router looks for
 its open shadow root, or calls the route's `outlet(element, match)` resolver
 when defined. A matched child without a resolvable outlet is a navigation
 error (the configured `error` route commits).
+
+Every level of the matched chain takes part in a navigation, from the
+outermost layout down to the leaf: each level's `canEnter` runs in that order
+(the first denial or redirect wins, so a guard on a layout protects all of its
+children), then all levels' `load()` modules and loaders run. Each layout's
+`element.naosRoute` carries its own `route` and loader `data`; the leaf keeps
+the full match, including `actionData`. After an action, every level's loader
+revalidates, and `prefetch()` warms every level's module and loader data.
 
 Parent layout elements stay mounted while navigating between their children —
 only levels whose route or own path params changed are re-created; the leaf
