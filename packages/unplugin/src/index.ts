@@ -50,11 +50,15 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       const css = await readFile(stripQuery(id), "utf8")
       return { code: `export default ${JSON.stringify(css)};\n`, map: null }
     },
+    // Filtering here rather than in transform() matters for esbuild, where a
+    // transform-only plugin otherwise claims the load and keeps later loaders
+    // (for example a ?raw loader) from running.
+    transformInclude(id) {
+      const filename = stripQuery(id)
+      return include.test(filename) && !exclude.test(filename) && !hasAssetQuery(id)
+    },
     transform(code, id) {
       const filename = stripQuery(id)
-      if (!include.test(filename) || exclude.test(filename) || hasAssetQuery(id)) {
-        return null
-      }
 
       try {
         const result = transformComponent({
