@@ -11,6 +11,7 @@ export default defineConfig({
     tsconfig: "./tsconfig.build.json",
   },
   entry: {
+    bin: "./src/bin.ts",
     cli: "./src/cli.ts",
   },
   failOnWarn: false,

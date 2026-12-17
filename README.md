@@ -120,7 +120,7 @@ For package consumers, install the public packages:
 ```sh
 pnpm add @naos-ui/core @naos-ui/runtime
 pnpm add @naos-ui/primitives @naos-ui/router
-pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli
+pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli @types/node
 ```
 
 For repository development, install dependencies and build the local native
@@ -136,8 +136,11 @@ Configure TypeScript for the automatic JSX runtime.
 ```json
 {
   "compilerOptions": {
+    "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "jsxImportSource": "@naos-ui/core"
+    "jsxImportSource": "@naos-ui/core",
+    "noEmit": true,
+    "types": ["vite/client"]
   }
 }
 ```

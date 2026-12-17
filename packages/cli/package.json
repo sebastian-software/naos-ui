@@ -11,7 +11,7 @@
   },
   "bugs": "https://github.com/sebastian-software/naos-ui/issues",
   "bin": {
-    "naos": "./dist/cli.mjs"
+    "naos": "./dist/bin.mjs"
   },
   "exports": {
     ".": {

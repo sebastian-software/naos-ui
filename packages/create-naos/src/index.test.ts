@@ -40,15 +40,27 @@ describe("scaffoldNaosProject", () => {
       name: string
       naos: { tagPrefix: string }
       dependencies: Record<string, string>
+      devDependencies: Record<string, string>
     }
     expect(packageJson.name).toBe("my-fancy-app")
     expect(packageJson.naos.tagPrefix).toBe("app")
     expect(Object.keys(packageJson.dependencies)).toEqual(
-      expect.arrayContaining(["@naos-ui/core", "@naos-ui/primitives"]),
+      // Compiled components import @naos-ui/runtime directly, so strict
+      // layouts (pnpm) need it as a direct dependency (#338).
+      expect.arrayContaining(["@naos-ui/core", "@naos-ui/primitives", "@naos-ui/runtime"]),
     )
+    // vite.config.ts is type-checked, and Vite's types reference node (#360).
+    expect(Object.keys(packageJson.devDependencies)).toContain("@types/node")
 
-    const tsconfig = await readFile(join(target, "tsconfig.json"), "utf8")
-    expect(tsconfig).toContain('"jsxImportSource": "@naos-ui/core"')
+    const tsconfig = JSON.parse(await readFile(join(target, "tsconfig.json"), "utf8")) as {
+      compilerOptions: Record<string, unknown>
+    }
+    expect(tsconfig.compilerOptions).toMatchObject({
+      // src/main.ts imports the component with its .tsx extension (#360).
+      allowImportingTsExtensions: true,
+      jsxImportSource: "@naos-ui/core",
+      noEmit: true,
+    })
 
     const component = await readFile(join(target, "src", "app-counter.wc.tsx"), "utf8")
     expect(component).toContain("export function AppCounter")

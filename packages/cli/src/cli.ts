@@ -1,7 +1,5 @@
-#!/usr/bin/env node
-import { readFile, writeFile } from "node:fs/promises"
+import { mkdir, readFile, writeFile } from "node:fs/promises"
 import { basename, dirname, resolve } from "node:path"
-import { fileURLToPath } from "node:url"
 
 import {
   getNativeInfo,
@@ -136,6 +134,7 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
     const code = result.map
       ? `${result.code}\n//# sourceMappingURL=${basename(outputPath)}.map\n`
       : result.code
+    await mkdir(dirname(outputPath), { recursive: true })
     await writeFile(outputPath, code)
     let mapPath: string | null = null
     if (result.map) {
@@ -194,6 +193,7 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
   const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
 
   if (outputPath && !parsed.stdout) {
+    await mkdir(dirname(outputPath), { recursive: true })
     await writeFile(outputPath, `${result.html}\n`)
     if (parsed.json) {
       writeJson(
@@ -402,11 +402,4 @@ function formatDiagnostics(diagnostics: readonly NaosDiagnostic[]): string {
       return `${diagnostic.filename}${location} ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${hint}`
     })
     .join("\n")
-}
-
-const currentFile = fileURLToPath(import.meta.url)
-if (process.argv[1] && resolve(process.argv[1]) === currentFile) {
-  runCli().then((exitCode) => {
-    process.exitCode = exitCode
-  })
 }
