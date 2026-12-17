@@ -10,6 +10,7 @@ import {
 import {
   createNaosTabsController,
   firstCustomTabValue,
+  firstEnabledCustomTabValue,
   getLegacyTabProps,
   hasCustomTabs,
   hasTabValue,
@@ -60,7 +61,7 @@ export function NaosTabs({
         ? previous
         : hasTabValue(hostElement, fallback)
           ? fallback
-          : firstCustomTabValue(hostElement) || "first"
+          : firstEnabledCustomTabValue(hostElement) || "first"
     seeded.set(true)
     selected.set(initialValue)
     updateHasCustomTabs()

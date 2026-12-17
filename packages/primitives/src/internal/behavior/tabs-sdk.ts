@@ -206,6 +206,10 @@ export function firstCustomTabValue(host: HTMLElement) {
   return tabItemsFor(host)[0]?.value ?? ""
 }
 
+export function firstEnabledCustomTabValue(host: HTMLElement) {
+  return firstEnabledItem(tabItemsFor(host))?.value ?? ""
+}
+
 /** Whether `value` still names a tab: a slotted naos-tab, or a legacy tab without them. */
 export function hasTabValue(host: HTMLElement, value: string) {
   if (!hasCustomTabs(host)) return value === "first" || value === "second" || value === "third"

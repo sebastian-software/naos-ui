@@ -131,6 +131,27 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
     component.unmount()
   })
 
+  it("naos-tabs falls back to the first enabled tab after a removal while detached", async () => {
+    const tabs = document.createElement("naos-tabs")
+    tabs.innerHTML = `
+      <naos-tab value="alpha" disabled>Alpha</naos-tab>
+      <naos-tab value="beta">Beta</naos-tab>
+      <naos-tab value="gamma">Gamma</naos-tab>
+      <naos-tab-panel value="alpha">Alpha panel</naos-tab-panel>
+      <naos-tab-panel value="beta">Beta panel</naos-tab-panel>
+      <naos-tab-panel value="gamma">Gamma panel</naos-tab-panel>`
+    const component = await mount(tabs, { props: { value: "beta" } })
+
+    tabs.remove()
+    tabs.querySelector('naos-tab[value="beta"]')!.remove()
+    tabs.querySelector('naos-tab-panel[value="beta"]')!.remove()
+    await move(tabs)
+
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("gamma")
+    expect(tabs.querySelector<HTMLElement>('naos-tab[value="gamma"]')!.tabIndex).toBe(0)
+    component.unmount()
+  })
+
   it("naos-tabs ignores a value prop whose tab was removed while detached", async () => {
     const tabs = document.createElement("naos-tabs")
     tabs.innerHTML = `
@@ -270,8 +291,11 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
 describe("naos-dropdown outside-press handling", () => {
   it("registers one document pointerdown listener per connection (#441)", async () => {
     const addListener = vi.spyOn(document, "addEventListener")
-    const pointerdownListeners = () =>
-      addListener.mock.calls.filter(([type]) => type === "pointerdown").length
+    const pointerdownSignals = () =>
+      addListener.mock.calls
+        .filter(([type]) => type === "pointerdown")
+        .map(([, , options]) => (options as AddEventListenerOptions).signal)
+    const pointerdownListeners = () => pointerdownSignals().length
     const component = await mount("naos-dropdown")
     expect(pointerdownListeners()).toBe(1)
 
@@ -284,6 +308,10 @@ describe("naos-dropdown outside-press handling", () => {
 
     await move(component.element)
     expect(pointerdownListeners()).toBe(2)
+    // The first connection's listener is removed; the new one stays live.
+    const [first, second] = pointerdownSignals()
+    expect(first?.aborted).toBe(true)
+    expect(second?.aborted).toBe(false)
     component.unmount()
   })
 
