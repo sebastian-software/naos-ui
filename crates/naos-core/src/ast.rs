@@ -449,13 +449,17 @@ fn capture_body_statement(
             if let Expression::CallExpression(call) = &statement.expression {
                 match call_name(call) {
                     Some("effect") => {
-                        if let Some(callback) = call.arguments.first() {
-                            semantics.effects.push(EffectDefinition {
-                                callback: capture_callback_arrow_source(
-                                    source, "effect", callback,
-                                )?,
-                            });
-                        }
+                        let Some(callback) = call.arguments.first() else {
+                            return Err(unsupported_with_code_and_span(
+                                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+                                "effect() requires an arrow function callback.",
+                                DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                                SourceSpan::from_oxc(call.span).to_diagnostic(),
+                            ));
+                        };
+                        semantics.effects.push(EffectDefinition {
+                            callback: capture_callback_arrow_source(source, "effect", callback)?,
+                        });
                     }
                     Some("inspect") => {
                         let (Some(first), Some(last)) =
@@ -1446,7 +1450,12 @@ fn capture_authoring_const(
         }
         Some("computed") => {
             let Some(callback) = call.arguments.first() else {
-                return Ok(());
+                return Err(unsupported_with_code_and_span(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+                    "computed() requires an arrow function callback.",
+                    DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                    SourceSpan::from_oxc(call.span).to_diagnostic(),
+                ));
             };
             semantics.computed.push(ComputedDefinition {
                 local_name: local_name.to_owned(),
@@ -1868,6 +1877,16 @@ fn capture_computed_expression_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() callbacks must be synchronous; an async callback would cache a Promise.",
+            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            callback_span,
+        ));
+    }
+    if !arrow.params.items.is_empty() || arrow.params.rest.is_some() {
+        // Only the returned expression is emitted, so parameters (and any
+        // default values that read reactive sources) would be lost.
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must not declare parameters.",
             DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
             callback_span,
         ));

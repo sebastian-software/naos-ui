@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, ChainElement, Expression,
-    FormalParameters, Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
+    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -6966,9 +6966,11 @@ fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     }
 }
 
-/// Returns whether a handler is an identifier or a static member chain
-/// (`save`, `actions.save`, `actions?.save`), which can be called without
-/// parentheses. An optional chain keeps its short-circuit that way.
+/// Returns whether a handler can take `(args)` appended as-is: an identifier,
+/// a member access, a call, or an optional chain (`save`, `actions.save`,
+/// `actions["save"]`, `make(id)`, `actions?.save`). Appending a call to these
+/// binds to the whole expression, and an optional chain keeps its
+/// short-circuit.
 fn is_plain_handler_reference(expression: &str) -> bool {
     let allocator = Allocator::default();
     let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
@@ -6978,20 +6980,16 @@ fn is_plain_handler_reference(expression: &str) -> bool {
     if parsed.span().end as usize != expression.len() {
         return false;
     }
-    let mut current = match &parsed {
-        Expression::ChainExpression(chain) => match &chain.expression {
-            ChainElement::StaticMemberExpression(member) => &member.object,
-            _ => return false,
-        },
-        expression => expression,
-    };
-    loop {
-        match current {
-            Expression::Identifier(_) | Expression::ThisExpression(_) => return true,
-            Expression::StaticMemberExpression(member) => current = &member.object,
-            _ => return false,
-        }
-    }
+    matches!(
+        parsed,
+        Expression::Identifier(_)
+            | Expression::ThisExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_)
+            | Expression::CallExpression(_)
+            | Expression::ChainExpression(_)
+    )
 }
 
 /// Returns whether an authored event handler can observe the invocation-scoped

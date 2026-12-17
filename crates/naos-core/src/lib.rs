@@ -4622,6 +4622,8 @@ export function BadMaxSize() {
                   <button class="ident" onClick={save}>Save</button>
                   <button class="member" onClick={actions.save}>Member</button>
                   <button class="optional" onClick={actions?.save}>Optional</button>
+                  <button class="optional-computed" onClick={actions?.["save"]}>Optional computed</button>
+                  <button class="computed-member" onClick={actions["save"]}>Computed</button>
                 </div>
               );
             }
@@ -4637,6 +4639,10 @@ export function BadMaxSize() {
         assert!(code.contains("  save(event, __naosEventSignal);"));
         assert!(code.contains("  actions.save(event, __naosEventSignal);"));
         assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
+        // Optional chains keep their short-circuit instead of throwing when
+        // `actions` is absent.
+        assert!(code.contains("  actions?.[\"save\"](event, __naosEventSignal);"));
+        assert!(code.contains("  actions[\"save\"](event, __naosEventSignal);"));
     }
 
     #[test]
@@ -4796,6 +4802,59 @@ export function BadMaxSize() {
             "computed() callbacks must be synchronous",
             "authoring limitations",
         );
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { computed, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const n = state(1);
+                      const doubled = computed((value = n()) => value * 2);
+                      return <span>{doubled()}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must not declare parameters",
+            "authoring limitations",
+        );
+    }
+
+    #[test]
+    fn callback_helpers_should_reject_a_missing_callback() {
+        for (statement, code, message) in [
+            (
+                "effect();",
+                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+                "effect() requires an arrow function callback",
+            ),
+            (
+                "const later = computed();",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+                "computed() requires an arrow function callback",
+            ),
+        ] {
+            let source = format!(
+                r#"
+                    import {{ computed, effect, state }} from "@naos-ui/core";
+
+                    export function Rejected() {{
+                      const n = state(1);
+                      {statement}
+                      return <span>{{n()}}</span>;
+                    }}
+                "#
+            );
+            assert_diagnostic(
+                transform_component_module(&source, "rejected.wc.tsx"),
+                "rejected.wc.tsx",
+                code,
+                message,
+                "authoring limitations",
+            );
+        }
     }
 
     #[test]

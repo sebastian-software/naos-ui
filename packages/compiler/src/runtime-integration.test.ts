@@ -113,7 +113,7 @@ export function Board() {
 
 // Callback and handler shapes from #309, #310, #311, and #325: a conditional
 // handler, several lifecycle callbacks with expression bodies and colliding
-// locals, an async effect, and a whitespace-sensitive template literal.
+// locals, an async callback, and a whitespace-sensitive template literal.
 const callbacksSource = `
 import { effect, onConnected, onDisconnected, state } from "@naos-ui/core"
 import { cancel, record, save } from "./log.js"
@@ -122,12 +122,15 @@ export function Callbacks() {
   const busy = state(false)
   const text = state("")
 
-  effect(async () => {
-    await Promise.resolve()
+  effect(() => {
     text.set(\`line1
     indented
 
 end\`)
+  })
+  onConnected(async () => {
+    await Promise.resolve()
+    record("connected async")
   })
   onConnected(() => record("connected first"))
   onConnected(() => {
@@ -331,13 +334,19 @@ describe("compiled components on the shared runtime", () => {
 })
 
 describe("compiled callbacks and handlers", () => {
-  it("runs every lifecycle callback, a conditional handler, and an async effect", async () => {
+  it("runs every lifecycle callback, an async callback, and a conditional handler", async () => {
     const element = document.createElement(callbacksTag)
     document.body.append(element)
     await tick()
     const root = element.shadowRoot!
-    expect(logs.log).toEqual(["connected first", "connected second", "connected third"])
-    // The async effect resolved and kept the template literal verbatim.
+    // The async callback keeps `async`; its awaited work lands last.
+    expect(logs.log).toEqual([
+      "connected first",
+      "connected second",
+      "connected third",
+      "connected async",
+    ])
+    // The effect kept the template literal verbatim.
     expect(root.querySelector("pre")!.textContent).toBe("line1\n    indented\n\nend")
 
     logs.log.length = 0
