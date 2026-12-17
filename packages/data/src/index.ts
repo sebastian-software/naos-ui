@@ -516,21 +516,52 @@ export class NaosResourceCache {
     // this one instead of starting a second upstream subscription.
     const record: ActiveSubscription = { controller, dispose: () => {}, references: 1 }
     this.#subscriptions.set(key, record)
-    let dispose: () => void
-    try {
-      dispose = subscriber(argument, { next, signal: controller.signal })
-    } catch (error) {
-      if (this.#subscriptions.get(key) === record) {
-        this.#subscriptions.delete(key)
+    const connect = (): void => {
+      const dispose = subscriber(argument, { next, signal: controller.signal })
+      if (controller.signal.aborted) {
+        // Released or deleted while the subscriber was still starting up.
+        dispose()
+      } else {
+        record.dispose = dispose
       }
-      controller.abort()
-      throw error
     }
-    if (controller.signal.aborted) {
-      // Released or deleted while the subscriber was still starting up.
-      dispose()
-    } else {
-      record.dispose = dispose
+    try {
+      connect()
+    } catch (error) {
+      // The caller gets no handle. Consumers that joined while the subscriber
+      // was starting already hold handles to this record, so connect once
+      // more on their behalf, as each would have done had it not joined.
+      record.references -= 1
+      let retryError: unknown
+      let retried = false
+      let connected = false
+      if (record.references > 0 && this.#subscriptions.get(key) === record) {
+        retried = true
+        try {
+          connect()
+          connected = true
+        } catch (failure) {
+          retryError = failure
+        }
+      }
+      if (!connected) {
+        if (this.#subscriptions.get(key) === record) {
+          this.#subscriptions.delete(key)
+        }
+        controller.abort()
+        if (retried) {
+          // Joined consumers are left without an upstream: surface that.
+          const data = stateData(this.snapshot<Data, Error>(key))
+          const failure = retryError as Error
+          this.#write<Data, Error>(
+            key,
+            data === undefined
+              ? { error: failure, status: "error" }
+              : { data, error: failure, status: "error" },
+          )
+        }
+      }
+      throw error
     }
     return once(() => this.#releaseSubscription(key, record))
   }
@@ -581,9 +612,10 @@ export class NaosResourceCache {
     fetch.controller.abort()
 
     // The aborted fetch will never write a settled state, so drop the
-    // in-flight marker for listeners that outlive the fetch handle.
+    // in-flight marker for listeners that outlive the fetch handle, unless an
+    // abort handler already started a replacement fetch that owns it now.
     const entry = this.#entries.get(key)
-    if (entry?.state.fetching) {
+    if (entry?.state.fetching && !this.#fetches.has(key)) {
       const { fetching: _fetching, ...rest } = entry.state
       this.#write(key, rest as NaosResourceState<unknown, unknown>)
     }
@@ -697,6 +729,10 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
     const previous = releaseFetch
     releaseFetch = () => {}
     previous()
+    // Releasing the previous fetch notifies listeners, which may dispose us.
+    if (disposed) {
+      return Promise.reject(new Error("Cannot refetch a disposed resource."))
+    }
     started = true
     const fetch = cache.startFetch(
       resourceKey,
@@ -824,11 +860,18 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   }
 
   const releaseEntry = cache.retain(normalized.key)
-  const releaseSubscription = cache.attachSubscription(
-    normalized.key,
-    normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
-    subscriber,
-  )
+  let releaseSubscription: () => void
+  try {
+    releaseSubscription = cache.attachSubscription(
+      normalized.key,
+      normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
+      subscriber,
+    )
+  } catch (error) {
+    // No handle is returned, so nothing else could ever release the entry.
+    releaseEntry()
+    throw error
+  }
   let disposed = false
 
   return {
