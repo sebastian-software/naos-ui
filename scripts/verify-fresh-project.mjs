@@ -98,7 +98,12 @@ try {
 
   await phase("verify CLI bin through an npm-style symlink", async () => {
     // pnpm's .bin shim calls the real file; npm and Yarn link a symlink
-    // instead, so process.argv[1] is the link path (#335).
+    // instead, so process.argv[1] is the link path (#335). Windows uses
+    // command shims, and file symlinks there need extra privileges.
+    if (process.platform === "win32") {
+      console.log("[fresh-project] skipping symlink check on Windows")
+      return
+    }
     const cliPackageDir = await realpath(join(appDir, "node_modules", "@naos-ui", "cli"))
     const cliPackageJson = JSON.parse(await readFile(join(cliPackageDir, "package.json"), "utf8"))
     const link = join(workspace, "naos-bin-link")
@@ -360,7 +365,7 @@ function capture(command, args, options) {
       stdout += chunk
     })
     child.on("error", reject)
-    child.on("exit", (code, signal) => {
+    child.on("close", (code, signal) => {
       if (code === 0) {
         resolvePromise(stdout)
         return

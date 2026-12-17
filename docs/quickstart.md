@@ -74,9 +74,9 @@ Use the automatic JSX runtime and point `jsxImportSource` at `@naos-ui/core`.
 ```
 
 `allowImportingTsExtensions` lets app code import components as
-`./counter.wc.tsx`. TypeScript only allows it with `noEmit`, which fits because
-Vite does the bundling. `@types/node` is there for `vite.config.ts`: Vite's
-config types reference Node's types.
+`./counter.wc.tsx`. TypeScript accepts it together with `noEmit`, which fits
+because Vite does the bundling. `@types/node` is there for `vite.config.ts`:
+Vite's config types reference Node's types.
 
 ## Configure Vite
 

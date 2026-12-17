@@ -567,19 +567,24 @@ describe("naos bin", () => {
 
   // npm and Yarn link `node_modules/.bin/naos` as a symlink to the bin file, so
   // `process.argv[1]` is the link path, not the real module path (#335).
-  it("runs when started through a node_modules/.bin style symlink", async () => {
-    if (!existsSync(binPath)) {
-      throw new Error(`Missing ${binPath}. Run \`pnpm build\` before the CLI tests.`)
-    }
-    const root = await mkdtemp(join(tmpdir(), "naos-cli-bin-"))
-    try {
-      const link = join(root, "naos")
-      await symlink(binPath, link)
+  // Windows uses command shims instead, and creating file symlinks there
+  // needs extra privileges.
+  it.skipIf(process.platform === "win32")(
+    "runs when started through a node_modules/.bin style symlink",
+    async () => {
+      if (!existsSync(binPath)) {
+        throw new Error(`Missing ${binPath}. Run \`pnpm build\` before the CLI tests.`)
+      }
+      const root = await mkdtemp(join(tmpdir(), "naos-cli-bin-"))
+      try {
+        const link = join(root, "naos")
+        await symlink(binPath, link)
 
-      const { stdout } = await promisify(execFile)(process.execPath, [link, "--help"])
-      expect(stdout).toContain("naos compile <input>")
-    } finally {
-      await rm(root, { force: true, recursive: true })
-    }
-  })
+        const { stdout } = await promisify(execFile)(process.execPath, [link, "--help"])
+        expect(stdout).toContain("naos compile <input>")
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    },
+  )
 })
