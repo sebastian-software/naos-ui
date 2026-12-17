@@ -671,6 +671,13 @@ export class NaosRouter<
       return
     }
 
+    // Without a matching route and no `notFound` fallback, let the browser
+    // handle the link natively so server endpoints such as `/report.pdf` or
+    // `/logout` still work instead of becoming a dead click.
+    if (!this.#findRoute(url) && !this.#notFound) {
+      return
+    }
+
     event.preventDefault()
     void this.navigate(url, {
       viewTransition: anchor.hasAttribute("data-naos-view-transition"),
@@ -711,6 +718,10 @@ export class NaosRouter<
       return
     }
     if (url.origin !== currentUrl.origin || this.#toInternalPath(url) === null) return
+
+    // Same fallback as links: an unmatched action form with no `notFound`
+    // route submits natively instead of being swallowed.
+    if (!this.#findRoute(url) && !this.#notFound) return
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()

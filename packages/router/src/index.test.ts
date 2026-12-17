@@ -516,6 +516,117 @@ describe("NaosRouter", () => {
     router.stop()
   })
 
+  it("lets unmatched same-origin links fall through to native navigation", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="https://naos.test/invoices/42.pdf" data-unmatched>Download invoice</a>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    if (!customElements.get("app-unmatched-link-home"))
+      customElements.define("app-unmatched-link-home", AppHome)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const anchor = document.querySelector("[data-unmatched]")
+    if (!outlet || !linkRoot || !anchor) throw new Error("Missing test link setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-link-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      anchor.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("lets unmatched data action forms fall through to native submission", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <form data-naos-action action="https://naos.test/logout" method="post">
+          <button>Log out</button>
+        </form>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    if (!customElements.get("app-unmatched-form-home"))
+      customElements.define("app-unmatched-form-home", AppHome)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const form = document.querySelector("form")
+    if (!outlet || !linkRoot || !form) throw new Error("Missing test form setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-form-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      form.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("still intercepts unmatched same-origin links when a notFound route exists", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="https://naos.test/nowhere" data-unmatched-not-found>Nowhere</a>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    class AppNotFound extends HTMLElement {}
+    if (!customElements.get("app-unmatched-not-found-home"))
+      customElements.define("app-unmatched-not-found-home", AppHome)
+    if (!customElements.get("app-unmatched-not-found-page"))
+      customElements.define("app-unmatched-not-found-page", AppNotFound)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const anchor = document.querySelector("[data-unmatched-not-found]")
+    if (!outlet || !linkRoot || !anchor) throw new Error("Missing test link setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      notFound: { tag: "app-unmatched-not-found-page" },
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-not-found-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      anchor.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    } finally {
+      router.stop()
+    }
+  })
+
   it("restores scroll positions when traversing history entries", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
 
