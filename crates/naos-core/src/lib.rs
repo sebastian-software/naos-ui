@@ -4882,6 +4882,26 @@ export function BadMaxSize() {
             "computed() callbacks must not declare parameters",
             "authoring limitations",
         );
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { effect, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const n = state(1);
+                      effect((value = n()) => {
+                        console.log(value);
+                      });
+                      return <span>{n()}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+            "effect() callbacks must not declare parameters",
+            "authoring limitations",
+        );
     }
 
     #[test]

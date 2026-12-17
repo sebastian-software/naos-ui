@@ -1928,6 +1928,16 @@ fn capture_callback_arrow_source(
             SourceSpan::from_oxc(argument.span()).to_diagnostic(),
         ));
     };
+    if helper == "effect" && (!arrow.params.items.is_empty() || arrow.params.rest.is_some()) {
+        // Effects run with no arguments, and dependency analysis reads only
+        // the body, so a parameter default would read sources untracked.
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+            "effect() callbacks must not declare parameters.",
+            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            SourceSpan::from_oxc(argument.span()).to_diagnostic(),
+        ));
+    }
     Ok(source_span(source, SourceSpan::from_oxc(arrow.span))?.to_owned())
 }
 
