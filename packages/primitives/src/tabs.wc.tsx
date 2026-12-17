@@ -12,6 +12,7 @@ import {
   firstCustomTabValue,
   getLegacyTabProps,
   hasCustomTabs,
+  hasTabValue,
   syncNaosTabsItems,
   type NaosTabsController,
 } from "./internal/behavior/tabs-sdk.js"
@@ -49,10 +50,13 @@ export function NaosTabs({
       customTabs.set(hasCustomTabs(hostElement))
     }
     // Seed from props only on the first connection. A move in the DOM is a
-    // disconnect plus a connect and must keep the user's selection.
-    const initialValue = seeded()
-      ? selected()
-      : value || firstCustomTabValue(hostElement) || "first"
+    // disconnect plus a connect and must keep the user's selection, unless
+    // that tab was removed while the element was detached.
+    const previous = selected()
+    const initialValue =
+      seeded() && hasTabValue(hostElement, previous)
+        ? previous
+        : value || firstCustomTabValue(hostElement) || "first"
     seeded.set(true)
     selected.set(initialValue)
     updateHasCustomTabs()

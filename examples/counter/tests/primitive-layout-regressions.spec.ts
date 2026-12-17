@@ -176,3 +176,45 @@ test("naos-dropdown inside a shadow root keeps inside clicks and closes from its
   await host.locator("#outside").click()
   await expect(root).toHaveAttribute("data-state", "closed")
 })
+
+test("naos-dropdown inside a closed shadow root closes from its trigger (#297)", async ({
+  page,
+}) => {
+  type Probe = Window & { closedDropdown: HTMLElement; closedInside: HTMLElement }
+  await page.goto("/")
+  await page.evaluate(() => {
+    const outer = document.createElement("div")
+    document.body.prepend(outer)
+    // Locators can't reach into a closed root, so keep element references.
+    const shadow = outer.attachShadow({ mode: "closed" })
+    shadow.innerHTML = `<naos-dropdown label="Menu"><button id="inside">Inside</button></naos-dropdown>`
+    const probe = window as unknown as Probe
+    probe.closedDropdown = shadow.querySelector("naos-dropdown")!
+    probe.closedInside = shadow.querySelector("#inside")!
+  })
+  const state = () =>
+    page.evaluate(() =>
+      (window as unknown as Probe).closedDropdown
+        .shadowRoot!.querySelector("[part~='root']")!
+        .getAttribute("data-state"),
+    )
+  const clickOn = async (target: "trigger" | "inside") => {
+    const point = await page.evaluate((target) => {
+      const probe = window as unknown as Probe
+      const element =
+        target === "inside"
+          ? probe.closedInside
+          : probe.closedDropdown.shadowRoot!.querySelector("[part~='trigger']")!
+      const box = element.getBoundingClientRect()
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+    }, target)
+    await page.mouse.click(point.x, point.y)
+  }
+
+  await clickOn("trigger")
+  await expect.poll(state).toBe("open")
+  await clickOn("inside")
+  await expect.poll(state).toBe("open")
+  await clickOn("trigger")
+  await expect.poll(state).toBe("closed")
+})

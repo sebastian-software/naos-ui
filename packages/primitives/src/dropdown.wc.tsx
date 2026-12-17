@@ -23,11 +23,21 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
   // an effect it would re-run and add another listener on every change (#441).
   onConnected(() => {
     const { element, signal } = host()
+    // A document listener can't see the dropdown in the composed path when it
+    // sits inside a closed shadow root, so mark presses that pass through it.
+    let insidePress: Event | null = null
+    element.addEventListener(
+      "pointerdown",
+      (event) => {
+        insidePress = event
+      },
+      { signal },
+    )
     document.addEventListener(
       "pointerdown",
       (event) => {
         if (!expanded()) return
-        if (shouldIgnoreOutsidePointer(element, event)) return
+        if (event === insidePress || shouldIgnoreOutsidePointer(element, event)) return
         expanded.set(false)
         changed.emit({ open: expanded() })
         const focusTrigger = () => {

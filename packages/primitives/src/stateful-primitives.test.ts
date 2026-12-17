@@ -2,14 +2,22 @@
 import { flush, mount } from "@naos-ui/testing"
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
 
+import "../dist/accordion.mjs"
+import "../dist/accordion-item.mjs"
 import "../dist/checkbox.mjs"
 import "../dist/collapsible.mjs"
 import "../dist/dropdown.mjs"
+import "../dist/radio.mjs"
+import "../dist/radio-group.mjs"
+import "../dist/select.mjs"
+import "../dist/select-item.mjs"
 import "../dist/switch.mjs"
 import "../dist/tab.mjs"
 import "../dist/tab-panel.mjs"
 import "../dist/tabs.mjs"
 import "../dist/toggle.mjs"
+import "../dist/toggle-group.mjs"
+import "../dist/toggle-item.mjs"
 
 beforeAll(() => {
   if (typeof HTMLElement.prototype.attachInternals !== "function") {
@@ -94,6 +102,86 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
     expect(component.queryPart("root")?.getAttribute("data-state")).toBe("third")
     await move(component.element)
     expect(component.queryPart("root")?.getAttribute("data-state")).toBe("third")
+    component.unmount()
+  })
+
+  it("naos-tabs falls back when the selected custom tab was removed while detached", async () => {
+    const tabs = document.createElement("naos-tabs")
+    tabs.innerHTML = `
+      <naos-tab value="alpha">Alpha</naos-tab>
+      <naos-tab value="beta">Beta</naos-tab>
+      <naos-tab-panel value="alpha">Alpha panel</naos-tab-panel>
+      <naos-tab-panel value="beta">Beta panel</naos-tab-panel>`
+    const component = await mount(tabs)
+    tabs.querySelector<HTMLElement>('naos-tab[value="beta"]')!.click()
+    await flush()
+
+    tabs.remove()
+    tabs.querySelector('naos-tab[value="beta"]')!.remove()
+    tabs.querySelector('naos-tab-panel[value="beta"]')!.remove()
+    await move(tabs)
+
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("alpha")
+    const alpha = tabs.querySelector<HTMLElement>('naos-tab[value="alpha"]')!
+    expect(alpha.getAttribute("aria-selected")).toBe("true")
+    expect(alpha.tabIndex).toBe(0)
+    component.unmount()
+  })
+
+  it.each([
+    {
+      tag: "naos-accordion",
+      items: `<naos-accordion-item value="one" label="One">One</naos-accordion-item>
+        <naos-accordion-item value="two" label="Two">Two</naos-accordion-item>`,
+      item: "naos-accordion-item",
+    },
+    {
+      tag: "naos-radio-group",
+      items: `<naos-radio value="one" label="One"></naos-radio>
+        <naos-radio value="two" label="Two"></naos-radio>`,
+      item: "naos-radio",
+    },
+    {
+      tag: "naos-toggle-group",
+      items: `<naos-toggle-item value="one" label="One"></naos-toggle-item>
+        <naos-toggle-item value="two" label="Two"></naos-toggle-item>`,
+      item: "naos-toggle-item",
+    },
+  ])("$tag keeps its selected item", async ({ tag, items, item }) => {
+    const group = document.createElement(tag)
+    group.innerHTML = items
+    const component = await mount(group)
+    const second = group.querySelector<HTMLElement>(`${item}[value="two"]`)!
+    const trigger = second.shadowRoot?.querySelector<HTMLElement>('[part~="trigger"]') ?? second
+    trigger.click()
+    await flush()
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("two")
+
+    await move(group)
+
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("two")
+    component.unmount()
+  })
+
+  it("naos-select keeps its selected option", async () => {
+    const select = document.createElement("naos-select")
+    select.innerHTML = `<naos-select-item value="one" label="One"></naos-select-item>
+      <naos-select-item value="two" label="Two"></naos-select-item>`
+    const component = await mount(select)
+    const changes = component.capture<{ value: string }>("naos-change")
+    component.queryPart<HTMLElement>("trigger")?.click()
+    await flush()
+    select.querySelector<HTMLElement>('naos-select-item[value="two"]')!.click()
+    await flush()
+    expect(changes.last?.detail.value).toBe("two")
+    expect(component.queryPart("value")?.textContent).toBe("Two")
+
+    await move(select)
+
+    expect(component.queryPart("value")?.textContent).toBe("Two")
+    expect(
+      select.querySelector('naos-select-item[value="two"]')?.getAttribute("aria-selected"),
+    ).toBe("true")
     component.unmount()
   })
 
