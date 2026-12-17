@@ -1,6 +1,10 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { execFile } from "node:child_process"
+import { existsSync } from "node:fs"
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
 import { NaosCompilerError, setNativeBindingsForTesting } from "@naos-ui/compiler"
 import { afterEach, describe, expect, it } from "vitest"
@@ -469,6 +473,111 @@ describe("@naos-ui/cli", () => {
       expect(io.stderrText()).toBe(
         "counter.wc.tsx:4-12 error NAOS_UNSUPPORTED_SYNTAX: Unsupported JSX\nhint: Use supported syntax.\n",
       )
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  it("creates missing output directories for compile and its source map", async () => {
+    const root = await createProjectRoot()
+    try {
+      await writeFile(join(root, "counter.wc.tsx"), "source")
+      setNativeBindingsForTesting({
+        getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+        renderDeclarativeShadowDom: () => ({
+          ...nativeMetadata,
+          html: "",
+          templateHtml: "",
+          usesDeclarativeShadowDom: true,
+        }),
+        transformComponent: (request) => ({
+          ...nativeMetadata,
+          code: "compiled",
+          formAssociated: false,
+          hasChanged: true,
+          map: {
+            file: request.filename,
+            mappings: "AAAA",
+            names: [],
+            sources: [request.filename],
+            sourcesContent: [request.source],
+            version: 3,
+          },
+          styleImports: [],
+          props: [],
+          events: [],
+        }),
+      })
+      const io = createIo(root)
+
+      await expect(
+        runCli(["compile", "counter.wc.tsx", "-o", "dist/nested/counter.js"], io),
+      ).resolves.toBe(0)
+      expect(io.stderrText()).toBe("")
+      expect(await readFile(join(root, "dist", "nested", "counter.js"), "utf8")).toBe(
+        "compiled\n//# sourceMappingURL=counter.js.map\n",
+      )
+      expect(
+        JSON.parse(await readFile(join(root, "dist", "nested", "counter.js.map"), "utf8")),
+      ).toMatchObject({ mappings: "AAAA" })
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  it("creates missing output directories for prerender", async () => {
+    const root = await createProjectRoot()
+    try {
+      await writeFile(join(root, "counter.wc.tsx"), "source")
+      setNativeBindingsForTesting({
+        getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+        renderDeclarativeShadowDom: () => ({
+          ...nativeMetadata,
+          html: "<example-counter-counter></example-counter-counter>",
+          templateHtml: "",
+          usesDeclarativeShadowDom: true,
+        }),
+        transformComponent: () => ({
+          ...nativeMetadata,
+          code: "",
+          formAssociated: false,
+          hasChanged: false,
+          styleImports: [],
+          props: [],
+          events: [],
+        }),
+      })
+      const io = createIo(root)
+
+      await expect(
+        runCli(["prerender", "counter.wc.tsx", "-o", "dist/nested/counter.html"], io),
+      ).resolves.toBe(0)
+      expect(io.stderrText()).toBe("")
+      expect(await readFile(join(root, "dist", "nested", "counter.html"), "utf8")).toBe(
+        "<example-counter-counter></example-counter-counter>\n",
+      )
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+})
+
+describe("naos bin", () => {
+  const binPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "bin.mjs")
+
+  // npm and Yarn link `node_modules/.bin/naos` as a symlink to the bin file, so
+  // `process.argv[1]` is the link path, not the real module path (#335).
+  it("runs when started through a node_modules/.bin style symlink", async () => {
+    if (!existsSync(binPath)) {
+      throw new Error(`Missing ${binPath}. Run \`pnpm build\` before the CLI tests.`)
+    }
+    const root = await mkdtemp(join(tmpdir(), "naos-cli-bin-"))
+    try {
+      const link = join(root, "naos")
+      await symlink(binPath, link)
+
+      const { stdout } = await promisify(execFile)(process.execPath, [link, "--help"])
+      expect(stdout).toContain("naos compile <input>")
     } finally {
       await rm(root, { force: true, recursive: true })
     }
