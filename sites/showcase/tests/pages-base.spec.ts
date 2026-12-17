@@ -119,6 +119,7 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
 
     await expect(page.locator("showcase-hydration-changelog")).toBeVisible()
     await expect(page).toHaveURL(`${origin}/showcase/hydration/checklist`)
+    await expect(page.locator("[data-boot-router-btn]")).toHaveText("Router booted")
     expect(pageErrors).toEqual([])
   })
 

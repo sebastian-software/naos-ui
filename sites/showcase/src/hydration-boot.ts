@@ -124,6 +124,10 @@ async function bootNow(): Promise<void> {
       }
     },
     onRouteActive(id) {
+      // onHydrated only runs for Overview; a direct load of another route ends here.
+      if (bootBtn && bootBtn.textContent === "Booting router...") {
+        bootBtn.textContent = "Router booted"
+      }
       const links = document.querySelectorAll<HTMLAnchorElement>("[data-hydration-route]")
       for (const link of links) {
         if (link.dataset.hydrationRoute === id) {

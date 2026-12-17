@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test"
 
 // Production build under /demos/, served like GitHub Pages: unknown paths get
 // a 404 page with the SPA fallback script (see playwright.config.ts).
-const origin = "http://127.0.0.1:4176"
+const origin = "http://127.0.0.1:4185"
 test.use({ baseURL: origin })
 
 test.describe("Demos under /demos/ on a Pages-like server", () => {
@@ -39,4 +39,17 @@ test.describe("Demos under /demos/ on a Pages-like server", () => {
       expect(pageErrors).toEqual([])
     })
   }
+
+  test("a shared product link renders its search params as text", async ({ page }) => {
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.message))
+    page.on("dialog", (dialog) => pageErrors.push(`dialog: ${dialog.message()}`))
+    const tab = '<img src=x onerror="alert(1)">'
+
+    await page.goto(`/demos/products/42?tab=${encodeURIComponent(tab)}`)
+    const product = page.locator("#router-outlet [data-view='product']")
+    await expect(product).toContainText(`Search tab: ${tab}`)
+    await expect(product.locator("img")).toHaveCount(0)
+    expect(pageErrors).toEqual([])
+  })
 })

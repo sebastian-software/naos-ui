@@ -32,12 +32,12 @@ export default defineConfig({
     {
       command:
         `pnpm vite build --logLevel warn --emptyOutDir --outDir ${pagesPreviewDir} && ` +
-        `node ../../scripts/serve-pages-preview.mjs --port 4176 --dir /demos/=${pagesPreviewDir} ` +
+        `node ../../scripts/serve-pages-preview.mjs --port 4185 --dir /demos/=${pagesPreviewDir} ` +
         "--spa /demos/",
       env: { NAOS_DEMO_BASE: "/demos/" },
       reuseExistingServer: !process.env.CI,
       timeout: 180_000,
-      url: "http://127.0.0.1:4176/demos/",
+      url: "http://127.0.0.1:4185/demos/",
     },
   ],
 })
