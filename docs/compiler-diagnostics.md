@@ -54,11 +54,10 @@ overlay shows a clickable location with a code frame
 
 Every code that authored source can trigger is regression-guarded by a
 rejected conformance fixture; spanned fixtures also pin the offending source
-range and its resolved line/column. `NAOS_TEMPLATE_PARSE`,
-`NAOS_INTERNAL_PATTERN`, and `NAOS_UNSUPPORTED_EFFECT_CALLBACK` are not
-reachable from parseable source today; `NAOS_DSD_INPUT` and
-`NAOS_INVALID_PACKAGE_CONTEXT` are covered through API-input tests instead of
-source fixtures.
+range and its resolved line/column. `NAOS_TEMPLATE_PARSE` and
+`NAOS_INTERNAL_PATTERN` are not reachable from parseable source today;
+`NAOS_DSD_INPUT` and `NAOS_INVALID_PACKAGE_CONTEXT` are covered through
+API-input tests instead of source fixtures.
 
 ## Compatibility
 

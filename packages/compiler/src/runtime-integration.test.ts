@@ -22,6 +22,8 @@ export const log = []
 export const signals = []
 export function record(entry) { log.push(entry) }
 export function keepSignal(signal) { signals.push(signal) }
+export function cancel() { log.push("cancel") }
+export function save() { log.push("save") }
 `
 
 const cardSource = `
@@ -109,12 +111,54 @@ export function Board() {
 }
 `
 
+// Callback and handler shapes from #309, #310, #311, and #325: a conditional
+// handler, several lifecycle callbacks with expression bodies and colliding
+// locals, an async effect, and a whitespace-sensitive template literal.
+const callbacksSource = `
+import { effect, onConnected, onDisconnected, state } from "@naos-ui/core"
+import { cancel, record, save } from "./log.js"
+
+export function Callbacks() {
+  const busy = state(false)
+  const text = state("")
+
+  effect(async () => {
+    await Promise.resolve()
+    text.set(\`line1
+    indented
+
+end\`)
+  })
+  onConnected(() => record("connected first"))
+  onConnected(() => {
+    const entry = "connected second"
+    if (busy()) return
+    record(entry)
+  })
+  onConnected(() => {
+    const entry = "connected third"
+    record(entry)
+  })
+  onDisconnected(() => record("disconnected first"))
+  onDisconnected(() => record("disconnected second"))
+
+  return (
+    <section>
+      <button class="go" onClick={busy() ? cancel : save}>go</button>
+      <button class="toggle" onClick={() => busy.set(!busy())}>toggle</button>
+      <pre>{text()}</pre>
+    </section>
+  )
+}
+`
+
 type LogModule = { log: string[]; signals: AbortSignal[] }
 
 let directory = ""
 let boardCode = ""
 let boardTag = ""
 let cardTag = ""
+let callbacksTag = ""
 let logs: LogModule
 
 const fileUrl = (path: string) => pathToFileURL(path).href
@@ -146,9 +190,11 @@ beforeAll(async () => {
   const board = compile("board", boardSource)
   boardCode = board.code
   boardTag = board.tagName
+  callbacksTag = compile("callbacks", callbacksSource).tagName
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "card.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "callbacks.gen.js")))
 })
 
 afterAll(() => {
@@ -281,5 +327,31 @@ describe("compiled components on the shared runtime", () => {
     // The removed row stays inert; the remaining rows still update.
     await view.click(".bump")
     expect(view.cardText()).toEqual(["c:13", "a:11"])
+  })
+})
+
+describe("compiled callbacks and handlers", () => {
+  it("runs every lifecycle callback, a conditional handler, and an async effect", async () => {
+    const element = document.createElement(callbacksTag)
+    document.body.append(element)
+    await tick()
+    const root = element.shadowRoot!
+    expect(logs.log).toEqual(["connected first", "connected second", "connected third"])
+    // The async effect resolved and kept the template literal verbatim.
+    expect(root.querySelector("pre")!.textContent).toBe("line1\n    indented\n\nend")
+
+    logs.log.length = 0
+    root.querySelector<HTMLElement>(".go")!.click()
+    await tick()
+    root.querySelector<HTMLElement>(".toggle")!.click()
+    await tick()
+    root.querySelector<HTMLElement>(".go")!.click()
+    await tick()
+    expect(logs.log).toEqual(["save", "cancel"])
+
+    logs.log.length = 0
+    element.remove()
+    await tick()
+    expect(logs.log).toEqual(["disconnected first", "disconnected second"])
   })
 })

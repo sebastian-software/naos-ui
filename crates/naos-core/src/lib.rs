@@ -544,7 +544,7 @@ mod tests {
                     }
                 "#,
                 DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
-                "effect() callback body is malformed",
+                "effect() requires an arrow function callback",
                 "authoring limitations",
             ),
             (
@@ -4592,5 +4592,247 @@ export function BadMaxSize() {
             err.to_string().contains("maxSize"),
             "unexpected error: {err}"
         );
+    }
+
+    fn transform_ok(source: &str, filename: &str) -> String {
+        match transform_component_module(source, filename) {
+            Ok(result) => result.code,
+            Err(error) => panic!("transform failed: {error}"),
+        }
+    }
+
+    #[test]
+    fn event_handlers_should_evaluate_non_literal_expressions_before_the_call() {
+        // Regression for #309: `cond ? a : b`, `a || b`, `async function`, and
+        // `as` casts used to get `(event)` appended as raw text.
+        let source = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Handlers({ onPick }: { onPick?: (event: Event) => void } = {}) {
+              const busy = state(false);
+              const cancel = (event: Event) => {};
+              const save = (event: Event) => {};
+              const actions = { save };
+              return (
+                <div>
+                  <button class="ternary" onClick={busy() ? cancel : save}>Go</button>
+                  <button class="or" onClick={onPick || save}>Pick</button>
+                  <button class="async" onClick={async function () { await Promise.resolve(); }}>Async</button>
+                  <button class="cast" onClick={save as EventListener}>Cast</button>
+                  <button class="ident" onClick={save}>Save</button>
+                  <button class="member" onClick={actions.save}>Member</button>
+                  <button class="optional" onClick={actions?.save}>Optional</button>
+                </div>
+              );
+            }
+        "#;
+
+        let code = transform_ok(source, "handlers.wc.tsx");
+
+        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
+        assert!(!code.contains("busy() ? cancel : save(event"));
+        assert!(code.contains("(onPick || save)(event, __naosEventSignal);"));
+        assert!(code.contains("(async function () { await Promise.resolve(); })(event);"));
+        assert!(code.contains("(save as EventListener)(event, __naosEventSignal);"));
+        assert!(code.contains("  save(event, __naosEventSignal);"));
+        assert!(code.contains("  actions.save(event, __naosEventSignal);"));
+        assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
+    }
+
+    #[test]
+    fn list_row_handlers_should_evaluate_non_literal_expressions_before_the_call() {
+        // Regression for #309 on the keyed-list listener path.
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function Rows() {
+              const rows = state([{ id: 1 }]);
+              const busy = state(false);
+              const cancel = (event: Event) => {};
+              const save = (event: Event) => {};
+              return (
+                <ul>
+                  <For each={rows()}>
+                    {(row) => (
+                      <li key={row.id}>
+                        <button onClick={busy() ? cancel : save}>Go</button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+
+        let code = transform_ok(source, "rows.wc.tsx");
+
+        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
+        assert!(!code.contains("busy() ? cancel : save(event"));
+    }
+
+    #[test]
+    fn lifecycle_callbacks_should_each_run_as_their_own_function() {
+        // Regression for #310: callbacks were pasted into one method, so an
+        // expression body's `return` skipped every later callback and
+        // duplicate local declarations were a SyntaxError.
+        let source = r#"
+            import { onConnected, onDisconnected, state } from "@naos-ui/core";
+
+            export function Lifecycle() {
+              const count = state(0);
+              onConnected(() => console.log("first"));
+              onConnected(() => {
+                const el = document.body;
+                if (!el) return;
+                console.log("second", el);
+              });
+              onConnected(() => {
+                const el = document.head;
+                const count = 2;
+                console.log("third", el, count);
+              });
+              onDisconnected(() => console.log("first cleanup"));
+              onDisconnected(() => console.log("second cleanup"));
+              return <span>{count()}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "lifecycle.wc.tsx");
+
+        assert!(code.contains("    (() => console.log(\"first\"))();"));
+        assert!(code.contains("    (() => console.log(\"first cleanup\"))();"));
+        assert!(code.contains("    (() => console.log(\"second cleanup\"))();"));
+        assert!(!code.contains("return console.log"));
+        assert_eq!(code.matches("const el = ").count(), 2);
+        let connected = code
+            .split("#runConnectedCallbacks() {")
+            .nth(1)
+            .expect("connected method should be emitted");
+        let first = connected.find("\"first\"").expect("first callback");
+        let second = connected.find("\"second\"").expect("second callback");
+        let third = connected.find("\"third\"").expect("third callback");
+        assert!(first < second && second < third);
+    }
+
+    #[test]
+    fn effect_and_lifecycle_callbacks_should_keep_async_and_nested_arrows() {
+        // Regression for #311: bodies were cut at the first `=>`.
+        let source = r#"
+            import { computed, effect, onConnected, state } from "@naos-ui/core";
+
+            export function Callbacks() {
+              const items = state([1, 2]);
+              const a = state(1);
+              const total = computed(() => (a()) + (a()));
+              const mapped = computed(() => items().map((x) => x * 2));
+              effect(() => (a()) + (a()));
+              effect(() => {
+                items().forEach((x) => console.log(x));
+              });
+              onConnected(async () => {
+                await Promise.resolve();
+              });
+              return <span>{total()}{mapped().length}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "callbacks.wc.tsx");
+
+        assert!(code.contains("() => ((a()) + (a())))"));
+        assert!(code.contains("() => (items().map((x) => x * 2)))"));
+        assert!(
+            code.contains(
+                "__naosRunEffect(this[__naosKernel], 0, null, null, () => (a()) + (a()));"
+            )
+        );
+        assert!(code.contains("items().forEach((x) => console.log(x));"));
+        assert!(code.contains("(async () => {"));
+        assert!(code.contains("await Promise.resolve();"));
+    }
+
+    #[test]
+    fn callback_helpers_should_reject_non_arrow_callbacks() {
+        // Regression for #311: function callbacks whose body contains a nested
+        // arrow used to slip through and emit a broken module.
+        for (helper, code) in [
+            ("effect", DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK),
+            ("onConnected", DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX),
+            ("onDisconnected", DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX),
+        ] {
+            let source = format!(
+                r#"
+                    import {{ {helper}, state }} from "@naos-ui/core";
+
+                    export function Rejected() {{
+                      const items = state([1]);
+                      {helper}(function tick() {{ items().forEach((x) => console.log(x)); }});
+                      return <span>{{items().length}}</span>;
+                    }}
+                "#
+            );
+            assert_diagnostic(
+                transform_component_module(&source, "rejected.wc.tsx"),
+                "rejected.wc.tsx",
+                code,
+                &format!("{helper}() requires an arrow function callback"),
+                "authoring limitations",
+            );
+        }
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { computed, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const a = state(1);
+                      const later = computed(async () => a());
+                      return <span>{String(later())}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must be synchronous",
+            "authoring limitations",
+        );
+    }
+
+    #[test]
+    fn callback_bodies_should_keep_multi_line_template_literals_verbatim() {
+        // Regression for #325: bodies were re-emitted line by line with every
+        // line trimmed, which rewrote template literal contents.
+        let source = "import { effect, onConnected, state } from \"@naos-ui/core\";\n\
+            \n\
+            export function Verbatim() {\n\
+            \x20 const out = state(\"\");\n\
+            \x20 effect(() => {\n\
+            \x20   out.set(`effect1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 });\n\
+            \x20 onConnected(() => {\n\
+            \x20   out.set(`connected1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 });\n\
+            \x20 return <button onClick={() => {\n\
+            \x20   out.set(`click1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 }}>{out()}</button>;\n\
+            }\n";
+
+        let code = transform_ok(source, "verbatim.wc.tsx");
+
+        for label in ["effect1", "connected1", "click1"] {
+            assert!(
+                code.contains(&format!("`{label}\n    indented\n\nend`")),
+                "{label} template literal should be copied verbatim:\n{code}"
+            );
+        }
     }
 }

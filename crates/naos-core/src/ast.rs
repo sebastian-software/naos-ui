@@ -451,7 +451,9 @@ fn capture_body_statement(
                     Some("effect") => {
                         if let Some(callback) = call.arguments.first() {
                             semantics.effects.push(EffectDefinition {
-                                body: capture_arrow_body_source(source, callback)?,
+                                callback: capture_callback_arrow_source(
+                                    source, "effect", callback,
+                                )?,
                             });
                         }
                     }
@@ -478,7 +480,11 @@ fn capture_body_statement(
                         semantics
                             .connected_callbacks
                             .push(LifecycleCallbackDefinition {
-                                body: capture_arrow_body_source(source, callback)?,
+                                callback: capture_callback_arrow_source(
+                                    source,
+                                    "onConnected",
+                                    callback,
+                                )?,
                             });
                     }
                     Some("onDisconnected") => {
@@ -488,7 +494,11 @@ fn capture_body_statement(
                         semantics
                             .disconnected_callbacks
                             .push(LifecycleCallbackDefinition {
-                                body: capture_arrow_body_source(source, callback)?,
+                                callback: capture_callback_arrow_source(
+                                    source,
+                                    "onDisconnected",
+                                    callback,
+                                )?,
                             });
                     }
                     _ => {}
@@ -1440,7 +1450,7 @@ fn capture_authoring_const(
             };
             semantics.computed.push(ComputedDefinition {
                 local_name: local_name.to_owned(),
-                expression: capture_arrow_expression_source(source, callback)?,
+                expression: capture_computed_expression_source(source, callback)?,
             });
         }
         Some("event") => {
@@ -1829,67 +1839,77 @@ fn argument_string_literal<'a>(argument: &'a Argument<'a>) -> Option<&'a str> {
     }
 }
 
-fn capture_arrow_expression_source(
+/// Returns the arrow function an authoring helper received, looking through
+/// redundant parentheses. Anything else (function expressions, references,
+/// calls) is not lowered by the compiler.
+fn callback_arrow<'a, 'b>(argument: &'b Argument<'a>) -> Option<&'b ArrowFunctionExpression<'a>> {
+    match argument.as_expression()?.without_parentheses() {
+        Expression::ArrowFunctionExpression(arrow) => Some(arrow),
+        _ => None,
+    }
+}
+
+/// Captures the expression a `computed()` arrow returns, read from the OXC
+/// node so nested arrows and parenthesized operands stay intact.
+fn capture_computed_expression_source(
     source: &str,
     argument: &Argument<'_>,
 ) -> CompilerResult<String> {
-    let callback_source = source_span(source, SourceSpan::from_oxc(argument.span()))?;
     let callback_span = SourceSpan::from_oxc(argument.span()).to_diagnostic();
-    capture_arrow_expression_source_from_str_with_span(callback_source, Some(callback_span))
-}
-
-fn capture_arrow_expression_source_from_str_with_span(
-    callback_source: &str,
-    callback_span: Option<DiagnosticSpan>,
-) -> CompilerResult<String> {
-    let Some(arrow_index) = callback_source.find("=>") else {
-        return Err(unsupported_with_optional_span(
+    let Some(arrow) = callback_arrow(argument) else {
+        return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() requires an arrow function callback.",
             DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
             callback_span,
         ));
     };
-    let body = callback_source[arrow_index + 2..].trim();
-    if body.starts_with('{') {
-        return Err(unsupported_with_optional_span(
+    if arrow.r#async {
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must be synchronous; an async callback would cache a Promise.",
+            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            callback_span,
+        ));
+    }
+    let Some(expression) = arrow.get_expression() else {
+        return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() must use an expression body in the current compiler milestone.",
             DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
             callback_span,
         ));
-    }
-    Ok(strip_wrapping_parentheses(body).to_owned())
+    };
+    Ok(source_span(
+        source,
+        SourceSpan::from_oxc(expression.without_parentheses().span()),
+    )?
+    .to_owned())
 }
 
-fn capture_arrow_body_source(source: &str, argument: &Argument<'_>) -> CompilerResult<String> {
-    let callback_source = source_span(source, SourceSpan::from_oxc(argument.span()))?;
-    let callback_span = SourceSpan::from_oxc(argument.span()).to_diagnostic();
-    capture_arrow_body_source_from_str_with_span(callback_source, Some(callback_span))
-}
-
-fn capture_arrow_body_source_from_str_with_span(
-    callback_source: &str,
-    callback_span: Option<DiagnosticSpan>,
+/// Captures an `effect()`, `onConnected()`, or `onDisconnected()` callback as
+/// the authored arrow function, verbatim. Generated code calls it as-is, so
+/// `async`, expression bodies, nested arrows, early returns, local
+/// declarations, and whitespace inside template literals keep their meaning.
+fn capture_callback_arrow_source(
+    source: &str,
+    helper: &str,
+    argument: &Argument<'_>,
 ) -> CompilerResult<String> {
-    let Some(arrow_index) = callback_source.find("=>") else {
-        return Err(unsupported(
-            "Naos compiler helpers require an arrow function callback.",
+    let Some(arrow) = callback_arrow(argument) else {
+        let code = if helper == "effect" {
+            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK
+        } else {
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX
+        };
+        return Err(unsupported_with_code_and_span(
+            code,
+            format!("{helper}() requires an arrow function callback."),
+            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            SourceSpan::from_oxc(argument.span()).to_diagnostic(),
         ));
     };
-    let body = callback_source[arrow_index + 2..].trim();
-    if body.starts_with('{') {
-        if !body.ends_with('}') || body.len() < 2 {
-            return Err(unsupported_with_optional_span(
-                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
-                "effect() callback body is malformed.",
-                DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
-                callback_span,
-            ));
-        }
-        return Ok(body[1..body.len() - 1].trim().to_owned());
-    }
-    Ok(format!("return {};", strip_wrapping_parentheses(body)))
+    Ok(source_span(source, SourceSpan::from_oxc(arrow.span))?.to_owned())
 }
 
 fn unsupported_with_optional_span(
@@ -1909,14 +1929,6 @@ fn source_span(source: &str, span: SourceSpan) -> CompilerResult<&str> {
     source
         .get(span.start..span.end)
         .ok_or_else(|| unsupported("OXC AST span did not align with source text."))
-}
-
-fn strip_wrapping_parentheses(source: &str) -> &str {
-    let trimmed = source.trim();
-    if trimmed.starts_with('(') && trimmed.ends_with(')') {
-        return trimmed[1..trimmed.len() - 1].trim();
-    }
-    trimmed
 }
 
 fn strip_type_argument_delimiters(source: &str) -> &str {

@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
-    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    ArrowFunctionExpression, BlockStatement, CallExpression, ChainElement, Expression,
+    FormalParameters, Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -1473,15 +1473,11 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
+        // Each callback runs as its own authored function, so a `return`, an
+        // expression body, or a local declaration stays scoped to it. The
+        // source is copied verbatim to keep template literal contents intact.
         for callback in callbacks {
-            for line in callback
-                .body
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-            {
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
+            writeln!(code, "    ({})();", callback.callback).map_err(format_error)?;
         }
         Ok(())
     }
@@ -2004,7 +2000,7 @@ impl<'a> CodeGenerator<'a> {
             .module
             .effects
             .iter()
-            .map(|effect| self.dependencies_for_expression(&effect.body))
+            .map(|effect| self.dependencies_for_expression(&effect.callback))
             .collect::<Vec<_>>();
         // Dirty checks are evaluated once per flush into locals; an effect
         // whose sources are clean costs one branch and allocates nothing.
@@ -2020,20 +2016,14 @@ impl<'a> CodeGenerator<'a> {
                 Some(condition) => format!("if ({condition}) "),
                 None => String::new(),
             };
+            // The authored arrow is passed verbatim: its return value is the
+            // cleanup, and template literal contents keep their whitespace.
             writeln!(
                 code,
-                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, () => {{",
+                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, {});",
+                effect.callback
             )
             .map_err(format_error)?;
-            for line in effect
-                .body
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-            {
-                writeln!(code, "      {line}").map_err(format_error)?;
-            }
-            writeln!(code, "    }});").map_err(format_error)?;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -2688,16 +2678,15 @@ impl<'a> CodeGenerator<'a> {
             for line in &scope_lines {
                 method.push(format!("    {line}"));
             }
-            for line in handler_body(
-                &listener.handler_expression,
-                takes_signal.then_some("__naosEventSignal"),
-            )
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            {
-                method.push(format!("    {line}"));
-            }
+            // One entry, not one per line: re-indenting would rewrite
+            // multi-line template literals inside the handler.
+            method.push(format!(
+                "    {}",
+                handler_body(
+                    &listener.handler_expression,
+                    takes_signal.then_some("__naosEventSignal"),
+                )
+            ));
             method.push(format!(
                 "  }}, {});",
                 listener
@@ -4143,9 +4132,9 @@ impl<'a> CodeGenerator<'a> {
                 self.listener_lines
                     .push(format!("  const {{ {names} }} = this.#createBindings();"));
             }
-            for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
-                self.listener_lines.push(format!("  {line}"));
-            }
+            // One entry, not one per line: re-indenting would rewrite
+            // multi-line template literals inside the handler.
+            self.listener_lines.push(format!("  {body}"));
             match &event_handler.options_expression {
                 Some(options) => {
                     self.listener_lines.push(format!("}}, {options});"));
@@ -6968,10 +6957,40 @@ fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     let trimmed = expression.trim();
     let arguments =
         signal_argument.map_or_else(|| "event".to_owned(), |signal| format!("event, {signal}"));
-    if trimmed.contains("=>") || trimmed.starts_with("function") {
-        format!("({trimmed})({arguments});")
-    } else {
+    if is_plain_handler_reference(trimmed) {
         format!("{trimmed}({arguments});")
+    } else {
+        // Conditionals, logical operators, `async function`, `as` casts, and
+        // every other expression must be evaluated before the call.
+        format!("({trimmed})({arguments});")
+    }
+}
+
+/// Returns whether a handler is an identifier or a static member chain
+/// (`save`, `actions.save`, `actions?.save`), which can be called without
+/// parentheses. An optional chain keeps its short-circuit that way.
+fn is_plain_handler_reference(expression: &str) -> bool {
+    let allocator = Allocator::default();
+    let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
+    else {
+        return false;
+    };
+    if parsed.span().end as usize != expression.len() {
+        return false;
+    }
+    let mut current = match &parsed {
+        Expression::ChainExpression(chain) => match &chain.expression {
+            ChainElement::StaticMemberExpression(member) => &member.object,
+            _ => return false,
+        },
+        expression => expression,
+    };
+    loop {
+        match current {
+            Expression::Identifier(_) | Expression::ThisExpression(_) => return true,
+            Expression::StaticMemberExpression(member) => current = &member.object,
+            _ => return false,
+        }
     }
 }
 
