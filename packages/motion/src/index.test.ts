@@ -607,6 +607,35 @@ describe("autoLayout", () => {
     })
   })
 
+  it("does not animate a child that stayed put on screen while its container scrolled", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      scroller.scrollTop = 0
+      const stickyHeader = createChild(0, 0)
+      const row = createChild(0, 20)
+      container.children.push(stickyHeader, row)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // The container scrolls 300px: the row scrolls away, the sticky header stays pinned.
+      scroller.scrollTop = 300
+      row.moveTo(0, -280)
+      const added = createChild(0, -260)
+      container.children.push(added)
+      observer.trigger([{ addedNodes: [added as unknown as Node] }])
+
+      expect(stickyHeader.animations).toHaveLength(0)
+      expect(row.animations).toHaveLength(0)
+      dispose()
+    })
+  })
+
   it("treats sub-pixel offset rounding as no scale", () => {
     withFakeMutationObserver(() => {
       const { container, createChild } = createFakeContainer()

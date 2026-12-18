@@ -346,6 +346,9 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
   const timing = spring(options.layout ?? "snappy")
   const positions = new Map<Element, NaosFlipRect>()
+  // Viewport rects too: a child that stayed put on screen (a sticky header in
+  // a scrolled container) didn't visibly move, whatever its content position.
+  const viewportPositions = new Map<Element, NaosFlipRect>()
   const running = new Set<Animation>()
   let disposed = false
 
@@ -362,17 +365,20 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
   const measureChildren = () => {
     positions.clear()
+    viewportPositions.clear()
     const origin = contentOrigin(container)
     for (const child of container.children) {
       if (typeof child.getBoundingClientRect !== "function") continue
       const rect = child.getBoundingClientRect()
       positions.set(child, { left: rect.left - origin.left, top: rect.top - origin.top })
+      viewportPositions.set(child, { left: rect.left, top: rect.top })
     }
   }
 
   const pass = (records: MutationRecord[]) => {
     if (disposed) return
     const previous = new Map(positions)
+    const previousViewport = new Map(viewportPositions)
     cancelRunning()
     measureChildren()
     if (shouldSkipMotion(options.reducedMotion)) return
@@ -389,7 +395,17 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     const firstRects = new Map<Element, NaosFlipRect>()
     for (const child of container.children) {
       const firstRect = previous.get(child)
-      if (firstRect) firstRects.set(child, firstRect)
+      if (firstRect == null) continue
+      const before = previousViewport.get(child)
+      const now = viewportPositions.get(child)
+      if (
+        before &&
+        now &&
+        !isMoved({ deltaX: before.left - now.left, deltaY: before.top - now.top })
+      ) {
+        continue
+      }
+      firstRects.set(child, firstRect)
     }
 
     for (const animation of flipMovedElements(firstRects, {
@@ -422,6 +438,7 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     observer.disconnect()
     cancelRunning()
     positions.clear()
+    viewportPositions.clear()
     options.signal?.removeEventListener("abort", dispose)
   }
 
@@ -459,7 +476,10 @@ function contentOrigin(container: Element): NaosFlipRect {
 
 /**
  * Rendered size over layout size. `offset*` values are rounded to whole
- * pixels, so a difference of under a pixel is rounding, not a transform.
+ * pixels, so a difference of under a pixel is rounding, not a transform. That
+ * makes the scale approximate for transformed containers with fractional
+ * sizes or a scale within a pixel of 1; the leftover error is under a pixel
+ * per container size of scroll distance.
  */
 function renderedScale(rendered: number | undefined, layout: number | undefined) {
   if (rendered == null || !layout || Math.abs(rendered - layout) < 1) return 1
