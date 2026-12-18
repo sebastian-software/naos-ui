@@ -287,3 +287,30 @@ describe("paginatedResource", () => {
     resource.dispose()
   })
 })
+
+describe("paginatedResource listener isolation", () => {
+  it("notifies every listener and reports a listener's error separately", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const failure = new Error("render bug")
+      const resource = paginatedResource("throwing-listener", async () => ({
+        items: [{ id: 1, label: "one" }],
+      }))
+      const later = vi.fn()
+      resource.subscribe(() => {
+        if (resource.snapshot().status === "success") throw failure
+      })
+      resource.subscribe(later)
+
+      for (let i = 0; i < 5; i += 1) await Promise.resolve()
+
+      expect(resource.snapshot()).toMatchObject({ status: "success", items: [{ id: 1 }] })
+      expect(later).toHaveBeenCalledTimes(1)
+      expect(reportError).toHaveBeenCalledWith(failure)
+      resource.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

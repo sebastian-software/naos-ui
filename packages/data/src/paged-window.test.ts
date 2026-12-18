@@ -247,3 +247,37 @@ describe("pagedWindowResource", () => {
     }
   })
 })
+
+describe("pagedWindowResource listener isolation", () => {
+  it("notifies every listener and reports a listener's error separately", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const failure = new Error("render bug")
+      const resource = pagedWindowResource(
+        "throwing-listener",
+        async (_key, { pageIndex }) => ({ items: makePage(pageIndex, 10, 20) }),
+        { totalCount: 20, pageSize: 10, prefetchPages: 0 },
+      )
+      const later = vi.fn()
+      resource.subscribe(() => {
+        if (resource.snapshot().status === "success") throw failure
+      })
+      resource.subscribe(later)
+
+      await flushMicrotasks()
+
+      expect(resource.snapshot().status).toBe("success")
+      expect(resource.snapshot().rowAt(0)).toEqual({
+        kind: "item",
+        index: 0,
+        item: { id: 0, label: "Row #0" },
+      })
+      expect(later).toHaveBeenCalled()
+      expect(reportError).toHaveBeenCalledWith(failure)
+      resource.dispose()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})

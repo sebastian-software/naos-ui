@@ -5,6 +5,7 @@ import type {
   NaosResourceRetryOptions,
 } from "./index.js"
 import { normalizeResourceKey } from "./index.js"
+import { notifyListeners } from "./notify.js"
 
 export type NaosPageDirection = "initial" | "next" | "previous"
 
@@ -225,9 +226,7 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
 
   function setState(patch: Partial<NaosPaginatedState<Item>>): void {
     state = { ...state, ...patch }
-    for (const listener of Array.from(listeners)) {
-      listener()
-    }
+    notifyListeners(Array.from(listeners))
   }
 
   function clearDebounce(): void {

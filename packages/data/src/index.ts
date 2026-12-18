@@ -1,5 +1,6 @@
 import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
 import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
+import { notifyListeners, reportListenerError } from "./notify.js"
 
 export {
   paginatedResource,
@@ -221,9 +222,7 @@ export class NaosResourceCache {
     this.#restored.delete(key)
     const entry = this.#entry<Data, Error>(key)
     entry.state = state
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   subscribe(key: string | undefined, callback: () => void): () => void {
@@ -277,9 +276,7 @@ export class NaosResourceCache {
     }
 
     entry.state = { status: "pending" }
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   clear(): void {
@@ -395,7 +392,7 @@ export class NaosResourceCache {
     ) {
       return {
         promise: Promise.resolve(previous.data),
-        release: () => this.#scheduleEviction(key),
+        release: once(() => this.#scheduleEviction(key)),
       }
     }
 
@@ -404,10 +401,24 @@ export class NaosResourceCache {
       existing.references += 1
       return {
         promise: existing.promise,
-        release: () => this.#releaseFetch(key),
+        release: once(() => this.#releaseFetch(key, existing)),
       }
     }
 
+    const controller = new AbortController()
+    let settle!: { resolve: (data: Data) => void; reject: (error: unknown) => void }
+    const promise = new Promise<Data>((resolve, reject) => {
+      settle = { resolve, reject }
+    })
+    promise.catch(() => {})
+
+    // Register the record before notifying listeners, so a listener that
+    // synchronously starts another consumer of this key joins this fetch.
+    const record: InflightFetch<Data> = { controller, promise, references: 1 }
+    this.#fetches.set(key, record)
+
+    // Publish the fetching state before invoking the fetcher, so synchronous
+    // cache writes made by the fetcher itself are not overwritten.
     const previousData = stateData(previous)
     const initialData = previousData ?? options.initialData
     if (initialData !== undefined) {
@@ -421,16 +432,22 @@ export class NaosResourceCache {
       this.#write<Data, Error>(key, { fetching: true, status: "pending" })
     }
 
-    const controller = new AbortController()
-    const promise = runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    // A fetch only owns the key while its record is the one registered for it:
+    // a superseded (aborted and replaced) fetch must neither write its result
+    // nor remove the newer fetch's record when it settles.
+    const owns = () => !controller.signal.aborted && this.#fetches.get(key) === record
+    const run = controller.signal.aborted
+      ? Promise.reject(new DOMException("The fetch was aborted before it started.", "AbortError"))
+      : runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    run
       .then((data) => {
-        if (!controller.signal.aborted) {
+        if (owns()) {
           this.set<Data, Error>(key, { data, status: "success" })
         }
         return data
       })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) {
+        if (owns()) {
           const data = stateData(this.snapshot<Data, Error>(key))
           this.#write<Data, Error>(
             key,
@@ -440,14 +457,15 @@ export class NaosResourceCache {
         throw error
       })
       .finally(() => {
-        this.#fetches.delete(key)
+        if (this.#fetches.get(key) === record) {
+          this.#fetches.delete(key)
+        }
       })
+      .then(settle.resolve, settle.reject)
 
-    promise.catch(() => {})
-    this.#fetches.set(key, { controller, promise, references: 1 })
     return {
       promise,
-      release: () => this.#releaseFetch(key),
+      release: once(() => this.#releaseFetch(key, record)),
     }
   }
 
@@ -459,43 +477,98 @@ export class NaosResourceCache {
     const existing = this.#subscriptions.get(key)
     if (existing) {
       existing.references += 1
-      return () => this.#releaseSubscription(key)
+      return once(() => this.#releaseSubscription(key, existing))
     }
 
-    const controller = new AbortController()
-    const next: NaosResourceSubscriptionNext<Data, Error> = (error, data) => {
-      if (controller.signal.aborted) {
-        return
+    // Each connection attempt gets its own signal, so a failed attempt's
+    // callbacks are cut off before another attempt takes over the key.
+    const nextFor =
+      (signal: AbortSignal): NaosResourceSubscriptionNext<Data, Error> =>
+      (error, data) => {
+        if (signal.aborted) {
+          return
+        }
+
+        if (error !== null && error !== undefined) {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.#write<Data, Error>(
+            key,
+            previousData === undefined
+              ? { error, status: "error" }
+              : { data: previousData, error, status: "error" },
+          )
+          return
+        }
+
+        if (typeof data === "function") {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.set<Data, Error>(key, {
+            data: (data as (current: Data | undefined) => Data)(previousData),
+            status: "success",
+          })
+          return
+        }
+
+        if (data !== undefined) {
+          this.set<Data, Error>(key, { data, status: "success" })
+        }
       }
 
-      if (error !== null && error !== undefined) {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.#write<Data, Error>(
-          key,
-          previousData === undefined
-            ? { error, status: "error" }
-            : { data: previousData, error, status: "error" },
-        )
-        return
-      }
-
-      if (typeof data === "function") {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.set<Data, Error>(key, {
-          data: (data as (current: Data | undefined) => Data)(previousData),
-          status: "success",
-        })
-        return
-      }
-
-      if (data !== undefined) {
-        this.set<Data, Error>(key, { data, status: "success" })
+    // Register the record before invoking the subscriber, so a listener that
+    // opens another subscription for this key during a synchronous emit joins
+    // this one instead of starting a second upstream subscription.
+    const record: ActiveSubscription = {
+      controller: new AbortController(),
+      dispose: () => {},
+      references: 1,
+    }
+    this.#subscriptions.set(key, record)
+    const connect = (): void => {
+      const { signal } = record.controller
+      const dispose = subscriber(argument, { next: nextFor(signal), signal })
+      if (signal.aborted) {
+        // Released or deleted while the subscriber was still starting up.
+        dispose()
+      } else {
+        record.dispose = dispose
       }
     }
-
-    const dispose = subscriber(argument, { next, signal: controller.signal })
-    this.#subscriptions.set(key, { controller, dispose, references: 1 })
-    return () => this.#releaseSubscription(key)
+    try {
+      connect()
+    } catch (error) {
+      // The caller gets no handle; invalidate the failed attempt. Consumers
+      // that joined while the subscriber was starting already hold handles to
+      // this record, so connect once more on their behalf, as each would have
+      // done had it not joined.
+      record.references -= 1
+      // Unregister an unreferenced record before aborting it, so an abort
+      // handler that opens a fallback subscription for this key starts a
+      // fresh one instead of joining (and retrying) the failed attempt.
+      if (record.references === 0 && this.#subscriptions.get(key) === record) {
+        this.#subscriptions.delete(key)
+      }
+      record.controller.abort()
+      let connected = false
+      if (record.references > 0 && this.#subscriptions.get(key) === record) {
+        record.controller = new AbortController()
+        try {
+          connect()
+          connected = true
+        } catch (retryError) {
+          // The caller gets its own error below; this one belongs to the
+          // joined consumers, which have no call to throw it from.
+          reportListenerError(retryError)
+        }
+      }
+      if (!connected) {
+        if (this.#subscriptions.get(key) === record) {
+          this.#subscriptions.delete(key)
+        }
+        record.controller.abort()
+      }
+      throw error
+    }
+    return once(() => this.#releaseSubscription(key, record))
   }
 
   #entry<Data, Error = unknown>(key: string): CacheEntry<Data, Error> {
@@ -508,9 +581,12 @@ export class NaosResourceCache {
     return entry as CacheEntry<Data, Error>
   }
 
-  #releaseFetch(key: string): void {
+  // Handles release the record they joined, not whatever is registered under
+  // the key at release time: once that record settled or was replaced, a late
+  // release must not drop a newer consumer's reference.
+  #releaseFetch(key: string, record: InflightFetch<unknown>): void {
     const fetch = this.#fetches.get(key)
-    if (fetch) {
+    if (fetch === record) {
       fetch.references -= 1
       if (fetch.references > 0) {
         return
@@ -520,9 +596,9 @@ export class NaosResourceCache {
     this.#scheduleEviction(key)
   }
 
-  #releaseSubscription(key: string): void {
+  #releaseSubscription(key: string, record: ActiveSubscription): void {
     const subscription = this.#subscriptions.get(key)
-    if (subscription) {
+    if (subscription === record) {
       subscription.references -= 1
       if (subscription.references > 0) {
         return
@@ -541,9 +617,10 @@ export class NaosResourceCache {
     fetch.controller.abort()
 
     // The aborted fetch will never write a settled state, so drop the
-    // in-flight marker for listeners that outlive the fetch handle.
+    // in-flight marker for listeners that outlive the fetch handle, unless an
+    // abort handler already started a replacement fetch that owns it now.
     const entry = this.#entries.get(key)
-    if (entry?.state.fetching) {
+    if (entry?.state.fetching && !this.#fetches.has(key)) {
       const { fetching: _fetching, ...rest } = entry.state
       this.#write(key, rest as NaosResourceState<unknown, unknown>)
     }
@@ -650,32 +727,48 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
   let started = false
   let disposed = false
 
-  function startFetch(force: boolean): { promise: Promise<Data>; release: () => void } {
-    return cache.startFetch(
+  // Swaps the held fetch reference for a new one. Starting a fetch notifies
+  // listeners synchronously, and a listener may re-enter (refetch, dispose);
+  // keep whatever reference it acquired so none is dropped unreleased.
+  function startFetch(force: boolean): Promise<Data> {
+    const previous = releaseFetch
+    releaseFetch = () => {}
+    previous()
+    // Releasing the previous fetch notifies listeners, which may dispose us.
+    if (disposed) {
+      return Promise.reject(new Error("Cannot refetch a disposed resource."))
+    }
+    started = true
+    const fetch = cache.startFetch(
       resourceKey,
       resourceArgument,
       fetcher,
       force ? { ...options, revalidateIfStale: true } : options,
     )
+    if (disposed) {
+      fetch.release()
+      return fetch.promise
+    }
+    const nested = releaseFetch
+    releaseFetch = () => {
+      nested()
+      fetch.release()
+    }
+    return fetch.promise
   }
 
   function ensureStarted(): void {
     if (started || disposed) {
       return
     }
-    started = true
-    releaseFetch = startFetch(false).release
+    void startFetch(false)
   }
 
   function refetch(): Promise<Data> {
     if (disposed) {
       return Promise.reject(new Error("Cannot refetch a disposed resource."))
     }
-    releaseFetch()
-    started = true
-    const fetch = startFetch(true)
-    releaseFetch = fetch.release
-    return fetch.promise
+    return startFetch(true)
   }
 
   if (options.lazy === false) {
@@ -772,11 +865,18 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   }
 
   const releaseEntry = cache.retain(normalized.key)
-  const releaseSubscription = cache.attachSubscription(
-    normalized.key,
-    normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
-    subscriber,
-  )
+  let releaseSubscription: () => void
+  try {
+    releaseSubscription = cache.attachSubscription(
+      normalized.key,
+      normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
+      subscriber,
+    )
+  } catch (error) {
+    // No handle is returned, so nothing else could ever release the entry.
+    releaseEntry()
+    throw error
+  }
   let disposed = false
 
   return {
@@ -811,6 +911,17 @@ function disabledResource<Data, Error = unknown>(): NaosResource<Data, Error> {
     subscribe() {
       return () => {}
     },
+  }
+}
+
+function once(callback: () => void): () => void {
+  let called = false
+  return () => {
+    if (called) {
+      return
+    }
+    called = true
+    callback()
   }
 }
 
