@@ -1,5 +1,13 @@
-import { event, onConnected, onDisconnected, state, type ComponentOptions } from "@naos-ui/core"
+import {
+  event,
+  host,
+  onConnected,
+  onDisconnected,
+  state,
+  type ComponentOptions,
+} from "@naos-ui/core"
 import { collapsible } from "@ui-sdk/core/collapsible"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./collapsible.wc.css?inline"
 
 export type NaosCollapsibleProps = {
@@ -20,15 +28,33 @@ export function NaosCollapsible({
   const expanded = state(open)
   const controller = state<ReturnType<typeof collapsible> | null>(null)
   const changed = event<{ open: boolean }>("naos-open-change")
+  // Set while `.open` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
 
   onConnected(() => {
+    // `.open` follows the panel and opens or closes it on later writes (#301).
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set(next) {
+        const nextOpen = Boolean(next)
+        if (nextOpen === expanded()) return
+        expanded.set(nextOpen)
+        scripted.set(true)
+        try {
+          controller()?.api.setOpen(nextOpen, { reason: "imperative" })
+        } finally {
+          scripted.set(false)
+        }
+      },
+    })
     controller.set(
       collapsible({
         id: "naos-collapsible",
         defaultOpen: expanded(),
         onOpenChange(nextOpen) {
           expanded.set(nextOpen)
-          changed.emit({ open: nextOpen })
+          if (!scripted()) changed.emit({ open: nextOpen })
         },
       }),
     )

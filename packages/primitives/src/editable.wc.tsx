@@ -8,6 +8,8 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { bindEditable } from "./internal/behavior/editable.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import css from "./editable.wc.css?inline"
 
 export type NaosEditableProps = {
@@ -47,6 +49,14 @@ export function NaosEditable({
   const form = formControl({
     value: () => current() || null,
     reset: () => controller()?.reset(value),
+    // The inner input's `required` isn't part of the outer form (#302).
+    validate: (internals: ElementInternals) =>
+      syncRequiredValidity(
+        internals,
+        required && !readOnly && current() === "",
+        "Please fill out this field.",
+        host().root.querySelector(editing() ? "[part~='input']" : "[part~='preview']"),
+      ),
     disabled,
   })
   void form
@@ -54,6 +64,13 @@ export function NaosEditable({
   void submitMode
 
   onConnected(() => {
+    // `.value` follows the text and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        current.set(next == null ? "" : String(next))
+      },
+    })
     const component = host<NaosEditableProps>()
     controller.set(
       bindEditable({

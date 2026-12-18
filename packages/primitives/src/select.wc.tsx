@@ -15,6 +15,7 @@ import type {
 } from "./internal/ui-sdk/data-options.js"
 import { bindOptions } from "./internal/ui-sdk/options.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./select.wc.css?inline"
 
 export type NaosSelectProps = {
@@ -55,6 +56,9 @@ export function NaosSelect({
   const changed = event<{ value: string }>("naos-change")
   const opened = event<{ open: boolean }>("naos-open-change")
   const loadMore = event<{ loadedCount: number }>("naos-load-more")
+  // Set while `.value` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
   const form = formControl({
     value: () => selected() || null,
     reset: () => {
@@ -67,6 +71,21 @@ export function NaosSelect({
   void name
 
   onConnected(() => {
+    // `.value` follows the selection and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => selected(),
+      set(next) {
+        const nextValue = next == null ? "" : String(next)
+        if (nextValue === selected()) return
+        selected.set(nextValue)
+        scripted.set(true)
+        try {
+          binding()?.reset(nextValue ? [nextValue] : [])
+        } finally {
+          scripted.set(false)
+        }
+      },
+    })
     binding.set(
       bindOptions({
         kind: "select",
@@ -82,7 +101,7 @@ export function NaosSelect({
         onValue(values) {
           const next = values[0] ?? ""
           selected.set(next)
-          changed.emit({ value: next })
+          if (!scripted()) changed.emit({ value: next })
         },
         onOpen(next) {
           open.set(next)

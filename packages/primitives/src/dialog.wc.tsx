@@ -8,10 +8,12 @@ import {
 } from "@naos-ui/core"
 import {
   isReopeningNativeDialog,
+  releaseNativeDialogScrollLock,
   restoreNativeDialogFocus,
   showNativeDialog,
   syncNativeDialogScrollLock,
 } from "./internal/behavior/native-dialog.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./dialog.wc.css?inline"
@@ -49,11 +51,23 @@ export function NaosDialog({
   let trigger = null as HTMLButtonElement | null
 
   onConnected(() => {
+    // `.open` follows the dialog and opens or closes it on later writes (#301).
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set(next) {
+        const nextOpen = Boolean(next)
+        if (nextOpen === expanded()) return
+        expanded.set(nextOpen)
+        const native = host().root.querySelector("dialog")
+        if (nextOpen) showNativeDialog(native, alert || modal)
+        else native?.close()
+      },
+    })
     const element = host().root.querySelector("dialog")
     if (expanded() || element?.open) showNativeDialog(element, alert || modal)
     syncNativeDialogScrollLock(host().element, element)
   })
-  onDisconnected(() => host().element.removeAttribute("data-naos-scroll-lock"))
+  onDisconnected(() => releaseNativeDialogScrollLock(host().element))
 
   return (
     <div

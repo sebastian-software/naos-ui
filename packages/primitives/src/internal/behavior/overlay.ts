@@ -123,6 +123,25 @@ export function isNaosOverlayOutsideEventPath(
   return protectedTargets.every((target) => target == null || !path.includes(target))
 }
 
+/**
+ * Whether an overlay closed by an outside press should send focus back to its
+ * trigger. Only when nothing else took focus: it is still inside `overlay`
+ * (light DOM or its shadow root) or it fell back to the body. A field the user
+ * clicked keeps its focus (#298). Call it after the press has moved focus, for
+ * example from a `setTimeout` started in the `pointerdown` handler.
+ */
+export function shouldRestoreFocusAfterOutsidePress(overlay: Element): boolean {
+  const scope = overlay.getRootNode() as Document | ShadowRoot
+  const local = scope.activeElement
+  if (local != null && (local === overlay || overlay.contains(local))) return true
+  const active = overlay.ownerDocument.activeElement
+  return (
+    active == null ||
+    active === overlay.ownerDocument.body ||
+    active === overlay.ownerDocument.documentElement
+  )
+}
+
 export function listenForNaosOverlayEscape({
   onClose,
   target,
