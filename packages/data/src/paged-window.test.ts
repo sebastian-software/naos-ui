@@ -442,6 +442,135 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("stops re-syncing when pages disagree about the count", async () => {
+    let calls = 0
+    const resource = pagedWindowResource(
+      "disagreeing",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls += 1
+        if (calls > 100) throw new Error("runaway")
+        return {
+          items: makePage(pageIndex, 10, offset + limit),
+          totalCount: pageIndex === 0 ? 20 : 0,
+        }
+      },
+      { totalCount: 0, pageSize: 10, prefetchPages: 1 },
+    )
+    await resource.refetch()
+    await flushMicrotasks()
+    expect(calls).toBeLessThan(30)
+    resource.dispose()
+  })
+
+  it("shows no rows a shrinking count dropped, even when their refetch fails", async () => {
+    let serverTotal = 20
+    let failPageOne = false
+    const resource = pagedWindowResource(
+      "shrink-grow-fail",
+      async (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 1 && failPageOne) throw new Error("boom")
+        return {
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 20, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(resource.snapshot().rowAt(19).kind).toBe("item")
+    serverTotal = 15
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    serverTotal = 20
+    failPageOne = true
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(resource.snapshot().failedPages).toEqual([1])
+    expect(resource.snapshot().rowAt(19)).toEqual({ kind: "placeholder", index: 19 })
+    resource.dispose()
+  })
+
+  it("ignores a late failure for a page the count made complete again", async () => {
+    let serverTotal = 15
+    let rejectExpanded!: (error: Error) => void
+    const resource = pagedWindowResource(
+      "late-failure",
+      (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 1 && limit === 10) {
+          return new Promise<NaosPagedWindowPageResult<Row>>((_, reject) => {
+            rejectExpanded = reject
+          })
+        }
+        return Promise.resolve({
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        })
+      },
+      { totalCount: 15, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    serverTotal = 20
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    expect(resource.snapshot().fetchingPages).toEqual([1])
+    serverTotal = 15
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    rejectExpanded(new Error("boom"))
+    await flushMicrotasks()
+    expect(resource.snapshot()).toMatchObject({ status: "success", failedPages: [] })
+    resource.dispose()
+  })
+
+  it("keeps watching the last page when the count shrinks below the range", async () => {
+    let serverTotal = 20
+    const resource = pagedWindowResource(
+      "shrunk-past-range",
+      async (_key, { pageIndex, offset, limit }) => ({
+        items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+        totalCount: serverTotal,
+      }),
+      { totalCount: 20, pageSize: 10, prefetchPages: 0, initialRange: { start: 10, end: 20 } },
+    )
+    serverTotal = 5
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(resource.snapshot()).toMatchObject({ totalCount: 5, status: "success" })
+    serverTotal = 20
+    await resource.refetch()
+    const snap = resource.snapshot()
+    expect(snap).toMatchObject({ totalCount: 20, status: "success", range: { start: 10, end: 20 } })
+    expect(snap.rowAt(19).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("evicts overflow pages once the band moves off them", async () => {
+    const resource = pagedWindowResource(
+      "lru-band-move",
+      async (_key, { pageIndex, offset, limit }) => ({
+        items: makePage(pageIndex, 10, offset + limit),
+      }),
+      {
+        totalCount: 100,
+        pageSize: 10,
+        prefetchPages: 1,
+        maxCachedPages: 1,
+        initialRange: { start: 10, end: 20 },
+      },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(resource.snapshot().loadedPageCount).toBe(3)
+    resource.setRange({ start: 0, end: 10 })
+    await flushMicrotasks()
+    expect(resource.snapshot().loadedPageCount).toBe(2)
+    resource.dispose()
+  })
+
   it("waits in refetch() for pages a listener requested during discovery", async () => {
     const resource = pagedWindowResource(
       "discovery-listener",

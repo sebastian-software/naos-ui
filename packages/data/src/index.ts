@@ -331,7 +331,12 @@ export class NaosResourceCache {
     let mutationStarted = false
     // Fetches overlapping this mutation can't overwrite what it writes; see
     // startFetch(). A newer mutation or a delete() supersedes this one.
-    const wasIdle = this.#entries.get(key)?.evictionTimer !== undefined
+    const existing = this.#entries.get(key)
+    // An entry a resource used or was evicting follows the eviction rules
+    // again once the mutation ends; one only the cache API ever wrote doesn't.
+    const managed =
+      existing !== undefined &&
+      (existing.evictionTimer !== undefined || existing.listeners.size > 0 || existing.retains > 0)
     const entry = this.#entry(key)
     const epoch = entry.epoch
     const sequence = ++this.#clock
@@ -380,28 +385,41 @@ export class NaosResourceCache {
         ? undefined
         : this.#optimistic.get(key)?.find((other) => other.sequence > sequence)
       if (newerCommitted || later) {
+        // Every other pending optimistic mutation now rolls back to this
+        // result: it committed, whichever of them fails.
+        const base =
+          later && options.populateCache !== false
+            ? {
+                data:
+                  typeof options.populateCache === "function"
+                    ? options.populateCache(
+                        result,
+                        stateData(later.previous as NaosResourceState<Data>),
+                      )
+                    : (result as unknown as Data),
+                status: "success" as const,
+              }
+            : undefined
         finish(true)
-        if (later && options.populateCache !== false) {
-          const prior = stateData(later.previous as NaosResourceState<Data>)
-          const data =
-            typeof options.populateCache === "function"
-              ? options.populateCache(result, prior)
-              : (result as unknown as Data)
-          later.previous = { data, status: "success" }
+        if (base) {
+          for (const other of this.#optimistic.get(key) ?? []) {
+            if (other !== mutation) other.previous = base
+          }
         }
         if (mutation) this.#settleOptimistic(key, mutation, false)
         return result
       }
-      finish(true)
       if (options.populateCache !== false) {
         const latest = stateData(this.snapshot<Data>(key))
         const data =
           typeof options.populateCache === "function"
             ? options.populateCache(result, latest)
             : (result as unknown as Data)
+        finish(true)
         this.set(key, { data, status: "success" })
-      } else if (mutation) {
-        this.#settleOptimistic(key, mutation, false)
+      } else {
+        finish(true)
+        if (mutation) this.#settleOptimistic(key, mutation, false)
       }
       return result
     } catch (error) {
@@ -411,15 +429,21 @@ export class NaosResourceCache {
         shouldRollback =
           typeof rollbackOnError === "function" ? rollbackOnError(error) : rollbackOnError
       } finally {
-        // An optimistic value left in place counts as committed.
-        finish(mutation !== undefined && !shouldRollback)
+        // An optimistic value left in place counts as committed, unless a
+        // cache write already replaced it.
+        finish(
+          mutation !== undefined &&
+            !shouldRollback &&
+            this.#optimistic.get(key)?.includes(mutation) === true,
+        )
         if (mutation) this.#settleOptimistic(key, mutation, shouldRollback)
       }
       throw error
     } finally {
       finish(false)
-      // Using the key cancelled a pending eviction; put it back.
-      if (wasIdle) this.#scheduleEviction(key)
+      // Writing to the key cancelled any pending eviction; put it back if the
+      // entry is idle now.
+      if (managed) this.#scheduleEviction(key)
     }
   }
 
@@ -1144,8 +1168,10 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     return "undefined"
   }
 
+  // JSON writes NaN and the infinities as null; these spellings never occur
+  // in JSON output, so they stay apart from null and from each other.
   if (typeof value === "number" && !Number.isFinite(value)) {
-    throw new TypeError("NaosResource keys must contain finite numbers.")
+    return String(value)
   }
 
   if (value === null || typeof value !== "object") {
@@ -1159,10 +1185,28 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     return `Date(${JSON.stringify(value.toISOString())})`
   }
 
+  // Binary data (Convex bytes, for example) keys by its type and contents.
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    const bytes =
+      value instanceof ArrayBuffer
+        ? new Uint8Array(value)
+        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    return `${Object.prototype.toString.call(value).slice(8, -1)}(${hex})`
+  }
+
   if (!Array.isArray(value) && !isPlainObject(value)) {
     throw new TypeError(
-      "NaosResource keys must contain only arrays, dates, and plain objects, not Map, Set, binary data, or class instances.",
+      "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
     )
+  }
+
+  if (
+    Object.getOwnPropertySymbols(value).some((symbol) =>
+      Object.prototype.propertyIsEnumerable.call(value, symbol),
+    )
+  ) {
+    throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
   }
 
   if (ancestors.includes(value)) {
@@ -1177,13 +1221,6 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     }
 
     const record = value as Record<string, unknown>
-    if (
-      Object.getOwnPropertySymbols(record).some((symbol) =>
-        Object.prototype.propertyIsEnumerable.call(record, symbol),
-      )
-    ) {
-      throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
-    }
     return `{${Object.keys(record)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`)

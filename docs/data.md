@@ -79,10 +79,12 @@ Fetch resources:
 
 * accept string, tuple, or object keys;
 * treat `null`, `undefined`, and `false` keys as disabled;
-* build tuple and object keys from strings, finite numbers, booleans, `null`,
-  `undefined`, valid `Date`s, arrays, and plain objects; anything else (`NaN`,
-  `Infinity`, `Map`, `Set`, binary data, class instances, cycles) throws a
-  `TypeError` instead of silently sharing a cache entry with another key;
+* build tuple and object keys from strings, numbers (including `NaN`, the
+  infinities and `-0`), booleans, `null`, `undefined`, valid `Date`s, binary
+  data (`ArrayBuffer` and typed arrays, keyed by type and contents), arrays,
+  and plain objects; anything else (`Map`, `Set`, class instances,
+  symbol-keyed properties, cycles) throws a `TypeError` instead of silently
+  sharing a cache entry with another key;
 * are **lazy by default**: the first fetch starts on the first `subscribe()`
   (or an explicit `refetch()`), so constructing a resource that is never used
   issues no request — pass `lazy: false` to fetch eagerly at creation;
@@ -190,7 +192,8 @@ cut short by the old count are fetched again and the range widens back to what
 was last requested. Pass `totalCount: 0` when the count is unknown (or the list
 is empty for now): the resource fetches page 0 to discover it, and `refetch()`
 probes again later. Return `totalCount` from that fetch; without it the length
-of page 0 becomes the count.
+of page 0 becomes the count. When the count shrinks below the requested range,
+the last page stays loaded so a growing count is noticed.
 
 Failures are tracked per page. `snapshot().failedPages` lists the pages whose
 last fetch failed, `status` stays `"error"` and `error` holds the most recent

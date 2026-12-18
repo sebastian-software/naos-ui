@@ -40,18 +40,28 @@ describe("resource keys", () => {
     expect(() => normalizeResourceKey([new Date(NaN)])).toThrow(TypeError)
   })
 
-  it("rejects non-finite numbers instead of collapsing them to null", () => {
-    expect(() => normalizeResourceKey([NaN])).toThrow(TypeError)
-    expect(() => normalizeResourceKey([Infinity])).toThrow(TypeError)
-    expect(() => normalizeResourceKey({ at: -Infinity })).toThrow(TypeError)
+  it("keeps NaN and the infinities apart from null and from each other", () => {
+    const keys = [[NaN], [Infinity], [-Infinity], [null]].map(
+      (key) => normalizeResourceKey(key).key,
+    )
+    expect(new Set(keys).size).toBe(4)
+    expect(normalizeResourceKey([NaN]).key).toBe(normalizeResourceKey([Number.NaN]).key)
     expect(normalizeResourceKey([null]).key).toBe("~[null]")
+  })
+
+  it("keys binary data by its type and contents", () => {
+    const key = (value: unknown) => normalizeResourceKey(["u", value]).key
+    expect(key(new Uint8Array([1, 2]).buffer)).toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(new Uint8Array([1, 2]).buffer)).not.toBe(key(new Uint8Array([1, 3]).buffer))
+    expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Int8Array([1, 2])))
+    expect(key(new Uint8Array([9, 1, 2]).subarray(1))).toBe(key(new Uint8Array([1, 2])))
+    expect(key(new ArrayBuffer(0))).not.toBe(key({}))
   })
 
   it.each([
     ["Map", new Map([[1, 2]])],
     ["Set", new Set([1])],
-    ["ArrayBuffer", new ArrayBuffer(2)],
-    ["typed array", new Uint8Array([1])],
     ["URL", new URL("https://example.com/")],
     ["class instance", new (class Point {})()],
   ])("rejects a %s instead of treating it as an empty object", (_name, value) => {
@@ -88,9 +98,10 @@ describe("resource keys", () => {
     expect(normalizeResourceKey([, 1]).key).toBe(normalizeResourceKey([undefined, 1]).key)
   })
 
-  it("rejects objects with enumerable symbol-keyed properties", () => {
+  it("rejects objects and arrays with enumerable symbol-keyed properties", () => {
     const tenant = Symbol("tenant")
     expect(() => normalizeResourceKey([{ [tenant]: 1 }])).toThrow(TypeError)
+    expect(() => normalizeResourceKey(Object.assign(["q"], { [tenant]: 1 }))).toThrow(TypeError)
   })
 
   it("rejects cyclic keys with a TypeError but accepts shared references", () => {
@@ -668,6 +679,115 @@ describe("optimistic mutation ordering", () => {
       await expect(
         cache.mutate<number>("key", Promise.reject(new Error("failed"))),
       ).rejects.toThrow("failed")
+      vi.advanceTimersByTime(10)
+      expect(cache.dehydrate()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("rolls back to a committed mutation through every pending optimistic one", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let rejectA!: (error: Error) => void
+    let commitB!: (value: number) => void
+    let rejectC!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectA = fail
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitB = resolve
+      }),
+    )
+    const c = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectC = fail
+      }),
+      { optimisticData: 30 },
+    )
+    commitB(22)
+    await b
+    rejectA(new Error("a"))
+    await expect(a).rejects.toThrow("a")
+    rejectC(new Error("c"))
+    await expect(c).rejects.toThrow("c")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 22 })
+  })
+
+  it("does not let a failed mutation whose optimistic value a push replaced supersede others", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let rejectB!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectB = fail
+      }),
+      { optimisticData: 2, rollbackOnError: false },
+    )
+    cache.set("key", { status: "success", data: 3 })
+    rejectB(new Error("failed"))
+    await expect(b).rejects.toThrow("failed")
+    commitA(11)
+    await a
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+  })
+
+  it("does not count a mutation whose populateCache threw as committed", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+    )
+    const populateError = new Error("populate failed")
+    await expect(
+      cache.mutate<number>("key", Promise.resolve(2), {
+        optimisticData: 2,
+        populateCache: () => {
+          throw populateError
+        },
+      }),
+    ).rejects.toBe(populateError)
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 1 })
+    commitA(11)
+    await a
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+  })
+
+  it("evicts an entry released while its mutation was pending", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 5 })
+      const release = cache.retain("key")
+      cache.set("key", { status: "success", data: 1 })
+      let commit!: (value: number) => void
+      const mutation = cache.mutate<number>(
+        "key",
+        new Promise<number>((resolve) => {
+          commit = resolve
+        }),
+      )
+      release()
+      commit(2)
+      await mutation
       vi.advanceTimersByTime(10)
       expect(cache.dehydrate()).toEqual([])
     } finally {
