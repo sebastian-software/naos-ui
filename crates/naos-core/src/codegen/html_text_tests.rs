@@ -631,3 +631,91 @@ fn dsd_text_only_elements_other_than_script_inside_select_should_be_rejected() {
         assert!(error.contains("inside <select>"), "{element}: {error}");
     }
 }
+
+#[test]
+fn start_tags_ignored_inside_mathml_text_integration_points_should_be_rejected() {
+    // The parser ignores these start tags inside <mi>, so a following
+    // <mglyph> would stay MathML and raw text under it would become markup.
+    for tag in [
+        "head", "html", "body", "frameset", "caption", "colgroup", "tbody", "thead", "tfoot", "tr",
+        "td", "th", "hEAD",
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return <math><mi><{tag}><mglyph><style>{{label}}</style></mglyph></{tag}></mi></math>;
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(
+            &source,
+            "a.wc.tsx",
+            &package(),
+            Some(r#"{"label":"<b>hello</b>"}"#),
+        )
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+        assert!(error.contains("MathML text element"), "{tag}: {error}");
+    }
+
+    // Void ones are dropped too.
+    for tag in ["col", "frame"] {
+        let source = format!(
+            r#"
+            export function A() {{
+              return <math><mo><{tag} /></mo></math>;
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("MathML text element"), "{tag}: {error}");
+    }
+
+    // Below an HTML element they no longer reach the integration point, and
+    // inside an HTML integration point <mglyph> is HTML.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <math>
+              <mi><span><tbody><style>{label}</style></tbody></span></mi>
+              <annotation-xml encoding="text/html"><head><style>{label}</style></head></annotation-xml>
+            </math>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"p > b {}"}"#)).template_html;
+    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
+}
+
+#[test]
+fn text_only_elements_in_a_template_inside_select_should_render() {
+    // A nested <template> has its own parsing context, so the <select>
+    // restriction does not apply to its contents.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return <select><template><textarea>{label}</textarea></template></select>;
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"<b>hi</b>"}"#)).template_html;
+    assert!(
+        html.contains(">&lt;b&gt;hi&lt;/b&gt;</textarea></template></select>"),
+        "{html}"
+    );
+    transform(source);
+
+    // Below the template, a nested <select> restricts again.
+    let nested = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return <select><template><select><style>{label}</style></select></template></select>;
+        }
+    "#;
+    let error = render_declarative_shadow_dom_module(nested, "a.wc.tsx", &package(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("inside <select>"), "{error}");
+}

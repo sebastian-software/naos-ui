@@ -5004,7 +5004,8 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// `<mglyph>` and `<malignmark>` stay MathML.
     in_mathml_text_integration: bool,
     /// Whether an ancestor is `<select>`, where the parser drops most start
-    /// tags, including raw-text elements other than `<script>`.
+    /// tags, including raw-text elements other than `<script>`. A nested
+    /// `<template>` resets it.
     in_select: bool,
 }
 
@@ -5140,6 +5141,21 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 element.span,
             ));
         }
+        if self.in_mathml_text_integration
+            && !is_svg_element
+            && is_ignored_in_body_start_tag(&tag_name)
+        {
+            // The parser drops this start tag here, so its children would
+            // land in the MathML text integration point itself, where
+            // <mglyph> and <malignmark> stay MathML and raw text inside them
+            // would be parsed as markup.
+            return Err(unsupported_at(
+                format!(
+                    "<{tag_name}> cannot be prerendered inside a MathML text element: the parser ignores it there."
+                ),
+                element.span,
+            ));
+        }
         if !is_svg_element && is_void_html_element(&tag_name) {
             // Void elements have no end tag and cannot hold children: the
             // parser would read `</br>` as a second <br>.
@@ -5182,7 +5198,14 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 && !is_mathml_html_integration_point(&lower_tag_name, encoding.as_deref()));
         self.in_mathml_text_integration =
             is_mathml_element && is_mathml_text_integration_point(&lower_tag_name);
-        self.in_select = parent_select || (!is_svg_element && lower_tag_name == "select");
+        // A nested HTML <template> has its own parsing context, so the
+        // <select> restrictions do not reach into its contents.
+        let is_html_element = !is_svg_element && !is_mathml_element;
+        self.in_select = if is_html_element && lower_tag_name == "template" {
+            false
+        } else {
+            parent_select || (!is_svg_element && lower_tag_name == "select")
+        };
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
@@ -7111,6 +7134,28 @@ fn is_mathml_html_integration_point(lower_tag_name: &str, encoding: Option<&str>
                 encoding.eq_ignore_ascii_case("text/html")
                     || encoding.eq_ignore_ascii_case("application/xhtml+xml")
             }))
+}
+
+/// Whether the HTML parser ignores this start tag in the "in body" insertion
+/// mode, which applies to the children of a MathML text integration point.
+fn is_ignored_in_body_start_tag(tag_name: &str) -> bool {
+    matches!(
+        tag_name.to_ascii_lowercase().as_str(),
+        "html"
+            | "head"
+            | "body"
+            | "frameset"
+            | "frame"
+            | "caption"
+            | "col"
+            | "colgroup"
+            | "tbody"
+            | "thead"
+            | "tfoot"
+            | "tr"
+            | "td"
+            | "th"
+    )
 }
 
 /// Whether the children of an SVG element are parsed as HTML. These are the
