@@ -150,7 +150,10 @@ export function windowDriver(
     // The scroll limit uses the scrolling element's clientHeight: innerHeight
     // includes a horizontal scrollbar, which would stop short of the document
     // end, and in quirks mode <body> (not <html>) carries the viewport size.
-    const scrollEl = container.ownerDocument?.scrollingElement ?? docEl
+    // A null scrollingElement (quirks mode with a scrollable <body>) leaves the
+    // limit unknown, so the target stays unclamped; undefined means no support.
+    const doc = container.ownerDocument
+    const scrollEl = doc?.scrollingElement === undefined ? docEl : doc.scrollingElement
     const maxY = (scrollEl?.scrollHeight ?? Infinity) - (scrollEl?.clientHeight || viewportSize)
     return Math.max(0, Math.min(maxY, target))
   }

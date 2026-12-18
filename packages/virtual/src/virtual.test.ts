@@ -1367,6 +1367,22 @@ describe("windowDriver", () => {
     quirksDriver.scrollToIndex(99, { align: "start" })
     expect(fakeWindow.scrollY).toBe(3600 - 585)
     quirksDriver.destroy()
+
+    // Quirks mode with a scrollable <body>: scrollingElement is null and the
+    // limit is unknown, so the target isn't clamped to <html>'s size.
+    fakeWindow.scrollY = 0
+    ;(container as unknown as { ownerDocument: unknown }).ownerDocument = {
+      defaultView: fakeWindow,
+      documentElement: { style: {}, scrollHeight: 3600, clientHeight: 3600 },
+      scrollingElement: null,
+    }
+    const nullDriver = windowDriver(container as unknown as HTMLElement, {
+      layout,
+      onRange: () => {},
+    })
+    nullDriver.scrollToIndex(99, { align: "start" })
+    expect(fakeWindow.scrollY).toBe(99 * 36)
+    nullDriver.destroy()
   })
 })
 
