@@ -112,7 +112,8 @@ export function bootHydrationRouter(callbacks: HydrationCallbacks): void {
       tag: "showcase-hydration-metrics",
       load: async (navigation) => {
         await import("./hydration-metrics.wc.tsx")
-        const isPrefetch = navigation.type === "load"
+        // The router's first navigation is also a "load"; only prefetches have a `from`.
+        const isPrefetch = navigation.type === "load" && navigation.from !== null
         markChunk(
           "metrics",
           isPrefetch ? "prefetched" : "loaded",
@@ -133,7 +134,8 @@ export function bootHydrationRouter(callbacks: HydrationCallbacks): void {
       tag: "showcase-hydration-changelog",
       load: async (navigation) => {
         await import("./hydration-changelog.wc.tsx")
-        const isPrefetch = navigation.type === "load"
+        // The router's first navigation is also a "load"; only prefetches have a `from`.
+        const isPrefetch = navigation.type === "load" && navigation.from !== null
         markChunk(
           "changelog",
           isPrefetch ? "prefetched" : "loaded",

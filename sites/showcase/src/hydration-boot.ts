@@ -2,11 +2,31 @@ import "kerameikos/tokens.css"
 import "kerameikos/font.css"
 import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
 import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
+import { restorePagesRedirect } from "./pages-redirect.ts"
 
 // Zero-Naos-dependency boot harness for hydration.html.
 // At T=0ms, zero @naos-ui/* modules (router, runtime, or route components) have
 // been loaded. The user can inspect the native browser-parsed Declarative Shadow
 // DOM before clicking "Boot router & hydrate" to trigger dynamic import().
+
+// A deep link such as /showcase/hydration/metrics arrives here through the
+// Pages 404 fallback. Restore it and boot right away so that route renders.
+// The hydration router has no not-found route, so an unknown sub-path falls
+// back to this page's own URL without booting.
+const hydrationBase = import.meta.env.BASE_URL || "/"
+const hydrationSubRoutes = ["hydration/metrics", "hydration/checklist"].map(
+  (route) => `${hydrationBase}${route}`,
+)
+
+function restoreHydrationDeepLink(): boolean {
+  if (!restorePagesRedirect(hydrationBase)) return false
+  const pathname = window.location.pathname.replace(/\/+$/u, "")
+  if (hydrationSubRoutes.includes(pathname)) return true
+  window.history.replaceState(window.history.state, "", `${hydrationBase}hydration.html`)
+  return false
+}
+
+const restoredDeepLink = restoreHydrationDeepLink()
 
 const markImg = document.querySelector<HTMLImageElement>("[data-naos-mark]")
 if (markImg) markImg.src = markSmallUrl
@@ -119,6 +139,10 @@ async function bootNow(): Promise<void> {
       }
     },
     onRouteActive(id) {
+      // onHydrated only runs for Overview; a direct load of another route ends here.
+      if (bootBtn && bootBtn.textContent === "Booting router...") {
+        bootBtn.textContent = "Router booted"
+      }
       const links = document.querySelectorAll<HTMLAnchorElement>("[data-hydration-route]")
       for (const link of links) {
         if (link.dataset.hydrationRoute === id) {
@@ -134,7 +158,9 @@ async function bootNow(): Promise<void> {
         metricElStatus.dataset.tone = "ok"
       }
       if (bootBtn) {
-        bootBtn.textContent = "Hydrated in-place"
+        // A direct load of another route replaces the DSD host before Overview commits.
+        bootBtn.textContent =
+          hostPreserved && shadowPreserved ? "Hydrated in-place" : "Router booted"
       }
       if (proofBanner) {
         proofBanner.hidden = false
@@ -164,6 +190,6 @@ rawToggleBtn?.addEventListener("click", () => {
   rawToggleBtn.textContent = nextHidden ? "Inspect DSD HTML" : "Hide DSD HTML"
 })
 
-if (new URLSearchParams(window.location.search).has("autoBoot")) {
+if (restoredDeepLink || new URLSearchParams(window.location.search).has("autoBoot")) {
   void bootNow()
 }

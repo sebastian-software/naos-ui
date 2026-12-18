@@ -7,6 +7,7 @@ import "./xray-hud.wc.tsx"
 import "./relay-board.wc.tsx"
 
 import { createRouter, defineRoutes } from "@naos-ui/router"
+import { restorePagesRedirect } from "./pages-redirect.ts"
 import { getRelayIssueResource } from "./relay-store.ts"
 import {
   getXraySnapshot,
@@ -25,6 +26,7 @@ favicon.href = markSmallOnDarkUrl
 document.head.append(favicon)
 
 const basePath = import.meta.env.BASE_URL || "/"
+restorePagesRedirect(basePath)
 const outlet = document.querySelector("[data-showcase-outlet]")
 if (!outlet) {
   throw new Error("Missing [data-showcase-outlet] element.")
@@ -34,6 +36,12 @@ function joinBase(subpath: string): string {
   const cleanBase = basePath.endsWith("/") ? basePath.slice(0, -1) : basePath
   const cleanSub = subpath.startsWith("/") ? subpath : `/${subpath}`
   return `${cleanBase}${cleanSub}` || "/"
+}
+
+// `router.href()` already includes the base path, and `navigate()`/`replace()`
+// add it again to strings that start with "/" (#414). A URL is taken as-is.
+function hrefToUrl(href: string): URL {
+  return new URL(href, window.location.href)
 }
 
 const routes = defineRoutes([
@@ -55,15 +63,19 @@ const routes = defineRoutes([
       const resource = getRelayIssueResource(params.id)
       const snap = resource.snapshot()
       if (snap.status === "success") return snap.data
-      return new Promise((resolve, reject) => {
+      if (snap.status === "error") return undefined
+      return new Promise((resolve) => {
         const unsub = resource.subscribe(() => {
           const next = resource.snapshot()
           if (next.status === "success") {
             unsub()
             resolve(next.data)
           } else if (next.status === "error") {
+            // Unknown IDs (for example a shared link to an issue created in
+            // another tab) still mount the detail view, which shows a
+            // not-found message with a way back to the board.
             unsub()
-            reject(next.error)
+            resolve(undefined)
           }
         })
       })
@@ -142,12 +154,12 @@ outlet.addEventListener("naos-relay-open-issue", (openEvent) => {
   if (!(openEvent instanceof CustomEvent)) return
   const detail = openEvent.detail as { id?: string } | undefined
   if (detail?.id) {
-    void router.navigate(router.href("/relay/issues/:id", { id: detail.id }))
+    void router.navigate(hrefToUrl(router.href("/relay/issues/:id", { id: detail.id })))
   }
 })
 
 outlet.addEventListener("naos-relay-back", () => {
-  void router.navigate(router.href("/"))
+  void router.navigate(hrefToUrl(router.href("/")))
 })
 
 // Wire X-Ray toggle button.
@@ -173,9 +185,13 @@ if (xrayBtn) {
 router.start()
 
 // Support static deep-linking from Docs (?app=launchpad or ?app=pulse) without GitHub Pages 404s.
-const queryApp = new URLSearchParams(window.location.search).get("app")
+// Only on the showcase root, so a restored deep link keeps its own route.
+const queryApp =
+  router.match(window.location.href)?.route.path === "/"
+    ? new URLSearchParams(window.location.search).get("app")
+    : null
 if (queryApp === "launchpad") {
-  void router.replace(router.href("/launchpad"))
+  void router.replace(hrefToUrl(router.href("/launchpad")))
 } else if (queryApp === "pulse") {
-  void router.replace(router.href("/pulse"))
+  void router.replace(hrefToUrl(router.href("/pulse")))
 }

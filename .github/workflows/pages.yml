@@ -108,6 +108,13 @@ jobs:
           mkdir -p sites/docs/build/client/showcase
           cp -R sites/showcase/dist/. sites/docs/build/client/showcase/
 
+      # Pages serves the docs 404.html for every unknown path. Send deep links
+      # into the history-routed apps back to their entry page instead.
+      - name: Add SPA fallback for showcase and demo deep links
+        run: >-
+          node scripts/pages-spa-fallback.mjs sites/docs/build/client/404.html
+          /showcase/hydration/=/showcase/hydration.html /showcase/ /demos/
+
       - name: Add custom domain (CNAME)
         run: echo "naos-ui.dev" > sites/docs/build/client/CNAME
 
