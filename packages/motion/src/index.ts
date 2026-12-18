@@ -46,7 +46,10 @@ export type NaosFlipOptions = {
   easing?: string
   /**
    * Pre-measured current rects, in the same coordinate space as the first
-   * rects; elements missing here are measured live (viewport space).
+   * rects; elements missing here are measured live (viewport space). The
+   * caller owns these measurements: cancel running FLIP animations on those
+   * elements before measuring (as `autoLayout()` does), because
+   * `flipMovedElements()` leaves them alone.
    */
   lastRects?: ReadonlyMap<Element, NaosFlipRect>
   reducedMotion?: NaosReducedMotionPreference
@@ -162,10 +165,16 @@ export function spring(options: NaosSpringOptions | NaosSpringPreset = "smooth")
 function computeSpringTiming(resolved: RequiredSpringOptions): NaosSpringTiming {
   const duration = springDuration(resolved)
   const sampleCount = clampSampleCount(resolved.sampleCount)
-  const values = Array.from({ length: sampleCount }, (_, index) => {
-    const progress = index / (sampleCount - 1)
-    return formatProgress(springValueAt(resolved, duration * progress))
-  })
+  const samples = Array.from({ length: sampleCount }, (_, index) =>
+    springValueAt(resolved, duration * (index / (sampleCount - 1))),
+  )
+  // Valid options can still be too stiff for the fixed-step simulation (for
+  // example a tiny mass) and overflow to NaN, which makes animate() throw.
+  if (!Number.isFinite(duration) || !samples.every(Number.isFinite)) {
+    warnSpringOption("spring options are numerically unstable; using the defaults")
+    return computeSpringTiming(resolveSpringOptions({}))
+  }
+  const values = samples.map(formatProgress)
 
   values[0] = "0"
   values[values.length - 1] = "1"
@@ -221,11 +230,13 @@ export function springMotionTokenCss(
 /**
  * Animates elements from their first rect to where they are now (FLIP).
  *
- * Works in three passes so a long list costs one style and layout flush
- * instead of one per element: cancel the FLIP animations a previous call
- * left running, read every current rect and base transform, then start the
- * new animations. A first rect measured mid-animation is the element's visual
- * position, so an interrupted move continues from where it is.
+ * Reads are batched before writes so a long list costs a couple of style and
+ * layout flushes instead of one per element. An element that is still running
+ * a FLIP animation from an earlier call is measured with that animation in
+ * place: if it hasn't moved, the animation keeps running untouched. If it
+ * has, the old animation is canceled and the new one starts from the
+ * element's visual position (the first rect), so an interrupted move doesn't
+ * snap and doesn't bake the old transform into the new keyframes.
  */
 export function flipMovedElements(
   firstRects: ReadonlyMap<Element, NaosFlipRect>,
@@ -233,15 +244,11 @@ export function flipMovedElements(
 ): Animation[] {
   if (shouldSkipMotion(options.reducedMotion)) return []
 
-  for (const element of firstRects.keys()) {
-    const running = runningFlipAnimations.get(element)
-    if (running == null) continue
-    runningFlipAnimations.delete(element)
-    if (running.playState !== "finished") running.cancel()
-  }
+  type Move = { deltaX: number; deltaY: number; element: Element; firstRect: NaosFlipRect }
+  const moves: Move[] = []
+  const interrupted: Move[] = []
 
-  const moves: Array<{ baseTransform: string; deltaX: number; deltaY: number; element: Element }> =
-    []
+  // Read pass: every current rect, with running animations still applied.
   for (const [element, firstRect] of firstRects) {
     const providedLastRect = options.lastRects?.get(element)
     if (
@@ -252,20 +259,45 @@ export function flipMovedElements(
     }
 
     const lastRect = providedLastRect ?? element.getBoundingClientRect()
-    const deltaX = firstRect.left - lastRect.left
-    const deltaY = firstRect.top - lastRect.top
-    if (Math.abs(deltaX) < 0.5 && Math.abs(deltaY) < 0.5) continue
-
-    moves.push({ baseTransform: transformForElement(element), deltaX, deltaY, element })
+    const move = {
+      deltaX: firstRect.left - lastRect.left,
+      deltaY: firstRect.top - lastRect.top,
+      element,
+      firstRect,
+    }
+    if (isMoved(move)) moves.push(move)
+    if (providedLastRect == null && isRunning(runningFlipAnimations.get(element))) {
+      interrupted.push(move)
+    }
   }
   if (moves.length === 0) return []
+
+  // An element whose running FLIP target moved: cancel the old animation, then
+  // re-measure its layout position without the stale transform.
+  const remeasure = interrupted.filter((move) => isMoved(move))
+  for (const { element } of remeasure) {
+    runningFlipAnimations.get(element)?.cancel()
+    runningFlipAnimations.delete(element)
+  }
+  for (const move of remeasure) {
+    const lastRect = move.element.getBoundingClientRect()
+    move.deltaX = move.firstRect.left - lastRect.left
+    move.deltaY = move.firstRect.top - lastRect.top
+  }
+
+  const baseTransforms = moves.map((move) =>
+    isMoved(move) ? transformForElement(move.element) : "",
+  )
 
   const timing = options.duration == null || options.easing == null ? spring("snappy") : undefined
   const duration = options.duration ?? timing?.duration
   const easing = options.easing ?? timing?.easing
   const animations: Animation[] = []
 
-  for (const { baseTransform, deltaX, deltaY, element } of moves) {
+  // Write pass.
+  moves.forEach(({ deltaX, deltaY, element }, index) => {
+    if (!isMoved({ deltaX, deltaY })) return
+    const baseTransform = baseTransforms[index]!
     const fromTransform = transformWithOffset(baseTransform, deltaX, deltaY)
     const toTransform = baseTransform === "none" ? "translate(0px, 0px)" : baseTransform
     const animation = element.animate([{ transform: fromTransform }, { transform: toTransform }], {
@@ -274,9 +306,17 @@ export function flipMovedElements(
     })
     runningFlipAnimations.set(element, animation)
     animations.push(animation)
-  }
+  })
 
   return animations
+}
+
+function isMoved(move: { deltaX: number; deltaY: number }) {
+  return Math.abs(move.deltaX) >= 0.5 || Math.abs(move.deltaY) >= 0.5
+}
+
+function isRunning(animation: Animation | undefined) {
+  return animation != null && animation.playState !== "finished" && animation.playState !== "idle"
 }
 
 /**
@@ -391,16 +431,21 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 /**
  * Viewport position of the container's scroll content origin. Child rects
  * minus this origin don't change when the page, an ancestor or the container
- * itself scrolls.
+ * itself scrolls. Scroll offsets are in the container's own CSS pixels, so
+ * they're scaled to viewport pixels when the container or an ancestor is
+ * scaled.
  */
 function contentOrigin(container: Element): NaosFlipRect {
   const rect =
     typeof container.getBoundingClientRect === "function"
       ? container.getBoundingClientRect()
       : undefined
+  const { offsetHeight, offsetWidth } = container as Partial<HTMLElement>
+  const scaleX = rect != null && offsetWidth ? rect.width / offsetWidth : 1
+  const scaleY = rect != null && offsetHeight ? rect.height / offsetHeight : 1
   return {
-    left: (rect?.left ?? 0) - (container.scrollLeft || 0),
-    top: (rect?.top ?? 0) - (container.scrollTop || 0),
+    left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
+    top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
   }
 }
 
