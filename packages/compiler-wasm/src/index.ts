@@ -153,15 +153,16 @@ type WasmExports = {
   naos_core_version: (outLenPtr: number) => number
 }
 
+let cachedModule: WebAssembly.Module | null = null
 let cachedExports: WasmExports | null = null
 
 function wasmModulePath(): string {
   return fileURLToPath(new URL("../native/naos-compiler.wasm", import.meta.url))
 }
 
-function loadExports(): WasmExports {
-  if (cachedExports) {
-    return cachedExports
+function loadModule(): WebAssembly.Module {
+  if (cachedModule) {
+    return cachedModule
   }
   const modulePath = wasmModulePath()
   let bytes: Uint8Array<ArrayBuffer>
@@ -174,9 +175,40 @@ function loadExports(): WasmExports {
         `Original error: ${error instanceof Error ? error.message : String(error)}`,
     )
   }
-  const { exports } = new WebAssembly.Instance(new WebAssembly.Module(bytes), {})
-  cachedExports = exports as WasmExports
+  cachedModule = new WebAssembly.Module(bytes)
+  return cachedModule
+}
+
+function loadExports(): WasmExports {
+  if (!cachedExports) {
+    cachedExports = new WebAssembly.Instance(loadModule(), {}).exports as WasmExports
+  }
   return cachedExports
+}
+
+// A trap (stack overflow, panic) unwinds out of the instance without resetting
+// its shadow stack pointer or allocator, so every later call on it fails.
+// Drop the instance after a trap; the next call instantiates a fresh one from
+// the cached module. The failure surfaces as an internal diagnostic so callers
+// keep the same error contract as for compile errors.
+function withInstance<Result>(filename: string, call: (exports: WasmExports) => Result): Result {
+  const exports = loadExports()
+  try {
+    return call(exports)
+  } catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) {
+      throw error
+    }
+    if (cachedExports === exports) {
+      cachedExports = null
+    }
+    const message = `The WebAssembly compiler trapped (${error.message}). The input may be nested too deeply; the compiler instance was reset.`
+    const payload = JSON.stringify({
+      message,
+      diagnostics: [{ code: "NAOS_WASM_TRAP", severity: "error", message, filename, span: null }],
+    })
+    throw new Error(`${DIAGNOSTIC_REASON_PREFIX}${payload}`, { cause: error })
+  }
 }
 
 function readAndFree(exports: WasmExports, ptr: number, len: number): string {
@@ -189,23 +221,23 @@ function readAndFree(exports: WasmExports, ptr: number, len: number): string {
 
 function callJson<Result>(
   entry: "naos_transform" | "naos_render_dsd",
-  request: object,
+  request: NativeTransformRequest,
 ): WireResponse<Result> {
-  const exports = loadExports()
   const requestBytes = new TextEncoder().encode(JSON.stringify(request))
-  const requestPtr = exports.naos_alloc(requestBytes.length)
-  // 4 bytes: wasm32 usize is 32-bit; matches the getUint32 read below.
-  const outLenPtr = exports.naos_alloc(4)
-  let responseText: string
-  try {
+  // No try/finally around the frees: they only fail after a trap, and then
+  // withInstance discards the whole instance anyway.
+  const responseText = withInstance(request.filename, (exports) => {
+    const requestPtr = exports.naos_alloc(requestBytes.length)
+    // 4 bytes: wasm32 usize is 32-bit; matches the getUint32 read below.
+    const outLenPtr = exports.naos_alloc(4)
     new Uint8Array(exports.memory.buffer, requestPtr, requestBytes.length).set(requestBytes)
     const responsePtr = exports[entry](requestPtr, requestBytes.length, outLenPtr)
     const responseLen = new DataView(exports.memory.buffer).getUint32(outLenPtr, true)
-    responseText = readAndFree(exports, responsePtr, responseLen)
-  } finally {
+    const text = readAndFree(exports, responsePtr, responseLen)
     exports.naos_free(requestPtr, requestBytes.length)
     exports.naos_free(outLenPtr, 4)
-  }
+    return text
+  })
   return JSON.parse(responseText) as WireResponse<Result>
 }
 
@@ -243,16 +275,14 @@ function toNativeSourceMap(map: WireSourceMap | null): NativeSourceMap | undefin
 
 /** Returns metadata for the loaded WebAssembly compiler. */
 export function getNativeInfo(): NativeInfo {
-  const exports = loadExports()
-  const outLenPtr = exports.naos_alloc(4)
-  let coreVersion: string
-  try {
+  const coreVersion = withInstance("", (exports) => {
+    const outLenPtr = exports.naos_alloc(4)
     const versionPtr = exports.naos_core_version(outLenPtr)
     const versionLen = new DataView(exports.memory.buffer).getUint32(outLenPtr, true)
-    coreVersion = readAndFree(exports, versionPtr, versionLen)
-  } finally {
+    const version = readAndFree(exports, versionPtr, versionLen)
     exports.naos_free(outLenPtr, 4)
-  }
+    return version
+  })
   return { coreVersion }
 }
 
