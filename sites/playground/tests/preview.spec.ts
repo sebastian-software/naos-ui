@@ -114,14 +114,28 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   await expect(recipient.locator("#shared-note")).toBeVisible()
   await expect(recipient.locator(".cm-content")).toContainText("Edited in the playground")
   await expect(recipient.locator("#preview")).toBeEmpty()
+  // Editing it is not consent either: no debounced run.
+  await recipient.locator(".cm-content").press("End")
+  await recipient.keyboard.type(" ")
+  await recipient.waitForTimeout(800)
+  await expect(recipient.locator("#preview")).toBeEmpty()
+  await expect(recipient.locator("#shared-note")).toBeVisible()
   await recipient.getByRole("button", { name: "Run", exact: true }).click()
   await expect(recipient.locator("#preview").getByText("Edited in the playground")).toBeVisible()
   await expect(recipient.locator("#shared-note")).toBeHidden()
-  // Following a different link in the same tab only changes the hash.
-  await recipient.evaluate(() => {
-    location.hash = ""
+  // Run saved the edited code as a draft and dropped the hash. Following the
+  // link again in the same tab only changes the hash; the page reloads and
+  // asks before the link's code replaces that draft.
+  const prompts: string[] = []
+  recipient.once("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    void dialog.accept()
   })
-  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
+  await recipient.evaluate((hash) => {
+    location.hash = hash
+  }, new URL(link).hash)
+  await expect.poll(() => prompts.length).toBe(1)
+  await expect(recipient.locator("#shared-note")).toBeVisible()
   await other.close()
 
   // A reload, or a trip to another example and back, keeps the draft.

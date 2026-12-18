@@ -252,7 +252,8 @@ function dropSharedSource() {
 // A link's code replaces a saved draft only when the user agrees. It is saved
 // as the draft once the user edits it.
 const initialSourceReady = readSharedSource(startUrl).then((shared) => {
-  if (shared === null) return
+  // The user already moved on to another example while the link decoded.
+  if (shared === null || activeExample !== initialExample) return
   const draft = loadDraft(initialExample.id)
   if (
     draft !== null &&
@@ -278,10 +279,22 @@ window.addEventListener("hashchange", () => {
 })
 
 function handleEdit(source: string) {
+  // Until the user presses Run, edits to shared code neither run nor become a
+  // draft that a later visit would run automatically. Leaving the page warns.
+  if (sharedRunPending) return
+  persistEdits(source)
+  scheduleRun()
+}
+
+function persistEdits(source: string) {
   // The link's code is stale once edited; drop it when the draft holds the
   // buffer. Without storage the hash stays, and leaving the page warns.
   if (saveDraft(activeExample.id, source, activeExample.source)) dropSharedSource()
-  scheduleRun()
+}
+
+function clearSharedRunGate() {
+  sharedRunPending = false
+  sharedNote.hidden = true
 }
 
 /** The code a reload would bring back for the active example. */
@@ -305,6 +318,7 @@ function selectExample(id: string) {
     return
   }
   syncExampleUI(example)
+  clearSharedRunGate()
   sharedSource = null
   const url = withoutSharedSource(new URL(location.href))
   url.searchParams.set("example", example.id)
@@ -354,7 +368,9 @@ shareButton.addEventListener("click", async () => {
     }, 1600)
   } catch {
     // No clipboard access: put the link in the address bar to copy by hand.
+    // A reload then restores the code in that link.
     history.replaceState(history.state, "", url)
+    sharedSource = url.hash ? editor.getValue() : null
   }
 })
 
@@ -552,8 +568,11 @@ async function run() {
   if (!compiler) return
   window.clearTimeout(debounceTimer)
   const token = (runToken += 1)
-  sharedRunPending = false
-  sharedNote.hidden = true
+  if (sharedRunPending) {
+    // Run is the consent for shared code; keep edits made before it.
+    clearSharedRunGate()
+    if (editor.getValue() !== sharedSource) persistEdits(editor.getValue())
+  }
 
   let result: PlaygroundTransform
   try {
