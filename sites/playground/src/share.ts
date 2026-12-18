@@ -92,17 +92,23 @@ export function loadDraft(exampleId: string, storage = defaultStorage()): string
   }
 }
 
-/** Saves edited code for an example, or clears the draft when it matches the original. */
+/**
+ * Saves edited code for an example, or clears the draft when it matches the
+ * original. Returns false when storage is unavailable or full.
+ */
 export function saveDraft(
   exampleId: string,
   source: string,
   exampleSource: string,
   storage = defaultStorage(),
-): void {
+): boolean {
+  if (!storage) return false
   try {
-    if (source === exampleSource) storage?.removeItem(DRAFT_KEY_PREFIX + exampleId)
-    else storage?.setItem(DRAFT_KEY_PREFIX + exampleId, source)
+    if (source === exampleSource) storage.removeItem(DRAFT_KEY_PREFIX + exampleId)
+    else storage.setItem(DRAFT_KEY_PREFIX + exampleId, source)
+    return true
   } catch {
-    // Quota exceeded or storage unavailable: the edits stay in the editor.
+    // Quota exceeded or storage blocked: the edits stay in the editor only.
+    return false
   }
 }
