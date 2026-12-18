@@ -99,3 +99,36 @@ test("outside press on blank page returns focus from the popover to its trigger"
   await expect(content).toBeHidden()
   await expect(trigger).toBeFocused()
 })
+
+test("popover applies an .open veto from its own open-change listener (#301)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const popover = document.createElement("naos-popover") as unknown as HTMLElement & {
+      open: boolean
+      veto: boolean
+    }
+    popover.id = "veto-popover"
+    popover.veto = true
+    popover.addEventListener("naos-open-change", (event) => {
+      if (popover.veto && (event as CustomEvent<{ open: boolean }>).detail.open)
+        popover.open = false
+    })
+    document.body.prepend(popover)
+  })
+  const popover = page.locator("#veto-popover")
+  const content = popover.locator("[part~='content']")
+  const trigger = popover.locator("[part~='trigger']")
+  const isOpen = () =>
+    popover.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  await trigger.click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+
+  await popover.evaluate((element) => {
+    ;(element as HTMLElement & { veto: boolean }).veto = false
+  })
+  await trigger.click()
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+})

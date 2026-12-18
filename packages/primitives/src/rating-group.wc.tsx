@@ -70,7 +70,11 @@ export function NaosRatingGroup({
         const parsed = Number(next)
         const max = host<NaosRatingGroupProps>().props.count ?? 5
         const nextValue = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, max) : 0
-        if (nextValue === current()) return
+        if (nextValue === current()) {
+          // A listener may write the value it was just told about, then submit.
+          host().flushSync()
+          return
+        }
         current.set(nextValue)
         scripted.set(true)
         try {

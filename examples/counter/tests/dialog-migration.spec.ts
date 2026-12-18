@@ -255,6 +255,41 @@ test("dialog .open follows the dialog and opens or closes it on writes (#301)", 
   expect(await dialog.locator("dialog").evaluate((native) => native.matches(":modal"))).toBe(false)
 })
 
+test("dialog applies an .open veto from its own open-change listener (#301)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog") as unknown as HTMLElement & {
+      open: boolean
+      veto: boolean
+    }
+    dialog.id = "veto-dialog"
+    dialog.veto = true
+    dialog.addEventListener("naos-open-change", (event) => {
+      if (dialog.veto && (event as CustomEvent<{ open: boolean }>).detail.open) dialog.open = false
+    })
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#veto-dialog")
+  const content = dialog.locator("[part~='content']")
+  const trigger = dialog.locator("[part~='trigger']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  await trigger.click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .not.toBe("hidden")
+
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { veto: boolean }).veto = false
+  })
+  await trigger.click()
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+})
+
 test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
   await page.goto("/")
   const changes = await page.evaluate(async () => {
