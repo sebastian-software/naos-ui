@@ -111,8 +111,9 @@ export type KernelSpec = {
   /** Whether the compiler found a declarative shadow root before construction. */
   usesDeclarativeRoot?: boolean
   /**
-   * `false` when the compiler proved that the component cannot read `host().id`,
-   * so connecting skips the root-local order lookup. Absent means "derive the id".
+   * `false` when the compiler proved that the component cannot read `host().id`.
+   * The id is derived lazily on its first read, so this is only a hint that
+   * older compiler output still emits.
    */
   hostId?: boolean
   defaults?: Record<string, unknown>
@@ -502,7 +503,6 @@ export function connect(kernel: Kernel): void {
   // Connects and disconnects alternate, so an odd count means connected.
   const connection = ++kernel.connection
   if (!kernel.mounted && kernel.domPrepared !== false) {
-    if (kernel.spec.hostId !== false) ensureHostId(kernel)
     if (kernel.spec.props) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
@@ -750,7 +750,10 @@ export function hostApi(kernel: Kernel): () => {
   flushSync(): void
 } {
   return () => ({
-    id: kernel.hostId,
+    // Deriving the id scans the host's root, so it runs only when read.
+    get id() {
+      return hostId(kernel)
+    },
     element: kernel.element,
     root: kernel.root,
     props: kernel.props,
@@ -925,7 +928,23 @@ export function setStyleProp(
   return next
 }
 
-/** Applies a dynamic JSX spread and removes values that disappeared since its last update. */
+/**
+ * Applies a dynamic JSX spread and removes values that disappeared since its last update.
+ *
+ * Spread objects often carry data from outside the component (server JSON, URL
+ * state), so keys are filtered before they reach the DOM:
+ *
+ * - `onX` keys with an uppercase letter after `on` become event listeners when
+ *   their value is a function; any other key starting with `on` is skipped, so
+ *   a string never becomes an inline event handler attribute (`onclick`).
+ * - `innerHTML`, `outerHTML` and `srcdoc`, and the prototype keys `__proto__`,
+ *   `constructor` and `prototype`, are skipped.
+ * - Every other key is written as an attribute. Only the live form state that
+ *   an attribute cannot reach (`value`, `checked`, `selected`,
+ *   `indeterminate`) is also assigned as a property.
+ *
+ * A skipped key logs one console warning per kind of key.
+ */
 export function applySpreadAttributes(
   target: StyleTarget,
   cache: SpreadAttributeCache,
@@ -934,6 +953,7 @@ export function applySpreadAttributes(
   const next = values ?? {}
   const seen = new Set<string>()
   for (const [name, value] of Object.entries(next)) {
+    if (isBlockedSpreadKey(name)) continue
     seen.add(name)
     applySpreadValue(target, cache, name, value)
   }
@@ -941,6 +961,70 @@ export function applySpreadAttributes(
     if (!seen.has(name)) removeSpreadValue(target, cache, name)
   }
   cache.names = seen
+}
+
+// Assigning these through a spread would parse markup or replace an object's
+// prototype; the attribute forms are either inert or (`srcdoc`) markup sinks.
+const blockedSpreadKeys = new Set([
+  "innerhtml",
+  "outerhtml",
+  "srcdoc",
+  "__proto__",
+  "constructor",
+  "prototype",
+])
+
+// Live state that the matching attribute stops controlling after user input
+// (`value`, `checked`, `selected`) or that has no attribute (`indeterminate`).
+// Every other spread key is attribute-only: assigning reflected properties such
+// as `title` or `href` would write `false` or `""` back into the attribute.
+const spreadFormProperties: ReadonlyMap<string, unknown> = new Map<string, unknown>([
+  ["value", ""],
+  ["checked", false],
+  ["selected", false],
+  ["indeterminate", false],
+])
+
+const spreadWarnings = new Set<string>()
+
+function isBlockedSpreadKey(name: string): boolean {
+  if (/^on[A-Z]/.test(name)) return false
+  const lower = name.toLowerCase()
+  if (lower.startsWith("on")) {
+    warnBlockedSpreadKey(
+      "handler",
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never set inline event handler attributes; pass a function as an onX key such as onClick.`,
+    )
+    return true
+  }
+  if (blockedSpreadKeys.has(lower)) {
+    warnBlockedSpreadKey(
+      lower,
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never write innerHTML, outerHTML, srcdoc, __proto__, constructor or prototype.`,
+    )
+    return true
+  }
+  return false
+}
+
+function warnBlockedSpreadKey(kind: string, message: string): void {
+  if (spreadWarnings.has(kind)) return
+  spreadWarnings.add(kind)
+  console.warn(message)
+}
+
+/** Resets module-scoped spread warning state for isolated tests. */
+export function resetSpreadWarningsForTesting(): void {
+  spreadWarnings.clear()
+}
+
+function writeSpreadFormProperty(target: StyleTarget, name: string, value: unknown): void {
+  if (!(name in target)) return
+  const next =
+    name === "value" ? (value == null || value === false ? "" : String(value)) : Boolean(value)
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
 }
 
 function applySpreadValue(
@@ -979,11 +1063,7 @@ function applySpreadValue(
         : String(value)
     target.setAttribute(attributeName, attributeValue)
   }
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = value == null ? "" : value
-    } catch {}
-  }
+  if (spreadFormProperties.has(name)) writeSpreadFormProperty(target, name, value)
 }
 
 function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, name: string): void {
@@ -1000,12 +1080,9 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
     return
   }
 
-  const attributeName = attributeNameFromSpreadKey(name)
-  target.removeAttribute(attributeName)
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = false
-    } catch {}
+  target.removeAttribute(attributeNameFromSpreadKey(name))
+  if (spreadFormProperties.has(name)) {
+    writeSpreadFormProperty(target, name, spreadFormProperties.get(name))
   }
 }
 
@@ -1681,6 +1758,18 @@ export function reportError(kernel: Kernel, error: unknown): void {
   setTimeout(() => {
     throw error
   }, 0)
+}
+
+/**
+ * Returns the instance id: the host's own `id` attribute, otherwise its tag name
+ * and its position among same-tag elements in its root. The position is read
+ * on the first read after the host connected and then kept, so server-rendered
+ * and hydrated instances agree. Before the first connection only the `id`
+ * attribute is known.
+ */
+function hostId(kernel: Kernel): string {
+  if (!kernel.hostId && kernel.connection > 0) ensureHostId(kernel)
+  return kernel.hostId || kernel.element.id
 }
 
 export function ensureHostId(kernel: Kernel): void {

@@ -1,0 +1,193 @@
+// @vitest-environment happy-dom
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+
+import { transformComponent } from "./index.js"
+
+// Compiles real components with the native compiler and runs them against the
+// runtime source: dynamic spreads with untrusted keys (#294) and removed keys
+// (#293), and template-backend output under a verifying Trusted Types policy
+// (#440).
+
+// happy-dom replaces the global URL, so resolve paths from the module path string.
+const sourceDirectory = dirname(fileURLToPath(import.meta.url))
+const runtimeInternalEntry = resolve(sourceDirectory, "../../runtime/src/internal.ts")
+const runtimeTemplateEntry = resolve(sourceDirectory, "../../runtime/src/template.ts")
+const packageJsonPath = resolve(sourceDirectory, "../package.json")
+
+const spreadSource = `
+import { state } from "@naos-ui/core"
+
+export function SpreadLink() {
+  const attrs = state<Record<string, unknown>>({ title: "Tip", href: "/docs", id: "docs" })
+  const field = state<Record<string, unknown>>({ value: "typed", placeholder: "Name" })
+
+  return (
+    <div>
+      <a class="link" {...attrs()}>link</a>
+      <input class="field" {...field()} />
+      <button class="clear" onClick={() => { attrs.set({}); field.set({}) }}>clear</button>
+      <button
+        class="inject"
+        onClick={() => attrs.set(JSON.parse(document.body.dataset.payload ?? "{}"))}
+      >
+        inject
+      </button>
+    </div>
+  )
+}
+`
+
+const templateSource = `
+import { state } from "@naos-ui/core"
+
+export function TemplateNote() {
+  const count = state(0)
+
+  return (
+    <section class="note" title="a\`b \${c} \\d">
+      <h2>Note</h2>
+      <button onClick={() => count.set(count() + 1)}>Count: {count()}</button>
+    </section>
+  )
+}
+`
+
+let directory = ""
+let spreadTag = ""
+let templateTag = ""
+let templateCode = ""
+type TemplateModule = {
+  configureTemplateHtmlPolicy(policy: { createHTML(source: string): unknown } | undefined): void
+  verifyTemplateHtml(html: string): string
+}
+let template: TemplateModule
+
+const fileUrl = (path: string) => pathToFileURL(path).href
+
+function compile(
+  name: string,
+  source: string,
+  domBackend?: "template",
+): { code: string; tagName: string } {
+  const result = transformComponent({
+    domBackend,
+    filename: join(sourceDirectory, `${name}.wc.tsx`),
+    packageJsonPath,
+    source,
+  })
+  const code = result.code.replaceAll(
+    '"@naos-ui/runtime/internal"',
+    JSON.stringify(fileUrl(runtimeInternalEntry)),
+  )
+  writeFileSync(join(directory, `${name}.gen.js`), code)
+  return { code: result.code, tagName: result.tagName }
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+beforeAll(async () => {
+  // Vite transforms modules inside the workspace (outside node_modules), so
+  // the generated modules go to the package's git-ignored build folder.
+  const buildDirectory = resolve(sourceDirectory, "../build")
+  mkdirSync(buildDirectory, { recursive: true })
+  directory = mkdtempSync(join(buildDirectory, "runtime-spread-template-"))
+  spreadTag = compile("spread-link", spreadSource).tagName
+  const note = compile("template-note", templateSource, "template")
+  templateTag = note.tagName
+  templateCode = note.code
+  template = (await import(/* @vite-ignore */ fileUrl(runtimeTemplateEntry))) as TemplateModule
+  await import(/* @vite-ignore */ fileUrl(join(directory, "spread-link.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "template-note.gen.js")))
+})
+
+afterAll(() => {
+  document.body.replaceChildren()
+  if (directory) rmSync(directory, { force: true, recursive: true })
+})
+
+beforeEach(() => {
+  document.body.replaceChildren()
+  delete document.body.dataset.payload
+})
+
+async function mount(tagName: string) {
+  const host = document.createElement(tagName)
+  document.body.append(host)
+  await tick()
+  const root = host.shadowRoot!
+  const click = async (selector: string) => {
+    root.querySelector<HTMLElement>(selector)!.click()
+    await tick()
+  }
+  return { host, root, click }
+}
+
+describe("dynamic spreads on the shared runtime", () => {
+  it("removes cleared keys instead of writing false into reflected attributes", async () => {
+    const view = await mount(spreadTag)
+    const link = view.root.querySelector<HTMLAnchorElement>(".link")!
+    const field = view.root.querySelector<HTMLInputElement>(".field")!
+    expect(link.getAttribute("title")).toBe("Tip")
+    expect(link.getAttribute("href")).toBe("/docs")
+    expect(link.id).toBe("docs")
+    expect(field.value).toBe("typed")
+
+    await view.click(".clear")
+    expect(link.hasAttribute("title")).toBe(false)
+    expect(link.hasAttribute("href")).toBe(false)
+    expect(link.hasAttribute("id")).toBe(false)
+    expect(field.hasAttribute("placeholder")).toBe(false)
+    expect(field.value).toBe("")
+  })
+
+  it("never turns untrusted spread keys into handlers, markup or prototypes", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    document.body.dataset.payload = JSON.stringify({
+      onclick: "window.__naosSpreadXss = true",
+      innerHTML: "<img class=injected src=x>",
+      __proto__: { polluted: true },
+      title: "kept",
+    })
+    const view = await mount(spreadTag)
+    const link = view.root.querySelector<HTMLAnchorElement>(".link")!
+    const prototype = Object.getPrototypeOf(link) as object
+
+    await view.click(".inject")
+    expect(link.getAttribute("title")).toBe("kept")
+    expect(link.hasAttribute("onclick")).toBe(false)
+    expect(link.querySelector(".injected")).toBeNull()
+    expect(link.textContent).toBe("link")
+    expect(Object.getPrototypeOf(link)).toBe(prototype)
+    link.click()
+    expect((window as unknown as { __naosSpreadXss?: boolean }).__naosSpreadXss).toBeUndefined()
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
+
+describe("template-backend output", () => {
+  it("passes its static HTML as a tagged template literal", () => {
+    expect(templateCode).toContain("__naosCreateTemplate`<section")
+    expect(templateCode).not.toContain("__naosCreateTemplate(")
+  })
+
+  it("initializes through a policy that accepts only the HTML Naos is creating", async () => {
+    const createHTML = vi.fn(template.verifyTemplateHtml)
+    template.configureTemplateHtmlPolicy({ createHTML })
+    try {
+      const view = await mount(templateTag)
+      const section = view.root.querySelector("section")!
+      expect(section.getAttribute("title")).toBe("a`b ${c} \\d")
+      expect(createHTML).toHaveBeenCalledOnce()
+      expect(createHTML.mock.calls[0]?.[0]).toContain('<section class="note"')
+      await view.click("button")
+      expect(view.root.querySelector("button")!.textContent).toBe("Count: 1")
+      expect(() => createHTML("<img src=x onerror=alert(1)>")).toThrow(TypeError)
+    } finally {
+      template.configureTemplateHtmlPolicy(undefined)
+    }
+  })
+})
