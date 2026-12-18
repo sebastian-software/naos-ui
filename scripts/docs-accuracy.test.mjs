@@ -96,7 +96,15 @@ test("README package list and layer diagram match the release set", () => {
     }
     const row = line.match(/^ {2}(\S+) +\S/)
     if (row) {
+      assert.ok(!listedLayers.has(row[1]), `README lists ${row[1]} more than once`)
       listedLayers.set(row[1], currentLayer)
+    }
+  }
+  // Every classifiable row, including `@naos-ui/compiler-*`, must sit in its layer.
+  for (const [name, layer] of listedLayers) {
+    const expected = classifyPackageName(name)
+    if (expected) {
+      assert.equal(layer, expected, `README lists ${name} under the wrong layer`)
     }
   }
   for (const { name } of javaScriptPackages) {
@@ -127,8 +135,10 @@ test("README package list and layer diagram match the release set", () => {
 test("docs site package reference lists every published JavaScript package", () => {
   const reference = read("sites/docs/app/routes/reference/packages.mdx")
 
+  // Only the JavaScript Packages table counts; cells may be padded for alignment.
+  const table = sectionBetween(reference, "## JavaScript Packages", "## Stability Tiers")
   const firstCells = new Set(
-    [...reference.matchAll(/^\| `([^`]+)` \|/gm)].map(([, packageName]) => packageName),
+    [...table.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map(([, packageName]) => packageName),
   )
   for (const { name } of javaScriptPackages) {
     assert.ok(firstCells.has(name), `packages.mdx is missing a row for ${name}`)

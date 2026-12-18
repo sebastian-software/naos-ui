@@ -46,11 +46,14 @@ accepted and rejected syntax.
 Naos derives every Custom Element tag from the nearest `package.json` that has
 a `name`, plus the component's export name (ADR 0022). The prefix is
 `naos.tagPrefix` when set, otherwise the package name with the leading `@`
-dropped, a hyphen inserted at each lower-to-upper-case boundary, separators
+dropped, a hyphen inserted where a lowercase letter or digit meets an uppercase
+letter, separators
 turned into single hyphens, and the result lowercased (`@acme/widgets` becomes
 `acme-widgets`, `@Acme/designSystem` becomes `acme-design-system`).
 `package.json` files without a `name` are skipped, so a nested
-`{ "type": "module" }` manifest never sets the prefix. The export
+`{ "type": "module" }` manifest never sets the prefix. API callers can pass
+`packageJsonPath` to `transformComponent()` or `renderDeclarativeShadowDom()`
+to use a specific `package.json` instead of the nearest one. The export
 name is kebab-cased and appended, and a leading copy of the prefix is not
 repeated: with prefix `acme`, both `Button` and `AcmeButton` become
 `<acme-button>`. File names and package versions never change a tag.
