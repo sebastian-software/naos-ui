@@ -211,7 +211,11 @@ export function containerDriver(
       const top = targetOffsetForIndex(index, align)
       return top === null ? null : top - containerOffset
     },
-    onLayoutChanged: () => syncRange(true, true),
+    // Moves outside the window can change spacers without moving the window.
+    onLayoutChanged: () => {
+      lastLeading = NaN
+      syncRange(true, true)
+    },
   })
 
   function handleScroll(): void {

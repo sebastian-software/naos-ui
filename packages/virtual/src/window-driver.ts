@@ -146,7 +146,8 @@ export function windowDriver(
     else if (itemEnd > currentY + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    return Math.max(0, target)
+    // Clamp to the document so a finished smooth scroll matches the recorded target.
+    return Math.max(0, Math.min((docEl?.scrollHeight ?? Infinity) - viewportSize, target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined =
@@ -165,7 +166,11 @@ export function windowDriver(
         const top = targetOffsetForIndex(index, align)
         return top === null ? null : top - containerOffset
       },
-      onLayoutChanged: () => syncRange(true, true),
+      // Moves outside the window can change spacers without moving the window.
+      onLayoutChanged: () => {
+        lastLeading = NaN
+        syncRange(true, true)
+      },
     })
 
   function handleScroll(): void {

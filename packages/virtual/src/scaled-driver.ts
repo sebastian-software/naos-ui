@@ -118,18 +118,19 @@ export function scaledContainerDriver(
   }
 
   function logicalToDom(logicalScrollPos: number): number {
+    // Unscaled is 1:1, including offsets above the list or past its end;
+    // callers clamp to the scroller's range.
+    if (!isScaled()) return logicalScrollPos
     const clampedLogical = Math.max(0, logicalScrollPos)
     const domMax = maxDomScroll()
-    // Unscaled on the document, content above and after the list stays reachable.
-    if (!isScaled()) return isRoot ? logicalScrollPos : Math.min(domMax, clampedLogical)
     const logicalMax = maxLogicalScroll()
     if (logicalMax <= 0 || domMax <= 0) return 0
     return Math.max(0, Math.min(domMax, (clampedLogical / logicalMax) * domMax))
   }
 
-  /** Logical scroll offset; negative on the unscaled document while the list is below the viewport top. */
+  /** Logical scroll offset; while unscaled, negative when the list starts below the viewport top. */
   function logicalScroll(): number {
-    return isRoot && !isScaled()
+    return !isScaled()
       ? (scrollOverride ?? getScroll()) - containerOffset
       : domToLogical(currentDomContentScroll())
   }
@@ -267,9 +268,14 @@ export function scaledContainerDriver(
     else if (itemEnd > currentLogical + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    // Unscaled on the document, the target may lie above the list or past its end;
-    // the document clamp applies when it is converted.
-    return isRoot && !isScaled() ? target : Math.max(0, Math.min(maxLogicalScroll(), target))
+    // Unscaled, the target may lie above the list or past its end; `targetScroll`
+    // clamps it to the scroller.
+    return !isScaled() ? target : Math.max(0, Math.min(maxLogicalScroll(), target))
+  }
+
+  /** Scroller position for a logical target, clamped to what the scroller can reach. */
+  function targetScroll(targetLogical: number): number {
+    return Math.max(0, Math.min(maxScroll(isRoot), logicalToDom(targetLogical) + containerOffset))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
@@ -292,8 +298,18 @@ export function scaledContainerDriver(
     getViewportSize: () => viewportSize,
     isAnchorEnd: () => anchor === "end",
     isPinnedToEnd: () => pinnedToEnd,
-    targetOffsetForIndex: (index, align) => targetLogicalOffsetForIndex(index, align),
-    onLayoutChanged: () => syncRange(true, true),
+    // The reachable destination, so a finished smooth scroll matches it.
+    targetOffsetForIndex(index, align) {
+      const target = targetLogicalOffsetForIndex(index, align)
+      if (target === null) return null
+      const next = targetScroll(target) - containerOffset
+      return isScaled() ? domToLogical(next) : next
+    },
+    // Moves outside the window can change spacers without moving the window.
+    onLayoutChanged: () => {
+      lastLeading = NaN
+      syncRange(true, true)
+    },
   })
 
   function handleScroll(): void {
@@ -366,10 +382,7 @@ export function scaledContainerDriver(
     const align = scrollOptions?.align ?? "nearest"
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
     if (targetLogical === null) return
-    const next = Math.max(
-      0,
-      Math.min(maxScroll(isRoot), logicalToDom(targetLogical) + containerOffset),
-    )
+    const next = targetScroll(targetLogical)
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =

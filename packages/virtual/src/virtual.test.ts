@@ -876,6 +876,35 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
     }
   })
 
+  it("re-renders when a persisted row moves outside the window (#346)", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(36)
+      layout.setLength(100)
+      const scroller = createFakeElement("ul", { clientHeight: 320 })
+      const onRange = vi.fn()
+      const driver = containerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange,
+      })
+      const pinned = createFakeElement("li")
+      driver.observeRow(pinned as unknown as Element, 50)
+      ro.measure([[pinned, 150]])
+      await Promise.resolve()
+      onRange.mockClear()
+
+      // The window, total and leading offset stay the same; the spacers don't.
+      driver.observeRow(pinned as unknown as Element, 80)
+      await Promise.resolve()
+      expect(onRange).toHaveBeenCalledTimes(1)
+      expect(layout.offset(80)).toBe(80 * 36)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
   it("keeps measured sizes on their rows across a shifted prepend (#346)", () => {
     const ro = installFakeResizeObserver()
     try {
@@ -1006,6 +1035,74 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
         await Promise.resolve()
         await Promise.resolve()
         expect(html.scrollTop).toBe(0)
+        driver.destroy()
+      }
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("tracks positions above a list below a header inside an element scroller (#342)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      for (const create of [containerDriver, scaledContainerDriver]) {
+        const scroller = createFakeElement("div", { clientHeight: 600 })
+        Object.assign(scroller, { scrollHeight: 1200 + 100 * 36 })
+        // A 1,200px header sits above the list inside the scroller.
+        const list = createFakeElement("ul")
+        list.getBoundingClientRect = () => ({ top: 1200 - scroller.scrollTop }) as DOMRect
+        const layout = measuredLayout(36)
+        layout.setLength(100)
+        const driver = create(list as unknown as HTMLElement, {
+          layout,
+          scroller: scroller as unknown as HTMLElement,
+          onRange: () => {},
+        })
+        const first = createFakeElement("li")
+        driver.observeRow(first as unknown as Element, 0)
+
+        driver.scrollToIndex(7, { align: "center" })
+        expect(scroller.scrollTop).toBe(1200 + 7 * 36 - (600 - 36) / 2)
+        scroller.dispatch("scroll")
+        scroller.scrollTop = 0
+        scroller.dispatch("scroll")
+        ro.measure([[first, 136]])
+        expect(scroller.scrollTop).toBe(0)
+        driver.destroy()
+      }
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("re-aligns after a smooth scroll that ended at a clamped target (#342)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      Object.assign(html, { ownerDocument: doc, scrollHeight: 6000 })
+      html.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+      const list = createFakeElement("ul")
+      list.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+
+      for (const create of [containerDriver, scaledContainerDriver]) {
+        html.scrollTop = 0
+        const layout = measuredLayout(36)
+        layout.setLength(100)
+        const driver = create(list as unknown as HTMLElement, {
+          layout,
+          scroller: html as unknown as HTMLElement,
+          onRange: () => {},
+        })
+        const first = createFakeElement("li")
+        driver.observeRow(first as unknown as Element, 0)
+
+        // Centering row 7 asks for -30px, so the smooth scroll ends at 0.
+        driver.scrollToIndex(7, { align: "center", behavior: "smooth" })
+        win.dispatch("scrollend")
+        ro.measure([[first, 136]])
+        expect(html.scrollTop).toBe(100 + 7 * 36 - (600 - 36) / 2)
         driver.destroy()
       }
     } finally {
