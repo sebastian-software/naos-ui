@@ -26,12 +26,16 @@ export function SpreadLink() {
   const box = state<Record<string, unknown>>({ value: "yes", checked: true })
   const option = state<Record<string, unknown>>({ value: "custom" })
   const select = state<Record<string, unknown>>({ selectedIndex: 1 })
+  const probe = state<Record<string, unknown>>({ items: ["a", "b"], title: "Probe" })
+  const amount = state<Record<string, unknown>>({ valueAsNumber: 42 })
 
   return (
     <div>
       <a class="link" {...attrs()}>link</a>
       <input class="field" {...field()} />
       <input class="box" type="checkbox" {...box()} />
+      <input class="amount" type="number" {...amount()} />
+      <x-spread-probe class="probe" {...probe()} />
       <select class="pick" {...select()}>
         <option class="first" {...option()}>Label</option>
         <option>Second</option>
@@ -43,6 +47,7 @@ export function SpreadLink() {
           field.set({})
           box.set({})
           option.set({})
+          probe.set({})
         }}
       >
         clear
@@ -106,7 +111,14 @@ function compile(
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
+// A plain custom element with its own rich property, standing in for any
+// third-party element a spread targets.
+class SpreadProbe extends HTMLElement {
+  items: unknown = "unset"
+}
+
 beforeAll(async () => {
+  customElements.define("x-spread-probe", SpreadProbe)
   // Vite transforms modules inside the workspace (outside node_modules), so
   // the generated modules go to the package's git-ignored build folder.
   const buildDirectory = resolve(sourceDirectory, "../build")
@@ -160,6 +172,11 @@ describe("dynamic spreads on the shared runtime", () => {
     expect(first.value).toBe("custom")
     // Live state without an attribute still reaches the element.
     expect(pick.selectedIndex).toBe(1)
+    expect(view.root.querySelector<HTMLInputElement>(".amount")!.value).toBe("42")
+    const probe = view.root.querySelector<SpreadProbe>(".probe")!
+    // A custom element's own property gets the raw value; `title` stays an attribute.
+    expect(probe.items).toEqual(["a", "b"])
+    expect(probe.getAttribute("title")).toBe("Probe")
 
     await view.click(".clear")
     expect(box.checked).toBe(false)
@@ -168,6 +185,9 @@ describe("dynamic spreads on the shared runtime", () => {
     expect(box.value).toBe("on")
     expect(first.hasAttribute("value")).toBe(false)
     expect(first.value).toBe("Label")
+    expect(probe.items).toBeUndefined()
+    expect(probe.hasAttribute("items")).toBe(false)
+    expect(probe.hasAttribute("title")).toBe(false)
     expect(link.hasAttribute("title")).toBe(false)
     expect(link.hasAttribute("href")).toBe(false)
     expect(link.hasAttribute("id")).toBe(false)
