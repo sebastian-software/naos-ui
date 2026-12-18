@@ -132,6 +132,13 @@ function generateInitialIssues(): RelayIssue[] {
 let serverIssues: readonly RelayIssue[] = generateInitialIssues()
 let nextIssueNumber = TOTAL_INITIAL_ISSUES + 1
 let pendingWrites = 0
+// Status writes are ordered by when they started, like a versioned backend:
+// an older write that lands after a newer one for the same issue is ignored.
+let statusWriteSequence = 0
+const committedStatusWrite = new Map<string, number>()
+// Issues whose create request is still in flight. A status change on such an
+// issue waits for the create, as a client would queue it behind the create.
+const pendingCreates = new Map<string, Promise<void>>()
 
 function delay(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve()
@@ -210,15 +217,25 @@ function applyIssuePatch(
 
 export async function updateRelayIssueStatus(id: string, status: IssueStatus): Promise<RelayIssue> {
   const { latencyMs, simulateError } = getXraySnapshot()
+  const sequence = (statusWriteSequence += 1)
   let updatedItem: RelayIssue | undefined
 
   await runRelayWrite(() =>
     relayIssuesResource.mutate?.(
       async () => {
+        await pendingCreates.get(id)
         await delay(latencyMs)
         if (simulateError) {
           throw new Error(`503 Service Unavailable — rolled back status change on ${id}`)
         }
+        if (!serverIssues.some((item) => item.id === id)) {
+          throw new Error(`Issue ${id} not found`)
+        }
+        if ((committedStatusWrite.get(id) ?? 0) > sequence) {
+          // A newer status change for this issue already landed.
+          return serverIssues
+        }
+        committedStatusWrite.set(id, sequence)
         serverIssues = applyIssuePatch(serverIssues, id, (item) => {
           updatedItem = { ...item, status, updatedAt: "just now" }
           return updatedItem
@@ -297,23 +314,35 @@ export async function createRelayIssue(input: {
     comments: [],
   }
 
-  await runRelayWrite(() =>
-    relayIssuesResource.mutate?.(
-      async () => {
-        await delay(latencyMs)
-        if (simulateError) {
-          throw new Error(`503 Service Unavailable — could not create ${newIssue.id}`)
-        }
-        serverIssues = [newIssue, ...serverIssues]
-        return serverIssues
-      },
-      {
-        optimisticData: (current) => [newIssue, ...(current ?? serverIssues)],
-        rollbackOnError: true,
-        revalidate: false,
-      },
-    ),
+  let created = () => {}
+  pendingCreates.set(
+    newIssue.id,
+    new Promise((resolve) => {
+      created = resolve
+    }),
   )
+  try {
+    await runRelayWrite(() =>
+      relayIssuesResource.mutate?.(
+        async () => {
+          await delay(latencyMs)
+          if (simulateError) {
+            throw new Error(`503 Service Unavailable — could not create ${newIssue.id}`)
+          }
+          serverIssues = [newIssue, ...serverIssues]
+          return serverIssues
+        },
+        {
+          optimisticData: (current) => [newIssue, ...(current ?? serverIssues)],
+          rollbackOnError: true,
+          revalidate: false,
+        },
+      ),
+    )
+  } finally {
+    pendingCreates.delete(newIssue.id)
+    created()
+  }
 
   return newIssue
 }
