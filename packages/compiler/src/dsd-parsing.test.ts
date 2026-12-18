@@ -214,7 +214,6 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     }).html
 
   it.each([
-    "<math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>",
     "<math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>",
     "<math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>",
     "<table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>",
@@ -235,6 +234,11 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     "<math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>",
     "<svg><div><select><desc><style>{label}</style></desc></select></div></svg>",
     "<svg><math><div /></math><select><desc><style>{label}</style></desc></select></svg>",
+    // Parsers that match these names regardless of namespace when resetting
+    // the insertion mode could switch into their mode.
+    "<math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>",
+    "<div><svg><colgroup><desc><template /></desc></colgroup></svg><style>{label}</style></div>",
+    "<div><svg><select><desc><template /></desc></select></svg><style>{label}</style></div>",
   ])("rejects %s", (markup) => {
     expect(() => renderProbe(markup, "<option>x</option>")).toThrow()
   })

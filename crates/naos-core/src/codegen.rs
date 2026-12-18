@@ -5184,12 +5184,13 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 element.span,
             ));
         }
-        if lower_tag_name == "select" && (parent_svg || self.in_math) {
-            // SVG and MathML have no <select>, but parsers that match it by
-            // name alone (e.g. when resetting the insertion mode after a
-            // nested <template>) can stay in select mode past its end.
+        if (parent_svg || self.in_math) && is_insertion_mode_reset_name(&lower_tag_name) {
+            // SVG and MathML have no such elements, but parsers that match
+            // them by name alone when resetting the insertion mode (parse5,
+            // after a nested <template>) can switch to their mode and parse
+            // later raw text as markup.
             return Err(unsupported_at(
-                "<select> cannot be prerendered inside <svg> or <math>.",
+                format!("<{tag_name}> cannot be prerendered inside <svg> or <math>."),
                 element.span,
             ));
         }
@@ -7140,6 +7141,29 @@ fn breaks_out_of_foreign_content(lower_tag_name: &str, element: &TemplateElement
         }),
         _ => false,
     }
+}
+
+/// HTML element names the parser's "reset the insertion mode appropriately"
+/// algorithm switches on.
+fn is_insertion_mode_reset_name(lower_tag_name: &str) -> bool {
+    matches!(
+        lower_tag_name,
+        "select"
+            | "td"
+            | "th"
+            | "tr"
+            | "tbody"
+            | "thead"
+            | "tfoot"
+            | "caption"
+            | "colgroup"
+            | "table"
+            | "template"
+            | "head"
+            | "body"
+            | "frameset"
+            | "html"
+    )
 }
 
 /// Inside a `<template>`, a `<col>` switches the parser to the "in column

@@ -613,7 +613,6 @@ fn text_only_content_anywhere_under_math_should_stay_escaped() {
               <math><annotation-xml encoding="text/html"><style>{label}</style></annotation-xml></math>
               <math><mi><span><style>{label}</style></span></mi></math>
               <math><mi><mglyph><style>{label}</style></mglyph></mi></math>
-              <math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>
               <math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>
               <math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>
               <table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>
@@ -625,7 +624,7 @@ fn text_only_content_anywhere_under_math_should_stay_escaped() {
     let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
     assert_eq!(
         html.matches(">&lt;b&gt;hello&lt;/b&gt;</style>").count(),
-        9,
+        8,
         "{html}"
     );
     // Outside <math> the <style> keeps its raw text.
@@ -825,6 +824,10 @@ fn select_inside_foreign_content_should_be_rejected() {
         "<svg><select><desc><style>{label}</style></desc></select></svg>",
         "<div><svg><select><desc><template /></desc></select></svg><style>{label}</style></div>",
         "<math><mi><select><option>{label}</option></select></mi></math>",
+        "<div><svg><colgroup><desc><template /></desc></colgroup></svg><style>{label}</style></div>",
+        "<div><svg><frameset><desc><template /></desc></frameset></svg><style>{label}</style></div>",
+        "<svg><td><desc><style>{label}</style></desc></td></svg>",
+        "<math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>",
     ] {
         let source = format!(
             r#"
@@ -838,7 +841,7 @@ fn select_inside_foreign_content_should_be_rejected() {
             .map(|error| error.to_string())
             .unwrap_or_default();
         assert!(
-            error.contains("<select> cannot be prerendered inside <svg> or <math>"),
+            error.contains("cannot be prerendered inside <svg> or <math>"),
             "{markup}: {error}"
         );
     }
