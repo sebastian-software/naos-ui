@@ -4998,11 +4998,14 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// `<span>` marker would break out of the `<svg>`.
     svg_children: bool,
     /// Whether an ancestor is `<math>`. The client builds no MathML, but the
-    /// parser does, so text-only content is always entity-escaped there.
+    /// parser does, and which parts of the subtree it reads as MathML depends
+    /// on integration points, ignored start tags and implicitly closed
+    /// elements. Text-only content is always entity-escaped there, which is
+    /// safe in every parsing context.
     in_math: bool,
-    /// Whether the parent is a MathML text integration point, where
-    /// `<mglyph>` and `<malignmark>` stay MathML.
-    in_mathml_text_integration: bool,
+    /// Whether an ancestor is `<svg>` or `<math>`. Foreign content can pop
+    /// elements the serializer still considers open.
+    in_foreign: bool,
     /// Whether an ancestor is `<select>`, where the parser drops most start
     /// tags, including raw-text elements other than `<script>`. A nested
     /// `<template>` resets it.
@@ -5022,7 +5025,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_text_index: 0,
             svg_children: false,
             in_math: false,
-            in_mathml_text_integration: false,
+            in_foreign: false,
             in_select: false,
         })
     }
@@ -5141,20 +5144,18 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 element.span,
             ));
         }
-        if self.in_mathml_text_integration
-            && !is_svg_element
-            && is_ignored_in_body_start_tag(&tag_name)
-        {
-            // The parser drops this start tag here, so its children would
-            // land in the MathML text integration point itself, where
-            // <mglyph> and <malignmark> stay MathML and raw text inside them
-            // would be parsed as markup.
-            return Err(unsupported_at(
-                format!(
-                    "<{tag_name}> cannot be prerendered inside a MathML text element: the parser ignores it there."
-                ),
-                element.span,
-            ));
+        let lower_tag_name = tag_name.to_ascii_lowercase();
+        if lower_tag_name == "template" {
+            if self.in_foreign {
+                // A <template> parsed as foreign content can be popped by the
+                // parser, and its end tag would then close an outer HTML
+                // <template> early.
+                return Err(unsupported_at(
+                    "<template> cannot be prerendered inside <svg> or <math>.",
+                    element.span,
+                ));
+            }
+            validate_template_column_children(element)?;
         }
         if !is_svg_element && is_void_html_element(&tag_name) {
             // Void elements have no end tag and cannot hold children: the
@@ -5180,28 +5181,18 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             ));
         }
         let parent_math = self.in_math;
-        let parent_mathml_text_integration = self.in_mathml_text_integration;
+        let parent_foreign = self.in_foreign;
         let parent_select = self.in_select;
-        let lower_tag_name = tag_name.to_ascii_lowercase();
-        // A MathML text integration point parses its children as HTML,
-        // except <mglyph> and <malignmark>, which stay MathML.
-        let is_mathml_element = parent_math
-            || (parent_mathml_text_integration
-                && matches!(lower_tag_name.as_str(), "mglyph" | "malignmark"));
-        let encoding = self.serialized_attribute_value(element, "encoding");
         // The parser matches these names case-insensitively, so the
         // namespace tracking does too.
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
-        self.in_math = lower_tag_name == "math"
-            || (is_mathml_element
-                && !is_mathml_html_integration_point(&lower_tag_name, encoding.as_deref()));
-        self.in_mathml_text_integration =
-            is_mathml_element && is_mathml_text_integration_point(&lower_tag_name);
-        // A nested HTML <template> has its own parsing context, so the
-        // <select> restrictions do not reach into its contents.
-        let is_html_element = !is_svg_element && !is_mathml_element;
-        self.in_select = if is_html_element && lower_tag_name == "template" {
+        self.in_math = parent_math || lower_tag_name == "math";
+        self.in_foreign = parent_foreign || self.in_math || is_svg_root(&tag_name);
+        // A nested <template> (always HTML here, see above) has its own
+        // parsing context, so the <select> restrictions do not reach into
+        // its contents.
+        self.in_select = if lower_tag_name == "template" {
             false
         } else {
             parent_select || (!is_svg_element && lower_tag_name == "select")
@@ -5209,39 +5200,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
-        self.in_mathml_text_integration = parent_mathml_text_integration;
+        self.in_foreign = parent_foreign;
         self.in_select = parent_select;
         output.push_str(&rendered?);
         write!(output, "</{tag_name}>").map_err(format_error)?;
         Ok(output)
-    }
-
-    /// The value the serializer writes for an attribute, as the parser will
-    /// see it (attribute names are case-insensitive, the first one wins).
-    fn serialized_attribute_value(&self, element: &TemplateElement, name: &str) -> Option<String> {
-        element.attributes.iter().find_map(|attribute| {
-            let TemplateAttribute::Named {
-                name: attribute_name,
-                value,
-            } = attribute
-            else {
-                return None;
-            };
-            if !attribute_name.eq_ignore_ascii_case(name) {
-                return None;
-            }
-            match value {
-                AttributeValue::Static(value) => Some(value.clone()),
-                AttributeValue::Boolean => Some(String::new()),
-                AttributeValue::Expression(expression) => {
-                    match evaluate_expression(expression, &self.context)? {
-                        StaticValue::Null | StaticValue::Bool(false) => None,
-                        value => Some(value.to_text()),
-                    }
-                }
-                AttributeValue::Element(_) | AttributeValue::EventHandler(_) => None,
-            }
-        })
     }
 
     fn render_element_children(
@@ -7119,43 +7082,36 @@ fn is_svg_root(tag_name: &str) -> bool {
     tag_name.eq_ignore_ascii_case("svg")
 }
 
-/// Whether a MathML element is a text integration point, whose children are
-/// parsed as HTML except `<mglyph>` and `<malignmark>`.
-fn is_mathml_text_integration_point(lower_tag_name: &str) -> bool {
-    matches!(lower_tag_name, "mi" | "mo" | "mn" | "ms" | "mtext")
-}
-
-/// Whether the children of a MathML element are parsed as HTML: the MathML
-/// text integration points, and `<annotation-xml>` with an HTML encoding.
-fn is_mathml_html_integration_point(lower_tag_name: &str, encoding: Option<&str>) -> bool {
-    is_mathml_text_integration_point(lower_tag_name)
-        || (lower_tag_name == "annotation-xml"
-            && encoding.is_some_and(|encoding| {
-                encoding.eq_ignore_ascii_case("text/html")
-                    || encoding.eq_ignore_ascii_case("application/xhtml+xml")
-            }))
-}
-
-/// Whether the HTML parser ignores this start tag in the "in body" insertion
-/// mode, which applies to the children of a MathML text integration point.
-fn is_ignored_in_body_start_tag(tag_name: &str) -> bool {
-    matches!(
-        tag_name.to_ascii_lowercase().as_str(),
-        "html"
-            | "head"
-            | "body"
-            | "frameset"
-            | "frame"
-            | "caption"
-            | "col"
-            | "colgroup"
-            | "tbody"
-            | "thead"
-            | "tfoot"
-            | "tr"
-            | "td"
-            | "th"
-    )
+/// Inside a `<template>`, a `<col>` switches the parser to the "in column
+/// group" insertion mode, which drops every later start tag other than
+/// `<col>` and `<template>`: a dropped `<style>` would leave its raw text to
+/// be parsed as markup.
+fn validate_template_column_children(element: &TemplateElement) -> CompilerResult<()> {
+    let mut after_column = false;
+    for child in &element.children {
+        let allowed = match child {
+            TemplateChild::Element(child) => {
+                let is_column = child.tag_name.eq_ignore_ascii_case("col");
+                if is_column {
+                    after_column = true;
+                }
+                is_column || child.tag_name.eq_ignore_ascii_case("template")
+            }
+            TemplateChild::Text(text) => jsx_text_literal(text).is_none_or(|text| {
+                text.chars()
+                    .all(|character| character.is_ascii_whitespace())
+            }),
+            TemplateChild::Expression(expression) => expression.trim().is_empty(),
+            TemplateChild::List(_) => false,
+        };
+        if after_column && !allowed {
+            return Err(unsupported_at(
+                "A <template> that holds <col> can only hold <col> and <template> after it.",
+                element.span,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Whether the children of an SVG element are parsed as HTML. These are the

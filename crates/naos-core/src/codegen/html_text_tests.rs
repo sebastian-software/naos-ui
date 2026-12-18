@@ -522,26 +522,6 @@ fn dsd_raw_text_inside_select_should_be_rejected() {
 }
 
 #[test]
-fn mathml_html_integration_points_should_keep_raw_css() {
-    let source = r#"
-        export function A({ css = "" }: { css?: string } = {}) {
-          return (
-            <math>
-              <mtext><style>{css}</style></mtext>
-              <annotation-xml encoding="text/html"><style>{css}</style></annotation-xml>
-              <mrow><style>{css}</style></mrow>
-            </math>
-          );
-        }
-    "#;
-    let html = render(source, Some(r#"{"css":"p > b {}"}"#)).template_html;
-    // Inside the integration points <style> is HTML raw text.
-    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
-    // Elsewhere in <math> it is foreign content and stays escaped.
-    assert_eq!(html.matches(">p &gt; b {}</style>").count(), 1, "{html}");
-}
-
-#[test]
 fn mixed_case_svg_should_match_between_server_and_client() {
     let source = r#"
         export function A({ label = "Hi" }: { label?: string } = {}) {
@@ -568,49 +548,6 @@ fn mixed_case_svg_should_match_between_server_and_client() {
 }
 
 #[test]
-fn mathml_glyphs_in_text_integration_points_should_stay_escaped() {
-    // <mglyph> and <malignmark> stay MathML inside <mi>, so <style> under
-    // them is foreign content and its text must stay escaped.
-    let source = r#"
-        export function A({ label = "" }: { label?: string } = {}) {
-          return (
-            <math>
-              <mi><mglyph><style>{label}</style></mglyph></mi>
-              <mo><malignmark><style>{label}</style></malignmark></mo>
-              <mi><span><style>{label}</style></span></mi>
-            </math>
-          );
-        }
-    "#;
-    let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
-    assert_eq!(
-        html.matches(">&lt;b&gt;hello&lt;/b&gt;</style>").count(),
-        2,
-        "{html}"
-    );
-    // Under an HTML element inside <mi> it is HTML raw text again.
-    assert_eq!(html.matches("><b>hello</b></style>").count(), 1, "{html}");
-}
-
-#[test]
-fn annotation_xml_encoding_should_use_the_serialized_attribute() {
-    let source = r#"
-        export function A({ css = "" }: { css?: string } = {}) {
-          return (
-            <math>
-              <annotation-xml encoding={"text/html"}><style>{css}</style></annotation-xml>
-              <annotation-xml ENCODING="Text/HTML"><style>{css}</style></annotation-xml>
-              <annotation-xml encoding={null}><style>{css}</style></annotation-xml>
-            </math>
-          );
-        }
-    "#;
-    let html = render(source, Some(r#"{"css":"p > b {}"}"#)).template_html;
-    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
-    assert_eq!(html.matches(">p &gt; b {}</style>").count(), 1, "{html}");
-}
-
-#[test]
 fn dsd_text_only_elements_other_than_script_inside_select_should_be_rejected() {
     for element in [
         "<title>{label}</title>",
@@ -630,65 +567,6 @@ fn dsd_text_only_elements_other_than_script_inside_select_should_be_rejected() {
             .unwrap_or_default();
         assert!(error.contains("inside <select>"), "{element}: {error}");
     }
-}
-
-#[test]
-fn start_tags_ignored_inside_mathml_text_integration_points_should_be_rejected() {
-    // The parser ignores these start tags inside <mi>, so a following
-    // <mglyph> would stay MathML and raw text under it would become markup.
-    for tag in [
-        "head", "html", "body", "frameset", "caption", "colgroup", "tbody", "thead", "tfoot", "tr",
-        "td", "th", "hEAD",
-    ] {
-        let source = format!(
-            r#"
-            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
-              return <math><mi><{tag}><mglyph><style>{{label}}</style></mglyph></{tag}></mi></math>;
-            }}
-        "#
-        );
-        let error = render_declarative_shadow_dom_module(
-            &source,
-            "a.wc.tsx",
-            &package(),
-            Some(r#"{"label":"<b>hello</b>"}"#),
-        )
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
-        assert!(error.contains("MathML text element"), "{tag}: {error}");
-    }
-
-    // Void ones are dropped too.
-    for tag in ["col", "frame"] {
-        let source = format!(
-            r#"
-            export function A() {{
-              return <math><mo><{tag} /></mo></math>;
-            }}
-        "#
-        );
-        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
-        assert!(error.contains("MathML text element"), "{tag}: {error}");
-    }
-
-    // Below an HTML element they no longer reach the integration point, and
-    // inside an HTML integration point <mglyph> is HTML.
-    let source = r#"
-        export function A({ label = "" }: { label?: string } = {}) {
-          return (
-            <math>
-              <mi><span><tbody><style>{label}</style></tbody></span></mi>
-              <annotation-xml encoding="text/html"><head><style>{label}</style></head></annotation-xml>
-            </math>
-          );
-        }
-    "#;
-    let html = render(source, Some(r#"{"label":"p > b {}"}"#)).template_html;
-    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
 }
 
 #[test]
@@ -718,4 +596,108 @@ fn text_only_elements_in_a_template_inside_select_should_render() {
         .map(|error| error.to_string())
         .unwrap_or_default();
     assert!(error.contains("inside <select>"), "{error}");
+}
+
+#[test]
+fn text_only_content_anywhere_under_math_should_stay_escaped() {
+    // Which parts of a <math> subtree the parser reads as MathML depends on
+    // integration points, ignored start tags (<head>, <image>, <form> in a
+    // table), implicitly closed elements (<hr> closing <p>) and <svg> staying
+    // MathML. Raw text there could become markup, so it is always escaped.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <div>
+              <math><mrow><style>{label}</style></mrow></math>
+              <math><mtext><style>{label}</style></mtext></math>
+              <math><annotation-xml encoding="text/html"><style>{label}</style></annotation-xml></math>
+              <math><mi><span><style>{label}</style></span></mi></math>
+              <math><mi><mglyph><style>{label}</style></mglyph></mi></math>
+              <math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>
+              <math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>
+              <math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>
+              <table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>
+              <math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>
+              <style>{label}</style>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
+    assert_eq!(
+        html.matches(">&lt;b&gt;hello&lt;/b&gt;</style>").count(),
+        10,
+        "{html}"
+    );
+    // Outside <math> the <style> keeps its raw text.
+    assert_eq!(html.matches("><b>hello</b></style>").count(), 1, "{html}");
+}
+
+#[test]
+fn template_inside_foreign_content_should_be_rejected() {
+    // A <div> breaks out of MathML and pops the MathML <template>, so its
+    // end tag would close the outer HTML <template> and leave <style> in
+    // the <select>.
+    for markup in [
+        "<select><template><math><template><div /></template></math><style>{label}</style></template></select>",
+        "<svg><foreignObject><template><style>{label}</style></template></foreignObject></svg>",
+        "<math><mi><tEmplate><style>{label}</style></tEmplate></mi></math>",
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("<template> cannot be prerendered inside <svg> or <math>"),
+            "{markup}: {error}"
+        );
+    }
+}
+
+#[test]
+fn template_content_after_a_column_should_be_rejected() {
+    // A <col> puts the template into the "in column group" insertion mode,
+    // which drops the <style> start tag and parses its text as markup.
+    for markup in [
+        "<select><template><col /><style>{label}</style></template></select>",
+        "<div><template><col />{label}</template></div>",
+        "<div><template><COL /><span /></template></div>",
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("holds <col>"), "{markup}: {error}");
+    }
+
+    // Columns alone, or content before the first column, still render.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <div>
+              <template>
+                <style>{label}</style>
+                <col />
+                <col />
+              </template>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"p > b {}"}"#)).template_html;
+    assert!(html.contains(">p > b {}</style>"), "{html}");
 }

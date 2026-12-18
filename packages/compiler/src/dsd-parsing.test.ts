@@ -198,3 +198,41 @@ describe("declarative shadow DOM under HTML parsing rules", () => {
     expect(fresh.shadowRoot!.querySelector("p")!.textContent).toBe("Write {label} Bye")
   })
 })
+
+describe("raw text in contexts the serializer cannot track precisely", () => {
+  const component = (markup: string) => `
+export function Probe({ label = "" }: { label?: string } = {}) {
+  return ${markup}
+}
+`
+  const renderProbe = (markup: string, label: string) =>
+    renderDeclarativeShadowDom({
+      filename: join(sourceDirectory, "probe.wc.tsx"),
+      packageJsonPath,
+      props: { label },
+      source: component(markup),
+    }).html
+
+  it.each([
+    "<math><mi><head><mglyph><style>{label}</style></mglyph></head></mi></math>",
+    "<math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>",
+    "<math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>",
+    "<table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>",
+    "<math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>",
+    "<select><template><textarea>{label}</textarea></template></select>",
+  ])("keeps the value as text in %s", (markup) => {
+    const { content } = shadowContent(renderProbe(markup, "<b>hello</b><option>x</option>"))
+    const all = elements(content)
+    const tags = all.map((element) => element.tagName)
+    expect(tags).not.toContain("b")
+    expect(tags).not.toContain("option")
+    expect(all.some((element) => textOf(element).includes("<b>hello</b>"))).toBe(true)
+  })
+
+  it.each([
+    "<select><template><math><template><div /></template></math><style>{label}</style></template></select>",
+    "<select><template><col /><style>{label}</style></template></select>",
+  ])("rejects %s", (markup) => {
+    expect(() => renderProbe(markup, "<option>x</option>")).toThrow()
+  })
+})
