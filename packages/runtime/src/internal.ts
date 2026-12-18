@@ -951,16 +951,14 @@ export function applySpreadAttributes(
   cache: SpreadAttributeCache,
   values: unknown,
 ): void {
-  const next = values ?? {}
-  const seen = new Set<string>()
-  for (const [name, value] of Object.entries(next)) {
-    if (isBlockedSpreadKey(name)) continue
-    seen.add(name)
-    applySpreadValue(target, cache, name, value)
-  }
+  const entries = Object.entries(values ?? {}).filter(([name]) => !isBlockedSpreadKey(name))
+  const seen = new Set(entries.map(([name]) => name))
+  // Remove stale keys first, so resetting one (`value`, `className`) cannot
+  // undo a related key (`valueAsDate`, `class`) applied by this spread.
   for (const name of Array.from(cache.names)) {
     if (!seen.has(name)) removeSpreadValue(target, cache, name)
   }
+  for (const [name, value] of entries) applySpreadValue(target, cache, name, value)
   cache.names = seen
 }
 
@@ -1046,9 +1044,24 @@ export function resetSpreadWarningsForTesting(): void {
  * properties (`title`, `id`, `innerHTML`) stay attribute-only.
  */
 function isCustomElementProperty(target: StyleTarget, name: string): boolean {
-  if (!target.localName.includes("-")) return false
+  const member = customElementMember(target, name)
+  if (!member) return false
+  // Own fields and accessors (such as Naos props) qualify; methods on the class
+  // such as `connectedCallback` never take a spread value.
+  return member.own
+    ? member.descriptor.set !== undefined || member.descriptor.writable === true
+    : member.descriptor.set !== undefined ||
+        (member.descriptor.writable === true && typeof member.descriptor.value !== "function")
+}
+
+/** Finds `name` as an own field of a custom element or in its class chain below `HTMLElement`. */
+function customElementMember(
+  target: StyleTarget,
+  name: string,
+): { descriptor: PropertyDescriptor; own: boolean } | null {
+  if (!target.localName.includes("-")) return null
   const own = Object.getOwnPropertyDescriptor(target, name)
-  if (own) return isWritableState(own)
+  if (own) return { descriptor: own, own: true }
   const base = typeof HTMLElement === "undefined" ? null : HTMLElement.prototype
   for (
     let prototype: object | null = Object.getPrototypeOf(target) as object | null;
@@ -1056,18 +1069,9 @@ function isCustomElementProperty(target: StyleTarget, name: string): boolean {
     prototype = Object.getPrototypeOf(prototype) as object | null
   ) {
     const descriptor = Object.getOwnPropertyDescriptor(prototype, name)
-    if (descriptor) return isWritableState(descriptor)
+    if (descriptor) return { descriptor, own: false }
   }
-  return false
-}
-
-// Accessors (such as Naos props) and plain fields qualify; methods such as
-// `connectedCallback` never take a spread value.
-function isWritableState(descriptor: PropertyDescriptor): boolean {
-  return (
-    descriptor.set !== undefined ||
-    (descriptor.writable === true && typeof descriptor.value !== "function")
-  )
+  return null
 }
 
 /**
@@ -1093,7 +1097,9 @@ function writeSpreadLiveProperty(
   removed: boolean,
 ): void {
   const type = spreadLiveProperties.get(name)
-  if (!type || !(name in target)) return
+  // A custom element's own member of the same name (such as a `value()`
+  // method) is not the native live property.
+  if (!type || !(name in target) || customElementMember(target, name)) return
   const empty = removed || value == null || value === false
   if ((type === "number" && empty) || (type === "view" && removed)) return
   const next =

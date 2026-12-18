@@ -1908,6 +1908,48 @@ describe("shared runtime kernel", () => {
 
     applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "2026-03-04" })
     expect(input.value).toBe("2026-03-04")
+
+    // The reverse switch: removing `value` must not clear the new date.
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2027-05-06"),
+    })
+    expect(input.value).toBe("2027-05-06")
+  })
+
+  it("removes stale keys before applying their replacements", () => {
+    const element = new FakeStyledElement()
+    const cache = spreadCache()
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { className: "a" })
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { class: "b" })
+    expect(element.getAttribute("class")).toBe("b")
+  })
+
+  it("keeps custom element methods and treats own fields alike for every value", () => {
+    class FakeWidget extends FakeStyledElement {
+      override localName = "x-widget"
+      renderItem: unknown = null
+
+      value(): string {
+        return "method"
+      }
+    }
+    const widget = new FakeWidget()
+    const cache = spreadCache()
+    const first = () => "first"
+    const second = () => "second"
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {
+      value: "x",
+      renderItem: first,
+    })
+    expect(widget.value()).toBe("method")
+    expect(widget.renderItem).toBe(first)
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, { renderItem: second })
+    expect(widget.renderItem).toBe(second)
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {})
+    expect(widget.renderItem).toBeUndefined()
+    expect(widget.value()).toBe("method")
   })
 
   it("reports errors through both the component event and platform reporter", () => {
