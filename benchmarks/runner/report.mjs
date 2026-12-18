@@ -218,21 +218,23 @@ export function compareReport(results, variantNames, metric, random, { markdown 
   const render = markdown ? renderMarkdownTable : renderTable
   let text = render(header, rows, align)
 
-  const summaryHeader = ["geometric mean", "ops"]
-  const summaryAlign = ["l", "r"]
+  // Ops are counted per candidate: a failed operation drops out of one
+  // candidate's geometric mean but not the others'.
+  const summaryHeader = ["geometric mean"]
+  const summaryAlign = ["l"]
   for (const name of candidateNames) {
-    summaryHeader.push(`${name} vs ${baselineName}`, "95% CI", "sig")
-    summaryAlign.push("r", "r", "l")
+    summaryHeader.push(`${name} vs ${baselineName}`, "95% CI", "sig", "ops")
+    summaryAlign.push("r", "r", "l", "r")
   }
   const groups = [...new Set(candidateNames.flatMap((name) => [...pairs[name].keys()]))].sort()
   const summaryRows = []
   const summaries = []
   for (const group of groups) {
-    const row = [group, ""]
+    const row = [group]
     for (const name of candidateNames) {
       const groupPairs = pairs[name].get(group)
       if (!groupPairs) {
-        row.push("-", "", "")
+        row.push("-", "", "", "0")
         continue
       }
       const comparison = compareGeometricMean(groupPairs, random)
@@ -244,11 +246,11 @@ export function compareReport(results, variantNames, metric, random, { markdown 
         ops: groupPairs.length,
         ...comparison,
       })
-      row[1] = String(groupPairs.length)
       row.push(
         formatPercent(comparison.delta),
         interval(comparison.ci95),
         marker(comparison.significant),
+        String(groupPairs.length),
       )
     }
     summaryRows.push(row)
