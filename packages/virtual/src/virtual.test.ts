@@ -1757,6 +1757,9 @@ describe("December 2026 audit, P2 regressions", () => {
     driver.setLength(10_000_000)
     const maxDom = 10_000_000 - 400
     const maxLogical = 360_000_000 - 400
+    // 1:1 for two viewports at each end, by ratio in between.
+    const zone = 800
+    const ratio = (maxLogical - 2 * zone) / (maxDom - 2 * zone)
 
     for (const target of [3_141_593, 5_000_123, 7_777_777]) {
       driver.scrollToIndex(target, { align: "start" })
@@ -1778,14 +1781,14 @@ describe("December 2026 audit, P2 regressions", () => {
     // Once the scroll settles, the DOM position moves back onto the ratio
     // without moving the content.
     scroller.dispatch("scrollend")
-    const ratioTop = ((target * 36 + moved) / maxLogical) * maxDom
+    const ratioTop = zone + (target * 36 + moved - zone) / ratio
     expect(Math.abs(scroller.scrollTop - ratioTop)).toBeLessThanOrEqual(1)
     expect(domOffsetOf(driver, layout, probe)! - scroller.scrollTop).toBe(12 * 36 - moved)
 
     // A scrollbar drag still maps by ratio, and the DOM edges reach the list edges.
     scroller.scrollTop = 2_500_000
     scroller.dispatch("scroll")
-    const dragged = Math.floor(((2_500_000 / maxDom) * maxLogical) / 36)
+    const dragged = Math.floor((zone + (2_500_000 - zone) * ratio) / 36)
     expect(driver.start).toBeLessThanOrEqual(dragged)
     expect(driver.end).toBeGreaterThan(dragged)
     scroller.scrollTop = maxDom
@@ -1795,5 +1798,191 @@ describe("December 2026 audit, P2 regressions", () => {
     scroller.dispatch("scroll")
     expect(driver.start).toBe(0)
     driver.destroy()
+  })
+
+  it("pins a scaled anchor-end list to the new end after an append", async () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    Object.assign(scroller, { scrollHeight: 10_000_000 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      anchor: "end",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(driver.end).toBe(10_000_000)
+    driver.setLength(10_000_100)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(driver.end).toBe(10_000_100)
+    expect(domOffsetOf(driver, layout, 10_000_099)! + 36 - scroller.scrollTop).toBe(400)
+    driver.destroy()
+  })
+
+  it("corrects scaled measured lists from the position before the batch", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(100)
+      layout.setLength(10_004)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        maxScrollSize: 100_400,
+        onRange() {},
+      })
+      // A user scroll (no pending scrollToIndex to re-align afterwards).
+      scroller.scrollTop = 50_000
+      scroller.dispatch("scroll")
+      let top = driver.start
+      while (domOffsetOf(driver, layout, top + 1)! <= scroller.scrollTop) top += 1
+      expect(top).toBeGreaterThan(4000)
+      const rows = Array.from({ length: 14 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, top - 5 + i)
+        return row
+      })
+      // Median adoption shrinks the list from 1,000,400px to about 300,000px.
+      ro.measure(rows.map((row) => [row, 30]))
+      scroller.dispatch("scroll")
+      expect(layout.total()).toBeLessThan(400_000)
+      // The row after the one straddling the top edge is still just below it.
+      const next = domOffsetOf(driver, layout, top + 1)! - scroller.scrollTop
+      expect(next).toBeGreaterThan(0)
+      expect(next).toBeLessThanOrEqual(30)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps rows in place near the top of a scaled list", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    scroller.scrollTop = 40
+    scroller.dispatch("scroll")
+    expect(domOffsetOf(driver, layout, 1)! - scroller.scrollTop).toBe(-4)
+    scroller.dispatch("scrollend")
+    expect(domOffsetOf(driver, layout, 1)! - scroller.scrollTop).toBe(-4)
+
+    driver.scrollToIndex(10, { align: "start" })
+    expect(domOffsetOf(driver, layout, 10)).toBe(scroller.scrollTop)
+    driver.destroy()
+  })
+
+  it("leaves a scaled document list alone while the reader is in the footer", () => {
+    const win = createFakeElement("window")
+    const html = createFakeElement("html", { clientHeight: 400 })
+    const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+    Object.assign(html, { ownerDocument: doc, scrollHeight: 10_000_000 + 3000 })
+    const list = createFakeElement("ul")
+    list.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+    const layout = fixedLayout(36)
+    layout.setLength(10_000_000)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      onRange() {},
+    })
+    html.scrollTop = 10_000_800
+    win.dispatch("scroll")
+    win.dispatch("scrollend")
+    expect(html.scrollTop).toBe(10_000_800)
+    expect(driver.end).toBe(10_000_000)
+    driver.destroy()
+  })
+
+  it("keeps large scaled steps continuous after an append", async () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    scroller.scrollTop = 5_000_000
+    scroller.dispatch("scroll")
+    scroller.dispatch("scrollend")
+    driver.setLength(1_100_000)
+    await Promise.resolve()
+    await Promise.resolve()
+    scroller.dispatch("scroll")
+    const before = driver.start
+    scroller.scrollTop -= 1000
+    scroller.dispatch("scroll")
+    expect(driver.start).toBeLessThan(before)
+    expect(before - driver.start).toBeLessThan(200)
+    driver.destroy()
+  })
+
+  it("moves smooth scaled scrollToIndex frames steadily toward the exact target", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    driver.scrollToIndex(5_000_000, { align: "start" })
+    scroller.dispatch("scroll")
+    const from = scroller.scrollTop
+    let to = from
+    scroller.scrollTo = ({ top }: { top?: number }) => {
+      to = top ?? to
+    }
+    driver.scrollToIndex(5_000_600, { align: "start", behavior: "smooth" })
+    expect(to - from).toBeGreaterThan(400)
+    let previous = driver.start
+    for (let pos = from + 20; pos < to; pos += 20) {
+      scroller.scrollTop = pos
+      scroller.dispatch("scroll")
+      expect(driver.start - previous).toBeLessThanOrEqual(40)
+      previous = driver.start
+    }
+    scroller.scrollTop = to
+    scroller.dispatch("scroll")
+    expect(driver.start - previous).toBeLessThanOrEqual(40)
+    expect(domOffsetOf(driver, layout, 5_000_600)).toBeCloseTo(scroller.scrollTop, 6)
+    driver.destroy()
+  })
+
+  it("measures RTL offsets from the padding edge of a bordered scroller", () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (() => ({
+      direction: "rtl",
+      overflowX: "auto",
+      overflowY: "hidden",
+    })) as unknown as typeof getComputedStyle
+    try {
+      // 4px borders: the padding box spans 4..404 inside a 408px border box.
+      const scroller = createFakeElement("div", { clientWidth: 400 })
+      Object.assign(scroller, { offsetWidth: 408, clientLeft: 4 })
+      scroller.getBoundingClientRect = () => ({ left: 0, right: 408 }) as DOMRect
+      const strip = createFakeElement("div", { parentNode: scroller })
+      strip.getBoundingClientRect = () => ({ right: 404 - scroller.scrollLeft }) as DOMRect
+      const layout = fixedLayout(100)
+      layout.setLength(200)
+      const driver = horizontalContainerDriver(strip as unknown as HTMLElement, {
+        layout,
+        scroller: "parent",
+        onRange() {},
+      })
+      driver.scrollToIndex(120, { align: "start" })
+      expect(scroller.scrollLeft).toBe(-12_000)
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
   })
 })
