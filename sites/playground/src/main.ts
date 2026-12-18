@@ -16,6 +16,7 @@ import {
   type PlaygroundTransform,
   mountPlaygroundModule,
 } from "./compiler"
+import { buildShareUrl, loadDraft, readSharedSource, saveDraft, withoutSharedSource } from "./share"
 
 // Attach official Naos brand mark & favicon from Kerameikos.
 const brandMark = document.getElementById("brand-mark")
@@ -52,6 +53,7 @@ const tagChip = element<HTMLElement>("tag-chip")
 const stage = element<HTMLDivElement>("stage")
 const preview = element<HTMLDivElement>("preview")
 const previewError = element<HTMLParagraphElement>("preview-error")
+const staleNote = element<HTMLParagraphElement>("stale-note")
 const diagnosticsPanel = element<HTMLDivElement>("diagnostics")
 const diagnosticsList = element<HTMLUListElement>("diagnostics-list")
 const coreChip = element<HTMLSpanElement>("core-chip")
@@ -221,26 +223,65 @@ function syncExampleUI(example: PlaygroundExample) {
   }
 }
 
-const initialId = new URL(location.href).searchParams.get("example")
+const startUrl = new URL(location.href)
+const initialId = startUrl.searchParams.get("example")
 const initialExample = examples.find(({ id }) => id === initialId) ?? examples[0]!
 syncExampleUI(initialExample)
 
+// Programmatic loads (a draft, shared code) must not count as user edits.
+let loadingSource = false
+
 const editor = createEditor({
   parent: editorHost,
-  doc: initialExample.source,
-  onChange: scheduleRun,
+  doc: loadDraft(initialExample.id) ?? initialExample.source,
+  onChange: handleEdit,
   onSubmit: run,
 })
 
+function loadIntoEditor(source: string) {
+  loadingSource = true
+  try {
+    editor.setValue(source)
+  } finally {
+    loadingSource = false
+  }
+}
+
+// Code shared through a link wins over a local draft. It is saved as a draft
+// only once the user edits it, so opening a link never overwrites a draft.
+const initialSourceReady = readSharedSource(startUrl).then((shared) => {
+  if (shared !== null && shared !== editor.getValue()) loadIntoEditor(shared)
+})
+
+function handleEdit(source: string) {
+  if (!loadingSource) {
+    saveDraft(activeExample.id, source, activeExample.source)
+    // The link's code is stale once edited; the draft now holds the buffer.
+    if (location.hash) {
+      history.replaceState(history.state, "", withoutSharedSource(new URL(location.href)))
+    }
+  }
+  scheduleRun()
+}
+
+/** True when the buffer holds edits that neither a draft nor the example keeps. */
+function hasUnsavedEdits(): boolean {
+  return editor.getValue() !== (loadDraft(activeExample.id) ?? activeExample.source)
+}
+
 function selectExample(id: string) {
   const example = examples.find((item) => item.id === id)
-  if (!example) return
+  if (!example || example === activeExample) return
+  if (hasUnsavedEdits() && !confirm(`Discard your edits to "${activeExample.label}"?`)) {
+    exampleSelect.value = activeExample.id
+    return
+  }
   syncExampleUI(example)
-  const url = new URL(location.href)
+  const url = withoutSharedSource(new URL(location.href))
   url.searchParams.set("example", example.id)
   history.replaceState(history.state, "", url)
   clearCapturedEvents()
-  editor.setValue(example.source)
+  loadIntoEditor(loadDraft(example.id) ?? example.source)
   void run()
 }
 
@@ -253,25 +294,38 @@ runButton.addEventListener("click", () => {
 })
 
 resetButton.addEventListener("click", () => {
+  const source = editor.getValue()
+  if (
+    source !== activeExample.source &&
+    !confirm(`Discard your edits and restore the original "${activeExample.label}" example?`)
+  ) {
+    return
+  }
+  // A user edit, so the draft is cleared and a shared-code hash dropped.
   editor.setValue(activeExample.source)
   clearCapturedEvents()
   void run()
 })
 
-shareButton.addEventListener("click", () => {
-  const url = new URL(location.href)
-  url.searchParams.set("example", activeExample.id)
-  void navigator.clipboard
-    ?.writeText(url.href)
-    .then(() => {
-      shareButton.textContent = "Copied!"
-      window.setTimeout(() => {
-        shareButton.textContent = "Copy link"
-      }, 1600)
-    })
-    .catch(() => {
-      history.replaceState(history.state, "", url)
-    })
+shareButton.addEventListener("click", async () => {
+  const url = await buildShareUrl(
+    new URL(location.href),
+    activeExample.id,
+    editor.getValue(),
+    activeExample.source,
+  )
+  const label = url.hash ? "Copied with your edits" : "Copied!"
+  try {
+    if (!navigator.clipboard) throw new Error("Clipboard unavailable")
+    await navigator.clipboard.writeText(url.href)
+    shareButton.textContent = label
+    window.setTimeout(() => {
+      shareButton.textContent = "Copy link"
+    }, 1600)
+  } catch {
+    // No clipboard access: put the link in the address bar to copy by hand.
+    history.replaceState(history.state, "", url)
+  }
 })
 
 function scheduleRun() {
@@ -424,6 +478,7 @@ splitter.addEventListener("keydown", (event) => {
 
 function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[]) {
   diagnosticsList.replaceChildren()
+  editor.showDiagnostics(diagnostics)
   const entries = diagnostics.length > 0 ? diagnostics : [null]
   for (const diagnostic of entries) {
     const item = document.createElement("li")
@@ -432,10 +487,17 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
     } else {
       const code = document.createElement("strong")
       code.textContent = diagnostic.code
-      const location = diagnostic.loc
-        ? ` (line ${diagnostic.loc.startLine}, column ${diagnostic.loc.startColumn})`
-        : ""
-      item.append(code, `${location}: ${diagnostic.message}`)
+      item.append(code)
+      const loc = diagnostic.loc
+      if (loc) {
+        const jump = document.createElement("button")
+        jump.type = "button"
+        jump.className = "diagnostic-location"
+        jump.textContent = `line ${loc.startLine}, column ${loc.startColumn}`
+        jump.addEventListener("click", () => editor.revealLocation(loc.startLine, loc.startColumn))
+        item.append(" (", jump, ")")
+      }
+      item.append(`: ${diagnostic.message}`)
       if (diagnostic.hint) {
         const hint = document.createElement("em")
         hint.textContent = ` ${diagnostic.hint}`
@@ -445,6 +507,14 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
     diagnosticsList.append(item)
   }
   diagnosticsPanel.hidden = false
+}
+
+// After a failed build the preview still runs the last good build; say so.
+function setPreviewStale(stale: boolean) {
+  const showsComponent = preview.childElementCount > 0
+  if (stale && showsComponent) preview.dataset.stale = "true"
+  else delete preview.dataset.stale
+  staleNote.hidden = !(stale && showsComponent)
 }
 
 async function run() {
@@ -459,6 +529,7 @@ async function run() {
     const message = `The compiler failed: ${error instanceof Error ? error.message : String(error)}`
     renderDiagnostics(message, [])
     previewError.hidden = true
+    setPreviewStale(true)
     statusChip.dataset.state = "unavailable"
     statusChip.textContent = "Compiler error"
     return
@@ -470,10 +541,13 @@ async function run() {
   if (!result.ok) {
     renderDiagnostics(result.message, result.diagnostics)
     previewError.hidden = true
+    setPreviewStale(true)
     return
   }
 
   diagnosticsPanel.hidden = true
+  editor.showDiagnostics([])
+  setPreviewStale(false)
   tagChip.textContent = `<${result.tagName}>`
   tagChip.hidden = false
   coreChip.textContent = result.coreVersion ? `naos-core ${result.coreVersion}` : ""
@@ -503,8 +577,8 @@ async function run() {
   }
 }
 
-PlaygroundCompiler.load(assetUrl("naos-compiler.wasm"))
-  .then((loaded) => {
+Promise.all([PlaygroundCompiler.load(assetUrl("naos-compiler.wasm")), initialSourceReady])
+  .then(([loaded]) => {
     compiler = loaded
     statusChip.dataset.state = "ready"
     statusChip.textContent = "Compiler ready"
