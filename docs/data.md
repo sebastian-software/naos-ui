@@ -93,10 +93,12 @@ Fetch resources:
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
   `delay` is milliseconds or a function of the 1-based attempt);
 * expose `refetch()`;
-* expose `mutate()` for cache updates and optimistic rollback; a fetch that
-  was already in flight when a mutation started does not overwrite the
-  optimistic or mutated data, and its result becomes what a failed optimistic
-  mutation rolls back to.
+* expose `mutate()` for cache updates and optimistic rollback. A fetch that
+  overlaps a mutation never overwrites the optimistic or mutated data: while
+  the mutation is pending, the fetch result becomes what a failed optimistic
+  mutation rolls back to, and once a mutation committed, an older fetch result
+  is dropped. A mutation result is only dropped when a later mutation started
+  or the key was deleted in the meantime.
 
 ## Component Lifecycle Binding
 
@@ -191,9 +193,9 @@ of page 0 becomes the count.
 
 Failures are tracked per page. `snapshot().failedPages` lists the pages whose
 last fetch failed, `status` stays `"error"` and `error` holds the most recent
-failure until those pages load. Failed pages still in the band are retried on
-the next `setRange()` or `refetch()`; a failure is dropped once its page leaves
-the band.
+failure until those pages load, also while `refetch()` retries them. Failed
+pages still in the band are retried on the next `setRange()` or `refetch()`; a
+failure is dropped once its page leaves the band.
 
 ## Subscriptions
 

@@ -449,18 +449,24 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
           }
         }
 
+        // A page only counts as complete up to what the count allowed when
+        // it arrived: a shrinking count may have cut the response short.
+        const stored = Math.min(limit, pageLimit(pageIndex))
         if (pageIndex * pageSize < totalCount || pageIndex === 0) {
           pages.delete(pageIndex)
-          pages.set(pageIndex, { items: result.items.slice(), limit })
+          pages.set(pageIndex, { items: result.items.slice(), limit: stored })
         }
         const { visMin, visMax } = computeBands()
         evictOverflow(visMin, visMax)
         status = "success"
         refreshStatus()
         emit()
-        // A new count can extend the band or leave cached pages short. Chain
-        // those fetches, so refetch() also waits for what discovery revealed.
-        if (totalChanged) return Promise.all(syncActiveBand(true)).then(() => undefined)
+        // A new count can extend the band, and this page or others may be
+        // short for it. Chain those fetches, so refetch() waits for them too.
+        if (totalChanged || stored < pageLimit(pageIndex)) {
+          syncActiveBand(true)
+          return bandSettled()
+        }
       },
       (error) => {
         if (disposed || runGen !== generation || controller.signal.aborted) return
@@ -474,6 +480,17 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
     inFlight.set(pageIndex, { controller, promise })
     return promise
+  }
+
+  // Settles once every page fetch in the active band has, including fetches
+  // those pages chain after a count change.
+  function bandSettled(): Promise<void> {
+    const waits: Promise<void>[] = []
+    for (const pageIndex of computeBands().orderedPages) {
+      const entry = inFlight.get(pageIndex)
+      if (entry) waits.push(entry.promise)
+    }
+    return Promise.all(waits).then(() => undefined)
   }
 
   function syncActiveBand(immediate: boolean): Promise<void>[] {
@@ -567,15 +584,16 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     generation += 1
     abortAll()
     pages.clear()
-    failedPages.clear()
-    lastError = undefined
+    // Failed pages keep reporting their error until they load again.
     status = "pending"
+    refreshStatus()
     const promises = syncActiveBand(true)
     if (promises.length === 0) {
       emit()
       return Promise.resolve()
     }
-    return Promise.all(promises).then(() => undefined)
+    // A listener may have started more band pages while the fetches began.
+    return bandSettled()
   }
 
   function dispose(): void {

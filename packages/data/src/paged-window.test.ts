@@ -316,6 +316,94 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("refetches a short page that was in flight while the count grew", async () => {
+    let serverTotal = 15
+    const calls: Array<[number, number]> = []
+    const pending = new Map<number, () => void>()
+    const resource = pagedWindowResource(
+      "growing-in-flight",
+      (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, limit])
+        return new Promise<NaosPagedWindowPageResult<Row>>((resolve) => {
+          pending.set(pageIndex, () =>
+            resolve({
+              items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+              totalCount: serverTotal,
+            }),
+          )
+        })
+      },
+      { totalCount: 15, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    expect(calls).toEqual([
+      [0, 10],
+      [1, 5],
+    ])
+    serverTotal = 20
+    pending.get(0)!()
+    await flushMicrotasks()
+    pending.get(1)!()
+    await flushMicrotasks()
+    expect(calls.at(-1)).toEqual([1, 10])
+    pending.get(1)!()
+    await flushMicrotasks()
+    expect(resource.snapshot().fetchingPages).toEqual([])
+    expect(resource.snapshot().rowAt(19).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("refetches a page cut short by a shrinking count once the count grows again", async () => {
+    let serverTotal = 20
+    const calls: Array<[number, number]> = []
+    const resource = pagedWindowResource(
+      "shrink-then-grow",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, limit])
+        return {
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 20, pageSize: 10, prefetchPages: 0, initialRange: { start: 10, end: 20 } },
+    )
+    serverTotal = 15
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(resource.snapshot().totalCount).toBe(15)
+
+    serverTotal = 20
+    resource.setRange({ start: 0, end: 10 })
+    await flushMicrotasks()
+    resource.setRange({ start: 10, end: 20 })
+    await flushMicrotasks()
+    expect(calls).toEqual([
+      [1, 10],
+      [0, 10],
+      [1, 10],
+    ])
+    expect(resource.snapshot().rowAt(19).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("waits in refetch() for pages a listener requested during discovery", async () => {
+    const resource = pagedWindowResource(
+      "discovery-listener",
+      async (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex > 0) await new Promise((resolve) => setTimeout(resolve, 5))
+        return { items: makePage(pageIndex, 10, offset + limit), totalCount: 20 }
+      },
+      { totalCount: 0, pageSize: 10, prefetchPages: 0 },
+    )
+    resource.subscribe(() => {
+      if (resource.snapshot().totalCount === 20) resource.setRange({ start: 0, end: 20 })
+    })
+    await resource.refetch()
+    expect(resource.snapshot().fetchingPages).toEqual([])
+    expect(resource.snapshot().rowAt(19).kind).toBe("item")
+    resource.dispose()
+  })
+
   it("fetches page 0 to discover the count when totalCount is 0", async () => {
     let serverTotal = 0
     const calls: Array<[number, number, number]> = []
@@ -389,6 +477,40 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     expect(snap.error).toBeUndefined()
     expect(snap.failedPages).toEqual([])
     expect(snap.rowAt(5).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("keeps reporting a failed page while refetch() retries it", async () => {
+    let failPageZero = true
+    let releasePageZero!: () => void
+    const resource = pagedWindowResource(
+      "orders-refetch-failing",
+      (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 0 && failPageZero) return Promise.reject(new Error("boom"))
+        if (pageIndex === 0) {
+          return new Promise<NaosPagedWindowPageResult<Row>>((resolve) => {
+            releasePageZero = () => resolve({ items: makePage(0, 10, 10) })
+          })
+        }
+        return Promise.resolve({ items: makePage(pageIndex, 10, offset + limit) })
+      },
+      { totalCount: 40, pageSize: 10, prefetchPages: 0, initialRange: { start: 5, end: 15 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(resource.snapshot().failedPages).toEqual([0])
+
+    failPageZero = false
+    const done = resource.refetch()
+    await flushMicrotasks()
+    expect(resource.snapshot()).toMatchObject({
+      status: "error",
+      failedPages: [0],
+      fetchingPages: [0],
+    })
+    releasePageZero()
+    await done
+    expect(resource.snapshot()).toMatchObject({ status: "success", failedPages: [] })
     resource.dispose()
   })
 
