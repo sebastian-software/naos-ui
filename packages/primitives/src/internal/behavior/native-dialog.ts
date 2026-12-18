@@ -19,6 +19,16 @@ export function showNativeDialog(dialog: HTMLDialogElement | null, modal: boolea
 
 const reopening = new WeakSet<HTMLDialogElement>()
 
+/** Opens or closes `dialog` to match `open`; does nothing when it already does. */
+export function setNativeDialogOpen(
+  dialog: HTMLDialogElement | null,
+  open: boolean,
+  modal: boolean,
+) {
+  if (open) showNativeDialog(dialog, modal)
+  else if (dialog?.open) dialog.close()
+}
+
 /**
  * Whether a `beforetoggle` event belongs to a re-open after a reconnect. The
  * dialog stays open from the user's point of view, so it isn't a state change.

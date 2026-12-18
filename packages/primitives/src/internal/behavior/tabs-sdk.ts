@@ -42,7 +42,7 @@ export function syncNaosTabsItems({
   const items = tabItemsFor(host)
   const panels = tabPanelsFor(host).filter((panel) => panel.closest("naos-tabs") === host)
 
-  linkTabsAndPanels(items, panels)
+  linkTabsAndPanels(host, items, panels)
   for (const item of items) {
     cleanups.push(syncTabItem({ api, item, items, onRequestUpdate, orientation }))
   }
@@ -141,7 +141,7 @@ function syncTabPanel({
  * tab controls the panel with its value, and that panel is labelled by the tab
  * (#303). Author ids are kept; the generated ones are unique per page.
  */
-function linkTabsAndPanels(items: TabItem[], panels: NaosTabPanelElement[]) {
+function linkTabsAndPanels(host: HTMLElement, items: TabItem[], panels: NaosTabPanelElement[]) {
   const panelsByValue = new Map<string, NaosTabPanelElement>()
   for (const panel of panels) {
     const value = panelValue(panel)
@@ -151,7 +151,7 @@ function linkTabsAndPanels(items: TabItem[], panels: NaosTabPanelElement[]) {
   for (const { element, value } of items) {
     if (!tabsByValue.has(value)) tabsByValue.set(value, element)
   }
-  for (const [value, element] of tabsByValue) {
+  for (const { element, value } of items) {
     const panel = panelsByValue.get(value)
     if (!element.id) element.id = uniqueId(element, "tab")
     if (panel && !panel.id) panel.id = uniqueId(panel, "tab-panel")
@@ -159,6 +159,20 @@ function linkTabsAndPanels(items: TabItem[], panels: NaosTabPanelElement[]) {
   }
   for (const [value, panel] of panelsByValue) {
     setStringAttribute(panel, "aria-labelledby", tabsByValue.get(value)?.id ?? null)
+  }
+  // A tab or panel without a value is no longer linked: drop links that still
+  // point at this tabs' own panels or tabs.
+  const linked = new Set<Element>(items.map((item) => item.element))
+  const panelIds = new Set(panels.map((panel) => panel.id).filter(Boolean))
+  const tabIds = new Set(items.map((item) => item.element.id).filter(Boolean))
+  for (const tab of host.querySelectorAll<HTMLElement>(tabSelector)) {
+    if (tab.closest("naos-tabs") !== host || linked.has(tab)) continue
+    if (panelIds.has(tab.getAttribute("aria-controls") ?? "")) tab.removeAttribute("aria-controls")
+  }
+  for (const panel of panels) {
+    if (panelsByValue.get(panelValue(panel)) === panel) continue
+    if (tabIds.has(panel.getAttribute("aria-labelledby") ?? ""))
+      panel.removeAttribute("aria-labelledby")
   }
 }
 
