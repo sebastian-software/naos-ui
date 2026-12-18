@@ -1,0 +1,79 @@
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
+
+import {
+  nextIssueStatus,
+  relayIssuesResource,
+  updateRelayIssueStatus,
+  type IssueStatus,
+  type RelayIssue,
+} from "./relay-store"
+import { setXrayLatency, setXraySimulateError } from "./xray-store"
+
+function visibleIssue(id: string): RelayIssue | undefined {
+  const snapshot = relayIssuesResource.snapshot()
+  return snapshot.status === "success" ? snapshot.data.find((item) => item.id === id) : undefined
+}
+
+function startStatusChange(
+  id: string,
+  options: { latencyMs: number; fail?: boolean },
+): { status: IssueStatus; done: Promise<RelayIssue> } {
+  const status = nextIssueStatus(visibleIssue(id)!.status)
+  setXrayLatency(options.latencyMs)
+  setXraySimulateError(options.fail ?? false)
+  return { status, done: updateRelayIssueStatus(id, status) }
+}
+
+function settled(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+// The board keeps the list subscribed; do the same so the resource holds data.
+let unsubscribe: () => void = () => {}
+beforeAll(() => {
+  unsubscribe = relayIssuesResource.subscribe(() => {})
+})
+afterAll(() => unsubscribe())
+
+afterEach(() => {
+  setXrayLatency(140)
+  setXraySimulateError(false)
+})
+
+describe("overlapping Relay status changes", () => {
+  it("confirms both issues when the changes settle in order", async () => {
+    const first = startStatusChange("RLY-9999", { latencyMs: 20 })
+    const second = startStatusChange("RLY-9998", { latencyMs: 40 })
+    expect(visibleIssue("RLY-9999")?.updatedAt).toBe("saving...")
+
+    await Promise.all([first.done, second.done])
+    await settled()
+
+    expect(visibleIssue("RLY-9999")).toMatchObject({ status: first.status, updatedAt: "just now" })
+    expect(visibleIssue("RLY-9998")).toMatchObject({ status: second.status, updatedAt: "just now" })
+  })
+
+  it("confirms both issues when the newer change settles first", async () => {
+    const first = startStatusChange("RLY-9997", { latencyMs: 40 })
+    const second = startStatusChange("RLY-9996", { latencyMs: 5 })
+
+    await Promise.all([first.done, second.done])
+    await settled()
+
+    expect(visibleIssue("RLY-9997")).toMatchObject({ status: first.status, updatedAt: "just now" })
+    expect(visibleIssue("RLY-9996")).toMatchObject({ status: second.status, updatedAt: "just now" })
+  })
+
+  it("keeps a failed change rolled back when a later change succeeds", async () => {
+    const before = visibleIssue("RLY-9995")
+    const first = startStatusChange("RLY-9995", { latencyMs: 20, fail: true })
+    const second = startStatusChange("RLY-9994", { latencyMs: 40 })
+
+    await expect(first.done).rejects.toThrow("503")
+    await second.done
+    await settled()
+
+    expect(visibleIssue("RLY-9995")).toEqual(before)
+    expect(visibleIssue("RLY-9994")).toMatchObject({ status: second.status, updatedAt: "just now" })
+  })
+})
