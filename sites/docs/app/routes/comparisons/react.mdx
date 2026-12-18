@@ -56,10 +56,11 @@ goal is not React compatibility."**
 - **JSX/TSX** and **function components** — the surface is recognizable.
 - Componentized, typed authoring.
 - Naos even borrows React 19's **Actions / forms** ideas — HTML-first forms,
-  async mutation state, pending status, optimistic updates — but reshapes them as
-  **signal-shaped** primitives (a planned `formAction()` exposing `state()`,
-  `pending()`, `data()`, `error()`), **not** hook-shaped ones, and with no
-  rules-of-hooks and no React Server Components dependency.
+  async mutation state, pending status (optimistic updates are still planned) —
+  but reshapes them as **signal-shaped** primitives (`formAction()` from
+  `@naos-ui/actions` exposes `state()`, `pending()`, `data()`, `error()`),
+  **not** hook-shaped ones, and with no rules-of-hooks and no React Server
+  Components dependency.
 
 ## Where they fundamentally differ
 

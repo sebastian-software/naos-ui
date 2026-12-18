@@ -34,11 +34,38 @@ Check that:
 
 Naos intentionally accepts a narrow TSX subset. Common unsupported patterns are
 fragments, multiple root elements, unkeyed `.map()` children, block-bodied
-`.map()` callbacks, conditional JSX outside `<Show>`, spread attributes, rest
-props, and callback expression returns such as `() => <button />`.
+`.map()` callbacks, conditional JSX outside `<Show>`, spread attributes on
+child components, rest props, nested lists inside list rows, and callback
+expression returns such as `() => <button />`.
 
 Use [Compiler limitations](compiler-limitations.md) as the source of truth for
 accepted and rejected syntax.
+
+## Tag Names And Package Errors
+
+Naos derives every Custom Element tag from the nearest `package.json` that has
+a `name`, plus the component's export name (ADR 0022). The prefix is
+`naos.tagPrefix` when set, otherwise the package name, lowercased, with the
+leading `@` dropped and separators turned into single hyphens
+(`@acme/widgets` becomes `acme-widgets`). The export
+name is kebab-cased and appended, and a leading copy of the prefix is not
+repeated: with prefix `acme`, both `Button` and `AcmeButton` become
+`<acme-button>`. File names and package versions never change a tag.
+
+Common failures:
+
+* `NAOS_PACKAGE_FILE_NOT_FOUND` or `NAOS_PACKAGE_NAME_INVALID`: the component
+  has no named `package.json` above it. Add one, or set `name`.
+* `NAOS_TAG_PREFIX_INVALID`: `naos.tagPrefix` (or the prefix derived from the
+  package name) is not lowercase words separated by single hyphens, or starts
+  with the reserved `xml`. Set an explicit prefix such as
+  `"naos": { "tagPrefix": "acme" }`.
+* `NAOS_MANIFEST_DUPLICATE_TAG`: two components in one build resolve to the
+  same tag, for example two files that both export `Button`, or `Button` and
+  `AcmeButton` under the prefix `acme`. Rename one of them.
+
+See [Compiler diagnostics](compiler-diagnostics.md#package-and-manifest-codes)
+for the full list.
 
 ## Declarative Shadow DOM Looks Empty
 
@@ -49,8 +76,16 @@ naos prerender src/counter.wc.tsx --props '{"label":"Static"}'
 ```
 
 The normal Vite transform emits a client Custom Element module. The Vite plugin
-emits prerender metadata by default so static site builds can discover Naos
-components, but it does not automatically write HTML for every component.
+emits a `naos-manifest.json` artifact so static site builds can discover Naos
+components, but it never writes HTML. Call `renderDeclarativeShadowDom()` from
+a build script to produce it (see
+[Styling and DSD](styling-and-dsd.md#declarative-shadow-dom)).
+
+If the HTML is there but text is missing, check where the text comes from. The
+prerenderer evaluates static expressions only, so text produced by `computed()`
+or effects stays empty until the element hydrates. The quickstart counter
+renders `{text()}` from a `computed()`, so its prerendered button is empty;
+render `{label}: {count()}` directly when the static HTML should show it.
 
 ## CSS Is Missing In Prerendered HTML
 

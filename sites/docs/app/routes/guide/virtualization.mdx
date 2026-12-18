@@ -18,6 +18,13 @@ explicit layers:
    `renderItem`, and `naos-load-more` support on `<naos-listbox>`,
    `<naos-select>`, and `<naos-combobox>`.
 
+Generated code for `<For virtual>` imports `@naos-ui/virtual`, so add it as a
+dependency of your app next to `@naos-ui/core` and `@naos-ui/runtime`:
+
+```sh
+pnpm add @naos-ui/virtual
+```
+
 ## Fixed And Measured Lists
 
 Pass `virtual` on `<For>` to mount only the items near the viewport. The
@@ -49,35 +56,39 @@ export function LogViewer() {
 
 Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz):
+sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz). A bare `virtual`
+attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
 | --- | --- | --- |
 | `size` | `number` | Fixed block size in pixels (selects the lightweight `fixedLayout`). |
 | `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
-| `overscan` | `number` | Extra rows mounted before and after the visible viewport. |
+| `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts at least a third of a viewport's worth of rows, or `overscan` if that is more. |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
 | `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
+| `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever `{ start, end, count }` changes. |
 
-### Imperative Scroll & Prepend Handle
+The options object must be a static object literal. `size` and `estimate` are
+mutually exclusive, and `virtual` cannot be combined with `motion="flip"`.
 
-The scroll container exposes a compiler-owned handle under
-`Symbol.for("naos.virtual")` for jumping to an index, prepending without visual
-scroll jump, or reading the current mounted window synchronously:
+### Known Limits
 
-```ts
-const handle = host().root.querySelector("ul")?.[Symbol.for("naos.virtual")]
-handle?.scrollToIndex(50_000, { align: "center" })
+Only the rows near the viewport exist in the DOM. Browser find-in-page
+(`Ctrl+F` / `Cmd+F`) and screen-reader browse mode can only reach rendered
+rows. The generated `aria-setsize` / `aria-posinset` (or `aria-rowcount` /
+`aria-rowindex`) attributes tell assistive technology how long the whole list
+is, but they don't make unmounted rows readable. If users need to search or
+browse the full content, add an explicit search field or leave the list
+unvirtualized.
 
-// Before prepending older messages to a measured list:
-handle?.shiftNext()
-messages.update((prev) => [...olderBatch, ...prev])
-
-// Current window: { start, end, count }
-const visible = handle?.range()
-```
+Jumping to an index and keeping the scroll position stable while you prepend
+items are not part of the public `<For virtual>` API yet. The compiler wires
+an internal handle for its own demos and tests, but that handle isn't
+semver-protected (see the
+[generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md#internal-details)),
+so application code shouldn't rely on it.
 
 ## Async Cursor Paging With `@naos-ui/data`
 
@@ -86,13 +97,19 @@ the visible window through `onRangeChange`, and `paginatedResource()` in
 `@naos-ui/data` owns cursors, deduplication, `AbortSignal`, retry, and debounced
 query changes.
 
-```tsx
-import { For, effect, state } from "@naos-ui/core"
-import { bindResource, paginatedResource } from "@naos-ui/data"
+Keep the resource in its own `.ts` module and import it into the component.
+The compiler only keeps imports and the component function of a `.wc.tsx`
+file. Other top-level declarations in that file are dropped, so a resource
+declared there would be undefined at runtime (see
+[compiler limitations](https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-limitations.md#unsupported-patterns)).
 
-type EventRow = { id: string; title: string }
+```ts
+// event-feed.resource.ts
+import { paginatedResource } from "@naos-ui/data"
 
-const feed = paginatedResource<EventRow, [string, string]>(
+export type EventRow = { id: string; title: string }
+
+export const feed = paginatedResource<EventRow, [string, string]>(
   ["events", "releases"],
   async ([, topic], { cursor, direction, signal }) => {
     const url = `/api/events?topic=${encodeURIComponent(topic)}&cursor=${cursor ?? ""}&dir=${direction}`
@@ -105,6 +122,13 @@ const feed = paginatedResource<EventRow, [string, string]>(
   },
   { dedupeBy: (item) => item.id, debounce: 150 },
 )
+```
+
+```tsx
+// event-feed.wc.tsx
+import { For, effect, state } from "@naos-ui/core"
+import { bindResource } from "@naos-ui/data"
+import { feed, type EventRow } from "./event-feed.resource.ts"
 
 export function EventFeed() {
   const items = state<readonly EventRow[]>([])
@@ -115,7 +139,7 @@ export function EventFeed() {
     bindResource(feed, (snapshot) => {
       items.set(snapshot.items)
       hasMore.set(snapshot.hasMore)
-      loadingMore.set(snapshot.loadingMore)
+      loadingMore.set(snapshot.fetchingMore)
     }),
   )
 
@@ -141,9 +165,11 @@ export function EventFeed() {
 }
 ```
 
-For bidirectional feeds (such as chat history), pair `handle?.shiftNext()` with
-`feed.loadPrevious()` when `start <= threshold` and `snapshot.hasPrevious` is
-`true`.
+For bidirectional feeds (such as chat history), call `feed.loadPrevious()`
+from `onRangeChange` when `start` falls below a threshold and
+`snapshot.hasPrevious` is `true`. Prepended rows currently shift the visible
+content, because scroll correction for prepends isn't public API yet (see
+[Known Limits](#known-limits)).
 
 ## Data-Backed Collection Primitives
 
@@ -161,8 +187,8 @@ modes:
 
 | Member | Applies to | Purpose |
 | --- | --- | --- |
-| `items` | `listbox`, `select`, `combobox` | `readonly NaosCollectionItem[]` (`{ value, label, description?, disabled? }`). |
-| `virtual` | `listbox`, `select`, `combobox` | `true \| { size?: number; overscan?: number }` to window option DOM nodes. |
+| `items` | `listbox`, `select`, `combobox` | Array of `{ value, label, description?, disabled?, keywords?, group? }` objects. The generated element typings declare it as `unknown`, so define the item type in your app. |
+| `virtual` | `listbox`, `select`, `combobox` | `true \| { size?: number; estimate?: number; overscan?: number }` to window option DOM nodes. `estimate` switches to measured, variable-height rows. |
 | `loading` | `listbox`, `select`, `combobox` | Sets `aria-busy="true"` and renders a `"Loading…"` status row. |
 | `hasMore` | `listbox`, `select`, `combobox` | Enables `naos-load-more` near the end of the scrolled window or via keyboard `End`. |
 | `selectedLabel` | `select`, `combobox` | Fallback label when the selected value is outside the currently loaded page. |
@@ -184,16 +210,24 @@ Combine `paginatedResource()` with `<naos-combobox filter={false}>` to drive
 server-filtered, cursor-paged autocomplete without coupling the primitive to
 `@naos-ui/data`:
 
-```tsx
-import { effect, host, state } from "@naos-ui/core"
-import { bindResource, paginatedResource } from "@naos-ui/data"
-import "@naos-ui/primitives/combobox"
-import type { NaosCollectionItem, NaosComboboxElement } from "@naos-ui/primitives/combobox"
+As in the feed example, the resource cache lives in a separate `.ts` module.
+`@naos-ui/primitives` doesn't export a type for option items, so the module
+declares its own:
 
-const resourceCache = new Map<string, ReturnType<typeof createSearchResource>>()
+```ts
+// city-search.resource.ts
+import { paginatedResource } from "@naos-ui/data"
+
+// Matches the item shape <naos-combobox> renders in data-backed mode.
+export type CityOption = {
+  value: string
+  label: string
+  description?: string
+  disabled?: boolean
+}
 
 function createSearchResource(query: string) {
-  return paginatedResource<NaosCollectionItem, [string, string]>(
+  return paginatedResource<CityOption, [string, string]>(
     ["cities", query],
     async ([, term], { cursor, signal }) => {
       const response = await fetch(
@@ -201,7 +235,7 @@ function createSearchResource(query: string) {
         { signal },
       )
       return response.json() as Promise<{
-        items: NaosCollectionItem[]
+        items: CityOption[]
         nextCursor?: string | null
       }>
     },
@@ -209,7 +243,9 @@ function createSearchResource(query: string) {
   )
 }
 
-function getSearchResource(query: string) {
+const resourceCache = new Map<string, ReturnType<typeof createSearchResource>>()
+
+export function getSearchResource(query: string) {
   let resource = resourceCache.get(query)
   if (!resource) {
     resource = createSearchResource(query)
@@ -217,11 +253,20 @@ function getSearchResource(query: string) {
   }
   return resource
 }
+```
+
+```tsx
+// city-search.wc.tsx
+import { effect, host, state } from "@naos-ui/core"
+import { bindResource } from "@naos-ui/data"
+import "@naos-ui/primitives/combobox"
+import type { NaosComboboxElement } from "@naos-ui/primitives/combobox"
+import { getSearchResource, type CityOption } from "./city-search.resource.ts"
 
 export function CitySearch() {
   const query = state("")
   const selected = state("")
-  const items = state<readonly NaosCollectionItem[]>([])
+  const items = state<readonly CityOption[]>([])
   const loading = state(false)
   const hasMore = state(false)
 
@@ -229,7 +274,7 @@ export function CitySearch() {
     const resource = getSearchResource(query())
     return bindResource(resource, (snapshot) => {
       items.set(snapshot.items)
-      loading.set(snapshot.status === "pending" || snapshot.loadingMore)
+      loading.set(snapshot.fetching || snapshot.fetchingMore)
       hasMore.set(snapshot.hasMore)
     })
   })
@@ -237,6 +282,7 @@ export function CitySearch() {
   effect(() => {
     const box = host().root.querySelector<NaosComboboxElement>("naos-combobox")
     if (!box) return
+    box.label = "City"
     box.items = items()
     box.virtual = { size: 40, overscan: 6 }
     box.filter = false
@@ -246,7 +292,6 @@ export function CitySearch() {
 
   return (
     <naos-combobox
-      label="City"
       placeholder="Search cities..."
       value={selected()}
       onNaosInput={(e: Event) =>

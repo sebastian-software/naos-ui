@@ -19,12 +19,16 @@ native packages are installed through `@naos-ui/compiler`.
 | `@naos-ui/router` | Optional platform router for Custom Element app shells. | Preview |
 | `@naos-ui/data` | Platform-native data resources (fetch, cursor pagination, and subscriptions). | Experimental |
 | `@naos-ui/data-convex` | Optional Convex adapter for data resources. | Experimental |
+| `@naos-ui/actions` | Action primitives (`action()`, `formAction()`) and pending-status helpers for native forms. | Preview |
 | `@naos-ui/motion` | Framework-free motion primitives and tokens. | Experimental |
 | `@naos-ui/virtual` | Tree-shakeable fixed and measured list virtualization engine powering `<For virtual>`. | Experimental |
 | `@naos-ui/testing` | Mount, flush, and inspect helpers for component tests. | Experimental |
 | `@naos-ui/compiler` | Node boundary and native loader. | Preview |
+| `@naos-ui/compiler-wasm` | WebAssembly compiler fallback for platforms without a native package. Install it explicitly. | Experimental |
 | `@naos-ui/vite` | Vite plugin. | Preview |
+| `@naos-ui/unplugin` | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack. | Experimental |
 | `@naos-ui/cli` | Minimal compile, prerender, and info binary. | Preview |
+| `create-naos` | Scaffolds a Naos + Vite starter project (`npm create naos@latest`). | Experimental |
 
 ## Stability Tiers
 
@@ -53,6 +57,8 @@ documented public API; internal modules carry no compatibility expectation.
 | `@naos-ui/compiler-win32-arm64-msvc` | Windows arm64 MSVC |
 | `@naos-ui/compiler-win32-x64-msvc` | Windows x64 MSVC |
 
-The loader resolution order is environment override, installed optional package,
-workspace-local binding, then a clear unsupported or missing-dependency error.
+The loader resolution order is the `NAOS_NATIVE_BINDING_PATH` environment
+override, the installed optional native package, the workspace-local binding,
+then `@naos-ui/compiler-wasm` when it is installed, and finally a clear
+unsupported or missing-dependency error.
 Contributor source builds remain local development workflows only.

@@ -26,7 +26,8 @@ pnpm add -D @naos-ui/compiler @naos-ui/vite @naos-ui/cli @types/node
 ```
 
 `@naos-ui/compiler` installs one optional native package for the current platform.
-There is no npm source-build fallback in v0.1.
+npm installs never build native code from source. On platforms without a native
+package, install `@naos-ui/compiler-wasm` as a WebAssembly fallback.
 
 ## Configure TypeScript
 
@@ -86,8 +87,12 @@ export function Counter({ label = "Count" } = {}) {
 }
 ```
 
-The compiler infers the native Custom Element tag from the file and export. Host
-pages consume the result with regular DOM APIs.
+The compiler builds the native Custom Element tag from the owning package and
+the export name: it takes the prefix from `naos.tagPrefix` in the nearest
+`package.json` (or derives it from the package name) and appends the kebab-cased
+export. The file name plays no part. With `"naos": { "tagPrefix": "demo" }`,
+`Counter` becomes `<demo-counter>`. Host pages consume the result with regular
+DOM APIs.
 
 ## CLI
 
@@ -108,24 +113,30 @@ Declarative Shadow DOM is the default HTML output inside the prerender path:
 naos prerender src/counter.wc.tsx --props '{"label":"Static"}' -o dist/counter.html
 ```
 
-In Vite builds, prerender metadata is on by default so a static site or demo
-build can discover compiled Naos components:
+The prerenderer evaluates static expressions only. The counter's text comes
+from `computed()`, so the prerendered button stays empty until the element
+hydrates. Render `{label}: {count()}` directly in the template when the static
+HTML should already show it.
+
+The Vite plugin does not write HTML. It emits a `naos-manifest.json` build
+artifact that lists every compiled component and marks the ones that also
+prerender to DSD, so a static site or demo build can discover them:
 
 ```ts
 naos({
-  prerender: {
-    manifestFile: "naos-manifest.json",
-  },
+  manifestFile: "naos-manifest.json",
 })
 ```
 
 The snippet above only customizes the manifest path. `naos()` already uses
-`naos-manifest.json`. Use `prerender: false` only when a build should not emit
-static HTML metadata.
+`naos-manifest.json`. Set `manifestFile: false` to skip the manifest, or
+`prerender: false` to skip the build-time DSD check that sets the DSD flag.
 
 There is no component-level DSD switch. If you prerender an Naos component,
 Naos emits `<template shadowrootmode="open">` host HTML and the client module
-hydrates it on upgrade.
+hydrates it on upgrade. To write that HTML in a build, call
+`renderDeclarativeShadowDom()` from `@naos-ui/compiler` in a build script, as
+described in [Styling And DSD](/guide/styling-and-dsd/).
 
 ## Native Install Checks
 
