@@ -88,7 +88,7 @@ Route events are dispatched from the router and the outlet:
 `naos:actioncommit`, `naos:actionerror`, `naos:viewtransitionstart`, and
 `naos:viewtransitionend`. A navigation that neither commits nor fails ends
 with `naos:navigationabort`, whose `reason` says why: `"superseded"` when a
-newer navigation (or a guard redirect) took over, `"blocked"` when a
+newer navigation (or a guard or action redirect) took over, `"blocked"` when a
 `canEnter` guard denied it, and `"not-found"` when nothing matched and there is
 no `notFound` route.
 When back/forward reaches a route that ends this way, the router puts the URL
