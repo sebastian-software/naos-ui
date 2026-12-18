@@ -38,11 +38,17 @@ export type NaosSpringMotionToken = NaosSpringTiming & {
   css: string
 }
 
+/** The part of a rect FLIP compares: any `DOMRectReadOnly` fits. */
+export type NaosFlipRect = Pick<DOMRectReadOnly, "left" | "top">
+
 export type NaosFlipOptions = {
   duration?: number
   easing?: string
-  /** Pre-measured current rects; elements missing here are measured live. */
-  lastRects?: ReadonlyMap<Element, DOMRectReadOnly>
+  /**
+   * Pre-measured current rects, in the same coordinate space as the first
+   * rects; elements missing here are measured live (viewport space).
+   */
+  lastRects?: ReadonlyMap<Element, NaosFlipRect>
   reducedMotion?: NaosReducedMotionPreference
 }
 
@@ -59,6 +65,12 @@ const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const DEFAULT_ANIMATION_TIMEOUT = 4000
 const DEFAULT_SPRING_SAMPLE_COUNT = 24
 const SPRING_STEP_SECONDS = 1 / 1000
+
+const springPresetTimings = new Map<NaosSpringPreset, NaosSpringTiming>()
+const warnedSpringOptions = new Set<string>()
+// The FLIP animation each element is currently running, so a later FLIP pass
+// can cancel it before measuring instead of baking its transform in.
+const runningFlipAnimations = new WeakMap<Element, Animation>()
 
 export const motionTokens = {
   springs: {
@@ -136,12 +148,20 @@ export function waitForAnimations(
 }
 
 export function spring(options: NaosSpringOptions | NaosSpringPreset = "smooth"): NaosSpringTiming {
-  const resolved = resolveSpringOptions(options)
+  if (typeof options === "string" && Object.hasOwn(motionTokens.springs, options)) {
+    let timing = springPresetTimings.get(options)
+    if (timing == null) {
+      timing = computeSpringTiming(resolveSpringOptions(options))
+      springPresetTimings.set(options, timing)
+    }
+    return { ...timing }
+  }
+  return computeSpringTiming(resolveSpringOptions(options))
+}
+
+function computeSpringTiming(resolved: RequiredSpringOptions): NaosSpringTiming {
   const duration = springDuration(resolved)
-  const sampleCount = Math.max(
-    2,
-    Math.min(80, Math.round(resolved.sampleCount ?? DEFAULT_SPRING_SAMPLE_COUNT)),
-  )
+  const sampleCount = clampSampleCount(resolved.sampleCount)
   const values = Array.from({ length: sampleCount }, (_, index) => {
     const progress = index / (sampleCount - 1)
     return formatProgress(springValueAt(resolved, duration * progress))
@@ -198,17 +218,30 @@ export function springMotionTokenCss(
   return token.css
 }
 
+/**
+ * Animates elements from their first rect to where they are now (FLIP).
+ *
+ * Works in three passes so a long list costs one style and layout flush
+ * instead of one per element: cancel the FLIP animations a previous call
+ * left running, read every current rect and base transform, then start the
+ * new animations. A first rect measured mid-animation is the element's visual
+ * position, so an interrupted move continues from where it is.
+ */
 export function flipMovedElements(
-  firstRects: ReadonlyMap<Element, DOMRectReadOnly>,
+  firstRects: ReadonlyMap<Element, NaosFlipRect>,
   options: NaosFlipOptions = {},
 ): Animation[] {
   if (shouldSkipMotion(options.reducedMotion)) return []
 
-  const timing = spring("snappy")
-  const duration = options.duration ?? timing.duration
-  const easing = options.easing ?? timing.easing
-  const animations: Animation[] = []
+  for (const element of firstRects.keys()) {
+    const running = runningFlipAnimations.get(element)
+    if (running == null) continue
+    runningFlipAnimations.delete(element)
+    if (running.playState !== "finished") running.cancel()
+  }
 
+  const moves: Array<{ baseTransform: string; deltaX: number; deltaY: number; element: Element }> =
+    []
   for (const [element, firstRect] of firstRects) {
     const providedLastRect = options.lastRects?.get(element)
     if (
@@ -223,16 +256,24 @@ export function flipMovedElements(
     const deltaY = firstRect.top - lastRect.top
     if (Math.abs(deltaX) < 0.5 && Math.abs(deltaY) < 0.5) continue
 
-    const baseTransform = transformForElement(element)
+    moves.push({ baseTransform: transformForElement(element), deltaX, deltaY, element })
+  }
+  if (moves.length === 0) return []
+
+  const timing = options.duration == null || options.easing == null ? spring("snappy") : undefined
+  const duration = options.duration ?? timing?.duration
+  const easing = options.easing ?? timing?.easing
+  const animations: Animation[] = []
+
+  for (const { baseTransform, deltaX, deltaY, element } of moves) {
     const fromTransform = transformWithOffset(baseTransform, deltaX, deltaY)
     const toTransform = baseTransform === "none" ? "translate(0px, 0px)" : baseTransform
-
-    animations.push(
-      element.animate([{ transform: fromTransform }, { transform: toTransform }], {
-        duration,
-        easing,
-      }),
-    )
+    const animation = element.animate([{ transform: fromTransform }, { transform: toTransform }], {
+      duration,
+      easing,
+    })
+    runningFlipAnimations.set(element, animation)
+    animations.push(animation)
   }
 
   return animations
@@ -247,14 +288,16 @@ export function flipMovedElements(
  *
  * Positions are snapshotted per mutation pass, so layout shifts that happen
  * without a child-list mutation (for example a sibling resizing) are not
- * animated. Running layout animations are canceled before each new pass and
+ * animated. They are stored relative to the container's scroll content, so
+ * scrolling the page or the container between two mutations doesn't count as
+ * movement. Running layout animations are canceled before each new pass and
  * on disposal so measurements always see untransformed layout positions.
  */
 export function autoLayout(container: Element, options: NaosAutoLayoutOptions = {}): () => void {
   if (typeof MutationObserver !== "function") return () => undefined
 
   const timing = spring(options.layout ?? "snappy")
-  const positions = new Map<Element, DOMRectReadOnly>()
+  const positions = new Map<Element, NaosFlipRect>()
   const running = new Set<Animation>()
   let disposed = false
 
@@ -271,9 +314,11 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
   const measureChildren = () => {
     positions.clear()
+    const origin = contentOrigin(container)
     for (const child of container.children) {
       if (typeof child.getBoundingClientRect !== "function") continue
-      positions.set(child, child.getBoundingClientRect())
+      const rect = child.getBoundingClientRect()
+      positions.set(child, { left: rect.left - origin.left, top: rect.top - origin.top })
     }
   }
 
@@ -293,7 +338,7 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
       }
     }
 
-    const firstRects = new Map<Element, DOMRectReadOnly>()
+    const firstRects = new Map<Element, NaosFlipRect>()
     for (const child of container.children) {
       const firstRect = previous.get(child)
       if (firstRect) firstRects.set(child, firstRect)
@@ -343,6 +388,22 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
   return dispose
 }
 
+/**
+ * Viewport position of the container's scroll content origin. Child rects
+ * minus this origin don't change when the page, an ancestor or the container
+ * itself scrolls.
+ */
+function contentOrigin(container: Element): NaosFlipRect {
+  const rect =
+    typeof container.getBoundingClientRect === "function"
+      ? container.getBoundingClientRect()
+      : undefined
+  return {
+    left: (rect?.left ?? 0) - (container.scrollLeft || 0),
+    top: (rect?.top ?? 0) - (container.scrollTop || 0),
+  }
+}
+
 function isElementNode(node: Node): node is Element {
   return node.nodeType === 1
 }
@@ -364,9 +425,23 @@ function getPendingAnimations(element: Element, subtree: boolean) {
   try {
     return element
       .getAnimations({ subtree })
-      .filter((animation) => animation.playState !== "finished" && animation.playState !== "idle")
+      .filter(
+        (animation) =>
+          animation.playState !== "finished" &&
+          animation.playState !== "idle" &&
+          !isInfiniteAnimation(animation),
+      )
   } catch {
     return []
+  }
+}
+
+/** Infinite animations (a spinner, a pulse) never finish, so waiting on them only hits the timeout. */
+function isInfiniteAnimation(animation: Animation) {
+  try {
+    return animation.effect?.getComputedTiming().endTime === Infinity
+  } catch {
+    return false
   }
 }
 
@@ -376,9 +451,31 @@ function shouldSkipMotion(reducedMotion: NaosReducedMotionPreference = "media") 
   return prefersReducedMotion()
 }
 
-function resolveSpringOptions(options: NaosSpringOptions | NaosSpringPreset) {
-  const base: NaosSpringOptions =
-    typeof options === "string" ? motionTokens.springs[options] : options
+const SPRING_OPTION_RULES: Record<keyof NaosSpringOptions, (value: number) => boolean> = {
+  damping: (value) => value >= 0,
+  initialVelocity: () => true,
+  mass: (value) => value > 0,
+  maxDuration: (value) => value > 0,
+  restDelta: (value) => value >= 0,
+  restSpeed: (value) => value >= 0,
+  sampleCount: () => true,
+  stiffness: (value) => value > 0,
+}
+
+function resolveSpringOptions(
+  options: NaosSpringOptions | NaosSpringPreset,
+): RequiredSpringOptions {
+  let base: NaosSpringOptions
+  if (typeof options === "string") {
+    if (Object.hasOwn(motionTokens.springs, options)) {
+      base = motionTokens.springs[options]
+    } else {
+      warnSpringOption(`unknown spring preset "${String(options)}"; using "smooth"`)
+      base = motionTokens.springs.smooth
+    }
+  } else {
+    base = validSpringOptions(options ?? {})
+  }
   return {
     damping: base.damping ?? motionTokens.springs.smooth.damping,
     initialVelocity: base.initialVelocity ?? 0,
@@ -389,6 +486,35 @@ function resolveSpringOptions(options: NaosSpringOptions | NaosSpringPreset) {
     sampleCount: base.sampleCount,
     stiffness: base.stiffness ?? motionTokens.springs.smooth.stiffness,
   }
+}
+
+/**
+ * Drops option values that would produce a NaN or negative timing (which
+ * makes `Element.animate()` throw), so they fall back to the defaults.
+ */
+function validSpringOptions(options: NaosSpringOptions): NaosSpringOptions {
+  let valid: NaosSpringOptions | undefined
+  for (const key of Object.keys(SPRING_OPTION_RULES) as Array<keyof NaosSpringOptions>) {
+    const value: unknown = options[key]
+    if (value === undefined) continue
+    if (typeof value === "number" && Number.isFinite(value) && SPRING_OPTION_RULES[key](value)) {
+      continue
+    }
+    warnSpringOption(`invalid spring option ${key}: ${String(value)}; using the default`)
+    valid ??= { ...options }
+    delete valid[key]
+  }
+  return valid ?? options
+}
+
+function warnSpringOption(message: string) {
+  if (warnedSpringOptions.has(message)) return
+  warnedSpringOptions.add(message)
+  console.warn(`naos-ui: ${message}.`)
+}
+
+function clampSampleCount(sampleCount: number | undefined) {
+  return Math.max(2, Math.min(80, Math.round(sampleCount ?? DEFAULT_SPRING_SAMPLE_COUNT)))
 }
 
 function resolveSpringMotionTokenOptions(
@@ -424,10 +550,7 @@ function normalizeSpringOptions(options: NaosSpringOptions) {
     maxDuration: resolved.maxDuration,
     restDelta: resolved.restDelta,
     restSpeed: resolved.restSpeed,
-    sampleCount: Math.max(
-      2,
-      Math.min(80, Math.round(resolved.sampleCount ?? DEFAULT_SPRING_SAMPLE_COUNT)),
-    ),
+    sampleCount: clampSampleCount(resolved.sampleCount),
     stiffness: resolved.stiffness,
   }
 }
