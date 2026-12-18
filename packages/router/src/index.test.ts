@@ -2121,10 +2121,11 @@ describe("superseded navigations", () => {
   })
 
   it("reports error-route failures of intercepted links instead of swallowing them", async () => {
-    document.body.innerHTML = `<a href="https://naos.test/broken">Broken</a><main data-outlet></main>`
+    document.body.innerHTML = `<a id="plain" href="https://naos.test/plain">Plain</a><a id="broken" href="https://naos.test/broken">Broken</a><main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
-    const link = document.querySelector("a")
-    if (!outlet || !link) throw new Error("Missing test setup.")
+    const plainLink = document.querySelector<HTMLAnchorElement>("#plain")
+    const brokenLink = document.querySelector<HTMLAnchorElement>("#broken")
+    if (!outlet || !plainLink || !brokenLink) throw new Error("Missing test setup.")
 
     const reported = vi.fn()
     const globals = globalThis as { reportError?: (error: unknown) => void }
@@ -2138,6 +2139,7 @@ describe("superseded navigations", () => {
       outlet,
       routes: defineRoutes([
         { path: "/home", tag: "app-vt-page" },
+        { path: "/plain", tag: "app-vt-page" },
         {
           path: "/broken",
           tag: "app-vt-live",
@@ -2159,11 +2161,17 @@ describe("superseded navigations", () => {
         throw historyError
       }
 
-      link.click()
+      // The same history error instance fails both the navigation (surfaced as
+      // navigationerror) and its error route (reported); a later navigation
+      // reusing that instance for its error route must still be reported.
+      plainLink.click()
       await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(1))
-      expect(reported).toHaveBeenCalledWith(historyError)
       expect(errors).toHaveBeenCalledTimes(1)
-      const [errorEvent] = errors.mock.calls[0] as [CustomEvent<{ error: unknown }>]
+      brokenLink.click()
+      await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(2))
+      expect(reported.mock.calls).toEqual([[historyError], [historyError]])
+      expect(errors).toHaveBeenCalledTimes(2)
+      const [errorEvent] = errors.mock.calls[1] as [CustomEvent<{ error: unknown }>]
       expect(errorEvent.detail.error).toBe(loaderError)
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(unhandled).not.toHaveBeenCalled()

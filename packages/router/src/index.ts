@@ -403,9 +403,6 @@ export class NaosRouter<
   #shadowRoots = new Set<ShadowRoot>()
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
-  // Errors already surfaced through naos:navigationerror, so detached link and
-  // form navigations only report failures listeners never saw.
-  #reportedNavigationErrors = new WeakSet<object>()
 
   constructor(options: InternalRouterOptions<Routes>) {
     super()
@@ -444,13 +441,14 @@ export class NaosRouter<
     this.#startViewportPrefetch()
     this.#startDomObserver()
     this.#startNativeScrollRestoration()
-    void this.#navigateToUrl(this.#currentUrl(), {
+    this.#navigateToUrl(this.#currentUrl(), {
+      detached: true,
       focus: false,
       history: "none",
       scroll: false,
       type: "load",
       viewTransition: false,
-    })
+    }).catch(this.#reportDetachedFailure)
   }
 
   stop(): void {
@@ -501,7 +499,16 @@ export class NaosRouter<
     to: string | URL,
     options: NaosNavigateOptions = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    return this.#navigate(to, options, false)
+  }
+
+  #navigate(
+    to: string | URL,
+    options: NaosNavigateOptions,
+    detached: boolean,
+  ): Promise<NaosRouteMatch<Routes[number]> | null> {
     return this.#navigateToUrl(this.#resolveUrl(to), {
+      detached,
       focus: options.focus ?? true,
       history: options.replace ? "replace" : "push",
       scroll: options.scroll ?? true,
@@ -614,11 +621,20 @@ export class NaosRouter<
     to: string | URL,
     options: NaosSubmitOptions = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    return this.#submit(to, options, false)
+  }
+
+  #submit(
+    to: string | URL,
+    options: NaosSubmitOptions,
+    detached: boolean,
+  ): Promise<NaosRouteMatch<Routes[number]> | null> {
     const url = this.#resolveUrl(to)
     const submission = normalizeSubmission(options)
     if (submission.method === "GET") {
       const targetUrl = appendFormDataToUrl(url, submission.formData)
       return this.#navigateToUrl(targetUrl, {
+        detached,
         focus: options.focus ?? true,
         history: options.replace ? "replace" : "push",
         scroll: options.scroll ?? true,
@@ -628,6 +644,7 @@ export class NaosRouter<
     }
 
     return this.#submitToUrl(url, submission, {
+      detached,
       focus: options.focus ?? true,
       replace: options.replace ?? false,
       scroll: options.scroll ?? true,
@@ -697,9 +714,11 @@ export class NaosRouter<
     // A DOM event has no caller to reject to: failures already dispatched as
     // naos:navigationerror are consumed, anything else (e.g. the error route
     // failing to render) is reported instead of becoming an unhandled rejection.
-    this.navigate(url, {
-      viewTransition: anchor.hasAttribute("data-naos-view-transition"),
-    }).catch(this.#reportDetachedFailure)
+    this.#navigate(
+      url,
+      { viewTransition: anchor.hasAttribute("data-naos-view-transition") },
+      true,
+    ).catch(this.#reportDetachedFailure)
   }
 
   #onSubmit = (event: Event): void => {
@@ -740,19 +759,23 @@ export class NaosRouter<
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
     // See #onClick for how detached failures are reported.
-    this.submit(url, {
-      form,
-      formData,
-      method,
-      submitter,
-      viewTransition: form.hasAttribute("data-naos-view-transition"),
-    }).catch(this.#reportDetachedFailure)
+    this.#submit(
+      url,
+      {
+        form,
+        formData,
+        method,
+        submitter,
+        viewTransition: form.hasAttribute("data-naos-view-transition"),
+      },
+      true,
+    ).catch(this.#reportDetachedFailure)
   }
 
+  // Detached navigations resolve instead of rethrowing errors they already
+  // dispatched as naos:navigationerror, so anything arriving here (e.g. the
+  // error route failing to render) was never surfaced and must be reported.
   #reportDetachedFailure = (error: unknown): void => {
-    if (typeof error === "object" && error !== null && this.#reportedNavigationErrors.has(error)) {
-      return
-    }
     if (typeof globalThis.reportError === "function") globalThis.reportError(error)
     else console.error(error)
   }
@@ -955,18 +978,23 @@ export class NaosRouter<
       }
       return
     }
-    void this.#navigateToUrl(url, {
+    this.#navigateToUrl(url, {
+      detached: true,
       focus: true,
       history: "none",
       scroll: true,
       type: "traverse",
       viewTransition: false,
-    })
+    }).catch(this.#reportDetachedFailure)
   }
 
   async #navigateToUrl(
     url: URL,
     options: {
+      // Started by the router itself (links, forms, popstate, start): nobody
+      // awaits the promise, so errors already dispatched as
+      // naos:navigationerror resolve to null instead of being rethrown.
+      readonly detached?: boolean
       readonly history: "none" | "push" | "replace"
       readonly focus: boolean
       readonly redirectCount?: number
@@ -1027,6 +1055,7 @@ export class NaosRouter<
             throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
           }
           return this.#navigateToUrl(this.#resolveUrl(guard), {
+            detached: options.detached,
             focus: options.focus,
             history: "replace",
             redirectCount: redirectCount + 1,
@@ -1125,6 +1154,7 @@ export class NaosRouter<
         })
         return match
       }
+      if (options.detached) return null
       throw error
     } finally {
       if (this.#activeNavigation?.id === navigation.id) {
@@ -1138,6 +1168,7 @@ export class NaosRouter<
     url: URL,
     submission: NaosActionSubmission,
     options: {
+      readonly detached?: boolean
       readonly focus: boolean
       readonly replace: boolean
       readonly scroll: boolean
@@ -1208,6 +1239,7 @@ export class NaosRouter<
         })
         const replace = actionData.replace ?? options.replace
         return this.#navigateToUrl(this.#resolveUrl(actionData.to), {
+          detached: options.detached,
           focus: options.focus,
           history: replace ? "replace" : "push",
           redirectCount: 1,
@@ -1295,6 +1327,7 @@ export class NaosRouter<
         })
         return match
       }
+      if (options.detached) return null
       throw error
     } finally {
       this.#clearActiveNavigation(navigation)
@@ -1649,10 +1682,6 @@ export class NaosRouter<
     detail: NaosRouterEventMap<Routes>[Name],
   ): void {
     if (!ROUTER_EVENT_NAMES.has(name)) return
-    if (name === "naos:navigationerror") {
-      const { error } = detail as { error: unknown }
-      if (typeof error === "object" && error !== null) this.#reportedNavigationErrors.add(error)
-    }
     const event = new CustomEvent(name, {
       bubbles: false,
       cancelable: false,
