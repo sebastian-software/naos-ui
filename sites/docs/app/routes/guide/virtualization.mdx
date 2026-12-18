@@ -57,8 +57,10 @@ export function LogViewer() {
 With `scroller: "self"`, the list element itself is the scroll container, so
 give it a constrained height and scrollable overflow in your component CSS, for
 example `ul { block-size: 24rem; overflow: auto; }`. Without that, the driver
-sees no viewport and mounts only a small fixed window of rows. The same applies
-to the feed example below.
+sees no viewport and mounts only a small fixed window of rows. With `size`,
+also give each row exactly that height (`li { block-size: 36px; }` here): the
+engine computes offsets and spacers from `size`, not from the rendered rows.
+The same applies to the feed example below (`size: 40`).
 
 Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
@@ -69,7 +71,7 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | --- | --- | --- |
 | `size` | `number` | Fixed block size in pixels (selects the lightweight `fixedLayout`). |
 | `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
-| `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts at least a third of a viewport's worth of rows, or `overscan` if that is more. |
+| `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts `overscan` rows or roughly a third of a viewport's worth (estimated from the first visible row's size), whichever is more. |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
 | `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
@@ -100,8 +102,8 @@ so application code shouldn't rely on it.
 
 `@naos-ui/virtual` never fetches data itself. Instead, `<For virtual>` reports
 the visible window through `onRangeChange`, and `paginatedResource()` in
-`@naos-ui/data` owns cursors, deduplication, `AbortSignal`, retry, and debounced
-query changes.
+`@naos-ui/data` owns cursors, deduplication, `AbortSignal`, retry, and an
+optional debounce before the initial fetch.
 
 Keep the resource in its own `.ts` module and import it into the component.
 The compiler only keeps imports and the component function of a `.wc.tsx`

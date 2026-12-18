@@ -89,8 +89,9 @@ export function Counter({ label = "Count" } = {}) {
 
 The compiler builds the native Custom Element tag from the owning package and
 the export name: it takes the prefix from `naos.tagPrefix` in the nearest
-`package.json` (or derives it from the package name) and appends the kebab-cased
-export. The file name plays no part. With `"naos": { "tagPrefix": "demo" }`,
+`package.json` that has a `name` (or derives it from that name) and appends the
+kebab-cased export, without repeating a leading copy of the prefix. The file
+name plays no part. With `"naos": { "tagPrefix": "demo" }`,
 `Counter` becomes `<demo-counter>`. Host pages consume the result with regular
 DOM APIs.
 
