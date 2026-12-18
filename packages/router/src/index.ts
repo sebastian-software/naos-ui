@@ -1036,20 +1036,19 @@ export class NaosRouter<
       // Like any newer navigation, the fragment navigation supersedes a
       // navigation that is still loading. One that already mounted (its view
       // transition is still finishing) is the live route: keep its signal.
+      let superseded: NaosNavigation | null = null
       if (
         this.#activeController &&
         this.#activeNavigation &&
         current.navigation !== this.#activeNavigation
       ) {
-        const previousNavigation = this.#activeNavigation
+        superseded = this.#activeNavigation
         this.#activeController.abort()
         this.#activeController = null
         this.#activeNavigation = null
-        this.#dispatchRouterEvent("naos:navigationabort", {
-          navigation: previousNavigation,
-          reason: "superseded",
-        })
       }
+      // The router is in sync with the address bar again before any listener
+      // hears about the abort (and maybe navigates).
       this.#currentMatch = { ...current, url }
       this.#traversalPending = false
       // Mounted levels see the new URL too, without remounting or reloading.
@@ -1059,6 +1058,12 @@ export class NaosRouter<
       }
       if (this.#scrollRestoration !== false) {
         this.#currentScrollKey = this.#resolveScrollKey(url, null)
+      }
+      if (superseded) {
+        this.#dispatchRouterEvent("naos:navigationabort", {
+          navigation: superseded,
+          reason: "superseded",
+        })
       }
       return
     }
@@ -1088,6 +1093,8 @@ export class NaosRouter<
     },
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
     this.#saveCurrentScrollPosition()
+    // Set before any event, so a navigation a listener starts sees it too.
+    if (options.type === "traverse") this.#traversalPending = true
     if (this.#activeController && this.#activeNavigation) {
       const previousNavigation = this.#activeNavigation
       this.#activeController.abort()
@@ -1110,8 +1117,6 @@ export class NaosRouter<
     this.#activeNavigation = navigation
     this.#dispatchRouterEvent("naos:navigationstart", { navigation })
     this.#abortPrefetches(url)
-
-    if (options.type === "traverse") this.#traversalPending = true
 
     // Moves history to the new URL once: a mount that fails after this ran
     // must not push the URL a second time for the error route.
@@ -1162,6 +1167,7 @@ export class NaosRouter<
         if (redirectCount >= MAX_REDIRECTS) {
           throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
         }
+        if (!this.#endForRedirect(navigation, controller)) return null
         // A push hasn't pushed its URL yet: the redirect target becomes the
         // new entry, so Back still returns to the page the user came from.
         // Loads, replaces and traversals replace the entry they are on.
@@ -1337,6 +1343,7 @@ export class NaosRouter<
       if (guard === "superseded" || !this.#isCurrent(navigation)) return null
       if (guard === "deny") return this.#endWithoutCommit(navigation, controller, "blocked")
       if (guard !== "allow") {
+        if (!this.#endForRedirect(navigation, controller)) return null
         const history = options.replace ? "replace" : "push"
         return this.#navigateToUrl(this.#resolveUrl(guard.redirect), {
           detached: options.detached,
@@ -1378,13 +1385,7 @@ export class NaosRouter<
         })
         // An actioncommit listener may have navigated already.
         if (!this.#isCurrent(navigation)) return null
-        // The redirect supersedes the submission's navigation, which ends with
-        // a navigationabort like any other superseded one. It is cleared first,
-        // so a listener that navigates starts the only navigation left.
-        this.#clearActiveNavigation(navigation)
-        controller.abort()
-        this.#dispatchRouterEvent("naos:navigationabort", { navigation, reason: "superseded" })
-        if (this.#activeNavigation) return null
+        if (!this.#endForRedirect(navigation, controller)) return null
         const replace = actionData.replace ?? options.replace
         return this.#navigateToUrl(this.#resolveUrl(actionData.to), {
           detached: options.detached,
@@ -1496,6 +1497,8 @@ export class NaosRouter<
         // throwing one leaves the previous view, URL and title in place.
         head = this.#resolveHead(match, route, chain)
         const levels = this.#prepareLevels(match, route, chain, levelData)
+        // Those callbacks may have started a newer navigation.
+        if (match.navigation.signal.aborted) return
         options.updateHistory?.()
         this.#initialTitle ??= this.#platform.document.title
         this.#mount(levels)
@@ -1513,8 +1516,13 @@ export class NaosRouter<
       this.#traversalPending = false
       this.#clearActiveNavigation(match.navigation)
       this.#currentMatch = match
-      this.#applyHead(head)
-      this.#updateActiveLinks(match.url)
+      try {
+        this.#applyHead(head)
+        this.#updateActiveLinks(match.url)
+      } catch (error) {
+        // The view is mounted and the navigation is done; this can't fail it.
+        this.#reportDetachedFailure(error)
+      }
       this.#dispatchRouterEvent("naos:navigationcommit", {
         match,
         navigation: match.navigation,
@@ -1656,17 +1664,17 @@ export class NaosRouter<
     // content: a child outlet failing below it puts the previous view back.
     let replaced: { readonly container: Element; readonly children: Node[] } | null = null
 
+    // New elements are still detached: configuring them first means a
+    // throwing property setter fails the mount before anything visible,
+    // reused layouts included, has changed.
+    for (const level of levels) {
+      if (!level.inPlace) configureRouteElement(level)
+    }
+
     try {
       for (const [index, level] of levels.entries()) {
         const { element } = level
-        for (const [name, value] of Object.entries(level.props)) {
-          ;(element as unknown as Record<string, unknown>)[name] = value
-        }
-        element.naosRoute = level.match
-        for (const [name, value] of Object.entries(level.attrs)) {
-          if (value === null) element.removeAttribute(name)
-          else element.setAttribute(name, value)
-        }
+        if (level.inPlace) configureRouteElement(level)
         if (!level.inPlace) {
           replaced ??= { container, children: [...container.childNodes] }
           container.replaceChildren(element)
@@ -1918,8 +1926,9 @@ export class NaosRouter<
     for (const anchor of anchors) {
       const href = anchor.getAttribute("href")
       if (!href) continue
-      const linkUrl = new URL(href, url)
-      if (linkUrl.origin !== url.origin) continue
+      // A malformed href is the page's problem, not a reason to fail a commit.
+      const linkUrl = parseUrl(href, url)
+      if (!linkUrl || linkUrl.origin !== url.origin) continue
       const linkPath = this.#toInternalPath(linkUrl)
       if (linkPath === null) continue
 
@@ -2004,6 +2013,18 @@ export class NaosRouter<
       if (typeof guard === "string" || guard instanceof URL) return { redirect: guard }
     }
     return "allow"
+  }
+
+  /**
+   * Ends a navigation that a guard or action redirects. It is cleared before
+   * its navigationabort, so a listener that navigates starts the only
+   * navigation left; the redirect then doesn't run (false).
+   */
+  #endForRedirect(navigation: NaosNavigation, controller: AbortController): boolean {
+    this.#clearActiveNavigation(navigation)
+    controller.abort()
+    this.#dispatchRouterEvent("naos:navigationabort", { navigation, reason: "superseded" })
+    return this.#activeNavigation === null
   }
 
   /**
@@ -2299,6 +2320,26 @@ function normalizeFallbackRoute(
 ): NaosRoute {
   if (matchedRoute) return matchedRoute
   return { ...route, path: route.path ?? "*" } as NaosRoute
+}
+
+function configureRouteElement(level: PreparedLevel): void {
+  const { element } = level
+  for (const [name, value] of Object.entries(level.props)) {
+    ;(element as unknown as Record<string, unknown>)[name] = value
+  }
+  element.naosRoute = level.match
+  for (const [name, value] of Object.entries(level.attrs)) {
+    if (value === null) element.removeAttribute(name)
+    else element.setAttribute(name, value)
+  }
+}
+
+function parseUrl(href: string, base: URL): URL | null {
+  try {
+    return new URL(href, base)
+  } catch {
+    return null
+  }
 }
 
 // Unguarded routes skip the guard step entirely, so they start loading in the

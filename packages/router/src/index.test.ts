@@ -3890,3 +3890,176 @@ describe("review follow-ups, round 2", () => {
     router.stop()
   })
 })
+
+describe("review follow-ups, round 3", () => {
+  function setupOutlet(extra = "") {
+    document.body.innerHTML = `${extra}<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  function abortEvents(router: EventTarget) {
+    const events: Array<{ id: number; reason: string }> = []
+    router.addEventListener("naos:navigationabort", (event) => {
+      const detail = (event as CustomEvent<{ navigation: { id: number }; reason: string }>).detail
+      events.push({ id: detail.navigation.id, reason: detail.reason })
+    })
+    return events
+  }
+
+  it("commits even when the page contains a malformed link", async () => {
+    const outlet = setupOutlet(`<a href="http://[">broken</a><a href="/save">Save</a>`)
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/save", tag: "app-r3-save", action: () => ({ saved: true }) },
+      ] as const),
+    })
+    const commits = vi.fn()
+    router.addEventListener("naos:actioncommit", commits)
+
+    const match = await router.submit("/save", { formData: {}, method: "post" })
+
+    expect(match?.actionData).toEqual({ saved: true })
+    expect(commits).toHaveBeenCalledTimes(1)
+    expect(document.querySelector('a[href="/save"]')?.getAttribute("aria-current")).toBe("page")
+  })
+
+  it("lets a navigationabort listener take over from a guard redirect", async () => {
+    for (const start of ["navigate", "submit"] as const) {
+      const outlet = setupOutlet()
+      const router = createRouter({
+        outlet,
+        routes: defineRoutes([
+          { path: "/login", tag: "app-r3-login" },
+          { path: "/other", tag: "app-r3-other" },
+          {
+            path: "/admin",
+            tag: "app-r3-admin",
+            canEnter: () => "/login",
+            action: () => ({ saved: true }),
+          },
+        ] as const),
+      })
+      const aborts = abortEvents(router)
+      const takeOver = vi.fn(() => void router.navigate("/other"))
+      router.addEventListener("naos:navigationabort", takeOver)
+
+      const pending =
+        start === "navigate"
+          ? router.navigate("/admin")
+          : router.submit("/admin", { formData: {}, method: "post" })
+      await expect(pending).resolves.toBeNull()
+      await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/other"))
+
+      expect(takeOver).toHaveBeenCalledTimes(1)
+      expect(aborts).toEqual([{ id: 1, reason: "superseded" }])
+      expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-r3-other")
+    }
+  })
+
+  it("does not mount a submission that a route callback superseded", async () => {
+    const outlet = setupOutlet()
+    let redirectOnce = true
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/denied", tag: "app-r3-denied", canEnter: () => false },
+        {
+          path: "/save",
+          tag: "app-r3-save",
+          action: () => ({ saved: true }),
+          title: () => {
+            if (redirectOnce) {
+              redirectOnce = false
+              void router.navigate("/denied")
+            }
+            return "Save"
+          },
+        },
+      ] as const),
+    })
+    const aborts = abortEvents(router)
+    const commits = vi.fn()
+    router.addEventListener("naos:navigationcommit", commits)
+    router.addEventListener("naos:actioncommit", commits)
+
+    await expect(router.submit("/save", { formData: {}, method: "post" })).resolves.toBeNull()
+    await waitForRouterWork()
+
+    expect(commits).not.toHaveBeenCalled()
+    expect(aborts).toEqual([
+      { id: 1, reason: "superseded" },
+      { id: 2, reason: "blocked" },
+    ])
+    expect(outlet.firstElementChild).toBeNull()
+  })
+
+  it("puts the URL back when a navigationstart listener redirects a back/forward to nowhere", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r3-home" },
+        { path: "/a", tag: "app-r3-a" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const aborts = abortEvents(router)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    await router.navigate("/a")
+    await router.navigate("/")
+    const home = outlet.firstElementChild
+    router.addEventListener("naos:navigationstart", (event) => {
+      const { navigation } = (event as CustomEvent<{ navigation: { type: string } }>).detail
+      if (navigation.type === "traverse") void router.navigate("/nowhere")
+    })
+
+    platform.history.back()
+    await vi.waitFor(() => expect(aborts.at(-1)?.reason).toBe("not-found"))
+
+    expect(platform.location.href).toBe("https://naos.test/")
+    expect(outlet.firstElementChild).toBe(home)
+    router.stop()
+  })
+
+  it("leaves a reused layout untouched when the new leaf's property setter throws", async () => {
+    class AppR3Throwing extends HTMLElement {
+      set value(_value: unknown) {
+        throw new Error("setter failed")
+      }
+    }
+    if (!customElements.get("app-r3-throwing"))
+      customElements.define("app-r3-throwing", AppR3Throwing)
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/layout",
+          createElement() {
+            const element = document.createElement("section")
+            element.innerHTML = `<div data-naos-router-outlet></div>`
+            return element
+          },
+          attrs: ({ url }) => ({ "data-path": url.pathname }),
+          children: [
+            { path: "a", tag: "app-r3-leaf-a" },
+            { path: "b", tag: "app-r3-throwing", props: () => ({ value: 1 }) },
+          ],
+        },
+      ] as const),
+    })
+    await router.navigate("/layout/a")
+    const section = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+
+    await expect(router.navigate("/layout/b")).rejects.toThrow("setter failed")
+
+    expect(section.getAttribute("data-path")).toBe("/layout/a")
+    expect(section.naosRoute?.url.pathname).toBe("/layout/a")
+    expect(section.querySelector("app-r3-leaf-a")).not.toBeNull()
+  })
+})
