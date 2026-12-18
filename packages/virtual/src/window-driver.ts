@@ -147,9 +147,11 @@ export function windowDriver(
     else return null
 
     // Clamp to the document so a finished smooth scroll matches the recorded target.
-    // The scroll limit uses clientHeight: innerHeight includes a horizontal
-    // scrollbar, which would stop short of the document end.
-    const maxY = (docEl?.scrollHeight ?? Infinity) - (docEl?.clientHeight || viewportSize)
+    // The scroll limit uses the scrolling element's clientHeight: innerHeight
+    // includes a horizontal scrollbar, which would stop short of the document
+    // end, and in quirks mode <body> (not <html>) carries the viewport size.
+    const scrollEl = container.ownerDocument?.scrollingElement ?? docEl
+    const maxY = (scrollEl?.scrollHeight ?? Infinity) - (scrollEl?.clientHeight || viewportSize)
     return Math.max(0, Math.min(maxY, target))
   }
 

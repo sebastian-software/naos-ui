@@ -1350,6 +1350,23 @@ describe("windowDriver", () => {
     driver.scrollToIndex(99, { align: "start" })
     expect(fakeWindow.scrollY).toBe(3600 - 585)
     driver.destroy()
+
+    // Quirks mode: <body> is the scrolling element and <html> reports the full
+    // document height as its clientHeight.
+    fakeWindow.scrollY = 0
+    const body = { scrollHeight: 3600, clientHeight: 585 }
+    ;(container as unknown as { ownerDocument: unknown }).ownerDocument = {
+      defaultView: fakeWindow,
+      documentElement: { style: {}, scrollHeight: 3600, clientHeight: 3600 },
+      scrollingElement: body,
+    }
+    const quirksDriver = windowDriver(container as unknown as HTMLElement, {
+      layout,
+      onRange: () => {},
+    })
+    quirksDriver.scrollToIndex(99, { align: "start" })
+    expect(fakeWindow.scrollY).toBe(3600 - 585)
+    quirksDriver.destroy()
   })
 })
 
