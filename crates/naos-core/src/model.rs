@@ -403,8 +403,8 @@ pub struct KeyedSelectorDefinition {
 /// Lifecycle side effect declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffectDefinition {
-    /// Source text for the effect callback body.
-    pub body: String,
+    /// Authored arrow function source passed to `effect()`, verbatim.
+    pub callback: String,
 }
 
 /// Dev-only reactive tracing declaration (`inspect(...)`).
@@ -417,8 +417,9 @@ pub struct InspectDefinition {
 /// Custom element lifecycle callback declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LifecycleCallbackDefinition {
-    /// Source text for the lifecycle callback body.
-    pub body: String,
+    /// Authored arrow function source passed to `onConnected()` or
+    /// `onDisconnected()`, verbatim.
+    pub callback: String,
 }
 
 /// Custom event declaration.

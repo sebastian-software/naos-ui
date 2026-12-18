@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, Expression, FormalParameters,
-    Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    ArrowFunctionExpression, BlockStatement, CallExpression, ChainElement, Expression,
+    FormalParameters, Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -1473,15 +1473,11 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "    const {{ {names} }} = this.#createBindings();")
                 .map_err(format_error)?;
         }
+        // Each callback runs as its own authored function, so a `return`, an
+        // expression body, or a local declaration stays scoped to it. The
+        // source is copied verbatim to keep template literal contents intact.
         for callback in callbacks {
-            for line in callback
-                .body
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-            {
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
+            writeln!(code, "    ({})();", callback.callback).map_err(format_error)?;
         }
         Ok(())
     }
@@ -2004,7 +2000,7 @@ impl<'a> CodeGenerator<'a> {
             .module
             .effects
             .iter()
-            .map(|effect| self.dependencies_for_expression(&effect.body))
+            .map(|effect| self.dependencies_for_expression(callback_body_source(&effect.callback)))
             .collect::<Vec<_>>();
         // Dirty checks are evaluated once per flush into locals; an effect
         // whose sources are clean costs one branch and allocates nothing.
@@ -2020,20 +2016,14 @@ impl<'a> CodeGenerator<'a> {
                 Some(condition) => format!("if ({condition}) "),
                 None => String::new(),
             };
+            // The authored arrow is passed verbatim: its return value is the
+            // cleanup, and template literal contents keep their whitespace.
             writeln!(
                 code,
-                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, () => {{",
+                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, {});",
+                effect.callback
             )
             .map_err(format_error)?;
-            for line in effect
-                .body
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-            {
-                writeln!(code, "      {line}").map_err(format_error)?;
-            }
-            writeln!(code, "    }});").map_err(format_error)?;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -2688,16 +2678,15 @@ impl<'a> CodeGenerator<'a> {
             for line in &scope_lines {
                 method.push(format!("    {line}"));
             }
-            for line in handler_body(
-                &listener.handler_expression,
-                takes_signal.then_some("__naosEventSignal"),
-            )
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            {
-                method.push(format!("    {line}"));
-            }
+            // One entry, not one per line: re-indenting would rewrite
+            // multi-line template literals inside the handler.
+            method.push(format!(
+                "    {}",
+                handler_body(
+                    &listener.handler_expression,
+                    takes_signal.then_some("__naosEventSignal"),
+                )
+            ));
             method.push(format!(
                 "  }}, {});",
                 listener
@@ -4143,9 +4132,9 @@ impl<'a> CodeGenerator<'a> {
                 self.listener_lines
                     .push(format!("  const {{ {names} }} = this.#createBindings();"));
             }
-            for line in body.lines().map(str::trim).filter(|line| !line.is_empty()) {
-                self.listener_lines.push(format!("  {line}"));
-            }
+            // One entry, not one per line: re-indenting would rewrite
+            // multi-line template literals inside the handler.
+            self.listener_lines.push(format!("  {body}"));
             match &event_handler.options_expression {
                 Some(options) => {
                     self.listener_lines.push(format!("}}, {options});"));
@@ -6964,14 +6953,96 @@ fn normalize_jsx_text(value: &str) -> String {
     format!("{prefix}{collapsed}{suffix}")
 }
 
+/// Returns the body of an authored callback arrow for dependency analysis:
+/// the returned expression, or the statements inside the braces.
+///
+/// The body is analyzed as top-level statements, not inside the arrow's own
+/// scope: the dependency visitor treats function-scope locals as shadowing,
+/// which would hide reads through local aliases (`const read = n; read()`) or
+/// leak loop bindings past their loop. Falls back to the whole callback.
+fn callback_body_source(callback: &str) -> &str {
+    let allocator = Allocator::default();
+    let Ok(parsed) = Parser::new(&allocator, callback, SourceType::tsx()).parse_expression() else {
+        return callback;
+    };
+    let Expression::ArrowFunctionExpression(arrow) = parsed.without_parentheses() else {
+        return callback;
+    };
+    if let Some(expression) = arrow.get_expression() {
+        let span = expression.span();
+        return &callback[span.start as usize..span.end as usize];
+    }
+    let span = arrow.body.span;
+    let body = &callback[span.start as usize..span.end as usize];
+    body.strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+        .unwrap_or(body)
+}
+
 fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     let trimmed = expression.trim();
     let arguments =
         signal_argument.map_or_else(|| "event".to_owned(), |signal| format!("event, {signal}"));
-    if trimmed.contains("=>") || trimmed.starts_with("function") {
-        format!("({trimmed})({arguments});")
-    } else {
-        format!("{trimmed}({arguments});")
+    match handler_call_shape(trimmed) {
+        HandlerCallShape::Bare => format!("{trimmed}({arguments});"),
+        HandlerCallShape::WrappedCall => format!("({trimmed}({arguments}));"),
+        // Conditionals, logical operators, `async function`, `as` casts, and
+        // every other expression must be evaluated before the call.
+        HandlerCallShape::WrappedCallee => format!("({trimmed})({arguments});"),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandlerCallShape {
+    /// `save(args);`
+    Bare,
+    /// `(function () {}.bind(null)(args));`
+    WrappedCall,
+    /// `(busy() ? cancel : save)(args);`
+    WrappedCallee,
+}
+
+/// Decides how to call an authored handler expression.
+///
+/// Identifiers, member accesses, calls, optional chains, `!` assertions, and
+/// `<T>` instantiations take `(args)` appended as-is: the call binds to the
+/// whole expression and an optional chain keeps its short-circuit. When such
+/// a chain does not start with an identifier or `this` (for example
+/// `function () {}.bind(null)`), the whole call is parenthesized so the
+/// statement does not start with `function`, `class`, or `{`.
+fn handler_call_shape(expression: &str) -> HandlerCallShape {
+    let allocator = Allocator::default();
+    let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
+    else {
+        return HandlerCallShape::WrappedCallee;
+    };
+    if parsed.span().end as usize != expression.len() {
+        return HandlerCallShape::WrappedCallee;
+    }
+    let mut current = &parsed;
+    let mut appendable = false;
+    loop {
+        current = match current {
+            Expression::Identifier(_) | Expression::ThisExpression(_) => {
+                return HandlerCallShape::Bare;
+            }
+            Expression::StaticMemberExpression(member) => &member.object,
+            Expression::ComputedMemberExpression(member) => &member.object,
+            Expression::PrivateFieldExpression(member) => &member.object,
+            Expression::CallExpression(call) => &call.callee,
+            Expression::TSNonNullExpression(assertion) => &assertion.expression,
+            Expression::TSInstantiationExpression(instantiation) => &instantiation.expression,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => &call.callee,
+                ChainElement::TSNonNullExpression(assertion) => &assertion.expression,
+                ChainElement::StaticMemberExpression(member) => &member.object,
+                ChainElement::ComputedMemberExpression(member) => &member.object,
+                ChainElement::PrivateFieldExpression(member) => &member.object,
+            },
+            _ if appendable => return HandlerCallShape::WrappedCall,
+            _ => return HandlerCallShape::WrappedCallee,
+        };
+        appendable = true;
     }
 }
 
