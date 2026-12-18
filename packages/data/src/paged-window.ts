@@ -92,7 +92,7 @@ const DEFAULT_PAGE_SIZE = 100
 const DEFAULT_PREFETCH_PAGES = 1
 const DEFAULT_MAX_CACHED_PAGES = 20
 // Count changes a page result may answer with an immediate re-sync before the
-// next setRange() or refetch().
+// next setRange(), invalidatePage() or refetch().
 const MAX_COUNT_RESYNCS = 8
 const EMPTY_PAGES: readonly number[] = Object.freeze([])
 const EMPTY_RANGE: NaosPagedWindowRange = Object.freeze({ start: 0, end: 0 })
@@ -490,7 +490,8 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         // A new count can extend the band, and this page or others may be
         // short for it. Chain those fetches, so refetch() waits for them too.
         // The budget stops a server whose pages disagree about the count
-        // from bouncing between them forever; setRange()/refetch() renew it.
+        // from bouncing between them forever; setRange(), invalidatePage()
+        // and refetch() renew it.
         if ((totalChanged || stored < pageLimit(pageIndex)) && countResyncs < MAX_COUNT_RESYNCS) {
           countResyncs += 1
           syncActiveBand(true)
@@ -602,6 +603,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
   function invalidatePage(pageIndex: number): void {
     if (disposed || !Number.isInteger(pageIndex) || pageIndex < 0) return
+    countResyncs = 0
     const hadPage = pages.delete(pageIndex)
     const existing = inFlight.get(pageIndex)
     if (existing) {

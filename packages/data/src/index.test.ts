@@ -98,6 +98,18 @@ describe("resource keys", () => {
     expect(normalizeResourceKey([, 1]).key).toBe(normalizeResourceKey([undefined, 1]).key)
   })
 
+  it("keys binary data by its real type, not a spoofed tag, and checks its symbols", () => {
+    const spoofed = new Uint8Array([255])
+    Object.defineProperty(spoofed, Symbol.toStringTag, { value: "Int8Array" })
+    expect(normalizeResourceKey([spoofed]).key).not.toBe(
+      normalizeResourceKey([new Int8Array([-1])]).key,
+    )
+    const tenant = Symbol("tenant")
+    expect(() =>
+      normalizeResourceKey([Object.assign(new Uint8Array([1]), { [tenant]: 1 })]),
+    ).toThrow(TypeError)
+  })
+
   it("rejects objects and arrays with enumerable symbol-keyed properties", () => {
     const tenant = Symbol("tenant")
     expect(() => normalizeResourceKey([{ [tenant]: 1 }])).toThrow(TypeError)
@@ -719,6 +731,59 @@ describe("optimistic mutation ordering", () => {
     rejectC(new Error("c"))
     await expect(c).rejects.toThrow("c")
     expect(cache.snapshot("key")).toEqual({ status: "success", data: 22 })
+  })
+
+  it("keeps a later optimistic value beneath a pending mutation when an earlier one commits", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let commitB!: (value: number) => void
+    let rejectC!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitB = resolve
+      }),
+      { optimisticData: 20, populateCache: false },
+    )
+    const c = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectC = fail
+      }),
+      { optimisticData: 30 },
+    )
+    commitA(11)
+    await a
+    commitB(0)
+    await b
+    rejectC(new Error("failed"))
+    await expect(c).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 20 })
+  })
+
+  it("leaves a replacement entry alone when an orphaned mutation settles", async () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    const release = cache.retain("key")
+    let commit!: (value: number) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commit = resolve
+      }),
+    )
+    release()
+    cache.set("key", { status: "success", data: 42 })
+    commit(1)
+    await mutation
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 42 })
   })
 
   it("does not let a failed mutation whose optimistic value a push replaced supersede others", async () => {

@@ -385,8 +385,9 @@ export class NaosResourceCache {
         ? undefined
         : this.#optimistic.get(key)?.find((other) => other.sequence > sequence)
       if (newerCommitted || later) {
-        // Every other pending optimistic mutation now rolls back to this
-        // result: it committed, whichever of them fails.
+        // Pending optimistic mutations that started earlier, and the next later
+        // one, now roll back to this result. Mutations after that one keep
+        // their rollback state: it holds the optimistic values beneath them.
         const base =
           later && options.populateCache !== false
             ? {
@@ -403,7 +404,7 @@ export class NaosResourceCache {
         finish(true)
         if (base) {
           for (const other of this.#optimistic.get(key) ?? []) {
-            if (other !== mutation) other.previous = base
+            if (other.sequence < sequence || other === later) other.previous = base
           }
         }
         if (mutation) this.#settleOptimistic(key, mutation, false)
@@ -442,8 +443,9 @@ export class NaosResourceCache {
     } finally {
       finish(false)
       // Writing to the key cancelled any pending eviction; put it back if the
-      // entry is idle now.
-      if (managed) this.#scheduleEviction(key)
+      // entry is idle now. A replacement entry is none of this mutation's
+      // business.
+      if (managed && this.#entries.get(key) === entry) this.#scheduleEviction(key)
     }
   }
 
@@ -1185,28 +1187,29 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     return `Date(${JSON.stringify(value.toISOString())})`
   }
 
-  // Binary data (Convex bytes, for example) keys by its type and contents.
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-    const bytes =
-      value instanceof ArrayBuffer
-        ? new Uint8Array(value)
-        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
-    return `${Object.prototype.toString.call(value).slice(8, -1)}(${hex})`
-  }
-
-  if (!Array.isArray(value) && !isPlainObject(value)) {
-    throw new TypeError(
-      "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
-    )
-  }
-
   if (
     Object.getOwnPropertySymbols(value).some((symbol) =>
       Object.prototype.propertyIsEnumerable.call(value, symbol),
     )
   ) {
     throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
+  }
+
+  // Binary data (Convex bytes, for example) keys by its type and contents.
+  // The type comes from the constructor chain, not a spoofable toStringTag.
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    const bytes =
+      value instanceof ArrayBuffer
+        ? new Uint8Array(value)
+        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    return `${binaryType(value)}(${hex})`
+  }
+
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    throw new TypeError(
+      "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
+    )
   }
 
   if (ancestors.includes(value)) {
@@ -1228,6 +1231,26 @@ function stableStringify(value: unknown, ancestors: object[]): string {
   } finally {
     ancestors.pop()
   }
+}
+
+const binaryTypes: ReadonlyArray<readonly [string, abstract new (...args: never[]) => object]> = [
+  ["ArrayBuffer", ArrayBuffer],
+  ["DataView", DataView],
+  ["Int8Array", Int8Array],
+  ["Uint8Array", Uint8Array],
+  ["Uint8ClampedArray", Uint8ClampedArray],
+  ["Int16Array", Int16Array],
+  ["Uint16Array", Uint16Array],
+  ["Int32Array", Int32Array],
+  ["Uint32Array", Uint32Array],
+  ["Float32Array", Float32Array],
+  ["Float64Array", Float64Array],
+  ["BigInt64Array", BigInt64Array],
+  ["BigUint64Array", BigUint64Array],
+]
+
+function binaryType(value: object): string {
+  return binaryTypes.find(([, type]) => value instanceof type)?.[0] ?? "Binary"
 }
 
 // Plain objects include those from another realm, whose prototype is that

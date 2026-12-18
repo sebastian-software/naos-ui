@@ -571,6 +571,31 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("renews the re-sync budget on every invalidatePage()", async () => {
+    let serverTotal = 1
+    const resource = pagedWindowResource(
+      "growing-by-one",
+      async (_key, { pageIndex, offset, limit }) => ({
+        items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+        totalCount: serverTotal,
+      }),
+      { totalCount: 1, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    while (serverTotal < 12) {
+      serverTotal += 1
+      resource.invalidatePage(0)
+      await flushMicrotasks()
+      await flushMicrotasks()
+    }
+    const snap = resource.snapshot()
+    expect(snap).toMatchObject({ totalCount: 12, status: "success", fetchingPages: [] })
+    expect(snap.rowAt(9).kind).toBe("item")
+    expect(snap.rowAt(11).kind).toBe("item")
+    resource.dispose()
+  })
+
   it("waits in refetch() for pages a listener requested during discovery", async () => {
     const resource = pagedWindowResource(
       "discovery-listener",
