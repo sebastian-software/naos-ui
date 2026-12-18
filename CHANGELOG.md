@@ -1,5 +1,46 @@
 # Changelog
 
+## [1.2.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.1.0...naos-ui-v1.2.0) (2026-12-18)
+
+
+### Features
+
+* **brand:** apply Kerameikos visual identity and Naos mark across docs, playground, and showcase ([#271](https://github.com/sebastian-software/naos-ui/issues/271)) ([00d72b3](https://github.com/sebastian-software/naos-ui/commit/00d72b3b5cd77216ce173470d586378c8afea62c))
+* **data:** add pagedWindowResource() for sparse random-access paging ([#268](https://github.com/sebastian-software/naos-ui/issues/268)) ([8d2644c](https://github.com/sebastian-software/naos-ui/commit/8d2644cc4e6eb5d37c3688ac8cea2f1f4db51303))
+* **demos:** add virtualization demos, Playground example, and 3-browser tests ([#259](https://github.com/sebastian-software/naos-ui/issues/259)) ([cd5a15f](https://github.com/sebastian-software/naos-ui/commit/cd5a15f865e55abdea10dd65871eb5ad92185b37))
+* extend form controls and keyed row refs for HTML+ ([c86cef3](https://github.com/sebastian-software/naos-ui/commit/c86cef39cc4aecbefd8e3dd08e6d5d5e511fca1f))
+* generate live and default form properties ([46ee156](https://github.com/sebastian-software/naos-ui/commit/46ee1564af46ce8952347ee8ddf6e72540d45c2c))
+* generate the native form control API and custom validity ([e2a5974](https://github.com/sebastian-software/naos-ui/commit/e2a597427142a2702808bf9144375f7a11049404))
+* Playground 2.0 studio & Showcase Hub (Relay, Launchpad, Pulse) ([#269](https://github.com/sebastian-software/naos-ui/issues/269)) ([d4b6ec6](https://github.com/sebastian-software/naos-ui/commit/d4b6ec6ef18684ac937571cc23de80b424ef0f37))
+* **primitives:** add data-backed virtual naos-listbox with renderItem (RFC 0012 slice 3.2) ([#262](https://github.com/sebastian-software/naos-ui/issues/262)) ([ae03a49](https://github.com/sebastian-software/naos-ui/commit/ae03a49253289bc3403a44eb37f091a5d5bfdf64))
+* **primitives:** build naos-dialog on a native &lt;dialog&gt; without timers ([#254](https://github.com/sebastian-software/naos-ui/issues/254)) ([4b69c5d](https://github.com/sebastian-software/naos-ui/commit/4b69c5d12fdf6f0147e12d34c6c2d36f49727157))
+* **primitives:** data-backed virtual naos-select and naos-combobox (RFC 0012 Slice 3.3) ([#263](https://github.com/sebastian-software/naos-ui/issues/263)) ([3c7f80b](https://github.com/sebastian-software/naos-ui/commit/3c7f80b81a6916aaab707ee77ff4db0d767dc566))
+* **router:** render request-scoped app snapshots ([0ada76b](https://github.com/sebastian-software/naos-ui/commit/0ada76b145d6a4f30702a074a8ba5c8a51ac683d))
+* run form presentation after native validation ([983a5d0](https://github.com/sebastian-software/naos-ui/commit/983a5d0ec3ae0e7a51db33f20afb9fd1428f17c8))
+* **showcase:** add interactive DSD hydration and route code-splitting demo ([#270](https://github.com/sebastian-software/naos-ui/issues/270)) ([faa03b1](https://github.com/sebastian-software/naos-ui/commit/faa03b1af47e66d6926853cae0f7ca9fbc4f25a1))
+* **virtual,data:** add onRangeChange, paginatedResource(), and paged virtual demo (RFC 0012 slice 3.1) ([#261](https://github.com/sebastian-software/naos-ui/issues/261)) ([02811bb](https://github.com/sebastian-software/naos-ui/commit/02811bb31e3b09519c8fe52c53f76ff8e29e6308))
+* **virtual:** add built-in fixed-size list virtualization in &lt;For&gt; (RFC 0011 phase 1) ([#257](https://github.com/sebastian-software/naos-ui/issues/257)) ([5aafeb3](https://github.com/sebastian-software/naos-ui/commit/5aafeb3220a3188174389d9356ddbe4fd81352cf))
+* **virtual:** add measured sizes, jump correction, window scrolling, and chat anchoring (RFC 0011 phase 2) ([#258](https://github.com/sebastian-software/naos-ui/issues/258)) ([9368821](https://github.com/sebastian-software/naos-ui/commit/93688217f341f48c2c9643e1b0a4c136ef9d2c13))
+* **virtual:** horizontal driver and tree-shakeable scaled scrolling (RFC 0013 Slice 4.1) ([#266](https://github.com/sebastian-software/naos-ui/issues/266)) ([e87be8d](https://github.com/sebastian-software/naos-ui/commit/e87be8d60e87233df4cf44b369905481edf192a8))
+
+
+### Bug Fixes
+
+* CLI, compiler wrapper, create-naos and package metadata papercuts ([#473](https://github.com/sebastian-software/naos-ui/issues/473)) ([338a3fe](https://github.com/sebastian-software/naos-ui/commit/338a3febe31fc4b830cfa66db83d7301423e5e3b))
+* **compiler:** read handler and lifecycle callbacks from the OXC AST ([#470](https://github.com/sebastian-software/naos-ui/issues/470)) ([7c03139](https://github.com/sebastian-software/naos-ui/commit/7c0313912134a674dc7382bf6cf1eb02c570030f))
+* **data:** bind handle releases to their records and isolate listener errors ([#463](https://github.com/sebastian-software/naos-ui/issues/463)) ([52bbd45](https://github.com/sebastian-software/naos-ui/commit/52bbd452c4133deb30439a59c42ee6bf4834ca57))
+* **data:** expire idle restored resources ([065207f](https://github.com/sebastian-software/naos-ui/commit/065207fbedc2acec3b7e5183c26b76cf8e6d946c))
+* **motion:** batch FLIP reads, ignore scroll in autoLayout, guard springs and infinite waits ([#474](https://github.com/sebastian-software/naos-ui/issues/474)) ([162e0aa](https://github.com/sebastian-software/naos-ui/commit/162e0aa223d479251f01e38402814483d2fe9a15))
+* naos CLI bin and output dirs, create-naos starter deps and tsconfig ([#465](https://github.com/sebastian-software/naos-ui/issues/465)) ([05fa519](https://github.com/sebastian-software/naos-ui/commit/05fa519bc742f08a968fdf647e60c107d5b92339))
+* **primitives,demos:** lock virtual scroll widths and polish virtual demos ([#267](https://github.com/sebastian-software/naos-ui/issues/267)) ([9dccb9d](https://github.com/sebastian-software/naos-ui/commit/9dccb9d4bbc9d85bb454f182563e0ed1abf81d4b))
+* **primitives:** keep switch and toggle values in sync with forms ([#208](https://github.com/sebastian-software/naos-ui/issues/208)) ([0492e13](https://github.com/sebastian-software/naos-ui/commit/0492e13c63c02c3c58d4115f04230bfed1d68271))
+* **primitives:** toast placement, dropdown in shadow roots, tabs reconnect, switch RTL ([#471](https://github.com/sebastian-software/naos-ui/issues/471)) ([5cbf0a8](https://github.com/sebastian-software/naos-ui/commit/5cbf0a836c1a1d2aa185bc754651e4a498edeb66))
+* **router:** guard nested layouts, keep hash navigation, route inside shadow roots ([#464](https://github.com/sebastian-software/naos-ui/issues/464)) ([e557574](https://github.com/sebastian-software/naos-ui/commit/e557574df7ec64c35db6f2ef11ff0ef51b434e6c))
+* **runtime:** harden prop upgrade, effect isolation and lifecycle teardown ([#466](https://github.com/sebastian-software/naos-ui/issues/466)) ([8f058d3](https://github.com/sebastian-software/naos-ui/commit/8f058d3f67474b279b2d56b7657389e5c0fc64bc))
+* **showcase:** keep base path, deep links and header links working on Pages ([#472](https://github.com/sebastian-software/naos-ui/issues/472)) ([42f733d](https://github.com/sebastian-software/naos-ui/commit/42f733dc8d0945b51d246a8db09af43e9e2d5dca))
+* **virtual:** document-scrolled lists and measured-list scroll correction ([#469](https://github.com/sebastian-software/naos-ui/issues/469)) ([f1c64b7](https://github.com/sebastian-software/naos-ui/commit/f1c64b735d47cfc30397efe37020c8315ed49b6f))
+* **vite, actions:** alias-aware prerender CSS, skip ?raw/?url components, dialog submits in enhance() ([#467](https://github.com/sebastian-software/naos-ui/issues/467)) ([fd18bf2](https://github.com/sebastian-software/naos-ui/commit/fd18bf2a1fdf35836bab481d924a6cfc3a9d7fa0))
+
 ## [1.1.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.0.0...naos-ui-v1.1.0) (2026-07-21)
 
 
