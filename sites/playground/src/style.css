@@ -660,6 +660,22 @@ body {
   transition: max-width 180ms ease;
 }
 
+.preview-frame[data-stale="true"] {
+  opacity: 0.45;
+  filter: grayscale(0.6);
+}
+
+.stale-note {
+  margin: 0.75rem 0.75rem 0;
+  border: 1px solid var(--studio-warn-border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.85rem;
+  background: var(--studio-warn-bg);
+  color: var(--studio-warn-fg);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
 .stage[data-viewport="mobile"] .preview-frame {
   max-width: 390px;
   padding: 1rem;
@@ -839,6 +855,17 @@ body {
   background: var(--studio-error-bg);
   color: var(--studio-error-fg);
   font-size: 0.84rem;
+}
+
+.diagnostic-location {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .diagnostics h3 {

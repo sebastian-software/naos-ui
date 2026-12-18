@@ -35,7 +35,7 @@
         <button id="reset-button" class="ghost-btn" type="button" title="Reset current example">
           Reset
         </button>
-        <button id="share-button" class="ghost-btn" type="button" title="Copy link to this example">
+        <button id="share-button" class="ghost-btn" type="button" title="Copy a link to this example with your edits">
           Copy link
         </button>
         <span id="status-chip" class="status-chip" data-state="loading">Loading compiler...</span>
@@ -142,6 +142,10 @@
             <div id="stage" class="stage" data-theme="light" data-viewport="desktop">
               <div id="preview" class="preview-frame"></div>
             </div>
+
+            <p id="stale-note" class="stale-note" role="status" hidden>
+              The build failed. The preview still shows the last successful build.
+            </p>
 
             <p id="preview-error" class="notice" role="alert" hidden></p>
             <div id="diagnostics" class="diagnostics" role="alert" hidden>
