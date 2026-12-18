@@ -31,7 +31,81 @@ function propType(prop: NativePropDefinition): string {
 }
 
 function eventDetailType(event: NativeEventDefinition): string {
-  return event.detailType?.trim() || "unknown"
+  const detailType = event.detailType?.trim()
+  return detailType && isSelfContainedType(detailType) ? detailType : "unknown"
+}
+
+/**
+ * Type names a standalone declaration can reference without imports: the
+ * TypeScript keywords and utility types plus common ES and DOM globals.
+ */
+const GLOBAL_TYPE_NAMES = new Set([
+  "any",
+  "bigint",
+  "boolean",
+  "false",
+  "never",
+  "null",
+  "number",
+  "object",
+  "readonly",
+  "string",
+  "symbol",
+  "true",
+  "undefined",
+  "unknown",
+  "void",
+  "Array",
+  "Blob",
+  "Date",
+  "Element",
+  "Error",
+  "Event",
+  "File",
+  "FileList",
+  "HTMLElement",
+  "Map",
+  "Node",
+  "Omit",
+  "Partial",
+  "Pick",
+  "Promise",
+  "Readonly",
+  "ReadonlyArray",
+  "ReadonlyMap",
+  "ReadonlySet",
+  "Record",
+  "RegExp",
+  "Required",
+  "Set",
+  "URL",
+])
+
+/**
+ * Whether an event detail type, as written in the component source, still
+ * type-checks in a declaration file that has no access to the module's own
+ * types or imports. Object keys and string literals are fine; any other
+ * name must be a global. Conditional types are rejected because their
+ * branches look like object keys.
+ */
+function isSelfContainedType(type: string): boolean {
+  if (/`[^`]*\$\{/.test(type)) {
+    return false
+  }
+  const text = type.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g, '""')
+  if (/\bextends\b|\btypeof\b|\bimport\b/.test(text)) {
+    return false
+  }
+  for (const match of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+    const rest = text.slice(match.index + match[0].length)
+    if (/^\s*\??\s*:/.test(rest)) {
+      continue
+    }
+    if (!GLOBAL_TYPE_NAMES.has(match[0])) {
+      return false
+    }
+  }
+  return true
 }
 
 /**
@@ -40,6 +114,11 @@ function eventDetailType(event: NativeEventDefinition): string {
  * `addEventListener`/`removeEventListener` overloads for the component's
  * `event()` declarations, the module exports matching the generated
  * JavaScript, and the global `HTMLElementTagNameMap` augmentation.
+ *
+ * The class name itself is exported as a type only, because the generated
+ * JavaScript exports the class under `exportName` and as the default.
+ * Event detail types that name module-local or imported types surface as
+ * `unknown`.
  */
 export function renderNaosElementDeclaration(input: NaosElementDeclarationInput): string {
   const { className, tagName } = input
@@ -48,7 +127,7 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   const eventMapName = `${className}EventMap`
   const lines: string[] = []
 
-  lines.push(`export declare class ${className} extends HTMLElement {`)
+  lines.push(`declare class ${className} extends HTMLElement {`)
   if (input.formAssociated) {
     lines.push(
       "  static readonly formAssociated: true;",
@@ -83,7 +162,10 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   lines.push(`}`)
 
   if (events.length > 0) {
-    lines.push(``, `export interface ${eventMapName} extends HTMLElementEventMap {`)
+    // Omitting the declared names keeps an event such as `click` with its own
+    // detail type from clashing with the DOM's event of the same name.
+    const names = events.map((event) => JSON.stringify(event.eventName)).join(" | ")
+    lines.push(``, `export interface ${eventMapName} extends Omit<HTMLElementEventMap, ${names}> {`)
     for (const event of events) {
       lines.push(`  ${JSON.stringify(event.eventName)}: CustomEvent<${eventDetailType(event)}>;`)
     }
@@ -91,8 +173,13 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   }
 
   lines.push(``)
-  if (input.exportName && input.exportName !== className) {
-    lines.push(`export { ${className} as ${input.exportName} };`)
+  if (input.exportName === className) {
+    lines.push(`export { ${className} };`)
+  } else {
+    lines.push(`export type { ${className} };`)
+    if (input.exportName) {
+      lines.push(`export { ${className} as ${input.exportName} };`)
+    }
   }
   lines.push(`export default ${className};`, ``)
 

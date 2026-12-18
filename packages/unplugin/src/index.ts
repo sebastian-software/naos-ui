@@ -28,8 +28,9 @@ export type NaosUnpluginOptions = {
    * hydration mismatch throws (development) or falls back to a client
    * render (production), and if `inspect()` logs.
    *
-   * Defaults to the bundler's own mode: webpack/Rspack `mode`, esbuild's
-   * `process.env.NODE_ENV` define or `minify`, and otherwise
+   * Defaults to the bundler's own mode: webpack/Rspack `mode` (production
+   * when unset), esbuild's `process.env.NODE_ENV` define or minification
+   * (as esbuild itself decides it), and otherwise
    * `process.env.NODE_ENV !== "production"`. Under Vite the generated code
    * keeps reading `import.meta.env.DEV` unless this is set.
    */
@@ -53,13 +54,13 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   // Vite understands `?inline` CSS imports natively; every other bundler gets
   // them resolved and loaded by this plugin.
   const handleInlineCss = meta.framework !== "vite"
-  // Set from the bundler's configuration by the framework hooks below.
-  let bundlerDev: boolean | undefined
-
-  function resolveDev(): boolean | undefined {
+  // Read per transform from the build that runs it, so one plugin instance
+  // can serve several builds with different modes.
+  function resolveDev(context: UnpluginBuildContext): boolean | undefined {
     if (options.dev !== undefined) {
       return options.dev
     }
+    const bundlerDev = nativeBuildDev(context)
     if (bundlerDev !== undefined) {
       return bundlerDev
     }
@@ -73,17 +74,6 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   return {
     name: "naos:unplugin",
     enforce: "pre",
-    esbuild: {
-      config(buildOptions) {
-        bundlerDev = esbuildDev(buildOptions.define, buildOptions.minify)
-      },
-    },
-    webpack(compiler) {
-      bundlerDev = modeDev(compiler.options.mode)
-    },
-    rspack(compiler) {
-      bundlerDev = modeDev(compiler.options.mode)
-    },
     async resolveId(id, importer) {
       if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
         return null
@@ -130,7 +120,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
             `${DECLARATION_HEADER}${renderNaosElementDeclaration(result)}`,
           )
         }
-        const dev = resolveDev()
+        const dev = resolveDev(this)
         const output = dev === undefined ? result.code : setDevelopmentMode(result.code, dev)
         return { code: output, map: result.map ?? null }
       } catch (error) {
@@ -159,23 +149,51 @@ function setDevelopmentMode(code: string, dev: boolean): string {
   return code.replace(DEVELOPMENT_CHECK, `$1${dev};`)
 }
 
+function nativeBuildDev(context: UnpluginBuildContext): boolean | undefined {
+  const native = context.getNativeBuildContext?.()
+  if (native?.framework === "esbuild") {
+    return esbuildDev(native.build.initialOptions)
+  }
+  if (native?.framework === "webpack" || native?.framework === "rspack") {
+    return modeDev(native.compiler.options.mode)
+  }
+  return undefined
+}
+
+/** webpack and Rspack build for production when `mode` is not set. */
 function modeDev(mode: string | undefined): boolean | undefined {
-  if (mode === "production") {
+  if (mode === undefined || mode === "production") {
     return false
   }
+  // `none` leaves NODE_ENV alone, so the environment decides.
   return mode === "development" ? true : undefined
 }
 
-/** Mirrors esbuild, which defines `process.env.NODE_ENV` from `minify`. */
-function esbuildDev(
-  define: Record<string, string> | undefined,
-  minify: boolean | undefined,
-): boolean | undefined {
-  const nodeEnv = define?.["process.env.NODE_ENV"]
+/**
+ * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
+ * esbuild defines it for non-Node platforms as `production` when all
+ * minification is on and `development` when it is not.
+ */
+function esbuildDev(options: {
+  define?: Record<string, string>
+  minify?: boolean
+  minifyIdentifiers?: boolean
+  minifySyntax?: boolean
+  minifyWhitespace?: boolean
+  platform?: string
+}): boolean | undefined {
+  const nodeEnv = options.define?.["process.env.NODE_ENV"]
   if (nodeEnv !== undefined) {
-    return nodeEnv !== JSON.stringify("production")
+    const literal = /^\s*(["'`])(.*)\1\s*$/.exec(nodeEnv)
+    return literal ? literal[2] !== "production" : undefined
   }
-  return minify ? false : undefined
+  if (options.platform === "node") {
+    return undefined
+  }
+  const minified =
+    options.minify ||
+    (options.minifyIdentifiers && options.minifySyntax && options.minifyWhitespace)
+  return !minified
 }
 
 type RollupResolveContext = {
@@ -198,7 +216,8 @@ async function resolveWithBundler(
       kind: "import-statement",
       resolveDir: dirname(importer),
     })
-    if (result.errors.length > 0 || result.external) {
+    // A plugin namespace means the CSS isn't a file this plugin can read.
+    if (result.errors.length > 0 || result.external || result.namespace !== "file") {
       return null
     }
     return result.path
