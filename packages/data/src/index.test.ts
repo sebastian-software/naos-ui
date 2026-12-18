@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm"
+
 import { describe, expect, it, vi } from "vitest"
 
 import {
@@ -55,6 +57,15 @@ describe("resource keys", () => {
     expect(key(new Uint8Array([1, 2]).buffer)).not.toBe(key(new Uint8Array([1, 3]).buffer))
     expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Uint8Array([1, 2]).buffer))
     expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Int8Array([1, 2])))
+    // Binary data from another realm (an iframe) keys like local data.
+    const foreign = runInNewContext(
+      "({ u8: new Uint8Array([255]), i8: new Int8Array([-1]), buffer: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer) })",
+    ) as { u8: Uint8Array; i8: Int8Array; buffer: ArrayBuffer; view: DataView }
+    expect(key(foreign.u8)).not.toBe(key(foreign.i8))
+    expect(key(foreign.u8)).toBe(key(new Uint8Array([255])))
+    expect(key(foreign.i8)).toBe(key(new Int8Array([-1])))
+    expect(key(foreign.buffer)).toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(foreign.view)).toBe(key(new DataView(new Uint8Array([1, 2]).buffer)))
     expect(key(new Uint8Array([9, 1, 2]).subarray(1))).toBe(key(new Uint8Array([1, 2])))
     expect(key(new ArrayBuffer(0))).not.toBe(key({}))
   })

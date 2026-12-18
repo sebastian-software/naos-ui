@@ -1196,12 +1196,12 @@ function stableStringify(value: unknown, ancestors: object[]): string {
   }
 
   // Binary data (Convex bytes, for example) keys by its type and contents.
-  // The type comes from the constructor chain, not a spoofable toStringTag.
-  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
-    const bytes =
-      value instanceof ArrayBuffer
-        ? new Uint8Array(value)
-        : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  // The checks use built-in internal-slot accessors, which work across realms
+  // (iframes) and can't be spoofed by a toStringTag.
+  if (isArrayBuffer(value) || ArrayBuffer.isView(value)) {
+    const bytes = isArrayBuffer(value)
+      ? new Uint8Array(value)
+      : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
     const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
     return `${binaryType(value)}(${hex})`
   }
@@ -1233,24 +1233,31 @@ function stableStringify(value: unknown, ancestors: object[]): string {
   }
 }
 
-const binaryTypes: ReadonlyArray<readonly [string, abstract new (...args: never[]) => object]> = [
-  ["ArrayBuffer", ArrayBuffer],
-  ["DataView", DataView],
-  ["Int8Array", Int8Array],
-  ["Uint8Array", Uint8Array],
-  ["Uint8ClampedArray", Uint8ClampedArray],
-  ["Int16Array", Int16Array],
-  ["Uint16Array", Uint16Array],
-  ["Int32Array", Int32Array],
-  ["Uint32Array", Uint32Array],
-  ["Float32Array", Float32Array],
-  ["Float64Array", Float64Array],
-  ["BigInt64Array", BigInt64Array],
-  ["BigUint64Array", BigUint64Array],
-]
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  "byteLength",
+)?.get
 
-function binaryType(value: object): string {
-  return binaryTypes.find(([, type]) => value instanceof type)?.[0] ?? "Binary"
+// The byteLength getter throws for anything but an ArrayBuffer, from any realm.
+function isArrayBuffer(value: object): value is ArrayBuffer {
+  if (!arrayBufferByteLength) return value instanceof ArrayBuffer
+  try {
+    arrayBufferByteLength.call(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// %TypedArray%.prototype[Symbol.toStringTag] returns the concrete type for
+// typed arrays from any realm and undefined for everything else (DataView).
+function binaryType(value: ArrayBuffer | ArrayBufferView): string {
+  if (isArrayBuffer(value)) return "ArrayBuffer"
+  return (typedArrayTag?.call(value) as string | undefined) ?? "DataView"
 }
 
 // Plain objects include those from another realm, whose prototype is that
