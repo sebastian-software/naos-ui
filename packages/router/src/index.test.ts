@@ -2066,6 +2066,60 @@ describe("superseded navigations", () => {
     }
   })
 
+  it("does not leave unhandled rejections when an intercepted link or form fails in a view transition", async () => {
+    document.body.innerHTML = `<a href="https://naos.test/next" data-naos-view-transition>Next</a><form data-naos-action data-naos-view-transition action="https://naos.test/save" method="post"><button>Save</button></form><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const link = document.querySelector("a")
+    const form = document.querySelector("form")
+    if (!outlet || !link || !form) throw new Error("Missing test setup.")
+
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    transitionDocument.startViewTransition = (callback) => {
+      try {
+        callback()
+        return { finished: Promise.resolve() }
+      } catch (error) {
+        return { finished: Promise.reject(error) }
+      }
+    }
+
+    const unhandled = vi.fn()
+    process.on("unhandledRejection", unhandled)
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-vt-page" },
+        { path: "/next", tag: "app-vt-live" },
+        { path: "/save", tag: "app-vt-saved", action: () => ({ saved: true }) },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+      const errors = vi.fn()
+      router.addEventListener("naos:navigationerror", errors)
+      platform.history.pushState = () => {
+        throw new Error("history blocked")
+      }
+
+      link.click()
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(1))
+      form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(2))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+      expect(router.currentMatch?.url.pathname).toBe("/home")
+    } finally {
+      process.off("unhandledRejection", unhandled)
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
   it("does not commit a navigation aborted before its view transition callback runs", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")

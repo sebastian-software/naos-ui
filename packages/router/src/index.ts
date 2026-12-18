@@ -691,9 +691,11 @@ export class NaosRouter<
     }
 
     event.preventDefault()
-    void this.navigate(url, {
+    // Failures are reported through naos:navigationerror; a DOM event has no
+    // caller to reject to, so don't leave an unhandled rejection behind.
+    this.navigate(url, {
       viewTransition: anchor.hasAttribute("data-naos-view-transition"),
-    })
+    }).catch(() => {})
   }
 
   #onSubmit = (event: Event): void => {
@@ -733,13 +735,14 @@ export class NaosRouter<
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
-    void this.submit(url, {
+    // Failures are reported through naos:navigationerror (see #onClick).
+    this.submit(url, {
       form,
       formData,
       method,
       submitter,
       viewTransition: form.hasAttribute("data-naos-view-transition"),
-    })
+    }).catch(() => {})
   }
 
   #claimEvent(event: Event): boolean {
