@@ -8,6 +8,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import { decorateCalendar } from "./internal/ui-sdk/date-picker.js"
 import css from "./date-picker.wc.css?inline"
 
@@ -46,6 +47,14 @@ export function NaosDatePicker({
       const picker = host().root.querySelector("ui-date-picker")
       if (picker) picker.value = value || null
     },
+    // ui-date-picker's `required` doesn't reach the host's form (#302).
+    validate: (internals: ElementInternals) =>
+      syncRequiredValidity(
+        internals,
+        required && !readOnly && current() === "",
+        "Please enter a date.",
+        host().root.querySelector("[part~='input']"),
+      ),
     disabled,
   })
   void form
