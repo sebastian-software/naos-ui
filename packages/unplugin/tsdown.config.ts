@@ -14,6 +14,8 @@ export default defineConfig({
   },
   failOnWarn: false,
   format: ["esm", "cjs"],
+  // The CommonJS build keeps `naosPlugin` and the default export side by side.
+  outputOptions: { exports: "named" },
   platform: "node",
   sourcemap: true,
   target: "node22",
