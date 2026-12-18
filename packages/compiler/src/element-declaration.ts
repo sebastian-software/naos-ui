@@ -1,4 +1,5 @@
 import type { NativeEventDefinition, NativePropDefinition } from "./generated/naos-node-types.js"
+import { HTML_ELEMENT_MEMBER_PRIMITIVES } from "./html-element-members.js"
 
 /**
  * Canonical prop conversion kinds emitted by the compiler. The generated
@@ -28,32 +29,6 @@ function propType(prop: NativePropDefinition): string {
   // the standalone declaration cannot reference module-local names, so they
   // surface as `unknown` and consumers narrow at the call site.
   return PROP_TYPE_BY_KIND[prop.kind as NaosPropKind] ?? "unknown"
-}
-
-/**
- * `HTMLElement` properties a component prop can share a name with. A prop of
- * another type there would make the class incompatible with `HTMLElement`
- * (and break `HTMLElementTagNameMap` in lib.dom), so the DOM type stays.
- */
-const HTML_ELEMENT_PROPERTY_TYPES: Readonly<Record<string, string>> = {
-  accessKey: "string",
-  autocapitalize: "string",
-  autofocus: "boolean",
-  className: "string",
-  dir: "string",
-  draggable: "boolean",
-  enterKeyHint: "string",
-  hidden: "boolean",
-  id: "string",
-  inert: "boolean",
-  inputMode: "string",
-  lang: "string",
-  nonce: "string",
-  slot: "string",
-  spellcheck: "boolean",
-  tabIndex: "number",
-  title: "string",
-  translate: "boolean",
 }
 
 function eventDetailType(event: NativeEventDefinition): string {
@@ -197,11 +172,19 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   }
   for (const prop of props) {
     const type = propType(prop)
-    const domType = Object.hasOwn(HTML_ELEMENT_PROPERTY_TYPES, prop.propName)
-      ? HTML_ELEMENT_PROPERTY_TYPES[prop.propName]
+    const accepted = Object.hasOwn(HTML_ELEMENT_MEMBER_PRIMITIVES, prop.propName)
+      ? HTML_ELEMENT_MEMBER_PRIMITIVES[prop.propName]?.split(" ")
       : undefined
-    if (domType === undefined || domType === type) {
+    if (accepted === undefined || accepted.includes(type)) {
       lines.push(`  ${prop.propName}: ${type};`)
+    } else {
+      // The runtime value doesn't fit HTMLElement's member of the same name.
+      // `never` keeps the class an HTMLElement and makes typed access fail
+      // instead of promising the DOM type.
+      lines.push(
+        `  /** Conflicts with HTMLElement's \`${prop.propName}\`; the runtime value is ${type}. */`,
+        `  ${prop.propName}: never;`,
+      )
     }
   }
   if (events.size > 0) {

@@ -94,7 +94,15 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY) || !isAbsolute(id)) {
         return null
       }
-      const css = await readFile(stripQuery(id), "utf8")
+      const css = await readFile(stripQuery(id), "utf8").catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return null
+        }
+        throw error
+      })
+      if (css === null) {
+        return null
+      }
       return { code: `export default ${JSON.stringify(css)};\n`, map: null }
     },
     // Filtering here rather than in transform() matters for esbuild, where a

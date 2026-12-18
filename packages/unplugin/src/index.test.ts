@@ -446,6 +446,42 @@ export function Themed() {
       expect(await readFile(outfile, "utf8")).toContain("--from-namespace: 1")
     })
 
+    it("leaves absolute paths in an esbuild plugin namespace to that plugin", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-virtual-abs-"))
+      await writeFiles(outDir, {
+        "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+        "src/themed.wc.tsx": themedComponent("colors/theme.css?inline"),
+      })
+      const outfile = join(outDir, "out.js")
+
+      await esbuildBuild({
+        bundle: true,
+        entryPoints: [join(outDir, "src", "themed.wc.tsx")],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        outfile,
+        plugins: [
+          naosPlugin.esbuild(),
+          {
+            name: "virtual-colors",
+            setup(build) {
+              build.onResolve({ filter: /^colors\/theme\.css(\?inline)?$/ }, () => ({
+                namespace: "colors",
+                path: "/virtual/colors/theme.css",
+                suffix: "?inline",
+              }))
+              build.onLoad({ filter: /.*/, namespace: "colors" }, () => ({
+                contents: `export default ${JSON.stringify(":host { --from-virtual-abs: 1; }")}`,
+                loader: "js",
+              }))
+            },
+          },
+        ],
+      })
+
+      expect(await readFile(outfile, "utf8")).toContain("--from-virtual-abs: 1")
+    })
+
     it("resolves through esbuild resolvers that only handle file importers", async () => {
       outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-file-ns-"))
       const root = outDir

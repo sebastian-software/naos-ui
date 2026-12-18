@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { renderNaosElementDeclaration } from "./element-declaration.js"
+import { HTML_ELEMENT_MEMBER_PRIMITIVES } from "./html-element-members.js"
 
 describe("renderNaosElementDeclaration", () => {
   it("renders typed props, event overloads, and the global tag map", () => {
@@ -131,21 +132,52 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain('Omit<HTMLElementEventMap, "change" | "done">')
   })
 
-  it("keeps the DOM type for props that collide with HTMLElement members", () => {
+  it("types props that conflict with HTMLElement members as never", () => {
     const declaration = renderNaosElementDeclaration({
       className: "AcmeIdElement",
       tagName: "acme-id",
       props: [
         { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
+        { propName: "style", attributeName: "style", kind: "string", defaultValue: '""' },
         { propName: "title", attributeName: "title", kind: "string", defaultValue: '""' },
-        { propName: "hidden", attributeName: "hidden", kind: "rich", defaultValue: "undefined" },
+        { propName: "hidden", attributeName: "hidden", kind: "boolean", defaultValue: "false" },
       ],
     })
 
-    expect(declaration).not.toMatch(/^ {2}id:/m)
-    expect(declaration).not.toMatch(/^ {2}hidden:/m)
+    expect(declaration).toContain("  id: never;")
+    expect(declaration).toContain("  style: never;")
     expect(declaration).toContain("  title: string;")
+    expect(declaration).toContain("  hidden: boolean;")
   })
+
+  it("lists HTMLElement's members as the installed lib.dom declares them", async () => {
+    const ts = (await import("typescript")).default
+    const options = { lib: ["lib.es2023.d.ts", "lib.dom.d.ts"], noEmit: true, types: [] }
+    const host = ts.createCompilerHost(options)
+    const probe = "/probe.ts"
+    const { fileExists, getSourceFile, readFile } = host
+    host.fileExists = (name) => name === probe || fileExists.call(host, name)
+    host.readFile = (name) => (name === probe ? "export {}\n" : readFile.call(host, name))
+    host.getSourceFile = (name, languageVersion, ...rest) =>
+      name === probe
+        ? ts.createSourceFile(name, "export {}\n", languageVersion)
+        : getSourceFile.call(host, name, languageVersion, ...rest)
+    const checker = ts.createProgram([probe], options, host).getTypeChecker()
+    const symbol = checker.resolveName("HTMLElement", undefined, ts.SymbolFlags.Type, false)
+    if (!symbol) throw new Error("lib.dom has no HTMLElement")
+    const members = Object.fromEntries(
+      checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)).map((member) => {
+        const type =
+          member.flags & ts.SymbolFlags.Method
+            ? []
+            : checker.typeToString(checker.getTypeOfSymbol(member)).split(" | ")
+        const kinds = ["boolean", "number", "string"].filter((kind) => type.includes(kind))
+        return [member.name, kinds.join(" ")]
+      }),
+    )
+
+    expect(HTML_ELEMENT_MEMBER_PRIMITIVES).toEqual(members)
+  }, 60_000)
 
   it("exports the class by name when the export name matches it", () => {
     const declaration = renderNaosElementDeclaration({
@@ -173,6 +205,7 @@ describe("renderNaosElementDeclaration output", () => {
           props: [
             { propName: "label", attributeName: "label", kind: "string", defaultValue: '""' },
             { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
+            { propName: "style", attributeName: "style", kind: "string", defaultValue: '""' },
           ],
           events: [
             { eventName: "click", detailType: "number" },
@@ -190,6 +223,8 @@ describe("renderNaosElementDeclaration output", () => {
           'import { AcmeCard } from "./card.js"',
           'const card: AcmeCardElement = document.createElement("acme-card")',
           "const label: string = card.label",
+          "// @ts-expect-error the numeric id prop conflicts with HTMLElement.id",
+          "card.id.toUpperCase()",
           'card.addEventListener("click", (event) => { const detail: number | string = event.detail })',
           'card.addEventListener("move", (event) => { const x: number = event.detail.x })',
           "const created = new AcmeCard()",
