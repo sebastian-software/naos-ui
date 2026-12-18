@@ -157,6 +157,9 @@ type InflightFetch<Data> = {
   controller: AbortController
   promise: Promise<Data>
   references: number
+  /** A mutation of the key started after this fetch, so its result predates it. */
+  outdated: boolean
+  settled: boolean
 }
 
 type ActiveSubscription = {
@@ -167,6 +170,10 @@ type ActiveSubscription = {
 
 type OptimisticMutation = {
   previous: NaosResourceState<unknown, unknown>
+  /** Start order across all keys; a higher sequence started later. */
+  sequence: number
+  /** Set when the key was deleted or evicted, so the result is never written. */
+  discarded: boolean
 }
 
 export class NaosResourceCache {
@@ -176,6 +183,7 @@ export class NaosResourceCache {
   readonly #subscriptions = new Map<string, ActiveSubscription>()
   readonly #optimistic = new Map<string, OptimisticMutation[]>()
   readonly #keepAlive: number
+  #mutationSequence = 0
 
   constructor(options: NaosResourceCacheOptions = {}) {
     const keepAlive = options.keepAlive ?? defaultKeepAlive
@@ -260,7 +268,7 @@ export class NaosResourceCache {
 
   delete(key: string): void {
     this.#restored.delete(key)
-    this.#optimistic.delete(key)
+    this.#discardOptimistic(key)
     this.#abortFetch(key)
     this.#abortSubscription(key)
 
@@ -303,6 +311,10 @@ export class NaosResourceCache {
     const rollbackOnError = options.rollbackOnError ?? true
     let mutation: OptimisticMutation | undefined
     let mutationStarted = false
+    const sequence = ++this.#mutationSequence
+    // A fetch already in flight answers with data from before this mutation.
+    const inflight = this.#fetches.get(key)
+    if (inflight) inflight.outdated = true
 
     try {
       if (options.optimisticData !== undefined) {
@@ -310,7 +322,7 @@ export class NaosResourceCache {
           typeof options.optimisticData === "function"
             ? (options.optimisticData as (current: Data | undefined) => Data)(current)
             : options.optimisticData
-        mutation = { previous }
+        mutation = { discarded: false, previous, sequence }
         const mutations = this.#optimistic.get(key) ?? []
         mutations.push(mutation)
         this.#optimistic.set(key, mutations)
@@ -323,11 +335,14 @@ export class NaosResourceCache {
           : next
       mutationStarted = true
       const result = await pending
-      if (mutation && this.#optimistic.get(key)?.at(-1) !== mutation) {
-        const mutations = this.#optimistic.get(key)
-        const index = mutations?.indexOf(mutation) ?? -1
-        const later = index >= 0 ? mutations?.[index + 1] : undefined
-        if (later && options.populateCache !== false) {
+      if (mutation?.discarded) return result
+      // Only a later mutation supersedes this one. A cache write that cleared
+      // the optimistic stack in the meantime (a subscription push) does not.
+      const later = mutation
+        ? this.#optimistic.get(key)?.find((entry) => entry.sequence > sequence)
+        : undefined
+      if (mutation && later) {
+        if (options.populateCache !== false) {
           const prior = stateData(later.previous as NaosResourceState<Data>)
           const data =
             typeof options.populateCache === "function"
@@ -396,8 +411,9 @@ export class NaosResourceCache {
       }
     }
 
+    // An outdated fetch can't answer for the key anymore; replace it.
     const existing = this.#fetches.get(key) as InflightFetch<Data> | undefined
-    if (existing) {
+    if (existing && !existing.outdated) {
       existing.references += 1
       return {
         promise: existing.promise,
@@ -414,7 +430,13 @@ export class NaosResourceCache {
 
     // Register the record before notifying listeners, so a listener that
     // synchronously starts another consumer of this key joins this fetch.
-    const record: InflightFetch<Data> = { controller, promise, references: 1 }
+    const record: InflightFetch<Data> = {
+      controller,
+      outdated: false,
+      promise,
+      references: 1,
+      settled: false,
+    }
     this.#fetches.set(key, record)
 
     // Publish the fetching state before invoking the fetcher, so synchronous
@@ -436,18 +458,25 @@ export class NaosResourceCache {
     // a superseded (aborted and replaced) fetch must neither write its result
     // nor remove the newer fetch's record when it settles.
     const owns = () => !controller.signal.aborted && this.#fetches.get(key) === record
+    // A mutation started after this fetch: its result must not replace the
+    // optimistic or mutated data, unless the key has no data to show at all.
+    const keepsNewerData = () =>
+      record.outdated && stateData(this.snapshot<Data, Error>(key)) !== undefined
     const run = controller.signal.aborted
       ? Promise.reject(new DOMException("The fetch was aborted before it started.", "AbortError"))
       : runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
     run
       .then((data) => {
         if (owns()) {
-          this.set<Data, Error>(key, { data, status: "success" })
+          if (keepsNewerData()) this.#settleOutdated(key, { data, status: "success" })
+          else this.set<Data, Error>(key, { data, status: "success" })
         }
         return data
       })
       .catch((error: Error) => {
-        if (owns()) {
+        if (owns() && keepsNewerData()) {
+          this.#settleOutdated(key)
+        } else if (owns()) {
           const data = stateData(this.snapshot<Data, Error>(key))
           this.#write<Data, Error>(
             key,
@@ -457,6 +486,7 @@ export class NaosResourceCache {
         throw error
       })
       .finally(() => {
+        record.settled = true
         if (this.#fetches.get(key) === record) {
           this.#fetches.delete(key)
         }
@@ -592,6 +622,10 @@ export class NaosResourceCache {
         return
       }
       this.#abortFetch(key)
+    } else if (record.outdated && !record.settled) {
+      // Replaced while still running: abort it once its last holder leaves.
+      record.references -= 1
+      if (record.references === 0) record.controller.abort()
     }
     this.#scheduleEviction(key)
   }
@@ -619,11 +653,34 @@ export class NaosResourceCache {
     // The aborted fetch will never write a settled state, so drop the
     // in-flight marker for listeners that outlive the fetch handle, unless an
     // abort handler already started a replacement fetch that owns it now.
+    if (!this.#fetches.has(key)) this.#clearFetching(key)
+  }
+
+  #clearFetching(key: string): void {
     const entry = this.#entries.get(key)
-    if (entry?.state.fetching && !this.#fetches.has(key)) {
+    if (entry?.state.fetching) {
       const { fetching: _fetching, ...rest } = entry.state
       this.#write(key, rest as NaosResourceState<unknown, unknown>)
     }
+  }
+
+  // An outdated fetch leaves the shown data alone. Its result becomes the base
+  // that pending optimistic mutations roll back to, and its in-flight marker
+  // goes away, both on the entry and in the state a rollback would restore.
+  #settleOutdated(key: string, base?: NaosResourceState<unknown, unknown>): void {
+    const oldest = this.#optimistic.get(key)?.[0]
+    if (oldest && base) {
+      oldest.previous = base
+    } else if (oldest?.previous.fetching) {
+      const { fetching: _fetching, ...rest } = oldest.previous
+      oldest.previous = rest as NaosResourceState<unknown, unknown>
+    }
+    this.#clearFetching(key)
+  }
+
+  #discardOptimistic(key: string): void {
+    for (const mutation of this.#optimistic.get(key) ?? []) mutation.discarded = true
+    this.#optimistic.delete(key)
   }
 
   #abortSubscription(key: string): void {
@@ -649,7 +706,7 @@ export class NaosResourceCache {
     }
 
     if (this.#keepAlive === 0) {
-      this.#optimistic.delete(key)
+      this.#discardOptimistic(key)
       this.#entries.delete(key)
       this.#restored.delete(key)
       return
@@ -668,7 +725,7 @@ export class NaosResourceCache {
         !this.#subscriptions.has(key) &&
         this.#entries.get(key) === entry
       ) {
-        this.#optimistic.delete(key)
+        this.#discardOptimistic(key)
         this.#entries.delete(key)
         this.#restored.delete(key)
       }
@@ -694,14 +751,14 @@ export function normalizeResourceKey<Key extends NaosResourceKey>(
     return { argument: key, disabled: true, key: undefined }
   }
 
-  if (typeof key === "string") {
-    return { argument: key as Exclude<Key, NaosDisabledResourceKey>, disabled: false, key }
-  }
-
+  // Structured keys carry a "~" prefix, so a plain string key never collides
+  // with one. A string that already is a normalized structured key (such as
+  // `resource.key` or `convexQueryKey()`) passes through and names the same
+  // entry.
   return {
     argument: key as Exclude<Key, NaosDisabledResourceKey>,
     disabled: false,
-    key: stableStringify(key),
+    key: typeof key === "string" ? key : `~${stableStringify(key, [])}`,
   }
 }
 
@@ -860,7 +917,12 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
     return disabledResource<Data, Error>()
   }
 
-  if (options.initialData !== undefined) {
+  // Seed only an entry without data: a running shared subscription (or a
+  // hydrated entry) already holds newer data than the seed.
+  if (
+    options.initialData !== undefined &&
+    stateData(cache.snapshot<Data, Error>(normalized.key)) === undefined
+  ) {
     cache.set<Data, Error>(normalized.key, { data: options.initialData, status: "success" })
   }
 
@@ -984,7 +1046,7 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   }
 }
 
-function stableStringify(value: unknown): string {
+function stableStringify(value: unknown, ancestors: object[]): string {
   if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
     throw new TypeError("NaosResource keys must be JSON-serializable values.")
   }
@@ -993,8 +1055,12 @@ function stableStringify(value: unknown): string {
     return "undefined"
   }
 
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new TypeError("NaosResource keys must contain finite numbers.")
+  }
+
   if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? String(value)
+    return JSON.stringify(value)
   }
 
   if (value instanceof Date) {
@@ -1003,13 +1069,39 @@ function stableStringify(value: unknown): string {
     return `Date(${JSON.stringify(value.toISOString())})`
   }
 
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(",")}]`
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    throw new TypeError(
+      "NaosResource keys must contain only arrays, dates, and plain objects, not Map, Set, binary data, or class instances.",
+    )
   }
 
-  const record = value as Record<string, unknown>
-  return `{${Object.keys(record)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
-    .join(",")}}`
+  if (ancestors.includes(value)) {
+    throw new TypeError("NaosResource keys must not contain cycles.")
+  }
+
+  ancestors.push(value)
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => stableStringify(item, ancestors)).join(",")}]`
+    }
+
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`)
+      .join(",")}}`
+  } finally {
+    ancestors.pop()
+  }
+}
+
+// Plain objects include those from another realm, whose prototype is that
+// realm's Object.prototype.
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value) as object | null
+  return (
+    prototype === null ||
+    prototype === Object.prototype ||
+    Object.getPrototypeOf(prototype) === null
+  )
 }

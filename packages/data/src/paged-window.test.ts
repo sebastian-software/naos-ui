@@ -248,6 +248,173 @@ describe("pagedWindowResource", () => {
   })
 })
 
+describe("pagedWindowResource totalCount changes and failures", () => {
+  it("refetches pages cut short by an older totalCount once the count grows", async () => {
+    let serverTotal = 15
+    const calls: Array<[number, number]> = []
+    const resource = pagedWindowResource(
+      "growing",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, limit])
+        return {
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 15, pageSize: 10, prefetchPages: 0, initialRange: { start: 10, end: 15 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(calls).toEqual([[1, 5]])
+
+    serverTotal = 20
+    resource.setRange({ start: 0, end: 10 })
+    await flushMicrotasks()
+    expect(resource.snapshot().totalCount).toBe(20)
+
+    resource.setRange({ start: 10, end: 20 })
+    await flushMicrotasks()
+    expect(calls).toEqual([
+      [1, 5],
+      [0, 10],
+      [1, 10],
+    ])
+    const snap = resource.snapshot()
+    expect(snap.fetchingPages).toEqual([])
+    expect(snap.rowAt(19)).toEqual({ kind: "item", index: 19, item: { id: 19, label: "Row #19" } })
+    resource.dispose()
+  })
+
+  it("refetches a short page in the active band as soon as the count grows", async () => {
+    let serverTotal = 15
+    const calls: Array<[number, number]> = []
+    const resource = pagedWindowResource(
+      "growing-band",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, limit])
+        return {
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 15, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    serverTotal = 20
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(calls).toEqual([
+      [0, 10],
+      [1, 5],
+      [0, 10],
+      [1, 10],
+    ])
+    expect(resource.snapshot().range).toEqual({ start: 0, end: 20 })
+    expect(resource.snapshot().rowAt(19).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("fetches page 0 to discover the count when totalCount is 0", async () => {
+    let serverTotal = 0
+    const calls: Array<[number, number, number]> = []
+    const resource = pagedWindowResource(
+      "unknown-count",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, offset, limit])
+        return { items: makePage(pageIndex, 50, serverTotal), totalCount: serverTotal }
+      },
+      { totalCount: 0, pageSize: 50, prefetchPages: 0 },
+    )
+    expect(resource.snapshot().status).toBe("pending")
+    resource.subscribe(() => {})
+    resource.setRange({ start: 0, end: 50 })
+    await flushMicrotasks()
+    expect(calls).toEqual([[0, 0, 50]])
+    expect(resource.snapshot()).toMatchObject({ status: "success", totalCount: 0 })
+
+    // The list gains rows later: refetch discovers them and widens the range.
+    serverTotal = 120
+    resource.setRange({ start: 0, end: 100 })
+    await resource.refetch()
+    const snap = resource.snapshot()
+    expect(calls).toEqual([
+      [0, 0, 50],
+      [0, 0, 50],
+      [1, 50, 50],
+    ])
+    expect(snap).toMatchObject({ status: "success", totalCount: 120, fetchingPages: [] })
+    expect(snap.range).toEqual({ start: 0, end: 100 })
+    expect(snap.rowAt(99)).toEqual({ kind: "item", index: 99, item: { id: 99, label: "Row #99" } })
+    resource.dispose()
+  })
+
+  it("uses page 0's length as the count when discovery returns no totalCount", async () => {
+    const resource = pagedWindowResource(
+      "unknown-count-no-total",
+      async (_key, { pageIndex }) => ({ items: makePage(pageIndex, 10, 4) }),
+      { totalCount: 0, pageSize: 10, lazy: false },
+    )
+    await flushMicrotasks()
+    expect(resource.snapshot()).toMatchObject({ status: "success", totalCount: 4 })
+    expect(resource.snapshot().rowAt(3).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("keeps reporting a failed page until it loads", async () => {
+    let failPageZero = true
+    const resource = pagedWindowResource(
+      "orders-failing",
+      async (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 0 && failPageZero) throw new Error("boom")
+        return { items: makePage(pageIndex, 10, offset + limit) }
+      },
+      { totalCount: 40, pageSize: 10, prefetchPages: 0, initialRange: { start: 5, end: 15 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    let snap = resource.snapshot()
+    expect(snap.status).toBe("error")
+    expect((snap.error as Error).message).toBe("boom")
+    expect(snap.failedPages).toEqual([0])
+    expect(snap.rowAt(15).kind).toBe("item")
+
+    // Re-syncing the same range retries the failed page still in the band.
+    failPageZero = false
+    resource.setRange({ start: 5, end: 15 })
+    await flushMicrotasks()
+    snap = resource.snapshot()
+    expect(snap.status).toBe("success")
+    expect(snap.error).toBeUndefined()
+    expect(snap.failedPages).toEqual([])
+    expect(snap.rowAt(5).kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("forgets a failure once its page leaves the band", async () => {
+    const resource = pagedWindowResource(
+      "orders-failing-scroll",
+      async (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 0) throw new Error("boom")
+        return { items: makePage(pageIndex, 10, offset + limit) }
+      },
+      { totalCount: 40, pageSize: 10, prefetchPages: 0 },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    expect(resource.snapshot().failedPages).toEqual([0])
+    resource.setRange({ start: 30, end: 40 })
+    await flushMicrotasks()
+    expect(resource.snapshot()).toMatchObject({
+      status: "success",
+      error: undefined,
+      failedPages: [],
+    })
+    resource.dispose()
+  })
+})
+
 describe("pagedWindowResource listener isolation", () => {
   it("notifies every listener and reports a listener's error separately", async () => {
     const reportError = vi.fn()

@@ -79,6 +79,10 @@ Fetch resources:
 
 * accept string, tuple, or object keys;
 * treat `null`, `undefined`, and `false` keys as disabled;
+* build tuple and object keys from strings, finite numbers, booleans, `null`,
+  `undefined`, valid `Date`s, arrays, and plain objects; anything else (`NaN`,
+  `Infinity`, `Map`, `Set`, binary data, class instances, cycles) throws a
+  `TypeError` instead of silently sharing a cache entry with another key;
 * are **lazy by default**: the first fetch starts on the first `subscribe()`
   (or an explicit `refetch()`), so constructing a resource that is never used
   issues no request — pass `lazy: false` to fetch eagerly at creation;
@@ -89,7 +93,10 @@ Fetch resources:
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
   `delay` is milliseconds or a function of the 1-based attempt);
 * expose `refetch()`;
-* expose `mutate()` for cache updates and optimistic rollback.
+* expose `mutate()` for cache updates and optimistic rollback; a fetch that
+  was already in flight when a mutation started does not overwrite the
+  optimistic or mutated data, and its result becomes what a failed optimistic
+  mutation rolls back to.
 
 ## Component Lifecycle Binding
 
@@ -174,6 +181,19 @@ outside the active window + prefetch band are aborted immediately via
 visible pages, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
 resolve items or `{ kind: "placeholder", index }` without allocating a dense
 `totalCount`-length array.
+
+A page result's `totalCount` updates the count. When it grows, pages that were
+cut short by the old count are fetched again and the range widens back to what
+was last requested. Pass `totalCount: 0` when the count is unknown (or the list
+is empty for now): the resource fetches page 0 to discover it, and `refetch()`
+probes again later. Return `totalCount` from that fetch; without it the length
+of page 0 becomes the count.
+
+Failures are tracked per page. `snapshot().failedPages` lists the pages whose
+last fetch failed, `status` stays `"error"` and `error` holds the most recent
+failure until those pages load. Failed pages still in the band are retried on
+the next `setRange()` or `refetch()`; a failure is dropped once its page leaves
+the band.
 
 ## Subscriptions
 
