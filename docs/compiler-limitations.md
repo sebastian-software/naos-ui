@@ -194,12 +194,15 @@ the runtime filters keys before they reach the DOM:
   `currentTime`, `playbackRate`, `defaultPlaybackRate`, `srcObject`,
   `scrollTop` and `scrollLeft`. Removing `value` resets it to `""`, or to the
   element's default value where `value` reflects (such as `<option>` or a
-  checkbox). Removing a boolean resets it to `false` and an object to `null`;
-  removing a number keeps the current state.
-* On custom elements, a key that the element's own class defines as a
-  property, such as a Naos prop, also receives the raw value, so arrays and
-  objects arrive intact. Removing the key assigns `undefined`. Built-in
-  properties such as `title` or `id` stay attribute-only.
+  checkbox). Removing a boolean resets it to `false` and `srcObject` to
+  `null`; removing a number or `valueAsDate` keeps the current state.
+* On custom elements, a key that the element itself defines as an accessor or
+  field, such as a Naos prop, is assigned as a property with the raw value
+  instead of an attribute, so arrays and objects arrive intact. `null`,
+  `undefined` and removing the key restore a Naos prop's declared default (or
+  assign `undefined` on other custom elements). Inherited element properties
+  such as `title` or `id`, and methods such as `connectedCallback`, are never
+  assigned.
 
 Each kind of skipped key logs one console warning. Spreads do not check URL
 values: as with a braced `href={...}`, validate URLs from untrusted data before

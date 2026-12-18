@@ -981,8 +981,9 @@ const blockedSpreadKeys = new Set([
 // is attribute-only: assigning reflected properties such as `title` or `href`
 // would write `false` or `""` back into the attribute. The entry is the
 // property's type. Removing a key resets a string to `""`, a boolean to
-// `false` and an object to `null`, and leaves a number as it is.
-type SpreadLiveProperty = "string" | "boolean" | "number" | "object"
+// `false` and an object to `null`, and leaves a number or a view of `value`
+// (`valueAsDate`) as it is, so it cannot clear a `value` set in the same spread.
+type SpreadLiveProperty = "string" | "boolean" | "number" | "object" | "view"
 const spreadLiveProperties: ReadonlyMap<string, SpreadLiveProperty> = new Map<
   string,
   SpreadLiveProperty
@@ -994,7 +995,7 @@ const spreadLiveProperties: ReadonlyMap<string, SpreadLiveProperty> = new Map<
   ["muted", "boolean"],
   ["selectedIndex", "number"],
   ["valueAsNumber", "number"],
-  ["valueAsDate", "object"],
+  ["valueAsDate", "view"],
   ["volume", "number"],
   ["currentTime", "number"],
   ["playbackRate", "number"],
@@ -1038,16 +1039,51 @@ export function resetSpreadWarningsForTesting(): void {
 }
 
 /**
- * Whether `name` is a property the custom element's own class defines, such as
- * a Naos prop. Those receive the raw spread value, as rich props need; built-in
- * element properties (`title`, `id`, `innerHTML`) stay attribute-only.
+ * Whether `name` is a property the custom element itself defines, such as a
+ * Naos prop: an own field, or a member of its class chain below `HTMLElement`
+ * (which also covers a prop named like an inherited one, such as `children`).
+ * Those receive the raw spread value, as rich props need; inherited element
+ * properties (`title`, `id`, `innerHTML`) stay attribute-only.
  */
 function isCustomElementProperty(target: StyleTarget, name: string): boolean {
+  if (!target.localName.includes("-")) return false
+  const own = Object.getOwnPropertyDescriptor(target, name)
+  if (own) return isWritableState(own)
+  const base = typeof HTMLElement === "undefined" ? null : HTMLElement.prototype
+  for (
+    let prototype: object | null = Object.getPrototypeOf(target) as object | null;
+    prototype && prototype !== base && prototype !== Object.prototype;
+    prototype = Object.getPrototypeOf(prototype) as object | null
+  ) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name)
+    if (descriptor) return isWritableState(descriptor)
+  }
+  return false
+}
+
+// Accessors (such as Naos props) and plain fields qualify; methods such as
+// `connectedCallback` never take a spread value.
+function isWritableState(descriptor: PropertyDescriptor): boolean {
   return (
-    target.localName.includes("-") &&
-    name in target &&
-    !(typeof HTMLElement !== "undefined" && name in HTMLElement.prototype)
+    descriptor.set !== undefined ||
+    (descriptor.writable === true && typeof descriptor.value !== "function")
   )
+}
+
+/**
+ * Writes a custom element property from a spread. `null`, `undefined` and a
+ * removed key restore a Naos prop's declared default, or assign `undefined`
+ * on other custom elements.
+ */
+function writeCustomElementProperty(target: StyleTarget, name: string, value: unknown): void {
+  let next = value
+  if (value == null) {
+    const spec = (target as KernelElement)[K]?.spec
+    next = spec?.defaults?.[spec.props?.[name]?.source ?? name]
+  }
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
 }
 
 function writeSpreadLiveProperty(
@@ -1059,7 +1095,7 @@ function writeSpreadLiveProperty(
   const type = spreadLiveProperties.get(name)
   if (!type || !(name in target)) return
   const empty = removed || value == null || value === false
-  if (type === "number" && empty) return
+  if ((type === "number" && empty) || (type === "view" && removed)) return
   const next =
     type === "string"
       ? empty
@@ -1109,6 +1145,13 @@ function applySpreadValue(
     return
   }
 
+  // A custom element's own property takes the raw value; the element reflects
+  // it under its own attribute name if it wants to.
+  if (isCustomElementProperty(target, name)) {
+    writeCustomElementProperty(target, name, value)
+    return
+  }
+
   const attributeName = attributeNameFromSpreadKey(name)
   if (value == null || (value === false && !attributeName.startsWith("aria-"))) {
     target.removeAttribute(attributeName)
@@ -1119,12 +1162,6 @@ function applySpreadValue(
         ? ""
         : String(value)
     target.setAttribute(attributeName, attributeValue)
-  }
-  if (isCustomElementProperty(target, name)) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = value
-    } catch {}
-    return
   }
   writeSpreadLiveProperty(target, name, value, false)
 }
@@ -1144,12 +1181,7 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
   }
 
   if (isCustomElementProperty(target, name)) {
-    // `undefined` lets a Naos prop fall back to its default; removing the
-    // attribute afterwards also clears a value the prop reflected.
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = undefined
-    } catch {}
-    target.removeAttribute(attributeNameFromSpreadKey(name))
+    writeCustomElementProperty(target, name, undefined)
     return
   }
   target.removeAttribute(attributeNameFromSpreadKey(name))
@@ -1862,7 +1894,9 @@ export function ensureHostId(kernel: Kernel): void {
     }
   }
   // Ids are read lazily, so hosts added or removed between two reads can make
-  // a position repeat. Skip ids another host in the same root still holds.
+  // a position repeat. Skip ids another host still holds (one connected in
+  // this root, or a detached one that keeps its id and may come back) and ids
+  // an element in the root carries as its `id` attribute.
   let issued = issuedHostIds.get(root)
   if (!issued) {
     issued = new Map()
@@ -1872,7 +1906,10 @@ export function ensureHostId(kernel: Kernel): void {
   let id = `${element.localName}-${position}`
   for (;;) {
     const holder = issued.get(id)?.deref()
-    if (!holder || holder === element || holder.getRootNode() !== root) break
+    const free =
+      !holder || holder === element || (holder.isConnected && holder.getRootNode() !== root)
+    const named = (root as Partial<Pick<Document, "getElementById">>).getElementById?.(id)
+    if (free && (!named || named === element)) break
     position += 1
     id = `${element.localName}-${position}`
   }
