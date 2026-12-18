@@ -772,6 +772,21 @@ try {
         header.remove()
         window.scrollTo(0, 0)
 
+        // #341: a height-constrained <body> with containment scrolls itself.
+        const bodyFeed = document.createElement(docTag)
+        bodyFeed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+        document.body.style.cssText =
+          "margin:0;height:400px;overflow-y:auto;container-type:inline-size"
+        document.body.append(bodyFeed)
+        await waitFrames(4)
+        document.body.scrollTop = 1000 * 36
+        await waitFrames(4)
+        const bodyFeedUl = bodyFeed.shadowRoot.querySelector("ul")
+        const bodyRow = bodyFeedUl.querySelector('li[data-id="1000"]')
+        const bodyRowTop = bodyRow ? Math.round(bodyRow.getBoundingClientRect().top) : null
+        bodyFeed.remove()
+        document.body.style.cssText = "margin:0"
+
         // #344: three rows above the anchor grow in one ResizeObserver batch.
         const batchItems = rows(1000, () => 36)
         const batch = await mountMeasured(batchItems)
@@ -817,6 +832,7 @@ try {
         return {
           docRowTop,
           docMounted,
+          bodyRowTop,
           anchorShift: Math.round(anchorAfter - anchorBefore),
           jumpTop,
           userTop,
@@ -831,6 +847,7 @@ try {
 
     assert.deepEqual(page2Errors, [], `unexpected page errors: ${page2Errors.join("; ")}`)
     assert.equal(audit.docRowTop, 0, "#341: row 1000 must sit at the top of the scrolled document")
+    assert.equal(audit.bodyRowTop, 0, "#341: a contained, scrolling <body> drives the list")
     assert.ok(
       audit.docMounted > 16 && audit.docMounted < 60,
       `#341: expected a windowed slice of rows, got ${audit.docMounted}`,

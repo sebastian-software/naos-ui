@@ -120,11 +120,18 @@ export function scaledContainerDriver(
   function logicalToDom(logicalScrollPos: number): number {
     const clampedLogical = Math.max(0, logicalScrollPos)
     const domMax = maxDomScroll()
-    // Unscaled on the document, content after the list is still reachable.
-    if (!isScaled()) return isRoot ? clampedLogical : Math.min(domMax, clampedLogical)
+    // Unscaled on the document, content above and after the list stays reachable.
+    if (!isScaled()) return isRoot ? logicalScrollPos : Math.min(domMax, clampedLogical)
     const logicalMax = maxLogicalScroll()
     if (logicalMax <= 0 || domMax <= 0) return 0
     return Math.max(0, Math.min(domMax, (clampedLogical / logicalMax) * domMax))
+  }
+
+  /** Logical scroll offset; negative on the unscaled document while the list is below the viewport top. */
+  function logicalScroll(): number {
+    return isRoot && !isScaled()
+      ? (scrollOverride ?? getScroll()) - containerOffset
+      : domToLogical(currentDomContentScroll())
   }
 
   function currentDomContentScroll(): number {
@@ -250,7 +257,7 @@ export function scaledContainerDriver(
     const itemStart = layout.offset(index)
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
-    const currentLogical = domToLogical(currentDomContentScroll())
+    const currentLogical = logicalScroll()
 
     let target: number
     if (align === "start") target = itemStart
@@ -260,11 +267,13 @@ export function scaledContainerDriver(
     else if (itemEnd > currentLogical + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    return Math.max(0, Math.min(isRoot && !isScaled() ? target : maxLogicalScroll(), target))
+    // Unscaled on the document, the target may lie above the list or past its end;
+    // the document clamp applies when it is converted.
+    return isRoot && !isScaled() ? target : Math.max(0, Math.min(maxLogicalScroll(), target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
-    getScrollOffset: () => domToLogical(currentDomContentScroll()),
+    getScrollOffset: logicalScroll,
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
         scrollOverride = maxScroll()
@@ -338,7 +347,7 @@ export function scaledContainerDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0) {
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && getScroll() >= containerOffset) {
       const nextLogical = Math.max(0, domToLogical(currentDomContentScroll()) + shiftDelta)
       const next = logicalToDom(nextLogical) + containerOffset
       scrollOverride = next

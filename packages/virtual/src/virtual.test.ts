@@ -367,6 +367,7 @@ describe("containerDriver & DOM helpers", () => {
     const overflow = new Map<unknown, string>()
     const overflowX = new Map<unknown, string>()
     const contain = new Map<unknown, string>()
+    const containerType = new Map<unknown, string>()
     const prevGetComputedStyle = globalThis.getComputedStyle
     globalThis.getComputedStyle = ((el: unknown) => {
       const x = overflowX.get(el) ?? "visible"
@@ -375,6 +376,7 @@ describe("containerDriver & DOM helpers", () => {
         overflowY: y,
         overflow: x === y ? y : `${x} ${y}`,
         contain: contain.get(el) ?? "none",
+        containerType: containerType.get(el) ?? "normal",
       }
     }) as typeof getComputedStyle
     try {
@@ -399,6 +401,14 @@ describe("containerDriver & DOM helpers", () => {
       contain.set(html, "content")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
       contain.delete(html)
+      for (const value of ["size", "inline-size", "style"]) {
+        contain.set(body, value)
+        expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+      }
+      contain.delete(body)
+      containerType.set(body, "inline-size")
+      expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
+      containerType.delete(body)
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(html)
       overflow.set(html, "hidden")
       expect(resolveScroller(list as unknown as HTMLElement)).toBe(body)
@@ -948,6 +958,56 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       expect(scroller.scrollTop).toBe(1800)
 
       driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("tracks document positions above a list that starts below the fold (#341, #342)", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      Object.assign(html, { ownerDocument: doc, scrollHeight: 6000 })
+      html.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+      // The list starts 1,200px down the page.
+      const list = createFakeElement("ul")
+      list.getBoundingClientRect = () => ({ top: 1200 - html.scrollTop }) as DOMRect
+
+      for (const create of [containerDriver, scaledContainerDriver]) {
+        html.scrollTop = 0
+        const layout = measuredLayout(36)
+        layout.setLength(100)
+        const driver = create(list as unknown as HTMLElement, {
+          layout,
+          scroller: html as unknown as HTMLElement,
+          onRange: () => {},
+        })
+        const first = createFakeElement("li")
+        driver.observeRow(first as unknown as Element, 0)
+
+        // "nearest" brings row 0 up from below the fold.
+        driver.scrollToIndex(0)
+        expect(html.scrollTop).toBe(1200 + 36 - 600)
+
+        // The user scrolls back above the list after a centered jump; growing
+        // row 0 must not pull them back to the old target.
+        driver.scrollToIndex(7, { align: "center" })
+        expect(html.scrollTop).toBe(1200 + 7 * 36 - (600 - 36) / 2)
+        win.dispatch("scroll")
+        html.scrollTop = 0
+        win.dispatch("scroll")
+        ro.measure([[first, 136]])
+        expect(html.scrollTop).toBe(0)
+
+        // Prepending to a list below the viewport leaves the reader where they are.
+        driver.setLength(105, true)
+        await Promise.resolve()
+        await Promise.resolve()
+        expect(html.scrollTop).toBe(0)
+        driver.destroy()
+      }
     } finally {
       ro.restore()
     }

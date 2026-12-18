@@ -186,7 +186,9 @@ export function containerDriver(
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
-    getScrollOffset: () => Math.max(0, (scroller.scrollTop || 0) - containerOffset),
+    // Negative while the viewport top is above the list, so the measurer can
+    // tell scrolls there apart.
+    getScrollOffset: () => (scroller.scrollTop || 0) - containerOffset,
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
         scrollOverride = maxScroll()
@@ -207,7 +209,7 @@ export function containerDriver(
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
       const top = targetOffsetForIndex(index, align)
-      return top === null ? null : Math.max(0, top - containerOffset)
+      return top === null ? null : top - containerOffset
     },
     onLayoutChanged: () => syncRange(true, true),
   })
@@ -263,7 +265,9 @@ export function containerDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0) {
+    // Prepends push the reader's content down only once the list starts at or
+    // above the viewport top.
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && scroller.scrollTop >= containerOffset) {
       const nextTop = Math.max(0, (scroller.scrollTop || 0) + shiftDelta)
       scrollOverride = nextTop
       schedulePostRenderScroll(nextTop)

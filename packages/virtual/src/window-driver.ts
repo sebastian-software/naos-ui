@@ -152,7 +152,7 @@ export function windowDriver(
   const measurer: NaosVirtualRowMeasurer | undefined =
     win &&
     layout.bindMeasurer?.(win, {
-      getScrollOffset: () => Math.max(0, (win.scrollY || 0) - containerOffset),
+      getScrollOffset: () => (win.scrollY || 0) - containerOffset,
       setScrollOffset(px) {
         const nextY = Math.max(0, px + containerOffset)
         scrollWindowTo(nextY, "auto")
@@ -163,7 +163,7 @@ export function windowDriver(
       isPinnedToEnd: () => pinnedToEnd,
       targetOffsetForIndex(index, align) {
         const top = targetOffsetForIndex(index, align)
-        return top === null ? null : Math.max(0, top - containerOffset)
+        return top === null ? null : top - containerOffset
       },
       onLayoutChanged: () => syncRange(true, true),
     })
@@ -212,7 +212,7 @@ export function windowDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0) {
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && (win?.scrollY || 0) >= containerOffset) {
       const nextY = Math.max(0, (win?.scrollY || 0) + shiftDelta)
       scrollOverride = nextY
       schedulePostRenderScroll(nextY)
