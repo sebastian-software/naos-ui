@@ -3296,7 +3296,7 @@ describe("failed mounts", () => {
 
   it("reports a mount failure inside a view transition as a navigation error", async () => {
     const { control, uninstall } = installTransition()
-    const { errors, outlet, router } = setupMountRouter()
+    const { errors, outlet, platform, router } = setupMountRouter()
     try {
       router.start()
       await waitForRouterWork()
@@ -3315,6 +3315,8 @@ describe("failed mounts", () => {
       expect(outlet.firstElementChild).toBe(home)
       expect(router.currentMatch?.url.pathname).toBe("/home")
       expect(router.activeViewTransition).toBeNull()
+      // History went to /broken before the mount failed; it goes back.
+      expect(platform.location.href).toBe("https://naos.test/home")
     } finally {
       control.finish()
       uninstall()
@@ -3399,5 +3401,210 @@ describe("lazy route modules", () => {
     expect(match?.url.search).toBe("?again")
     expect(errors).not.toHaveBeenCalled()
     expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-lazy-module")
+  })
+})
+
+describe("review follow-ups", () => {
+  function setupOutlet() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  function abortReasons(router: EventTarget) {
+    const reasons: Array<{ id: number; reason: string }> = []
+    router.addEventListener("naos:navigationabort", (event) => {
+      const detail = (event as CustomEvent<{ navigation: { id: number }; reason: string }>).detail
+      reasons.push({ id: detail.navigation.id, reason: detail.reason })
+    })
+    return reasons
+  }
+
+  it("does not let a guard redirect that returns late supersede a newer navigation", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/login", tag: "app-late-login" },
+        { path: "/new", tag: "app-late-new" },
+        { path: "/guarded", tag: "app-late-guarded", canEnter: () => "/login" },
+      ] as const),
+    })
+
+    const first = router.navigate("/guarded")
+    await Promise.resolve()
+    const second = router.navigate("/new")
+
+    await expect(first).resolves.toBeNull()
+    expect((await second)?.url.pathname).toBe("/new")
+    expect(router.currentMatch?.url.pathname).toBe("/new")
+    expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-late-new")
+  })
+
+  it("puts the URL back when back/forward reaches a guard that redirects to an unmatched URL", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let admin = true
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-traverse-home" },
+        { path: "/admin", tag: "app-traverse-admin", canEnter: () => admin || "/nowhere" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const reasons = abortReasons(router)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    await router.navigate("/admin")
+    await router.navigate("/")
+    const home = outlet.firstElementChild
+    admin = false
+
+    platform.history.back()
+    await vi.waitFor(() => expect(reasons.at(-1)?.reason).toBe("not-found"))
+
+    expect(platform.location.href).toBe("https://naos.test/")
+    expect(outlet.firstElementChild).toBe(home)
+    router.stop()
+  })
+
+  it("keeps the previous view and URL when a nested mount fails without an error route", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-rollback-home" },
+        {
+          path: "/account",
+          createElement() {
+            const element = document.createElement("section")
+            element.innerHTML = `<div data-naos-router-outlet></div>`
+            return element
+          },
+          children: [
+            {
+              path: "settings",
+              tag: "app-rollback-settings",
+              props() {
+                throw new Error("settings failed")
+              },
+            },
+          ],
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const home = outlet.firstElementChild
+
+    await expect(router.navigate("/account/settings")).rejects.toThrow("settings failed")
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(outlet.children).toHaveLength(1)
+    expect(router.currentMatch?.url.pathname).toBe("/")
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("aborts a prefetch that is still waiting on its guard when a navigation supersedes it", async () => {
+    const outlet = setupOutlet()
+    let allow: (value: boolean) => void = () => {}
+    const load = vi.fn()
+    const loader = vi.fn()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/other", tag: "app-pending-other" },
+        {
+          path: "/admin",
+          tag: "app-pending-admin",
+          canEnter: () => new Promise<boolean>((resolve) => (allow = resolve)),
+          load,
+          loader,
+        },
+      ] as const),
+    })
+
+    const prefetch = router.prefetch("/admin")
+    await router.navigate("/other")
+    allow(true)
+    await prefetch
+
+    expect(load).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+  })
+
+  it("does not abort a committed submission while its view transition finishes", async () => {
+    const outlet = setupOutlet()
+    let finish: () => void = () => {}
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => {
+        finished?: Promise<unknown>
+        updateCallbackDone?: Promise<unknown>
+      }
+    }
+    transitionDocument.startViewTransition = (callback) => {
+      const updateCallbackDone = Promise.resolve().then(callback)
+      return {
+        updateCallbackDone,
+        finished: new Promise((resolve) => (finish = () => resolve(undefined))),
+      }
+    }
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/save", tag: "app-vt-save", action: () => ({ saved: true }) },
+        { path: "/denied", tag: "app-vt-denied", canEnter: () => false },
+      ] as const),
+    })
+    const events: string[] = []
+    for (const name of ["naos:navigationcommit", "naos:actioncommit", "naos:navigationabort"]) {
+      router.addEventListener(name, (event) => {
+        const detail = (event as CustomEvent<{ navigation: { id: number } }>).detail
+        events.push(`${name.slice(5)}:${detail.navigation.id}`)
+      })
+    }
+    try {
+      const pending = router.submit("/save", {
+        formData: {},
+        method: "post",
+        viewTransition: true,
+      })
+      await vi.waitFor(() => expect(events).toContain("actioncommit:1"))
+      const mounted = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+
+      await router.navigate("/denied")
+      finish()
+      await expect(pending).resolves.not.toBeNull()
+
+      expect(events).toEqual(["navigationcommit:1", "actioncommit:1", "navigationabort:2"])
+      expect(mounted.naosRoute?.navigation.signal.aborted).toBe(false)
+    } finally {
+      delete transitionDocument.startViewTransition
+    }
+  })
+
+  it("ends a redirecting submission's navigation with an abort event", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/done", tag: "app-redirect-done" },
+        { path: "/save", tag: "app-redirect-save", action: () => redirect("/done") },
+      ] as const),
+    })
+    const reasons = abortReasons(router)
+    const commits = vi.fn()
+    router.addEventListener("naos:actioncommit", commits)
+
+    const match = await router.submit("/save", { formData: {}, method: "post" })
+
+    expect(match?.url.pathname).toBe("/done")
+    expect(commits).toHaveBeenCalledTimes(1)
+    expect(reasons).toEqual([{ id: 1, reason: "superseded" }])
   })
 })
