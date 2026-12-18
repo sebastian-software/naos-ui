@@ -86,12 +86,27 @@ Route events are dispatched from the router and the outlet:
 `naos:navigationstart`, `naos:navigationcommit`, `naos:navigationabort`,
 `naos:navigationerror`, `naos:routechange`, `naos:actionstart`,
 `naos:actioncommit`, `naos:actionerror`, `naos:viewtransitionstart`, and
-`naos:viewtransitionend`.
+`naos:viewtransitionend`. A navigation that neither commits nor fails ends
+with `naos:navigationabort`, whose `reason` says why: `"superseded"` when a
+newer navigation (or a guard redirect) took over, `"blocked"` when a
+`canEnter` guard denied it, and `"not-found"` when nothing matched and there is
+no `notFound` route.
+When back/forward reaches a route that ends this way, the router puts the URL
+of the view that stays mounted back into that history entry.
+
+`canEnter` guards every way into a route: navigations, `router.submit()` and
+`data-naos-action` forms (the action, loaders and view only run once every
+guard allowed it), and prefetch. A guard that returns a URL redirects. The
+redirect takes the place of the guarded navigation: it adds a history entry
+for a push and replaces the current one otherwise, so Back returns to the page
+the user came from. Actions redirect only by returning `redirect(to)`; any
+other result, including data with a `to` field, becomes `actionData`.
 
 ## Prefetch
 
 `router.prefetch(to)` warms both the route module (`load`) and the loader
-data. Loader results are cached per URL for `prefetchTtl` milliseconds
+data. Routes whose `canEnter` guards deny or redirect are not prefetched at all.
+Loader results are cached per URL for `prefetchTtl` milliseconds
 (default 30 seconds; `0` restricts prefetch to module warming) and the next
 navigation to that URL consumes the cached result instead of re-running the
 loader. Prefetching never commits UI, an in-flight prefetch is aborted through
@@ -116,7 +131,10 @@ environments without the API skip viewport prefetch).
 `data-naos-view-transition` — wraps the route commit in
 `document.startViewTransition()`. While a transition runs,
 `router.activeViewTransition` exposes `{ navigation, url }` and the router
-dispatches `naos:viewtransitionstart` / `naos:viewtransitionend`. Browsers
+dispatches `naos:viewtransitionstart` / `naos:viewtransitionend`. Scroll and
+focus are restored as soon as the DOM update ran, so they are part of the
+transition's new state. An error while mounting the new view skips the
+transition and is reported like any other navigation error. Browsers
 without the View Transition API and users preferring reduced motion
 (`prefers-reduced-motion: reduce`) navigate normally without animation.
 
@@ -157,7 +175,7 @@ only levels whose route or own path params changed are re-created; the leaf
 element always remounts. Shadow DOM implication: placing the outlet inside a
 closed shadow root (or one the router must not reach into) requires the
 explicit `outlet()` resolver, since the router only searches light DOM and
-*open* shadow roots.
+_open_ shadow roots.
 
 ## Route Metadata
 
