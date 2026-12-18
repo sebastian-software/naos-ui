@@ -170,6 +170,70 @@ test("modal dialog keeps the page behind it from scrolling", async ({ page }) =>
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
 })
 
+test("modal dialog inside a shadow root still locks page scroll (#300)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const shell = document.createElement("div")
+    shell.id = "dialog-shell"
+    document.body.prepend(shell)
+    document.body.style.minHeight = "5000px"
+    shell.attachShadow({ mode: "open" }).innerHTML =
+      `<naos-dialog id="shadow-dialog"></naos-dialog><naos-dialog id="other-dialog"></naos-dialog>`
+  })
+  const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
+  const dialog = page.locator("#shadow-dialog")
+  await dialog.locator("[part~='trigger']").click()
+  await expect(dialog.locator("[part~='content']")).toBeVisible()
+  expect(await overflow()).toBe("hidden")
+  await page.mouse.move(8, 8)
+  await page.mouse.wheel(0, 600)
+  await page.waitForTimeout(200)
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+  await page.keyboard.press("Escape")
+  await expect(dialog.locator("[part~='content']")).toBeHidden()
+  expect(await overflow()).not.toBe("hidden")
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
+})
+
+test("dialog .open follows the dialog and opens or closes it on writes (#301)", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog")
+    dialog.id = "property-dialog"
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#property-dialog")
+  const content = dialog.locator("[part~='content']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = true
+  })
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .toBe("hidden")
+  await page.keyboard.press("Escape")
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await dialog.locator("[part~='trigger']").click()
+  await expect(content).toBeVisible()
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = false
+  })
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .not.toBe("hidden")
+})
+
 test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
   await page.goto("/")
   const changes = await page.evaluate(async () => {

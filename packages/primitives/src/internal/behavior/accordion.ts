@@ -19,15 +19,21 @@ type AccordionItem = {
   disabled: boolean
 }
 
+/** Item ids this module generated, so an author's own id is never replaced (#299). */
+const generatedItemIds = new WeakMap<HTMLElement, string>()
+
 export function syncNaosAccordionItems({
   api,
   disabled,
   host,
+  idPrefix,
   onRequestUpdate,
 }: {
   api: NaosAccordionController["api"]
   disabled: boolean
   host: HTMLElement
+  /** Unique per accordion instance, so two accordions never share item ids. */
+  idPrefix: string
   onRequestUpdate(): void
 }) {
   const listeners = new AbortController()
@@ -67,10 +73,15 @@ export function syncNaosAccordionItems({
     const { element, trigger, content, indicator, value, disabled } = item
     const expanded = api.isOpen(value)
     const state = expanded ? "open" : "closed"
-    const prefix = "accordion:naos-accordion"
-    element.id = `${prefix}:item:${value}`
-    trigger.id = `${prefix}:trigger:${value}`
-    content.id = `${prefix}:content:${value}`
+    // The item is author light DOM: keep its id, and only (re)assign one
+    // when it has none or still carries the one generated here.
+    if (!element.id || generatedItemIds.get(element) === element.id) {
+      element.id = `${idPrefix}-item-${value}`
+      generatedItemIds.set(element, element.id)
+    }
+    // Trigger and content live in the item's own shadow root.
+    trigger.id = "trigger"
+    content.id = "content"
     trigger.setAttribute("aria-controls", content.id)
     trigger.setAttribute("aria-expanded", String(expanded))
     content.setAttribute("aria-labelledby", trigger.id)

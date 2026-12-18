@@ -1,7 +1,11 @@
 import { effect, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
 import "@ui-sdk/web/popover"
 import type { PopoverEvents, UiPopoverElement } from "@ui-sdk/web/popover"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import {
+  getNaosOverlayStateAttributes,
+  shouldRestoreFocusAfterOutsidePress,
+} from "./internal/behavior/overlay.js"
 import {
   createNaosPresenceSnapshot,
   getNaosPresenceAttributes,
@@ -37,6 +41,17 @@ export function NaosPopover({
   const changed = event<{ open: boolean }>("naos-open-change")
 
   onConnected(() => {
+    // `.open` follows the popover and opens or closes it on later writes (#301).
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set(next) {
+        const nextOpen = Boolean(next)
+        if (nextOpen === expanded()) return
+        expanded.set(nextOpen)
+        const control = host().root.querySelector<UiPopoverElement>("ui-popover")
+        if (control) control.open = nextOpen
+      },
+    })
     const control = host().root.querySelector<UiPopoverElement>("ui-popover")
     if (control) control.open = expanded()
   })
@@ -76,18 +91,23 @@ export function NaosPopover({
         expanded.set(nextOpen)
         changed.emit({ open: nextOpen })
         if (!nextOpen && (detail.reason === "outside-press" || detail.reason === "escape-key")) {
+          // After an outside press, only take focus back when nothing else
+          // took it: a field the user clicked keeps its focus (#298).
+          const outside = detail.reason === "outside-press"
           setTimeout(
-            (trigger: Element | null, control: UiPopoverElement | null) => {
+            (element: HTMLElement, trigger: Element | null, control: UiPopoverElement | null) => {
               if (
                 trigger instanceof HTMLElement &&
                 trigger.isConnected &&
                 control &&
-                !control.open
+                !control.open &&
+                (!outside || shouldRestoreFocusAfterOutsidePress(element))
               ) {
                 trigger.focus()
               }
             },
             0,
+            host().element,
             host().root.querySelector("[part~=trigger]"),
             host().root.querySelector<UiPopoverElement>("ui-popover"),
           )

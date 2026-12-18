@@ -6,6 +6,7 @@ import {
   isTypeaheadKey,
   position,
 } from "@ui-sdk/core"
+import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
 import { primitiveId } from "./id.js"
 
 const menuNavigation = definePrimitive({
@@ -115,9 +116,13 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     )
     render()
   }
+  /**
+   * `true` returns focus to the trigger; `"unclaimed"` (outside press) only
+   * when nothing else took focus once the press settles (#298).
+   */
   function setOpen(
     next: boolean,
-    restore = false,
+    restore: boolean | "unclaimed" = false,
     notify = true,
     point?: { x: number; y: number },
   ) {
@@ -133,16 +138,18 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       stopLayer = bindLayer(content, {
         contains: (target) =>
           target === element || element.contains(target) || trigger.contains(target),
-        onDismiss: () => setOpen(false, true),
+        onDismiss: (reason) => setOpen(false, reason === "outside-press" ? "unclaimed" : true),
       })
       stopPosition = position(point ?? trigger, positioner, { side: "bottom", align: "start" })
     } else {
       navigation.api.highlight(null)
       if (restore) {
-        trigger.focus()
+        if (restore === true) trigger.focus()
         clearTimeout(focusTimer)
         focusTimer = setTimeout(() => {
-          if (trigger.isConnected && !open) trigger.focus()
+          if (!trigger.isConnected || open) return
+          if (restore === "unclaimed" && !shouldRestoreFocusAfterOutsidePress(element)) return
+          trigger.focus()
         }, 0)
       }
     }

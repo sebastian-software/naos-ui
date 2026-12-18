@@ -54,23 +54,48 @@ test("popover isolates nested dismissal and reconnects while open", async ({ pag
   await expect(parentContent).toBeHidden()
 })
 
-test("initially open popover restores focus after outside press", async ({ page }) => {
+test("outside press leaves focus on the field the user clicked (#298)", async ({ page }) => {
   await page.goto("/")
   await page.emulateMedia({ reducedMotion: "reduce" })
   await page.evaluate(() => {
-    const outside = document.createElement("button")
-    outside.id = "overlay-outside"
-    outside.textContent = "Outside"
+    const field = document.createElement("input")
+    field.id = "overlay-field"
+    field.setAttribute("aria-label", "Name")
     const popover = document.createElement("naos-popover")
     popover.id = "initial-overlay"
     popover.setAttribute("open", "")
-    document.body.append(outside, popover)
+    document.body.append(field, popover)
   })
   const popover = page.locator("#initial-overlay")
   const content = popover.locator("[part~='content']")
-  const trigger = popover.locator("[part~='trigger']")
+  const field = page.locator("#overlay-field")
   await expect(content).toBeVisible()
-  await page.locator("#overlay-outside").click()
+  await field.click()
+  await expect(content).toBeHidden()
+  await page.keyboard.type("xyz")
+  await expect(field).toBeFocused()
+  await expect(field).toHaveValue("xyz")
+})
+
+test("outside press on blank page returns focus from the popover to its trigger", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const popover = document.createElement("naos-popover")
+    popover.id = "focus-overlay"
+    popover.innerHTML = `<button id="inside-overlay">Inside</button>`
+    document.body.prepend(popover)
+  })
+  const popover = page.locator("#focus-overlay")
+  const trigger = popover.locator("[part~='trigger']")
+  const content = popover.locator("[part~='content']")
+  await trigger.click()
+  await expect(content).toBeVisible()
+  await page.locator("#inside-overlay").focus()
+  const box = (await content.boundingBox())!
+  await page.mouse.click(box.x + box.width + 200, box.y + box.height + 200)
   await expect(content).toBeHidden()
   await expect(trigger).toBeFocused()
 })
