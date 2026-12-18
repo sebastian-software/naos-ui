@@ -1,8 +1,8 @@
 import { NaosCompilerError, setNativeBindingsForTesting } from "@naos-ui/compiler"
 import { readFileSync } from "node:fs"
-import { mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { naos } from "./vite.js"
@@ -103,7 +103,11 @@ describe("naos", () => {
       throw new Error("Expected transform hook")
     }
 
-    const result = await transform.call(mockPluginContext(), "source", `${fixtureFilename}?raw`)
+    const result = await transform.call(
+      mockPluginContext(),
+      "source",
+      `${fixtureFilename}?v=abc123`,
+    )
 
     expect(result).toEqual({
       code: `compiled:${fixtureFilename}:source`,
@@ -453,6 +457,10 @@ describe("naos", () => {
           error(error: string): never {
             throw new Error(error)
           },
+          resolve: resolveRelative,
+          warn(warning: string) {
+            throw new Error(`unexpected warning: ${warning}`)
+          },
         } as never,
         'import css from "./counter.css?inline";\nexport const options = { styles: [css] }',
         filename,
@@ -463,15 +471,179 @@ describe("naos", () => {
       await rm(root, { force: true, recursive: true })
     }
   })
+
+  it.each(["raw", "url", "inline", "worker", "sharedworker", "import&raw", "url&v=1"])(
+    "leaves component files imported with ?%s to Vite",
+    async (query) => {
+      const calls = stubNativeBindings()
+      const plugin = naos()
+      const transform = plugin.transform
+      if (typeof transform !== "function") throw new Error("Expected transform hook")
+
+      const result = await transform.call(
+        mockPluginContext(),
+        'export default "export function Counter() {}"',
+        `${fixtureFilename}?${query}`,
+      )
+
+      expect(result).toBeNull()
+      expect(calls.transform).toBe(0)
+    },
+  )
+
+  it.each(["url=x", "worker=0", "v=raw", "rawish"])(
+    "still transforms component files imported with ?%s",
+    async (query) => {
+      const calls = stubNativeBindings()
+      const plugin = naos({ prerender: false })
+      const transform = plugin.transform
+      if (typeof transform !== "function") throw new Error("Expected transform hook")
+
+      const result = await transform.call(
+        mockPluginContext(),
+        "source",
+        `${fixtureFilename}?${query}`,
+      )
+
+      expect(result).toEqual({ code: "compiled", map: null })
+      expect(calls.transform).toBe(1)
+    },
+  )
+
+  it("resolves inline CSS imports through Vite's resolver", async () => {
+    const root = await mkdtemp(join(tmpdir(), "naos-vite-"))
+    try {
+      const cssPath = join(root, "styles", "card.css")
+      await writeFile(join(root, "package.json"), '{"name":"@example/card","version":"1.0.0"}\n')
+      await mkdir(dirname(cssPath))
+      await writeFile(cssPath, ":host { color: red; }\n")
+      stubNativeBindings([{ localName: "css", source: "@/styles/card.css?inline" }])
+      const requests: [string, string][] = []
+
+      const plugin = naos()
+      const transform = plugin.transform
+      if (typeof transform !== "function") throw new Error("Expected transform hook")
+      const addWatchFile = vi.fn()
+      await transform.call(
+        {
+          ...(mockPluginContext() as object),
+          addWatchFile,
+          async resolve(source: string, importer: string) {
+            requests.push([source, importer])
+            return { id: `${cssPath}?inline` }
+          },
+        } as never,
+        "source",
+        join(root, "src", "card.wc.tsx"),
+      )
+
+      expect(requests).toEqual([["@/styles/card.css?inline", join(root, "src", "card.wc.tsx")]])
+      expect(addWatchFile).toHaveBeenCalledWith(cssPath)
+      expect(await emitManifest(plugin)).toContain('"usesDeclarativeShadowDom": true')
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  it("downgrades prerender failures to warnings", async () => {
+    const calls = stubNativeBindings([{ localName: "css", source: "missing-pkg/card.css?inline" }])
+    const plugin = naos()
+    const transform = plugin.transform
+    if (typeof transform !== "function") throw new Error("Expected transform hook")
+
+    const warnings: string[] = []
+    const result = await transform.call(mockPluginContext(warnings), "source", fixtureFilename)
+
+    expect(result).toEqual({ code: "compiled", map: null })
+    expect(calls.prerender).toBe(0)
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain(fixtureFilename)
+    expect(warnings[0]).toContain(
+      'Cannot resolve inline style import "missing-pkg/card.css?inline"',
+    )
+    expect(await emitManifest(plugin)).toContain('"usesDeclarativeShadowDom": false')
+  })
+
+  it("skips DSD prerendering during vite serve", async () => {
+    const calls = stubNativeBindings([{ localName: "css", source: "@/missing.css?inline" }])
+    const plugin = naos()
+    const { configResolved, transform } = plugin
+    if (typeof configResolved !== "function" || typeof transform !== "function") {
+      throw new Error("Expected configResolved and transform hooks")
+    }
+
+    await configResolved.call({} as never, { command: "serve" } as never)
+    const result = await transform.call(mockPluginContext(), "source", fixtureFilename)
+
+    expect(result).toEqual({ code: "compiled", map: null })
+    expect(calls.transform).toBe(1)
+    expect(calls.prerender).toBe(0)
+  })
 })
 
-function mockPluginContext() {
+function mockPluginContext(warnings?: string[]) {
   return {
     addWatchFile() {},
     error(error: string | { message: string }): never {
       throw new Error(typeof error === "string" ? error : error.message)
     },
+    resolve: resolveRelative,
+    warn(warning: string) {
+      if (!warnings) throw new Error(`unexpected warning: ${warning}`)
+      warnings.push(warning)
+    },
   } as never
+}
+
+async function resolveRelative(source: string, importer: string) {
+  return source.startsWith(".") ? { id: resolve(dirname(importer), source) } : null
+}
+
+function stubNativeBindings(styleImports: { localName: string; source: string }[] = []) {
+  const calls = { prerender: 0, transform: 0 }
+  setNativeBindingsForTesting({
+    getNativeInfo: () => ({ coreVersion: "test" }),
+    renderDeclarativeShadowDom: () => {
+      calls.prerender += 1
+      return {
+        ...nativeMetadata,
+        html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
+        templateHtml: '<template shadowrootmode="open"></template>',
+        usesDeclarativeShadowDom: true,
+      }
+    },
+    transformComponent: () => {
+      calls.transform += 1
+      return {
+        ...nativeMetadata,
+        code: "compiled",
+        formAssociated: false,
+        hasChanged: true,
+        styleImports,
+        props: [],
+        events: [],
+      }
+    },
+  })
+  return calls
+}
+
+async function emitManifest(plugin: ReturnType<typeof naos>): Promise<string | undefined> {
+  const generateBundle = plugin.generateBundle
+  if (typeof generateBundle !== "function") throw new Error("Expected generateBundle hook")
+  let source: string | undefined
+  await generateBundle.call(
+    {
+      emitFile(file: { source: string }) {
+        source = file.source
+        return "asset-id"
+      },
+    } as never,
+    {} as never,
+    {} as never,
+    false,
+  )
+  return source
 }
 
 function mockHotContext(file: string, send: (payload: unknown) => void) {

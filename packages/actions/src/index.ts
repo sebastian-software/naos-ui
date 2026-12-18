@@ -52,7 +52,11 @@ export type NaosFormAction<State> = NaosAction<State, FormData> & {
   /**
    * Enhances a native form: submissions that pass native constraint
    * validation are prevented and routed through the action with
-   * `new FormData(form, submitter)`. Returns the cleanup callback.
+   * `new FormData(form, submitter)`. Submissions whose effective method is
+   * `dialog` (`<form method="dialog">` or a `formmethod="dialog"` submitter)
+   * are left to the browser so the dialog closes. A submitter's `formaction`
+   * and `formtarget` are ignored: every other accepted submission runs this
+   * action. Returns the cleanup callback.
    */
   enhance(form: HTMLFormElement): () => void
 }
@@ -224,6 +228,9 @@ export function formAction<State>(
           event.submitter instanceof HTMLElement
             ? event.submitter
             : undefined
+        // A dialog submission closes the surrounding <dialog> and never
+        // navigates; leave it to the browser instead of running the action.
+        if (submissionMethod(form, submitter) === "dialog") return
         if (
           !form.noValidate &&
           !submitter?.hasAttribute("formnovalidate") &&
@@ -256,6 +263,22 @@ export function formAction<State>(
   }
   Object.defineProperty(enhanced, FORM_ACTION_BRAND, { value: true })
   return enhanced
+}
+
+/**
+ * The submission method the browser applies: the submitter's `formmethod`
+ * when present, otherwise the form's `method`. Read from the attributes so
+ * DOM implementations without full `formMethod` reflection agree.
+ */
+function submissionMethod(form: HTMLFormElement, submitter: HTMLElement | undefined): string {
+  // A control named "getAttribute" shadows the form's method, so call the
+  // Element method directly.
+  const method =
+    submitter?.getAttribute("formmethod") ??
+    Element.prototype.getAttribute.call(form, "method") ??
+    "get"
+  // Enumerated attribute keywords match ASCII case-insensitively, untrimmed.
+  return method.toLowerCase()
 }
 
 /**

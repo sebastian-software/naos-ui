@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises"
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -83,6 +83,78 @@ describe("naosPlugin", () => {
         ],
       }),
     ).rejects.toThrow(/NAOS_UNSUPPORTED_CONDITIONAL_JSX/)
+  })
+
+  it("leaves ?raw and ?url imports of component files untouched", async () => {
+    const source = await readFile(counterEntry, "utf8")
+    const assetIds = new Set(["virtual:counter.wc.tsx?raw", "virtual:counter.wc.tsx?url"])
+    const bundle = await rollup({
+      input: "entry.js",
+      plugins: [
+        {
+          name: "virtual-asset-queries",
+          resolveId: (id) => (id === "entry.js" || assetIds.has(id) ? id : null),
+          load: (id) => {
+            if (id === "entry.js") {
+              return 'import source from "virtual:counter.wc.tsx?raw"\nimport href from "virtual:counter.wc.tsx?url"\nexport { href, source }\n'
+            }
+            // Mirrors Vite: both queries load the file as a string module.
+            return assetIds.has(id) ? `export default ${JSON.stringify(source)}` : null
+          },
+        },
+        naosPlugin.rollup(),
+      ],
+    })
+    try {
+      const { output } = await bundle.generate({ format: "esm" })
+      const chunk = output.find((entry) => entry.type === "chunk")
+      if (chunk?.type !== "chunk") throw new Error("Rollup produced no chunk output.")
+      expect(chunk.code).not.toMatch(/[Dd]efineComponent\(/)
+      // Both string modules were bundled, not left external.
+      expect(chunk.code).toContain("counter.wc.css?inline")
+      expect(chunk.imports).toEqual([])
+    } finally {
+      await bundle.close()
+    }
+  })
+
+  it("lets a later esbuild loader handle ?raw imports of component files", async () => {
+    outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-raw-"))
+    const entry = join(outDir, "entry.js")
+    const outfile = join(outDir, "out.js")
+    const source = await readFile(counterEntry, "utf8")
+    await writeFile(
+      entry,
+      `import source from ${JSON.stringify(`${counterEntry}?raw`)}\nexport { source }\n`,
+    )
+
+    await esbuildBuild({
+      bundle: true,
+      entryPoints: [entry],
+      format: "esm",
+      outfile,
+      plugins: [
+        naosPlugin.esbuild(),
+        {
+          name: "raw-loader",
+          setup(build) {
+            build.onResolve({ filter: /\?raw$/ }, (args) => ({
+              path: args.path.slice(0, -"?raw".length),
+              suffix: "?raw",
+            }))
+            build.onLoad({ filter: /\.wc\.tsx$/ }, (args) =>
+              args.suffix === "?raw"
+                ? { contents: `export default ${JSON.stringify(source)}`, loader: "js" }
+                : undefined,
+            )
+          },
+        },
+      ],
+    })
+
+    const output = await readFile(outfile, "utf8")
+    expect(output).toContain("counter.wc.css?inline")
+    expect(output).not.toMatch(/[Dd]efineComponent\(/)
   })
 
   it("leaves non-component modules untouched", async () => {

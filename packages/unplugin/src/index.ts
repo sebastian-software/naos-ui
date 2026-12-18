@@ -50,11 +50,15 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       const css = await readFile(stripQuery(id), "utf8")
       return { code: `export default ${JSON.stringify(css)};\n`, map: null }
     },
+    // Filtering here rather than in transform() matters for esbuild, where a
+    // transform-only plugin otherwise claims the load and keeps later loaders
+    // (for example a ?raw loader) from running.
+    transformInclude(id) {
+      const filename = stripQuery(id)
+      return include.test(filename) && !exclude.test(filename) && !hasAssetQuery(id)
+    },
     transform(code, id) {
       const filename = stripQuery(id)
-      if (!include.test(filename) || exclude.test(filename)) {
-        return null
-      }
 
       try {
         const result = transformComponent({
@@ -83,6 +87,25 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
 function stripQuery(id: string): string {
   const queryIndex = id.indexOf("?")
   return queryIndex === -1 ? id : id.slice(0, queryIndex)
+}
+
+/**
+ * Bundler queries that load a module as something other than its JavaScript,
+ * such as `?raw` text or a `?url` asset. Such modules are not component
+ * source, even when the file itself is a component.
+ */
+const ASSET_QUERY_FLAGS = new Set(["inline", "raw", "sharedworker", "url", "worker"])
+
+/** Matches bare flags only (`?raw`, `&url`), as Vite does; `?url=x` is not one. */
+function hasAssetQuery(id: string): boolean {
+  const queryIndex = id.indexOf("?")
+  if (queryIndex === -1) {
+    return false
+  }
+  return id
+    .slice(queryIndex + 1)
+    .split("&")
+    .some((part) => ASSET_QUERY_FLAGS.has(part))
 }
 
 function formatDiagnostics(diagnostics: readonly NaosDiagnostic[], filename: string): string {
