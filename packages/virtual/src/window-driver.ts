@@ -147,7 +147,10 @@ export function windowDriver(
     else return null
 
     // Clamp to the document so a finished smooth scroll matches the recorded target.
-    return Math.max(0, Math.min((docEl?.scrollHeight ?? Infinity) - viewportSize, target))
+    // The scroll limit uses clientHeight: innerHeight includes a horizontal
+    // scrollbar, which would stop short of the document end.
+    const maxY = (docEl?.scrollHeight ?? Infinity) - (docEl?.clientHeight || viewportSize)
+    return Math.max(0, Math.min(maxY, target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined =

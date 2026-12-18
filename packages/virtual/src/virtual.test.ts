@@ -1326,6 +1326,31 @@ describe("windowDriver", () => {
     expect(listeners.get("scroll")?.size ?? 0).toBe(0)
     expect(listeners.get("resize")?.size ?? 0).toBe(0)
   })
+
+  it("clamps scroll targets to the document limit, not innerHeight (#342)", () => {
+    const fakeWindow = {
+      scrollY: 0,
+      // innerHeight includes a 15px horizontal scrollbar; clientHeight does not.
+      innerHeight: 600,
+      scrollTo: ({ top }: { top?: number }) => {
+        if (typeof top === "number") fakeWindow.scrollY = top
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }
+    const container = createFakeElement("ul", { top: 0 })
+    ;(container as unknown as { ownerDocument: unknown }).ownerDocument = {
+      defaultView: fakeWindow,
+      documentElement: { style: {}, scrollHeight: 3600, clientHeight: 585 },
+    }
+    const layout = fixedLayout(36)
+    layout.setLength(100)
+    const driver = windowDriver(container as unknown as HTMLElement, { layout, onRange: () => {} })
+
+    driver.scrollToIndex(99, { align: "start" })
+    expect(fakeWindow.scrollY).toBe(3600 - 585)
+    driver.destroy()
+  })
 })
 
 describe("horizontalContainerDriver & horizontal DOM helpers", () => {
