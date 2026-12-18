@@ -239,7 +239,7 @@ const editor = createEditor({
   parent: editorHost,
   doc: loadDraft(initialExample.id) ?? initialExample.source,
   onChange: handleEdit,
-  onSubmit: run,
+  onSubmit: () => void run({ explicit: true }),
 })
 
 function dropSharedSource() {
@@ -334,7 +334,7 @@ exampleSelect.addEventListener("change", () => {
 })
 
 runButton.addEventListener("click", () => {
-  void run()
+  void run({ explicit: true })
 })
 
 resetButton.addEventListener("click", () => {
@@ -345,17 +345,27 @@ resetButton.addEventListener("click", () => {
   ) {
     return
   }
-  // A user edit (undoable), so the draft is cleared and a shared-code hash dropped.
-  editor.setValue(activeExample.source)
+  if (sharedRunPending) {
+    // The original example is trusted code, so Reset ends a shared-code gate.
+    // A fresh undo history keeps Undo from bringing the shared code back past
+    // the gate.
+    clearSharedRunGate()
+    editor.load(activeExample.source)
+    persistEdits(activeExample.source)
+  } else {
+    // A user edit (undoable): clears the draft and drops a shared-code hash.
+    editor.setValue(activeExample.source)
+  }
   clearCapturedEvents()
   void run()
 })
 
 shareButton.addEventListener("click", async () => {
+  const copied = editor.getValue()
   const url = await buildShareUrl(
     new URL(location.href),
     activeExample.id,
-    editor.getValue(),
+    copied,
     activeExample.source,
   )
   const label = url.hash ? "Copied with your edits" : "Copied!"
@@ -370,14 +380,14 @@ shareButton.addEventListener("click", async () => {
     // No clipboard access: put the link in the address bar to copy by hand.
     // A reload then restores the code in that link.
     history.replaceState(history.state, "", url)
-    sharedSource = url.hash ? editor.getValue() : null
+    sharedSource = url.hash ? copied : null
   }
 })
 
 function scheduleRun() {
   window.clearTimeout(debounceTimer)
   debounceTimer = window.setTimeout(() => {
-    void run()
+    void run({ explicit: false })
   }, 350)
 }
 
@@ -564,14 +574,20 @@ function setPreviewStale(stale: boolean) {
   staleNote.hidden = !(stale && showsComponent)
 }
 
-async function run() {
+/**
+ * Compiles and mounts the editor's code. While shared code waits for consent
+ * only an explicit Run (button or Mod-Enter) gets past the gate; debounced
+ * runs and other automatic triggers stop here.
+ */
+async function run({ explicit = false }: { explicit?: boolean } = {}) {
+  if (sharedRunPending && !explicit) return
   if (!compiler) return
   window.clearTimeout(debounceTimer)
   const token = (runToken += 1)
   if (sharedRunPending) {
-    // Run is the consent for shared code; keep edits made before it.
+    // Run is the consent for shared code; it becomes the draft from here on.
     clearSharedRunGate()
-    if (editor.getValue() !== sharedSource) persistEdits(editor.getValue())
+    persistEdits(editor.getValue())
   }
 
   let result: PlaygroundTransform

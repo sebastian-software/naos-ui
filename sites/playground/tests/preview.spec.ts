@@ -136,6 +136,16 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   }, new URL(link).hash)
   await expect.poll(() => prompts.length).toBe(1)
   await expect(recipient.locator("#shared-note")).toBeVisible()
+  // Reset while gated runs the trusted original, and Undo cannot bring the
+  // shared code back past the gate.
+  recipient.once("dialog", (dialog) => void dialog.accept())
+  await recipient.getByRole("button", { name: "Reset", exact: true }).click()
+  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
+  await recipient.locator(".cm-content").focus()
+  await recipient.keyboard.press("ControlOrMeta+z")
+  await recipient.waitForTimeout(800)
+  await expect(recipient.locator(".cm-content")).not.toContainText("Edited in the playground")
+  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
   await other.close()
 
   // A reload, or a trip to another example and back, keeps the draft.
