@@ -186,12 +186,14 @@ function versionCommand(args: readonly string[], io: CliIo): number {
   if (args.length > 0) {
     throw new CliUsageError(`Unexpected argument: ${args[0]}`)
   }
-  const require = createRequire(import.meta.url)
+  // Not named `require`: the CommonJS build rewrites import.meta.url to a
+  // require("url") call, which a local `require` binding would shadow.
+  const requireFromCli = createRequire(import.meta.url)
   const cliVersion = readOwnPackageVersion(fileURLToPath(import.meta.url), "@naos-ui/cli")
   let compilerVersion: string
   try {
     compilerVersion = readOwnPackageVersion(
-      require.resolve("@naos-ui/compiler"),
+      requireFromCli.resolve("@naos-ui/compiler"),
       "@naos-ui/compiler",
     )
   } catch {

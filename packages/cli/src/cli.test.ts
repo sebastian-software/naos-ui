@@ -910,6 +910,18 @@ describe("@naos-ui/cli", () => {
 describe("naos bin", () => {
   const binPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "dist", "bin.mjs")
 
+  it("runs --version from the CommonJS entry", async () => {
+    const cjsEntry = resolve(dirname(binPath), "cli.cjs")
+    if (!existsSync(cjsEntry)) {
+      throw new Error(`Missing ${cjsEntry}. Run \`pnpm build\` before the CLI tests.`)
+    }
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      "-e",
+      `require(${JSON.stringify(cjsEntry)}).runCli(["--version"]).then((code) => { process.exitCode = code })`,
+    ])
+    expect(stdout).toMatch(/^@naos-ui\/cli \S+\n@naos-ui\/compiler \S+\nnative compiler /)
+  })
+
   // npm and Yarn link `node_modules/.bin/naos` as a symlink to the bin file, so
   // `process.argv[1]` is the link path, not the real module path (#335).
   // Windows uses command shims instead, and creating file symlinks there

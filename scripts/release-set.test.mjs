@@ -76,7 +76,7 @@ test("release validation rejects dual exports that share one ESM types entry", (
     rootDir,
     readText: (path) => {
       const content = readFileSync(path, "utf8")
-      if (!path.endsWith("packages/runtime/package.json")) {
+      if (!path.replaceAll("\\", "/").endsWith("packages/runtime/package.json")) {
         return content
       }
       const packageJson = JSON.parse(content)
@@ -97,7 +97,7 @@ test("release validation rejects declaration maps in published builds", () => {
     rootDir,
     readText: (path) => {
       const content = readFileSync(path, "utf8")
-      return path.endsWith("packages/cli/tsconfig.build.json")
+      return path.replaceAll("\\", "/").endsWith("packages/cli/tsconfig.build.json")
         ? content.replace('"declarationMap": false', '"declarationMap": true')
         : content
     },
