@@ -250,6 +250,9 @@ struct CodeGenerator<'a> {
     style_value_fields: Vec<String>,
     text_fields: Vec<String>,
     static_text_fields: Vec<(String, String)>,
+    /// Text fields hydrated as the only child of a text-only element
+    /// (`<textarea>`, `<style>`, ...), with that element's node field.
+    parent_text_fields: Vec<(String, String)>,
     mount_lines: Vec<String>,
     ref_lines: Vec<String>,
     listener_lines: Vec<String>,
@@ -295,6 +298,7 @@ impl<'a> CodeGenerator<'a> {
             style_value_fields: Vec::new(),
             text_fields: Vec::new(),
             static_text_fields: Vec::new(),
+            parent_text_fields: Vec::new(),
             mount_lines: Vec::new(),
             ref_lines: Vec::new(),
             listener_lines: Vec::new(),
@@ -515,14 +519,22 @@ impl<'a> CodeGenerator<'a> {
         write!(plan.html, ">").map_err(format_error)?;
         if !is_void_html_element(&tag_name) {
             let mut child_index = 0usize;
+            let mut follows_static_text = false;
             for child in &element.children {
+                let is_text = matches!(child, TemplateChild::Text(_));
+                // The HTML parser merges adjacent static text (for example
+                // around a `{/* comment */}`) into one node.
+                let merges = is_text && follows_static_text;
                 let child_path = {
                     let mut child_path = path.clone();
-                    child_path.push(child_index);
+                    child_path.push(if merges { child_index - 1 } else { child_index });
                     child_path
                 };
                 if self.serialize_template_child(child, child_path, plan, element.span)? {
-                    child_index += 1;
+                    if !merges {
+                        child_index += 1;
+                    }
+                    follows_static_text = is_text;
                 }
             }
             write!(plan.html, "</{tag_name}>").map_err(format_error)?;
@@ -620,37 +632,11 @@ impl<'a> CodeGenerator<'a> {
                 Ok(true)
             }
             TemplateChild::Text(text) => {
-                let chunks = text_chunks(text);
-                if chunks.is_empty() {
+                let Some(value) = jsx_text_literal(text) else {
                     return Ok(false);
-                }
-                if chunks
-                    .iter()
-                    .all(|chunk| matches!(chunk, TextChunk::Raw(_)))
-                {
-                    self.next_text_index += 1;
-                    for value in chunks.into_iter().filter_map(|chunk| match chunk {
-                        TextChunk::Raw(value) => Some(value),
-                        TextChunk::Expression(_) => None,
-                    }) {
-                        write!(plan.html, "{}", escape_html_text(&value)).map_err(format_error)?;
-                    }
-                    return Ok(true);
-                }
-                let expression = chunks
-                    .into_iter()
-                    .map(|chunk| match chunk {
-                        TextChunk::Raw(value) => format!("\"{}\"", escape_js_string(&value)),
-                        TextChunk::Expression(value) => format!("String({value})"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" + ");
-                self.serialize_template_dynamic_text(
-                    path,
-                    plan,
-                    expression.clone(),
-                    self.dependencies_for_expression(&expression),
-                );
+                };
+                self.next_text_index += 1;
+                write!(plan.html, "{}", escape_html_text(&value)).map_err(format_error)?;
                 Ok(true)
             }
         }
@@ -1731,6 +1717,18 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
         }
         for field in &self.text_fields {
+            if let Some((_, parent)) = self
+                .parent_text_fields
+                .iter()
+                .find(|(text_field, _)| text_field == field)
+            {
+                writeln!(
+                    code,
+                    "      this.#{field} = this.#requiredHydrationChildText(this.#{parent});"
+                )
+                .map_err(format_error)?;
+                continue;
+            }
             writeln!(
                 code,
                 "      this.#{field} = this.#requiredHydrationText(\"{field}\");"
@@ -1803,6 +1801,27 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "    }}").map_err(format_error)?;
         writeln!(code, "    return node;").map_err(format_error)?;
         writeln!(code, "  }}").map_err(format_error)?;
+        if !self.parent_text_fields.is_empty() {
+            writeln!(code, "  #requiredHydrationChildText(parent) {{").map_err(format_error)?;
+            writeln!(code, "    let node = parent.firstChild;").map_err(format_error)?;
+            writeln!(code, "    if (!node) {{").map_err(format_error)?;
+            writeln!(code, "      node = document.createTextNode(\"\");").map_err(format_error)?;
+            writeln!(code, "      parent.append(node);").map_err(format_error)?;
+            writeln!(code, "    }}").map_err(format_error)?;
+            writeln!(
+                code,
+                "    if (node.nodeType !== Node.TEXT_NODE || node.nextSibling) {{"
+            )
+            .map_err(format_error)?;
+            writeln!(
+                code,
+                "      throw this.#hydrationError(`expected one text child in <${{parent.localName}}>`);"
+            )
+            .map_err(format_error)?;
+            writeln!(code, "    }}").map_err(format_error)?;
+            writeln!(code, "    return node;").map_err(format_error)?;
+            writeln!(code, "  }}").map_err(format_error)?;
+        }
         writeln!(code, "  #hydrationError(reason) {{").map_err(format_error)?;
         writeln!(
             code,
@@ -2138,6 +2157,12 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn create_dom_element(&self, tag_name: &str, variable: &str) -> String {
+        // The HTML parser lowercases `<sVg>`; build the same element.
+        let tag_name = if is_svg_root(tag_name) {
+            "svg"
+        } else {
+            tag_name
+        };
         let tag = escape_js_string(tag_name);
         if self.svg_children || tag_name == "svg" {
             format!(
@@ -2242,7 +2267,9 @@ impl<'a> CodeGenerator<'a> {
         });
 
         let parent_svg = self.svg_children;
-        self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
+        let is_svg_element = parent_svg || is_svg_root(&tag_name);
+        self.svg_children =
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             format!("{variable}.content")
         } else {
@@ -2254,6 +2281,10 @@ impl<'a> CodeGenerator<'a> {
                 field: field.clone(),
             };
             self.emit_list_into_container(list, &container)?;
+        } else if text_only_element_kind(&tag_name, is_svg_element).is_some()
+            && children_are_text_only(&element.children)
+        {
+            self.emit_text_only_children(&variable, &field, &element.children, element.span)?;
         } else {
             for child in &element.children {
                 self.emit_child(&parent, child, element.span)?;
@@ -3714,7 +3745,8 @@ impl<'a> CodeGenerator<'a> {
         }
 
         let parent_svg = self.svg_children;
-        self.svg_children = tag_name == "svg" || (parent_svg && tag_name != "foreignObject");
+        self.svg_children =
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
         let parent = if !parent_svg && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
@@ -3757,38 +3789,9 @@ impl<'a> CodeGenerator<'a> {
                     );
                 }
                 TemplateChild::Text(text) => {
-                    let chunks = text_chunks(text);
-                    if chunks.is_empty() {
-                        continue;
-                    }
-                    if chunks
-                        .iter()
-                        .all(|chunk| matches!(chunk, TextChunk::Raw(_)))
-                    {
-                        let value = chunks
-                            .into_iter()
-                            .filter_map(|chunk| match chunk {
-                                TextChunk::Raw(value) => Some(value),
-                                TextChunk::Expression(_) => None,
-                            })
-                            .collect::<String>();
+                    if let Some(value) = jsx_text_literal(text) {
                         list_row_text_node(build, node, &parent, &value);
-                        continue;
                     }
-                    let Some(expression) = text_expression(text) else {
-                        continue;
-                    };
-                    let text_node = list_row_text_node(build, node, &parent, "");
-                    let target = build.nodes[text_node].variable.clone();
-                    list_row_target(build, text_node);
-                    self.push_list_row_binding(
-                        build,
-                        &expression,
-                        ListRowWrite::Text {
-                            target,
-                            value: expression.clone(),
-                        },
-                    );
                 }
             }
         }
@@ -4316,8 +4319,79 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
+    /// Emits the children of a text-only element (`<textarea>`, `<title>`,
+    /// `<style>`, `<script>`, ...) as one text node. The HTML parser reads
+    /// such content as a single text node, so the prerendered markup has no
+    /// text markers there and hydration adopts the parent's text child.
+    fn emit_text_only_children(
+        &mut self,
+        parent_variable: &str,
+        parent_field: &str,
+        children: &[TemplateChild],
+        span: Option<DiagnosticSpan>,
+    ) -> CompilerResult<()> {
+        let mut parts = Vec::new();
+        let mut static_value = String::new();
+        let mut is_static = true;
+        for child in children {
+            match child {
+                TemplateChild::Text(text) => {
+                    if let Some(value) = jsx_text_literal(text) {
+                        parts.push(format!("\"{}\"", escape_js_string(&value)));
+                        static_value.push_str(&value);
+                    }
+                }
+                TemplateChild::Expression(expression) => {
+                    let trimmed = expression.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    validate_child_expression(trimmed, span)?;
+                    parts.push(format!("String({trimmed})"));
+                    is_static = false;
+                }
+                TemplateChild::Element(_) | TemplateChild::List(_) => {}
+            }
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let index = self.next_text_index;
+        self.next_text_index += 1;
+        let variable = format!("text{index}");
+        let field = format!("text{index}");
+        self.text_fields.push(field.clone());
+        self.parent_text_fields
+            .push((field.clone(), parent_field.to_owned()));
+        if is_static {
+            let literal = format!("\"{}\"", escape_js_string(&static_value));
+            self.mount_lines.push(format!(
+                "const {variable} = document.createTextNode({literal});"
+            ));
+            self.mount_lines
+                .push(format!("this.#{field} = {variable};"));
+            self.mount_lines
+                .push(format!("{parent_variable}.append({variable});"));
+            self.static_text_fields.push((field, literal));
+            return Ok(());
+        }
+        let expression = parts.join(" + ");
+        self.mount_lines
+            .push(format!("const {variable} = document.createTextNode(\"\");"));
+        self.mount_lines
+            .push(format!("this.#{field} = {variable};"));
+        self.mount_lines
+            .push(format!("{parent_variable}.append({variable});"));
+        let dependencies = self.dependencies_for_expression(&expression);
+        self.push_update_line(
+            dynamic_text_update(&field, &expression, &dependencies),
+            dependencies,
+        );
+        Ok(())
+    }
+
     fn emit_text(&mut self, parent_variable: &str, text: &str) {
-        let Some(expression) = text_expression(text) else {
+        let Some(value) = jsx_text_literal(text) else {
             return;
         };
         let index = self.next_text_index;
@@ -4325,26 +4399,19 @@ impl<'a> CodeGenerator<'a> {
         let variable = format!("text{index}");
         let field = format!("text{index}");
         self.text_fields.push(field.clone());
-        // Static text is created with its value at mount. It needs no update
-        // step; hydration re-asserts it once in case the server markup differs.
-        let static_value = static_text_literal(text);
-        let initial = static_value.as_deref().unwrap_or("\"\"");
+        // JSX text is always literal: braces that reach it were written as
+        // entities (`&#123;`) and must never be compiled as expressions. It
+        // is created with its value at mount and needs no update step;
+        // hydration re-asserts it once in case the server markup differs.
+        let literal = format!("\"{}\"", escape_js_string(&value));
         self.mount_lines.push(format!(
-            "const {variable} = document.createTextNode({initial});"
+            "const {variable} = document.createTextNode({literal});"
         ));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
-        if let Some(literal) = static_value {
-            self.static_text_fields.push((field, literal));
-            return;
-        }
-        let dependencies = self.dependencies_for_expression(&expression);
-        self.push_update_line(
-            dynamic_text_update(&field, &expression, &dependencies),
-            dependencies,
-        );
+        self.static_text_fields.push((field, literal));
     }
 
     fn emit_expression(
@@ -4916,6 +4983,19 @@ struct DeclarativeShadowDomRenderer<'a> {
     context: StaticEvaluationContext,
     next_node_index: usize,
     next_text_index: usize,
+    /// Whether children are parsed as SVG foreign content, where an HTML
+    /// `<span>` marker would break out of the `<svg>`.
+    svg_children: bool,
+    /// Whether an ancestor is `<math>`. The client builds no MathML, but the
+    /// parser does, and which parts of the subtree it reads as MathML depends
+    /// on integration points, ignored start tags and implicitly closed
+    /// elements. Text-only content is always entity-escaped there, which is
+    /// safe in every parsing context.
+    in_math: bool,
+    /// Whether an ancestor is `<select>`, where the parser drops most start
+    /// tags, including raw-text elements other than `<script>`. A nested
+    /// `<template>` resets it.
+    in_select: bool,
 }
 
 impl<'a> DeclarativeShadowDomRenderer<'a> {
@@ -4929,6 +5009,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             context: StaticEvaluationContext::for_module(module, props, inline_styles)?,
             next_node_index: 0,
             next_text_index: 0,
+            svg_children: false,
+            in_math: false,
+            in_select: false,
         })
     }
 
@@ -4945,8 +5028,15 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             };
             for style in &self.module.options.styles {
                 if let Some(StaticValue::String(css)) = evaluate_expression(style, &self.context) {
-                    write!(template_html, "<style>{}</style>", escape_html_text(&css))
-                        .map_err(format_error)?;
+                    // <style> is a raw-text element: the parser does not
+                    // decode entities in it, so the CSS is written as-is and
+                    // only a closing `</style` is neutralized.
+                    write!(
+                        template_html,
+                        "<style>{}</style>",
+                        escape_raw_text(&css, "style")
+                    )
+                    .map_err(format_error)?;
                 }
             }
             template_html.push_str(&self.render_element(root, true)?);
@@ -4992,6 +5082,23 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         element: &TemplateElement,
         is_root: bool,
     ) -> CompilerResult<String> {
+        if self.svg_children
+            && matches!(
+                element.tag_name.as_str(),
+                "Show" | "Switch" | "Match" | "For" | "Index"
+            )
+        {
+            // Control flow renders <span> placeholders, which the HTML parser
+            // moves out of the SVG, so the rest of the SVG would be parsed as
+            // HTML while it is rendered as SVG here.
+            return Err(unsupported_at(
+                format!(
+                    "<{}> cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG.",
+                    element.tag_name
+                ),
+                element.span,
+            ));
+        }
         if element.tag_name == "Show" {
             return self.render_show_control(element);
         }
@@ -5031,6 +5138,122 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             self.render_attribute(&mut output, attribute, is_component_element, element.span)?;
         }
         output.push('>');
+        let parent_svg = self.svg_children;
+        let is_svg_element = parent_svg || is_svg_root(&tag_name);
+        // Checked whatever namespace the renderer assumes: if that assumption
+        // is wrong, the HTML parser's reading must still be safe.
+        if tag_name.eq_ignore_ascii_case("plaintext") {
+            return Err(unsupported_at(
+                "<plaintext> cannot be prerendered: it turns the rest of the document into text.",
+                element.span,
+            ));
+        }
+        let lower_tag_name = tag_name.to_ascii_lowercase();
+        if lower_tag_name == "template" {
+            if self.svg_children || self.in_math {
+                // A <template> parsed as foreign content can be popped by the
+                // parser, and its end tag would then close an outer HTML
+                // <template> early.
+                return Err(unsupported_at(
+                    "<template> cannot be prerendered inside <svg> or <math>.",
+                    element.span,
+                ));
+            }
+            validate_template_column_children(element)?;
+        }
+        if parent_svg && breaks_out_of_foreign_content(&lower_tag_name, element) {
+            // The parser closes the <svg> (and any <math> inside it, which is
+            // an SVG element there) before these tags and continues in HTML,
+            // so everything after them would be parsed differently from how
+            // it is rendered here (e.g. a <select> treated as SVG).
+            return Err(unsupported_at(
+                format!(
+                    "<{tag_name}> cannot be prerendered inside <svg>; the HTML parser moves it out of the SVG."
+                ),
+                element.span,
+            ));
+        }
+        if (parent_svg || self.in_math) && is_insertion_mode_reset_name(&lower_tag_name) {
+            // SVG and MathML have no such elements, but parsers that match
+            // them by name alone when resetting the insertion mode (parse5,
+            // after a nested <template>) can switch to their mode and parse
+            // later raw text as markup.
+            return Err(unsupported_at(
+                format!("<{tag_name}> cannot be prerendered inside <svg> or <math>."),
+                element.span,
+            ));
+        }
+        if !is_svg_element && is_void_html_element(&tag_name) {
+            // Void elements have no end tag and cannot hold children: the
+            // parser would read `</br>` as a second <br>.
+            if has_significant_children(element) {
+                return Err(unsupported_at(
+                    format!("<{tag_name}> is a void element and cannot have children."),
+                    element.span,
+                ));
+            }
+            return Ok(output);
+        }
+        if self.in_select
+            && text_only_element_kind(&tag_name, is_svg_element)
+                .is_some_and(|kind| kind != TextOnlyKind::RawText("script"))
+        {
+            // Inside <select> the parser drops these start tags (or closes
+            // the select), so raw content would be read as markup and the
+            // hydration markers would not line up.
+            return Err(unsupported_at(
+                format!("<{tag_name}> cannot be prerendered inside <select>."),
+                element.span,
+            ));
+        }
+        let parent_math = self.in_math;
+        let parent_select = self.in_select;
+        // The parser matches these names case-insensitively, so the
+        // namespace tracking does too.
+        self.svg_children =
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.in_math = parent_math || lower_tag_name == "math";
+        // A nested <template> (always HTML here, see above) has its own
+        // parsing context, so the <select> restrictions do not reach into
+        // its contents.
+        self.in_select = if lower_tag_name == "template" {
+            false
+        } else {
+            // Set even when the renderer assumes SVG, so a wrong assumption
+            // can't skip the <select> restrictions.
+            parent_select || lower_tag_name == "select"
+        };
+        let rendered = self.render_element_children(element, &tag_name, is_svg_element);
+        self.svg_children = parent_svg;
+        self.in_math = parent_math;
+        self.in_select = parent_select;
+        output.push_str(&rendered?);
+        write!(output, "</{tag_name}>").map_err(format_error)?;
+        Ok(output)
+    }
+
+    fn render_element_children(
+        &mut self,
+        element: &TemplateElement,
+        tag_name: &str,
+        is_svg_element: bool,
+    ) -> CompilerResult<String> {
+        if let Some(kind) = text_only_element_kind(tag_name, is_svg_element) {
+            if children_are_text_only(&element.children) {
+                return self.render_text_only_children(element, kind);
+            }
+            if kind != TextOnlyKind::ForeignText {
+                // The HTML parser reads everything up to the end tag as text,
+                // so nested elements cannot be prerendered.
+                return Err(unsupported_at(
+                    format!(
+                        "<{tag_name}> content is parsed as text; it can only contain text and expressions."
+                    ),
+                    element.span,
+                ));
+            }
+        }
+        let mut output = String::new();
         if sole_list_child(element).is_some() {
             // The client renders the rows straight into this element; keep
             // the list's node field so later markers stay aligned.
@@ -5040,8 +5263,65 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 output.push_str(&self.render_child(child, element.span)?);
             }
         }
-        write!(output, "</{tag_name}>").map_err(format_error)?;
         Ok(output)
+    }
+
+    /// Writes the children of an RCDATA, raw-text or SVG `<style>`/`<script>`
+    /// element as one unmarked text node. Marker elements would be parsed as
+    /// text there; the client hydrates the text through the parent element.
+    fn render_text_only_children(
+        &mut self,
+        element: &TemplateElement,
+        kind: TextOnlyKind,
+    ) -> CompilerResult<String> {
+        let mut value = String::new();
+        let mut significant = false;
+        for child in &element.children {
+            match child {
+                TemplateChild::Text(text) => {
+                    if let Some(text) = jsx_text_literal(text) {
+                        value.push_str(&text);
+                        significant = true;
+                    }
+                }
+                TemplateChild::Expression(expression) => {
+                    let trimmed = expression.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    validate_child_expression(trimmed, element.span)?;
+                    if let Some(result) = evaluate_expression(trimmed, &self.context) {
+                        value.push_str(&result.to_text());
+                    }
+                    significant = true;
+                }
+                TemplateChild::Element(_) | TemplateChild::List(_) => {}
+            }
+        }
+        if !significant {
+            return Ok(String::new());
+        }
+        // Keep the text field numbering aligned with the client.
+        self.next_text_field();
+        if self.in_math {
+            // Inside <math> the element may be MathML foreign content, where
+            // markup in unescaped text would be parsed as elements.
+            return Ok(escape_html_text(&value));
+        }
+        Ok(match kind {
+            TextOnlyKind::RawText(tag_name) => escape_raw_text(&value, tag_name),
+            TextOnlyKind::Escaped(tag_name) => {
+                let escaped = escape_html_text(&value);
+                // The parser drops one newline (after CRLF normalization)
+                // right after `<textarea>`.
+                if tag_name == "textarea" && value.starts_with(['\n', '\r']) {
+                    format!("\n{escaped}")
+                } else {
+                    escaped
+                }
+            }
+            TextOnlyKind::ForeignText => escape_html_text(&value),
+        })
     }
 
     fn render_child(
@@ -5051,11 +5331,15 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     ) -> CompilerResult<String> {
         match child {
             TemplateChild::Element(element) => self.render_element(element, false),
+            TemplateChild::List(_) if self.svg_children => Err(unsupported_at(
+                "A list next to other content cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG. Wrap it in its own <g>.",
+                parent_span,
+            )),
             TemplateChild::List(_) => self.render_list_control(),
             TemplateChild::Expression(expression) => {
                 self.render_expression_text(expression, parent_span)
             }
-            TemplateChild::Text(text) => self.render_text(text),
+            TemplateChild::Text(text) => Ok(self.render_text(text)),
         }
     }
 
@@ -5114,21 +5398,10 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         Ok(())
     }
 
-    fn render_text(&mut self, text: &str) -> CompilerResult<String> {
-        let chunks = text_chunks(text);
-        if chunks.is_empty() {
-            return Ok(String::new());
-        }
-        let value = chunks
-            .iter()
-            .map(|chunk| match chunk {
-                TextChunk::Raw(value) => value.clone(),
-                TextChunk::Expression(expression) => evaluate_expression(expression, &self.context)
-                    .map(|value| value.to_text())
-                    .unwrap_or_default(),
-            })
-            .collect::<String>();
-        Ok(self.text_marker(&value))
+    fn render_text(&mut self, text: &str) -> String {
+        jsx_text_literal(text)
+            .map(|value| self.text_marker(&value))
+            .unwrap_or_default()
     }
 
     fn render_expression_text(
@@ -5206,7 +5479,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 self.render_expression_text(trimmed, span)
             }
             AttributeValue::Element(fallback) => self.render_element(fallback, false),
-            AttributeValue::Static(value) => Ok(self.text_marker(value)),
+            // Mirrors the client, which emits a static fallback as JSX text.
+            AttributeValue::Static(value) => Ok(self.render_text(value)),
             AttributeValue::Boolean => Err(unsupported_with_code_at(
                 DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
                 "Show fallback must have a value.",
@@ -5285,6 +5559,15 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
 
     fn text_marker(&mut self, value: &str) -> String {
         let field = self.next_text_field();
+        if self.svg_children {
+            // `<span>` closes an open <svg> in foreign content; an
+            // attribute-free <tspan> renders its text in place.
+            return format!(
+                "<tspan data-naos-text=\"{}\">{}</tspan>",
+                escape_html_attribute(&field),
+                escape_html_text(value)
+            );
+        }
         format!(
             "<span style=\"display: contents\" data-naos-text=\"{}\">{}</span>",
             escape_html_attribute(&field),
@@ -5771,6 +6054,38 @@ fn escape_html_text(value: &str) -> String {
 
 fn escape_html_attribute(value: &str) -> String {
     escape_html_text(value).replace('"', "&quot;")
+}
+
+/// Text for a raw-text element (`<style>`, `<script>`, ...). The HTML parser
+/// does not decode entities there, so the value is written unchanged except
+/// for a case-insensitive `</tag`, which would end the element early and is
+/// written as `<\/tag` (a valid escape in CSS, JavaScript and JSON strings).
+/// In `<script>`, `<!--` is written as `\u003C!--` (valid in JavaScript and
+/// JSON strings) so it cannot switch the parser into the escaped script
+/// states, where the real end tag could be swallowed.
+fn escape_raw_text(value: &str, tag_name: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(index) = rest.find('<') {
+        output.push_str(&rest[..index]);
+        let after = &rest[index + 1..];
+        if after.starts_with('/')
+            && after
+                .get(1..=tag_name.len())
+                .is_some_and(|name| name.eq_ignore_ascii_case(tag_name))
+        {
+            output.push_str("<\\/");
+            rest = &after[1..];
+        } else if tag_name == "script" && after.starts_with("!--") {
+            output.push_str("\\u003C");
+            rest = after;
+        } else {
+            output.push('<');
+            rest = after;
+        }
+    }
+    output.push_str(rest);
+    output
 }
 
 fn attr_parse_expression(prop: &PropDefinition) -> String {
@@ -6265,7 +6580,7 @@ fn sole_list_child(element: &TemplateElement) -> Option<&TemplateChild> {
         return None;
     }
     let mut significant = element.children.iter().filter(|child| match child {
-        TemplateChild::Text(text) => !text_chunks(text).is_empty(),
+        TemplateChild::Text(text) => jsx_text_literal(text).is_some(),
         TemplateChild::Expression(expression) => !expression.trim().is_empty(),
         TemplateChild::Element(_) | TemplateChild::List(_) => true,
     });
@@ -6750,7 +7065,171 @@ fn is_template_safe_html_tag(tag_name: &str) -> bool {
 }
 
 fn is_void_html_element(tag_name: &str) -> bool {
-    matches!(tag_name, "br" | "hr" | "img")
+    matches!(
+        tag_name.to_ascii_lowercase().as_str(),
+        "area"
+            | "base"
+            | "basefont"
+            | "bgsound"
+            | "br"
+            | "col"
+            | "embed"
+            | "frame"
+            | "hr"
+            | "img"
+            | "input"
+            | "keygen"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+#[cfg(test)]
+mod html_text_tests;
+
+/// How the HTML parser reads the content of an element whose children must be
+/// a single text node for hydration to line up with the client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextOnlyKind {
+    /// Raw text: no entity decoding, ends at the matching end tag.
+    RawText(&'static str),
+    /// Entity-escaped text: RCDATA (`<textarea>`, `<title>`), and
+    /// `<noscript>`, which is raw text with scripting enabled but ordinary
+    /// HTML with scripting disabled, so its text must be escaped either way.
+    Escaped(&'static str),
+    /// SVG `<style>`/`<script>`: parsed as foreign content, but only direct
+    /// text children count as the sheet or script.
+    ForeignText,
+}
+
+/// Whether a tag opens an `<svg>` root. The HTML parser lowercases tag names.
+fn is_svg_root(tag_name: &str) -> bool {
+    tag_name.eq_ignore_ascii_case("svg")
+}
+
+/// Start tags that make the HTML parser leave foreign content: it pops back
+/// to the nearest HTML element or integration point and reprocesses the tag
+/// as HTML. `<font>` only breaks out with `color`, `face` or `size`; a spread
+/// could add those, so it counts too.
+fn breaks_out_of_foreign_content(lower_tag_name: &str, element: &TemplateElement) -> bool {
+    match lower_tag_name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl"
+        | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i"
+        | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby"
+        | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u"
+        | "ul" | "var" => true,
+        "font" => element.attributes.iter().any(|attribute| match attribute {
+            TemplateAttribute::Named { name, .. } => ["color", "face", "size"]
+                .iter()
+                .any(|breaking| name.eq_ignore_ascii_case(breaking)),
+            TemplateAttribute::Spread { .. } => true,
+        }),
+        _ => false,
+    }
+}
+
+/// HTML element names the parser's "reset the insertion mode appropriately"
+/// algorithm switches on.
+fn is_insertion_mode_reset_name(lower_tag_name: &str) -> bool {
+    matches!(
+        lower_tag_name,
+        "select"
+            | "td"
+            | "th"
+            | "tr"
+            | "tbody"
+            | "thead"
+            | "tfoot"
+            | "caption"
+            | "colgroup"
+            | "table"
+            | "template"
+            | "head"
+            | "body"
+            | "frameset"
+            | "html"
+    )
+}
+
+/// Inside a `<template>`, a `<col>` switches the parser to the "in column
+/// group" insertion mode, which drops every later start tag other than
+/// `<col>` and `<template>`: a dropped `<style>` would leave its raw text to
+/// be parsed as markup. PascalCase tags are components that render as custom
+/// elements, never as native `<col>` or `<template>`.
+fn validate_template_column_children(element: &TemplateElement) -> CompilerResult<()> {
+    let mut after_column = false;
+    for child in &element.children {
+        let allowed = match child {
+            TemplateChild::Element(child) => {
+                let is_native = !is_pascal_case_identifier(&child.tag_name);
+                let is_column = is_native && child.tag_name.eq_ignore_ascii_case("col");
+                if is_column {
+                    after_column = true;
+                }
+                is_column || (is_native && child.tag_name.eq_ignore_ascii_case("template"))
+            }
+            TemplateChild::Text(text) => jsx_text_literal(text).is_none_or(|text| {
+                text.chars()
+                    .all(|character| character.is_ascii_whitespace())
+            }),
+            TemplateChild::Expression(expression) => expression.trim().is_empty(),
+            TemplateChild::List(_) => false,
+        };
+        if after_column && !allowed {
+            return Err(unsupported_at(
+                "A <template> that holds <col> can only hold <col> and <template> after it.",
+                element.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the children of an SVG element are parsed as HTML. These are the
+/// SVG HTML integration points of the HTML parser.
+fn is_svg_html_integration_point(tag_name: &str) -> bool {
+    matches!(
+        tag_name.to_ascii_lowercase().as_str(),
+        "foreignobject" | "desc" | "title"
+    )
+}
+
+fn text_only_element_kind(tag_name: &str, is_svg_element: bool) -> Option<TextOnlyKind> {
+    let tag_name = tag_name.to_ascii_lowercase();
+    if is_svg_element {
+        return matches!(tag_name.as_str(), "style" | "script")
+            .then_some(TextOnlyKind::ForeignText);
+    }
+    match tag_name.as_str() {
+        "textarea" => Some(TextOnlyKind::Escaped("textarea")),
+        "title" => Some(TextOnlyKind::Escaped("title")),
+        "noscript" => Some(TextOnlyKind::Escaped("noscript")),
+        "style" => Some(TextOnlyKind::RawText("style")),
+        "script" => Some(TextOnlyKind::RawText("script")),
+        "xmp" => Some(TextOnlyKind::RawText("xmp")),
+        "iframe" => Some(TextOnlyKind::RawText("iframe")),
+        "noembed" => Some(TextOnlyKind::RawText("noembed")),
+        "noframes" => Some(TextOnlyKind::RawText("noframes")),
+        _ => None,
+    }
+}
+
+fn children_are_text_only(children: &[TemplateChild]) -> bool {
+    children
+        .iter()
+        .all(|child| matches!(child, TemplateChild::Text(_) | TemplateChild::Expression(_)))
+}
+
+fn has_significant_children(element: &TemplateElement) -> bool {
+    element.children.iter().any(|child| match child {
+        TemplateChild::Text(text) => jsx_text_literal(text).is_some(),
+        TemplateChild::Expression(expression) => !expression.trim().is_empty(),
+        TemplateChild::Element(_) | TemplateChild::List(_) => true,
+    })
 }
 
 fn template_attribute_requires_hole(attribute: &TemplateAttribute) -> bool {
@@ -6824,35 +7303,6 @@ fn has_spread_attribute(element: &TemplateElement) -> bool {
         .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }))
 }
 
-/// JS string literal for text without expression chunks, if it is static.
-fn static_text_literal(text: &str) -> Option<String> {
-    let chunks = text_chunks(text);
-    let mut value = String::new();
-    for chunk in &chunks {
-        match chunk {
-            TextChunk::Raw(raw) => value.push_str(raw),
-            TextChunk::Expression(_) => return None,
-        }
-    }
-    (!chunks.is_empty()).then(|| format!("\"{}\"", escape_js_string(&value)))
-}
-
-fn text_expression(text: &str) -> Option<String> {
-    let chunks = text_chunks(text);
-    if chunks.is_empty() {
-        return None;
-    }
-    let expression = chunks
-        .into_iter()
-        .map(|chunk| match chunk {
-            TextChunk::Raw(value) => format!("\"{}\"", escape_js_string(&value)),
-            TextChunk::Expression(value) => format!("String({value})"),
-        })
-        .collect::<Vec<_>>()
-        .join(" + ");
-    Some(expression)
-}
-
 fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> CompilerResult<()> {
     if !contains_jsx_tag_start(expression) {
         return Ok(());
@@ -6895,42 +7345,15 @@ fn contains_jsx_tag_start(expression: &str) -> bool {
     false
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum TextChunk {
-    Raw(String),
-    Expression(String),
-}
-
-fn text_chunks(text: &str) -> Vec<TextChunk> {
-    let mut chunks = Vec::new();
-    let mut position = 0usize;
-    while position < text.len() {
-        let rest = &text[position..];
-        let Some(open_relative) = rest.find('{') else {
-            push_raw_text(&mut chunks, rest);
-            break;
-        };
-        let open = position + open_relative;
-        push_raw_text(&mut chunks, &text[position..open]);
-        let Some(close_relative) = text[open + 1..].find('}') else {
-            push_raw_text(&mut chunks, &text[open..]);
-            break;
-        };
-        let close = open + 1 + close_relative;
-        let expression = text[open + 1..close].trim();
-        if !expression.is_empty() {
-            chunks.push(TextChunk::Expression(expression.to_owned()));
-        }
-        position = close + 1;
-    }
-    chunks
-}
-
-fn push_raw_text(chunks: &mut Vec<TextChunk>, value: &str) {
-    let normalized = normalize_jsx_text(value);
-    if !normalized.is_empty() {
-        chunks.push(TextChunk::Raw(normalized));
-    }
+/// Normalized value of a JSX text child, or `None` when it is only
+/// whitespace.
+///
+/// JSX text is always literal. OXC already splits `{expression}` children into
+/// [`TemplateChild::Expression`], so any brace left here was written as an
+/// entity (`&#123;`, `&lbrace;`) and must stay text.
+fn jsx_text_literal(text: &str) -> Option<String> {
+    let normalized = normalize_jsx_text(text);
+    (!normalized.is_empty()).then_some(normalized)
 }
 
 fn normalize_jsx_text(value: &str) -> String {
