@@ -49,7 +49,7 @@ describe("playground share links", () => {
 describe("playground drafts", () => {
   it("keeps a draft per example and drops it when the code matches the original", () => {
     const storage = memoryStorage()
-    saveDraft("counter", edited, original, storage)
+    expect(saveDraft("counter", edited, original, storage)).toBe(true)
     expect(loadDraft("counter", storage)).toBe(edited)
     expect(loadDraft("feedback", storage)).toBeNull()
 
@@ -70,7 +70,8 @@ describe("playground drafts", () => {
         throw new Error("SecurityError")
       },
     }
-    expect(() => saveDraft("counter", edited, original, broken)).not.toThrow()
+    expect(saveDraft("counter", edited, original, broken)).toBe(false)
+    expect(saveDraft("counter", edited, original, null)).toBe(false)
     expect(loadDraft("counter", broken)).toBeNull()
   })
 })

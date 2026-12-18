@@ -110,7 +110,18 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   const other = await browser.newContext()
   const recipient = await other.newPage()
   await recipient.goto(link)
+  // Shared code is someone else's code: it waits for an explicit Run.
+  await expect(recipient.locator("#shared-note")).toBeVisible()
+  await expect(recipient.locator(".cm-content")).toContainText("Edited in the playground")
+  await expect(recipient.locator("#preview")).toBeEmpty()
+  await recipient.getByRole("button", { name: "Run", exact: true }).click()
   await expect(recipient.locator("#preview").getByText("Edited in the playground")).toBeVisible()
+  await expect(recipient.locator("#shared-note")).toBeHidden()
+  // Following a different link in the same tab only changes the hash.
+  await recipient.evaluate(() => {
+    location.hash = ""
+  })
+  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
   await other.close()
 
   // A reload, or a trip to another example and back, keeps the draft.
@@ -118,6 +129,10 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   await expect(preview.getByText("Edited in the playground")).toBeVisible()
   await page.locator('[data-example-id="feedback"]').click()
   await expect(preview.getByRole("button", { name: "Advance" })).toBeVisible()
+  // Undo must not bring back the previous example's code.
+  await page.locator(".cm-content").focus()
+  await page.keyboard.press("ControlOrMeta+z")
+  await expect(page.locator(".cm-content")).not.toContainText("Edited in the playground")
   await page.locator('[data-example-id="counter"]').click()
   await expect(preview.getByText("Edited in the playground")).toBeVisible()
 
@@ -137,6 +152,14 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   await expect(page.locator(".cm-editor")).toHaveClass(/cm-focused/)
 
   // Reset asks first, then restores the original and clears the draft.
+  const dialogs: string[] = []
+  page.once("dialog", (dialog) => {
+    dialogs.push(dialog.message())
+    void dialog.dismiss()
+  })
+  await page.getByRole("button", { name: "Reset", exact: true }).click()
+  await expect.poll(() => dialogs.length).toBe(1)
+  await expect(page.locator(".cm-content")).toContainText("flag ?")
   page.once("dialog", (dialog) => void dialog.accept())
   await page.getByRole("button", { name: "Reset", exact: true }).click()
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
