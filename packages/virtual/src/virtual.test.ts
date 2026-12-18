@@ -1985,4 +1985,129 @@ describe("December 2026 audit, P2 regressions", () => {
       globalThis.getComputedStyle = prevGetComputedStyle
     }
   })
+
+  it("keeps the reader's row when a measured batch ends scaling", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const layout = measuredLayout(100)
+      layout.setLength(10_004)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        maxScrollSize: 500_400,
+        onRange() {},
+      })
+      scroller.scrollTop = 250_000
+      scroller.dispatch("scroll")
+      let top = driver.start
+      while (domOffsetOf(driver, layout, top + 1)! <= scroller.scrollTop) top += 1
+      expect(top).toBeGreaterThan(4000)
+      const rows = Array.from({ length: 14 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, top - 5 + i)
+        return row
+      })
+      // Median adoption shrinks the list below the scaling threshold.
+      ro.measure(rows.map((row) => [row, 30]))
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      scroller.dispatch("scroll")
+      expect(layout.total()).toBeLessThan(500_400)
+      const next = domOffsetOf(driver, layout, top + 1)! - scroller.scrollTop
+      expect(next).toBeGreaterThan(0)
+      expect(next).toBeLessThanOrEqual(30)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("resolves scrollToIndex against a scaled correction still waiting for the render", async () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    driver.scrollToIndex(5_000_000, { align: "start" })
+    scroller.dispatch("scroll")
+    driver.setLength(11_000_000)
+    driver.scrollToIndex(5_500_005)
+    // No scroll event: the range must already be right.
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    const row = domOffsetOf(driver, layout, 5_500_005)! - scroller.scrollTop
+    expect(row).toBeGreaterThanOrEqual(0)
+    expect(row).toBeLessThanOrEqual(400 - 36)
+    driver.destroy()
+  })
+
+  it("drops a stale scaled correction when the length changes back", async () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    scroller.scrollTop = 5_000_000
+    scroller.dispatch("scroll")
+    const topRow = driver.start + 6
+    const before = domOffsetOf(driver, layout, topRow)! - scroller.scrollTop
+    driver.setLength(1_100_000)
+    driver.setLength(1_000_000)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    scroller.dispatch("scroll")
+    expect(scroller.scrollTop).toBe(5_000_000)
+    expect(domOffsetOf(driver, layout, topRow)! - scroller.scrollTop).toBeCloseTo(before, 6)
+    driver.destroy()
+  })
+
+  it("forgets a smooth scaled target once an instant jump replaces it", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    const scrollTo = scroller.scrollTo
+    scroller.scrollTo = () => {}
+    driver.scrollToIndex(8_000_000, { align: "start", behavior: "smooth" })
+    scroller.scrollTop = 1_000_000
+    scroller.dispatch("scroll")
+    scroller.scrollTo = scrollTo
+    driver.scrollToIndex(2_000_000, { align: "start" })
+    scroller.dispatch("scroll")
+    scroller.scrollTop += 40
+    scroller.dispatch("scroll")
+    expect(domOffsetOf(driver, layout, 2_000_001)! - scroller.scrollTop).toBe(36 - 40)
+    driver.destroy()
+  })
+
+  it("leaves a document footer alone when a scaled list grows", async () => {
+    const win = createFakeElement("window")
+    const html = createFakeElement("html", { clientHeight: 400 })
+    const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+    Object.assign(html, { ownerDocument: doc, scrollHeight: 10_000_000 + 3000 })
+    const list = createFakeElement("ul")
+    list.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+    const layout = fixedLayout(36)
+    layout.setLength(10_000_000)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      onRange() {},
+    })
+    html.scrollTop = 10_000_800
+    win.dispatch("scroll")
+    win.dispatch("scrollend")
+    driver.setLength(10_000_100)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(html.scrollTop).toBe(10_000_800)
+    driver.destroy()
+  })
 })
