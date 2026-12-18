@@ -157,7 +157,9 @@ falling back to `attachShadow()`. Hydration markers are emitted only in DSD
 HTML and are internal generated markup, not semver-protected selectors.
 Development builds throw a plain `Naos hydration mismatch` `Error` (not a
 structured compiler diagnostic); production builds remount imperatively if the
-prerendered structure is stale.
+prerendered structure is stale. "Production" means `import.meta.env.DEV` is
+`false`, as Vite sets it; when nothing defines it, the code assumes
+development.
 
 See [Generated output contract](generated-output-contract.md) for the first
 batch of semver-facing generated behavior and the internal details that tests

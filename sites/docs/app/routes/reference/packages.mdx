@@ -60,5 +60,7 @@ documented public API; internal modules carry no compatibility expectation.
 The loader resolution order is the `NAOS_NATIVE_BINDING_PATH` environment
 override, the installed optional native package, the workspace-local binding,
 then `@naos-ui/compiler-wasm` when it is installed, and finally a clear
-unsupported or missing-dependency error.
+unsupported or missing-dependency error. On platforms outside the native
+matrix, the loader goes straight from the environment override to the WASM
+fallback.
 Contributor source builds remain local development workflows only.

@@ -23,8 +23,10 @@ Vite resolves `?inline` CSS imports to strings. Naos builds one shared
 constructable `CSSStyleSheet` per component module from those strings, and every
 client-mounted instance adopts it through `adoptedStyleSheets`, so the browser
 parses the CSS once per component rather than once per instance. Prerendered
-Declarative Shadow DOM serializes the same CSS as an inline `<style>` element,
-because static HTML cannot express a constructable stylesheet.
+Declarative Shadow DOM serializes the CSS as an inline `<style>` element,
+because static HTML cannot express a constructable stylesheet. The serializer
+currently HTML-escapes that text, which breaks `>`, `&`, and `<` in prerendered
+CSS ([#316](https://github.com/sebastian-software/naos-ui/issues/316)).
 
 ## Theming
 
@@ -94,4 +96,7 @@ In development, a hydration mismatch throws a plain `Error` such as
 `Naos hydration mismatch for <demo-counter>: expected text for [data-naos-text="text0"].`
 It is not a structured compiler diagnostic and carries no source span. In
 production, stale DSD is remounted imperatively so published static pages keep
-working.
+working. Generated code tells the two apart through `import.meta.env.DEV`,
+which Vite sets to `false` in production builds. When nothing defines it, for
+example with standalone `naos compile` output, the code assumes development and
+throws.

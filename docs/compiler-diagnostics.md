@@ -86,9 +86,9 @@ Every code that authored source can trigger is regression-guarded by a
 rejected conformance fixture; spanned fixtures also pin the offending source
 range and its resolved line/column. `NAOS_TEMPLATE_PARSE` and
 `NAOS_INTERNAL_PATTERN` are not reachable from parseable source today;
-`NAOS_DSD_INPUT`, `NAOS_INVALID_DOM_BACKEND`,
-`NAOS_TEMPLATE_BACKEND_INELIGIBLE`, and `NAOS_INVALID_PACKAGE_CONTEXT` are
-covered through API-input tests instead of source fixtures. A repository test
+`NAOS_DSD_INPUT`, `NAOS_TEMPLATE_BACKEND_INELIGIBLE`, and
+`NAOS_INVALID_PACKAGE_CONTEXT` are covered through API-input tests instead of
+source fixtures. `NAOS_INVALID_DOM_BACKEND` has no rejection test yet. A repository test
 checks that every code the compiler sources emit is listed on this page.
 
 ## Compatibility

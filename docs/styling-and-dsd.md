@@ -130,7 +130,9 @@ Visible `data-naos-*` attributes in prerendered HTML are internal hydration
 markers. Do not style or query them as public selectors. Development builds
 throw a plain `Error` (`Naos hydration mismatch for <tag>: …`) rather than a
 structured compiler diagnostic; production builds remount imperatively when a
-stale prerendered structure cannot be hydrated.
+stale prerendered structure cannot be hydrated. Generated code checks
+`import.meta.env.DEV`, which Vite sets to `false` for production builds; when
+nothing defines it, the code assumes development and throws.
 
 For implementation details and deferred CSS/DSD decisions, see
 [Declarative Shadow DOM plan](declarative-shadow-dom-plan.md) and

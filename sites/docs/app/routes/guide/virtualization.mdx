@@ -54,6 +54,12 @@ export function LogViewer() {
 }
 ```
 
+With `scroller: "self"`, the list element itself is the scroll container, so
+give it a constrained height and scrollable overflow in your component CSS, for
+example `ul { block-size: 24rem; overflow: auto; }`. Without that, the driver
+sees no viewport and mounts only a small fixed window of rows. The same applies
+to the feed example below.
+
 Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
 sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz). A bare `virtual`
@@ -212,7 +218,10 @@ server-filtered, cursor-paged autocomplete without coupling the primitive to
 
 As in the feed example, the resource cache lives in a separate `.ts` module.
 `@naos-ui/primitives` doesn't export a type for option items, so the module
-declares its own:
+declares its own. Each query gets its own resource, so the `debounce` option
+would not coalesce keystrokes; debounce the input before updating `query` if
+you need that. The cache below also keeps every query's pages; in a real app,
+cap it and call `dispose()` on the resources you evict.
 
 ```ts
 // city-search.resource.ts
@@ -239,7 +248,7 @@ function createSearchResource(query: string) {
         nextCursor?: string | null
       }>
     },
-    { dedupeBy: (item) => item.value, debounce: 120 },
+    { dedupeBy: (item) => item.value },
   )
 }
 
