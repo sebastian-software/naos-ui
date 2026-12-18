@@ -89,7 +89,9 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       return resolved === null ? null : `${resolved}${id.slice(stripQuery(id).length)}`
     },
     async load(id) {
-      if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
+      // Only real files: virtual ids (Rollup's `\0` prefix, esbuild paths in
+      // another plugin's namespace) belong to the plugin that made them.
+      if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY) || !isAbsolute(id)) {
         return null
       }
       const css = await readFile(stripQuery(id), "utf8")
@@ -171,7 +173,7 @@ function modeDev(mode: string | undefined): boolean | undefined {
 
 /**
  * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
- * esbuild defines it for non-Node platforms as `production` when all
+ * esbuild defines it for the browser platform as `production` when all
  * minification is on and `development` when it is not.
  */
 function esbuildDev(options: {
@@ -187,7 +189,8 @@ function esbuildDev(options: {
     const literal = /^\s*(["'`])(.*)\1\s*$/.exec(nodeEnv)
     return literal ? literal[2] !== "production" : undefined
   }
-  if (options.platform === "node") {
+  // esbuild only defines NODE_ENV for the browser platform.
+  if (options.platform === "node" || options.platform === "neutral") {
     return undefined
   }
   const minified =
@@ -214,6 +217,8 @@ async function resolveWithBundler(
     const result = await native.build.resolve(specifier, {
       importer,
       kind: "import-statement",
+      // The importing component is a file; resolvers often filter on it.
+      namespace: "file",
       resolveDir: dirname(importer),
     })
     // A plugin namespace means the CSS isn't a file this plugin can read.

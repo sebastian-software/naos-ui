@@ -299,6 +299,26 @@ describe("naosPlugin", () => {
       }
     })
 
+    it("leaves non-browser esbuild builds to NODE_ENV", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-neutral-"))
+      vi.stubEnv("NODE_ENV", "production")
+      const build = async (platform: "neutral" | "node") => {
+        const result = await esbuildBuild({
+          bundle: true,
+          entryPoints: [counterEntry],
+          external: ["@naos-ui/*"],
+          format: "esm",
+          platform,
+          plugins: [naosPlugin.esbuild()],
+          write: false,
+        })
+        return developmentConstant(result.outputFiles[0]?.text ?? "")
+      }
+
+      expect(await build("neutral")).toBe("false")
+      expect(await build("node")).toBe("false")
+    })
+
     it("treats webpack's unset mode as production", async () => {
       vi.stubEnv("NODE_ENV", "development")
       const plugin = naosUnpluginFactory(undefined, { framework: "webpack" } as never)
@@ -410,9 +430,9 @@ export function Themed() {
           {
             name: "virtual-colors",
             setup(build) {
-              build.onResolve({ filter: /^colors\/theme\.css(\?inline)?$/ }, () => ({
+              build.onResolve({ filter: /^colors\/theme\.css(\?inline)?$/ }, (args) => ({
                 namespace: "colors",
-                path: "theme",
+                path: args.path,
               }))
               build.onLoad({ filter: /.*/, namespace: "colors" }, () => ({
                 contents: `export default ${JSON.stringify(":host { --from-namespace: 1; }")}`,
@@ -424,6 +444,58 @@ export function Themed() {
       })
 
       expect(await readFile(outfile, "utf8")).toContain("--from-namespace: 1")
+    })
+
+    it("resolves through esbuild resolvers that only handle file importers", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-file-ns-"))
+      const root = outDir
+      await writeFiles(root, {
+        "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+        "src/styles/theme.css": ":host { --from-file-resolver: 1; }\n",
+        "src/themed.wc.tsx": themedComponent("colors/theme.css?inline"),
+      })
+      const outfile = join(root, "out.js")
+
+      await esbuildBuild({
+        bundle: true,
+        entryPoints: [join(root, "src", "themed.wc.tsx")],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        outfile,
+        plugins: [
+          naosPlugin.esbuild(),
+          {
+            name: "colors-alias",
+            setup(build) {
+              build.onResolve({ filter: /^colors\/theme\.css$/, namespace: "file" }, () => ({
+                path: join(root, "src", "styles", "theme.css"),
+              }))
+            },
+          },
+        ],
+      })
+
+      expect(await readFile(outfile, "utf8")).toContain("--from-file-resolver: 1")
+    })
+
+    it("leaves Rollup virtual modules to their plugin", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-rollup-virtual-"))
+      await writeFiles(outDir, {
+        "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+        "src/themed.wc.tsx": themedComponent("virtual:theme.css?inline"),
+      })
+      const virtual: import("rollup").Plugin = {
+        name: "virtual-theme",
+        resolveId: (id) => (id.startsWith("virtual:theme.css") ? `\0${id}` : null),
+        load: (id) =>
+          id.startsWith("\0virtual:theme.css")
+            ? `export default ${JSON.stringify(":host { --from-virtual: 1; }")}`
+            : null,
+      }
+
+      const code = await rollupCode(join(outDir, "src", "themed.wc.tsx"), {}, [virtual])
+
+      expect(code).toContain("--from-virtual: 1")
     })
 
     it("resolves aliases through Rollup's resolver", async () => {

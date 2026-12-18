@@ -86,6 +86,8 @@ describe("renderNaosElementDeclaration", () => {
     ['import("./types").Payload', false],
     ["T extends string ? A : B", false],
     ["`id-${Suffix}`", false],
+    ["数据", false],
+    ["{ 值: string }", true],
   ])("keeps the detail type %s only when it is self-contained", (detailType, kept) => {
     const declaration = renderNaosElementDeclaration({
       className: "AcmePingElement",
@@ -109,6 +111,40 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain(
       'export interface AcmeTapElementEventMap extends Omit<HTMLElementEventMap, "click" | "tap"> {',
     )
+  })
+
+  it("merges repeated event names into one entry", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeTwiceElement",
+      tagName: "acme-twice",
+      events: [
+        { eventName: "change", detailType: "number" },
+        { eventName: "change", detailType: "string" },
+        { eventName: "done", detailType: "number" },
+        { eventName: "done", detailType: "number" },
+      ],
+    })
+
+    expect(declaration).toContain('"change": CustomEvent<(number) | (string)>;')
+    expect(declaration).toContain('"done": CustomEvent<number>;')
+    expect(declaration.match(/"change": CustomEvent/g)).toHaveLength(1)
+    expect(declaration).toContain('Omit<HTMLElementEventMap, "change" | "done">')
+  })
+
+  it("keeps the DOM type for props that collide with HTMLElement members", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeIdElement",
+      tagName: "acme-id",
+      props: [
+        { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
+        { propName: "title", attributeName: "title", kind: "string", defaultValue: '""' },
+        { propName: "hidden", attributeName: "hidden", kind: "rich", defaultValue: "undefined" },
+      ],
+    })
+
+    expect(declaration).not.toMatch(/^ {2}id:/m)
+    expect(declaration).not.toMatch(/^ {2}hidden:/m)
+    expect(declaration).toContain("  title: string;")
   })
 
   it("exports the class by name when the export name matches it", () => {
@@ -136,9 +172,12 @@ describe("renderNaosElementDeclaration output", () => {
           tagName: "acme-card",
           props: [
             { propName: "label", attributeName: "label", kind: "string", defaultValue: '""' },
+            { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
           ],
           events: [
             { eventName: "click", detailType: "number" },
+            { eventName: "click", detailType: "string" },
+            { eventName: "named", detailType: "数据" },
             { eventName: "pick", detailType: "Payload" },
             { eventName: "move", detailType: "{ x: number; y: number }" },
           ],
@@ -151,7 +190,7 @@ describe("renderNaosElementDeclaration output", () => {
           'import { AcmeCard } from "./card.js"',
           'const card: AcmeCardElement = document.createElement("acme-card")',
           "const label: string = card.label",
-          'card.addEventListener("click", (event) => { const detail: number = event.detail })',
+          'card.addEventListener("click", (event) => { const detail: number | string = event.detail })',
           'card.addEventListener("move", (event) => { const x: number = event.detail.x })',
           "const created = new AcmeCard()",
           "export { created, label }",
