@@ -1003,6 +1003,45 @@ describe("shared runtime kernel", () => {
     expect(hostApi(second!)().id).toBe("x-kernel-2")
   })
 
+  it("skips an order-derived id that an element in the root carries as its id", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    const named = new FakeElement()
+    named.id = "x-kernel-2"
+    const root = {
+      querySelectorAll: () => [named, ...hosts],
+      getElementById: (id: string) => (id === named.id ? named : null),
+    } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const instance = createKernel(hosts[0] as unknown as HTMLElement, { shadow: false })
+    connect(instance)
+    expect(hostApi(instance)().id).toBe("x-kernel-3")
+  })
+
+  it("keeps a detached host's id reserved for when it reconnects", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    let present: FakeElement[] = [hosts[0]!]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    const [leaving, arriving] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+
+    // The first host is detached; another takes its position meanwhile.
+    present = [hosts[1]!]
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(leaving!)
+    hosts[1]!.getRootNode = () => root
+    connect(arriving!)
+    expect(hostApi(arriving!)().id).toBe("x-kernel-2")
+
+    present = [hosts[0]!, hosts[1]!]
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+  })
+
   it("shares the element's prop and state records with the kernel", () => {
     const props = { label: "a" }
     const state = { count: 1 }
@@ -1845,6 +1884,30 @@ describe("shared runtime kernel", () => {
     applySpreadAttributes(video as unknown as HTMLElement, cache, {})
     expect(video.volume).toBe(0.25)
     expect(video.srcObject).toBeNull()
+  })
+
+  it("does not let a removed valueAsDate clear a value set in the same spread", () => {
+    class FakeDateInput extends FakeStyledElement {
+      override localName = "input"
+      value = ""
+
+      get valueAsDate(): Date | null {
+        return this.value ? new Date(this.value) : null
+      }
+
+      set valueAsDate(date: Date | null) {
+        this.value = date ? date.toISOString().slice(0, 10) : ""
+      }
+    }
+    const input = new FakeDateInput()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2025-01-02"),
+    })
+    expect(input.value).toBe("2025-01-02")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "2026-03-04" })
+    expect(input.value).toBe("2026-03-04")
   })
 
   it("reports errors through both the component event and platform reporter", () => {

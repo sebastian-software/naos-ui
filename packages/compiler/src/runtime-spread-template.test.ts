@@ -63,6 +63,20 @@ export function SpreadLink() {
 }
 `
 
+// A compiled Naos element as a spread target: a rich prop, a camel-case
+// reflected prop, and a prop named like an inherited DOM property.
+const cardSource = `
+export type SpreadCardProps = {
+  items?: readonly string[]
+  displayName?: string
+  children?: readonly string[]
+}
+
+export function SpreadCard({ items = [], displayName = "Guest", children = [] }: SpreadCardProps = {}) {
+  return <span>{displayName}:{items.length}:{children.length}</span>
+}
+`
+
 const templateSource = `
 import { state } from "@naos-ui/core"
 
@@ -82,6 +96,17 @@ let directory = ""
 let spreadTag = ""
 let templateTag = ""
 let templateCode = ""
+let cardTag = ""
+type SpreadCache = {
+  names: Set<string>
+  listeners: Map<string, EventListener>
+  raw: boolean
+  styles: Set<string>
+}
+type InternalModule = {
+  applySpreadAttributes(target: Element, cache: SpreadCache, values: unknown): void
+}
+let internal: InternalModule
 type TemplateModule = {
   configureTemplateHtmlPolicy(policy: { createHTML(source: string): unknown } | undefined): void
   verifyTemplateHtml(html: string): string
@@ -125,12 +150,15 @@ beforeAll(async () => {
   mkdirSync(buildDirectory, { recursive: true })
   directory = mkdtempSync(join(buildDirectory, "runtime-spread-template-"))
   spreadTag = compile("spread-link", spreadSource).tagName
+  cardTag = compile("spread-card", cardSource).tagName
   const note = compile("template-note", templateSource, "template")
   templateTag = note.tagName
   templateCode = note.code
   template = (await import(/* @vite-ignore */ fileUrl(runtimeTemplateEntry))) as TemplateModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "spread-link.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "template-note.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "spread-card.gen.js")))
+  internal = (await import(/* @vite-ignore */ fileUrl(runtimeInternalEntry))) as InternalModule
 })
 
 afterAll(() => {
@@ -217,6 +245,54 @@ describe("dynamic spreads on the shared runtime", () => {
     expect((window as unknown as { __naosSpreadXss?: boolean }).__naosSpreadXss).toBeUndefined()
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
+  })
+})
+
+describe("dynamic spreads onto a compiled Naos element", () => {
+  it("passes rich props intact and restores declared defaults on removal", async () => {
+    const card = document.createElement(cardTag)
+    document.body.append(card)
+    await tick()
+    const text = () => card.shadowRoot!.textContent
+    const cache: SpreadCache = {
+      names: new Set(),
+      listeners: new Map(),
+      raw: false,
+      styles: new Set(),
+    }
+    const errors: unknown[] = []
+    card.addEventListener("naos-error", (event) => errors.push(event))
+    const apply = async (values: unknown) => {
+      internal.applySpreadAttributes(card, cache, values)
+      await tick()
+    }
+
+    await apply({ items: ["a"], displayName: "Ada", children: ["one", "two"] })
+    expect(text()).toBe("Ada:1:2")
+    expect(card.getAttribute("display-name")).toBe("Ada")
+    expect(card.hasAttribute("displayname")).toBe(false)
+
+    // `null` and removal both restore the declared defaults.
+    await apply({ items: ["a"], displayName: null, children: ["one", "two"] })
+    expect(text()).toBe("Guest:1:2")
+    await apply({})
+    expect(text()).toBe("Guest:0:0")
+    expect(card.getAttribute("display-name")).toBe("Guest")
+    expect(errors).toEqual([])
+  })
+
+  it("never assigns a spread value over a lifecycle method", async () => {
+    const card = document.createElement(cardTag)
+    const connected = (card as unknown as { connectedCallback: unknown }).connectedCallback
+    internal.applySpreadAttributes(
+      card,
+      { names: new Set(), listeners: new Map(), raw: false, styles: new Set() },
+      JSON.parse('{"connectedCallback":"x","disconnectedCallback":"y"}'),
+    )
+    expect((card as unknown as { connectedCallback: unknown }).connectedCallback).toBe(connected)
+    document.body.append(card)
+    await tick()
+    expect(card.shadowRoot!.textContent).toBe("Guest:0:0")
   })
 })
 
