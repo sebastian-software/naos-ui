@@ -294,6 +294,15 @@ schedule an update pass or rerun effects. Rich props update the element on
 every assignment, so assigning a mutated array or object again still renders
 it. A changed prop updates the element synchronously, in one pass.
 
+A prop assigned before the component's module defines the element (for
+example by a framework or a code-split route that sets properties first) is
+adopted when the element first connects. It wins over the markup attribute,
+is converted, and is visible to the component's state initializers and its
+first render. A reflected prop is reflected after the `onConnected()`
+callbacks, unless one of them installed its own instance property of that name
+(as the checkbox primitive does for its live `checked` property); that
+component then owns the property and its attribute stays as authored.
+
 A parent component passes the props of a PascalCase child component as
 attributes. The parent skips attributes whose value did not change, and a
 child that receives several changed props during one parent update pass
@@ -446,7 +455,9 @@ effect(() => {
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
 * `props`: the current generated prop values.
-* `signal`: an `AbortSignal` aborted during `disconnectedCallback()`.
+* `signal`: an `AbortSignal` aborted during `disconnectedCallback()`. Read
+  while the host is disconnected, it is already aborted; the next connection
+  gets a fresh signal.
 * `update()`: schedules the generated update pass and resolves to an
   update-scoped `AbortSignal` after that pass completes. The signal aborts on
   the next generated update or disconnect.
@@ -456,7 +467,11 @@ effect(() => {
 
 Moving a live host with DOM APIs or a keyed-list reconciliation may produce a
 disconnect/reconnect pair. The same connection-scoped rules apply: cleanup
-runs before the move completes and setup runs after reconnection. Keyed lists
+runs before the move completes and setup runs after reconnection. A host that
+user code reinserts synchronously during its own teardown (from
+`onDisconnected()`, an abort listener or an effect cleanup) stays connected:
+the reconnection aborts the previous connection's `host().signal`, reruns every
+effect after its cleanup, and the rest of the teardown is skipped. Keyed lists
 move rows with `Element.moveBefore()` where the browser supports it. A
 component without connection-scoped work (no effects, lifecycle callbacks,
 `host()` helpers, form controls, row refs, or handlers that read their abort
@@ -489,7 +504,13 @@ update pass never runs — the same `Object.is` bail-out that gates DOM updates.
 
 Generated render and effect errors do not leave an update scope open. Pending
 `host().update()` promises still resolve, queued host tasks are isolated from
-one another, and the next state change performs a full recovery update. The
+one another, and after a render error the next state change performs a full
+recovery update. Each effect and effect cleanup is isolated: one that throws is
+reported, and the other effects and cleanups still run. A throwing
+`onConnected()` or `onDisconnected()` callback is reported without skipping
+the first render or the disconnect teardown (aborting `host().signal`, event
+signals and pending updates, and running effect cleanups). Effects stop running
+as soon as their host disconnects, also in the middle of an update pass. The
 host dispatches a bubbling, composed `naos-error` event whose detail is
 `{ error }`, then forwards the same value to the platform `reportError()`
 channel. The event is observational and is not cancelable.

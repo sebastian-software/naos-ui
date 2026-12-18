@@ -138,6 +138,8 @@ export type Kernel = {
   root: HTMLElement | ShadowRoot
   usesDeclarativeRoot: boolean
   domPrepared?: boolean
+  /** Reflected props adopted from pre-upgrade writes, reflected after `onConnected()`. */
+  adoptedReflections?: string[]
   mounted: boolean
   dirty: Set<string>
   needsFullUpdate: boolean
@@ -165,6 +167,13 @@ export type Kernel = {
   /** Controllers of listener invocations whose handler takes the invocation signal. */
   eventAbortControllers: Set<AbortController> | null
   effectsConnected: boolean
+  /**
+   * Counts connects and disconnects, so an effect pass or a teardown can tell
+   * that user code moved the host while it ran.
+   */
+  connection: number
+  /** The `connection` of the effect pass that is running. */
+  effectPass?: number
   effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
@@ -242,6 +251,7 @@ export function createKernel(
     queuedHostTasks: null,
     eventAbortControllers: null,
     effectsConnected: false,
+    connection: 0,
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
@@ -249,6 +259,8 @@ export function createKernel(
 }
 
 let sharedAbortReason: unknown
+/** Stands in for `host().signal` of a host that disconnected before requesting one. */
+let abortedLifecycle: AbortController | undefined
 
 /**
  * One `AbortError` reason for every kernel-owned abort. `abort()` without a
@@ -266,7 +278,10 @@ function abortReason(): unknown {
   return sharedAbortReason
 }
 
-/** Returns the signal aborted on the next disconnect, creating it on first request. */
+/**
+ * Returns the signal aborted on the next disconnect, creating it on first
+ * request. While the host is disconnected it returns an aborted signal.
+ */
 export function lifecycleSignal(kernel: Kernel): AbortSignal {
   return (kernel.lifecycleAbort ??= new AbortController()).signal
 }
@@ -280,7 +295,7 @@ export function defineProps(
     Object.defineProperty(elementConstructor.prototype, name, {
       configurable: true,
       get(this: KernelElement) {
-        return requiredKernel(this).props[name]
+        return requiredKernel(this).props[definition.source ?? name]
       },
       set(this: KernelElement, value: unknown) {
         setProp(requiredKernel(this), definition.source ?? name, definition, value)
@@ -304,18 +319,61 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
   }
 
   if (definition.reflect && definition.attribute) {
-    // The reflected attribute carries the value just applied; its observed
-    // callback would only re-parse it and flush a second time.
-    const previous = reflectingElement
-    reflectingElement = kernel.element
-    try {
-      reflectProp(kernel.element, definition.attribute, nextValue)
-    } finally {
-      reflectingElement = previous
-    }
+    reflectQuietly(kernel, definition.attribute, nextValue)
   }
 
   if (changed) flushPropChange(kernel)
+}
+
+/**
+ * Reflects a prop. The attribute carries the value just applied; its observed
+ * callback would only re-parse it and flush a second time.
+ */
+function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void {
+  const previous = reflectingElement
+  reflectingElement = kernel.element
+  try {
+    reflectProp(kernel.element, attribute, value)
+  } finally {
+    reflectingElement = previous
+  }
+}
+
+/**
+ * Adopts props assigned before the element upgraded. Such a write is an own
+ * data property that shadows the prototype accessor. It runs on the first
+ * connect, after the upgrade's attribute reactions, so the later property
+ * write wins, and before the component state is initialized from the props.
+ */
+function adoptUpgradeProps(kernel: Kernel): void {
+  const element = kernel.element as unknown as Record<string, unknown>
+  for (const name in kernel.spec.props) {
+    // Only a plain write is adopted, not an accessor a subclass installed.
+    const descriptor = Object.getOwnPropertyDescriptor(element, name)
+    if (!descriptor || !("value" in descriptor) || !descriptor.configurable) continue
+    const definition = kernel.spec.props[name]!
+    const value = descriptor.value
+    delete element[name]
+    kernel.props[definition.source ?? name] = definition.coerce(value)
+    if (definition.reflect && definition.attribute) {
+      ;(kernel.adoptedReflections ??= []).push(name)
+    }
+  }
+}
+
+/**
+ * Reflects adopted props after the `onConnected()` callbacks. A component
+ * that installed its own instance property for a prop there owns it, such as
+ * a checkbox whose `checked` property is live state while its attribute stays
+ * the reset default; its attribute is left alone.
+ */
+function reflectAdoptedProps(kernel: Kernel, names: string[]): void {
+  kernel.adoptedReflections = undefined
+  for (const name of names) {
+    if (Object.hasOwn(kernel.element, name)) continue
+    const definition = kernel.spec.props![name]!
+    reflectQuietly(kernel, definition.attribute!, kernel.props[definition.source ?? name])
+  }
 }
 
 /** Handles an observed-attribute change using the compiler-emitted table. */
@@ -325,11 +383,25 @@ export function attrChanged(
   oldValue: string | null,
   newValue: string | null,
 ): void {
-  if (oldValue === newValue || kernel.element === reflectingElement) return
+  // A reaction queued before the attribute changed again is stale, such as the
+  // upgrade's initial one after an adopted pre-upgrade prop reflected.
+  if (
+    oldValue === newValue ||
+    kernel.element === reflectingElement ||
+    newValue !== kernel.element.getAttribute(name)
+  ) {
+    return
+  }
 
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
+  // The attribute is newer than a pending adopted value.
+  if (kernel.adoptedReflections) {
+    kernel.adoptedReflections = kernel.adoptedReflections.filter(
+      (prop) => kernel.spec.props![prop]!.attribute !== name,
+    )
+  }
   const nextValue = definition.parse(newValue)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
@@ -393,20 +465,28 @@ export function setChildProp(element: Element, name: string, value: unknown): vo
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
 function prepareDom(kernel: Kernel): void {
-  if (kernel.domPrepared) return
-  if (!kernel.stylesAdopted) {
-    adoptStyles(kernel)
-    kernel.stylesAdopted = true
+  if (kernel.domPrepared !== undefined) return
+  // `false` while mounting, so a reentrant connect cannot mount a second copy;
+  // a failed mount is retried on the next connect.
+  let prepared: boolean | undefined
+  kernel.domPrepared = false
+  try {
+    if (!kernel.stylesAdopted) {
+      adoptStyles(kernel)
+      kernel.stylesAdopted = true
+    }
+    kernel.spec.initState?.(kernel)
+    if (kernel.usesDeclarativeRoot) {
+      kernel.spec.hydrate?.(kernel)
+    } else {
+      kernel.spec.mount?.(kernel)
+    }
+    // Hydration can remount before returning. Initialize against the final nodes.
+    kernel.spec.initFormActions?.(kernel)
+    prepared = true
+  } finally {
+    kernel.domPrepared = prepared
   }
-  kernel.spec.initState?.(kernel)
-  if (kernel.usesDeclarativeRoot) {
-    kernel.spec.hydrate?.(kernel)
-  } else {
-    kernel.spec.mount?.(kernel)
-  }
-  // Hydration can remount before returning. Initialize against the final nodes.
-  kernel.spec.initFormActions?.(kernel)
-  kernel.domPrepared = true
 }
 
 /** Lets a custom element subclass wire its compiled shadow controls during construction. */
@@ -419,13 +499,30 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
-  if (!kernel.mounted) {
+  // Connects and disconnects alternate, so an odd count means connected.
+  const connection = ++kernel.connection
+  if (!kernel.mounted && kernel.domPrepared !== false) {
     if (kernel.spec.hostId !== false) ensureHostId(kernel)
+    if (kernel.spec.props) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
+    // Mounting a child that removed this host left it disconnected.
+    if (kernel.connection % 2 === 0) return
   } else {
+    // A reconnect ends the previous connection, also one whose teardown is
+    // still running because user code reinserted the host during it, or one
+    // a child ended while this host mounts. An abort listener may disconnect
+    // the host again; that disconnect then owns the state.
+    if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+    if (kernel.connection !== connection) return
+    kernel.lifecycleAbort?.abort(abortReason())
+    if (kernel.connection !== connection) return
+    // A child that moved this host while it mounts: the outer connect finishes.
+    if (!kernel.mounted) return
     markAllDirty(kernel)
   }
+  // The previous connection's aborted signal; this one creates its own on request.
+  if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
 
   kernel.effectsConnected = true
   const enhancements = kernel.formEnhancements
@@ -438,7 +535,8 @@ export function connect(kernel: Kernel): void {
       else signal.addEventListener("abort", cleanup, { once: true })
     }
   }
-  kernel.spec.connected?.(kernel)
+  runCallback(kernel, kernel.spec.connected)
+  if (kernel.adoptedReflections) reflectAdoptedProps(kernel, kernel.adoptedReflections)
   flushSync(kernel)
 }
 
@@ -450,23 +548,36 @@ export function registerFormEnhancement(kernel: Kernel, enhance: () => () => voi
 
 /** Releases lifecycle-scoped work while preserving DOM for a later reconnect. */
 export function disconnect(kernel: Kernel): void {
+  const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
-  kernel.spec.disconnected?.(kernel)
+  // User code below (the callback, abort listeners, cleanups) may reconnect
+  // the host synchronously. That reconnect ended this connection's signals
+  // and reruns every effect, so the rest of the teardown is skipped.
+  runCallback(kernel, kernel.spec.disconnected)
+  if (kernel.connection !== connection) return
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
-  const cleanups = kernel.effectCleanups
-  // Effect cleanups observe an aborted `host().signal`, so they need the
-  // controller even when no signal was requested while connected.
-  const lifecycle = cleanups
-    ? (kernel.lifecycleAbort ??= new AbortController())
-    : kernel.lifecycleAbort
-  lifecycle?.abort(abortReason())
+  if (kernel.connection !== connection) return
+  // Effect cleanups and code running while disconnected observe an aborted
+  // `host().signal`; the next connection replaces it.
+  ;(kernel.lifecycleAbort ??= abortedLifecycle ??= new AbortController()).abort(abortReason())
+  if (kernel.connection !== connection) return
   if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
     abortHostUpdateScope(kernel)
   }
-  if (cleanups) cleanupEffects(kernel)
-  // The next connection's signal is created when it is first requested.
-  kernel.lifecycleAbort = null
+  if (kernel.effectCleanups) cleanupEffects(kernel, connection)
+}
+
+/** Runs a generated lifecycle callback, reporting instead of propagating its error. */
+export function runCallback(
+  kernel: Kernel,
+  callback: ((kernel: Kernel) => void) | undefined,
+): void {
+  try {
+    callback?.(kernel)
+  } catch (error) {
+    reportError(kernel, error)
+  }
 }
 
 /** Marks a compiler source as dirty and invalidates computed values. */
@@ -522,6 +633,7 @@ export function flush(kernel: Kernel): void {
 
   let flushError: unknown
   let didFail = false
+  const connection = kernel.connection
   if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
@@ -531,8 +643,15 @@ export function flush(kernel: Kernel): void {
     if (!structuralOnly) kernel.computed?.clear()
     runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
-    if (kernel.effectsConnected) {
-      kernel.spec.effects?.(kernel, dirty)
+    // A host moved while rendering already ran its effects in the reconnect.
+    if (kernel.effectsConnected && kernel.connection === connection) {
+      const outerPass = kernel.effectPass
+      kernel.effectPass = connection
+      try {
+        kernel.spec.effects?.(kernel, dirty)
+      } finally {
+        kernel.effectPass = outerPass
+      }
     }
   } catch (error) {
     flushError = error
@@ -696,7 +815,11 @@ export function listen(
   }
 }
 
-/** Runs one generated effect with cleanup and dependency gating. */
+/**
+ * Runs one generated effect with cleanup and dependency gating. Effects of a
+ * host that disconnected earlier in the pass are skipped; a throwing effect is
+ * reported without stopping the effects after it.
+ */
 export function runEffect(
   kernel: Kernel,
   index: number,
@@ -704,12 +827,32 @@ export function runEffect(
   dependencies: readonly string[] | null,
   body: () => Cleanup,
 ): void {
-  if (!shouldUpdate(dependencies, dirty)) return
+  const pass = kernel.effectPass ?? kernel.connection
+  if (isStalePass(kernel, pass) || !shouldUpdate(dependencies, dirty)) return
   if (kernel.effectCleanups) cleanupEffect(kernel, index)
-  const cleanup = body()
-  if (typeof cleanup === "function") {
-    ;(kernel.effectCleanups ??= [])[index] = cleanup
+  // The previous cleanup may have disconnected or moved the host.
+  if (isStalePass(kernel, pass)) return
+  let cleanup: Cleanup
+  try {
+    cleanup = body()
+  } catch (error) {
+    reportError(kernel, error)
+    return
   }
+  if (typeof cleanup !== "function") return
+  const cleanups = (kernel.effectCleanups ??= [])
+  // The effect disconnected or moved its host, or a nested pass already ran
+  // it again: release this run instead of keeping or replacing a cleanup.
+  if (isStalePass(kernel, pass) || cleanups[index] !== undefined) {
+    runCallback(kernel, () => cleanup())
+  } else {
+    cleanups[index] = cleanup
+  }
+}
+
+/** True when the host disconnected or reconnected since the effect pass began. */
+function isStalePass(kernel: Kernel, pass: number): boolean {
+  return !kernel.effectsConnected || kernel.connection !== pass
 }
 
 /** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
@@ -1511,10 +1654,11 @@ function abortEventHandlers(kernel: Kernel): void {
   for (const controller of Array.from(controllers)) controller.abort(reason)
 }
 
-function cleanupEffects(kernel: Kernel): void {
+function cleanupEffects(kernel: Kernel, connection: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
-  for (let index = 0; index < cleanups.length; index += 1) {
+  // Stops if a cleanup reconnected the host; its new effects own the slots.
+  for (let index = 0; index < cleanups.length && kernel.connection === connection; index += 1) {
     cleanupEffect(kernel, index)
   }
 }
@@ -1523,8 +1667,8 @@ function cleanupEffect(kernel: Kernel, index: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
   const cleanup = cleanups[index]
-  if (typeof cleanup === "function") cleanup()
   cleanups[index] = undefined
+  if (typeof cleanup === "function") runCallback(kernel, () => cleanup())
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {

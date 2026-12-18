@@ -858,6 +858,10 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.props.is_empty() {
             kernel_helpers.push("defineProps as __naosDefineProps");
         }
+        if self.module.connected_callbacks.len() > 1 || self.module.disconnected_callbacks.len() > 1
+        {
+            kernel_helpers.push("runCallback as __naosRunCallback");
+        }
         if !self.module.states.is_empty() {
             kernel_helpers.push("stateAccessor as __naosStateAccessor");
         }
@@ -1476,8 +1480,20 @@ impl<'a> CodeGenerator<'a> {
         // Each callback runs as its own authored function, so a `return`, an
         // expression body, or a local declaration stays scoped to it. The
         // source is copied verbatim to keep template literal contents intact.
+        // The runtime reports a throwing lifecycle method; with several
+        // callbacks each one is isolated so a throw cannot skip the others.
+        let isolate = callbacks.len() > 1;
         for callback in callbacks {
-            writeln!(code, "    ({})();", callback.callback).map_err(format_error)?;
+            if isolate {
+                writeln!(
+                    code,
+                    "    __naosRunCallback(this[__naosKernel], () => ({})());",
+                    callback.callback
+                )
+                .map_err(format_error)?;
+            } else {
+                writeln!(code, "    ({})();", callback.callback).map_err(format_error)?;
+            }
         }
         Ok(())
     }
