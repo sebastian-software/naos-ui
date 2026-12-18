@@ -46,8 +46,19 @@ export function renderMarkdownTable(header, rows, align) {
   return [line(header), separator, ...rows.map(line)].join("\n")
 }
 
+// A variant that failed keeps the samples it took before failing, but they
+// measured something that did not verify (and a wrong render tends to be
+// fast). Treat it as having no samples so it never gets stats, deltas,
+// ratios or geometric means.
 function metricValues(entry, metric) {
-  return entry?.samples?.map((sample) => sample[metric]).filter(Number.isFinite) ?? []
+  if (!entry || entry.failed) return []
+  return entry.samples?.map((sample) => sample[metric]).filter(Number.isFinite) ?? []
+}
+
+function medianLabel(entry, metric) {
+  if (!entry) return "-"
+  if (entry.failed || !entry.stats?.[metric]) return "FAILED"
+  return formatMs(entry.stats[metric].median)
 }
 
 /**
@@ -173,21 +184,11 @@ export function compareReport(results, variantNames, metric, random, { markdown 
 
   for (const { task, variants } of results.values()) {
     const baseline = metricValues(variants[baselineName], metric)
-    const row = [
-      task.framework,
-      task.bench,
-      task.op,
-      baseline.length > 0 ? formatMs(variants[baselineName].stats[metric].median) : "FAILED",
-    ]
+    const row = [task.framework, task.bench, task.op, medianLabel(variants[baselineName], metric)]
     for (const name of candidateNames) {
       const candidate = metricValues(variants[name], metric)
       if (baseline.length === 0 || candidate.length === 0) {
-        row.push(
-          candidate.length > 0 ? formatMs(variants[name].stats[metric].median) : "FAILED",
-          "",
-          "",
-          "",
-        )
+        row.push(medianLabel(variants[name], metric), "", "", "")
         continue
       }
       const comparison = compareSamples(baseline, candidate, random)
@@ -265,6 +266,10 @@ export function detailReport(results, variantNames, metric, { markdown = false }
   const rows = []
   for (const { task, variants } of results.values()) {
     for (const name of variantNames) {
+      if (variants[name]?.failed) {
+        rows.push([name, task.framework, task.bench, task.op, "FAILED"])
+        continue
+      }
       const stats = variants[name]?.stats?.[metric]
       if (!stats) continue
       rows.push([
