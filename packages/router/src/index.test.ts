@@ -1261,6 +1261,91 @@ describe("error-view URL semantics", () => {
     expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-error-page")
     expect(new URL(platform.location.href).pathname).toBe("/")
   })
+
+  function setupMalformedUrlRouter(markup: string) {
+    document.body.innerHTML = markup
+    class AppMalformedHome extends HTMLElement {}
+    class AppMalformedError extends HTMLElement {}
+    if (!customElements.get("app-malformed-home"))
+      customElements.define("app-malformed-home", AppMalformedHome)
+    if (!customElements.get("app-malformed-error"))
+      customElements.define("app-malformed-error", AppMalformedError)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    if (!outlet || !linkRoot) throw new Error("Missing malformed-URL test setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      error: { tag: "app-malformed-error" },
+      linkRoot,
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-malformed-home" },
+        { path: "/products/:id", tag: "app-malformed-home" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { outlet, router }
+  }
+
+  it("routes malformed percent-encoded link clicks through the error boundary", async () => {
+    const { outlet, router } = setupMalformedUrlRouter(`
+      <section data-root>
+        <a href="https://naos.test/products/%">Broken product</a>
+        <main data-outlet></main>
+      </section>
+    `)
+    const errors: unknown[] = []
+    router.addEventListener("naos:navigationerror", (event) => {
+      errors.push((event as CustomEvent<{ error: unknown }>).detail.error)
+    })
+    const anchor = document.querySelector("a")
+    if (!anchor) throw new Error("Missing malformed link.")
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      expect(() => anchor.dispatchEvent(event)).not.toThrow()
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-malformed-error"),
+      )
+      expect(errors.length).toBeGreaterThan(0)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("routes malformed percent-encoded form actions through the error boundary", async () => {
+    const { outlet, router } = setupMalformedUrlRouter(`
+      <section data-root>
+        <form data-naos-action action="https://naos.test/products/%" method="get">
+          <button>Open product</button>
+        </form>
+        <main data-outlet></main>
+      </section>
+    `)
+    const errors: unknown[] = []
+    router.addEventListener("naos:navigationerror", (event) => {
+      errors.push((event as CustomEvent<{ error: unknown }>).detail.error)
+    })
+    const form = document.querySelector("form")
+    if (!form) throw new Error("Missing malformed form.")
+
+    router.start()
+    try {
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      expect(() => form.dispatchEvent(event)).not.toThrow()
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-malformed-error"),
+      )
+      expect(errors.length).toBeGreaterThan(0)
+    } finally {
+      router.stop()
+    }
+  })
 })
 
 describe("view transitions", () => {

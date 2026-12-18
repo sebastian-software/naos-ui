@@ -656,6 +656,20 @@ export class NaosRouter<
     return value
   }
 
+  // A preflight route lookup must not escape the click/submit handlers:
+  // malformed percent-encoding throws from #findRoute(), and that error belongs
+  // to #navigateToUrl()/#submitToUrl() so naos:navigationerror and the error
+  // route still run. Also skip the lookup when notFound already guarantees a
+  // client-side route.
+  #shouldRouteClientSide(url: URL): boolean {
+    if (this.#notFound) return true
+    try {
+      return this.#findRoute(url) !== null
+    } catch {
+      return true
+    }
+  }
+
   #onClick = (event: Event): void => {
     if (event.defaultPrevented || !isPlainLeftClick(event)) return
     const anchor = findAnchor(event.target)
@@ -674,7 +688,7 @@ export class NaosRouter<
     // Without a matching route and no `notFound` fallback, let the browser
     // handle the link natively so server endpoints such as `/report.pdf` or
     // `/logout` still work instead of becoming a dead click.
-    if (!this.#findRoute(url) && !this.#notFound) {
+    if (!this.#shouldRouteClientSide(url)) {
       return
     }
 
@@ -721,7 +735,7 @@ export class NaosRouter<
 
     // Same fallback as links: an unmatched action form with no `notFound`
     // route submits natively instead of being swallowed.
-    if (!this.#findRoute(url) && !this.#notFound) return
+    if (!this.#shouldRouteClientSide(url)) return
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
