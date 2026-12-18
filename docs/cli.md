@@ -43,9 +43,9 @@ convention as Vite, and the CLI resolves those CSS files before calling the
 native prerender workflow. Only imports the compiler parses from the module
 count, so commented-out imports are ignored. Relative specifiers resolve
 against the importing file; package specifiers such as
-`some-pkg/theme.css?inline` resolve like Node resolves them from the importing
-file, including package `exports`. Bundler aliases such as `@/x.css` are not
-supported by the CLI.
+`some-pkg/theme.css?inline` use Node's `require` resolution from the importing
+file, including package `exports` (`require`/`default` conditions). Bundler
+aliases such as `@/x.css` are not supported by the CLI.
 Use `--json` with `-o` to print a deterministic prerender summary while writing
 HTML to a file.
 

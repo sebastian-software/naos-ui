@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { basename, dirname, isAbsolute, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
@@ -11,8 +11,9 @@ import {
   transformComponent,
   type DomBackend,
   type NaosDiagnostic,
-  type SourceMap,
 } from "@naos-ui/compiler"
+
+import { relativizeSourceMap } from "./source-map.js"
 
 export type CliIo = {
   cwd?: string
@@ -463,25 +464,6 @@ async function assertOutputsDoNotOverwriteInput(
   }
 }
 
-/**
- * Makes `file` and absolute `sources` entries relative to the map's own
- * directory, so written maps don't embed the build machine's directory layout.
- */
-function relativizeSourceMap(map: SourceMap, outputPath: string): SourceMap {
-  const mapDirectory = dirname(outputPath)
-  return {
-    ...map,
-    file: basename(outputPath),
-    sources: map.sources.map((source) =>
-      isAbsolute(source) ? toUrlPath(relative(mapDirectory, source)) : source,
-    ),
-  }
-}
-
-function toUrlPath(path: string): string {
-  return sep === "\\" ? path.replaceAll("\\", "/") : path
-}
-
 function writeJson(io: CliIo, value: unknown, pretty: boolean): void {
   io.stdout.write(`${JSON.stringify(value, null, pretty ? 2 : 0)}\n`)
 }
@@ -535,17 +517,15 @@ function parseDomBackend(value: string, command: CommandName): DomBackend {
 /**
  * Reads the CSS behind the module's `?inline` style imports. The compiler
  * reports the imports from the parsed module, so commented-out or string
- * lookalikes are never picked up. Specifiers resolve like Node resolves them
- * from the importing module: relative and absolute paths directly, package
- * specifiers through node_modules and package exports.
+ * lookalikes are never picked up, and query forms such as `?v=1&inline` are.
+ * Relative and absolute paths resolve directly; package specifiers use Node's
+ * require resolution from the importing module (node_modules and package
+ * `exports`, matching the `require`/`default` conditions).
  */
 async function resolveInlineStyles(
   source: string,
   filename: string,
 ): Promise<Record<string, string> | undefined> {
-  if (!source.includes("?inline")) {
-    return undefined
-  }
   const { styleImports } = transformComponent({ filename, source })
   if (styleImports.length === 0) {
     return undefined

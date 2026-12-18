@@ -856,6 +856,30 @@ describe("@naos-ui/cli", () => {
       }
     })
 
+    it("reads styles whose query only contains inline after another parameter", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, "style.css"), ":host { color: teal; }")
+        await writeFile(
+          join(root, "box.wc.tsx"),
+          [
+            'import css from "./style.css?v=1&inline"',
+            "export const options = { styles: [css] }",
+            "export function ThemedBox() {",
+            "  return <div>x</div>",
+            "}",
+            "",
+          ].join("\n"),
+        )
+        const io = createIo(root)
+
+        await expect(runCli(["prerender", "box.wc.tsx"], io)).resolves.toBe(0)
+        expect(io.stdoutText()).toContain("<style>:host { color: teal; }</style>")
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+
     it("reports unresolvable package specifiers with the importer", async () => {
       const root = await createProjectRoot()
       try {
