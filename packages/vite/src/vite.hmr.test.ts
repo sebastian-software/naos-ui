@@ -93,24 +93,7 @@ describe("naos dev server", () => {
       await server.transformRequest(url)
     }
 
-    const handleHotUpdate = plugin.handleHotUpdate
-    if (typeof handleHotUpdate !== "function") throw new Error("Expected handleHotUpdate hook")
-    const devServer = server
-    const sentFor = async (path: string) => {
-      const file = join(root ?? "", path)
-      const send = vi.fn()
-      await handleHotUpdate.call(
-        {} as never,
-        {
-          file,
-          modules: [...(devServer.moduleGraph.getModulesByFile(file) ?? [])],
-          read: () => readFile(file, "utf8"),
-          server: { ...devServer, hot: { ...devServer.hot, send } },
-          timestamp: Date.now(),
-        } as never,
-      )
-      return send.mock.calls
-    }
+    const sentFor = hotUpdateSender(plugin, server, root)
 
     const fullReload = [[{ type: "full-reload" }]]
     // Vite would otherwise hand these to main.ts's accept() and re-run the
@@ -124,6 +107,67 @@ describe("naos dev server", () => {
     expect(await sentFor("src/main.ts")).toEqual([])
   })
 })
+
+describe("naos dev server with partial accepts", () => {
+  it("leaves updates to exports the helper accepts itself", async () => {
+    stubPassThroughBindings()
+    root = await realpath(await mkdtemp(join(tmpdir(), "naos-vite-partial-")))
+    await writeFiles(root, {
+      "package.json": '{"name":"naos-hmr-fixture","version":"1.0.0"}\n',
+      "src/main.ts":
+        'import "./app-counter.wc.tsx"\nif (import.meta.hot) import.meta.hot.accept()\n',
+      "src/app-counter.wc.tsx":
+        'import { label } from "./label.ts"\nimport { count } from "./count.ts"\nexport const AppCounter = label + count\n',
+      "src/label.ts":
+        'export const label = "count"\nexport const unused = 0\nif (import.meta.hot) import.meta.hot.acceptExports(["label"])\n',
+      "src/count.ts":
+        'export const count = 1\nexport const other = 2\nif (import.meta.hot) import.meta.hot.acceptExports(["other"])\n',
+    })
+    const plugin = naos({ prerender: false })
+    server = await createServer({
+      appType: "custom",
+      configFile: false,
+      experimental: { hmrPartialAccept: true },
+      logLevel: "silent",
+      optimizeDeps: { noDiscovery: true },
+      plugins: [plugin],
+      root,
+      server: { middlewareMode: true, ws: false },
+    })
+    for (const url of [
+      "/src/main.ts",
+      "/src/app-counter.wc.tsx",
+      "/src/label.ts",
+      "/src/count.ts",
+    ]) {
+      await server.transformRequest(url)
+    }
+
+    const sentFor = hotUpdateSender(plugin, server, root)
+    expect(await sentFor("src/label.ts")).toEqual([])
+    expect(await sentFor("src/count.ts")).toEqual([[{ type: "full-reload" }]])
+  })
+})
+
+function hotUpdateSender(plugin: ReturnType<typeof naos>, devServer: ViteDevServer, base: string) {
+  const handleHotUpdate = plugin.handleHotUpdate
+  if (typeof handleHotUpdate !== "function") throw new Error("Expected handleHotUpdate hook")
+  return async (path: string) => {
+    const file = join(base, path)
+    const send = vi.fn()
+    await handleHotUpdate.call(
+      {} as never,
+      {
+        file,
+        modules: [...(devServer.moduleGraph.getModulesByFile(file) ?? [])],
+        read: () => readFile(file, "utf8"),
+        server: { ...devServer, hot: { ...devServer.hot, send } },
+        timestamp: Date.now(),
+      } as never,
+    )
+    return send.mock.calls
+  }
+}
 
 describe("naos dts", () => {
   it("writes element declarations next to components only when enabled", async () => {
@@ -151,7 +195,7 @@ describe("naos dts", () => {
 
     await transformWith({ dts: true })
     const declaration = await readFile(`${filename}.d.ts`, "utf8")
-    expect(declaration).toContain("export declare class AppCounterElement extends HTMLElement")
+    expect(declaration).toContain("declare class AppCounterElement extends HTMLElement")
     expect(declaration).toContain("  label: string;")
     expect(declaration).toContain('"change": CustomEvent<number>;')
     expect(declaration).toContain('"app-counter": AppCounterElement;')

@@ -4,11 +4,11 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { build as esbuildBuild } from "esbuild"
+import { build as esbuildBuild, context as esbuildContext } from "esbuild"
 import { rollup } from "rollup"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { naosPlugin } from "./index.js"
+import { naosPlugin, naosUnpluginFactory } from "./index.js"
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 const counterEntry = join(repoRoot, "examples", "counter", "src", "counter.wc.tsx")
@@ -248,6 +248,84 @@ describe("naosPlugin", () => {
       expect(developmentConstant(await readFile(outfile, "utf8"))).toBe("false")
     })
 
+    it("accepts any quoting of esbuild's NODE_ENV define", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-quote-"))
+      const outfile = join(outDir, "counter.js")
+
+      await esbuildBuild({
+        bundle: true,
+        define: { "process.env.NODE_ENV": "'production'" },
+        entryPoints: [counterEntry],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        outfile,
+        plugins: [naosPlugin.esbuild()],
+      })
+
+      expect(developmentConstant(await readFile(outfile, "utf8"))).toBe("false")
+    })
+
+    it("follows each esbuild build when one plugin instance serves several", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-shared-"))
+      vi.stubEnv("NODE_ENV", "production")
+      const plugin = naosPlugin.esbuild()
+      const common = {
+        bundle: true,
+        entryPoints: [counterEntry],
+        external: ["@naos-ui/*"],
+        format: "esm" as const,
+        plugins: [plugin],
+        write: false,
+      }
+      const production = await esbuildContext({
+        ...common,
+        minifyIdentifiers: true,
+        minifySyntax: true,
+        minifyWhitespace: true,
+      })
+      // Unminified esbuild builds define NODE_ENV as development, whatever
+      // the build script's own environment says.
+      const development = await esbuildContext(common)
+      try {
+        const [productionResult, developmentResult] = [
+          await production.rebuild(),
+          await development.rebuild(),
+        ]
+        expect(productionResult.outputFiles?.[0]?.text).toMatch(/\(\)\{return!1\}/)
+        expect(developmentConstant(developmentResult.outputFiles?.[0]?.text ?? "")).toBe("true")
+      } finally {
+        await production.dispose()
+        await development.dispose()
+      }
+    })
+
+    it("treats webpack's unset mode as production", async () => {
+      vi.stubEnv("NODE_ENV", "development")
+      const plugin = naosUnpluginFactory(undefined, { framework: "webpack" } as never)
+      const transform = (Array.isArray(plugin) ? plugin[0] : plugin)?.transform
+      const handler = typeof transform === "function" ? transform : transform?.handler
+      if (typeof handler !== "function") throw new Error("Expected transform hook")
+      const transformWithMode = async (mode: string | undefined) => {
+        const context = {
+          getNativeBuildContext: () => ({ compiler: { options: { mode } }, framework: "webpack" }),
+        }
+        const result = await handler.call(
+          context as never,
+          readFileSync(counterEntry, "utf8"),
+          counterEntry,
+        )
+        const code = result && typeof result === "object" ? result.code : undefined
+        if (typeof code !== "string") throw new Error("Expected transformed code")
+        return developmentConstant(code)
+      }
+
+      expect(await transformWithMode(undefined)).toBe("false")
+      expect(await transformWithMode("production")).toBe("false")
+      expect(await transformWithMode("development")).toBe("true")
+      // `none` leaves the decision to NODE_ENV.
+      expect(await transformWithMode("none")).toBe("true")
+    })
+
     it("reads NODE_ENV for Rollup", async () => {
       vi.stubEnv("NODE_ENV", "production")
       expect(developmentConstant(await rollupCode(counterEntry))).toBe("false")
@@ -311,6 +389,41 @@ export function Themed() {
       })
 
       expect(await readFile(outfile, "utf8")).toContain("--from-package: 1")
+    })
+
+    it("leaves CSS from an esbuild plugin namespace to that plugin", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-namespace-"))
+      await writeFiles(outDir, {
+        "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+        "src/themed.wc.tsx": themedComponent("colors/theme.css?inline"),
+      })
+      const outfile = join(outDir, "out.js")
+
+      await esbuildBuild({
+        bundle: true,
+        entryPoints: [join(outDir, "src", "themed.wc.tsx")],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        outfile,
+        plugins: [
+          naosPlugin.esbuild(),
+          {
+            name: "virtual-colors",
+            setup(build) {
+              build.onResolve({ filter: /^colors\/theme\.css(\?inline)?$/ }, () => ({
+                namespace: "colors",
+                path: "theme",
+              }))
+              build.onLoad({ filter: /.*/, namespace: "colors" }, () => ({
+                contents: `export default ${JSON.stringify(":host { --from-namespace: 1; }")}`,
+                loader: "js",
+              }))
+            },
+          },
+        ],
+      })
+
+      expect(await readFile(outfile, "utf8")).toContain("--from-namespace: 1")
     })
 
     it("resolves aliases through Rollup's resolver", async () => {

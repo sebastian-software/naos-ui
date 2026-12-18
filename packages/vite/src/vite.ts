@@ -236,10 +236,12 @@ async function resolveInlineStyles(
 }
 
 /**
- * Follows Vite's HMR propagation from the changed modules up through their
- * importers and reports whether it would re-execute a component module.
- * Propagation stops at modules that accept their own updates and at
- * importers that accept the changed dependency.
+ * Follows Vite's HMR propagation (`propagateUpdate`) from the changed modules
+ * up through their importers and reports whether it would re-execute a
+ * component module. Propagation stops at modules Vite hasn't analyzed yet,
+ * at modules that accept their own updates, at importers that accept the
+ * changed dependency, and where `acceptExports()` covers every binding the
+ * importer uses.
  */
 function updateReachesComponent(
   modules: readonly ModuleNode[],
@@ -257,13 +259,23 @@ function updateReachesComponent(
     if (id && isComponent(stripQuery(id)) && !hasAssetQuery(id)) {
       return true
     }
-    if (module.isSelfAccepting) {
+    if (module.isSelfAccepting || (module.id && module.isSelfAccepting === undefined)) {
       continue
     }
     for (const importer of module.importers) {
-      if (!importer.acceptedHmrDeps.has(module)) {
-        pending.push(importer)
+      if (importer.acceptedHmrDeps.has(module)) {
+        continue
       }
+      const acceptedExports = module.acceptedHmrExports
+      const usedBindings = module.id ? importer.importedBindings?.get(module.id) : undefined
+      if (
+        acceptedExports &&
+        usedBindings &&
+        [...usedBindings].every((b) => acceptedExports.has(b))
+      ) {
+        continue
+      }
+      pending.push(importer)
     }
   }
   return false

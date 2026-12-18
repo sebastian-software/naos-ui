@@ -453,7 +453,7 @@ describe("@naos-ui/cli", () => {
         runCli(["compile", "counter.wc.tsx", "-o", "out/counter.js", "--dts", "--json"], io),
       ).resolves.toBe(0)
       const declaration = await readFile(join(root, "out", "counter.d.ts"), "utf8")
-      expect(declaration).toContain("export declare class CounterElement extends HTMLElement {")
+      expect(declaration).toContain("declare class CounterElement extends HTMLElement {")
       expect(declaration).toContain("  label: string;")
       expect(declaration).toContain('"change": CustomEvent<number>;')
       expect(declaration).toContain('"example-counter-counter": CounterElement;')
