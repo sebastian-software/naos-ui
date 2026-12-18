@@ -10,7 +10,12 @@ import {
   type PlaygroundExample,
 } from "./examples"
 import { highlightGeneratedModule } from "./highlight"
-import { PlaygroundCompiler, type PlaygroundDiagnostic, mountPlaygroundModule } from "./compiler"
+import {
+  PlaygroundCompiler,
+  type PlaygroundDiagnostic,
+  type PlaygroundTransform,
+  mountPlaygroundModule,
+} from "./compiler"
 
 // Attach official Naos brand mark & favicon from Kerameikos.
 const brandMark = document.getElementById("brand-mark")
@@ -447,8 +452,20 @@ async function run() {
   window.clearTimeout(debounceTimer)
   const token = (runToken += 1)
 
-  const result = compiler.transform(editor.getValue(), `play${nextInstanceId}`)
+  let result: PlaygroundTransform
+  try {
+    result = compiler.transform(editor.getValue(), `play${nextInstanceId}`)
+  } catch (error) {
+    const message = `The compiler failed: ${error instanceof Error ? error.message : String(error)}`
+    renderDiagnostics(message, [])
+    previewError.hidden = true
+    statusChip.dataset.state = "unavailable"
+    statusChip.textContent = "Compiler error"
+    return
+  }
   nextInstanceId += 1
+  statusChip.dataset.state = "ready"
+  statusChip.textContent = "Compiler ready"
 
   if (!result.ok) {
     renderDiagnostics(result.message, result.diagnostics)
