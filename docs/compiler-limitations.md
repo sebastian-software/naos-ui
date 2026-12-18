@@ -101,6 +101,8 @@ The owned template IR supports:
 * PascalCase child components imported from direct `.wc` modules.
 * Default and named slots.
 * `part`, `class`, `data-*`, `aria-*`, and common DOM attributes.
+* Spread attributes such as `<a {...attrs()} />` on native elements. See
+  [Spread Attributes](#spread-attributes) for which keys they apply.
 * `ref` on static native elements. Identifier refs receive the generated element
   once at mount or hydration time. Static callback refs accept
   inline arrow expressions, for example `ref={(element) => useElement(element)}`.
@@ -167,6 +169,45 @@ Bindings such as `aria-selected={isSelected(row.id)}` and
 `data-state={isSelected(row.id) ? "selected" : "idle"}` are lowered to keyed
 dirty bindings. Updating `selected` reruns row bindings registered for only the
 previous and next keys, without rerunning the full keyed list reconciliation.
+
+### Spread Attributes
+
+A spread on a native element is applied by the runtime whenever its expression
+is re-evaluated. Keys that disappeared since the last application are removed. Spread objects often
+carry data from outside the component, such as server JSON or URL state, so
+the runtime filters keys before they reach the DOM:
+
+* A key of the form `onX` (an uppercase letter after `on`, such as `onClick`)
+  adds an event listener when its value is a function and is otherwise ignored.
+* Every other key that starts with `on` in any case, such as `onclick` or
+  `ONERROR`, is skipped, so a string never becomes an inline event handler.
+* `innerHTML`, `outerHTML`, `srcdoc`, `__proto__`, `constructor` and
+  `prototype` are skipped.
+* `style` accepts a string or an object of style properties.
+* `className` and `htmlFor` map to `class` and `for`.
+* Every other key is written as an attribute: `null`, `undefined` and `false`
+  remove it (`aria-*` keeps `false` as `"false"`), `true` writes an empty
+  attribute, and anything else is converted to a string.
+* On native elements, only live state that an attribute cannot reach is also
+  assigned as a property: `value`, `checked`, `selected`, `indeterminate`,
+  `muted`, `selectedIndex`, `valueAsNumber`, `valueAsDate`, `volume`,
+  `currentTime`, `playbackRate`, `defaultPlaybackRate`, `srcObject`,
+  `scrollTop` and `scrollLeft`. Removing `value` resets it to `""`, or to the
+  element's default value where `value` reflects (such as `<option>` or a
+  checkbox). Removing a boolean resets it to `false` and `srcObject` to
+  `null`; removing a number or `valueAsDate` keeps the current state.
+* On custom elements, a key that the element itself defines as an accessor or
+  field, such as a Naos prop, is assigned as a property with the raw value
+  instead of an attribute, so arrays and objects arrive intact. `null`,
+  `undefined` and removing the key restore a Naos prop's declared default (or
+  assign `undefined` on other custom elements). Inherited element properties
+  such as `title` or `id`, and methods such as `connectedCallback`, are never
+  assigned.
+
+Each kind of skipped key logs one console warning. Spreads do not check URL
+values: as with a braced `href={...}`, validate URLs from untrusted data before
+passing them. Only the spread object is filtered: attributes written directly
+in the JSX are compiler-known and keep their usual behavior.
 
 ## Dependency Detection Boundary
 
@@ -260,7 +301,8 @@ Currently unsupported:
   expression instead of a shared element variable.
 * Ref callback variables such as `ref={callbackRef}` on static elements.
 * Cleanup functions returned from static element refs.
-* Spread attributes.
+* Spread attributes on child components or control-flow elements such as
+  `<Show>` and `<Match>`.
 * Component composition that requires module graph analysis beyond direct `.wc`
   imports.
 * React hooks, Solid runtime signals, or framework lifecycle compatibility.

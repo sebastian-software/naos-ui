@@ -34,8 +34,8 @@ Check that:
 
 Naos intentionally accepts a narrow TSX subset. Common unsupported patterns are
 fragments, multiple root elements, unkeyed `.map()` children, block-bodied
-`.map()` callbacks, conditional JSX outside `<Show>`, spread attributes, rest
-props, and callback expression returns such as `() => <button />`.
+`.map()` callbacks, conditional JSX outside `<Show>`, spreads on components,
+rest props, and callback expression returns such as `() => <button />`.
 
 Use [Compiler limitations](compiler-limitations.md) as the source of truth for
 accepted and rejected syntax.

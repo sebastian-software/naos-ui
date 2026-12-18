@@ -111,8 +111,9 @@ export type KernelSpec = {
   /** Whether the compiler found a declarative shadow root before construction. */
   usesDeclarativeRoot?: boolean
   /**
-   * `false` when the compiler proved that the component cannot read `host().id`,
-   * so connecting skips the root-local order lookup. Absent means "derive the id".
+   * `false` when the compiler proved that the component cannot read `host().id`.
+   * The id is derived lazily on its first read, so this is only a hint that
+   * older compiler output still emits.
    */
   hostId?: boolean
   defaults?: Record<string, unknown>
@@ -502,7 +503,6 @@ export function connect(kernel: Kernel): void {
   // Connects and disconnects alternate, so an odd count means connected.
   const connection = ++kernel.connection
   if (!kernel.mounted && kernel.domPrepared !== false) {
-    if (kernel.spec.hostId !== false) ensureHostId(kernel)
     if (kernel.spec.props) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
@@ -750,7 +750,10 @@ export function hostApi(kernel: Kernel): () => {
   flushSync(): void
 } {
   return () => ({
-    id: kernel.hostId,
+    // Deriving the id scans the host's root, so it runs only when read.
+    get id() {
+      return hostId(kernel)
+    },
     element: kernel.element,
     root: kernel.root,
     props: kernel.props,
@@ -925,22 +928,216 @@ export function setStyleProp(
   return next
 }
 
-/** Applies a dynamic JSX spread and removes values that disappeared since its last update. */
+/**
+ * Applies a dynamic JSX spread and removes values that disappeared since its last update.
+ *
+ * Spread objects often carry data from outside the component (server JSON, URL
+ * state), so keys are filtered before they reach the DOM:
+ *
+ * - `onX` keys with an uppercase letter after `on` become event listeners when
+ *   their value is a function; any other key starting with `on` is skipped, so
+ *   a string never becomes an inline event handler attribute (`onclick`).
+ * - `innerHTML`, `outerHTML` and `srcdoc`, and the prototype keys `__proto__`,
+ *   `constructor` and `prototype`, are skipped.
+ * - Every other key is written as an attribute. On native elements, only live
+ *   state that an attribute cannot reach (see `spreadLiveProperties`) is also
+ *   assigned as a property. On custom elements, properties their own class
+ *   defines also receive the raw value.
+ *
+ * A skipped key logs one console warning per kind of key.
+ */
 export function applySpreadAttributes(
   target: StyleTarget,
   cache: SpreadAttributeCache,
   values: unknown,
 ): void {
-  const next = values ?? {}
-  const seen = new Set<string>()
-  for (const [name, value] of Object.entries(next)) {
-    seen.add(name)
-    applySpreadValue(target, cache, name, value)
-  }
+  const entries = Object.entries(values ?? {}).filter(([name]) => !isBlockedSpreadKey(name))
+  const seen = new Set(entries.map(([name]) => name))
+  // Remove stale keys first, so resetting one (`value`, `className`) cannot
+  // undo a related key (`valueAsDate`, `class`) applied by this spread.
   for (const name of Array.from(cache.names)) {
     if (!seen.has(name)) removeSpreadValue(target, cache, name)
   }
+  for (const [name, value] of entries) applySpreadValue(target, cache, name, value)
   cache.names = seen
+}
+
+// Assigning these through a spread would parse markup or replace an object's
+// prototype; the attribute forms are either inert or (`srcdoc`) markup sinks.
+const blockedSpreadKeys = new Set([
+  "innerhtml",
+  "outerhtml",
+  "srcdoc",
+  "__proto__",
+  "constructor",
+  "prototype",
+])
+
+// Live state of native elements that the matching attribute stops
+// controlling after user input or playback (`value`, `checked`, `selected`,
+// `muted`) or that has no attribute at all. Every other key on a native element
+// is attribute-only: assigning reflected properties such as `title` or `href`
+// would write `false` or `""` back into the attribute. The entry is the
+// property's type. Removing a key resets a string to `""`, a boolean to
+// `false` and an object to `null`, and leaves a number or a view of `value`
+// (`valueAsDate`) as it is, so it cannot clear a `value` set in the same spread.
+type SpreadLiveProperty = "string" | "boolean" | "number" | "object" | "view"
+const spreadLiveProperties: ReadonlyMap<string, SpreadLiveProperty> = new Map<
+  string,
+  SpreadLiveProperty
+>([
+  ["value", "string"],
+  ["checked", "boolean"],
+  ["selected", "boolean"],
+  ["indeterminate", "boolean"],
+  ["muted", "boolean"],
+  ["selectedIndex", "number"],
+  ["valueAsNumber", "number"],
+  ["valueAsDate", "view"],
+  ["volume", "number"],
+  ["currentTime", "number"],
+  ["playbackRate", "number"],
+  ["defaultPlaybackRate", "number"],
+  ["srcObject", "object"],
+  ["scrollTop", "number"],
+  ["scrollLeft", "number"],
+])
+
+const spreadWarnings = new Set<string>()
+
+function isBlockedSpreadKey(name: string): boolean {
+  if (/^on[A-Z]/.test(name)) return false
+  const lower = name.toLowerCase()
+  if (lower.startsWith("on")) {
+    warnBlockedSpreadKey(
+      "handler",
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never set inline event handler attributes; pass a function as an onX key such as onClick.`,
+    )
+    return true
+  }
+  if (blockedSpreadKeys.has(lower)) {
+    warnBlockedSpreadKey(
+      lower,
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never write innerHTML, outerHTML, srcdoc, __proto__, constructor or prototype.`,
+    )
+    return true
+  }
+  return false
+}
+
+function warnBlockedSpreadKey(kind: string, message: string): void {
+  if (spreadWarnings.has(kind)) return
+  spreadWarnings.add(kind)
+  console.warn(message)
+}
+
+/** Resets module-scoped spread warning state for isolated tests. */
+export function resetSpreadWarningsForTesting(): void {
+  spreadWarnings.clear()
+}
+
+/**
+ * Whether `name` is a property the custom element itself defines, such as a
+ * Naos prop: an own field, or a member of its class chain below `HTMLElement`
+ * (which also covers a prop named like an inherited one, such as `children`).
+ * Those receive the raw spread value, as rich props need; inherited element
+ * properties (`title`, `id`, `innerHTML`) stay attribute-only.
+ */
+function isCustomElementProperty(target: StyleTarget, name: string): boolean {
+  const member = customElementMember(target, name)
+  if (!member) return false
+  // Own fields and accessors (such as Naos props) qualify; methods on the class
+  // such as `connectedCallback` never take a spread value.
+  return member.own
+    ? member.descriptor.set !== undefined || member.descriptor.writable === true
+    : member.descriptor.set !== undefined ||
+        (member.descriptor.writable === true && typeof member.descriptor.value !== "function")
+}
+
+/** Finds `name` as an own field of a custom element or in its class chain below `HTMLElement`. */
+function customElementMember(
+  target: StyleTarget,
+  name: string,
+): { descriptor: PropertyDescriptor; own: boolean } | null {
+  if (!target.localName.includes("-")) return null
+  const own = Object.getOwnPropertyDescriptor(target, name)
+  if (own) return { descriptor: own, own: true }
+  const base = typeof HTMLElement === "undefined" ? null : HTMLElement.prototype
+  for (
+    let prototype: object | null = Object.getPrototypeOf(target) as object | null;
+    prototype && prototype !== base && prototype !== Object.prototype;
+    prototype = Object.getPrototypeOf(prototype) as object | null
+  ) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name)
+    if (descriptor) return { descriptor, own: false }
+  }
+  return null
+}
+
+/**
+ * Writes a custom element property from a spread. `null`, `undefined` and a
+ * removed key restore a Naos prop's declared default (a fresh copy of an array
+ * or plain object), or assign `undefined` on other custom elements.
+ */
+/**
+ * The kernel spec's defaults are shared by every instance, while each instance
+ * starts with its own `[]` or `{}`. Copy array and plain-object defaults so
+ * restoring one never shares it with another instance.
+ */
+function freshDefault(value: unknown): unknown {
+  if (Array.isArray(value)) return [...(value as unknown[])]
+  if (value !== null && typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value) as unknown
+    if (prototype === Object.prototype || prototype === null) return { ...value }
+  }
+  return value
+}
+
+function writeCustomElementProperty(target: StyleTarget, name: string, value: unknown): void {
+  let next = value
+  if (value == null) {
+    const spec = (target as KernelElement)[K]?.spec
+    next = freshDefault(spec?.defaults?.[spec.props?.[name]?.source ?? name])
+  }
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
+}
+
+function writeSpreadLiveProperty(
+  target: StyleTarget,
+  name: string,
+  value: unknown,
+  removed: boolean,
+): void {
+  const type = spreadLiveProperties.get(name)
+  // A custom element's own member of the same name (such as a `value()`
+  // method) is not the native live property.
+  if (!type || !(name in target) || customElementMember(target, name)) return
+  const empty = removed || value == null || value === false
+  if ((type === "number" && empty) || (type === "view" && removed)) return
+  const next =
+    type === "string"
+      ? empty
+        ? ""
+        : String(value)
+      : type === "boolean"
+        ? Boolean(value)
+        : type === "number"
+          ? Number(value)
+          : empty
+            ? null
+            : value
+  const attributeName = attributeNameFromSpreadKey(name)
+  const hadAttribute = target.hasAttribute(attributeName)
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
+  // Some `value` properties reflect (`<option>`, checkbox and hidden inputs):
+  // clearing them must not leave `value=""` in place of their fallback value.
+  if (type === "string" && empty && !hadAttribute && target.hasAttribute(attributeName)) {
+    target.removeAttribute(attributeName)
+  }
 }
 
 function applySpreadValue(
@@ -968,6 +1165,13 @@ function applySpreadValue(
     return
   }
 
+  // A custom element's own property takes the raw value; the element reflects
+  // it under its own attribute name if it wants to.
+  if (isCustomElementProperty(target, name)) {
+    writeCustomElementProperty(target, name, value)
+    return
+  }
+
   const attributeName = attributeNameFromSpreadKey(name)
   if (value == null || (value === false && !attributeName.startsWith("aria-"))) {
     target.removeAttribute(attributeName)
@@ -979,11 +1183,7 @@ function applySpreadValue(
         : String(value)
     target.setAttribute(attributeName, attributeValue)
   }
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = value == null ? "" : value
-    } catch {}
-  }
+  writeSpreadLiveProperty(target, name, value, false)
 }
 
 function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, name: string): void {
@@ -1000,13 +1200,12 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
     return
   }
 
-  const attributeName = attributeNameFromSpreadKey(name)
-  target.removeAttribute(attributeName)
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = false
-    } catch {}
+  if (isCustomElementProperty(target, name)) {
+    writeCustomElementProperty(target, name, undefined)
+    return
   }
+  target.removeAttribute(attributeNameFromSpreadKey(name))
+  writeSpreadLiveProperty(target, name, undefined, true)
 }
 
 function applySpreadStyles(target: StyleTarget, cache: StylePropertiesCache, styles: object): void {
@@ -1683,6 +1882,19 @@ export function reportError(kernel: Kernel, error: unknown): void {
   }, 0)
 }
 
+/**
+ * Returns the instance id: the host's own `id` attribute, otherwise its tag name
+ * and its position among same-tag elements in its root. The position is read
+ * on the first read while the host is connected and then kept, so
+ * server-rendered and hydrated instances agree. Until then only the `id`
+ * attribute is known.
+ */
+function hostId(kernel: Kernel): string {
+  // An odd connection count means connected; a detached host has no root order.
+  if (!kernel.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
+  return kernel.hostId || kernel.element.id
+}
+
 export function ensureHostId(kernel: Kernel): void {
   if (kernel.hostId) return
   if (kernel.element.id) {
@@ -1701,8 +1913,32 @@ export function ensureHostId(kernel: Kernel): void {
       }
     }
   }
-  kernel.hostId = `${element.localName}-${index < 0 ? 1 : index + 1}`
+  // Ids are read lazily, so hosts added or removed between two reads can make
+  // a position repeat. Skip ids another host still holds (one connected in
+  // this root, or a detached one that keeps its id and may come back) and ids
+  // an element in the root carries as its `id` attribute.
+  let issued = issuedHostIds.get(root)
+  if (!issued) {
+    issued = new Map()
+    issuedHostIds.set(root, issued)
+  }
+  let position = index < 0 ? 1 : index + 1
+  let id = `${element.localName}-${position}`
+  for (;;) {
+    const holder = issued.get(id)?.deref()
+    const free =
+      !holder || holder === element || (holder.isConnected && holder.getRootNode() !== root)
+    const named = (root as Partial<Pick<Document, "getElementById">>).getElementById?.(id)
+    if (free && (!named || named === element)) break
+    position += 1
+    id = `${element.localName}-${position}`
+  }
+  issued.set(id, new WeakRef(element))
+  kernel.hostId = id
 }
+
+/** Order-derived host ids handed out per root, so two hosts never share one. */
+const issuedHostIds = new WeakMap<Node, Map<string, WeakRef<HTMLElement>>>()
 
 function markKeyedSelectorsDirty(
   kernel: Kernel,

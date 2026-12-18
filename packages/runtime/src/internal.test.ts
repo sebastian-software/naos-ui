@@ -29,6 +29,7 @@ import {
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
+  resetSpreadWarningsForTesting,
   resolveTemplateHoles,
   runEffect,
   setAttr,
@@ -60,6 +61,10 @@ class FakeElement extends EventTarget {
     return this.attributes.get(name) ?? null
   }
 
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name)
+  }
+
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value)
   }
@@ -85,6 +90,52 @@ class FakeStyle {
 
 class FakeStyledElement extends FakeElement {
   style = new FakeStyle()
+}
+
+/** Reflects `title` and `href` like real elements; `value` and `checked` are live state. */
+class FakeFormElement extends FakeStyledElement {
+  override localName = "input"
+  value = ""
+  checked = false
+  innerHTML = ""
+
+  get title(): string {
+    return this.getAttribute("title") ?? ""
+  }
+
+  set title(value: string) {
+    this.setAttribute("title", String(value))
+  }
+
+  get href(): string {
+    return this.getAttribute("href") ?? ""
+  }
+
+  set href(value: string) {
+    this.setAttribute("href", String(value))
+  }
+}
+
+/** Reflects `value` like `<option>` and checkbox inputs do. */
+class FakeOptionElement extends FakeStyledElement {
+  override localName = "option"
+
+  get value(): string {
+    return this.getAttribute("value") ?? "Label"
+  }
+
+  set value(value: string) {
+    this.setAttribute("value", String(value))
+  }
+}
+
+function spreadCache() {
+  return {
+    names: new Set<string>(),
+    listeners: new Map<string, EventListener>(),
+    raw: false,
+    styles: new Set<string>(),
+  }
 }
 
 class FakeTemplateNode {
@@ -868,22 +919,127 @@ describe("shared runtime kernel", () => {
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
-  it("derives the host id on first connection unless the compiler proved it unread", () => {
-    const withId = kernel()
-    connect(withId)
-    expect(withId.hostId).toBe("x-kernel-1")
-    expect(hostApi(withId)().id).toBe("x-kernel-1")
-
+  it("derives the host id lazily on its first read", () => {
     const element = new FakeElement()
-    element.getRootNode = () => {
+    const getRootNode = vi.spyOn(element, "getRootNode")
+    const lazy = createKernel(element as unknown as HTMLElement, { shadow: false })
+    const host = hostApi(lazy)
+
+    // Before the first connection only the id attribute is known.
+    expect(host().id).toBe("")
+    connect(lazy)
+    // Connecting and reading other host fields never scan the root.
+    void host().signal
+    void host().element
+    expect(getRootNode).not.toHaveBeenCalled()
+    expect(lazy.hostId).toBe("")
+
+    expect(host().id).toBe("x-kernel-1")
+    expect(host().id).toBe("x-kernel-1")
+    expect(getRootNode).toHaveBeenCalledOnce()
+
+    // A detached host has no root order to read; the id stays open until the
+    // host is connected again.
+    disconnect(lazy)
+    const detached = createKernel(new FakeElement() as unknown as HTMLElement, { shadow: false })
+    connect(detached)
+    disconnect(detached)
+    expect(hostApi(detached)().id).toBe("")
+    expect(detached.hostId).toBe("")
+    connect(detached)
+    expect(hostApi(detached)().id).toBe("x-kernel-1")
+
+    const named = new FakeElement()
+    named.id = "own"
+    const withAttribute = createKernel(named as unknown as HTMLElement, { shadow: false })
+    expect(hostApi(withAttribute)().id).toBe("own")
+
+    const unread = new FakeElement()
+    unread.getRootNode = () => {
       throw new Error("the root-local order must not be read")
     }
-    const withoutId = createKernel(element as unknown as HTMLElement, {
+    const withoutId = createKernel(unread as unknown as HTMLElement, {
       shadow: false,
       hostId: false,
     })
     connect(withoutId)
     expect(withoutId.hostId).toBe("")
+  })
+
+  it("connects many hosts in one root without an order scan per host", () => {
+    const hosts = Array.from({ length: 50 }, () => new FakeElement())
+    let scans = 0
+    for (const host of hosts) {
+      host.getRootNode = () => {
+        scans += 1
+        return { querySelectorAll: () => hosts } as unknown as Node
+      }
+    }
+    const kernels = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of kernels) connect(instance)
+    expect(scans).toBe(0)
+    expect(hostApi(kernels[2]!)().id).toBe("x-kernel-3")
+    expect(scans).toBe(1)
+  })
+
+  it("never hands out an order-derived id that another host in the root holds", () => {
+    const hosts = Array.from({ length: 3 }, () => new FakeElement())
+    let present = [...hosts]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const [first, second, third] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of [first!, second!, third!]) connect(instance)
+
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+    // The first host leaves, so the third now sits at position 2.
+    present = present.filter((host) => host !== hosts[0])
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(first!)
+    expect(hostApi(third!)().id).toBe("x-kernel-3")
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+  })
+
+  it("skips an order-derived id that an element in the root carries as its id", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    const named = new FakeElement()
+    named.id = "x-kernel-2"
+    const root = {
+      querySelectorAll: () => [named, ...hosts],
+      getElementById: (id: string) => (id === named.id ? named : null),
+    } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const instance = createKernel(hosts[0] as unknown as HTMLElement, { shadow: false })
+    connect(instance)
+    expect(hostApi(instance)().id).toBe("x-kernel-3")
+  })
+
+  it("keeps a detached host's id reserved for when it reconnects", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    let present: FakeElement[] = [hosts[0]!]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    const [leaving, arriving] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+
+    // The first host is detached; another takes its position meanwhile.
+    present = [hosts[1]!]
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(leaving!)
+    hosts[1]!.getRootNode = () => root
+    connect(arriving!)
+    expect(hostApi(arriving!)().id).toBe("x-kernel-2")
+
+    present = [hosts[0]!, hosts[1]!]
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
   })
 
   it("shares the element's prop and state records with the kernel", () => {
@@ -1580,6 +1736,220 @@ describe("shared runtime kernel", () => {
       element.dispatchEvent(new Event(eventName))
       expect(listener).toHaveBeenCalledOnce()
     }
+  })
+
+  it("skips spread keys that would install handlers, parse markup or replace prototypes", () => {
+    resetSpreadWarningsForTesting()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    const element = new FakeFormElement()
+    const prototype = Object.getPrototypeOf(element) as object
+    const cache = spreadCache()
+    const listener = vi.fn()
+    const untrusted = JSON.parse(
+      `{
+        "onclick": "alert(1)",
+        "ONMOUSEOVER": "alert(2)",
+        "onerror": "alert(3)",
+        "innerHTML": "<img src=x onerror=alert(4)>",
+        "outerHTML": "<img>",
+        "srcdoc": "<script>alert(5)</script>",
+        "srcDoc": "<script>alert(6)</script>",
+        "__proto__": { "polluted": true },
+        "constructor": "x",
+        "prototype": "x",
+        "title": "kept"
+      }`,
+    ) as Record<string, unknown>
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {
+      ...untrusted,
+      onClick: listener,
+    })
+
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    expect(element.innerHTML).toBe("")
+    expect(Object.getPrototypeOf(element)).toBe(prototype)
+    expect((element as unknown as { polluted?: boolean }).polluted).toBeUndefined()
+    expect([...cache.names]).toEqual(["title", "onClick"])
+    element.dispatchEvent(new Event("click"))
+    expect(listener).toHaveBeenCalledOnce()
+    // One warning per kind of key, not per key or per update.
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('"onclick"')
+    applySpreadAttributes(element as unknown as HTMLElement, cache, untrusted)
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    warn.mockRestore()
+  })
+
+  it("removes spread attributes without writing reflected properties back", () => {
+    const anchor = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {
+      title: "Tip",
+      href: "/docs",
+      id: "link",
+    })
+    expect(anchor.getAttribute("title")).toBe("Tip")
+    expect(anchor.getAttribute("href")).toBe("/docs")
+    expect(anchor.getAttribute("id")).toBe("link")
+
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {})
+    expect(anchor.getAttribute("title")).toBeNull()
+    expect(anchor.getAttribute("href")).toBeNull()
+    expect(anchor.getAttribute("id")).toBeNull()
+    expect(anchor.id).toBe("")
+
+    // A null value removes the attribute instead of leaving an empty one.
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: "Tip" })
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: null })
+    expect(anchor.getAttribute("title")).toBeNull()
+  })
+
+  it("keeps live form state in sync with spread values and resets it on removal", () => {
+    const input = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: 42, checked: true })
+    expect(input.value).toBe("42")
+    expect(input.checked).toBe(true)
+    expect(input.getAttribute("value")).toBe("42")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: null, checked: false })
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "typed", checked: true })
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {})
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+    expect(input.getAttribute("value")).toBeNull()
+  })
+
+  it("lets a reflected value fall back to its default when a spread clears it", () => {
+    const option = new FakeOptionElement()
+    const cache = spreadCache()
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    expect(option.value).toBe("custom")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, {})
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: null })
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
+  })
+
+  it("passes raw values to properties a custom element's own class defines", () => {
+    class FakeMultiSelect extends FakeStyledElement {
+      override localName = "x-multi"
+      #value: unknown = "default"
+
+      get value(): unknown {
+        return this.#value
+      }
+
+      set value(value: unknown) {
+        this.#value = value ?? "default"
+      }
+    }
+    const element = new FakeMultiSelect()
+    const cache = spreadCache()
+    const selected = ["a", "b"]
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { value: selected })
+    expect(element.value).toBe(selected)
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+    expect(element.value).toBe("default")
+    expect(element.getAttribute("value")).toBeNull()
+  })
+
+  it("assigns known live media and input properties", () => {
+    class FakeVideoElement extends FakeStyledElement {
+      override localName = "video"
+      volume = 1
+      srcObject: unknown = null
+    }
+    const video = new FakeVideoElement()
+    const cache = spreadCache()
+    const stream = {}
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {
+      volume: 0.25,
+      srcObject: stream,
+    })
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBe(stream)
+
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {})
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBeNull()
+  })
+
+  it("does not let a removed valueAsDate clear a value set in the same spread", () => {
+    class FakeDateInput extends FakeStyledElement {
+      override localName = "input"
+      value = ""
+
+      get valueAsDate(): Date | null {
+        return this.value ? new Date(this.value) : null
+      }
+
+      set valueAsDate(date: Date | null) {
+        this.value = date ? date.toISOString().slice(0, 10) : ""
+      }
+    }
+    const input = new FakeDateInput()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2025-01-02"),
+    })
+    expect(input.value).toBe("2025-01-02")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "2026-03-04" })
+    expect(input.value).toBe("2026-03-04")
+
+    // The reverse switch: removing `value` must not clear the new date.
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2027-05-06"),
+    })
+    expect(input.value).toBe("2027-05-06")
+  })
+
+  it("removes stale keys before applying their replacements", () => {
+    const element = new FakeStyledElement()
+    const cache = spreadCache()
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { className: "a" })
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { class: "b" })
+    expect(element.getAttribute("class")).toBe("b")
+  })
+
+  it("keeps custom element methods and treats own fields alike for every value", () => {
+    class FakeWidget extends FakeStyledElement {
+      override localName = "x-widget"
+      renderItem: unknown = null
+
+      value(): string {
+        return "method"
+      }
+    }
+    const widget = new FakeWidget()
+    const cache = spreadCache()
+    const first = () => "first"
+    const second = () => "second"
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {
+      value: "x",
+      renderItem: first,
+    })
+    expect(widget.value()).toBe("method")
+    expect(widget.renderItem).toBe(first)
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, { renderItem: second })
+    expect(widget.renderItem).toBe(second)
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {})
+    expect(widget.renderItem).toBeUndefined()
+    expect(widget.value()).toBe("method")
   })
 
   it("reports errors through both the component event and platform reporter", () => {
