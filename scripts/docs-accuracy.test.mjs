@@ -4,7 +4,11 @@ import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
-import { foundationPackageNames, outwardPackageNames } from "./dependency-layers.mjs"
+import {
+  classifyPackageName,
+  foundationPackageNames,
+  outwardPackageNames,
+} from "./dependency-layers.mjs"
 import { javaScriptPackages } from "./release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
@@ -72,14 +76,36 @@ test("every diagnostic code the compiler emits has a catalog row", () => {
 test("README package list and layer diagram match the release set", () => {
   const packages = sectionBetween(read("README.md"), "## Packages", "## Architecture")
 
-  // Each package needs its own row in the list: an indented package name
-  // followed by whitespace, so `@naos-ui/compiler-wasm` does not count as
-  // `@naos-ui/compiler`.
-  const listedPackages = new Set(
-    [...packages.matchAll(/^ {2}(\S+) +\S/gm)].map(([, packageName]) => packageName),
+  // The package list is the first code block: unindented group headings, each
+  // followed by indented `name  description` rows. Matching whole names keeps
+  // `@naos-ui/compiler-wasm` from counting as `@naos-ui/compiler`.
+  const groupLayers = new Map([
+    ["Foundations", "foundation"],
+    ["Optional layers and adapters", "outward"],
+  ])
+  const list = packages.slice(
+    packages.indexOf("```"),
+    packages.indexOf("Applications and examples"),
   )
+  const listedLayers = new Map()
+  let currentLayer
+  for (const line of list.split("\n")) {
+    if (groupLayers.has(line)) {
+      currentLayer = groupLayers.get(line)
+      continue
+    }
+    const row = line.match(/^ {2}(\S+) +\S/)
+    if (row) {
+      listedLayers.set(row[1], currentLayer)
+    }
+  }
   for (const { name } of javaScriptPackages) {
-    assert.ok(listedPackages.has(name), `README Packages section is missing a row for ${name}`)
+    assert.ok(listedLayers.has(name), `README Packages section is missing a row for ${name}`)
+    assert.equal(
+      listedLayers.get(name),
+      classifyPackageName(name),
+      `README lists ${name} under the wrong layer`,
+    )
   }
 
   const diagram = packages.slice(packages.indexOf("Applications and examples"))
@@ -101,7 +127,10 @@ test("README package list and layer diagram match the release set", () => {
 test("docs site package reference lists every published JavaScript package", () => {
   const reference = read("sites/docs/app/routes/reference/packages.mdx")
 
+  const firstCells = new Set(
+    [...reference.matchAll(/^\| `([^`]+)` \|/gm)].map(([, packageName]) => packageName),
+  )
   for (const { name } of javaScriptPackages) {
-    assert.ok(reference.includes(`| \`${name}\` |`), `packages.mdx is missing ${name}`)
+    assert.ok(firstCells.has(name), `packages.mdx is missing a row for ${name}`)
   }
 })
