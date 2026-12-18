@@ -100,6 +100,27 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(payload.diagnostics[0]?.code).toBe("NAOS_UNSUPPORTED_CONDITIONAL_JSX")
   })
 
+  it("keeps compiling after input that traps the WebAssembly instance", () => {
+    // Deep enough to overflow the wasm stack. Whether it traps or is rejected
+    // up front, the failure uses the diagnostics contract, and the next call
+    // still works instead of failing with "memory access out of bounds".
+    const depth = 1000
+    const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+    let thrown: unknown = null
+    try {
+      transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
+    } catch (error) {
+      thrown = error
+    }
+    expect(thrown).toBeInstanceOf(Error)
+    expect((thrown as Error).message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
+
+    expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
+      "wasm-counter",
+    )
+    expect(getNativeInfo().coreVersion).toMatch(/^\d+\.\d+\.\d+/)
+  })
+
   it("prerenders Declarative Shadow DOM host HTML", () => {
     const result = renderDeclarativeShadowDom({
       ...baseRequest,

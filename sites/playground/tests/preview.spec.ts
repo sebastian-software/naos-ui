@@ -79,3 +79,141 @@ test("opens a linked example, switches studio tabs and themes, and recovers afte
   await expect(preview.getByRole("button", { name: /Count/ })).toContainText("1")
   await expect(page.locator("#diagnostics")).toBeHidden()
 })
+
+test("shares and keeps edited code, and marks a stale preview after a failed build", async ({
+  browser,
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text: string) => {
+          ;(window as unknown as { copied: string }).copied = text
+        },
+      },
+    })
+  })
+  await page.goto("/playground/?example=counter")
+  const preview = page.locator("#preview")
+  await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
+
+  const edited = "export function Shared() {\n  return <p>Edited in the playground</p>\n}\n"
+  await page.locator(".cm-content").fill(edited)
+  await expect(preview.getByText("Edited in the playground")).toBeVisible()
+
+  // The copied link carries the edit and reproduces it in a fresh browser.
+  await page.getByRole("button", { name: "Copy link" }).click()
+  await expect(page.getByRole("button", { name: "Copied with your edits" })).toBeVisible()
+  const link = await page.evaluate(() => (window as unknown as { copied: string }).copied)
+  expect(link).toContain("example=counter")
+  expect(link).toContain("#code=")
+  const other = await browser.newContext()
+  const recipient = await other.newPage()
+  await recipient.goto(link)
+  // Shared code is someone else's code: it waits for an explicit Run.
+  await expect(recipient.locator("#shared-note")).toBeVisible()
+  await expect(recipient.locator(".cm-content")).toContainText("Edited in the playground")
+  await expect(recipient.locator("#preview")).toBeEmpty()
+  // Editing it is not consent either: no debounced run.
+  await recipient.locator(".cm-content").press("End")
+  await recipient.keyboard.type(" ")
+  await recipient.waitForTimeout(800)
+  await expect(recipient.locator("#preview")).toBeEmpty()
+  await expect(recipient.locator("#shared-note")).toBeVisible()
+  await recipient.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(recipient.locator("#preview").getByText("Edited in the playground")).toBeVisible()
+  await expect(recipient.locator("#shared-note")).toBeHidden()
+  // Run saved the edited code as a draft and dropped the hash. Following the
+  // link again in the same tab only changes the hash; the page reloads and
+  // asks before the link's code replaces that draft.
+  const prompts: string[] = []
+  recipient.once("dialog", (dialog) => {
+    prompts.push(dialog.message())
+    void dialog.accept()
+  })
+  await recipient.evaluate((hash) => {
+    location.hash = hash
+  }, new URL(link).hash)
+  await expect.poll(() => prompts.length).toBe(1)
+  await expect(recipient.locator("#shared-note")).toBeVisible()
+  // Reset while gated runs the trusted original, and Undo cannot bring the
+  // shared code back past the gate.
+  recipient.once("dialog", (dialog) => void dialog.accept())
+  await recipient.getByRole("button", { name: "Reset", exact: true }).click()
+  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
+  await recipient.locator(".cm-content").focus()
+  await recipient.keyboard.press("ControlOrMeta+z")
+  await recipient.waitForTimeout(800)
+  await expect(recipient.locator(".cm-content")).not.toContainText("Edited in the playground")
+  await expect(recipient.locator("#preview").getByRole("button", { name: /Count/ })).toBeVisible()
+  await other.close()
+
+  // A reload, or a trip to another example and back, keeps the draft.
+  await page.reload()
+  await expect(preview.getByText("Edited in the playground")).toBeVisible()
+  await page.locator('[data-example-id="feedback"]').click()
+  await expect(preview.getByRole("button", { name: "Advance" })).toBeVisible()
+  // Undo must not bring back the previous example's code.
+  await page.locator(".cm-content").focus()
+  await page.keyboard.press("ControlOrMeta+z")
+  await expect(page.locator(".cm-content")).not.toContainText("Edited in the playground")
+  await page.locator('[data-example-id="counter"]').click()
+  await expect(preview.getByText("Edited in the playground")).toBeVisible()
+
+  // A failed build marks the source and dims the last good preview.
+  // Conditional JSX is rejected with a source location (parse errors carry none).
+  await page
+    .locator(".cm-content")
+    .fill(
+      "export function Shared({ flag = false }) {\n  return <p>{flag ? <b>yes</b> : <i>no</i>}</p>\n}\n",
+    )
+  await page.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(page.locator("#diagnostics")).toBeVisible()
+  await expect(preview).toHaveAttribute("data-stale", "true")
+  await expect(page.locator("#stale-note")).toBeVisible()
+  await expect(page.locator(".cm-lintRange-error").first()).toBeVisible()
+  await page.locator(".diagnostic-location").first().click()
+  await expect(page.locator(".cm-editor")).toHaveClass(/cm-focused/)
+
+  // Reset asks first, then restores the original and clears the draft.
+  const dialogs: string[] = []
+  page.once("dialog", (dialog) => {
+    dialogs.push(dialog.message())
+    void dialog.dismiss()
+  })
+  await page.getByRole("button", { name: "Reset", exact: true }).click()
+  await expect.poll(() => dialogs.length).toBe(1)
+  await expect(page.locator(".cm-content")).toContainText("flag ?")
+  page.once("dialog", (dialog) => void dialog.accept())
+  await page.getByRole("button", { name: "Reset", exact: true }).click()
+  await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
+  await expect(preview).not.toHaveAttribute("data-stale", "true")
+  await page.reload()
+  await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
+})
+
+test("recovers when deeply nested input traps the compiler", async ({ page }) => {
+  const errors: string[] = []
+  page.on("pageerror", (error) => errors.push(error.message))
+  await page.goto("/playground/?example=counter")
+  const preview = page.locator("#preview")
+  await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
+
+  const depth = 1000
+  await page
+    .locator(".cm-content")
+    .fill(
+      `export function Deep() {\n  return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)}\n}\n`,
+    )
+  await page.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(page.locator("#diagnostics")).toBeVisible()
+  await expect(page.locator("#status-chip")).toHaveText("Compiler ready")
+
+  await page
+    .locator(".cm-content")
+    .fill("export function Recovered() {\n  return <p>Compiles again</p>\n}\n")
+  await page.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(preview.getByText("Compiles again")).toBeVisible()
+  await expect(page.locator("#diagnostics")).toBeHidden()
+  expect(errors).toEqual([])
+})

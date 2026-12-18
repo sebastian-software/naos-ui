@@ -38,11 +38,17 @@ type TransformResponse = {
   result?: { code: string; tag_name: string }
 }
 
-export class PlaygroundCompiler {
-  readonly #exports: WasmExports
+function instantiate(module: WebAssembly.Module): WasmExports {
+  return new WebAssembly.Instance(module, {}).exports as WasmExports
+}
 
-  private constructor(exports: WasmExports) {
-    this.#exports = exports
+export class PlaygroundCompiler {
+  readonly #module: WebAssembly.Module
+  #exports: WasmExports
+
+  private constructor(module: WebAssembly.Module) {
+    this.#module = module
+    this.#exports = instantiate(module)
   }
 
   static async load(wasmUrl: string): Promise<PlaygroundCompiler> {
@@ -50,19 +56,44 @@ export class PlaygroundCompiler {
     if (!response.ok) {
       throw new Error(`Compiler module unavailable (HTTP ${response.status}).`)
     }
-    const fallback = response.clone()
-    let instance: WebAssembly.Instance
-    try {
-      // Streaming compiles while bytes are still in flight.
-      instance = (await WebAssembly.instantiateStreaming(response, {})).instance
-    } catch {
-      // Some static hosts serve .wasm without the application/wasm MIME type.
-      instance = (await WebAssembly.instantiate(await fallback.arrayBuffer(), {})).instance
-    }
-    return new PlaygroundCompiler(instance.exports as WasmExports)
+    return PlaygroundCompiler.fromResponse(response)
   }
 
+  static async fromResponse(response: Response): Promise<PlaygroundCompiler> {
+    const fallback = response.clone()
+    let module: WebAssembly.Module
+    try {
+      // Streaming compiles while bytes are still in flight.
+      module = await WebAssembly.compileStreaming(response)
+    } catch {
+      // Some static hosts serve .wasm without the application/wasm MIME type.
+      module = await WebAssembly.compile(await fallback.arrayBuffer())
+    }
+    return new PlaygroundCompiler(module)
+  }
+
+  // A trap (stack overflow on deeply nested input, panic) unwinds out of the
+  // instance without resetting its shadow stack pointer or allocator, so every
+  // later call on it fails. Replace the instance and report the trap as a
+  // diagnostic; the next edit compiles on a fresh instance.
   transform(source: string, tagPrefix: string): PlaygroundTransform {
+    try {
+      return this.#transform(source, tagPrefix)
+    } catch (error) {
+      if (!(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) {
+        throw error
+      }
+      this.#exports = instantiate(this.#module)
+      const message = `The compiler trapped (${error.message}). The input may be nested too deeply; the compiler was restarted.`
+      return {
+        ok: false,
+        message,
+        diagnostics: [{ code: "NAOS_WASM_TRAP", severity: "error", message }],
+      }
+    }
+  }
+
+  #transform(source: string, tagPrefix: string): PlaygroundTransform {
     const { memory, naos_alloc, naos_free, naos_transform } = this.#exports
     const request = new TextEncoder().encode(
       JSON.stringify({
@@ -74,25 +105,20 @@ export class PlaygroundCompiler {
       }),
     )
 
+    // No try/finally around the frees: they only fail after a trap, and then
+    // transform() discards the whole instance anyway.
     const requestPtr = naos_alloc(request.length)
     // 4 bytes: wasm32 usize is 32-bit; matches the getUint32 read below.
     const outLenPtr = naos_alloc(4)
-    let responseText: string
-    try {
-      new Uint8Array(memory.buffer, requestPtr, request.length).set(request)
-      const responsePtr = naos_transform(requestPtr, request.length, outLenPtr)
-      const responseLen = new DataView(memory.buffer).getUint32(outLenPtr, true)
-      try {
-        responseText = new TextDecoder().decode(
-          new Uint8Array(memory.buffer, responsePtr, responseLen),
-        )
-      } finally {
-        naos_free(responsePtr, responseLen)
-      }
-    } finally {
-      naos_free(requestPtr, request.length)
-      naos_free(outLenPtr, 4)
-    }
+    new Uint8Array(memory.buffer, requestPtr, request.length).set(request)
+    const responsePtr = naos_transform(requestPtr, request.length, outLenPtr)
+    const responseLen = new DataView(memory.buffer).getUint32(outLenPtr, true)
+    const responseText = new TextDecoder().decode(
+      new Uint8Array(memory.buffer, responsePtr, responseLen),
+    )
+    naos_free(responsePtr, responseLen)
+    naos_free(requestPtr, request.length)
+    naos_free(outLenPtr, 4)
 
     const response = JSON.parse(responseText) as TransformResponse
     if (response.ok && response.result) {
