@@ -218,7 +218,6 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     "<math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>",
     "<math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>",
     "<table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>",
-    "<math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>",
     "<select><template><textarea>{label}</textarea></template></select>",
   ])("keeps the value as text in %s", (markup) => {
     const { content } = shadowContent(renderProbe(markup, "<b>hello</b><option>x</option>"))
@@ -232,6 +231,10 @@ export function Probe({ label = "" }: { label?: string } = {}) {
   it.each([
     "<select><template><math><template><div /></template></math><style>{label}</style></template></select>",
     "<select><template><col /><style>{label}</style></template></select>",
+    // HTML breakout tags make the parser leave the SVG (and a <math> inside it).
+    "<math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>",
+    "<svg><div><select><desc><style>{label}</style></desc></select></div></svg>",
+    "<svg><math><div /></math><select><desc><style>{label}</style></desc></select></svg>",
   ])("rejects %s", (markup) => {
     expect(() => renderProbe(markup, "<option>x</option>")).toThrow()
   })
