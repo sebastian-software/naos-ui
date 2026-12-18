@@ -6,8 +6,8 @@ import {
   updateRelayIssueStatus,
   type IssueStatus,
   type RelayIssue,
-} from "./relay-store"
-import { setXrayLatency, setXraySimulateError } from "./xray-store"
+} from "./relay-store.ts"
+import { setXrayLatency, setXraySimulateError } from "./xray-store.ts"
 
 function visibleIssue(id: string): RelayIssue | undefined {
   const snapshot = relayIssuesResource.snapshot()
