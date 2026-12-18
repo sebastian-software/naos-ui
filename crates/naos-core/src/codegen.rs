@@ -7085,17 +7085,19 @@ fn is_svg_root(tag_name: &str) -> bool {
 /// Inside a `<template>`, a `<col>` switches the parser to the "in column
 /// group" insertion mode, which drops every later start tag other than
 /// `<col>` and `<template>`: a dropped `<style>` would leave its raw text to
-/// be parsed as markup.
+/// be parsed as markup. PascalCase tags are components that render as custom
+/// elements, never as native `<col>` or `<template>`.
 fn validate_template_column_children(element: &TemplateElement) -> CompilerResult<()> {
     let mut after_column = false;
     for child in &element.children {
         let allowed = match child {
             TemplateChild::Element(child) => {
-                let is_column = child.tag_name.eq_ignore_ascii_case("col");
+                let is_native = !is_pascal_case_identifier(&child.tag_name);
+                let is_column = is_native && child.tag_name.eq_ignore_ascii_case("col");
                 if is_column {
                     after_column = true;
                 }
-                is_column || child.tag_name.eq_ignore_ascii_case("template")
+                is_column || (is_native && child.tag_name.eq_ignore_ascii_case("template"))
             }
             TemplateChild::Text(text) => jsx_text_literal(text).is_none_or(|text| {
                 text.chars()

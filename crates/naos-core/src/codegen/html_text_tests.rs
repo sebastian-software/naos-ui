@@ -668,7 +668,10 @@ fn template_content_after_a_column_should_be_rejected() {
     for markup in [
         "<select><template><col /><style>{label}</style></template></select>",
         "<div><template><col />{label}</template></div>",
-        "<div><template><COL /><span /></template></div>",
+        "<div><template><cOL /><span /></template></div>",
+        // A <Template> component renders as a custom element, which the
+        // column-group mode drops like any other start tag.
+        "<div><template><col /><Template><style>{label}</style></Template></template></div>",
     ] {
         let source = format!(
             r#"
@@ -700,4 +703,20 @@ fn template_content_after_a_column_should_be_rejected() {
     "#;
     let html = render(source, Some(r#"{"label":"p > b {}"}"#)).template_html;
     assert!(html.contains(">p > b {}</style>"), "{html}");
+
+    // A <Col> component is a custom element, not a column.
+    let source = r#"
+        export function A() {
+          return (
+            <div>
+              <template>
+                <Col />
+                <span>Details</span>
+              </template>
+            </div>
+          );
+        }
+    "#;
+    let html = render(source, None).template_html;
+    assert!(html.contains(">Details</span>"), "{html}");
 }
