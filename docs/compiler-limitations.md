@@ -199,11 +199,18 @@ the runtime filters keys before they reach the DOM:
 * Every other key is written as an attribute: `null`, `undefined` and `false`
   remove it (`aria-*` keeps `false` as `"false"`), `true` writes an empty
   attribute, and anything else is converted to a string.
-* Only live state that an attribute cannot reach, `value`, `checked`,
-  `selected`, `indeterminate`, `muted` and `selectedIndex`, is also assigned as
-  a property. Removing `value` resets it to `""`, or to the element's default
-  value where `value` reflects (such as `<option>` or a checkbox). Removing a
-  boolean resets it to `false`; removing `selectedIndex` keeps the selection.
+* On native elements, only live state that an attribute cannot reach is also
+  assigned as a property: `value`, `checked`, `selected`, `indeterminate`,
+  `muted`, `selectedIndex`, `valueAsNumber`, `valueAsDate`, `volume`,
+  `currentTime`, `playbackRate`, `defaultPlaybackRate`, `srcObject`,
+  `scrollTop` and `scrollLeft`. Removing `value` resets it to `""`, or to the
+  element's default value where `value` reflects (such as `<option>` or a
+  checkbox). Removing a boolean resets it to `false` and an object to `null`;
+  removing a number keeps the current state.
+* On custom elements, a key that the element's own class defines as a
+  property, such as a Naos prop, also receives the raw value, so arrays and
+  objects arrive intact. Removing the key assigns `undefined`. Built-in
+  properties such as `title` or `id` stay attribute-only.
 
 Each kind of skipped key logs one console warning. Spreads do not check URL
 values: as with a braced `href={...}`, validate URLs from untrusted data before

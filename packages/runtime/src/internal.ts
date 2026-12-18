@@ -939,9 +939,10 @@ export function setStyleProp(
  *   a string never becomes an inline event handler attribute (`onclick`).
  * - `innerHTML`, `outerHTML` and `srcdoc`, and the prototype keys `__proto__`,
  *   `constructor` and `prototype`, are skipped.
- * - Every other key is written as an attribute. Only live state that an
- *   attribute cannot reach (`value`, `checked`, `selected`, `indeterminate`,
- *   `muted`, `selectedIndex`) is also assigned as a property.
+ * - Every other key is written as an attribute. On native elements, only live
+ *   state that an attribute cannot reach (see `spreadLiveProperties`) is also
+ *   assigned as a property. On custom elements, properties their own class
+ *   defines also receive the raw value.
  *
  * A skipped key logs one console warning per kind of key.
  */
@@ -974,21 +975,34 @@ const blockedSpreadKeys = new Set([
   "prototype",
 ])
 
-// Live state that the matching attribute stops controlling after user input
-// (`value`, `checked`, `selected`, `muted`) or that has no attribute
-// (`indeterminate`, `selectedIndex`). Every other spread key is attribute-only:
-// assigning reflected properties such as `title` or `href` would write `false`
-// or `""` back into the attribute. The entry is the property's type; removing
-// a key resets a string to `""` and a boolean to `false` and leaves a number
-// (`selectedIndex`) as it is.
-const spreadLiveProperties: ReadonlyMap<string, "string" | "boolean" | "number"> = new Map([
+// Live state of native elements that the matching attribute stops
+// controlling after user input or playback (`value`, `checked`, `selected`,
+// `muted`) or that has no attribute at all. Every other key on a native element
+// is attribute-only: assigning reflected properties such as `title` or `href`
+// would write `false` or `""` back into the attribute. The entry is the
+// property's type. Removing a key resets a string to `""`, a boolean to
+// `false` and an object to `null`, and leaves a number as it is.
+type SpreadLiveProperty = "string" | "boolean" | "number" | "object"
+const spreadLiveProperties: ReadonlyMap<string, SpreadLiveProperty> = new Map<
+  string,
+  SpreadLiveProperty
+>([
   ["value", "string"],
   ["checked", "boolean"],
   ["selected", "boolean"],
   ["indeterminate", "boolean"],
   ["muted", "boolean"],
   ["selectedIndex", "number"],
-] as const)
+  ["valueAsNumber", "number"],
+  ["valueAsDate", "object"],
+  ["volume", "number"],
+  ["currentTime", "number"],
+  ["playbackRate", "number"],
+  ["defaultPlaybackRate", "number"],
+  ["srcObject", "object"],
+  ["scrollTop", "number"],
+  ["scrollLeft", "number"],
+])
 
 const spreadWarnings = new Set<string>()
 
@@ -1023,6 +1037,19 @@ export function resetSpreadWarningsForTesting(): void {
   spreadWarnings.clear()
 }
 
+/**
+ * Whether `name` is a property the custom element's own class defines, such as
+ * a Naos prop. Those receive the raw spread value, as rich props need; built-in
+ * element properties (`title`, `id`, `innerHTML`) stay attribute-only.
+ */
+function isCustomElementProperty(target: StyleTarget, name: string): boolean {
+  return (
+    target.localName.includes("-") &&
+    name in target &&
+    !(typeof HTMLElement !== "undefined" && name in HTMLElement.prototype)
+  )
+}
+
 function writeSpreadLiveProperty(
   target: StyleTarget,
   name: string,
@@ -1040,7 +1067,11 @@ function writeSpreadLiveProperty(
         : String(value)
       : type === "boolean"
         ? Boolean(value)
-        : Number(value)
+        : type === "number"
+          ? Number(value)
+          : empty
+            ? null
+            : value
   const attributeName = attributeNameFromSpreadKey(name)
   const hadAttribute = target.hasAttribute(attributeName)
   try {
@@ -1089,6 +1120,12 @@ function applySpreadValue(
         : String(value)
     target.setAttribute(attributeName, attributeValue)
   }
+  if (isCustomElementProperty(target, name)) {
+    try {
+      ;(target as unknown as Record<string, unknown>)[name] = value
+    } catch {}
+    return
+  }
   writeSpreadLiveProperty(target, name, value, false)
 }
 
@@ -1106,6 +1143,15 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
     return
   }
 
+  if (isCustomElementProperty(target, name)) {
+    // `undefined` lets a Naos prop fall back to its default; removing the
+    // attribute afterwards also clears a value the prop reflected.
+    try {
+      ;(target as unknown as Record<string, unknown>)[name] = undefined
+    } catch {}
+    target.removeAttribute(attributeNameFromSpreadKey(name))
+    return
+  }
   target.removeAttribute(attributeNameFromSpreadKey(name))
   writeSpreadLiveProperty(target, name, undefined, true)
 }
@@ -1815,8 +1861,27 @@ export function ensureHostId(kernel: Kernel): void {
       }
     }
   }
-  kernel.hostId = `${element.localName}-${index < 0 ? 1 : index + 1}`
+  // Ids are read lazily, so hosts added or removed between two reads can make
+  // a position repeat. Skip ids another host in the same root still holds.
+  let issued = issuedHostIds.get(root)
+  if (!issued) {
+    issued = new Map()
+    issuedHostIds.set(root, issued)
+  }
+  let position = index < 0 ? 1 : index + 1
+  let id = `${element.localName}-${position}`
+  for (;;) {
+    const holder = issued.get(id)?.deref()
+    if (!holder || holder === element || holder.getRootNode() !== root) break
+    position += 1
+    id = `${element.localName}-${position}`
+  }
+  issued.set(id, new WeakRef(element))
+  kernel.hostId = id
 }
+
+/** Order-derived host ids handed out per root, so two hosts never share one. */
+const issuedHostIds = new WeakMap<Node, Map<string, WeakRef<HTMLElement>>>()
 
 function markKeyedSelectorsDirty(
   kernel: Kernel,

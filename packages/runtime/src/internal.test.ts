@@ -94,6 +94,7 @@ class FakeStyledElement extends FakeElement {
 
 /** Reflects `title` and `href` like real elements; `value` and `checked` are live state. */
 class FakeFormElement extends FakeStyledElement {
+  override localName = "input"
   value = ""
   checked = false
   innerHTML = ""
@@ -117,6 +118,8 @@ class FakeFormElement extends FakeStyledElement {
 
 /** Reflects `value` like `<option>` and checkbox inputs do. */
 class FakeOptionElement extends FakeStyledElement {
+  override localName = "option"
+
   get value(): string {
     return this.getAttribute("value") ?? "Label"
   }
@@ -981,6 +984,25 @@ describe("shared runtime kernel", () => {
     expect(scans).toBe(1)
   })
 
+  it("never hands out an order-derived id that another host in the root holds", () => {
+    const hosts = Array.from({ length: 3 }, () => new FakeElement())
+    let present = [...hosts]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const [first, second, third] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of [first!, second!, third!]) connect(instance)
+
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+    // The first host leaves, so the third now sits at position 2.
+    present = present.filter((host) => host !== hosts[0])
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(first!)
+    expect(hostApi(third!)().id).toBe("x-kernel-3")
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+  })
+
   it("shares the element's prop and state records with the kernel", () => {
     const props = { label: "a" }
     const state = { count: 1 }
@@ -1778,6 +1800,51 @@ describe("shared runtime kernel", () => {
     applySpreadAttributes(option as unknown as HTMLElement, cache, { value: null })
     expect(option.getAttribute("value")).toBeNull()
     expect(option.value).toBe("Label")
+  })
+
+  it("passes raw values to properties a custom element's own class defines", () => {
+    class FakeMultiSelect extends FakeStyledElement {
+      override localName = "x-multi"
+      #value: unknown = "default"
+
+      get value(): unknown {
+        return this.#value
+      }
+
+      set value(value: unknown) {
+        this.#value = value ?? "default"
+      }
+    }
+    const element = new FakeMultiSelect()
+    const cache = spreadCache()
+    const selected = ["a", "b"]
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { value: selected })
+    expect(element.value).toBe(selected)
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+    expect(element.value).toBe("default")
+    expect(element.getAttribute("value")).toBeNull()
+  })
+
+  it("assigns known live media and input properties", () => {
+    class FakeVideoElement extends FakeStyledElement {
+      override localName = "video"
+      volume = 1
+      srcObject: unknown = null
+    }
+    const video = new FakeVideoElement()
+    const cache = spreadCache()
+    const stream = {}
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {
+      volume: 0.25,
+      srcObject: stream,
+    })
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBe(stream)
+
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {})
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBeNull()
   })
 
   it("reports errors through both the component event and platform reporter", () => {
