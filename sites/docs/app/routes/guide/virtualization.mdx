@@ -76,7 +76,7 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
-| `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever `{ start, end, count }` changes. |
+| `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
 
 The options object must be a static object literal. `size` and `estimate` are
 mutually exclusive, and `virtual` cannot be combined with `motion="flip"`.
@@ -173,6 +173,11 @@ export function EventFeed() {
 }
 ```
 
+`end` is the end of the mounted window, overscan included. When
+`count - end <= 12` triggers the next page, up to 12 rows plus the overscan
+buffer are still below the viewport, so tune the threshold together with
+`overscan`.
+
 For bidirectional feeds (such as chat history), call `feed.loadPrevious()`
 from `onRangeChange` when `start` falls below a threshold and
 `snapshot.hasPrevious` is `true`. Prepended rows currently shift the visible
@@ -217,6 +222,11 @@ hovering and arrow-key navigation stay fast and preserve your DOM nodes.
 Combine `paginatedResource()` with `<naos-combobox filter={false}>` to drive
 server-filtered, cursor-paged autocomplete without coupling the primitive to
 `@naos-ui/data`:
+
+The primitive's `virtual.size` works like `<For virtual>`'s `size`: options must
+render at exactly that height. Set `--naos-combobox-option-height` to match,
+for example `naos-combobox { --naos-combobox-option-height: 40px; }` for the
+`size: 40` used below.
 
 As in the feed example, the resource cache lives in a separate `.ts` module.
 `@naos-ui/primitives` doesn't export a type for option items, so the module
