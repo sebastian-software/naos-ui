@@ -259,12 +259,16 @@ const initialSourceReady = readSharedSource(startUrl).then((shared) => {
   if (shared === null || activeExample !== initialExample) return
   const current = editor.getValue()
   const localWork = current !== bootSource ? current : loadDraft(initialExample.id)
+  // Edits typed while the link decoded may not be saved (storage blocked).
+  const unsaved = localWork !== null && localWork !== loadDraft(initialExample.id)
   if (
     localWork !== null &&
     localWork !== shared &&
     !confirm(
       `This link comes with its own code for "${initialExample.label}". ` +
-        "Open it instead of your own version? Your version stays saved until you run the shared code.",
+        (unsaved
+          ? "Open it instead of your unsaved edits? They will be discarded."
+          : "Open it instead of your saved draft? Your draft stays saved until you run the shared code."),
     )
   ) {
     dropSharedSource()
