@@ -61,6 +61,10 @@ class FakeElement extends EventTarget {
     return this.attributes.get(name) ?? null
   }
 
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name)
+  }
+
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value)
   }
@@ -108,6 +112,17 @@ class FakeFormElement extends FakeStyledElement {
 
   set href(value: string) {
     this.setAttribute("href", String(value))
+  }
+}
+
+/** Reflects `value` like `<option>` and checkbox inputs do. */
+class FakeOptionElement extends FakeStyledElement {
+  get value(): string {
+    return this.getAttribute("value") ?? "Label"
+  }
+
+  set value(value: string) {
+    this.setAttribute("value", String(value))
   }
 }
 
@@ -919,6 +934,17 @@ describe("shared runtime kernel", () => {
     expect(host().id).toBe("x-kernel-1")
     expect(host().id).toBe("x-kernel-1")
     expect(getRootNode).toHaveBeenCalledOnce()
+
+    // A detached host has no root order to read; the id stays open until the
+    // host is connected again.
+    disconnect(lazy)
+    const detached = createKernel(new FakeElement() as unknown as HTMLElement, { shadow: false })
+    connect(detached)
+    disconnect(detached)
+    expect(hostApi(detached)().id).toBe("")
+    expect(detached.hostId).toBe("")
+    connect(detached)
+    expect(hostApi(detached)().id).toBe("x-kernel-1")
 
     const named = new FakeElement()
     named.id = "own"
@@ -1736,6 +1762,22 @@ describe("shared runtime kernel", () => {
     expect(input.value).toBe("")
     expect(input.checked).toBe(false)
     expect(input.getAttribute("value")).toBeNull()
+  })
+
+  it("lets a reflected value fall back to its default when a spread clears it", () => {
+    const option = new FakeOptionElement()
+    const cache = spreadCache()
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    expect(option.value).toBe("custom")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, {})
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: null })
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
   })
 
   it("reports errors through both the component event and platform reporter", () => {

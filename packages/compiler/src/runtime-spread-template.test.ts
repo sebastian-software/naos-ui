@@ -23,12 +23,30 @@ import { state } from "@naos-ui/core"
 export function SpreadLink() {
   const attrs = state<Record<string, unknown>>({ title: "Tip", href: "/docs", id: "docs" })
   const field = state<Record<string, unknown>>({ value: "typed", placeholder: "Name" })
+  const box = state<Record<string, unknown>>({ value: "yes", checked: true })
+  const option = state<Record<string, unknown>>({ value: "custom" })
+  const select = state<Record<string, unknown>>({ selectedIndex: 1 })
 
   return (
     <div>
       <a class="link" {...attrs()}>link</a>
       <input class="field" {...field()} />
-      <button class="clear" onClick={() => { attrs.set({}); field.set({}) }}>clear</button>
+      <input class="box" type="checkbox" {...box()} />
+      <select class="pick" {...select()}>
+        <option class="first" {...option()}>Label</option>
+        <option>Second</option>
+      </select>
+      <button
+        class="clear"
+        onClick={() => {
+          attrs.set({})
+          field.set({})
+          box.set({})
+          option.set({})
+        }}
+      >
+        clear
+      </button>
       <button
         class="inject"
         onClick={() => attrs.set(JSON.parse(document.body.dataset.payload ?? "{}"))}
@@ -134,8 +152,22 @@ describe("dynamic spreads on the shared runtime", () => {
     expect(link.getAttribute("href")).toBe("/docs")
     expect(link.id).toBe("docs")
     expect(field.value).toBe("typed")
+    const box = view.root.querySelector<HTMLInputElement>(".box")!
+    const first = view.root.querySelector<HTMLOptionElement>(".first")!
+    const pick = view.root.querySelector<HTMLSelectElement>(".pick")!
+    expect(box.checked).toBe(true)
+    expect(box.value).toBe("yes")
+    expect(first.value).toBe("custom")
+    // Live state without an attribute still reaches the element.
+    expect(pick.selectedIndex).toBe(1)
 
     await view.click(".clear")
+    expect(box.checked).toBe(false)
+    // Reflected `value` properties fall back to their defaults, not to "".
+    expect(box.hasAttribute("value")).toBe(false)
+    expect(box.value).toBe("on")
+    expect(first.hasAttribute("value")).toBe(false)
+    expect(first.value).toBe("Label")
     expect(link.hasAttribute("title")).toBe(false)
     expect(link.hasAttribute("href")).toBe(false)
     expect(link.hasAttribute("id")).toBe(false)
@@ -145,12 +177,11 @@ describe("dynamic spreads on the shared runtime", () => {
 
   it("never turns untrusted spread keys into handlers, markup or prototypes", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
-    document.body.dataset.payload = JSON.stringify({
-      onclick: "window.__naosSpreadXss = true",
-      innerHTML: "<img class=injected src=x>",
-      __proto__: { polluted: true },
-      title: "kept",
-    })
+    // Literal JSON: an object literal's `__proto__` would set its prototype
+    // instead of creating the key.
+    document.body.dataset.payload =
+      '{"onclick":"window.__naosSpreadXss = true","innerHTML":"<img class=injected src=x>",' +
+      '"__proto__":{"polluted":true},"title":"kept"}'
     const view = await mount(spreadTag)
     const link = view.root.querySelector<HTMLAnchorElement>(".link")!
     const prototype = Object.getPrototypeOf(link) as object
@@ -161,6 +192,7 @@ describe("dynamic spreads on the shared runtime", () => {
     expect(link.querySelector(".injected")).toBeNull()
     expect(link.textContent).toBe("link")
     expect(Object.getPrototypeOf(link)).toBe(prototype)
+    expect((link as unknown as { polluted?: boolean }).polluted).toBeUndefined()
     link.click()
     expect((window as unknown as { __naosSpreadXss?: boolean }).__naosSpreadXss).toBeUndefined()
     expect(warn).toHaveBeenCalled()
