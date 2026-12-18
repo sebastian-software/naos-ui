@@ -97,8 +97,9 @@ Fetch resources:
   overlaps a mutation never overwrites the optimistic or mutated data: while
   the mutation is pending, the fetch result becomes what a failed optimistic
   mutation rolls back to, and once a mutation committed, an older fetch result
-  is dropped. A mutation result is only dropped when a later mutation started
-  or the key was deleted in the meantime.
+  is dropped. A mutation result is dropped when a later mutation already
+  committed or the key was deleted in the meantime; while a later optimistic
+  mutation is still pending, the result becomes what that one rolls back to.
 
 ## Component Lifecycle Binding
 
@@ -179,8 +180,8 @@ const table = pagedWindowResource(
 Pass `{ start, end }` from `<For virtual={{ onRangeChange }}>` or
 `<naos-data-grid>` into `table.setRange({ start, end })`. In-flight pages
 outside the active window + prefetch band are aborted immediately via
-`AbortSignal`, memory stays bounded by an LRU page cache that protects active
-visible pages, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
+`AbortSignal`, memory stays bounded by an LRU page cache that protects the
+active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
 resolve items or `{ kind: "placeholder", index }` without allocating a dense
 `totalCount`-length array.
 

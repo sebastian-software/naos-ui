@@ -154,9 +154,10 @@ type CacheEntry<Data, Error> = {
   /** Bumped by `delete()`, so mutations started before it never write. */
   epoch: number
   pendingMutations: number
-  /** Clock value of the latest mutation start and of the latest commit. */
-  lastMutationStart: number
+  /** Clock value of the latest commit. */
   lastCommit: number
+  /** Start clock value of the most recently started mutation that committed. */
+  newestCommitted: number
 }
 
 type InflightFetch<Data> = {
@@ -167,8 +168,6 @@ type InflightFetch<Data> = {
   startedAt: number
   /** Still running after a newer fetch took over the key. */
   superseded: boolean
-  /** The older, still running fetch this one took over from. */
-  replaced?: InflightFetch<unknown>
   settled: boolean
 }
 
@@ -188,6 +187,8 @@ export class NaosResourceCache {
   readonly #entries = new Map<string, CacheEntry<unknown, unknown>>()
   readonly #restored = new Set<string>()
   readonly #fetches = new Map<string, InflightFetch<unknown>>()
+  // Replaced fetches that still run for their own holders, per key.
+  readonly #superseded = new Map<string, Set<InflightFetch<unknown>>>()
   readonly #subscriptions = new Map<string, ActiveSubscription>()
   readonly #optimistic = new Map<string, OptimisticMutation[]>()
   readonly #keepAlive: number
@@ -278,11 +279,10 @@ export class NaosResourceCache {
   delete(key: string): void {
     this.#restored.delete(key)
     this.#optimistic.delete(key)
-    // Older fetches the current one took over from still run for their own
-    // holders; deleting the key ends them too.
-    for (let older = this.#fetches.get(key)?.replaced; older; older = older.replaced) {
-      if (!older.settled) older.controller.abort()
-    }
+    // Replaced fetches still run for their own holders; deleting the key ends
+    // them too.
+    for (const older of this.#superseded.get(key) ?? []) older.controller.abort()
+    this.#superseded.delete(key)
     this.#abortFetch(key)
     this.#abortSubscription(key)
 
@@ -292,7 +292,9 @@ export class NaosResourceCache {
     }
 
     this.#cancelEviction(entry)
+    // Mutations started before the delete no longer count for this entry.
     entry.epoch += 1
+    entry.pendingMutations = 0
     if (entry.listeners.size === 0 && entry.retains === 0) {
       this.#entries.delete(key)
       return
@@ -306,6 +308,7 @@ export class NaosResourceCache {
     const keys = new Set([
       ...this.#entries.keys(),
       ...this.#fetches.keys(),
+      ...this.#superseded.keys(),
       ...this.#subscriptions.keys(),
     ])
     for (const key of keys) {
@@ -326,14 +329,26 @@ export class NaosResourceCache {
     const rollbackOnError = options.rollbackOnError ?? true
     let mutation: OptimisticMutation | undefined
     let mutationStarted = false
-    let committed = false
     // Fetches overlapping this mutation can't overwrite what it writes; see
-    // startFetch(). A later mutation or a delete() supersedes this one.
+    // startFetch(). A newer mutation or a delete() supersedes this one.
+    const wasIdle = this.#entries.get(key)?.evictionTimer !== undefined
     const entry = this.#entry(key)
     const epoch = entry.epoch
     const sequence = ++this.#clock
-    entry.lastMutationStart = sequence
     entry.pendingMutations += 1
+    let finished = false
+    // Ends this mutation's claim on the entry before anything it writes
+    // notifies listeners, so a listener that revalidates sees the commit.
+    const finish = (committed: boolean): void => {
+      if (finished) return
+      finished = true
+      if (this.#entries.get(key) !== entry || entry.epoch !== epoch) return
+      entry.pendingMutations -= 1
+      if (committed) {
+        entry.lastCommit = ++this.#clock
+        entry.newestCommitted = Math.max(entry.newestCommitted, sequence)
+      }
+    }
 
     try {
       if (options.optimisticData !== undefined) {
@@ -356,11 +371,16 @@ export class NaosResourceCache {
       const result = await pending
       // Deleted or evicted meanwhile: never resurrect the entry.
       if (this.#entries.get(key) !== entry || entry.epoch !== epoch) return result
-      committed = true
-      if (entry.lastMutationStart !== sequence) {
-        // A later mutation started. It owns the shown data; if it is still
-        // pending, this result becomes what it rolls back to.
-        const later = this.#optimistic.get(key)?.find((other) => other.sequence > sequence)
+      // A later mutation that committed already wrote a newer result, and a
+      // later optimistic one still pending owns the shown data: this result
+      // becomes what that one rolls back to. Later mutations that rolled back
+      // don't count.
+      const newerCommitted = entry.newestCommitted > sequence
+      const later = newerCommitted
+        ? undefined
+        : this.#optimistic.get(key)?.find((other) => other.sequence > sequence)
+      if (newerCommitted || later) {
+        finish(true)
         if (later && options.populateCache !== false) {
           const prior = stateData(later.previous as NaosResourceState<Data>)
           const data =
@@ -372,6 +392,7 @@ export class NaosResourceCache {
         if (mutation) this.#settleOptimistic(key, mutation, false)
         return result
       }
+      finish(true)
       if (options.populateCache !== false) {
         const latest = stateData(this.snapshot<Data>(key))
         const data =
@@ -391,15 +412,14 @@ export class NaosResourceCache {
           typeof rollbackOnError === "function" ? rollbackOnError(error) : rollbackOnError
       } finally {
         // An optimistic value left in place counts as committed.
-        committed = mutation !== undefined && !shouldRollback
+        finish(mutation !== undefined && !shouldRollback)
         if (mutation) this.#settleOptimistic(key, mutation, shouldRollback)
       }
       throw error
     } finally {
-      if (this.#entries.get(key) === entry) {
-        entry.pendingMutations -= 1
-        if (committed && entry.epoch === epoch) entry.lastCommit = ++this.#clock
-      }
+      finish(false)
+      // Using the key cancelled a pending eviction; put it back.
+      if (wasIdle) this.#scheduleEviction(key)
     }
   }
 
@@ -467,14 +487,17 @@ export class NaosResourceCache {
     }
     if (existing) {
       existing.superseded = true
-      record.replaced = existing
+      const superseded = this.#superseded.get(key) ?? new Set()
+      superseded.add(existing)
+      this.#superseded.set(key, superseded)
     }
     this.#fetches.set(key, record)
 
     // Publish the fetching state before invoking the fetcher, so synchronous
     // cache writes made by the fetcher itself are not overwritten.
+    // `null` is data too: only a missing value falls back to initialData.
     const previousData = stateData(previous)
-    const initialData = previousData ?? options.initialData
+    const initialData = previousData !== undefined ? previousData : options.initialData
     if (initialData !== undefined) {
       this.#write<Data, Error>(key, {
         data: initialData,
@@ -530,7 +553,7 @@ export class NaosResourceCache {
       })
       .finally(() => {
         record.settled = true
-        record.replaced = undefined
+        this.#forgetSuperseded(key, record)
         if (this.#fetches.get(key) === record) {
           this.#fetches.delete(key)
         }
@@ -651,8 +674,8 @@ export class NaosResourceCache {
       entry = {
         epoch: 0,
         lastCommit: 0,
-        lastMutationStart: 0,
         listeners: new Set(),
+        newestCommitted: 0,
         pendingMutations: 0,
         retains: 0,
         state: { status: "pending" },
@@ -677,7 +700,10 @@ export class NaosResourceCache {
     } else if (record.superseded && !record.settled) {
       // Replaced while still running: abort it once its last holder leaves.
       record.references -= 1
-      if (record.references === 0) record.controller.abort()
+      if (record.references === 0) {
+        record.controller.abort()
+        this.#forgetSuperseded(key, record)
+      }
     }
     this.#scheduleEviction(key)
   }
@@ -711,16 +737,22 @@ export class NaosResourceCache {
   // Drops the in-flight marker from the shown state and from the state a
   // pending optimistic mutation would roll back to.
   #clearFetching(key: string): void {
-    const oldest = this.#optimistic.get(key)?.[0]
-    if (oldest?.previous.fetching) {
-      const { fetching: _fetching, ...rest } = oldest.previous
-      oldest.previous = rest as NaosResourceState<unknown, unknown>
+    for (const mutation of this.#optimistic.get(key) ?? []) {
+      if (mutation.previous.fetching) {
+        const { fetching: _fetching, ...rest } = mutation.previous
+        mutation.previous = rest as NaosResourceState<unknown, unknown>
+      }
     }
     const entry = this.#entries.get(key)
     if (entry?.state.fetching) {
       const { fetching: _fetching, ...rest } = entry.state
       this.#write(key, rest as NaosResourceState<unknown, unknown>)
     }
+  }
+
+  #forgetSuperseded(key: string, record: InflightFetch<unknown>): void {
+    const superseded = this.#superseded.get(key)
+    if (superseded?.delete(record) && superseded.size === 0) this.#superseded.delete(key)
   }
 
   #committedSince(key: string, startedAt: number): boolean {
@@ -1145,6 +1177,13 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     }
 
     const record = value as Record<string, unknown>
+    if (
+      Object.getOwnPropertySymbols(record).some((symbol) =>
+        Object.prototype.propertyIsEnumerable.call(record, symbol),
+      )
+    ) {
+      throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
+    }
     return `{${Object.keys(record)
       .sort()
       .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`)

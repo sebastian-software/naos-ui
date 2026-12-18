@@ -45,7 +45,10 @@ export type NaosPagedWindowResourceOptions = {
   readonly pageSize?: number
   /** Extra pages prefetched on each side of the active range. Defaults to `1`. */
   readonly prefetchPages?: number
-  /** Maximum number of pages retained in the LRU cache. Defaults to `20`. */
+  /**
+   * Maximum number of pages retained in the LRU cache. Pages in the active
+   * window and its prefetch band are never evicted. Defaults to `20`.
+   */
   readonly maxCachedPages?: number
   /** Optional debounce delay (ms) before firing new page fetches after `setRange()`. Defaults to `0`. */
   readonly debounce?: number
@@ -439,13 +442,20 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         if (totalChanged) {
           totalCount = nextTotal!
           range = clampRange(requestedRange, totalCount)
-          for (const cachedPage of Array.from(pages.keys())) {
+          for (const [cachedPage, page] of Array.from(pages.entries())) {
+            const allowed = pageLimit(cachedPage)
             if (cachedPage * pageSize >= totalCount) {
               pages.delete(cachedPage)
+            } else if (page.limit > allowed) {
+              // Rows past the new count are gone: if the count grows again,
+              // this page is short and loads the new rows.
+              pages.set(cachedPage, { items: page.items, limit: allowed })
             }
           }
           for (const failedPage of Array.from(failedPages.keys())) {
-            if (pageLimit(failedPage) === 0) failedPages.delete(failedPage)
+            const page = pages.get(failedPage)
+            const complete = page !== undefined && page.limit >= pageLimit(failedPage)
+            if (pageLimit(failedPage) === 0 || complete) failedPages.delete(failedPage)
           }
         }
 
@@ -456,8 +466,10 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
           pages.delete(pageIndex)
           pages.set(pageIndex, { items: result.items.slice(), limit: stored })
         }
-        const { visMin, visMax } = computeBands()
-        evictOverflow(visMin, visMax)
+        // Protect the whole band: evicting a prefetched page as it arrives
+        // would make every count change fetch it again.
+        const { bandMin, bandMax } = computeBands()
+        evictOverflow(bandMin, bandMax)
         status = "success"
         refreshStatus()
         emit()

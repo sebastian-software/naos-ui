@@ -386,6 +386,62 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("keeps a prefetched page while the count keeps growing", async () => {
+    let calls = 0
+    const resource = pagedWindowResource(
+      "growing-live",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls += 1
+        return {
+          items: makePage(pageIndex, 10, offset + limit),
+          totalCount: 25 + Math.min(calls, 30),
+        }
+      },
+      { totalCount: 25, pageSize: 10, prefetchPages: 1, maxCachedPages: 1 },
+    )
+    await resource.refetch()
+    expect(calls).toBe(2)
+    resource.dispose()
+  })
+
+  it("reloads rows past a count that shrank and grew again", async () => {
+    let serverTotal = 20
+    let version = 0
+    const calls: Array<[number, number]> = []
+    const resource = pagedWindowResource(
+      "shrink-grow-cached",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls.push([pageIndex, limit])
+        const count = Math.max(0, Math.min(serverTotal, offset + limit) - offset)
+        return {
+          items: Array.from({ length: count }, (_, i) => ({
+            id: offset + i,
+            label: `v${version} #${offset + i}`,
+          })),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 20, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    serverTotal = 15
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    serverTotal = 20
+    version = 1
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(calls.at(-1)).toEqual([1, 10])
+    expect(resource.snapshot().rowAt(19)).toEqual({
+      kind: "item",
+      index: 19,
+      item: { id: 19, label: "v1 #19" },
+    })
+    resource.dispose()
+  })
+
   it("waits in refetch() for pages a listener requested during discovery", async () => {
     const resource = pagedWindowResource(
       "discovery-listener",
@@ -510,6 +566,34 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     })
     releasePageZero()
     await done
+    expect(resource.snapshot()).toMatchObject({ status: "success", failedPages: [] })
+    resource.dispose()
+  })
+
+  it("clears a failure once the count makes its cached page complete again", async () => {
+    let serverTotal = 15
+    const resource = pagedWindowResource(
+      "fail-then-shrink",
+      async (_key, { pageIndex, offset, limit }) => {
+        if (pageIndex === 1 && limit === 10) throw new Error("boom")
+        return {
+          items: makePage(pageIndex, 10, Math.min(serverTotal, offset + limit)),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 15, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 20 } },
+    )
+    resource.subscribe(() => {})
+    await flushMicrotasks()
+    serverTotal = 20
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    await flushMicrotasks()
+    expect(resource.snapshot().failedPages).toEqual([1])
+    serverTotal = 15
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    await flushMicrotasks()
     expect(resource.snapshot()).toMatchObject({ status: "success", failedPages: [] })
     resource.dispose()
   })
