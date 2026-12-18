@@ -50,7 +50,8 @@ export function syncNaosTabsItems({
 
   const observer = new MutationObserver(() => onRequestUpdate())
   observer.observe(host, {
-    attributeFilter: ["disabled", "value"],
+    // `id` too: an author id set later must update the IDREFs (#303).
+    attributeFilter: ["disabled", "id", "value"],
     attributes: true,
     childList: true,
     subtree: true,
@@ -152,13 +153,21 @@ function linkTabsAndPanels(items: TabItem[], panels: NaosTabPanelElement[]) {
   }
   for (const [value, element] of tabsByValue) {
     const panel = panelsByValue.get(value)
-    if (!element.id) element.id = primitiveId("tab")
-    if (panel && !panel.id) panel.id = primitiveId("tab-panel")
+    if (!element.id) element.id = uniqueId(element, "tab")
+    if (panel && !panel.id) panel.id = uniqueId(panel, "tab-panel")
     setStringAttribute(element, "aria-controls", panel?.id ?? null)
   }
   for (const [value, panel] of panelsByValue) {
     setStringAttribute(panel, "aria-labelledby", tabsByValue.get(value)?.id ?? null)
   }
+}
+
+/** A generated id that no element in `element`'s tree already uses. */
+function uniqueId(element: HTMLElement, name: string) {
+  const scope = element.getRootNode() as Document | ShadowRoot
+  let id = primitiveId(name)
+  while (scope.getElementById?.(id)) id = primitiveId(name)
+  return id
 }
 
 function panelValue(panel: NaosTabPanelElement) {

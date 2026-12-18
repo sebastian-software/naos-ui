@@ -68,7 +68,8 @@ export function NaosRatingGroup({
       get: () => current(),
       set(next) {
         const parsed = Number(next)
-        const nextValue = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, count) : 0
+        const max = host<NaosRatingGroupProps>().props.count ?? 5
+        const nextValue = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, max) : 0
         if (nextValue === current()) return
         current.set(nextValue)
         scripted.set(true)
@@ -77,6 +78,8 @@ export function NaosRatingGroup({
         } finally {
           scripted.set(false)
         }
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
       },
     })
     controller.set(

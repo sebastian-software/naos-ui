@@ -59,7 +59,9 @@ export function NaosDialog({
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)
         const native = host().root.querySelector("dialog")
-        if (nextOpen) showNativeDialog(native, alert || modal)
+        // Read the props now: they can change after the first connection.
+        const { alert: isAlert, modal: isModal } = host<NaosDialogProps>().props
+        if (nextOpen) showNativeDialog(native, Boolean(isAlert || isModal))
         else native?.close()
       },
     })

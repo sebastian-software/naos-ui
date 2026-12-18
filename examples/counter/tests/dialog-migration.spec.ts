@@ -170,7 +170,9 @@ test("modal dialog keeps the page behind it from scrolling", async ({ page }) =>
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
 })
 
-test("modal dialog inside a shadow root still locks page scroll (#300)", async ({ page }) => {
+test("modal dialogs inside a shadow root lock page scroll until the last closes (#300)", async ({
+  page,
+}) => {
   await page.goto("/")
   await page.emulateMedia({ reducedMotion: "reduce" })
   await page.evaluate(() => {
@@ -183,6 +185,7 @@ test("modal dialog inside a shadow root still locks page scroll (#300)", async (
   })
   const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
   const dialog = page.locator("#shadow-dialog")
+  const other = page.locator("#other-dialog")
   await dialog.locator("[part~='trigger']").click()
   await expect(dialog.locator("[part~='content']")).toBeVisible()
   expect(await overflow()).toBe("hidden")
@@ -190,9 +193,18 @@ test("modal dialog inside a shadow root still locks page scroll (#300)", async (
   await page.mouse.wheel(0, 600)
   await page.waitForTimeout(200)
   expect(await page.evaluate(() => scrollY)).toBe(0)
+
+  // A second open dialog holds the lock after the first one is removed.
+  await other.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = true
+  })
+  await expect(other.locator("[part~='content']")).toBeVisible()
+  await dialog.evaluate((element) => element.remove())
+  expect(await overflow()).toBe("hidden")
   await page.keyboard.press("Escape")
-  await expect(dialog.locator("[part~='content']")).toBeHidden()
-  expect(await overflow()).not.toBe("hidden")
+  await expect(other.locator("[part~='content']")).toBeHidden()
+  await expect.poll(overflow).not.toBe("hidden")
+  await page.mouse.move(12, 12)
   await page.mouse.wheel(0, 600)
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
 })
@@ -232,6 +244,15 @@ test("dialog .open follows the dialog and opens or closes it on writes (#301)", 
   await expect
     .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
     .not.toBe("hidden")
+
+  // A prop change after connecting applies to the next .open write.
+  await dialog.evaluate((element) => {
+    const host = element as HTMLElement & { modal: boolean; open: boolean }
+    host.modal = false
+    host.open = true
+  })
+  await expect(content).toBeVisible()
+  expect(await dialog.locator("dialog").evaluate((native) => native.matches(":modal"))).toBe(false)
 })
 
 test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
