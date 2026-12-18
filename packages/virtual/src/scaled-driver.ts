@@ -13,6 +13,8 @@ const DEFAULT_OVERSCAN = 5
 const DEFAULT_MAX_SCROLL_SIZE = 10_000_000
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
+/** Scaled scroll steps up to this many viewports move 1:1; larger ones (scrollbar drags) map by ratio. */
+const SCALED_STEP_VIEWPORTS = 2
 
 function prefersReducedMotion(): boolean {
   if (typeof globalThis.matchMedia !== "function") return false
@@ -66,9 +68,15 @@ export function scaledContainerDriver(
   // the DOM, while the "end" for `anchor: "end"` is the end of the list.
   const isRoot = events !== scroller
 
-  const getScroll = (): number => (horizontal ? scroller.scrollLeft : scroller.scrollTop) || 0
-  const setScroll = (px: number): void => {
-    if (horizontal) scroller.scrollLeft = px
+  // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
+  // here always grow from the inline start.
+  let rtl = false
+  const getScroll = (): number =>
+    (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
+  const setScroll = (px: number, behavior?: ScrollBehavior): void => {
+    if (behavior && typeof scroller.scrollTo === "function") {
+      scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
+    } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
   }
 
@@ -83,6 +91,22 @@ export function scaledContainerDriver(
   let pinnedToEnd = anchor === "end"
   let pendingScroll: number | null = null
   let scrollOverride: number | null = null
+  // Scaled mode keeps its own logical position instead of deriving it from the
+  // DOM ratio on every read: small scroll steps move it 1:1, large jumps move
+  // it by the mapped distance, the DOM edges snap to the list edges, and
+  // programmatic scrolls set it exactly. `anchorDom` is the DOM content scroll
+  // it was last synced at.
+  let logicalPos = 0
+  let anchorDom = Number.NaN
+  // A smooth `scrollToIndex` in flight: frames between `fromDom` and `dom`
+  // interpolate between the logical start and the exact target.
+  let smoothTarget: { fromDom: number; fromLogical: number; dom: number; logical: number } | null =
+    null
+  // Whether the last sync was scaled, and whether the reader was inside the
+  // list's DOM range then: when scaling ends without a length change (a
+  // measured batch shrank the list), the DOM still sits at the scaled spot.
+  let syncedScaled = false
+  let syncedInList = false
   let destroyed = Boolean(signal?.aborted)
 
   function isVirtualDisabled(): boolean {
@@ -108,31 +132,154 @@ export function scaledContainerDriver(
     return Math.max(0, layout.total() - viewportSize)
   }
 
-  function domToLogical(domScrollPos: number): number {
-    const clampedDom = Math.max(0, domScrollPos)
-    if (!isScaled()) return clampedDom
+  /**
+   * DOM pixels at each end of the scaled range that map 1:1, so the rows
+   * around the viewport always fit between the DOM edges and the viewport.
+   */
+  function edgeZone(): number {
+    return Math.min(viewportSize * SCALED_STEP_VIEWPORTS, maxDomScroll() / 4)
+  }
+
+  /** Maps between DOM and logical scroll positions: 1:1 in the edge zones, by ratio in between. */
+  function mapScroll(pos: number, toLogical: boolean): number {
+    if (!isScaled()) return toLogical ? Math.max(0, pos) : pos
     const domMax = maxDomScroll()
     const logicalMax = maxLogicalScroll()
     if (domMax <= 0 || logicalMax <= 0) return 0
-    return Math.max(0, Math.min(logicalMax, (clampedDom / domMax) * logicalMax))
+    const zone = edgeZone()
+    const fromMax = toLogical ? domMax : logicalMax
+    const toMax = toLogical ? logicalMax : domMax
+    const clamped = Math.max(0, Math.min(fromMax, pos))
+    if (clamped <= zone) return clamped
+    if (clamped >= fromMax - zone) return toMax - (fromMax - clamped)
+    return zone + ((clamped - zone) / (fromMax - 2 * zone)) * (toMax - 2 * zone)
+  }
+
+  function domToLogical(domScrollPos: number): number {
+    return mapScroll(domScrollPos, true)
   }
 
   function logicalToDom(logicalScrollPos: number): number {
     // Unscaled is 1:1, including offsets above the list or past its end;
     // callers clamp to the scroller's range.
-    if (!isScaled()) return logicalScrollPos
-    const clampedLogical = Math.max(0, logicalScrollPos)
-    const domMax = maxDomScroll()
-    const logicalMax = maxLogicalScroll()
-    if (logicalMax <= 0 || domMax <= 0) return 0
-    return Math.max(0, Math.min(domMax, (clampedLogical / logicalMax) * domMax))
+    return mapScroll(logicalScrollPos, false)
+  }
+
+  function clampLogical(logical: number): number {
+    return Math.max(0, Math.min(maxLogicalScroll(), logical))
+  }
+
+  /**
+   * Brings the logical position up to date with the DOM and returns it
+   * unclamped: a layout change can lower the maximum, and the measurer
+   * corrects from the position before that change.
+   */
+  function syncLogical(): number {
+    if (!isScaled()) {
+      if (syncedScaled) {
+        syncedScaled = false
+        if (syncedInList && pendingScroll !== Infinity && layout.length() > 0) {
+          deferScroll(clampLogical(logicalPos) + containerOffset, true)
+          anchorDom = currentDomContentScroll()
+          // Unclamped: a measured batch corrects from where the reader was.
+          return logicalPos
+        }
+      }
+      // Track the position so a switch to scaled mode continues from it.
+      logicalPos = (scrollOverride ?? getScroll()) - containerOffset
+      anchorDom = currentDomContentScroll()
+      return logicalPos
+    }
+    // Entering scaled mode from above the list (a header): the scaled
+    // position starts at the list start, like the clamped DOM position.
+    if (!syncedScaled) logicalPos = Math.max(0, logicalPos)
+    syncedScaled = true
+    syncedInList = isInList(true)
+    const dom = currentDomContentScroll()
+    if (dom !== anchorDom) {
+      const delta = dom - anchorDom
+      const target = smoothTarget
+      const heading = target ? target.dom - target.fromDom : 0
+      if (target && Math.abs(dom - target.dom) < 1) {
+        // Smooth scrollToIndex frames land on the exact target (#377), also
+        // when rounding puts the last frames on either side of it.
+        logicalPos = target.logical
+      } else if (
+        target &&
+        delta * heading > 0 &&
+        dom >= Math.min(target.fromDom, target.dom) &&
+        dom <= Math.max(target.fromDom, target.dom)
+      ) {
+        // Frames on the way interpolate toward it.
+        logicalPos =
+          target.fromLogical +
+          (Math.abs(dom - target.fromDom) / Math.abs(heading)) *
+            (target.logical - target.fromLogical)
+      } else {
+        smoothTarget = null
+        if (dom <= 0) {
+          logicalPos = 0
+        } else if (dom >= maxDomScroll() - 1) {
+          logicalPos = maxLogicalScroll()
+        } else if (Math.abs(delta) <= viewportSize * SCALED_STEP_VIEWPORTS) {
+          // Keyboard, wheel and touch steps (#377).
+          logicalPos = clampLogical(logicalPos + delta)
+        } else {
+          // Scrollbar drags move by the mapped distance, so any drift from
+          // earlier 1:1 steps doesn't turn into a jump.
+          logicalPos = Number.isNaN(delta)
+            ? domToLogical(dom)
+            : clampLogical(logicalPos + domToLogical(dom) - domToLogical(anchorDom))
+        }
+      }
+      anchorDom = dom
+    }
+    return logicalPos
   }
 
   /** Logical scroll offset; while unscaled, negative when the list starts below the viewport top. */
   function logicalScroll(): number {
-    return !isScaled()
-      ? (scrollOverride ?? getScroll()) - containerOffset
-      : domToLogical(currentDomContentScroll())
+    const logical = syncLogical()
+    return isScaled() ? clampLogical(logical) : (scrollOverride ?? getScroll()) - containerOffset
+  }
+
+  /** Pins the scaled logical position to the list end and scrolls there after the render. */
+  function scheduleEnd(afterFlush = false): void {
+    if (isScaled()) anchorLogical(Infinity)
+    scrollOverride = maxScroll()
+    schedulePostRenderScroll(Infinity, afterFlush)
+  }
+
+  /** Whether the viewport top is inside the list (with `bounded`, also not past its DOM range). */
+  function isInList(bounded: boolean): boolean {
+    const raw = (scrollOverride ?? getScroll()) - containerOffset
+    return viewportSize > 0 && raw >= 0 && (!bounded || raw <= maxDomScroll() + 1)
+  }
+
+  /** Scrolls to `next` once rendered, or drops a stale pending scroll when already there. */
+  function deferScroll(next: number, afterFlush = false): void {
+    if (Math.abs(next - getScroll()) > 1) {
+      scrollOverride = next
+      schedulePostRenderScroll(next, afterFlush)
+    } else {
+      pendingScroll = null
+      scrollOverride = null
+      syncAnchorDom()
+    }
+  }
+
+  /** Sets the logical position and returns the matching scroller position. */
+  function anchorLogical(logical: number): number {
+    smoothTarget = null
+    logicalPos = isScaled() ? clampLogical(logical) : logical
+    anchorDom = Math.max(0, logicalToDom(logicalPos))
+    return logicalToDom(logicalPos) + containerOffset
+  }
+
+  /** Re-reads the DOM position a programmatic scroll landed on, so browser rounding can't move the logical position. */
+  function syncAnchorDom(): void {
+    const dom = currentDomContentScroll()
+    if (Math.abs(dom - anchorDom) <= 1) anchorDom = dom
   }
 
   function currentDomContentScroll(): number {
@@ -141,8 +288,9 @@ export function scaledContainerDriver(
 
   function measureGeometry(): void {
     const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) || 0
-    if (scroller === container && rawSize > 0 && typeof getComputedStyle === "function") {
-      const style = getComputedStyle(scroller)
+    const style = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : undefined
+    rtl = horizontal && style?.direction === "rtl"
+    if (scroller === container && rawSize > 0 && style) {
       const overflow = horizontal ? style.overflowX : style.overflowY
       if (overflow === "visible" || overflow === "clip") {
         viewportSize = 0
@@ -151,15 +299,34 @@ export function scaledContainerDriver(
       }
     }
     viewportSize = rawSize
+    measureOffset()
+  }
+
+  /** Where the list starts in the scroller. Content before it can change without a resize. */
+  function measureOffset(): void {
     if (scroller === container || viewportSize === 0) {
       containerOffset = 0
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const scrollerRect = isRoot ? { left: 0, top: 0 } : scroller.getBoundingClientRect()
+    const rect = isRoot ? undefined : scroller.getBoundingClientRect()
+    // From the scroller's padding edge (borders and a leading scrollbar aren't
+    // scrolled content), on the inline-start side, which is the right in RTL.
+    const left = rect ? rect.left + (scroller.clientLeft || 0) : 0
+    const right = rect
+      ? rect.right -
+        Math.max(
+          0,
+          (scroller.offsetWidth || 0) - (scroller.clientWidth || 0) - (scroller.clientLeft || 0),
+        )
+      : scroller.clientWidth
+    const top = rect ? rect.top + (scroller.clientTop || 0) : 0
     containerOffset =
-      (horizontal ? containerRect.left - scrollerRect.left : containerRect.top - scrollerRect.top) +
-      getScroll()
+      (!horizontal
+        ? containerRect.top - top
+        : rtl
+          ? right - containerRect.right
+          : containerRect.left - left) + getScroll()
   }
 
   function computeWindowLeading(winStart: number, winEnd: number): number {
@@ -169,11 +336,10 @@ export function scaledContainerDriver(
       return winStart < count ? layout.offset(winStart) : layout.total()
     }
     const domScroll = currentDomContentScroll()
-    const logicalScroll = domToLogical(domScroll)
     const startOffset = winStart < count ? layout.offset(winStart) : layout.total()
     const endOffset = winEnd < count ? layout.offset(winEnd) : layout.total()
     const renderedSize = Math.max(0, endOffset - startOffset)
-    const rawLeading = domScroll - (logicalScroll - startOffset)
+    const rawLeading = domScroll - (logicalScroll() - startOffset)
     return Math.max(0, Math.min(Math.max(0, domTotal() - renderedSize), rawLeading))
   }
 
@@ -186,15 +352,29 @@ export function scaledContainerDriver(
       return anchor === "end" ? [count - limit, count] : [0, limit]
     }
 
-    const logicalScroll = domToLogical(currentDomContentScroll())
-    const [visStart, visEnd] = layout.range(logicalScroll, logicalScroll + viewportSize)
+    const logical = Math.max(0, logicalScroll())
+    const [visStart, visEnd] = layout.range(logical, logical + viewportSize)
 
     const sampleSize = layout.size(visStart < count ? visStart : count - 1) || 1
     const aheadCount = Math.max(baseOverscan, Math.ceil(viewportSize / 3 / sampleSize))
     const before = direction < 0 ? aheadCount : baseOverscan
     const after = direction < 0 ? baseOverscan : aheadCount
 
-    return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
+    let start = Math.max(0, visStart - before)
+    let end = Math.min(count, visEnd + after)
+    if (isScaled()) {
+      // Scaled, the DOM only has room for the overscan rows that fit between
+      // its edges and the viewport; rows that don't would push the others off.
+      const dom = currentDomContentScroll()
+      const firstFit = logical - dom
+      let fitStart = layout.findIndex(firstFit)
+      if (layout.offset(fitStart) < firstFit) fitStart += 1
+      start = Math.max(start, Math.min(visStart, fitStart))
+      const lastFit = firstFit + domTotal()
+      const fitEnd = lastFit >= layout.total() ? count : layout.findIndex(lastFit)
+      end = Math.min(end, Math.max(visEnd, fitEnd))
+    }
+    return [start, end]
   }
 
   function syncRange(notify: boolean, checkMetrics = false): void {
@@ -240,6 +420,10 @@ export function scaledContainerDriver(
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     setScroll(clamped)
     lastScroll = getScroll() || clamped
+    syncAnchorDom()
+    // Landing short of the target (the list shrank) may not move the DOM, so
+    // no scroll event would refresh a range computed for the target.
+    if (clamped !== target) syncRange(true, true)
   }
 
   function schedulePostRenderScroll(targetPos: number, afterFlush = false): void {
@@ -279,31 +463,35 @@ export function scaledContainerDriver(
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
-    getScrollOffset: logicalScroll,
+    horizontal,
+    getScrollOffset: syncLogical,
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
-        scrollOverride = maxScroll()
-        schedulePostRenderScroll(Infinity, true)
+        scheduleEnd(true)
         return
       }
-      const next = Math.max(0, Math.min(maxScroll(isRoot), logicalToDom(px) + containerOffset))
+      const next = Math.max(0, Math.min(maxScroll(isRoot), anchorLogical(px)))
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next
         schedulePostRenderScroll(next, true)
       } else {
+        // Landed: a scroll still queued from before this correction is stale.
+        pendingScroll = null
+        scrollOverride = null
         lastScroll = getScroll() || next
+        syncAnchorDom()
       }
     },
     getViewportSize: () => viewportSize,
     isAnchorEnd: () => anchor === "end",
     isPinnedToEnd: () => pinnedToEnd,
     // The reachable destination, so a finished smooth scroll matches it.
+    // Scaled targets are already clamped, and scrolls land on them exactly.
     targetOffsetForIndex(index, align) {
       const target = targetLogicalOffsetForIndex(index, align)
       if (target === null) return null
-      const next = targetScroll(target) - containerOffset
-      return isScaled() ? domToLogical(next) : next
+      return isScaled() ? target : targetScroll(target) - containerOffset
     },
     // Moves outside the window can change spacers without moving the window.
     onLayoutChanged: () => {
@@ -315,6 +503,7 @@ export function scaledContainerDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
+    measureOffset()
     const current = getScroll()
     if (current !== lastScroll) {
       direction = current > lastScroll ? 1 : -1
@@ -327,6 +516,26 @@ export function scaledContainerDriver(
     syncRange(true)
   }
 
+  /**
+   * Once a scroll settles, moves the DOM position back onto the ratio for the
+   * logical position, so the scrollbar thumb matches and 1:1 steps have room
+   * in both directions. Rows follow, so nothing moves on screen.
+   */
+  function handleScrollEnd(): void {
+    smoothTarget = null
+    if (destroyed || !isScaled() || scrollOverride !== null) return
+    // Leave positions outside the list alone (a footer on the document), and
+    // the edges, where DOM and logical position already match.
+    const raw = getScroll() - containerOffset
+    if (raw <= 0 || raw >= maxDomScroll() - 1) return
+    const logical = logicalScroll()
+    if (Math.abs(logicalToDom(logical) - currentDomContentScroll()) <= 1) return
+    setScroll(anchorLogical(logical))
+    lastScroll = getScroll()
+    syncAnchorDom()
+    syncRange(true, true)
+  }
+
   let resizeObserver: ResizeObserver | undefined
 
   function destroy(): void {
@@ -335,6 +544,7 @@ export function scaledContainerDriver(
     pendingScroll = null
     scrollOverride = null
     events.removeEventListener("scroll", handleScroll)
+    events.removeEventListener("scrollend", handleScrollEnd)
     events.removeEventListener("resize", handleResize)
     resizeObserver?.disconnect()
     resizeObserver = undefined
@@ -353,6 +563,7 @@ export function scaledContainerDriver(
 
   if (!destroyed) {
     events.addEventListener("scroll", handleScroll, { passive: true })
+    events.addEventListener("scrollend", handleScrollEnd, { passive: true })
     events.addEventListener("resize", handleResize, { passive: true })
     if (typeof ResizeObserver === "function") {
       resizeObserver = new ResizeObserver(handleResize)
@@ -362,16 +573,27 @@ export function scaledContainerDriver(
   }
 
   function setLength(count: number, shift = false): void {
+    // Read before the length changes the scale ratio.
+    const wasScaled = isScaled()
+    const logical = syncLogical()
+    const prevCount = layout.length()
+    const inList = isInList(false)
+    // Not in content after the list (a document footer).
+    const inListRange = isInList(true)
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0 && getScroll() >= containerOffset) {
-      const nextLogical = Math.max(0, domToLogical(currentDomContentScroll()) + shiftDelta)
-      const next = logicalToDom(nextLogical) + containerOffset
+    if (shift && shiftDelta !== 0 && inList) {
+      const next = anchorLogical(Math.max(0, logical + shiftDelta))
       scrollOverride = next
       schedulePostRenderScroll(next)
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
-      scrollOverride = maxScroll()
-      schedulePostRenderScroll(Infinity)
+      scheduleEnd()
+    } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
+      // The ratio changed: keep the same logical position under the viewport
+      // and move the DOM onto the new ratio for it (#375).
+      if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
     }
+    // This call handled a switch out of scaling itself.
+    if (!isScaled()) syncedScaled = false
     syncRange(false, Boolean(measurer))
   }
 
@@ -382,24 +604,45 @@ export function scaledContainerDriver(
     const align = scrollOptions?.align ?? "nearest"
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
     if (targetLogical === null) return
+    const fromLogical = logicalScroll()
+    if (pendingScroll !== null) {
+      // This request wins over a correction still waiting for the render. The
+      // DOM never got there, so the logical position stays where it was.
+      pendingScroll = null
+      scrollOverride = null
+      anchorDom = currentDomContentScroll()
+    }
     const next = targetScroll(targetLogical)
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
+    const smooth = behavior === "smooth" && Math.abs(next - getScroll()) > 1
 
-    if (typeof scroller.scrollTo === "function") {
-      scroller.scrollTo(horizontal ? { left: next, behavior } : { top: next, behavior })
-    } else {
-      setScroll(next)
+    if (isScaled()) {
+      // Land on the exact logical target, not on the rounded DOM position
+      // mapped back through the ratio (#377).
+      if (smooth) {
+        smoothTarget = {
+          fromDom: currentDomContentScroll(),
+          fromLogical,
+          dom: logicalToDom(targetLogical),
+          logical: targetLogical,
+        }
+      } else {
+        anchorLogical(targetLogical)
+      }
     }
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
+    setScroll(next, behavior)
+    measurer?.onScrollTo(clamped, align, smooth)
 
-    if (behavior !== "smooth") {
+    if (!smooth) {
       const applied = getScroll()
       if (Math.abs(applied - next) > 1) {
         scrollOverride = next
         schedulePostRenderScroll(next)
+      } else {
+        syncAnchorDom()
       }
       lastScroll = applied || next
       if (anchor === "end" && viewportSize > 0) {

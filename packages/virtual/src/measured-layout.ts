@@ -354,18 +354,19 @@ export function measuredLayout(
       const anchorIndex = findIndex(anchorScroll)
       const anchorOffsetBefore = offset(anchorIndex)
       const measuredPairs: Array<[number, number]> = []
+      // Rows extend along the scroll axis: columns of a horizontal driver by width.
+      const horizontal = hooks.horizontal
 
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]!
         const idx = indexByElement.get(entry.target)
         if (idx === undefined || idx < 0 || idx >= count) continue
-        const borderSize = entry.borderBoxSize?.[0]?.blockSize
+        const box = entry.borderBoxSize?.[0]
+        const rect = horizontal ? "width" : "height"
         const px =
-          borderSize !== undefined && borderSize > 0
-            ? borderSize
-            : entry.contentRect.height > 0
-              ? entry.contentRect.height
-              : entry.target.getBoundingClientRect().height
+          (horizontal ? box?.inlineSize : box?.blockSize) ||
+          entry.contentRect[rect] ||
+          entry.target.getBoundingClientRect()[rect]
         sizeByElement.set(entry.target, px)
         measuredPairs.push([idx, px])
       }

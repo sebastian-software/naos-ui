@@ -77,7 +77,15 @@ messages.update((prev) => [...olderBatch, ...prev])
 
 // Current window: { start, end, count }
 const visible = handle?.range()
+
+// Content above the list changed height (a banner, an image, an expanded panel):
+handle?.measure()
 ```
+
+The list re-reads where it starts inside its scroller on every scroll, so
+content above it that grows or shrinks is picked up with the next scroll. Call
+`measure()` when that content changes while nothing scrolls, so the mounted rows
+match the viewport right away.
 
 ## Async Cursor Paging With `@naos-ui/data`
 
