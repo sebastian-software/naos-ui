@@ -403,6 +403,9 @@ export class NaosRouter<
   #shadowRoots = new Set<ShadowRoot>()
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
+  // Errors already surfaced through naos:navigationerror, so detached link and
+  // form navigations only report failures listeners never saw.
+  #reportedNavigationErrors = new WeakSet<object>()
 
   constructor(options: InternalRouterOptions<Routes>) {
     super()
@@ -691,11 +694,12 @@ export class NaosRouter<
     }
 
     event.preventDefault()
-    // Failures are reported through naos:navigationerror; a DOM event has no
-    // caller to reject to, so don't leave an unhandled rejection behind.
+    // A DOM event has no caller to reject to: failures already dispatched as
+    // naos:navigationerror are consumed, anything else (e.g. the error route
+    // failing to render) is reported instead of becoming an unhandled rejection.
     this.navigate(url, {
       viewTransition: anchor.hasAttribute("data-naos-view-transition"),
-    }).catch(() => {})
+    }).catch(this.#reportDetachedFailure)
   }
 
   #onSubmit = (event: Event): void => {
@@ -735,14 +739,22 @@ export class NaosRouter<
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
-    // Failures are reported through naos:navigationerror (see #onClick).
+    // See #onClick for how detached failures are reported.
     this.submit(url, {
       form,
       formData,
       method,
       submitter,
       viewTransition: form.hasAttribute("data-naos-view-transition"),
-    }).catch(() => {})
+    }).catch(this.#reportDetachedFailure)
+  }
+
+  #reportDetachedFailure = (error: unknown): void => {
+    if (typeof error === "object" && error !== null && this.#reportedNavigationErrors.has(error)) {
+      return
+    }
+    if (typeof globalThis.reportError === "function") globalThis.reportError(error)
+    else console.error(error)
   }
 
   #claimEvent(event: Event): boolean {
@@ -1637,6 +1649,10 @@ export class NaosRouter<
     detail: NaosRouterEventMap<Routes>[Name],
   ): void {
     if (!ROUTER_EVENT_NAMES.has(name)) return
+    if (name === "naos:navigationerror") {
+      const { error } = detail as { error: unknown }
+      if (typeof error === "object" && error !== null) this.#reportedNavigationErrors.add(error)
+    }
     const event = new CustomEvent(name, {
       bubbles: false,
       cancelable: false,

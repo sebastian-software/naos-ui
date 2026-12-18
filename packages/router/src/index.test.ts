@@ -2120,6 +2120,61 @@ describe("superseded navigations", () => {
     }
   })
 
+  it("reports error-route failures of intercepted links instead of swallowing them", async () => {
+    document.body.innerHTML = `<a href="https://naos.test/broken">Broken</a><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const link = document.querySelector("a")
+    if (!outlet || !link) throw new Error("Missing test setup.")
+
+    const reported = vi.fn()
+    const globals = globalThis as { reportError?: (error: unknown) => void }
+    const originalReportError = globals.reportError
+    globals.reportError = reported
+    const unhandled = vi.fn()
+    process.on("unhandledRejection", unhandled)
+    const loaderError = new Error("loader failed")
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-vt-page" },
+        {
+          path: "/broken",
+          tag: "app-vt-live",
+          loader: () => {
+            throw loaderError
+          },
+        },
+      ] as const),
+      error: { tag: "app-vt-saved" },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+      const errors = vi.fn()
+      router.addEventListener("naos:navigationerror", errors)
+      const historyError = new Error("history blocked")
+      platform.history.pushState = () => {
+        throw historyError
+      }
+
+      link.click()
+      await vi.waitFor(() => expect(reported).toHaveBeenCalledTimes(1))
+      expect(reported).toHaveBeenCalledWith(historyError)
+      expect(errors).toHaveBeenCalledTimes(1)
+      const [errorEvent] = errors.mock.calls[0] as [CustomEvent<{ error: unknown }>]
+      expect(errorEvent.detail.error).toBe(loaderError)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off("unhandledRejection", unhandled)
+      if (originalReportError) globals.reportError = originalReportError
+      else delete globals.reportError
+      router.stop()
+    }
+  })
+
   it("does not commit a navigation aborted before its view transition callback runs", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
