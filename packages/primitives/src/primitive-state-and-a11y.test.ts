@@ -240,6 +240,16 @@ describe("live .value and .open (#301)", () => {
     component.unmount()
   })
 
+  it("naos-rating-group clamps writes to the current count", async () => {
+    const component = await mount("naos-rating-group")
+    const element = component.element as HTMLElement & { value: number; count: number }
+    await component.setProps({ count: 3 })
+    element.value = 5
+    await flush()
+    expect(element.value).toBe(3)
+    component.unmount()
+  })
+
   it("naos-editable follows typed text and applies later writes", async () => {
     const component = await mount("naos-editable")
     const element = component.element as HTMLElement & { value: string }
@@ -295,8 +305,8 @@ describe("required blocks submit (#302)", () => {
     expect(element.checkValidity()).toBe(false)
     expect(element.validity.valueMissing).toBe(true)
 
+    // A script write updates validity at once, so an immediate submit sees it.
     fill(element)
-    await flush()
     expect(element.checkValidity()).toBe(true)
     component.unmount()
   })
@@ -347,5 +357,21 @@ describe("custom-mode naos-tabs links tabs and panels (#303)", () => {
     expect(new Set(ids).size).toBe(ids.length)
     a.unmount()
     b.unmount()
+  })
+
+  it("follows an author id set after mount", async () => {
+    const tabs = document.createElement("naos-tabs")
+    tabs.innerHTML = `
+      <naos-tab value="a">A</naos-tab>
+      <naos-tab-panel value="a">Panel A</naos-tab-panel>`
+    const component = await mount(tabs)
+    await flush()
+    const tab = tabs.querySelector("naos-tab")!
+    const panel = tabs.querySelector("naos-tab-panel")!
+    panel.id = "late-panel"
+    await flush()
+    expect(tab.getAttribute("aria-controls")).toBe("late-panel")
+    expect(panel.getAttribute("aria-labelledby")).toBe(tab.id)
+    component.unmount()
   })
 })

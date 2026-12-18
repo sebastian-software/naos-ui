@@ -66,6 +66,8 @@ export function NaosSegmentedControl({
         } finally {
           scripted.set(false)
         }
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
       },
     })
     segmentedService.set(

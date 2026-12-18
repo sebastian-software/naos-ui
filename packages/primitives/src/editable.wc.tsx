@@ -69,6 +69,8 @@ export function NaosEditable({
       get: () => current(),
       set(next) {
         current.set(next == null ? "" : String(next))
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
       },
     })
     const component = host<NaosEditableProps>()
