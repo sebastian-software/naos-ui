@@ -131,26 +131,32 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
     component.unmount()
   })
 
-  it("naos-tabs falls back to the first enabled tab after a removal while detached", async () => {
-    const tabs = document.createElement("naos-tabs")
-    tabs.innerHTML = `
+  it.each([{ value: "beta" }, {}])(
+    "naos-tabs falls back to the first enabled tab after a removal while detached (%o)",
+    async (props) => {
+      const tabs = document.createElement("naos-tabs")
+      tabs.innerHTML = `
       <naos-tab value="alpha" disabled>Alpha</naos-tab>
       <naos-tab value="beta">Beta</naos-tab>
       <naos-tab value="gamma">Gamma</naos-tab>
       <naos-tab-panel value="alpha">Alpha panel</naos-tab-panel>
       <naos-tab-panel value="beta">Beta panel</naos-tab-panel>
       <naos-tab-panel value="gamma">Gamma panel</naos-tab-panel>`
-    const component = await mount(tabs, { props: { value: "beta" } })
+      const component = await mount(tabs, { props })
+      tabs.querySelector<HTMLElement>('naos-tab[value="beta"]')!.click()
+      await flush()
+      expect(component.queryPart("root")?.getAttribute("data-state")).toBe("beta")
 
-    tabs.remove()
-    tabs.querySelector('naos-tab[value="beta"]')!.remove()
-    tabs.querySelector('naos-tab-panel[value="beta"]')!.remove()
-    await move(tabs)
+      tabs.remove()
+      tabs.querySelector('naos-tab[value="beta"]')!.remove()
+      tabs.querySelector('naos-tab-panel[value="beta"]')!.remove()
+      await move(tabs)
 
-    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("gamma")
-    expect(tabs.querySelector<HTMLElement>('naos-tab[value="gamma"]')!.tabIndex).toBe(0)
-    component.unmount()
-  })
+      expect(component.queryPart("root")?.getAttribute("data-state")).toBe("gamma")
+      expect(tabs.querySelector<HTMLElement>('naos-tab[value="gamma"]')!.tabIndex).toBe(0)
+      component.unmount()
+    },
+  )
 
   it("naos-tabs ignores a value prop whose tab was removed while detached", async () => {
     const tabs = document.createElement("naos-tabs")

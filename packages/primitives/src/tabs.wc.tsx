@@ -53,14 +53,13 @@ export function NaosTabs({
     // Seed from props only on the first connection. A move in the DOM is a
     // disconnect plus a connect and must keep the user's selection, unless
     // that tab was removed while the element was detached.
-    const fallback = value || firstCustomTabValue(hostElement) || "first"
     const previous = selected()
     const initialValue = !seeded()
-      ? fallback
+      ? value || firstCustomTabValue(hostElement) || "first"
       : hasTabValue(hostElement, previous)
         ? previous
-        : hasTabValue(hostElement, fallback)
-          ? fallback
+        : value && hasTabValue(hostElement, value)
+          ? value
           : firstEnabledCustomTabValue(hostElement) || "first"
     seeded.set(true)
     selected.set(initialValue)
