@@ -3608,3 +3608,285 @@ describe("review follow-ups", () => {
     expect(reasons).toEqual([{ id: 1, reason: "superseded" }])
   })
 })
+
+describe("review follow-ups, round 2", () => {
+  function setupOutlet() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  function layout() {
+    const element = document.createElement("section")
+    element.innerHTML = `<div data-naos-router-outlet></div>`
+    return element
+  }
+
+  function abortEvents(router: EventTarget) {
+    const events: Array<{ id: number; reason: string }> = []
+    router.addEventListener("naos:navigationabort", (event) => {
+      const detail = (event as CustomEvent<{ navigation: { id: number }; reason: string }>).detail
+      events.push({ id: detail.navigation.id, reason: detail.reason })
+    })
+    return events
+  }
+
+  it("fails before mounting when a route's title or meta callback throws", async () => {
+    for (const broken of [
+      {
+        path: "/broken",
+        tag: "app-head-broken",
+        title: (): string => {
+          throw new Error("head failed")
+        },
+      },
+      {
+        path: "/broken",
+        tag: "app-head-broken",
+        meta: (): never => {
+          throw new Error("head failed")
+        },
+      },
+    ]) {
+      const outlet = setupOutlet()
+      const platform = setupPlatform("https://naos.test/")
+      const router = createRouter({
+        outlet,
+        routes: [{ path: "/", tag: "app-head-home" }, broken],
+        ...({ platform: platform.routerPlatform } as { platform: unknown }),
+      })
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+      const home = outlet.firstElementChild
+
+      await expect(router.navigate("/broken")).rejects.toThrow("head failed")
+
+      expect(outlet.firstElementChild).toBe(home)
+      expect(router.currentMatch?.url.pathname).toBe("/")
+      expect(platform.location.href).toBe("https://naos.test/")
+      router.stop()
+    }
+  })
+
+  it("puts the URL back when back/forward redirects to a route whose mount fails", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let admin = true
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r2-home" },
+        {
+          path: "/login",
+          tag: "app-r2-login",
+          props() {
+            throw new Error("login failed")
+          },
+        },
+        { path: "/admin", tag: "app-r2-admin", canEnter: () => admin || "/login" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const errors = vi.fn()
+    router.addEventListener("naos:navigationerror", errors)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    await router.navigate("/admin")
+    await router.navigate("/")
+    const home = outlet.firstElementChild
+    admin = false
+
+    platform.history.back()
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(1))
+
+    expect(platform.location.href).toBe("https://naos.test/")
+    expect(outlet.firstElementChild).toBe(home)
+    router.stop()
+  })
+
+  it("puts the URL back when a denied push supersedes a pending back/forward", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let allowA: (value: boolean) => void = () => {}
+    let guardA = false
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r2-home" },
+        {
+          path: "/a",
+          tag: "app-r2-a",
+          canEnter: () => (guardA ? new Promise<boolean>((resolve) => (allowA = resolve)) : true),
+        },
+        { path: "/d", tag: "app-r2-d", canEnter: () => false },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const aborts = abortEvents(router)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    await router.navigate("/a")
+    await router.navigate("/")
+    const home = outlet.firstElementChild
+    guardA = true
+
+    platform.history.back()
+    await vi.waitFor(() => expect(platform.location.href).toBe("https://naos.test/a"))
+    await expect(router.navigate("/d")).resolves.toBeNull()
+    allowA(true)
+    await waitForRouterWork()
+
+    expect(aborts.map((event) => event.reason)).toEqual(["superseded", "blocked"])
+    expect(platform.location.href).toBe("https://naos.test/")
+    expect(outlet.firstElementChild).toBe(home)
+    router.stop()
+  })
+
+  it("leaves a reused layout untouched when a sibling leaf fails to mount", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/admin",
+          createElement: layout,
+          attrs: ({ url }) => ({ "data-path": url.pathname }),
+          children: [
+            { path: "a", tag: "app-r2-leaf-a" },
+            {
+              path: "b",
+              tag: "app-r2-leaf-b",
+              props() {
+                throw new Error("b failed")
+              },
+            },
+          ],
+        },
+      ] as const),
+    })
+    await router.navigate("/admin/a")
+    const section = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+    const leaf = section.querySelector("app-r2-leaf-a")
+
+    await expect(router.navigate("/admin/b")).rejects.toThrow("b failed")
+
+    expect(outlet.firstElementChild).toBe(section)
+    expect(section.getAttribute("data-path")).toBe("/admin/a")
+    expect(section.naosRoute?.url.pathname).toBe("/admin/a")
+    expect(section.querySelector("app-r2-leaf-a")).toBe(leaf)
+  })
+
+  it("does not abort a committed submission when an actioncommit listener navigates", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/save", tag: "app-r2-save", action: () => ({ saved: true }) },
+        { path: "/denied", tag: "app-r2-denied", canEnter: () => false },
+      ] as const),
+    })
+    const aborts = abortEvents(router)
+    router.addEventListener(
+      "naos:actioncommit",
+      () => void router.navigate("/denied").catch(() => {}),
+      { once: true },
+    )
+
+    const match = await router.submit("/save", { formData: {}, method: "post" })
+    await waitForRouterWork()
+
+    expect(match?.actionData).toEqual({ saved: true })
+    const mounted = outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+    expect(mounted.naosRoute?.navigation.signal.aborted).toBe(false)
+    expect(aborts).toEqual([{ id: 2, reason: "blocked" }])
+  })
+
+  it("reports a failing focus target after a commit instead of failing the submission", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const globals = globalThis as { reportError?: (error: unknown) => void }
+    const originalReportError = globals.reportError
+    const reported = vi.fn()
+    globals.reportError = reported
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r2-home" },
+        {
+          path: "/save",
+          tag: "app-r2-save",
+          action: () => ({ saved: true }),
+          focusTarget: () => {
+            throw new Error("focus failed")
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const actionErrors = vi.fn()
+    router.addEventListener("naos:actionerror", actionErrors)
+    try {
+      const match = await router.submit("/save", { formData: {}, method: "post" })
+
+      expect(match?.actionData).toEqual({ saved: true })
+      expect(actionErrors).not.toHaveBeenCalled()
+      expect(reported).toHaveBeenCalledWith(expect.objectContaining({ message: "focus failed" }))
+      expect(platform.location.href).toBe("https://naos.test/save")
+    } finally {
+      if (originalReportError) globals.reportError = originalReportError
+      else delete globals.reportError
+    }
+  })
+
+  it("lets a navigationabort listener take over from a redirecting submission", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/done", tag: "app-r2-done" },
+        { path: "/other", tag: "app-r2-other" },
+        { path: "/save", tag: "app-r2-save", action: () => redirect("/done") },
+      ] as const),
+    })
+    const aborts = abortEvents(router)
+    const takeOver = vi.fn(() => void router.navigate("/other"))
+    router.addEventListener("naos:navigationabort", takeOver)
+
+    await expect(router.submit("/save", { formData: {}, method: "post" })).resolves.toBeNull()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/other"))
+
+    expect(takeOver).toHaveBeenCalledTimes(1)
+    expect(aborts).toEqual([{ id: 1, reason: "superseded" }])
+    expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-r2-other")
+  })
+
+  it("restores the previous history state when a same-URL push fails to mount", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/page")
+    let broken = false
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/page",
+          tag: "app-r2-page",
+          props() {
+            if (broken) throw new Error("page failed")
+            return {}
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const state = platform.history.state
+    broken = true
+
+    await expect(router.navigate("/page")).rejects.toThrow("page failed")
+
+    expect(platform.history.state).toEqual(state)
+    router.stop()
+  })
+})
