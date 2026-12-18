@@ -3,23 +3,56 @@
   font: inherit;
 }
 
+/*
+ * The region is a manual popover in the top layer. Reset the UA [popover]
+ * box (inset: 0, margin: auto, border, padding, Canvas colors) so the region
+ * is invisible while empty and sits at its placement edges.
+ */
 [part~="root"] {
   position: fixed;
   z-index: 80;
+  inset: auto;
   display: grid;
   gap: var(--naos-toast-gap, 0.6rem);
   width: min(var(--naos-toast-width, 22rem), calc(100vw - 2rem));
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: inherit;
   pointer-events: none;
-}
-
-[part~="root"][data-placement^="bottom"] {
-  right: 1rem;
-  bottom: 1rem;
 }
 
 [part~="root"][data-placement^="top"] {
   top: 1rem;
-  right: 1rem;
+}
+
+[part~="root"][data-placement^="bottom"] {
+  bottom: 1rem;
+}
+
+[part~="root"][data-placement$="-start"] {
+  inset-inline-start: 1rem;
+}
+
+[part~="root"][data-placement$="-end"] {
+  inset-inline-end: 1rem;
+}
+
+[part~="root"]:is([data-placement="top"], [data-placement="bottom"]) {
+  inset-inline: 0;
+  margin-inline: auto;
+}
+
+/* ui-sdk renders toasts in an <ol>; drop its UA list margins and indent. */
+[part~="root"] > [data-slot="toast-list"] {
+  display: grid;
+  gap: var(--naos-toast-gap, 0.6rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 [part~="toast"] {
