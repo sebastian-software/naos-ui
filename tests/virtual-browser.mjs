@@ -216,6 +216,28 @@ export function VirtualWindowList({
 }
 `
 
+// Default `scroller: "parent"` with no scrolling ancestor: the page scrolls the document (#341).
+const DOC_SOURCE = `
+import { For } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  ul { margin: 0; padding: 0; list-style: none; }
+  li { height: 36px; box-sizing: border-box; }
+\`],
+}
+
+export function VirtualDocFeed({ items = [] }: { items?: Array<{ id: number }> } = {}) {
+  return (
+    <ul role="list">
+      <For each={items} virtual={{ size: 36 }}>
+        {(item) => <li key={item.id} data-id={item.id}>{item.id}</li>}
+      </For>
+    </ul>
+  )
+}
+`
+
 const packageJsonPath = join(rootDir, "packages/virtual/package.json")
 const compiledList = transformComponent({
   source: LIST_SOURCE,
@@ -243,6 +265,12 @@ const compiledWindow = transformComponent({
   packageJsonPath,
 })
 
+const compiledDoc = transformComponent({
+  source: DOC_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-doc-feed.wc.tsx"),
+  packageJsonPath,
+})
+
 const workDir = mkdtempSync(join(tmpdir(), "naos-virtual-e2e-"))
 try {
   const runtimePath = join(rootDir, "packages/runtime/dist/internal.mjs")
@@ -257,6 +285,7 @@ try {
   writeFileSync(join(workDir, "measured.mjs"), rewrite(compiledMeasured.code))
   writeFileSync(join(workDir, "chat.mjs"), rewrite(compiledChat.code))
   writeFileSync(join(workDir, "window.mjs"), rewrite(compiledWindow.code))
+  writeFileSync(join(workDir, "doc.mjs"), rewrite(compiledDoc.code))
   writeFileSync(
     join(workDir, "entry.mjs"),
     `
@@ -282,6 +311,7 @@ try {
     import "./measured.mjs"
     import "./chat.mjs"
     import "./window.mjs"
+    import "./doc.mjs"
     `,
   )
 
@@ -699,6 +729,142 @@ try {
     assert.equal(results.windowMidPos, "501")
 
     console.log("ALL REAL-BROWSER VIRTUALIZATION E2E ASSERTIONS PASSED:", results)
+
+    // Regressions from the December 2026 audit (#341, #342, #344, #346), on a fresh page.
+    const page2 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page2Errors = []
+    page2.on("pageerror", (err) => page2Errors.push(String(err)))
+    await page2.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page2.addScriptTag({ type: "module", content: bundleCode })
+    const audit = await page2.evaluate(
+      async ({ measuredTag, docTag }) => {
+        const waitFrames = async (n = 3) => {
+          for (let i = 0; i < n; i += 1) {
+            await new Promise((r) => requestAnimationFrame(r))
+          }
+        }
+        const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+        const mountedRows = (root) => root.querySelectorAll("li:not([aria-hidden])")
+        const mountMeasured = async (items) => {
+          const el = document.createElement(measuredTag)
+          el.items = items
+          document.body.append(el)
+          await waitFrames(4)
+          return { el, ul: el.shadowRoot.querySelector("ul") }
+        }
+        const rows = (length, height) =>
+          Array.from({ length }, (_, i) => ({ id: i, height: height(i), label: `Row ${i}` }))
+
+        // #341: no scrolling ancestor, the document scrolls.
+        const header = document.createElement("div")
+        header.style.height = "100px"
+        const docEl = document.createElement(docTag)
+        docEl.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+        document.body.append(header, docEl)
+        await waitFrames(4)
+        const docUl = docEl.shadowRoot.querySelector("ul")
+        window.scrollTo(0, 100 + 1000 * 36)
+        await waitFrames(4)
+        const docRow = docUl.querySelector('li[data-id="1000"]')
+        const docRowTop = docRow ? Math.round(docRow.getBoundingClientRect().top) : null
+        const docMounted = mountedRows(docUl).length
+        docEl.remove()
+        header.remove()
+        window.scrollTo(0, 0)
+
+        // #341: a height-constrained <body> with containment scrolls itself.
+        const bodyFeed = document.createElement(docTag)
+        bodyFeed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+        document.body.style.cssText =
+          "margin:0;height:400px;overflow-y:auto;container-type:inline-size"
+        document.body.append(bodyFeed)
+        await waitFrames(4)
+        document.body.scrollTop = 1000 * 36
+        await waitFrames(4)
+        const bodyFeedUl = bodyFeed.shadowRoot.querySelector("ul")
+        const bodyRow = bodyFeedUl.querySelector('li[data-id="1000"]')
+        const bodyRowTop = bodyRow ? Math.round(bodyRow.getBoundingClientRect().top) : null
+        bodyFeed.remove()
+        document.body.style.cssText = "margin:0"
+
+        // #344: three rows above the anchor grow in one ResizeObserver batch.
+        const batchItems = rows(1000, () => 36)
+        const batch = await mountMeasured(batchItems)
+        batch.ul.scrollTop = 100 * 36
+        await waitFrames(4)
+        const anchorBefore = batch.ul.querySelector('li[data-id="100"]').getBoundingClientRect().top
+        batch.el.items = batchItems.map((it) =>
+          it.id >= 97 && it.id <= 99 ? { ...it, height: 76 } : it,
+        )
+        await waitFrames(4)
+        const anchorAfter = batch.ul.querySelector('li[data-id="100"]').getBoundingClientRect().top
+        batch.el.remove()
+
+        // #342: rows already match the estimate, so scrollToIndex leaves its target pending.
+        const jump = await mountMeasured(rows(10_000, () => 36))
+        jump.el[Symbol.for("naos.virtual")].scrollToIndex(500, { align: "start" })
+        await waitFrames(4)
+        await sleep(300)
+        const jumpTop = jump.ul.scrollTop
+        jump.ul.scrollTop = 50_000
+        await waitFrames(6)
+        const userTop = jump.ul.scrollTop
+        jump.el.remove()
+
+        // #346: a sort moves retained rows to new indices.
+        const tall = [0, 1, 2].map((id) => ({ id, height: 150, label: `Tall ${id}` }))
+        const short = Array.from({ length: 197 }, (_, i) => ({
+          id: i + 3,
+          height: 20,
+          label: `Short ${i + 3}`,
+        }))
+        const sorted = await mountMeasured([...tall, ...short])
+        sorted.el.items = [...short, ...tall]
+        await waitFrames(6)
+        const sortedRows = mountedRows(sorted.ul)
+        const sortedFillBottom = Math.round(
+          sortedRows[sortedRows.length - 1].getBoundingClientRect().bottom,
+        )
+        const sortedViewportBottom = Math.round(sorted.ul.getBoundingClientRect().bottom)
+        const sortedFirstId = sortedRows[0].dataset.id
+        sorted.el.remove()
+
+        return {
+          docRowTop,
+          docMounted,
+          bodyRowTop,
+          anchorShift: Math.round(anchorAfter - anchorBefore),
+          jumpTop,
+          userTop,
+          sortedFirstId,
+          sortedFillBottom,
+          sortedViewportBottom,
+        }
+      },
+      { measuredTag: compiledMeasured.tagName, docTag: compiledDoc.tagName },
+    )
+    await page2.close()
+
+    assert.deepEqual(page2Errors, [], `unexpected page errors: ${page2Errors.join("; ")}`)
+    assert.equal(audit.docRowTop, 0, "#341: row 1000 must sit at the top of the scrolled document")
+    assert.equal(audit.bodyRowTop, 0, "#341: a contained, scrolling <body> drives the list")
+    assert.ok(
+      audit.docMounted > 16 && audit.docMounted < 60,
+      `#341: expected a windowed slice of rows, got ${audit.docMounted}`,
+    )
+    assert.equal(
+      audit.anchorShift,
+      0,
+      "#344: batch-measured rows above the anchor must not shift it",
+    )
+    assert.equal(audit.jumpTop, 500 * 36, "#342: scrollToIndex(500) lands on row 500")
+    assert.equal(audit.userTop, 50_000, "#342: a later user scroll must not be pulled back")
+    assert.equal(audit.sortedFirstId, "3", "#346: the sorted list starts with the first short row")
+    assert.ok(
+      audit.sortedFillBottom >= audit.sortedViewportBottom,
+      `#346: rows must fill the viewport after a sort (${audit.sortedFillBottom} < ${audit.sortedViewportBottom})`,
+    )
+    console.log("AUDIT REGRESSIONS PASSED:", audit)
   } finally {
     await browser.close()
   }

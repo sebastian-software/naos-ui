@@ -24,6 +24,7 @@ export type NaosVirtualRowMeasurer = {
   observe(element: Element, index: number): void
   unobserve(element: Element): void
   onScroll(): void
+  /** Called right after the driver issued the programmatic scroll for `scrollToIndex`. */
   onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void
   destroy(): void
 }

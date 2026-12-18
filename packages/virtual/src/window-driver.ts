@@ -146,13 +146,22 @@ export function windowDriver(
     else if (itemEnd > currentY + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    return Math.max(0, target)
+    // Clamp to the document so a finished smooth scroll matches the recorded target.
+    // The scroll limit uses the scrolling element's clientHeight: innerHeight
+    // includes a horizontal scrollbar, which would stop short of the document
+    // end, and in quirks mode <body> (not <html>) carries the viewport size.
+    // A null scrollingElement (quirks mode with a scrollable <body>) leaves the
+    // limit unknown, so the target stays unclamped; undefined means no support.
+    const doc = container.ownerDocument
+    const scrollEl = doc?.scrollingElement === undefined ? docEl : doc.scrollingElement
+    const maxY = (scrollEl?.scrollHeight ?? Infinity) - (scrollEl?.clientHeight || viewportSize)
+    return Math.max(0, Math.min(maxY, target))
   }
 
   const measurer: NaosVirtualRowMeasurer | undefined =
     win &&
     layout.bindMeasurer?.(win, {
-      getScrollOffset: () => Math.max(0, (win.scrollY || 0) - containerOffset),
+      getScrollOffset: () => (win.scrollY || 0) - containerOffset,
       setScrollOffset(px) {
         const nextY = Math.max(0, px + containerOffset)
         scrollWindowTo(nextY, "auto")
@@ -163,9 +172,13 @@ export function windowDriver(
       isPinnedToEnd: () => pinnedToEnd,
       targetOffsetForIndex(index, align) {
         const top = targetOffsetForIndex(index, align)
-        return top === null ? null : Math.max(0, top - containerOffset)
+        return top === null ? null : top - containerOffset
       },
-      onLayoutChanged: () => syncRange(true, true),
+      // Moves outside the window can change spacers without moving the window.
+      onLayoutChanged: () => {
+        lastLeading = NaN
+        syncRange(true, true)
+      },
     })
 
   function handleScroll(): void {
@@ -212,7 +225,7 @@ export function windowDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0) {
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && (win?.scrollY || 0) >= containerOffset) {
       const nextY = Math.max(0, (win?.scrollY || 0) + shiftDelta)
       scrollOverride = nextY
       schedulePostRenderScroll(nextY)
@@ -236,8 +249,8 @@ export function windowDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
     scrollWindowTo(target, behavior)
+    measurer?.onScrollTo(clamped, align, behavior === "smooth")
     if (behavior !== "smooth") {
       lastScrollY = win?.scrollY || target
       syncRange(true)

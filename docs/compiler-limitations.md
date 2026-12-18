@@ -142,6 +142,10 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
 * `scroller` accepts `"parent"` (default), `"self"`, or `"window"`.
   `scroller: "self"` requires `<For>` to be the sole child of its container;
   authors always own scroller layout and `overflow` in CSS.
+  `"parent"` uses the nearest `overflow-y: auto | scroll | overlay` ancestor and
+  falls back to document scrolling when there is none. That ancestor needs a
+  constrained height (`height`, `max-height`, or a sized flex/grid track):
+  without one it grows with its rows and every row renders.
 * `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
 * The container must have statically resolvable list or table/grid semantics
   (`<ul>`, `<ol>`, `<tbody>`, `<table>`, or a static `role` such as `listbox`,

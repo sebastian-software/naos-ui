@@ -61,6 +61,8 @@ export function measuredLayout(
   let measuredCount = 0
   let measuredSum = 0
   let medianAdopted = false
+  /** Lets a bound measurer move its row indices along with a shifted `setLength`. */
+  let shiftRows: ((delta: number) => void) | undefined
 
   function updateHighestBit(): void {
     let bit = 1
@@ -171,6 +173,7 @@ export function measuredLayout(
 
     count = nextCount
     rebuildTree()
+    if (shift) shiftRows?.(nextCount - prevCount)
     return shift ? total() - prevTotal : 0
   }
 
@@ -194,6 +197,17 @@ export function measuredLayout(
       return delta
     }
     return 0
+  }
+
+  /** Forgets the measured size at `index` so it falls back to the estimate. */
+  function clearSize(index: number): void {
+    if (index < 0 || index >= count) return
+    const raw = sizes[index]!
+    if (raw === UNMEASURED) return
+    measuredCount -= 1
+    measuredSum -= raw
+    sizes[index] = UNMEASURED
+    bitAdd(index, estimate - raw)
   }
 
   function size(index: number): number {
@@ -267,6 +281,8 @@ export function measuredLayout(
     hooks: NaosVirtualMeasureHooks,
   ): NaosVirtualRowMeasurer {
     const indexByElement = new WeakMap<Element, number>()
+    const sizeByElement = new WeakMap<Element, number>()
+    const elementAt = new Map<number, Element>()
     const observed = new Set<Element>()
     const watchIosTouch = isIosTouchPlatform()
     let pendingJump = 0
@@ -274,6 +290,10 @@ export function measuredLayout(
     let scrollEndTimer: ReturnType<typeof setTimeout> | undefined
     let pendingAlign: { index: number; align: NaosVirtualScrollAlign; remaining: number } | null =
       null
+    // Scroll offset last written by the driver or measurer; any other offset
+    // seen in a scroll event means the user scrolled away from `pendingAlign`.
+    let alignAt = 0
+    let layoutChangeQueued = false
     let destroyed = false
 
     function flushPendingJump(): void {
@@ -281,6 +301,7 @@ export function measuredLayout(
       const delta = pendingJump
       pendingJump = 0
       hooks.setScrollOffset(hooks.getScrollOffset() + delta)
+      alignAt = hooks.getScrollOffset()
     }
 
     function finishDeferral(): void {
@@ -290,7 +311,11 @@ export function measuredLayout(
       }
       if (!deferringJump) return
       deferringJump = false
+      // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
+      // the user took over mid-flight.
+      if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
       flushPendingJump()
+      alignAt = hooks.getScrollOffset()
     }
 
     function bumpScrollEndFallback(): void {
@@ -303,6 +328,16 @@ export function measuredLayout(
       if (destroyed) return
       deferringJump = true
       bumpScrollEndFallback()
+    }
+
+    // Sizes moved with the shift; keep observed rows on the same items.
+    shiftRows = (delta) => {
+      elementAt.clear()
+      for (const element of observed) {
+        const index = indexByElement.get(element)! + delta
+        indexByElement.set(element, index)
+        elementAt.set(index, element)
+      }
     }
 
     target.addEventListener("scrollend", finishDeferral, { passive: true })
@@ -331,6 +366,7 @@ export function measuredLayout(
             : entry.contentRect.height > 0
               ? entry.contentRect.height
               : entry.target.getBoundingClientRect().height
+        sizeByElement.set(entry.target, px)
         measuredPairs.push([idx, px])
       }
 
@@ -338,25 +374,23 @@ export function measuredLayout(
 
       let changed = false
       const pinEnd = hooks.isAnchorEnd() && hooks.isPinnedToEnd()
+      const totalBefore = total()
+      const anchorSizeBefore = size(anchorIndex)
 
       for (let i = 0; i < measuredPairs.length; i += 1) {
         const [idx, px] = measuredPairs[i]!
-        const prevItemOffset = offset(idx)
-        const delta = setSize(idx, px)
-        if (delta !== 0) {
-          changed = true
-          if (pinEnd || (anchorScroll > 0 && prevItemOffset < anchorScroll)) {
-            pendingJump += delta
-          }
-        }
+        if (setSize(idx, px) !== 0) changed = true
       }
+      if (adoptMedian(viewport)) changed = true
 
-      if (adoptMedian(viewport)) {
-        changed = true
-        if (pinEnd || anchorScroll > 0) {
-          const anchorOffsetAfter = offset(anchorIndex)
-          pendingJump += anchorOffsetAfter - anchorOffsetBefore
-        }
+      // Correct the jump once, from the anchor's position before and after the
+      // whole batch: per-row offsets read mid-batch already include earlier
+      // rows' deltas. A row straddling the top edge is compensated as well.
+      if (changed && pinEnd) {
+        pendingJump += total() - totalBefore
+      } else if (changed && anchorScroll > 0) {
+        pendingJump += offset(anchorIndex) - anchorOffsetBefore
+        if (anchorOffsetBefore < anchorScroll) pendingJump += size(anchorIndex) - anchorSizeBefore
       }
 
       if (pendingJump !== 0) {
@@ -372,6 +406,7 @@ export function measuredLayout(
         const nextTop = hooks.targetOffsetForIndex(index, align)
         if (nextTop !== null && Math.abs(nextTop - hooks.getScrollOffset()) > 1) {
           hooks.setScrollOffset(nextTop)
+          alignAt = hooks.getScrollOffset()
         }
         pendingAlign = remaining > 1 ? { index, align, remaining: remaining - 1 } : null
       }
@@ -389,7 +424,28 @@ export function measuredLayout(
     return {
       observe(element: Element, index: number): void {
         if (destroyed) return
+        const prevIndex = indexByElement.get(element)
         indexByElement.set(element, index)
+        if (prevIndex !== undefined && prevIndex !== index) {
+          // A retained row moved (sort, filter, insert). The old index now holds
+          // another item: unless a row already claimed it, fall back to the
+          // estimate there. ResizeObserver won't fire again for an unchanged
+          // size, so carry the row's measured size to its new index.
+          if (elementAt.get(prevIndex) === element) {
+            elementAt.delete(prevIndex)
+            clearSize(prevIndex)
+          }
+          const px = sizeByElement.get(element)
+          if (px !== undefined) setSize(index, px)
+          if (!layoutChangeQueued) {
+            layoutChangeQueued = true
+            queueMicrotask(() => {
+              layoutChangeQueued = false
+              if (!destroyed) hooks.onLayoutChanged()
+            })
+          }
+        }
+        elementAt.set(index, element)
         if (ro && !observed.has(element)) {
           observed.add(element)
           ro.observe(element)
@@ -397,14 +453,21 @@ export function measuredLayout(
       },
       unobserve(element: Element): void {
         if (!observed.delete(element)) return
+        const index = indexByElement.get(element)
+        if (index !== undefined && elementAt.get(index) === element) elementAt.delete(index)
         indexByElement.delete(element)
         ro?.unobserve(element)
       },
       onScroll(): void {
         if (deferringJump) bumpScrollEndFallback()
+        else if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1)
+          pendingAlign = null
       },
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }
+        // A smooth scroll is still at its start; remember where it is headed.
+        const smoothTarget = smooth ? hooks.targetOffsetForIndex(index, align) : null
+        alignAt = smoothTarget ?? hooks.getScrollOffset()
         if (smooth) {
           deferringJump = true
           bumpScrollEndFallback()
@@ -425,6 +488,8 @@ export function measuredLayout(
           target.removeEventListener("touchcancel", handleTouchEnd)
         }
         observed.clear()
+        elementAt.clear()
+        shiftRows = undefined
         ro?.disconnect()
       },
     }
