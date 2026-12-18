@@ -325,12 +325,15 @@ const ROUTER_EVENT_NAMES = new Set<string>([
 ])
 
 const MAX_REDIRECTS = 10
+const VIEWPORT_PREFETCH_SELECTOR = 'a[data-naos-prefetch="viewport"]'
+const SHADOW_ROOT_EVENTS = ["submit", "pointerover", "focusin"] as const
 const SCROLL_STATE_KEY = "__naosScrollKey"
 const DEFAULT_PREFETCH_TTL = 30_000
 
 type PrefetchEntry = {
   readonly controller: AbortController
-  readonly promise: Promise<unknown>
+  /** Loader data per route level, outermost layout first. */
+  readonly promise: Promise<unknown[]>
   expiresAt: number
   settled: boolean
 }
@@ -381,7 +384,10 @@ export class NaosRouter<
   #platform: RouterPlatform
   #prefetchCache = new Map<string, PrefetchEntry>()
   #prefetchObserver: IntersectionObserver | null = null
-  #prefetchMutationObserver: MutationObserver | null = null
+  /** Watches the link root (and discovered shadow roots) for inserted content. */
+  #domObserver: MutationObserver | null = null
+  /** Shadow roots already scanned for viewport links and watched for insertions. */
+  #observedShadowRoots = new WeakSet<ShadowRoot>()
   #prefetchTtl: number
   #activeViewTransition: NaosViewTransitionState | null = null
   #previousNativeScrollRestoration: History["scrollRestoration"] | null = null
@@ -393,6 +399,10 @@ export class NaosRouter<
   #snapshotCache: NaosSnapshotCache | undefined
   #onSnapshotMismatch: ((reason: NaosSnapshotMismatchReason) => void) | undefined
   #hydrating = false
+  /** Open shadow roots inside the link root that carry the router's listeners. */
+  #shadowRoots = new Set<ShadowRoot>()
+  /** Events already handled, so a shadow root and the link root never both act. */
+  #handledEvents = new WeakSet<Event>()
 
   constructor(options: InternalRouterOptions<Routes>) {
     super()
@@ -429,14 +439,16 @@ export class NaosRouter<
     this.#linkRoot?.addEventListener("focusin", this.#onFocusIn)
     this.#platform.addEventListener("popstate", this.#onPopState)
     this.#startViewportPrefetch()
+    this.#startDomObserver()
     this.#startNativeScrollRestoration()
-    void this.#navigateToUrl(this.#currentUrl(), {
+    this.#navigateToUrl(this.#currentUrl(), {
+      detached: true,
       focus: false,
       history: "none",
       scroll: false,
       type: "load",
       viewTransition: false,
-    })
+    }).catch(this.#reportDetachedFailure)
   }
 
   stop(): void {
@@ -447,7 +459,11 @@ export class NaosRouter<
     this.#linkRoot?.removeEventListener("pointerover", this.#onPointerOver)
     this.#linkRoot?.removeEventListener("focusin", this.#onFocusIn)
     this.#platform.removeEventListener("popstate", this.#onPopState)
+    for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
+    this.#domObserver?.disconnect()
+    this.#domObserver = null
+    this.#observedShadowRoots = new WeakSet()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -483,7 +499,16 @@ export class NaosRouter<
     to: string | URL,
     options: NaosNavigateOptions = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    return this.#navigate(to, options, false)
+  }
+
+  #navigate(
+    to: string | URL,
+    options: NaosNavigateOptions,
+    detached: boolean,
+  ): Promise<NaosRouteMatch<Routes[number]> | null> {
     return this.#navigateToUrl(this.#resolveUrl(to), {
+      detached,
       focus: options.focus ?? true,
       history: options.replace ? "replace" : "push",
       scroll: options.scroll ?? true,
@@ -532,9 +557,9 @@ export class NaosRouter<
       type: "load",
       signal: controller.signal,
     }
-    await this.#loadRoute(matched.route, navigation)
+    await this.#loadRoutes(matched.chain, navigation)
 
-    if (!matched.route.loader || this.#prefetchTtl <= 0) return
+    if (!matched.chain.some((level) => level.loader) || this.#prefetchTtl <= 0) return
     // Re-check after the module-load await. Rapid duplicate triggers that all
     // suspended above resume one at a time; the first continuation runs the
     // loader and writes the entry synchronously, so later ones dedup here.
@@ -544,15 +569,13 @@ export class NaosRouter<
       return
     }
 
-    const promise = Promise.resolve(
-      this.#runLoader(matched.route, {
-        route: matched.route as Routes[number],
-        url,
-        params: matched.params,
-        search: url.searchParams,
-        navigation,
-      }),
-    )
+    const promise = this.#runLoaders(matched.chain, {
+      route: matched.route as Routes[number],
+      url,
+      params: matched.params,
+      search: url.searchParams,
+      navigation,
+    })
     const entry: PrefetchEntry = {
       controller,
       promise,
@@ -598,11 +621,20 @@ export class NaosRouter<
     to: string | URL,
     options: NaosSubmitOptions = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    return this.#submit(to, options, false)
+  }
+
+  #submit(
+    to: string | URL,
+    options: NaosSubmitOptions,
+    detached: boolean,
+  ): Promise<NaosRouteMatch<Routes[number]> | null> {
     const url = this.#resolveUrl(to)
     const submission = normalizeSubmission(options)
     if (submission.method === "GET") {
       const targetUrl = appendFormDataToUrl(url, submission.formData)
       return this.#navigateToUrl(targetUrl, {
+        detached,
         focus: options.focus ?? true,
         history: options.replace ? "replace" : "push",
         scroll: options.scroll ?? true,
@@ -612,6 +644,7 @@ export class NaosRouter<
     }
 
     return this.#submitToUrl(url, submission, {
+      detached,
       focus: options.focus ?? true,
       replace: options.replace ?? false,
       scroll: options.scroll ?? true,
@@ -657,8 +690,9 @@ export class NaosRouter<
   }
 
   #onClick = (event: Event): void => {
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
     if (event.defaultPrevented || !isPlainLeftClick(event)) return
-    const anchor = findAnchor(event.target)
+    const anchor = findEventAnchor(event)
     if (!anchor || !isRoutableAnchor(anchor)) return
 
     const url = new URL(anchor.href, this.#currentUrl())
@@ -667,18 +701,28 @@ export class NaosRouter<
       return
     }
 
-    if (url.pathname === currentUrl.pathname && url.search === currentUrl.search && url.hash) {
+    // `href="#"` has an empty `hash` but is still a fragment navigation.
+    if (
+      url.pathname === currentUrl.pathname &&
+      url.search === currentUrl.search &&
+      (url.hash || url.href.endsWith("#"))
+    ) {
       return
     }
 
     event.preventDefault()
-    void this.navigate(url, {
-      viewTransition: anchor.hasAttribute("data-naos-view-transition"),
-    })
+    // A DOM event has no caller to reject to: failures already dispatched as
+    // naos:navigationerror are consumed, anything else (e.g. the error route
+    // failing to render) is reported instead of becoming an unhandled rejection.
+    this.#navigate(
+      url,
+      { viewTransition: anchor.hasAttribute("data-naos-view-transition") },
+      true,
+    ).catch(this.#reportDetachedFailure)
   }
 
   #onSubmit = (event: Event): void => {
-    if (event.defaultPrevented) return
+    if (event.defaultPrevented || !this.#claimEvent(event)) return
     const form = event.target instanceof HTMLFormElement ? event.target : null
     if (!form?.hasAttribute("data-naos-action")) return
 
@@ -714,25 +758,148 @@ export class NaosRouter<
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
-    void this.submit(url, {
-      form,
-      formData,
-      method,
-      submitter,
-      viewTransition: form.hasAttribute("data-naos-view-transition"),
-    })
+    // See #onClick for how detached failures are reported.
+    this.#submit(
+      url,
+      {
+        form,
+        formData,
+        method,
+        submitter,
+        viewTransition: form.hasAttribute("data-naos-view-transition"),
+      },
+      true,
+    ).catch(this.#reportDetachedFailure)
+  }
+
+  // Detached navigations resolve instead of rethrowing errors they already
+  // dispatched as naos:navigationerror, so anything arriving here (e.g. the
+  // error route failing to render) was never surfaced and must be reported.
+  #reportDetachedFailure = (error: unknown): void => {
+    if (typeof globalThis.reportError === "function") globalThis.reportError(error)
+    else console.error(error)
+  }
+
+  #claimEvent(event: Event): boolean {
+    if (this.#handledEvents.has(event)) return false
+    this.#handledEvents.add(event)
+    return true
+  }
+
+  // Some events never reach the link root from inside a shadow root: `submit`
+  // is not composed, and pointerover/focusin between two elements of the same
+  // shadow tree stop at its root (target and relatedTarget retarget to the
+  // same host). Composed events on their way up, plus a scan at every commit,
+  // reveal the open shadow roots; the router listens on each of them too.
+  #onShadowRootEvent = (event: Event): void => {
+    const root = event.currentTarget
+    if (!this.#started || !isShadowRoot(root)) return
+    // A host moved out of the link root is no longer the router's business.
+    if (!this.#isInsideLinkRoot(root.host)) {
+      this.#unwatchShadowRoot(root)
+      return
+    }
+    if (event.type === "submit") this.#onSubmit(event)
+    else if (event.type === "pointerover") this.#onPointerOver(event)
+    else if (event.type === "focusin") this.#onFocusIn(event)
+  }
+
+  /**
+   * Starts handling open shadow roots inside the link root: event listeners,
+   * insertion watching and viewport links. Roots are discovered by composed
+   * events, by insertions into watched trees, and by the scan at each commit
+   * (which also catches hosts that attached a shadow root after an upgrade).
+   */
+  #discoverShadowRoots(roots: readonly ShadowRoot[]): void {
+    if (!this.#started) return
+    for (const root of roots) {
+      if (!this.#shadowRoots.has(root)) {
+        this.#shadowRoots.add(root)
+        for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
+      }
+      if (this.#observedShadowRoots.has(root)) continue
+      this.#observedShadowRoots.add(root)
+      this.#domObserver?.observe(root, { childList: true, subtree: true })
+      // Only newly seen roots are scanned, so links that were already
+      // prefetched (and unobserved) are not fetched again on every commit.
+      for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+        this.#prefetchObserver?.observe(anchor)
+      }
+    }
+  }
+
+  #startDomObserver(): void {
+    const root = this.#linkRoot
+    if (!root || typeof root.querySelectorAll !== "function") return
+    if (typeof MutationObserver !== "undefined" && root instanceof Node) {
+      this.#domObserver = new MutationObserver((mutations) => {
+        // Removed component trees must not stay registered (and reachable)
+        // until the next commit.
+        if (mutations.some((mutation) => mutation.removedNodes.length > 0)) {
+          this.#pruneShadowRoots()
+        }
+        for (const mutation of mutations) {
+          if (!this.#isInsideLinkRoot(mutation.target)) continue
+          for (const added of mutation.addedNodes) {
+            if (!(added instanceof Element)) continue
+            if (this.#prefetchObserver) {
+              if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+              for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+                this.#prefetchObserver.observe(anchor)
+              }
+            }
+            this.#discoverShadowRoots(openShadowRootsWithin(added))
+          }
+        }
+      })
+      this.#domObserver.observe(root, { childList: true, subtree: true })
+    }
+    this.#discoverShadowRoots(openShadowRootsWithin(root))
+  }
+
+  /**
+   * Drops roots whose host is no longer inside the link root. A link root that
+   * is itself detached for a moment keeps its roots: they still belong to it.
+   */
+  #pruneShadowRoots(): void {
+    for (const root of this.#shadowRoots) {
+      if (!this.#isInsideLinkRoot(root.host)) this.#unwatchShadowRoot(root)
+    }
+  }
+
+  #unwatchShadowRoot(root: ShadowRoot): void {
+    this.#shadowRoots.delete(root)
+    for (const type of SHADOW_ROOT_EVENTS) root.removeEventListener(type, this.#onShadowRootEvent)
+  }
+
+  #isInsideLinkRoot(node: Node): boolean {
+    const linkRoot = this.#linkRoot
+    if (!linkRoot || typeof (linkRoot as Node).contains !== "function") return false
+    let current: Node | null = node
+    while (current) {
+      if ((linkRoot as Node).contains(current)) return true
+      const root = current.getRootNode()
+      current = isShadowRoot(root) ? root.host : null
+    }
+    return false
   }
 
   #onPointerOver = (event: Event): void => {
-    this.#prefetchFromTrigger(event.target, "hover")
+    if (!this.#claimEvent(event)) return
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
+    this.#prefetchFromTrigger(findEventAnchor(event), "hover")
   }
 
   #onFocusIn = (event: Event): void => {
-    this.#prefetchFromTrigger(event.target, "focus")
+    if (!this.#claimEvent(event)) return
+    this.#discoverShadowRoots(shadowRootsOnPath(event, this.#linkRoot))
+    this.#prefetchFromTrigger(findEventAnchor(event), "focus")
   }
 
-  #prefetchFromTrigger(target: EventTarget | null, trigger: "focus" | "hover" | "viewport"): void {
-    const anchor = findAnchor(target)
+  #prefetchFromTrigger(
+    anchor: HTMLAnchorElement | null,
+    trigger: "focus" | "hover" | "viewport",
+  ): void {
     if (!anchor || anchor.getAttribute("data-naos-prefetch") !== trigger) return
     if (!isRoutableAnchor(anchor)) return
     const url = new URL(anchor.href, this.#currentUrl())
@@ -755,53 +922,79 @@ export class NaosRouter<
       for (const entry of entries) {
         if (!entry.isIntersecting) continue
         observer.unobserve(entry.target)
-        this.#prefetchFromTrigger(entry.target, "viewport")
+        // A shadow host may have moved out of the link root since then.
+        if (!this.#isInsideLinkRoot(entry.target)) continue
+        this.#prefetchFromTrigger(findAnchor(entry.target), "viewport")
       }
     })
     this.#prefetchObserver = observer
-
-    const observeWithin = (node: ParentNode) => {
-      for (const anchor of node.querySelectorAll('a[data-naos-prefetch="viewport"]')) {
-        observer.observe(anchor)
-      }
-    }
-    observeWithin(root)
-
-    if (typeof MutationObserver !== "undefined" && root instanceof Node) {
-      const mutationObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          for (const added of mutation.addedNodes) {
-            if (!(added instanceof Element)) continue
-            if (added.matches('a[data-naos-prefetch="viewport"]')) observer.observe(added)
-            observeWithin(added)
-          }
-        }
-      })
-      mutationObserver.observe(root, { childList: true, subtree: true })
-      this.#prefetchMutationObserver = mutationObserver
+    // Light DOM links; shadow roots are scanned as they are discovered, and
+    // later insertions arrive through the DOM observer.
+    for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+      observer.observe(anchor)
     }
   }
 
   #stopViewportPrefetch(): void {
     this.#prefetchObserver?.disconnect()
     this.#prefetchObserver = null
-    this.#prefetchMutationObserver?.disconnect()
-    this.#prefetchMutationObserver = null
   }
 
   #onPopState = (): void => {
-    void this.#navigateToUrl(this.#currentUrl(), {
+    const url = this.#currentUrl()
+    const current = this.#currentMatch
+    // A native fragment navigation (or a traversal between entries that only
+    // differ by hash) stays on the same route: keep the mounted view and its
+    // data, and let the browser scroll to the fragment.
+    if (
+      current &&
+      url.href !== current.url.href &&
+      url.origin === current.url.origin &&
+      url.pathname === current.url.pathname &&
+      url.search === current.url.search
+    ) {
+      // Like any newer navigation, the fragment navigation supersedes a
+      // navigation that is still loading. One that already mounted (its view
+      // transition is still finishing) is the live route: keep its signal.
+      if (
+        this.#activeController &&
+        this.#activeNavigation &&
+        current.navigation !== this.#activeNavigation
+      ) {
+        const previousNavigation = this.#activeNavigation
+        this.#activeController.abort()
+        this.#activeController = null
+        this.#activeNavigation = null
+        this.#dispatchRouterEvent("naos:navigationabort", { navigation: previousNavigation })
+      }
+      this.#currentMatch = { ...current, url }
+      // Mounted levels see the new URL too, without remounting or reloading.
+      for (const level of this.#mountedLevels) {
+        const mounted = level.element.naosRoute
+        if (mounted) level.element.naosRoute = { ...mounted, url }
+      }
+      if (this.#scrollRestoration !== false) {
+        this.#currentScrollKey = this.#resolveScrollKey(url, null)
+      }
+      return
+    }
+    this.#navigateToUrl(url, {
+      detached: true,
       focus: true,
       history: "none",
       scroll: true,
       type: "traverse",
       viewTransition: false,
-    })
+    }).catch(this.#reportDetachedFailure)
   }
 
   async #navigateToUrl(
     url: URL,
     options: {
+      // Started by the router itself (links, forms, popstate, start): nobody
+      // awaits the promise, so errors already dispatched as
+      // naos:navigationerror resolve to null instead of being rethrown.
+      readonly detached?: boolean
       readonly history: "none" | "push" | "replace"
       readonly focus: boolean
       readonly redirectCount?: number
@@ -847,27 +1040,34 @@ export class NaosRouter<
         navigation,
       } satisfies NaosRouteMatch<Routes[number]>
 
-      const guard =
-        "canEnter" in route && route.canEnter ? await route.canEnter(matchWithoutData) : true
-      if (!this.#isCurrent(navigation)) return null
-      if (guard === false) return null
-      if (typeof guard === "string" || guard instanceof URL) {
-        const redirectCount = options.redirectCount ?? 0
-        if (redirectCount >= MAX_REDIRECTS) {
-          throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
+      // Every level of a nested match is guarded, from the outermost layout
+      // down to the leaf, so a guard on a layout protects its whole subtree.
+      const levels: ReadonlyArray<NaosRoute | NaosFallbackRoute> = matched?.chain ?? [route]
+      for (const level of levels) {
+        const guard = level.canEnter
+          ? await level.canEnter(levelMatch(matchWithoutData, level, route))
+          : true
+        if (!this.#isCurrent(navigation)) return null
+        if (guard === false) return null
+        if (typeof guard === "string" || guard instanceof URL) {
+          const redirectCount = options.redirectCount ?? 0
+          if (redirectCount >= MAX_REDIRECTS) {
+            throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
+          }
+          return this.#navigateToUrl(this.#resolveUrl(guard), {
+            detached: options.detached,
+            focus: options.focus,
+            history: "replace",
+            redirectCount: redirectCount + 1,
+            scroll: options.scroll,
+            type: "replace",
+            viewTransition: options.viewTransition,
+          })
         }
-        return this.#navigateToUrl(this.#resolveUrl(guard), {
-          focus: options.focus,
-          history: "replace",
-          redirectCount: redirectCount + 1,
-          scroll: options.scroll,
-          type: "replace",
-          viewTransition: options.viewTransition,
-        })
       }
 
       const snapshot = options.type === "load" ? this.#takeSnapshot(url, matched) : null
-      await this.#loadRoute(route, navigation)
+      await this.#loadRoutes(levels, navigation)
       if (!this.#isCurrent(navigation)) return null
       const prefetched = matched && !snapshot ? this.#consumePrefetchedData(url) : null
       if (prefetched && !prefetched.settled) {
@@ -877,42 +1077,49 @@ export class NaosRouter<
           once: true,
         })
       }
-      const data = snapshot
-        ? snapshot.data
+      const levelData = snapshot
+        ? [snapshot.data]
         : prefetched
           ? await prefetched.promise
-          : await this.#runLoader(route, matchWithoutData)
+          : await this.#runLoaders(levels, matchWithoutData)
       if (!this.#isCurrent(navigation)) return null
 
       const match = {
         ...matchWithoutData,
-        data,
+        data: levelData.at(-1),
         ...(snapshot ? { actionData: snapshot.actionData } : {}),
       } satisfies NaosRouteMatch<Routes[number]>
       this.#hydrating = Boolean(snapshot)
 
-      if (options.history === "push") {
-        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-      } else if (options.history === "replace") {
-        this.#platform.history.replaceState(
-          this.#historyStateFor(url, navigation, "replace"),
-          "",
-          url,
-        )
-      }
-
-      await this.#commit(
+      const committed = await this.#commit(
         match,
         route,
         {
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
+          updateHistory: () => {
+            if (options.history === "push") {
+              this.#platform.history.pushState(
+                this.#historyStateFor(url, navigation, "push"),
+                "",
+                url,
+              )
+            } else if (options.history === "replace") {
+              this.#platform.history.replaceState(
+                this.#historyStateFor(url, navigation, "replace"),
+                "",
+                url,
+              )
+            }
+          },
         },
         matched?.chain,
+        levelData,
       )
       this.#hydrating = false
-      return match
+      // Superseded before its view transition mounted it: nothing committed.
+      return committed ? match : null
     } catch (error) {
       this.#hydrating = false
       if (!this.#isCurrent(navigation)) return null
@@ -947,6 +1154,7 @@ export class NaosRouter<
         })
         return match
       }
+      if (options.detached) return null
       throw error
     } finally {
       if (this.#activeNavigation?.id === navigation.id) {
@@ -960,6 +1168,7 @@ export class NaosRouter<
     url: URL,
     submission: NaosActionSubmission,
     options: {
+      readonly detached?: boolean
       readonly focus: boolean
       readonly replace: boolean
       readonly scroll: boolean
@@ -1002,7 +1211,7 @@ export class NaosRouter<
         navigation,
       } satisfies NaosRouteMatch<Routes[number]>
 
-      await this.#loadRoute(route, navigation)
+      await this.#loadRoutes(matched.chain, navigation)
       if (!this.#isCurrent(navigation)) return null
 
       if (!route.action) {
@@ -1014,6 +1223,10 @@ export class NaosRouter<
         request: createActionRequest(url, navigation, submission),
         ...submission,
       })
+      // An action may change what any loader returns (shared layouts
+      // included), so prefetched loader data is no longer trustworthy.
+      this.#abortPrefetches(null)
+      this.#prefetchCache.clear()
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {
@@ -1026,6 +1239,7 @@ export class NaosRouter<
         })
         const replace = actionData.replace ?? options.replace
         return this.#navigateToUrl(this.#resolveUrl(actionData.to), {
+          detached: options.detached,
           focus: options.focus,
           history: replace ? "replace" : "push",
           redirectCount: 1,
@@ -1035,39 +1249,42 @@ export class NaosRouter<
         })
       }
 
-      const data = await this.#runLoader(route, {
-        ...matchWithoutData,
-        actionData,
-      })
+      const levelData = await this.#runLoaders(matched.chain, matchWithoutData)
       if (!this.#isCurrent(navigation)) return null
 
       const match = {
         ...matchWithoutData,
         actionData,
-        data,
+        data: levelData.at(-1),
       } satisfies NaosRouteMatch<Routes[number]>
 
-      const currentUrl = this.#currentUrl()
-      if (options.replace) {
-        this.#platform.history.replaceState(
-          this.#historyStateFor(url, navigation, "replace"),
-          "",
-          url,
-        )
-      } else if (currentUrl.href !== url.href) {
-        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-      }
-
-      await this.#commit(
+      const committed = await this.#commit(
         match,
         route,
         {
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
+          updateHistory: () => {
+            if (options.replace) {
+              this.#platform.history.replaceState(
+                this.#historyStateFor(url, navigation, "replace"),
+                "",
+                url,
+              )
+            } else if (this.#currentUrl().href !== url.href) {
+              this.#platform.history.pushState(
+                this.#historyStateFor(url, navigation, "push"),
+                "",
+                url,
+              )
+            }
+          },
         },
         matched.chain,
+        levelData,
       )
+      if (!committed) return null
       this.#dispatchRouterEvent("naos:actioncommit", {
         data: actionData,
         match,
@@ -1110,6 +1327,7 @@ export class NaosRouter<
         })
         return match
       }
+      if (options.detached) return null
       throw error
     } finally {
       this.#clearActiveNavigation(navigation)
@@ -1123,12 +1341,34 @@ export class NaosRouter<
       readonly focus: boolean
       readonly scroll: boolean
       readonly viewTransition: boolean
+      /**
+       * Moves history to the new URL. It runs with the mount, so a navigation
+       * skipped by its view transition leaves no history entry behind.
+       */
+      readonly updateHistory?: () => void
     },
     chain?: readonly NaosRoute[],
-  ): Promise<void> {
+    levelData?: readonly unknown[],
+  ): Promise<boolean> {
+    let committed = false
+    let historyFailed = false
+    let historyError: unknown
     const commit = () => {
+      // View transitions run this callback later; a navigation superseded in
+      // the meantime must not mount over its successor.
+      if (match.navigation.signal.aborted) return
+      try {
+        options.updateHistory?.()
+      } catch (error) {
+        // A view transition swallows errors from its callback; keep this one
+        // and rethrow it below so the navigation fails as it would without.
+        historyFailed = true
+        historyError = error
+        return
+      }
+      committed = true
       this.#initialTitle ??= this.#platform.document.title
-      this.#mount(match, route, chain)
+      this.#mount(match, route, chain, levelData)
       this.#currentMatch = match
       this.#updateTitle(match, route, chain)
       this.#updateMetadata(match, chain ?? [normalizeFallbackRoute(route)])
@@ -1167,16 +1407,25 @@ export class NaosRouter<
     } else {
       commit()
     }
+    if (historyFailed) throw historyError
 
+    // A newer navigation (or a fragment navigation, which replaces the current
+    // match) may have superseded this one while its view transition ran; it
+    // owns scroll and focus now.
+    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) {
+      return committed
+    }
     this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
     if (options.scroll) this.#restoreScroll(match)
     if (options.focus) this.#restoreFocus(match, route)
+    return true
   }
 
   #mount(
     match: NaosRouteMatch<Routes[number]>,
     route: NaosRoute | NaosFallbackRoute,
     chain?: readonly NaosRoute[],
+    levelData?: readonly unknown[],
   ): void {
     const routes: ReadonlyArray<NaosRoute | NaosFallbackRoute> = chain ?? [route]
     const nextLevels: MountedLevel[] = []
@@ -1186,6 +1435,14 @@ export class NaosRouter<
     for (let index = 0; index < routes.length; index += 1) {
       const level = routes[index]!
       const isLeaf = index === routes.length - 1
+      // Layout levels get a match describing their own route and loader data;
+      // the leaf keeps the full navigation match (including actionData).
+      const ownMatch = isLeaf
+        ? match
+        : ({
+            ...levelMatch(match, level, route),
+            data: levelData?.[index],
+          } as NaosRouteMatch<Routes[number]>)
       const paramsKey = routeParamsKey(level, match.params)
       const previous = this.#mountedLevels[index]
 
@@ -1214,16 +1471,16 @@ export class NaosRouter<
         element = previous.element
       } else {
         reusePossible = false
-        element = createRouteElement(this.#platform.document, level, match)
+        element = createRouteElement(this.#platform.document, level, ownMatch)
       }
-      this.#applyRouteElement(element, level, match)
+      this.#applyRouteElement(element, level, ownMatch)
       if (!reuse && !serverElement) {
         container.replaceChildren(element)
       }
       nextLevels.push({ element, paramsKey, route: level })
 
       if (!isLeaf) {
-        container = this.#resolveChildOutlet(element, level, match)
+        container = this.#resolveChildOutlet(element, level, ownMatch)
       }
     }
 
@@ -1360,14 +1617,27 @@ export class NaosRouter<
     return null
   }
 
+  /** Loads every level's route module in parallel (layouts must be defined too). */
+  #loadRoutes(
+    levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>,
+    navigation: NaosNavigation,
+  ): Promise<unknown> {
+    if (levels.length === 1) return this.#loadRoute(levels[0]!, navigation)
+    return Promise.all(levels.map((level) => this.#loadRoute(level, navigation)))
+  }
+
   #loadRoute(route: NaosRoute | NaosFallbackRoute, navigation: NaosNavigation): Promise<unknown> {
     if (!route.load) return Promise.resolve()
     const cached = this.#loadPromises.get(route)
     if (cached) return cached
-    const promise = Promise.resolve(route.load(navigation)).catch((error: unknown) => {
-      this.#loadPromises.delete(route)
-      throw error
-    })
+    // A synchronous throw becomes a rejection, so parallel loads of a nested
+    // chain all settle through Promise.all.
+    const promise = new Promise((resolve) => resolve(route.load?.(navigation))).catch(
+      (error: unknown) => {
+        this.#loadPromises.delete(route)
+        throw error
+      },
+    )
     this.#loadPromises.set(route, promise)
     return promise
   }
@@ -1378,6 +1648,19 @@ export class NaosRouter<
   ): Promise<unknown> {
     if (!route.loader) return undefined
     return route.loader(this.#loaderArgs(route, match))
+  }
+
+  /** Runs every level's loader in parallel; results are indexed by level. */
+  async #runLoaders(
+    levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>,
+    leafMatch: NaosRouteMatch,
+  ): Promise<unknown[]> {
+    // Flat routes keep the single-loader path (and its timing) unchanged.
+    if (levels.length === 1) return [await this.#runLoader(levels[0]!, leafMatch)]
+    const leaf = levels.at(-1)
+    return Promise.all(
+      levels.map((level) => this.#runLoader(level, levelMatch(leafMatch, level, leaf))),
+    )
   }
 
   #loaderArgs<Route extends NaosRoute | NaosFallbackRoute>(
@@ -1421,7 +1704,16 @@ export class NaosRouter<
     const currentPath = this.#toInternalPath(url)
     if (currentPath === null) return
 
-    for (const anchor of this.#linkRoot.querySelectorAll("a[href]")) {
+    const shadowRoots = openShadowRootsWithin(this.#linkRoot)
+    // The same scan also covers forms in components that were just mounted,
+    // and drops roots whose host has left the link root.
+    this.#pruneShadowRoots()
+    this.#discoverShadowRoots(shadowRoots)
+    const anchors = [
+      ...this.#linkRoot.querySelectorAll("a[href]"),
+      ...shadowRoots.flatMap((root) => [...root.querySelectorAll("a[href]")]),
+    ]
+    for (const anchor of anchors) {
       const href = anchor.getAttribute("href")
       if (!href) continue
       const linkUrl = new URL(href, url)
@@ -1760,6 +2052,26 @@ function normalizeFallbackRoute(
   return { ...route, path: route.path ?? "*" } as NaosRoute
 }
 
+/**
+ * The match a nested level sees: the leaf's URL, params and navigation, with
+ * `route` pointing at the level itself and no leaf-only data attached.
+ */
+function levelMatch<Match extends NaosRouteMatch>(
+  leafMatch: Match,
+  level: NaosRoute | NaosFallbackRoute,
+  leaf: NaosRoute | NaosFallbackRoute | undefined,
+): Match {
+  if (level === leaf) return leafMatch
+  return {
+    // Only the leaf of a chain can be a fallback route; layouts are real routes.
+    route: level as NaosRoute,
+    url: leafMatch.url,
+    params: leafMatch.params,
+    search: leafMatch.search,
+    navigation: leafMatch.navigation,
+  } as Match
+}
+
 function isPlainLeftClick(event: Event): boolean {
   if (!(event instanceof MouseEvent)) return true
   return event.button === 0 && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
@@ -1772,6 +2084,58 @@ function findAnchor(target: EventTarget | null): HTMLAnchorElement | null {
     current = current.parentElement
   }
   return null
+}
+
+/**
+ * The anchor an event came from, looking through open shadow roots: events are
+ * retargeted to the shadow host, so the composed path is the only way to see
+ * an `<a>` rendered inside a component.
+ */
+function findEventAnchor(event: Event): HTMLAnchorElement | null {
+  const path = typeof event.composedPath === "function" ? event.composedPath() : []
+  if (path.length === 0) return findAnchor(event.target)
+  for (const target of path) {
+    if (target instanceof Element && target.tagName.toLowerCase() === "a") {
+      return target as HTMLAnchorElement
+    }
+  }
+  return null
+}
+
+function isShadowRoot(value: unknown): value is ShadowRoot {
+  return typeof ShadowRoot !== "undefined" && value instanceof ShadowRoot
+}
+
+/** Open shadow roots on an event's path below (inside) the router's link root. */
+function shadowRootsOnPath(event: Event, linkRoot: EventTarget | null): ShadowRoot[] {
+  if (typeof event.composedPath !== "function") return []
+  const roots: ShadowRoot[] = []
+  for (const target of event.composedPath()) {
+    if (target === linkRoot) break
+    if (isShadowRoot(target)) roots.push(target)
+  }
+  return roots
+}
+
+/** Every open shadow root hosted at or below `root`, including nested ones. */
+function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
+  const roots: ShadowRoot[] = []
+  const visit = (node: ParentNode) => {
+    for (const element of node.querySelectorAll("*")) {
+      const shadowRoot = element.shadowRoot
+      if (shadowRoot) {
+        roots.push(shadowRoot)
+        visit(shadowRoot)
+      }
+    }
+  }
+  const own = root instanceof Element ? root.shadowRoot : null
+  if (own) {
+    roots.push(own)
+    visit(own)
+  }
+  visit(root)
+  return roots
 }
 
 function isRoutableAnchor(anchor: HTMLAnchorElement): boolean {
