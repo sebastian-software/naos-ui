@@ -541,6 +541,12 @@ export class NaosResourceCache {
       // this record, so connect once more on their behalf, as each would have
       // done had it not joined.
       record.references -= 1
+      // Unregister an unreferenced record before aborting it, so an abort
+      // handler that opens a fallback subscription for this key starts a
+      // fresh one instead of joining (and retrying) the failed attempt.
+      if (record.references === 0 && this.#subscriptions.get(key) === record) {
+        this.#subscriptions.delete(key)
+      }
       record.controller.abort()
       let connected = false
       if (record.references > 0 && this.#subscriptions.get(key) === record) {

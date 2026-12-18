@@ -1265,6 +1265,49 @@ describe("handle ownership", () => {
     expect(attempts[1]!.signal.aborted).toBe(true)
   })
 
+  it("starts a fresh subscription when an abort handler of a failed attempt opens a fallback", () => {
+    const cache = new NaosResourceCache()
+    const failure = new Error("cannot connect")
+    let calls = 0
+    let inAbortHandler = false
+    let fallback: ReturnType<typeof subscriptionResource<string, string>> | undefined
+    const dispose = vi.fn()
+    // The upstream is only reachable through the fallback path opened by the
+    // abort handler; any other reconnect of the failed attempt fails again.
+    const subscriber = (
+      _key: string,
+      { next, signal }: { next: (e: null, d: string) => void; signal: AbortSignal },
+    ) => {
+      calls += 1
+      if (calls === 1) {
+        signal.addEventListener("abort", () => {
+          inAbortHandler = true
+          try {
+            fallback ??= subscriptionResource("fallback-feed", subscriber, { cache })
+          } finally {
+            inAbortHandler = false
+          }
+        })
+        throw failure
+      }
+      if (!inAbortHandler) throw new Error("reconnect of the failed attempt")
+      next(null, "fallback")
+      return dispose
+    }
+
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      expect(() => subscriptionResource("fallback-feed", subscriber, { cache })).toThrow(failure)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(calls).toBe(2)
+    expect(fallback!.snapshot()).toEqual({ data: "fallback", status: "success" })
+    fallback!.dispose()
+    expect(dispose).toHaveBeenCalledTimes(1)
+  })
+
   it("releases the cache entry when the subscriber throws", () => {
     const cache = new NaosResourceCache({ keepAlive: 0 })
     expect(() =>
