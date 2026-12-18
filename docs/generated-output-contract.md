@@ -54,9 +54,13 @@ The following generated behavior is user-facing for v0.1:
   clones a detached `HTMLTemplateElement` per component instance, and retains
   direct handles only for dynamic element and text holes; the default backend
   remains imperative while rollout measurements are collected;
+- the template backend passes its static HTML to the runtime as a tagged
+  template literal without substitutions; the runtime rejects plain strings;
 - applications enforcing Trusted Types must configure an application-owned
   policy through `configureTemplateHtmlPolicy()` before connecting a template
-  backend component; Naos never creates a policy itself;
+  backend component, using `verifyTemplateHtml` as its `createHTML` so the
+  policy accepts only the HTML Naos is initializing; Naos never creates a
+  policy itself;
 - compiled components carry their form association, prop and event metadata in the transform
   result, and `renderNaosElementDeclaration()` turns it into a standalone
   `.d.ts` module: the element class with typed properties (rich props surface

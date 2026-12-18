@@ -29,6 +29,7 @@ import {
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
+  resetSpreadWarningsForTesting,
   resolveTemplateHoles,
   runEffect,
   setAttr,
@@ -85,6 +86,38 @@ class FakeStyle {
 
 class FakeStyledElement extends FakeElement {
   style = new FakeStyle()
+}
+
+/** Reflects `title` and `href` like real elements; `value` and `checked` are live state. */
+class FakeFormElement extends FakeStyledElement {
+  value = ""
+  checked = false
+  innerHTML = ""
+
+  get title(): string {
+    return this.getAttribute("title") ?? ""
+  }
+
+  set title(value: string) {
+    this.setAttribute("title", String(value))
+  }
+
+  get href(): string {
+    return this.getAttribute("href") ?? ""
+  }
+
+  set href(value: string) {
+    this.setAttribute("href", String(value))
+  }
+}
+
+function spreadCache() {
+  return {
+    names: new Set<string>(),
+    listeners: new Map<string, EventListener>(),
+    raw: false,
+    styles: new Set<string>(),
+  }
 }
 
 class FakeTemplateNode {
@@ -868,22 +901,58 @@ describe("shared runtime kernel", () => {
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
-  it("derives the host id on first connection unless the compiler proved it unread", () => {
-    const withId = kernel()
-    connect(withId)
-    expect(withId.hostId).toBe("x-kernel-1")
-    expect(hostApi(withId)().id).toBe("x-kernel-1")
-
+  it("derives the host id lazily on its first read", () => {
     const element = new FakeElement()
-    element.getRootNode = () => {
+    const getRootNode = vi.spyOn(element, "getRootNode")
+    const lazy = createKernel(element as unknown as HTMLElement, { shadow: false })
+    const host = hostApi(lazy)
+
+    // Before the first connection only the id attribute is known.
+    expect(host().id).toBe("")
+    connect(lazy)
+    // Connecting and reading other host fields never scan the root.
+    void host().signal
+    void host().element
+    expect(getRootNode).not.toHaveBeenCalled()
+    expect(lazy.hostId).toBe("")
+
+    expect(host().id).toBe("x-kernel-1")
+    expect(host().id).toBe("x-kernel-1")
+    expect(getRootNode).toHaveBeenCalledOnce()
+
+    const named = new FakeElement()
+    named.id = "own"
+    const withAttribute = createKernel(named as unknown as HTMLElement, { shadow: false })
+    expect(hostApi(withAttribute)().id).toBe("own")
+
+    const unread = new FakeElement()
+    unread.getRootNode = () => {
       throw new Error("the root-local order must not be read")
     }
-    const withoutId = createKernel(element as unknown as HTMLElement, {
+    const withoutId = createKernel(unread as unknown as HTMLElement, {
       shadow: false,
       hostId: false,
     })
     connect(withoutId)
     expect(withoutId.hostId).toBe("")
+  })
+
+  it("connects many hosts in one root without an order scan per host", () => {
+    const hosts = Array.from({ length: 50 }, () => new FakeElement())
+    let scans = 0
+    for (const host of hosts) {
+      host.getRootNode = () => {
+        scans += 1
+        return { querySelectorAll: () => hosts } as unknown as Node
+      }
+    }
+    const kernels = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of kernels) connect(instance)
+    expect(scans).toBe(0)
+    expect(hostApi(kernels[2]!)().id).toBe("x-kernel-3")
+    expect(scans).toBe(1)
   })
 
   it("shares the element's prop and state records with the kernel", () => {
@@ -1580,6 +1649,93 @@ describe("shared runtime kernel", () => {
       element.dispatchEvent(new Event(eventName))
       expect(listener).toHaveBeenCalledOnce()
     }
+  })
+
+  it("skips spread keys that would install handlers, parse markup or replace prototypes", () => {
+    resetSpreadWarningsForTesting()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    const element = new FakeFormElement()
+    const prototype = Object.getPrototypeOf(element) as object
+    const cache = spreadCache()
+    const listener = vi.fn()
+    const untrusted = JSON.parse(
+      `{
+        "onclick": "alert(1)",
+        "ONMOUSEOVER": "alert(2)",
+        "onerror": "alert(3)",
+        "innerHTML": "<img src=x onerror=alert(4)>",
+        "outerHTML": "<img>",
+        "srcdoc": "<script>alert(5)</script>",
+        "srcDoc": "<script>alert(6)</script>",
+        "__proto__": { "polluted": true },
+        "constructor": "x",
+        "prototype": "x",
+        "title": "kept"
+      }`,
+    ) as Record<string, unknown>
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {
+      ...untrusted,
+      onClick: listener,
+    })
+
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    expect(element.innerHTML).toBe("")
+    expect(Object.getPrototypeOf(element)).toBe(prototype)
+    expect((element as unknown as { polluted?: boolean }).polluted).toBeUndefined()
+    expect([...cache.names]).toEqual(["title", "onClick"])
+    element.dispatchEvent(new Event("click"))
+    expect(listener).toHaveBeenCalledOnce()
+    // One warning per kind of key, not per key or per update.
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('"onclick"')
+    applySpreadAttributes(element as unknown as HTMLElement, cache, untrusted)
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    warn.mockRestore()
+  })
+
+  it("removes spread attributes without writing reflected properties back", () => {
+    const anchor = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {
+      title: "Tip",
+      href: "/docs",
+      id: "link",
+    })
+    expect(anchor.getAttribute("title")).toBe("Tip")
+    expect(anchor.getAttribute("href")).toBe("/docs")
+    expect(anchor.getAttribute("id")).toBe("link")
+
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {})
+    expect(anchor.getAttribute("title")).toBeNull()
+    expect(anchor.getAttribute("href")).toBeNull()
+    expect(anchor.getAttribute("id")).toBeNull()
+    expect(anchor.id).toBe("")
+
+    // A null value removes the attribute instead of leaving an empty one.
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: "Tip" })
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: null })
+    expect(anchor.getAttribute("title")).toBeNull()
+  })
+
+  it("keeps live form state in sync with spread values and resets it on removal", () => {
+    const input = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: 42, checked: true })
+    expect(input.value).toBe("42")
+    expect(input.checked).toBe(true)
+    expect(input.getAttribute("value")).toBe("42")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: null, checked: false })
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "typed", checked: true })
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {})
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+    expect(input.getAttribute("value")).toBeNull()
   })
 
   it("reports errors through both the component event and platform reporter", () => {
