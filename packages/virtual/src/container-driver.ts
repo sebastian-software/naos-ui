@@ -88,13 +88,17 @@ export function containerDriver(
       }
     }
     viewportSize = rawHeight
-    if (scroller === container || viewportSize === 0) {
-      containerOffset = 0
-      return
-    }
-    const containerRect = container.getBoundingClientRect()
-    const scrollerTop = isRoot ? 0 : scroller.getBoundingClientRect().top
-    containerOffset = containerRect.top - scrollerTop + (scroller.scrollTop || 0)
+    measureOffset()
+  }
+
+  /** Where the list starts in the scroller. Content above it can change without a resize. */
+  function measureOffset(): void {
+    containerOffset =
+      scroller === container || viewportSize === 0
+        ? 0
+        : container.getBoundingClientRect().top -
+          (isRoot ? 0 : scroller.getBoundingClientRect().top) +
+          (scroller.scrollTop || 0)
   }
 
   function computeRange(): readonly [number, number] {
@@ -221,6 +225,7 @@ export function containerDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
+    measureOffset()
     const currentTop = scroller.scrollTop || 0
     if (currentTop !== lastScrollTop) {
       direction = currentTop > lastScrollTop ? 1 : -1

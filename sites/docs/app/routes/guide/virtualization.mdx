@@ -98,6 +98,9 @@ semver-protected (see the
 [generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md#internal-details)),
 so application code shouldn't rely on it.
 
+The list re-reads where it starts inside its scroller on every scroll, so
+content above it that grows or shrinks is picked up with the next scroll.
+
 ## Async Cursor Paging With `@naos-ui/data`
 
 `@naos-ui/virtual` never fetches data itself. Instead, `<For virtual>` reports
