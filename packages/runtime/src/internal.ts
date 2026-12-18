@@ -1076,14 +1076,28 @@ function customElementMember(
 
 /**
  * Writes a custom element property from a spread. `null`, `undefined` and a
- * removed key restore a Naos prop's declared default, or assign `undefined`
- * on other custom elements.
+ * removed key restore a Naos prop's declared default (a fresh copy of an array
+ * or plain object), or assign `undefined` on other custom elements.
  */
+/**
+ * The kernel spec's defaults are shared by every instance, while each instance
+ * starts with its own `[]` or `{}`. Copy array and plain-object defaults so
+ * restoring one never shares it with another instance.
+ */
+function freshDefault(value: unknown): unknown {
+  if (Array.isArray(value)) return [...(value as unknown[])]
+  if (value !== null && typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value) as unknown
+    if (prototype === Object.prototype || prototype === null) return { ...value }
+  }
+  return value
+}
+
 function writeCustomElementProperty(target: StyleTarget, name: string, value: unknown): void {
   let next = value
   if (value == null) {
     const spec = (target as KernelElement)[K]?.spec
-    next = spec?.defaults?.[spec.props?.[name]?.source ?? name]
+    next = freshDefault(spec?.defaults?.[spec.props?.[name]?.source ?? name])
   }
   try {
     ;(target as unknown as Record<string, unknown>)[name] = next

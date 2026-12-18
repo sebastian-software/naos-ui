@@ -281,6 +281,25 @@ describe("dynamic spreads onto a compiled Naos element", () => {
     expect(errors).toEqual([])
   })
 
+  it("restores a separate default array for each instance", async () => {
+    const cards = [document.createElement(cardTag), document.createElement(cardTag)]
+    document.body.append(...cards)
+    await tick()
+    for (const card of cards) {
+      const cache: SpreadCache = {
+        names: new Set(),
+        listeners: new Map(),
+        raw: false,
+        styles: new Set(),
+      }
+      internal.applySpreadAttributes(card, cache, { items: ["a"] })
+      internal.applySpreadAttributes(card, cache, {})
+    }
+    const [first, second] = cards.map((card) => (card as unknown as { items: string[] }).items)
+    expect(first).toEqual([])
+    expect(first).not.toBe(second)
+  })
+
   it("never assigns a spread value over a lifecycle method", async () => {
     const card = document.createElement(cardTag)
     const connected = (card as unknown as { connectedCallback: unknown }).connectedCallback
