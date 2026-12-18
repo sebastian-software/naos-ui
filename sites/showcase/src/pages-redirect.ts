@@ -32,7 +32,8 @@ export function restorePagesRedirect(basePath: string): boolean {
     window.history.replaceState(
       window.history.state,
       "",
-      `${restored.pathname}${restored.search}${restored.hash}`,
+      // The 404 fallback keeps the fragment on the entry URL itself.
+      `${restored.pathname}${restored.search}${restored.hash || current.hash}`,
     )
     return true
   }

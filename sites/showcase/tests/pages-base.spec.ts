@@ -134,6 +134,9 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
     await expect(page.locator("showcase-hydration-changelog")).toBeVisible()
     await expect(page).toHaveURL(`${origin}/showcase/hydration/checklist`)
     await expect(page.locator("[data-boot-router-btn]")).toHaveText("Router booted")
+    const timeline = page.locator("[data-hydration-timeline]")
+    await expect(timeline).toContainText("Loaded lazy chunk: hydration-changelog.wc")
+    await expect(timeline).not.toContainText("Hover-prefetched")
 
     // The DSD host was replaced, so Overview must not claim an in-place upgrade.
     await page.locator("[data-hydration-route='overview']").click()

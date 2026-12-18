@@ -9,9 +9,9 @@ test.describe("Demos under /demos/ on a Pages-like server", () => {
   // The demo page is heavy and every deep link loads it twice (404 page, then app).
   test.slow()
 
-  for (const { path, view } of [
+  for (const { path, view, child } of [
     { path: "/demos/products/42?tab=details", view: "product" },
-    { path: "/demos/settings/appearance", view: "settings" },
+    { path: "/demos/settings/appearance", view: "settings", child: "appearance" },
     { path: "/demos/missing", view: "not-found" },
   ]) {
     test(`deep link ${path} survives a reload`, async ({ page }) => {
@@ -20,12 +20,16 @@ test.describe("Demos under /demos/ on a Pages-like server", () => {
 
       await page.goto(path)
       const outlet = page.locator("#router-outlet")
-      await expect(outlet.locator(`[data-view='${view}']`)).toBeVisible()
-      await expect(page).toHaveURL(`${origin}${path}`)
-
+      const expectView = async () => {
+        await expect(outlet.locator(`[data-view='${view}']`)).toBeVisible()
+        if (child) {
+          await expect(outlet.locator(`[data-settings-child='${child}']`)).toBeVisible()
+        }
+        await expect(page).toHaveURL(`${origin}${path}`)
+      }
+      await expectView()
       await page.reload()
-      await expect(outlet.locator(`[data-view='${view}']`)).toBeVisible()
-      await expect(page).toHaveURL(`${origin}${path}`)
+      await expectView()
 
       // Page links still resolve against /demos/ on a nested route.
       const demoNav = await page

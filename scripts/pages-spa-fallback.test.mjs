@@ -34,7 +34,8 @@ test("redirects app deep links to the app entry with the original location", () 
   assert.equal(
     redirectFor("https://naos-ui.dev/showcase/relay/issues/RLY-0042?ref=x#comments"),
     "/showcase/?__naos_path=" +
-      encodeURIComponent("/showcase/relay/issues/RLY-0042?ref=x#comments"),
+      encodeURIComponent("/showcase/relay/issues/RLY-0042?ref=x") +
+      "#comments",
   )
   assert.equal(
     redirectFor("https://naos-ui.dev/showcase/hydration/metrics"),

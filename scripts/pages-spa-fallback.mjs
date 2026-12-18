@@ -1,7 +1,8 @@
 // GitHub Pages has no per-directory SPA fallback: every unknown path gets the
 // site-wide 404.html. This script adds a small redirect to that page so deep
 // links into the history-API apps (e.g. /showcase/pulse or /demos/settings)
-// load the app entry with the original location in `?__naos_path=`. Each app
+// load the app entry with the original path and query in `?__naos_path=`. The
+// fragment stays a fragment, so it never reaches the server. Each app
 // restores that location with history.replaceState before its router starts.
 //
 // Usage: node scripts/pages-spa-fallback.mjs <404.html> <mount>[=<entry>] ...
@@ -47,7 +48,7 @@ export function createFallbackScript(mounts) {
   for (var i = 0; i < mounts.length; i++) {
     var prefix = mounts[i][0];
     if (l.pathname.indexOf(prefix) === 0 && l.pathname !== prefix) {
-      l.replace(mounts[i][1] + "?${REDIRECT_PARAM}=" + encodeURIComponent(l.pathname + l.search + l.hash));
+      l.replace(mounts[i][1] + "?${REDIRECT_PARAM}=" + encodeURIComponent(l.pathname + l.search) + l.hash);
       return;
     }
   }
