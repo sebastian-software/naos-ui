@@ -336,6 +336,110 @@ describe("shared runtime kernel", () => {
     expect(element.getAttribute("checked")).toBe("")
   })
 
+  it("adopts only pre-upgrade data properties, not accessors a subclass installed", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0, checked: false },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        checked: { attribute: "checked", coerce: (value) => Boolean(value), reflect: true },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    // A subclass constructor installs accessors after `super()`.
+    Object.defineProperty(element, "count", { configurable: true, get: () => 5 })
+    Object.defineProperty(element, "checked", { configurable: false, get: () => true })
+
+    expect(() => connect(instanceKernel)).not.toThrow()
+    expect(element.count).toBe(5)
+    expect(element.checked).toBe(true)
+    expect(instanceKernel.props).toEqual({ count: 0, checked: false })
+    expect(element.getAttribute("count")).toBeNull()
+  })
+
+  it("adopts pre-upgrade props before a constructor-time prepareShadow() initializes state", () => {
+    class Root {}
+    vi.stubGlobal("ShadowRoot", Root)
+    try {
+      class LazyElement extends FakeElement {}
+      const seen: unknown[] = []
+      const spec: Parameters<typeof createKernel>[1] = {
+        defaults: { count: 0 },
+        props: {
+          count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        },
+        usesDeclarativeRoot: false,
+        initState: (owner) => seen.push(owner.props.count),
+      }
+      defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+      const element = new LazyElement() as unknown as HTMLElement & { [K]: Kernel } & FakeElement
+      Object.assign(element, { shadowRoot: new Root() })
+      element.setAttribute("count", "1")
+      Object.defineProperty(element, "count", {
+        value: "7",
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      })
+      const instanceKernel = createKernel(element, spec)
+      element[K] = instanceKernel
+
+      prepareShadow(element)
+      expect(seen).toEqual([7])
+      // Reflected right away, so the upgrade's reaction for the older markup
+      // attribute is stale.
+      attrChanged(instanceKernel, "count", null, "1")
+      connect(instanceKernel)
+      expect(instanceKernel.props.count).toBe(7)
+      expect(element.getAttribute("count")).toBe("7")
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("does not reflect an adopted prop over a newer attribute change", () => {
+    class LazyElement extends FakeElement {}
+    let move = true
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0 },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+      },
+      attrs: { count: { prop: "count", parse: (value) => Number(value ?? 0) } },
+      // A child removes the host during its first mount.
+      mount: (owner) => {
+        if (!move) return
+        move = false
+        disconnect(owner)
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("count", "1")
+    Object.defineProperty(element, "count", {
+      value: 3,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    connect(instanceKernel)
+    expect(instanceKernel.props.count).toBe(3)
+
+    // Removed while detached: the attribute is newer than the adopted value.
+    element.removeAttribute("count")
+    attrChanged(instanceKernel, "count", "1", null)
+    expect(instanceKernel.props.count).toBe(0)
+    connect(instanceKernel)
+    expect(element.getAttribute("count")).toBeNull()
+    expect(instanceKernel.props.count).toBe(0)
+  })
+
   it("uses the compiler-provided declarative-root marker for mount selection", () => {
     const element = new FakeElement()
     element.shadowRoot = {} as ShadowRoot

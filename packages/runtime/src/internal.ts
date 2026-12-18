@@ -348,9 +348,11 @@ function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void
 function adoptUpgradeProps(kernel: Kernel): void {
   const element = kernel.element as unknown as Record<string, unknown>
   for (const name in kernel.spec.props) {
-    if (!Object.hasOwn(element, name)) continue
+    // Only a plain write is adopted, not an accessor a subclass installed.
+    const descriptor = Object.getOwnPropertyDescriptor(element, name)
+    if (!descriptor || !("value" in descriptor) || !descriptor.configurable) continue
     const definition = kernel.spec.props[name]!
-    const value = element[name]
+    const value = descriptor.value
     delete element[name]
     kernel.props[definition.source ?? name] = definition.coerce(value)
     if (definition.reflect && definition.attribute) {
@@ -394,6 +396,12 @@ export function attrChanged(
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
+  // The attribute is newer than a pending adopted value.
+  if (kernel.adoptedReflections) {
+    kernel.adoptedReflections = kernel.adoptedReflections.filter(
+      (prop) => kernel.spec.props![prop]!.attribute !== name,
+    )
+  }
   const nextValue = definition.parse(newValue)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
@@ -485,6 +493,12 @@ function prepareDom(kernel: Kernel): void {
 export function prepareShadow(element: HTMLElement): ShadowRoot {
   const kernel = requiredKernel(element)
   if (!(kernel.root instanceof ShadowRoot)) throw new Error("Expected a compiled shadow component.")
+  if (kernel.domPrepared === undefined && kernel.spec.props) {
+    // State initializes now, before the upgrade's attribute reactions. The
+    // adopted props reflect right away so those older reactions are stale.
+    adoptUpgradeProps(kernel)
+    if (kernel.adoptedReflections) reflectAdoptedProps(kernel, kernel.adoptedReflections)
+  }
   prepareDom(kernel)
   return kernel.root
 }
