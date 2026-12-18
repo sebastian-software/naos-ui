@@ -17,7 +17,8 @@ const diagnosticSourceDirs = ["crates/naos-core/src", "packages/compiler/src"]
 const nonDiagnosticLiterals = new Set(["NAOS_NATIVE_BINDING_PATH"])
 
 function read(path) {
-  return readFileSync(join(rootDir, path), "utf8")
+  // Normalize line endings so a CRLF checkout reads the same as LF.
+  return readFileSync(join(rootDir, path), "utf8").replace(/\r\n/g, "\n")
 }
 
 function listSourceFiles(dir) {
@@ -71,8 +72,14 @@ test("every diagnostic code the compiler emits has a catalog row", () => {
 test("README package list and layer diagram match the release set", () => {
   const packages = sectionBetween(read("README.md"), "## Packages", "## Architecture")
 
+  // Each package needs its own row in the list: an indented package name
+  // followed by whitespace, so `@naos-ui/compiler-wasm` does not count as
+  // `@naos-ui/compiler`.
+  const listedPackages = new Set(
+    [...packages.matchAll(/^ {2}(\S+) +\S/gm)].map(([, packageName]) => packageName),
+  )
   for (const { name } of javaScriptPackages) {
-    assert.ok(packages.includes(name), `README Packages section is missing ${name}`)
+    assert.ok(listedPackages.has(name), `README Packages section is missing a row for ${name}`)
   }
 
   const diagram = packages.slice(packages.indexOf("Applications and examples"))

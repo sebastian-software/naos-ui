@@ -362,7 +362,7 @@ export const options = {
 
 Naos treats CSS as flat text for v0.1. Each component module turns its
 `styles` into one shared constructable stylesheet that every instance adopts;
-prerendered DSD inlines the same CSS as `<style>`. Vite owns CSS loading; CSS
+prerendered DSD inlines the CSS as `<style>`. Vite owns CSS loading; CSS
 custom properties are the supported theming boundary.
 
 The normal Vite transform emits imperative Custom Element modules. When a build
