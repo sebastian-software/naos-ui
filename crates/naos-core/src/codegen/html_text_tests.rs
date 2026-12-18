@@ -720,3 +720,48 @@ fn template_content_after_a_column_should_be_rejected() {
     let html = render(source, None).template_html;
     assert!(html.contains(">Details</span>"), "{html}");
 }
+
+#[test]
+fn html_breakout_tags_inside_svg_should_be_rejected() {
+    // The parser leaves the <svg> before these tags, so a later <select> or
+    // <style> would be parsed as HTML while the renderer still treats it as SVG.
+    for markup in [
+        "<select><template><svg><div><select><desc><style>{label}</style></desc></select></div></svg></template></select>",
+        "<svg><div><select><desc><style>{label}</style></desc></select></div></svg>",
+        "<svg><g><p>{label}</p></g></svg>",
+        r#"<svg><font color="red"><style>{label}</style></font></svg>"#,
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("moves it out of the SVG"),
+            "{markup}: {error}"
+        );
+    }
+
+    // HTML inside an integration point, and <font> without breakout
+    // attributes, stay inside the SVG and still render.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <svg>
+              <foreignObject>
+                <div>{label}</div>
+              </foreignObject>
+              <font>{label}</font>
+            </svg>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"ok"}"#)).template_html;
+    assert!(html.contains("<div"), "{html}");
+}

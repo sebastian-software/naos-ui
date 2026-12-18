@@ -5157,6 +5157,19 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             validate_template_column_children(element)?;
         }
+        if parent_svg && !self.in_math && breaks_out_of_foreign_content(&lower_tag_name, element) {
+            // The parser closes the <svg> before these tags and continues in
+            // HTML, so everything after them would be parsed differently
+            // from how it is rendered here (e.g. a <select> treated as SVG).
+            // Under <math> all raw text is escaped instead, which is safe in
+            // every parsing context.
+            return Err(unsupported_at(
+                format!(
+                    "<{tag_name}> cannot be prerendered inside <svg>; the HTML parser moves it out of the SVG."
+                ),
+                element.span,
+            ));
+        }
         if !is_svg_element && is_void_html_element(&tag_name) {
             // Void elements have no end tag and cannot hold children: the
             // parser would read `</br>` as a second <br>.
@@ -7080,6 +7093,27 @@ enum TextOnlyKind {
 /// Whether a tag opens an `<svg>` root. The HTML parser lowercases tag names.
 fn is_svg_root(tag_name: &str) -> bool {
     tag_name.eq_ignore_ascii_case("svg")
+}
+
+/// Start tags that make the HTML parser leave foreign content: it pops back
+/// to the nearest HTML element or integration point and reprocesses the tag
+/// as HTML. `<font>` only breaks out with `color`, `face` or `size`; a spread
+/// could add those, so it counts too.
+fn breaks_out_of_foreign_content(lower_tag_name: &str, element: &TemplateElement) -> bool {
+    match lower_tag_name {
+        "b" | "big" | "blockquote" | "body" | "br" | "center" | "code" | "dd" | "div" | "dl"
+        | "dt" | "em" | "embed" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "head" | "hr" | "i"
+        | "img" | "li" | "listing" | "menu" | "meta" | "nobr" | "ol" | "p" | "pre" | "ruby"
+        | "s" | "small" | "span" | "strong" | "strike" | "sub" | "sup" | "table" | "tt" | "u"
+        | "ul" | "var" => true,
+        "font" => element.attributes.iter().any(|attribute| match attribute {
+            TemplateAttribute::Named { name, .. } => ["color", "face", "size"]
+                .iter()
+                .any(|breaking| name.eq_ignore_ascii_case(breaking)),
+            TemplateAttribute::Spread { .. } => true,
+        }),
+        _ => false,
+    }
 }
 
 /// Inside a `<template>`, a `<col>` switches the parser to the "in column
