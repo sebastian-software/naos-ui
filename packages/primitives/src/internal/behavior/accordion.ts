@@ -22,6 +22,18 @@ type AccordionItem = {
 /** Item ids this module generated, so an author's own id is never replaced (#299). */
 const generatedItemIds = new WeakMap<HTMLElement, string>()
 
+/** `base`, or `base-2`, `base-3`, … when another element in the tree already has it. */
+function uniqueItemId(element: HTMLElement, base: string) {
+  const scope = element.getRootNode() as Document | ShadowRoot
+  const taken = (id: string) => {
+    const owner = scope.getElementById?.(id)
+    return owner != null && owner !== element
+  }
+  let id = base
+  for (let suffix = 2; taken(id); suffix++) id = `${base}-${suffix}`
+  return id
+}
+
 export function syncNaosAccordionItems({
   api,
   disabled,
@@ -76,7 +88,7 @@ export function syncNaosAccordionItems({
     // The item is author light DOM: keep its id, and only (re)assign one
     // when it has none or still carries the one generated here.
     if (!element.id || generatedItemIds.get(element) === element.id) {
-      element.id = `${idPrefix}-item-${value}`
+      element.id = uniqueItemId(element, `${idPrefix}-item-${value}`)
       generatedItemIds.set(element, element.id)
     }
     // Trigger and content live in the item's own shadow root.

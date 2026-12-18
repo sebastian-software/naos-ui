@@ -39,17 +39,28 @@ export function NaosPopover({
   const expanded = state(open)
   const presence = state(createNaosPresenceSnapshot(open))
   const changed = event<{ open: boolean }>("naos-open-change")
+  // Set while a naos-open-change is reported. A listener's `.open` write lands
+  // before the open or close has settled, so it's applied once it has.
+  const reporting = state(false)
 
   onConnected(() => {
     // `.open` follows the popover and opens or closes it on later writes (#301).
+    const apply = (nextOpen: boolean) => {
+      const control = host().root.querySelector<UiPopoverElement>("ui-popover")
+      if (control) control.open = nextOpen
+    }
     installLiveProperty(host().element, "open", {
       get: () => expanded(),
       set(next) {
         const nextOpen = Boolean(next)
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)
-        const control = host().root.querySelector<UiPopoverElement>("ui-popover")
-        if (control) control.open = nextOpen
+        if (reporting()) {
+          queueMicrotask(() => {
+            // The latest write wins.
+            if (expanded() === nextOpen) apply(nextOpen)
+          })
+        } else apply(nextOpen)
       },
     })
     const control = host().root.querySelector<UiPopoverElement>("ui-popover")
@@ -89,7 +100,12 @@ export function NaosPopover({
         const nextOpen = detail.value
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)
-        changed.emit({ open: nextOpen })
+        reporting.set(true)
+        try {
+          changed.emit({ open: nextOpen })
+        } finally {
+          reporting.set(false)
+        }
         if (!nextOpen && (detail.reason === "outside-press" || detail.reason === "escape-key")) {
           // After an outside press, only take focus back when nothing else
           // took it: a field the user clicked keeps its focus (#298).

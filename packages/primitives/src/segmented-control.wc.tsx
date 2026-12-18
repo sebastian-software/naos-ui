@@ -58,7 +58,11 @@ export function NaosSegmentedControl({
       get: () => selected(),
       set(next) {
         const nextValue = next == null ? "" : String(next)
-        if (nextValue === selected()) return
+        if (nextValue === selected()) {
+          // A listener may write the value it was just told about, then submit.
+          host().flushSync()
+          return
+        }
         selected.set(nextValue)
         scripted.set(true)
         try {

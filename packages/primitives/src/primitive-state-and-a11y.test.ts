@@ -169,6 +169,27 @@ describe("naos-accordion item ids (#299)", () => {
   })
 })
 
+describe("naos-accordion generated ids skip ids already taken (#299)", () => {
+  it("suffixes a generated id an author already uses", async () => {
+    const accordion = document.createElement("naos-accordion")
+    accordion.innerHTML = `<naos-accordion-item value="one" label="One">A</naos-accordion-item>`
+    const component = await mount(accordion)
+    await flush()
+    const item = accordion.querySelector("naos-accordion-item")!
+    const prefix = item.id.replace(/-item-one$/, "")
+    const taken = document.createElement("div")
+    taken.id = `${prefix}-item-two`
+    document.body.append(taken)
+
+    item.setAttribute("value", "two")
+    await flush()
+
+    expect(item.id).toBe(`${prefix}-item-two-2`)
+    expect(document.getElementById(taken.id)).toBe(taken)
+    component.unmount()
+  })
+})
+
 describe("live .value and .open (#301)", () => {
   it("naos-select follows the picked option and applies later writes", async () => {
     const select = document.createElement("naos-select") as HTMLElement & { value: string }
@@ -237,6 +258,43 @@ describe("live .value and .open (#301)", () => {
     await flush()
     expect(element.value).toBe(5)
     expect(component.queryPart("root")?.getAttribute("data-value")).toBe("5")
+    component.unmount()
+  })
+
+  it("naos-rating-group syncs the form when a listener writes the reported value", async () => {
+    const component = await mount("naos-rating-group", { attrs: { required: "" } })
+    const element = component.element as HTMLElement & {
+      value: number
+      checkValidity(): boolean
+    }
+    const seen: boolean[] = []
+    element.addEventListener("naos-change", (event) => {
+      element.value = (event as CustomEvent<{ value: number }>).detail.value
+      seen.push(element.checkValidity())
+    })
+    component.queryAll<HTMLElement>('[part~="item"]')[1]?.click()
+    expect(seen).toEqual([true])
+    component.unmount()
+  })
+
+  it("naos-collapsible applies an .open veto from its own open-change listener", async () => {
+    const component = await mount("naos-collapsible")
+    const element = component.element as HTMLElement & { open: boolean }
+    const veto = (event: Event) => {
+      if ((event as CustomEvent<{ open: boolean }>).detail.open) element.open = false
+    }
+    element.addEventListener("naos-open-change", veto)
+    const trigger = component.queryPart<HTMLButtonElement>("trigger")!
+    trigger.click()
+    await flush()
+    expect(element.open).toBe(false)
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("closed")
+
+    element.removeEventListener("naos-open-change", veto)
+    trigger.click()
+    await flush()
+    expect(element.open).toBe(true)
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("open")
     component.unmount()
   })
 
