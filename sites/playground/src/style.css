@@ -15,7 +15,7 @@
   --studio-on-brand: var(--kr-on-accent, #ffffff);
   --studio-divider: var(--kr-hair-2, #e8e2d3);
   --studio-hover: var(--kr-mist, #e8edf2);
-  --studio-handle: #c4bba6;
+  --studio-handle: #857b67;
   --studio-danger: #b91c1c;
   --studio-danger-soft: #fee2e2;
   --studio-error-fg: #991b1b;
@@ -31,7 +31,7 @@
    kerameikos/tokens.css: follow the system unless the page pins light. */
 @media (prefers-color-scheme: dark) {
   :root:not(.light):not([data-theme="light"]) {
-    --studio-handle: #3d5573;
+    --studio-handle: #5b7393;
     --studio-danger: #fca5a5;
     --studio-danger-soft: #3b1518;
     --studio-error-fg: #fca5a5;
