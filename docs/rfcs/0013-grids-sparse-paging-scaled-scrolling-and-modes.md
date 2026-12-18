@@ -49,7 +49,7 @@ crates/naos-core   (compiler)   -> lowers scaled, mode: "hybrid" | "searchable",
 
 To keep the default vertical fixed-size bundle strictly `<= 3.00 kB` min+gz, horizontal scrolling is exported as a tree-shakeable pair alongside `containerDriver`:
 
-- `horizontalContainerDriver(container, options)` — inline-axis container driver reading `clientWidth`, `scrollLeft`, `scrollWidth`, `overflowX`, and `getBoundingClientRect().left` (delegating to the shared axis-aware driver in `scaled-driver.ts`).
+- `horizontalContainerDriver(container, options)` — inline-axis container driver reading `clientWidth`, `scrollLeft`, `scrollWidth`, `overflowX`, and `getBoundingClientRect().left` (delegating to the shared axis-aware driver in `scaled-driver.ts`). In RTL scrollers, where `scrollLeft` runs from 0 to negative values, it negates `scrollLeft` and measures offsets from the right edge. With `measuredLayout`, it records column widths (`inlineSize`).
 - `resolveHorizontalScroller(container, target)` and `syncHorizontalSpacer(container, existing, size)` — inline-axis scrollport resolution and `inlineSize` / `flexShrink: "0"` spacer helper.
 - `scaledContainerDriver()` also accepts `axis?: "vertical" | "horizontal"`.
 
@@ -75,8 +75,12 @@ Coordinate mapping invariants:
 - When `logicalTotal > maxScrollSize`:
   - `maxDomScroll = Math.max(1, domTotal - viewportSize)`
   - `maxLogicalScroll = Math.max(1, logicalTotal - viewportSize)`
-  - `logicalScroll = (domScroll / maxDomScroll) * maxLogicalScroll`
-  - `scrollToIndex(index, { align })` computes the logical target offset `L` and sets `domScroll = (L / maxLogicalScroll) * maxDomScroll`.
+  - The ratio `logicalScroll = (domScroll / maxDomScroll) * maxLogicalScroll` anchors the logical position, but the driver keeps that position as state instead of recomputing it from every DOM scroll:
+    - Scroll steps up to two viewports (arrow keys, wheel notches, Page Up/Down, touch) move the logical position 1:1, so keyboard and wheel users can read row by row.
+    - Larger jumps (scrollbar drags) map through the ratio, and reaching the DOM start or end snaps to the list start or end.
+    - On `scrollend`, the DOM position moves back onto the ratio for the current logical position. Rows follow in the same frame, so nothing moves on screen, and 1:1 steps have room again in both directions.
+    - A length change keeps the logical position, so appends and live feeds don't move the rows under the viewport.
+  - `scrollToIndex(index, { align })` computes the logical target offset `L`, sets `domScroll = (L / maxLogicalScroll) * maxDomScroll` and keeps `L` itself as the logical position, so browser rounding of `scrollTop` can't move the target row.
   - Mounted rows render at **exact 1:1 pixel height** (never squished).
   - Leading spacer size is computed in DOM scroll space so mounted rows align with `domScroll`:
     `leading = clamp(domScroll - (logicalScroll - layout.offset(start)), 0, domTotal)`

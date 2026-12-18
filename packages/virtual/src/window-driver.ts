@@ -184,6 +184,8 @@ export function windowDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
+    // Content above the list can change height without resizing the window.
+    measureGeometry()
     const currentY = win?.scrollY || 0
     if (currentY !== lastScrollY) {
       direction = currentY > lastScrollY ? 1 : -1
