@@ -138,6 +138,8 @@ export type Kernel = {
   root: HTMLElement | ShadowRoot
   usesDeclarativeRoot: boolean
   domPrepared?: boolean
+  /** Reflected props adopted from pre-upgrade writes, reflected after `onConnected()`. */
+  adoptedReflections?: string[]
   mounted: boolean
   dirty: Set<string>
   needsFullUpdate: boolean
@@ -229,7 +231,7 @@ export function createKernel(
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
 
-  const kernel: Kernel = ((element as KernelElement)[K] = {
+  return {
     element,
     spec,
     root,
@@ -253,17 +255,7 @@ export function createKernel(
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
-  })
-  // A prop assigned before the element upgraded is an own data property that
-  // shadows the prototype accessor; replay it through the accessor.
-  for (const name in spec.props) {
-    if (Object.hasOwn(element, name)) {
-      const value = (element as unknown as Record<string, unknown>)[name]
-      delete (element as unknown as Record<string, unknown>)[name]
-      ;(element as unknown as Record<string, unknown>)[name] = value
-    }
   }
-  return kernel
 }
 
 let sharedAbortReason: unknown
@@ -327,18 +319,59 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
   }
 
   if (definition.reflect && definition.attribute) {
-    // The reflected attribute carries the value just applied; its observed
-    // callback would only re-parse it and flush a second time.
-    const previous = reflectingElement
-    reflectingElement = kernel.element
-    try {
-      reflectProp(kernel.element, definition.attribute, nextValue)
-    } finally {
-      reflectingElement = previous
-    }
+    reflectQuietly(kernel, definition.attribute, nextValue)
   }
 
   if (changed) flushPropChange(kernel)
+}
+
+/**
+ * Reflects a prop. The attribute carries the value just applied; its observed
+ * callback would only re-parse it and flush a second time.
+ */
+function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void {
+  const previous = reflectingElement
+  reflectingElement = kernel.element
+  try {
+    reflectProp(kernel.element, attribute, value)
+  } finally {
+    reflectingElement = previous
+  }
+}
+
+/**
+ * Adopts props assigned before the element upgraded. Such a write is an own
+ * data property that shadows the prototype accessor. It runs on the first
+ * connect, after the upgrade's attribute reactions, so the later property
+ * write wins, and before the component state is initialized from the props.
+ */
+function adoptUpgradeProps(kernel: Kernel): void {
+  const element = kernel.element as unknown as Record<string, unknown>
+  for (const name in kernel.spec.props) {
+    if (!Object.hasOwn(element, name)) continue
+    const definition = kernel.spec.props[name]!
+    const value = element[name]
+    delete element[name]
+    kernel.props[definition.source ?? name] = definition.coerce(value)
+    if (definition.reflect && definition.attribute) {
+      ;(kernel.adoptedReflections ??= []).push(name)
+    }
+  }
+}
+
+/**
+ * Reflects adopted props after the `onConnected()` callbacks. A component
+ * that installed its own instance property for a prop there owns it, such as
+ * a checkbox whose `checked` property is live state while its attribute stays
+ * the reset default; its attribute is left alone.
+ */
+function reflectAdoptedProps(kernel: Kernel, names: string[]): void {
+  kernel.adoptedReflections = undefined
+  for (const name of names) {
+    if (Object.hasOwn(kernel.element, name)) continue
+    const definition = kernel.spec.props![name]!
+    reflectQuietly(kernel, definition.attribute!, kernel.props[definition.source ?? name])
+  }
 }
 
 /** Handles an observed-attribute change using the compiler-emitted table. */
@@ -459,20 +492,25 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
   // Connects and disconnects alternate, so an odd count means connected.
-  kernel.connection += 1
-  if (!kernel.mounted) {
-    // A child that moved this host while it mounts: the outer connect finishes.
-    if (kernel.domPrepared === false) return
+  const connection = ++kernel.connection
+  if (!kernel.mounted && kernel.domPrepared !== false) {
     if (kernel.spec.hostId !== false) ensureHostId(kernel)
+    if (kernel.spec.props) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
     // Mounting a child that removed this host left it disconnected.
     if (kernel.connection % 2 === 0) return
   } else {
     // A reconnect ends the previous connection, also one whose teardown is
-    // still running because user code reinserted the host during it.
+    // still running because user code reinserted the host during it, or one
+    // a child ended while this host mounts. An abort listener may disconnect
+    // the host again; that disconnect then owns the state.
     if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+    if (kernel.connection !== connection) return
     kernel.lifecycleAbort?.abort(abortReason())
+    if (kernel.connection !== connection) return
+    // A child that moved this host while it mounts: the outer connect finishes.
+    if (!kernel.mounted) return
     markAllDirty(kernel)
   }
   // The previous connection's aborted signal; this one creates its own on request.
@@ -490,6 +528,7 @@ export function connect(kernel: Kernel): void {
     }
   }
   runCallback(kernel, kernel.spec.connected)
+  if (kernel.adoptedReflections) reflectAdoptedProps(kernel, kernel.adoptedReflections)
   flushSync(kernel)
 }
 

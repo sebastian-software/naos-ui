@@ -254,8 +254,9 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(6)
   })
 
-  it("replays props assigned before the element upgraded through their accessors", () => {
+  it("adopts props assigned before the element upgraded on its first connect", () => {
     class LazyElement extends FakeElement {}
+    const seen: unknown[] = []
     const spec: Parameters<typeof createKernel>[1] = {
       shadow: false,
       defaults: { count: 0, text: "" },
@@ -263,6 +264,7 @@ describe("shared runtime kernel", () => {
         count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
         label: { source: "text", coerce: (value) => String(value) },
       },
+      initState: (owner) => seen.push(owner.props.count),
     }
     defineProps(LazyElement as unknown as CustomElementConstructor, spec)
     const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
@@ -281,6 +283,11 @@ describe("shared runtime kernel", () => {
     })
 
     const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    // The upgrade's reaction for an older markup attribute does not win.
+    attrChanged(instanceKernel, "count", null, "1")
+    connect(instanceKernel)
+    expect(seen).toEqual([3])
     expect(Object.keys(element)).not.toContain("count")
     expect(Object.keys(element)).not.toContain("label")
     expect(instanceKernel.props).toEqual({ count: 3, text: "7" })
@@ -291,6 +298,42 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props).toEqual({ count: 5, text: "late" })
     expect(element.count).toBe(5)
     expect(element.label).toBe("late")
+  })
+
+  it("leaves the attribute of an adopted prop whose own property the component installed", () => {
+    class LazyElement extends FakeElement {}
+    let live: unknown
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { checked: false },
+      props: {
+        checked: { attribute: "checked", coerce: (value) => Boolean(value), reflect: true },
+      },
+      // As a checkbox does: the property is live state, the attribute the default.
+      connected: (owner) => {
+        live = owner.props.checked
+        Object.defineProperty(owner.element, "checked", {
+          configurable: true,
+          get: () => live,
+          set: (value) => {
+            live = value
+          },
+        })
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("checked", "")
+    Object.defineProperty(element, "checked", {
+      value: false,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+
+    connect(createKernel(element as unknown as HTMLElement, spec))
+    expect(live).toBe(false)
+    expect(element.getAttribute("checked")).toBe("")
   })
 
   it("uses the compiler-provided declarative-root marker for mount selection", () => {
@@ -1126,6 +1169,81 @@ describe("shared runtime kernel", () => {
     disconnect(instanceKernel)
     disconnect(instanceKernel)
     reinsert = false
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("stays disconnected when an old abort listener removes a host reinserted while disconnecting", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    const effect = vi.fn()
+    let reinsert = false
+    let remove = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      connected: () => {
+        const signal = host().signal
+        target.addEventListener("resize", () => handler(), { signal })
+        signal.addEventListener("abort", () => {
+          if (!remove) return
+          remove = false
+          disconnect(instanceKernel)
+        })
+      },
+      disconnected: () => {
+        if (!reinsert) return
+        reinsert = false
+        remove = true
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    effect.mockClear()
+
+    // onDisconnected reinserts the host; the old signal's listener removes it again.
+    reinsert = true
+    disconnect(instanceKernel)
+    expect(instanceKernel.effectsConnected).toBe(false)
+    expect(host().signal.aborted).toBe(true)
+    expect(effect).not.toHaveBeenCalled()
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).not.toHaveBeenCalled()
+
+    connect(instanceKernel)
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("ends the mount-time signal when a child removes the host and onDisconnected reinserts it", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    let move = true
+    let reinsert = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      mount: () => {
+        target.addEventListener("resize", () => handler(), { signal: host().signal })
+        if (!move) return
+        move = false
+        reinsert = true
+        disconnect(instanceKernel)
+      },
+      connected: () =>
+        target.addEventListener("resize", () => handler(), { signal: host().signal }),
+      disconnected: () => {
+        if (!reinsert) return
+        reinsert = false
+        connect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    const mountSignal = host().signal
+    connect(instanceKernel)
+    expect(mountSignal.aborted).toBe(true)
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(host().signal.aborted).toBe(false)
     target.dispatchEvent(new Event("resize"))
     expect(handler).toHaveBeenCalledOnce()
   })

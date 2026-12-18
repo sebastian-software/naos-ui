@@ -296,8 +296,12 @@ it. A changed prop updates the element synchronously, in one pass.
 
 A prop assigned before the component's module defines the element (for
 example by a framework or a code-split route that sets properties first) is
-adopted when the element upgrades: it goes through the generated setter, so it
-is converted, reflected and rendered like a later assignment.
+adopted when the element first connects. It wins over the markup attribute,
+is converted, and is visible to the component's state initializers and its
+first render. A reflected prop is reflected after the `onConnected()`
+callbacks, unless one of them installed its own instance property of that name
+(as the checkbox primitive does for its live `checked` property); that
+component then owns the property and its attribute stays as authored.
 
 A parent component passes the props of a PascalCase child component as
 attributes. The parent skips attributes whose value did not change, and a
