@@ -77,7 +77,9 @@ Coordinate mapping invariants:
   - `maxLogicalScroll = Math.max(1, logicalTotal - viewportSize)`
   - The ratio `logicalScroll = (domScroll / maxDomScroll) * maxLogicalScroll` anchors the logical position, but the driver keeps that position as state instead of recomputing it from every DOM scroll:
     - Scroll steps up to two viewports (arrow keys, wheel notches, Page Up/Down, touch) move the logical position 1:1, so keyboard and wheel users can read row by row.
-    - Larger jumps (scrollbar drags) map through the ratio, and reaching the DOM start or end snaps to the list start or end.
+    - Larger jumps (scrollbar drags) move by the distance the ratio maps them to, and reaching the DOM start or end snaps to the list start or end.
+    - The first and last two viewports of the DOM range map 1:1, so the rows around the viewport always fit between the DOM edges and the viewport. The ratio applies in between.
+    - A smooth `scrollToIndex` interpolates between its start and the exact target, frame by frame.
     - On `scrollend`, the DOM position moves back onto the ratio for the current logical position. Rows follow in the same frame, so nothing moves on screen, and 1:1 steps have room again in both directions.
     - A length change keeps the logical position, so appends and live feeds don't move the rows under the viewport.
   - `scrollToIndex(index, { align })` computes the logical target offset `L`, sets `domScroll = (L / maxLogicalScroll) * maxDomScroll` and keeps `L` itself as the logical position, so browser rounding of `scrollTop` can't move the target row.
