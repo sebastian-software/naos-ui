@@ -58,4 +58,28 @@ describe("benchmark reports with failed variants", () => {
     assert.doesNotMatch(text, /0\.20x/)
     assert.doesNotMatch(text, /geometric mean/)
   })
+
+  it("counts geometric-mean ops per candidate", () => {
+    const entry = (op, variants) => [
+      `naos/table/${op}`,
+      { task: { ...task("naos"), op }, variants },
+    ]
+    const results = new Map([
+      entry("swap", {
+        base: { samples: steady },
+        a: { failed: "verification failed", samples: [] },
+        b: { samples: steady },
+      }),
+      entry("clear", { base: { samples: steady }, a: { samples: steady }, b: { samples: steady } }),
+    ])
+    computeStatistics(results, createRandom(1))
+
+    const { summaries } = compareReport(results, ["base", "a", "b"], "total", createRandom(2))
+    const naos = Object.fromEntries(
+      summaries.filter((s) => s.group === "naos").map((s) => [s.candidate, s.ops]),
+    )
+    assert.deepEqual(naos, { a: 1, b: 2 })
+    const text = compareReport(results, ["base", "a", "b"], "total", createRandom(2)).text
+    assert.match(text.split("\n").findLast((line) => line.startsWith("naos ")) ?? "", /\s1\s.*\s2$/)
+  })
 })
