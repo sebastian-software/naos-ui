@@ -2,6 +2,12 @@
 
 Status: Accepted
 
+Revised by: #149, which shares component CSS through one constructable
+`CSSStyleSheet` per component module. Client-mounted instances adopt that
+sheet through `adoptedStyleSheets` instead of a per-instance `<style>`
+element. Declarative Shadow DOM output still serializes an inline `<style>`.
+See [Styling and DSD](../styling-and-dsd.md#style-injection).
+
 Weight: P1
 
 ## Context

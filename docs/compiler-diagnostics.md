@@ -9,7 +9,13 @@ Source spans are part of the public diagnostic shape. AST-owned authoring
 failures report spans for the precise offending node, and template/codegen
 failures report the span of the nearest enclosing JSX element or list
 expression. Module-level diagnostics (missing component, parse failures,
-non-source inputs) may still report `span: null`.
+non-source inputs such as package metadata or an unknown `domBackend`) may
+still report `span: null`. A few authoring checks also report `span: null`
+today even though they point at source: rest props
+(`NAOS_UNSUPPORTED_FUNCTION_PROPS`), fragment returns
+(`NAOS_UNSUPPORTED_SYNTAX`), prop type mismatches
+(`NAOS_PROP_TYPE_MISMATCH`), and component options
+(`NAOS_UNSUPPORTED_COMPONENT_OPTIONS`). Those render without a code frame.
 
 ## Line And Column
 
@@ -47,17 +53,43 @@ overlay shows a clickable location with a code frame
 | `NAOS_UNSUPPORTED_CONDITIONAL_JSX` | Conditional JSX was authored outside the explicit control-flow primitive. | Use `<Show when={...} fallback={...}>` or `<Switch>/<Match>`. |
 | `NAOS_UNSUPPORTED_SHOW_FALLBACK` | `<Show fallback>` was present without a value. | Provide a static, expression, or JSX fallback value. |
 | `NAOS_UNSUPPORTED_SWITCH_MATCH` | `<Switch>` / `<Match>` did not match the static first-match-wins shape. | Use direct static `<Match when={...}>` children and one optional trailing default `<Match>`. |
+| `NAOS_UNSUPPORTED_EVENT_HANDLER` | An event attribute used an unsupported handler: the removed `on(eventName, handler)` form, an empty or unbraced value, a spread argument, or `on()` without a handler. | Use a bare handler or `on(handler, options?)`; the JSX attribute supplies the event name. |
+| `NAOS_INVALID_DOM_BACKEND` | The `domBackend` option was not `auto`, `imperative`, or `template`. | Pass one of the three supported backend names. |
+| `NAOS_TEMPLATE_BACKEND_INELIGIBLE` | `domBackend: "template"` was forced for a component the template backend cannot build yet, such as one with control flow, dynamic lists, or parser-sensitive HTML. | Use `domBackend: "auto"` (which falls back per component) or `"imperative"`. |
+| `NAOS_INVALID_PACKAGE_CONTEXT` | The native compiler received an empty package name, a component name that yields no valid tag, or an invalid or reserved tag prefix. | Pass a package name and a valid package-derived tag prefix. The Node wrapper validates `package.json` first, so this usually shows up only when calling the native binding directly. |
 | `NAOS_TEMPLATE_PARSE` | Reserved legacy code from the removed template source parser; no new compiler path emits it. | Check the v0.1 authoring limitations. |
 | `NAOS_DSD_INPUT` | Declarative Shadow DOM props or inline styles were not valid JSON objects. | Pass JSON objects for DSD props and inline styles. |
 | `NAOS_UNSUPPORTED_SYNTAX` | A syntax boundary is unsupported but not yet assigned a narrower catalog code. | Check the v0.1 authoring limitations. |
 | `NAOS_INTERNAL_PATTERN` | A compiler-internal pattern failed. | Report this as an Naos compiler bug. |
 
+### Package And Manifest Codes
+
+The Node wrapper in `@naos-ui/compiler` resolves the owning `package.json`
+before every transform and builds the Vite manifest. Those steps report these
+codes, with the `package.json` (or component) path as `filename` and no span:
+
+| Code | Meaning | Hint direction |
+| --- | --- | --- |
+| `NAOS_PACKAGE_FILE_NOT_FOUND` | No `package.json` with a `name` was found above the component. | Add a `package.json` to the owning package, or pass `packageJsonPath` for virtual sources. |
+| `NAOS_PACKAGE_FILE_INVALID` | The `package.json` could not be read or is not valid JSON. | Fix the JSON syntax and make sure the file is readable. |
+| `NAOS_PACKAGE_NAME_INVALID` | `package.json` has no non-empty string `name`. | Set `name` to the stable package identity that owns the components. |
+| `NAOS_PACKAGE_VERSION_INVALID` | `package.json` has a `version` that is not a string. | Use a semantic version string, or omit `version` for a private app. |
+| `NAOS_PACKAGE_CONFIG_INVALID` | The `naos` field in `package.json` is not an object. | Use an object such as `{ "naos": { "tagPrefix": "acme" } }`. |
+| `NAOS_TAG_PREFIX_INVALID` | `naos.tagPrefix` is not a string, or the resolved prefix (configured or derived from the package name) is invalid or reserved. | Use lowercase words separated by single hyphens; prefixes starting with `xml` are reserved. |
+| `NAOS_MANIFEST_DUPLICATE_TAG` | Two components in one build resolve to the same tag. | Rename one component or choose a prefix that produces unique tags. |
+| `NAOS_MANIFEST_MIXED_PACKAGE_CONTEXT` | One manifest received components from different `package.json` roots. | Emit one manifest per package root. |
+
+See [Troubleshooting](troubleshooting.md#tag-names-and-package-errors) for how
+tags are derived.
+
 Every code that authored source can trigger is regression-guarded by a
 rejected conformance fixture; spanned fixtures also pin the offending source
 range and its resolved line/column. `NAOS_TEMPLATE_PARSE` and
 `NAOS_INTERNAL_PATTERN` are not reachable from parseable source today;
-`NAOS_DSD_INPUT` and `NAOS_INVALID_PACKAGE_CONTEXT` are covered through
-API-input tests instead of source fixtures.
+`NAOS_DSD_INPUT`, `NAOS_INVALID_DOM_BACKEND`,
+`NAOS_TEMPLATE_BACKEND_INELIGIBLE`, and `NAOS_INVALID_PACKAGE_CONTEXT` are
+covered through API-input tests instead of source fixtures. A repository test
+checks that every code the compiler sources emit is listed on this page.
 
 ## Compatibility
 

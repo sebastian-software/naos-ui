@@ -27,6 +27,12 @@ export function Counter({ label = "Label" }: CounterProps = {}) {
 Current analysis expects:
 
 * One exported PascalCase function declaration.
+* Module-scope helpers, constants, resources, and actions in a separate `.ts`
+  module that the `.wc.tsx` file imports. Apart from imports, type
+  declarations, and `export const options`, the compiler drops other top-level
+  declarations of a `.wc.tsx` file without a diagnostic (tracked in
+  [#221](https://github.com/sebastian-software/naos-ui/issues/221)), so a
+  helper declared there is undefined at runtime.
 * A deterministic inferred Custom Element tag name.
 * Destructured function props when props are needed.
 * A single JSX return that declares the component view.
@@ -127,7 +133,7 @@ compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for
 reduced-motion users. `<Index>` and keyed `.map()` do not expose this option.
 
-`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows? }}>`
+`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows?, scaled?, onRangeChange? }}>`
 windows item-keyed `<For>` lists via `@naos-ui/virtual` and emits logical ARIA
 attributes (`aria-setsize`/`aria-posinset` on list containers,
 `aria-rowcount`/`aria-rowindex` on table/grid containers). Current boundaries:
@@ -143,6 +149,11 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   `scroller: "self"` requires `<For>` to be the sole child of its container;
   authors always own scroller layout and `overflow` in CSS.
 * `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
+* `scaled` (`true` or `{ maxSize }`) opts into coordinate-scaled scrolling for
+  lists taller than browser element-height limits. It cannot be combined with
+  `scroller: "window"`.
+* Only rows near the viewport are mounted, so browser find-in-page and
+  screen-reader browse mode reach rendered rows only.
 * The container must have statically resolvable list or table/grid semantics
   (`<ul>`, `<ol>`, `<tbody>`, `<table>`, or a static `role` such as `listbox`,
   `menu`, `tree`, `list`, `grid`, `table`, or `treegrid`). Tables/grids with
@@ -190,8 +201,11 @@ dependency detection.
 
 ## Styling Boundary
 
-`styles: [...]` injects string expressions into a generated `<style>` element.
-Public v0.1 component CSS uses Vite `?inline` imports.
+`styles: [...]` string expressions become one shared constructable
+`CSSStyleSheet` per component module, which every client-mounted instance
+adopts through `adoptedStyleSheets`. Declarative Shadow DOM output serializes
+the same CSS as an inline `<style>` element. Public v0.1 component CSS uses
+Vite `?inline` imports.
 
 ```tsx
 import css from "./button.css?inline"
@@ -207,8 +221,8 @@ export function Button() {
 
 The current MVP is designed for flat CSS text. Vite owns the import, asset, and
 invalidation behavior; Naos does not implement a CSS graph. CSS module
-contracts, Sass, recursive CSS imports, constructable stylesheets, CSS asset
-bundling, and source-map-aware CSS diagnostics are later milestones. CSS custom
+contracts, Sass, recursive CSS imports, CSS asset bundling, and
+source-map-aware CSS diagnostics are later milestones. CSS custom
 properties are the v0.1 theming mechanism.
 
 ## Declarative Shadow DOM Boundary
@@ -233,7 +247,7 @@ The DSD serializer supports:
 The DSD serializer does not execute arbitrary JavaScript or TypeScript. Computed
 callbacks, effects, event handlers, imports, browser APIs, and unsupported
 dynamic expressions are left for client hydration. Development hydration
-mismatches throw a `Naos hydration mismatch` diagnostic. Production builds
+mismatches throw a plain `Naos hydration mismatch` `Error`. Production builds
 fall back to an imperative remount.
 
 ## Unsupported Patterns
@@ -250,25 +264,30 @@ Currently unsupported:
 * Unkeyed `.map()` JSX list children.
 * `<For>` children without a key on the returned root element.
 * `.map()` list callbacks with block bodies or non-JSX return values.
+* Nested dynamic lists inside a list row template, such as a `<For>` inside
+  another `<For>` row.
 * Arbitrary array mapping or list expressions outside the accepted `<For>`,
   `<Index>`, or keyed `.map()` forms.
 * Bare identifier refs inside dynamic rows. Each row needs its own callback
   expression instead of a shared element variable.
 * Ref callback variables such as `ref={callbackRef}` on static elements.
 * Cleanup functions returned from static element refs.
-* Spread attributes.
+* Spread attributes on PascalCase child components. Spreads on native
+  elements such as `<button {...attrs}>` compile.
 * Component composition that requires module graph analysis beyond direct `.wc`
   imports.
 * React hooks, Solid runtime signals, or framework lifecycle compatibility.
 * Runtime virtual DOM reconciliation.
 * Imported CSS object access such as `styles.button`.
 * Rest props in function component parameter destructuring.
+* Module-scope declarations other than imports, types, and
+  `export const options` in a `.wc.tsx` file. They are currently dropped
+  without a diagnostic; move them into an imported `.ts` module.
 * Non-`const` authoring declarations.
 * Component-local factory-call declarations outside supported authoring helpers;
   wrap per-instance values in `state()` so generated callbacks can access them.
 * Factory render functions such as `return () => <button />`.
 * Callback expression bodies such as `() => <button />`.
-* Return values not wrapped in parentheses.
 * Event option code generation from `event(name, options)`.
 * `closed` declarative shadow roots and `shadowrootserializable`.
 * A core Declarative Shadow DOM polyfill.

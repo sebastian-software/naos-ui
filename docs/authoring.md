@@ -126,8 +126,12 @@ naos({
 })
 ```
 
-Set `manifestFile: false` to disable the artifact. `prerender: false` disables
-only static HTML generation; normal component metadata remains available.
+The plugin does not write prerendered HTML. With `prerender` enabled (the
+default), it checks during the build whether each component can be serialized
+to Declarative Shadow DOM and records the result in the manifest. Set
+`manifestFile: false` to disable the artifact. `prerender: false` skips that
+check and lists every component without DSD; normal component metadata remains
+available.
 
 For direct prerendering, call the Node wrapper with source text and initial
 props. If the source uses `?inline` CSS imports outside the Vite plugin, pass
@@ -151,8 +155,9 @@ console.log(rendered.html)
 The generated client module reuses an existing declarative shadow root before
 falling back to `attachShadow()`. Hydration markers are emitted only in DSD
 HTML and are internal generated markup, not semver-protected selectors.
-Development builds throw clear mismatch diagnostics; production builds remount
-imperatively if the prerendered structure is stale.
+Development builds throw a plain `Naos hydration mismatch` `Error` (not a
+structured compiler diagnostic); production builds remount imperatively if the
+prerendered structure is stale.
 
 See [Generated output contract](generated-output-contract.md) for the first
 batch of semver-facing generated behavior and the internal details that tests
@@ -230,11 +235,12 @@ export const options = {
 
 * `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag.
 * `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
-* `styles`: string expressions injected into a generated `<style>` element at
-  the start of the shadow root. Public v0.1 CSS should come from Vite
+* `styles`: string expressions compiled into one shared constructable
+  `CSSStyleSheet` per component module. Every client-mounted instance adopts
+  it through `adoptedStyleSheets`. Public v0.1 CSS should come from Vite
   `?inline` text imports, for example `import css from "./x.css?inline"`.
-  Declarative Shadow DOM prerender serializes resolved inline CSS text into the
-  declarative shadow template.
+  Declarative Shadow DOM prerender serializes resolved inline CSS text as a
+  `<style>` element in the declarative shadow template.
 
 CSS stays flat in v0.1: no Naos CSS graph, CSS Modules contract, Sass
 contract, or CSS helper. Use CSS custom properties for theming across component

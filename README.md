@@ -60,18 +60,22 @@ The current implementation proves the vertical slice:
 
 - typed TypeScript authoring API and JSX surface
 - PascalCase function component authoring with kebab-case Custom Element output
-- `state()`, `computed()`, and `effect()` authoring primitives
-- `<Show>` and keyed `.map()` compile-time control flow
+- `state()`, `computed()`, `effect()`, `onConnected()`/`onDisconnected()`,
+  `clx()`, and experimental `formControl()` authoring primitives
+- `<Show>`, `<Switch>`/`<Match>`, `<For>`, `<Index>`, and keyed `.map()`
+  compile-time control flow, including `motion="flip"` reorders and
+  `<For virtual>` list virtualization through `@naos-ui/virtual`
 - Rust/OXC TSX parse validation and compiler analysis
-- native Custom Element code generation
+- native Custom Element code generation with an imperative or optional
+  template-cloning DOM backend
 - Declarative Shadow DOM prerender output and hydration for explicit static
   HTML paths
-- typed N-API boundary and Node wrapper
-- Vite transform plugin
-- first experimental `@naos-ui/primitives` package built from `.wc.tsx` sources
-- optional `@naos-ui/router` package for Custom Element app shells
+- typed N-API boundary and Node wrapper, plus a WebAssembly compiler fallback
+- Vite plugin and a bundler-agnostic unplugin transform
+- experimental `@naos-ui/primitives` package built from `.wc.tsx` sources
+- optional router, data, actions, motion, and testing packages
 - Ardo-rendered docs plus linked static demos with Playwright browser gates
-- Shadow DOM style injection and default/named slots
+- shared constructable stylesheets per component and default/named slots
 
 Start with [docs/README.md](docs/README.md) for the guided documentation path.
 Use [docs/compiler-limitations.md](docs/compiler-limitations.md) for the current
@@ -156,9 +160,10 @@ export default defineConfig({
 })
 ```
 
-The Vite plugin emits prerender metadata by default for static HTML and DSD
-workflows. Use `naos({ prerender: false })` only for builds that never need
-that metadata.
+The Vite plugin also emits a `naos-manifest.json` build artifact that lists the
+compiled components and marks the ones that can be prerendered to Declarative
+Shadow DOM. It does not write HTML itself. Use `naos({ manifestFile: false })`
+for builds that never need the manifest.
 
 Create a `.wc.tsx` file and import it from your app.
 
@@ -172,11 +177,14 @@ Use the first packaged primitives when you want a compiled baseline UI surface.
 import "@naos-ui/primitives"
 ```
 
-The initial primitive package includes experimental button, button group,
-checkbox, dropdown, field, tabs, and toggle elements. Checkbox and toggle have
-an experimental compiler-owned Form-Associated Custom Element MVP; form-like
-primitives remain unstable until labels, validation, disabled propagation, and
-cross-browser form behavior are fully documented and tested.
+The primitive package ships experimental actions, form controls, collections,
+overlays, and feedback elements; the form controls are form-associated Custom
+Elements. See the
+[primitives README](packages/primitives/README.md) and the
+[component catalogue](https://naos-ui.dev/reference/components/) for the
+current list. All primitives remain experimental until labels, validation,
+disabled propagation, and cross-browser form behavior are fully documented and
+tested.
 
 Run the example.
 
@@ -259,11 +267,15 @@ Current APIs:
 - `state(initialValue)` for writable local state
 - `computed(() => value)` for read-only derived values
 - `effect(() => cleanup?)` for lifecycle side effects
+- `onConnected()` and `onDisconnected()` for host lifecycle callbacks
 - `event<Detail>(name)`
 - JSX-owned event names with bare handlers or `on(handler, options?)`
 - `host()` for element, root, update, and abort-signal access
-- `<Show>`, `<For>`, `<Index>`, and keyed `.map()` as explicit compile-time
-  control flow
+- `clx()` for class composition
+- experimental `formControl()` for form-associated elements
+- `<Show>`, `<Switch>`/`<Match>`, `<For>`, `<Index>`, and keyed `.map()` as
+  explicit compile-time control flow, with `<For motion="flip">` and
+  `<For virtual>`
 - typed JSX intrinsic elements and common DOM/event attributes
 
 For the full path from install to authoring, styling, DSD, tooling, and
@@ -274,19 +286,25 @@ see [docs/authoring.md](docs/authoring.md).
 
 ```txt
 Foundations
-  @naos-ui/core       Authoring API and JSX runtime types
-  @naos-ui/runtime    Tiny platform helpers for generated elements
-  @naos-ui/motion     Framework-free motion kernels for generated output and primitives
-  @naos-ui/data       Framework-free reactive data primitives
-  @naos-ui/compiler   Node wrapper around the Rust compiler
-  @naos-ui/compiler-* Platform-specific optional native compiler bindings
+  @naos-ui/core          Authoring API and JSX runtime types
+  @naos-ui/runtime       Shared kernel for generated elements
+  @naos-ui/motion        Framework-free motion kernels for generated output and primitives
+  @naos-ui/virtual       List virtualization engine behind <For virtual>
+  @naos-ui/data          Framework-free reactive data primitives
+  @naos-ui/actions       Action and form-action primitives
+  @naos-ui/compiler      Node wrapper around the Rust compiler
+  @naos-ui/compiler-wasm WebAssembly compiler fallback
+  @naos-ui/compiler-*    Platform-specific optional native compiler bindings
 
 Optional layers and adapters
-  @naos-ui/primitives  Accessible native Custom Element primitives
-  @naos-ui/router      Tiny platform router for Custom Element app shells
-  @naos-ui/vite        Vite transform and prerender metadata integration
-  @naos-ui/cli         Minimal compile, prerender, and info commands
-  @naos-ui/data-convex Convex adapter for Naos data primitives
+  @naos-ui/primitives    Accessible native Custom Element primitives
+  @naos-ui/testing       Mount, flush, and inspect helpers for component tests
+  @naos-ui/router        Tiny platform router for Custom Element app shells
+  @naos-ui/vite          Vite transform and build manifest integration
+  @naos-ui/unplugin      Bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
+  @naos-ui/cli           Minimal compile, prerender, and info commands
+  @naos-ui/data-convex   Convex adapter for Naos data primitives
+  create-naos            Starter project scaffolder
 ```
 
 ```text
@@ -294,21 +312,25 @@ Applications and examples
           |
           v
 Optional layers and adapters
-  primitives, router, vite, cli, data-convex
+  primitives, testing, router, vite, unplugin, cli, data-convex, create-naos
           |
           v
 Foundations
-  core, runtime, motion, data, compiler
+  core, runtime, motion, virtual, data, actions, compiler, compiler-wasm
 ```
 
 Optional packages may depend on Naos foundations. Foundations never import
-optional product layers. CI checks both source imports and package manifests,
-so this boundary is enforced rather than conventional.
+optional product layers. CI checks both source imports and package manifests
+against `scripts/dependency-layers.mjs`, so this boundary is enforced rather
+than conventional.
 
-`@naos-ui/runtime` is intentionally not a component runtime. It may expose small
-platform helpers such as event creation, scheduling, or hydration helpers, but
-it must not grow into a reconciler, virtual DOM, hook system, or framework
-runtime.
+`@naos-ui/runtime` is a shared kernel, not a component runtime. Since RFC 0009,
+generated elements import invariant mechanics from `@naos-ui/runtime/internal`:
+lifecycle sequencing, dirty tracking, flush and effect scheduling, listener
+abort scopes, style-sheet adoption, and minimal-move keyed DOM reordering. The
+compiler still emits what each component updates. The kernel must not grow
+into a virtual DOM, hook system, component base class, or framework runtime.
+See [docs/runtime-boundary.md](docs/runtime-boundary.md).
 
 ## Architecture
 
@@ -338,16 +360,18 @@ export const options = {
 } satisfies ComponentOptions
 ```
 
-Naos treats CSS as flat text for v0.1. Vite owns CSS loading; CSS custom
-properties are the supported theming boundary.
+Naos treats CSS as flat text for v0.1. Each component module turns its
+`styles` into one shared constructable stylesheet that every instance adopts;
+prerendered DSD inlines the same CSS as `<style>`. Vite owns CSS loading; CSS
+custom properties are the supported theming boundary.
 
 The normal Vite transform emits imperative Custom Element modules. When a build
 uses an explicit prerender entry point, Declarative Shadow DOM is the default
 HTML output for Naos components. The generated client class adopts an existing
 declarative shadow root before any `attachShadow()` fallback, binds internal
-`data-naos-*` hydration markers, throws a clear development mismatch
-diagnostic, and remounts imperatively in production when a stale prerender
-artifact cannot be hydrated.
+`data-naos-*` hydration markers, throws a clear development mismatch error,
+and remounts imperatively in production when a stale prerender artifact cannot
+be hydrated.
 
 ## Landscape
 
@@ -404,13 +428,23 @@ Workspace layout:
 - `crates/naos-node`: N-API wrapper around the Rust core
 - `packages/compiler`: typed Node loader for optional native bindings
 - `packages/compiler-*`: platform-specific native compiler packages
+- `packages/compiler-wasm`: WebAssembly compiler fallback
 - `packages/cli`: minimal compile, prerender, and info commands
 - `packages/core`: authoring API and JSX types
-- `packages/runtime`: runtime helper surface
-- `packages/vite`: Vite plugin and prerender metadata integration
+- `packages/runtime`: shared kernel for generated elements
+- `packages/motion`, `packages/virtual`: motion and list virtualization engines
+- `packages/data`, `packages/data-convex`, `packages/actions`: data resources,
+  the Convex adapter, and action primitives
+- `packages/primitives`, `packages/router`, `packages/testing`: primitive
+  elements, the app-shell router, and component test helpers
+- `packages/vite`: Vite plugin and build manifest integration
 - `packages/unplugin`: bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
+- `packages/create-naos`: starter project scaffolder
 - `examples/counter`: browser smoke-test example and static DSD output
+- `examples/tasks`: task board example app
 - `sites/docs`: Ardo documentation site for v0.1 docs and API content
+- `sites/playground`, `sites/showcase`: in-browser playground and showcase apps
+- `benchmarks`: browser runtime benchmarks
 
 Useful references:
 

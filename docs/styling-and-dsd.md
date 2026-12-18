@@ -74,19 +74,31 @@ The output contains host HTML with `<template shadowrootmode="open">`. The
 generated client module reuses that declarative shadow root during custom
 element upgrade before falling back to imperative Shadow DOM creation.
 
+The CLI and `renderDeclarativeShadowDom()` in `@naos-ui/compiler` are the
+only paths that write DSD HTML; the Vite plugin does not. For a build, call
+`renderDeclarativeShadowDom()` from a Node script and insert `rendered.html`
+into your pages, as
+[`examples/counter/scripts/build-dsd-html.mjs`](../examples/counter/scripts/build-dsd-html.mjs)
+does.
+
 ### The Prerender Boundary
 
 Prerendering is static evaluation, not dynamic server rendering. The
 prerenderer evaluates the component's initial markup from statically
-analyzable expressions plus the JSON props passed on the command line or
-plugin options. That draws a hard boundary:
+analyzable expressions plus the JSON props passed with `--props` on the
+command line or `props` in `renderDeclarativeShadowDom()`. That draws a hard
+boundary:
 
 * Prerenderable: the initial template, static text and attributes, default
   state values, and JSON-serializable props.
 * Not prerenderable: anything that needs a browser or a request context —
-  effects, event handlers, fetched data, subscriptions, and non-JSON prop
-  values. These run on the client after the element upgrades and hydrates
-  the declarative shadow root.
+  `computed()` values, effects, event handlers, fetched data, subscriptions,
+  and non-JSON prop values. These run on the client after the element
+  upgrades and hydrates the declarative shadow root. Text that comes from
+  them stays empty in the static HTML: the [quickstart](quickstart.md)
+  counter renders `{text()}` from a `computed()`, so its prerendered button has no label until it
+  hydrates. Write `{label}: {count()}` in the template if the label should be
+  in the static HTML.
 
 If a component's initial output cannot be computed statically, prerender it
 with props that produce a meaningful fallback state, or skip prerendering for
@@ -98,7 +110,8 @@ its result to a renderer that can invoke this same DSD compiler path.
 
 The Vite plugin emits `naos-manifest.json` for normal builds, independently of
 Declarative Shadow DOM. Its sorted entries map package-stable tags to component
-modules and mark the entries that also use DSD.
+modules and mark the entries that can also be prerendered to DSD. The plugin
+records that flag only; it does not write HTML.
 
 ```ts
 naos({
@@ -108,13 +121,15 @@ naos({
 ```
 
 Use `manifestFile: false` only when the build does not need the artifact.
-`prerender: false` leaves the normal manifest enabled.
+`prerender: false` leaves the normal manifest enabled and skips the DSD check,
+so every entry is listed without DSD.
 
 ## Hydration Markers
 
 Visible `data-naos-*` attributes in prerendered HTML are internal hydration
 markers. Do not style or query them as public selectors. Development builds
-throw clear mismatch diagnostics; production builds remount imperatively when a
+throw a plain `Error` (`Naos hydration mismatch for <tag>: …`) rather than a
+structured compiler diagnostic; production builds remount imperatively when a
 stale prerendered structure cannot be hydrated.
 
 For implementation details and deferred CSS/DSD decisions, see
