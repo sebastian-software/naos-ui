@@ -169,8 +169,16 @@ function computeSpringTiming(resolved: RequiredSpringOptions): NaosSpringTiming 
     springValueAt(resolved, duration * (index / (sampleCount - 1))),
   )
   // Valid options can still be too stiff for the fixed-step simulation (for
-  // example a tiny mass) and overflow to NaN, which makes animate() throw.
-  if (!Number.isFinite(duration) || !samples.every(Number.isFinite)) {
+  // example a tiny mass): it diverges and can overflow to NaN, which makes
+  // animate() throw. A damped spring never gains energy, so its distance from
+  // the target can't exceed sqrt(1 + m·v0²/k); anything well past that is
+  // numerical blow-up, not a real overshoot.
+  const maxDistance =
+    1.5 * Math.sqrt(1 + (resolved.mass * resolved.initialVelocity ** 2) / resolved.stiffness)
+  if (
+    !Number.isFinite(duration) ||
+    !samples.every((sample) => Number.isFinite(sample) && Math.abs(sample - 1) <= maxDistance)
+  ) {
     warnSpringOption("spring options are numerically unstable; using the defaults")
     return computeSpringTiming(resolveSpringOptions({}))
   }
@@ -441,12 +449,21 @@ function contentOrigin(container: Element): NaosFlipRect {
       ? container.getBoundingClientRect()
       : undefined
   const { offsetHeight, offsetWidth } = container as Partial<HTMLElement>
-  const scaleX = rect != null && offsetWidth ? rect.width / offsetWidth : 1
-  const scaleY = rect != null && offsetHeight ? rect.height / offsetHeight : 1
+  const scaleX = renderedScale(rect?.width, offsetWidth)
+  const scaleY = renderedScale(rect?.height, offsetHeight)
   return {
     left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
     top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
   }
+}
+
+/**
+ * Rendered size over layout size. `offset*` values are rounded to whole
+ * pixels, so a difference of under a pixel is rounding, not a transform.
+ */
+function renderedScale(rendered: number | undefined, layout: number | undefined) {
+  if (rendered == null || !layout || Math.abs(rendered - layout) < 1) return 1
+  return rendered / layout
 }
 
 function isElementNode(node: Node): node is Element {

@@ -232,6 +232,10 @@ describe("@naos-ui/motion", () => {
       expect(spring("bouncy" as "smooth")).toEqual(spring("smooth"))
       // Valid but too stiff for the fixed-step simulation: overflows to NaN.
       expect(spring({ mass: 0.005 })).toEqual(fallback)
+      // Diverges to huge but finite values before it would reach NaN.
+      expect(spring({ mass: 0.01 })).toEqual(fallback)
+      // Real overshoot from a fast initial velocity is kept.
+      expect(spring({ damping: 10, initialVelocity: 20 })).not.toEqual(fallback)
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("invalid spring option mass: 0"))
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown spring preset "bouncy"'))
     } finally {
@@ -596,6 +600,35 @@ describe("autoLayout", () => {
       // Scrolling 10 CSS px moves the child 20 px on screen.
       scaled.scrollTop = 10
       child.moveTo(0, 20)
+      observer.trigger([{}])
+
+      expect(child.animations).toHaveLength(0)
+      dispose()
+    })
+  })
+
+  it("treats sub-pixel offset rounding as no scale", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      // 100.25 px tall, but offsetHeight rounds to 100.
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { height: number; left: number; top: number; width: number }
+        offsetHeight: number
+        offsetWidth: number
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ height: 100.25, left: 0, top: 0, width: 100 })
+      scroller.offsetHeight = 100
+      scroller.offsetWidth = 100
+      scroller.scrollTop = 0
+      const child = createChild(0, 0)
+      container.children.push(child)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      scroller.scrollTop = 1000
+      child.moveTo(0, -1000)
       observer.trigger([{}])
 
       expect(child.animations).toHaveLength(0)
