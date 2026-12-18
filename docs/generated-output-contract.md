@@ -64,6 +64,11 @@ The following generated behavior is user-facing for v0.1:
   `event()` declarations, and a global `HTMLElementTagNameMap` entry so
   `document.createElement`/`querySelector` return the typed element.
   `@naos-ui/primitives` ships these generated typings for every primitive.
+  For your own components, the `dts` option of `@naos-ui/vite` and
+  `@naos-ui/unplugin` writes them next to each `.wc.tsx` file, and
+  `naos compile --dts` writes them next to the compiled output;
+- the compiled module's default export and named export are the element
+  class. The setup function in the source is not exported at runtime.
 
 ## Internal Details
 

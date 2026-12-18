@@ -14,8 +14,9 @@ package version. Any other argument starting with `-` is rejected.
 
 The starter ships a pre-wired Vite project: `tsconfig.json` with the Naos JSX
 settings (`jsx: "react-jsx"`, `jsxImportSource: "@naos-ui/core"`), the
-`@naos-ui/vite` plugin, a sample `app-counter` component with styles and a
-typed `change` event, an `@naos-ui/primitives` button, and `dev`/`build`/
+`@naos-ui/vite` plugin with `dts: true`, a sample `app-counter` component with
+styles, a typed `change` event and its generated element declaration
+(`app-counter.wc.tsx.d.ts`), an `@naos-ui/primitives` button, and `dev`/`build`/
 `type-check` scripts.
 
 Per ADR 0014 the `@naos-ui/cli` stays minimal (`compile`, `prerender`,

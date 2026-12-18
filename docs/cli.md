@@ -6,7 +6,7 @@ over the same native compiler API used by `@naos-ui/vite`.
 ## Commands
 
 ```sh
-naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--stdout] [--json] [--pretty]
+naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--dts] [--stdout] [--json] [--pretty]
 naos prerender <input> [-o output] [--props json] [--stdout] [--json] [--pretty]
 naos info [--json] [--pretty]
 naos help [command]
@@ -26,6 +26,10 @@ deployed maps don't contain the build machine's absolute paths.
 Without `-o`, compiled JavaScript is printed to stdout. `-o` and `--stdout`
 can't be combined, and the CLI refuses an output path that would overwrite the
 input module.
+`--dts` also writes the element's type declarations next to `-o`
+(`counter.js` gets `counter.d.ts`, `.mjs` gets `.d.mts`, `.cjs` gets
+`.d.cts`): the element class with typed properties and events, and its
+`HTMLElementTagNameMap` entry. It requires `-o`.
 Use `--json` with `-o` to print a deterministic operation summary to stdout
 while keeping generated JavaScript in files. `--pretty` pretty-prints that JSON
 summary.
