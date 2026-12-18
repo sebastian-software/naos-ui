@@ -493,12 +493,6 @@ function prepareDom(kernel: Kernel): void {
 export function prepareShadow(element: HTMLElement): ShadowRoot {
   const kernel = requiredKernel(element)
   if (!(kernel.root instanceof ShadowRoot)) throw new Error("Expected a compiled shadow component.")
-  if (kernel.domPrepared === undefined && kernel.spec.props) {
-    // State initializes now, before the upgrade's attribute reactions. The
-    // adopted props reflect right away so those older reactions are stale.
-    adoptUpgradeProps(kernel)
-    if (kernel.adoptedReflections) reflectAdoptedProps(kernel, kernel.adoptedReflections)
-  }
   prepareDom(kernel)
   return kernel.root
 }

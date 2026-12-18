@@ -360,19 +360,17 @@ describe("shared runtime kernel", () => {
     expect(element.getAttribute("count")).toBeNull()
   })
 
-  it("adopts pre-upgrade props before a constructor-time prepareShadow() initializes state", () => {
+  it("does not adopt or reflect during a constructor-time prepareShadow()", () => {
     class Root {}
     vi.stubGlobal("ShadowRoot", Root)
     try {
       class LazyElement extends FakeElement {}
-      const seen: unknown[] = []
       const spec: Parameters<typeof createKernel>[1] = {
         defaults: { count: 0 },
         props: {
           count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
         },
         usesDeclarativeRoot: false,
-        initState: (owner) => seen.push(owner.props.count),
       }
       defineProps(LazyElement as unknown as CustomElementConstructor, spec)
       const element = new LazyElement() as unknown as HTMLElement & { [K]: Kernel } & FakeElement
@@ -387,12 +385,14 @@ describe("shared runtime kernel", () => {
       const instanceKernel = createKernel(element, spec)
       element[K] = instanceKernel
 
+      // Construction must not add attributes (createElement() rejects it), and
+      // a component's onConnected() may still take ownership of the property.
       prepareShadow(element)
-      expect(seen).toEqual([7])
-      // Reflected right away, so the upgrade's reaction for the older markup
-      // attribute is stale.
+      expect(element.getAttribute("count")).toBe("1")
+      expect(Object.hasOwn(element, "count")).toBe(true)
       attrChanged(instanceKernel, "count", null, "1")
       connect(instanceKernel)
+      expect(Object.hasOwn(element, "count")).toBe(false)
       expect(instanceKernel.props.count).toBe(7)
       expect(element.getAttribute("count")).toBe("7")
     } finally {
