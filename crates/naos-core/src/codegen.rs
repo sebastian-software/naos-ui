@@ -5003,9 +5003,6 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// elements. Text-only content is always entity-escaped there, which is
     /// safe in every parsing context.
     in_math: bool,
-    /// Whether an ancestor is `<svg>` or `<math>`. Foreign content can pop
-    /// elements the serializer still considers open.
-    in_foreign: bool,
     /// Whether an ancestor is `<select>`, where the parser drops most start
     /// tags, including raw-text elements other than `<script>`. A nested
     /// `<template>` resets it.
@@ -5025,7 +5022,6 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_text_index: 0,
             svg_children: false,
             in_math: false,
-            in_foreign: false,
             in_select: false,
         })
     }
@@ -5097,6 +5093,23 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         element: &TemplateElement,
         is_root: bool,
     ) -> CompilerResult<String> {
+        if self.svg_children
+            && matches!(
+                element.tag_name.as_str(),
+                "Show" | "Switch" | "Match" | "For" | "Index"
+            )
+        {
+            // Control flow renders <span> placeholders, which the HTML parser
+            // moves out of the SVG, so the rest of the SVG would be parsed as
+            // HTML while it is rendered as SVG here.
+            return Err(unsupported_at(
+                format!(
+                    "<{}> cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG.",
+                    element.tag_name
+                ),
+                element.span,
+            ));
+        }
         if element.tag_name == "Show" {
             return self.render_show_control(element);
         }
@@ -5138,7 +5151,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         output.push('>');
         let parent_svg = self.svg_children;
         let is_svg_element = parent_svg || is_svg_root(&tag_name);
-        if !is_svg_element && tag_name.eq_ignore_ascii_case("plaintext") {
+        // Checked whatever namespace the renderer assumes: if that assumption
+        // is wrong, the HTML parser's reading must still be safe.
+        if tag_name.eq_ignore_ascii_case("plaintext") {
             return Err(unsupported_at(
                 "<plaintext> cannot be prerendered: it turns the rest of the document into text.",
                 element.span,
@@ -5146,7 +5161,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         let lower_tag_name = tag_name.to_ascii_lowercase();
         if lower_tag_name == "template" {
-            if self.in_foreign {
+            if self.svg_children || self.in_math {
                 // A <template> parsed as foreign content can be popped by the
                 // parser, and its end tag would then close an outer HTML
                 // <template> early.
@@ -5157,12 +5172,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             validate_template_column_children(element)?;
         }
-        if parent_svg && !self.in_math && breaks_out_of_foreign_content(&lower_tag_name, element) {
-            // The parser closes the <svg> before these tags and continues in
-            // HTML, so everything after them would be parsed differently
-            // from how it is rendered here (e.g. a <select> treated as SVG).
-            // Under <math> all raw text is escaped instead, which is safe in
-            // every parsing context.
+        if parent_svg && breaks_out_of_foreign_content(&lower_tag_name, element) {
+            // The parser closes the <svg> (and any <math> inside it, which is
+            // an SVG element there) before these tags and continues in HTML,
+            // so everything after them would be parsed differently from how
+            // it is rendered here (e.g. a <select> treated as SVG).
             return Err(unsupported_at(
                 format!(
                     "<{tag_name}> cannot be prerendered inside <svg>; the HTML parser moves it out of the SVG."
@@ -5194,26 +5208,25 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             ));
         }
         let parent_math = self.in_math;
-        let parent_foreign = self.in_foreign;
         let parent_select = self.in_select;
         // The parser matches these names case-insensitively, so the
         // namespace tracking does too.
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
         self.in_math = parent_math || lower_tag_name == "math";
-        self.in_foreign = parent_foreign || self.in_math || is_svg_root(&tag_name);
         // A nested <template> (always HTML here, see above) has its own
         // parsing context, so the <select> restrictions do not reach into
         // its contents.
         self.in_select = if lower_tag_name == "template" {
             false
         } else {
-            parent_select || (!is_svg_element && lower_tag_name == "select")
+            // Set even when the renderer assumes SVG, so a wrong assumption
+            // can't skip the <select> restrictions.
+            parent_select || lower_tag_name == "select"
         };
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
-        self.in_foreign = parent_foreign;
         self.in_select = parent_select;
         output.push_str(&rendered?);
         write!(output, "</{tag_name}>").map_err(format_error)?;
@@ -5319,6 +5332,10 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     ) -> CompilerResult<String> {
         match child {
             TemplateChild::Element(element) => self.render_element(element, false),
+            TemplateChild::List(_) if self.svg_children => Err(unsupported_at(
+                "A list next to other content cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG. Wrap it in its own <g>.",
+                parent_span,
+            )),
             TemplateChild::List(_) => self.render_list_control(),
             TemplateChild::Expression(expression) => {
                 self.render_expression_text(expression, parent_span)

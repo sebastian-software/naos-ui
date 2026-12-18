@@ -617,7 +617,6 @@ fn text_only_content_anywhere_under_math_should_stay_escaped() {
               <math><mi><image><mglyph><style>{label}</style></mglyph></image></mi></math>
               <math><mi><p><hr /><mglyph><style>{label}</style></mglyph></p></mi></math>
               <table><math><mi><form><mglyph><style>{label}</style></mglyph></form></mi></math></table>
-              <math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>
               <style>{label}</style>
             </div>
           );
@@ -626,7 +625,7 @@ fn text_only_content_anywhere_under_math_should_stay_escaped() {
     let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
     assert_eq!(
         html.matches(">&lt;b&gt;hello&lt;/b&gt;</style>").count(),
-        10,
+        9,
         "{html}"
     );
     // Outside <math> the <style> keeps its raw text.
@@ -640,7 +639,6 @@ fn template_inside_foreign_content_should_be_rejected() {
     // the <select>.
     for markup in [
         "<select><template><math><template><div /></template></math><style>{label}</style></template></select>",
-        "<svg><foreignObject><template><style>{label}</style></template></foreignObject></svg>",
         "<math><mi><tEmplate><style>{label}</style></tEmplate></mi></math>",
     ] {
         let source = format!(
@@ -730,6 +728,9 @@ fn html_breakout_tags_inside_svg_should_be_rejected() {
         "<svg><div><select><desc><style>{label}</style></desc></select></div></svg>",
         "<svg><g><p>{label}</p></g></svg>",
         r#"<svg><font color="red"><style>{label}</style></font></svg>"#,
+        // Inside <svg>, <math> is an SVG element, so the breakout leaves both.
+        "<svg><math><div /></math><select><desc><style>{label}</style></desc></select></svg>",
+        "<math><svg><mi><head><mglyph><desc><style>{label}</style></desc></mglyph></head></mi></svg></math>",
     ] {
         let source = format!(
             r#"
@@ -764,4 +765,95 @@ fn html_breakout_tags_inside_svg_should_be_rejected() {
     "#;
     let html = render(source, Some(r#"{"label":"ok"}"#)).template_html;
     assert!(html.contains("<div"), "{html}");
+}
+
+#[test]
+fn control_flow_directly_inside_svg_should_be_rejected() {
+    // Control flow renders <span> placeholders, which leave the SVG.
+    for markup in [
+        "<svg><Show when={true}><g /></Show><select><desc><style>{label}</style></desc></select></svg>",
+        "<svg><Switch><Match when={true}><g /></Match></Switch></svg>",
+    ] {
+        let source = format!(
+            r#"
+            import {{ For, Match, Show, Switch }} from "@naos-ui/core";
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("moves its placeholder out of the SVG"),
+            "{markup}: {error}"
+        );
+    }
+
+    // A list that is the only child needs no placeholder and still renders;
+    // next to other content it needs one and is rejected.
+    let sole = r#"
+        import { For } from "@naos-ui/core";
+        export function A() {
+          return <svg><For each={[1]}>{(item) => <g key={item} />}</For></svg>;
+        }
+    "#;
+    assert!(render(sole, None).template_html.contains("<svg"));
+    let mixed = r#"
+        import { For } from "@naos-ui/core";
+        export function A() {
+          return <svg><rect /><For each={[1]}>{(item) => <g key={item} />}</For></svg>;
+        }
+    "#;
+    let error = render_declarative_shadow_dom_module(mixed, "a.wc.tsx", &package(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(
+        error.contains("moves its placeholder out of the SVG"),
+        "{error}"
+    );
+}
+
+#[test]
+fn select_restrictions_should_apply_whatever_the_assumed_namespace() {
+    // Even if the renderer's namespace tracking were wrong, a <select> must
+    // keep raw-text children out.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return <svg><select><desc><style>{label}</style></desc></select></svg>;
+        }
+    "#;
+    let error = render_declarative_shadow_dom_module(source, "a.wc.tsx", &package(), None)
+        .err()
+        .map(|error| error.to_string())
+        .unwrap_or_default();
+    assert!(error.contains("inside <select>"), "{error}");
+}
+
+#[test]
+fn declarative_shadow_dom_inside_foreign_object_should_render() {
+    let source = r#"
+        export function A() {
+          return (
+            <svg>
+              <foreignObject width="100" height="50">
+                <x-card>
+                  <template shadowrootmode="open">
+                    <p>Details</p>
+                  </template>
+                </x-card>
+              </foreignObject>
+            </svg>
+          );
+        }
+    "#;
+    let html = render(source, None).template_html;
+    assert!(
+        html.contains("<template data-naos-node=\"node3\" shadowrootmode=\"open\">"),
+        "{html}"
+    );
+    assert!(html.contains("Details"), "{html}");
 }
