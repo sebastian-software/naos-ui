@@ -2110,4 +2110,121 @@ describe("December 2026 audit, P2 regressions", () => {
     expect(html.scrollTop).toBe(10_000_800)
     driver.destroy()
   })
+
+  it("starts the scaled position at the list start when scaling begins above the list", () => {
+    const scroller = createFakeElement("div", { clientHeight: 400 })
+    const list = createFakeElement("ul")
+    // A 600px header sits above the list.
+    list.getBoundingClientRect = () => ({ top: 600 - scroller.scrollTop }) as DOMRect
+    const layout = fixedLayout(36)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: scroller as unknown as HTMLElement,
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    scroller.scrollTop = 800
+    scroller.dispatch("scroll")
+    expect(domOffsetOf(driver, layout, 5)! - (scroller.scrollTop - 600)).toBe(5 * 36 - 200)
+    scroller.dispatch("scrollend")
+    expect(scroller.scrollTop).toBe(800)
+    driver.destroy()
+  })
+
+  it("forgets the scaled position when the list is cleared and refilled", async () => {
+    const layout = fixedLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    driver.scrollToIndex(10_000, { align: "start" })
+    scroller.dispatch("scroll")
+    driver.setLength(0)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    scroller.scrollTop = 0
+    scroller.dispatch("scroll")
+    driver.setLength(25_000)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(scroller.scrollTop).toBe(0)
+    expect(driver.start).toBe(0)
+    driver.destroy()
+  })
+
+  it("refreshes the range when a scaled list shrinks below the reader", async () => {
+    const layout = fixedLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // The browser clamps scrollTop to the content.
+    let top = 0
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(Math.min(layout.total(), 10_000_000) - 400, next))
+      },
+    })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    scroller.scrollTop = 5_000_000
+    scroller.dispatch("scroll")
+    driver.setLength(125_010)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    // The last 10 rows fill the viewport at the end of the list.
+    expect(driver.start).toBeLessThanOrEqual(125_000)
+    expect(domOffsetOf(driver, layout, 125_000)).toBe(scroller.scrollTop)
+    driver.destroy()
+  })
+
+  it("leaves a smooth scaled jump when the reader scrolls against it", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    const scrollTo = scroller.scrollTo
+    scroller.scrollTo = () => {}
+    driver.scrollToIndex(5_000_000, { align: "start", behavior: "smooth" })
+    scroller.scrollTo = scrollTo
+    scroller.scrollTop = 1_000_000
+    scroller.dispatch("scroll")
+    const probe = driver.start + 8
+    const before = domOffsetOf(driver, layout, probe)! - scroller.scrollTop
+    scroller.scrollTop -= 40
+    scroller.dispatch("scroll")
+    expect(domOffsetOf(driver, layout, probe)! - scroller.scrollTop).toBe(before + 40)
+    driver.destroy()
+  })
+
+  it("lands a smooth scaled jump exactly when rounding splits the last frames", () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(10_000_000)
+    let to = 0
+    const scrollTo = scroller.scrollTo
+    scroller.scrollTo = ({ top }: { top?: number }) => {
+      to = top ?? to
+    }
+    driver.scrollToIndex(5_000_000, { align: "start", behavior: "smooth" })
+    scroller.scrollTo = scrollTo
+    expect(to % 1).not.toBe(0)
+    for (const frame of [Math.floor(to), Math.ceil(to)]) {
+      scroller.scrollTop = frame
+      scroller.dispatch("scroll")
+    }
+    expect(domOffsetOf(driver, layout, 5_000_000)).toBe(scroller.scrollTop)
+    driver.destroy()
+  })
 })

@@ -178,35 +178,43 @@ export function scaledContainerDriver(
     if (!isScaled()) {
       if (syncedScaled) {
         syncedScaled = false
-        if (syncedInList && pendingScroll !== Infinity)
-          deferScroll(logicalPos + containerOffset, true)
+        if (syncedInList && pendingScroll !== Infinity && layout.length() > 0) {
+          deferScroll(clampLogical(logicalPos) + containerOffset, true)
+          anchorDom = currentDomContentScroll()
+          // Unclamped: a measured batch corrects from where the reader was.
+          return logicalPos
+        }
       }
       // Track the position so a switch to scaled mode continues from it.
       logicalPos = (scrollOverride ?? getScroll()) - containerOffset
       anchorDom = currentDomContentScroll()
       return logicalPos
     }
+    // Entering scaled mode from above the list (a header): the scaled
+    // position starts at the list start, like the clamped DOM position.
+    if (!syncedScaled) logicalPos = Math.max(0, logicalPos)
     syncedScaled = true
     syncedInList = isInList(true)
     const dom = currentDomContentScroll()
     if (dom !== anchorDom) {
       const delta = dom - anchorDom
       const target = smoothTarget
-      if (
+      const heading = target ? target.dom - target.fromDom : 0
+      if (target && Math.abs(dom - target.dom) < 1) {
+        // Smooth scrollToIndex frames land on the exact target (#377), also
+        // when rounding puts the last frames on either side of it.
+        logicalPos = target.logical
+      } else if (
         target &&
-        dom >= Math.min(target.fromDom, target.dom) - 1 &&
-        dom <= Math.max(target.fromDom, target.dom) + 1
+        delta * heading > 0 &&
+        dom >= Math.min(target.fromDom, target.dom) &&
+        dom <= Math.max(target.fromDom, target.dom)
       ) {
-        // Smooth scrollToIndex frames head for the exact target (#377).
-        const progress = Math.min(
-          1,
-          Math.abs(dom - target.fromDom) / Math.abs(target.dom - target.fromDom),
-        )
+        // Frames on the way interpolate toward it.
         logicalPos =
-          Math.abs(dom - target.dom) < 1
-            ? target.logical
-            : target.fromLogical + progress * (target.logical - target.fromLogical)
-        if (logicalPos === target.logical) smoothTarget = null
+          target.fromLogical +
+          (Math.abs(dom - target.fromDom) / Math.abs(heading)) *
+            (target.logical - target.fromLogical)
       } else {
         smoothTarget = null
         if (dom <= 0) {
@@ -232,7 +240,7 @@ export function scaledContainerDriver(
   /** Logical scroll offset; while unscaled, negative when the list starts below the viewport top. */
   function logicalScroll(): number {
     const logical = syncLogical()
-    return isScaled() ? clampLogical(logical) : logical
+    return isScaled() ? clampLogical(logical) : (scrollOverride ?? getScroll()) - containerOffset
   }
 
   /** Pins the scaled logical position to the list end and scrolls there after the render. */
@@ -413,6 +421,9 @@ export function scaledContainerDriver(
     setScroll(clamped)
     lastScroll = getScroll() || clamped
     syncAnchorDom()
+    // Landing short of the target (the list shrank) may not move the DOM, so
+    // no scroll event would refresh a range computed for the target.
+    if (clamped !== target) syncRange(true, true)
   }
 
   function schedulePostRenderScroll(targetPos: number, afterFlush = false): void {
@@ -579,8 +590,10 @@ export function scaledContainerDriver(
     } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
-      deferScroll(anchorLogical(Math.max(0, logical)))
+      if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
     }
+    // This call handled a switch out of scaling itself.
+    if (!isScaled()) syncedScaled = false
     syncRange(false, Boolean(measurer))
   }
 
