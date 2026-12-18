@@ -37,6 +37,12 @@ export type NaosActionSubmission = {
 export type NaosActionArgs<Route extends NaosRoute = NaosRoute> = NaosLoaderArgs<Route> &
   NaosActionSubmission
 
+/**
+ * Why a navigation ended without committing: a newer navigation took over, a
+ * `canEnter` guard denied it, or no route (and no `notFound` route) matched.
+ */
+export type NaosNavigationAbortReason = "blocked" | "not-found" | "superseded"
+
 export type NaosRedirect = {
   readonly replace?: boolean
   readonly to: string | URL
@@ -205,6 +211,7 @@ export type NaosRouterEventMap<Routes extends readonly NaosRoute[]> = {
   }
   "naos:navigationabort": {
     readonly navigation: NaosNavigation
+    readonly reason: NaosNavigationAbortReason
   }
   "naos:navigationcommit": {
     readonly match: NaosRouteMatch<Routes[number]>
@@ -308,8 +315,19 @@ type RouterPlatform = {
 }
 
 type ViewTransitionDocument = Document & {
-  startViewTransition?: (callback: () => void) => { readonly finished?: Promise<unknown> }
+  startViewTransition?: (callback: () => void) => {
+    readonly finished?: Promise<unknown>
+    readonly updateCallbackDone?: Promise<unknown>
+    skipTransition?(): void
+  }
 }
+
+/** What a navigation's `canEnter` guards decided, outermost layout first. */
+type GuardOutcome = "allow" | "deny" | "superseded" | { readonly redirect: string | URL }
+
+// Registered so a second copy of the router (another bundle) still recognizes
+// redirects created by this one.
+const REDIRECT_BRAND = Symbol.for("@naos-ui/router.redirect")
 
 const ROUTER_EVENT_NAMES = new Set<string>([
   "naos:actioncommit",
@@ -358,7 +376,9 @@ export function redirect(
   to: string | URL,
   options: { readonly replace?: boolean } = {},
 ): NaosRedirect {
-  return { replace: options.replace, to }
+  // Only results of redirect() redirect: an action may return any data with a
+  // `to` field (a message recipient, a transfer target) as its actionData.
+  return Object.assign({ replace: options.replace, to }, { [REDIRECT_BRAND]: true })
 }
 
 export class NaosRouter<
@@ -374,7 +394,11 @@ export class NaosRouter<
   #currentScrollKey: string | null = null
   #focusRestoration: NaosFocusRestorationOptions | false
   #linkRoot: (ParentNode & EventTarget) | null
-  #loadPromises = new WeakMap<NaosRoute | NaosFallbackRoute, Promise<unknown>>()
+  /** Module loads per route, with the signal of the navigation that started each. */
+  #loadPromises = new WeakMap<
+    NaosRoute | NaosFallbackRoute,
+    { readonly promise: Promise<unknown>; readonly signal: AbortSignal }
+  >()
   #initialTitle: string | null = null
   #matchers: RouteMatcher[]
   #mountedLevels: MountedLevel[] = []
@@ -557,6 +581,20 @@ export class NaosRouter<
       type: "load",
       signal: controller.signal,
     }
+    const match = {
+      route: matched.route as Routes[number],
+      url,
+      params: matched.params,
+      search: url.searchParams,
+      navigation,
+    } satisfies NaosRouteMatch<Routes[number]>
+    // Loaders often call APIs that assume the guard passed: a route the user
+    // may not enter (or one that would redirect) is not warmed at all.
+    const guard = hasGuards(matched.chain)
+      ? await this.#runGuards(matched.chain, match, matched.route, () => !controller.signal.aborted)
+      : "allow"
+    if (guard !== "allow") return
+
     await this.#loadRoutes(matched.chain, navigation)
 
     if (!matched.chain.some((level) => level.loader) || this.#prefetchTtl <= 0) return
@@ -569,13 +607,7 @@ export class NaosRouter<
       return
     }
 
-    const promise = this.#runLoaders(matched.chain, {
-      route: matched.route as Routes[number],
-      url,
-      params: matched.params,
-      search: url.searchParams,
-      navigation,
-    })
+    const promise = this.#runLoaders(matched.chain, match)
     const entry: PrefetchEntry = {
       controller,
       promise,
@@ -965,7 +997,10 @@ export class NaosRouter<
         this.#activeController.abort()
         this.#activeController = null
         this.#activeNavigation = null
-        this.#dispatchRouterEvent("naos:navigationabort", { navigation: previousNavigation })
+        this.#dispatchRouterEvent("naos:navigationabort", {
+          navigation: previousNavigation,
+          reason: "superseded",
+        })
       }
       this.#currentMatch = { ...current, url }
       // Mounted levels see the new URL too, without remounting or reloading.
@@ -1009,6 +1044,7 @@ export class NaosRouter<
       this.#activeController.abort()
       this.#dispatchRouterEvent("naos:navigationabort", {
         navigation: previousNavigation,
+        reason: "superseded",
       })
     }
 
@@ -1026,10 +1062,27 @@ export class NaosRouter<
     this.#dispatchRouterEvent("naos:navigationstart", { navigation })
     this.#abortPrefetches(url)
 
+    // Moves history to the new URL once: a mount that fails after this ran
+    // must not push the URL a second time for the error route.
+    let historyAdvanced = false
+    const advanceHistory = (): void => {
+      if (historyAdvanced) return
+      if (options.history === "push") {
+        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
+      } else if (options.history === "replace") {
+        this.#platform.history.replaceState(
+          this.#historyStateFor(url, navigation, "replace"),
+          "",
+          url,
+        )
+      }
+      historyAdvanced = true
+    }
+
     try {
       const matched = this.#findRoute(url)
       const route = matched?.route ?? this.#notFound
-      if (!route) return null
+      if (!route) return this.#endWithoutCommit(navigation, controller, "not-found")
 
       const routeForMatch = normalizeFallbackRoute(route, matched?.route)
       const matchWithoutData = {
@@ -1040,30 +1093,30 @@ export class NaosRouter<
         navigation,
       } satisfies NaosRouteMatch<Routes[number]>
 
-      // Every level of a nested match is guarded, from the outermost layout
-      // down to the leaf, so a guard on a layout protects its whole subtree.
       const levels: ReadonlyArray<NaosRoute | NaosFallbackRoute> = matched?.chain ?? [route]
-      for (const level of levels) {
-        const guard = level.canEnter
-          ? await level.canEnter(levelMatch(matchWithoutData, level, route))
-          : true
-        if (!this.#isCurrent(navigation)) return null
-        if (guard === false) return null
-        if (typeof guard === "string" || guard instanceof URL) {
-          const redirectCount = options.redirectCount ?? 0
-          if (redirectCount >= MAX_REDIRECTS) {
-            throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
-          }
-          return this.#navigateToUrl(this.#resolveUrl(guard), {
-            detached: options.detached,
-            focus: options.focus,
-            history: "replace",
-            redirectCount: redirectCount + 1,
-            scroll: options.scroll,
-            type: "replace",
-            viewTransition: options.viewTransition,
-          })
+      const guard = hasGuards(levels)
+        ? await this.#runGuards(levels, matchWithoutData, route, () => this.#isCurrent(navigation))
+        : "allow"
+      if (guard === "superseded") return null
+      if (guard === "deny") return this.#endWithoutCommit(navigation, controller, "blocked")
+      if (guard !== "allow") {
+        const redirectCount = options.redirectCount ?? 0
+        if (redirectCount >= MAX_REDIRECTS) {
+          throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
         }
+        // A push hasn't pushed its URL yet: the redirect target becomes the
+        // new entry, so Back still returns to the page the user came from.
+        // Loads, replaces and traversals replace the entry they are on.
+        const history = options.history === "push" ? "push" : "replace"
+        return this.#navigateToUrl(this.#resolveUrl(guard.redirect), {
+          detached: options.detached,
+          focus: options.focus,
+          history,
+          redirectCount: redirectCount + 1,
+          scroll: options.scroll,
+          type: history,
+          viewTransition: options.viewTransition,
+        })
       }
 
       const snapshot = options.type === "load" ? this.#takeSnapshot(url, matched) : null
@@ -1098,21 +1151,7 @@ export class NaosRouter<
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
-          updateHistory: () => {
-            if (options.history === "push") {
-              this.#platform.history.pushState(
-                this.#historyStateFor(url, navigation, "push"),
-                "",
-                url,
-              )
-            } else if (options.history === "replace") {
-              this.#platform.history.replaceState(
-                this.#historyStateFor(url, navigation, "replace"),
-                "",
-                url,
-              )
-            }
-          },
+          updateHistory: advanceHistory,
         },
         matched?.chain,
         levelData,
@@ -1138,15 +1177,7 @@ export class NaosRouter<
         } satisfies NaosRouteMatch<Routes[number]>
         // The URL advances exactly like a successful navigation so the address
         // bar, reload, and back/forward reflect the URL whose load failed.
-        if (options.history === "push") {
-          this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-        } else if (options.history === "replace") {
-          this.#platform.history.replaceState(
-            this.#historyStateFor(url, navigation, "replace"),
-            "",
-            url,
-          )
-        }
+        advanceHistory()
         await this.#commit(match, this.#error, {
           focus: options.focus,
           scroll: options.scroll,
@@ -1154,6 +1185,8 @@ export class NaosRouter<
         })
         return match
       }
+      // Back/forward already showed the failed URL; the old view stays.
+      if (navigation.type === "traverse") this.#restoreTraversedUrl()
       if (options.detached) return null
       throw error
     } finally {
@@ -1181,6 +1214,7 @@ export class NaosRouter<
       this.#activeController.abort()
       this.#dispatchRouterEvent("naos:navigationabort", {
         navigation: previousNavigation,
+        reason: "superseded",
       })
     }
 
@@ -1196,12 +1230,30 @@ export class NaosRouter<
     this.#activeController = controller
     this.#activeNavigation = navigation
     this.#dispatchRouterEvent("naos:navigationstart", { navigation })
-    this.#dispatchRouterEvent("naos:actionstart", { navigation, submission })
+    // Dispatched once the guards let the submission in, so every actionstart
+    // ends with an actioncommit or actionerror.
+    let actionStarted = false
+
+    // See #navigateToUrl: history advances at most once per submission.
+    let historyAdvanced = false
+    const advanceHistory = (): void => {
+      if (historyAdvanced) return
+      if (options.replace) {
+        this.#platform.history.replaceState(
+          this.#historyStateFor(url, navigation, "replace"),
+          "",
+          url,
+        )
+      } else if (this.#currentUrl().href !== url.href) {
+        this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
+      }
+      historyAdvanced = true
+    }
 
     try {
       const matched = this.#findRoute(url)
       const route = matched?.route
-      if (!route) return null
+      if (!route) return this.#endWithoutCommit(navigation, controller, "not-found")
 
       const matchWithoutData = {
         route: route as Routes[number],
@@ -1211,6 +1263,30 @@ export class NaosRouter<
         navigation,
       } satisfies NaosRouteMatch<Routes[number]>
 
+      // A submission enters the route like a navigation does: its action and
+      // loaders must not run for a user its guards keep out.
+      const guard = hasGuards(matched.chain)
+        ? await this.#runGuards(matched.chain, matchWithoutData, route, () =>
+            this.#isCurrent(navigation),
+          )
+        : "allow"
+      if (guard === "superseded") return null
+      if (guard === "deny") return this.#endWithoutCommit(navigation, controller, "blocked")
+      if (guard !== "allow") {
+        const history = options.replace ? "replace" : "push"
+        return this.#navigateToUrl(this.#resolveUrl(guard.redirect), {
+          detached: options.detached,
+          focus: options.focus,
+          history,
+          redirectCount: 1,
+          scroll: options.scroll,
+          type: history,
+          viewTransition: options.viewTransition,
+        })
+      }
+
+      actionStarted = true
+      this.#dispatchRouterEvent("naos:actionstart", { navigation, submission })
       await this.#loadRoutes(matched.chain, navigation)
       if (!this.#isCurrent(navigation)) return null
 
@@ -1265,21 +1341,7 @@ export class NaosRouter<
           focus: options.focus,
           scroll: options.scroll,
           viewTransition: options.viewTransition,
-          updateHistory: () => {
-            if (options.replace) {
-              this.#platform.history.replaceState(
-                this.#historyStateFor(url, navigation, "replace"),
-                "",
-                url,
-              )
-            } else if (this.#currentUrl().href !== url.href) {
-              this.#platform.history.pushState(
-                this.#historyStateFor(url, navigation, "push"),
-                "",
-                url,
-              )
-            }
-          },
+          updateHistory: advanceHistory,
         },
         matched.chain,
         levelData,
@@ -1294,7 +1356,9 @@ export class NaosRouter<
       return match
     } catch (error) {
       if (!this.#isCurrent(navigation)) return null
-      this.#dispatchRouterEvent("naos:actionerror", { error, navigation, submission })
+      if (actionStarted) {
+        this.#dispatchRouterEvent("naos:actionerror", { error, navigation, submission })
+      }
       this.#dispatchRouterEvent("naos:navigationerror", { error, navigation })
       // Error listeners may start a new navigation synchronously; the errored
       // action must not advance history or commit past it.
@@ -1310,16 +1374,7 @@ export class NaosRouter<
         } satisfies NaosRouteMatch<Routes[number]>
         // Failed actions advance the URL with the same push/replace rules as
         // successful ones so the error view is reload- and deep-link-stable.
-        const currentUrl = this.#currentUrl()
-        if (options.replace) {
-          this.#platform.history.replaceState(
-            this.#historyStateFor(url, navigation, "replace"),
-            "",
-            url,
-          )
-        } else if (currentUrl.href !== url.href) {
-          this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-        }
+        advanceHistory()
         await this.#commit(match, this.#error, {
           focus: options.focus,
           scroll: options.scroll,
@@ -1351,28 +1406,29 @@ export class NaosRouter<
     levelData?: readonly unknown[],
   ): Promise<boolean> {
     let committed = false
-    let historyFailed = false
-    let historyError: unknown
+    let failed = false
+    let failure: unknown
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor.
       if (match.navigation.signal.aborted) return
       try {
         options.updateHistory?.()
+        this.#initialTitle ??= this.#platform.document.title
+        this.#mount(match, route, chain, levelData)
+        this.#currentMatch = match
+        this.#updateTitle(match, route, chain)
+        this.#updateMetadata(match, chain ?? [normalizeFallbackRoute(route)])
+        this.#updateActiveLinks(match.url)
       } catch (error) {
         // A view transition swallows errors from its callback; keep this one
         // and rethrow it below so the navigation fails as it would without.
-        historyFailed = true
-        historyError = error
+        failed = true
+        failure = error
         return
       }
+      // Only a mount that went through counts as a commit.
       committed = true
-      this.#initialTitle ??= this.#platform.document.title
-      this.#mount(match, route, chain, levelData)
-      this.#currentMatch = match
-      this.#updateTitle(match, route, chain)
-      this.#updateMetadata(match, chain ?? [normalizeFallbackRoute(route)])
-      this.#updateActiveLinks(match.url)
       this.#dispatchRouterEvent("naos:navigationcommit", {
         match,
         navigation: match.navigation,
@@ -1389,36 +1445,48 @@ export class NaosRouter<
       typeof documentWithTransitions.startViewTransition === "function" &&
       !prefersReducedMotion(this.#platform.document)
     ) {
-      this.#activeViewTransition = { navigation: match.navigation, url: match.url }
-      this.#dispatchRouterEvent("naos:viewtransitionstart", {
-        navigation: match.navigation,
-        url: match.url,
-      })
+      const state: NaosViewTransitionState = { navigation: match.navigation, url: match.url }
+      this.#activeViewTransition = state
+      this.#dispatchRouterEvent("naos:viewtransitionstart", state)
       try {
         const transition = documentWithTransitions.startViewTransition(commit)
+        // The DOM update settles the navigation: its errors take the normal
+        // error path, and scroll and focus land in the transition's new state
+        // instead of jumping once the animation is over.
+        await (transition.updateCallbackDone ?? transition.finished)?.catch(() => {})
+        if (failed) {
+          transition.skipTransition?.()
+          throw failure
+        }
+        this.#restoreAfterCommit(match, route, options, committed)
         await transition.finished?.catch(() => {})
       } finally {
-        this.#activeViewTransition = null
-        this.#dispatchRouterEvent("naos:viewtransitionend", {
-          navigation: match.navigation,
-          url: match.url,
-        })
+        // A later transition may have started meanwhile; it owns the state.
+        if (this.#activeViewTransition === state) this.#activeViewTransition = null
+        this.#dispatchRouterEvent("naos:viewtransitionend", state)
       }
-    } else {
-      commit()
+      return committed
     }
-    if (historyFailed) throw historyError
 
+    commit()
+    if (failed) throw failure
+    this.#restoreAfterCommit(match, route, options, committed)
+    return committed
+  }
+
+  #restoreAfterCommit(
+    match: NaosRouteMatch<Routes[number]>,
+    route: NaosRoute | NaosFallbackRoute,
+    options: { readonly focus: boolean; readonly scroll: boolean },
+    committed: boolean,
+  ): void {
     // A newer navigation (or a fragment navigation, which replaces the current
     // match) may have superseded this one while its view transition ran; it
     // owns scroll and focus now.
-    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) {
-      return committed
-    }
+    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) return
     this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
     if (options.scroll) this.#restoreScroll(match)
     if (options.focus) this.#restoreFocus(match, route)
-    return true
   }
 
   #mount(
@@ -1629,17 +1697,29 @@ export class NaosRouter<
   #loadRoute(route: NaosRoute | NaosFallbackRoute, navigation: NaosNavigation): Promise<unknown> {
     if (!route.load) return Promise.resolve()
     const cached = this.#loadPromises.get(route)
-    if (cached) return cached
+    if (cached) {
+      if (cached.signal === navigation.signal) return cached.promise
+      // The shared load got the signal of the navigation (or prefetch) that
+      // started it. If that one was cancelled and the load gave up with it,
+      // this navigation still needs the module: load it again on its own.
+      return cached.promise.catch((error: unknown) => {
+        if (!cached.signal.aborted || navigation.signal.aborted) throw error
+        return this.#loadRoute(route, navigation)
+      })
+    }
     // A synchronous throw becomes a rejection, so parallel loads of a nested
     // chain all settle through Promise.all.
-    const promise = new Promise((resolve) => resolve(route.load?.(navigation))).catch(
-      (error: unknown) => {
-        this.#loadPromises.delete(route)
-        throw error
-      },
-    )
-    this.#loadPromises.set(route, promise)
-    return promise
+    const entry = {
+      promise: new Promise((resolve) => resolve(route.load?.(navigation))).catch(
+        (error: unknown) => {
+          if (this.#loadPromises.get(route) === entry) this.#loadPromises.delete(route)
+          throw error
+        },
+      ),
+      signal: navigation.signal,
+    }
+    this.#loadPromises.set(route, entry)
+    return entry.promise
   }
 
   async #runLoader<Route extends NaosRoute | NaosFallbackRoute>(
@@ -1793,6 +1873,55 @@ export class NaosRouter<
       this.#activeController = null
       this.#activeNavigation = null
     }
+  }
+
+  /**
+   * Runs every level's `canEnter`, from the outermost layout down to the leaf,
+   * so a guard on a layout protects its whole subtree. The first denial or
+   * redirect wins; deeper guards don't run once `isWanted()` turns false.
+   */
+  async #runGuards(
+    levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>,
+    leafMatch: NaosRouteMatch<Routes[number]>,
+    leaf: NaosRoute | NaosFallbackRoute,
+    isWanted: () => boolean,
+  ): Promise<GuardOutcome> {
+    for (const level of levels) {
+      const guard = level.canEnter ? await level.canEnter(levelMatch(leafMatch, level, leaf)) : true
+      if (!isWanted()) return "superseded"
+      if (guard === false) return "deny"
+      if (typeof guard === "string" || guard instanceof URL) return { redirect: guard }
+    }
+    return "allow"
+  }
+
+  /**
+   * Ends the active navigation without committing anything. Back/forward has
+   * already moved the address bar to the target URL, so a traversal puts the
+   * URL of the view that stays mounted back into that history entry.
+   */
+  #endWithoutCommit(
+    navigation: NaosNavigation,
+    controller: AbortController,
+    reason: Exclude<NaosNavigationAbortReason, "superseded">,
+  ): null {
+    if (navigation.type === "traverse") this.#restoreTraversedUrl()
+    // Cleared first, so a listener that navigates doesn't abort it twice.
+    this.#clearActiveNavigation(navigation)
+    controller.abort()
+    this.#dispatchRouterEvent("naos:navigationabort", { navigation, reason })
+    return null
+  }
+
+  #restoreTraversedUrl(): void {
+    const current = this.#currentMatch
+    if (!current) return
+    const key = this.#currentScrollKey
+    const state =
+      key && this.#scrollRestoration !== false && !this.#scrollRestoration.getKey
+        ? addScrollKeyToState(null, key)
+        : null
+    this.#platform.history.replaceState(state, "", current.url)
   }
 
   #historyStateFor(url: URL, navigation: NaosNavigation, mode: "push" | "replace"): unknown {
@@ -2052,6 +2181,12 @@ function normalizeFallbackRoute(
   return { ...route, path: route.path ?? "*" } as NaosRoute
 }
 
+// Unguarded routes skip the guard step entirely, so they start loading in the
+// same microtask as before guards were checked here.
+function hasGuards(levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>): boolean {
+  return levels.some((level) => level.canEnter)
+}
+
 /**
  * The match a nested level sees: the leaf's URL, params and navigation, with
  * `route` pointing at the level itself and no leaf-only data attached.
@@ -2225,7 +2360,7 @@ function createActionRequest(
 }
 
 function isRedirect(value: unknown): value is NaosRedirect {
-  return Boolean(value && typeof value === "object" && "to" in value)
+  return isRecord(value) && (value as Record<PropertyKey, unknown>)[REDIRECT_BRAND] === true
 }
 
 function compileRouteMatchers(routes: readonly NaosRoute[]): RouteMatcher[] {
