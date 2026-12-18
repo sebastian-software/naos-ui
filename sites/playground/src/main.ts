@@ -231,6 +231,8 @@ syncExampleUI(initialExample)
 
 // Code from a share link, while the link's hash is still in the address bar.
 let sharedSource: string | null = null
+// Bumped by Reset and example switches, which replace the buffer wholesale.
+let sourceEpoch = 0
 // Shared code is someone else's code and runs in this page, so it waits for
 // an explicit Run instead of compiling and mounting on load.
 let sharedRunPending = false
@@ -249,18 +251,20 @@ function dropSharedSource() {
   }
 }
 
-// A link's code replaces a saved draft only when the user agrees. It is saved
-// as the draft once the user edits it.
+// A link's code replaces local work (a saved draft, or edits typed while the
+// link decoded) only when the user agrees. Run saves it as the draft.
+const bootSource = editor.getValue()
 const initialSourceReady = readSharedSource(startUrl).then((shared) => {
   // The user already moved on to another example while the link decoded.
   if (shared === null || activeExample !== initialExample) return
-  const draft = loadDraft(initialExample.id)
+  const current = editor.getValue()
+  const localWork = current !== bootSource ? current : loadDraft(initialExample.id)
   if (
-    draft !== null &&
-    draft !== shared &&
+    localWork !== null &&
+    localWork !== shared &&
     !confirm(
       `This link comes with its own code for "${initialExample.label}". ` +
-        "Open it instead of your saved draft? Editing it will replace the draft.",
+        "Open it instead of your own version? Your version stays saved until you run the shared code.",
     )
   ) {
     dropSharedSource()
@@ -318,6 +322,7 @@ function selectExample(id: string) {
     return
   }
   syncExampleUI(example)
+  sourceEpoch += 1
   clearSharedRunGate()
   sharedSource = null
   const url = withoutSharedSource(new URL(location.href))
@@ -345,6 +350,7 @@ resetButton.addEventListener("click", () => {
   ) {
     return
   }
+  sourceEpoch += 1
   if (sharedRunPending) {
     // The original example is trusted code, so Reset ends a shared-code gate.
     // A fresh undo history keeps Undo from bringing the shared code back past
@@ -353,14 +359,17 @@ resetButton.addEventListener("click", () => {
     editor.load(activeExample.source)
     persistEdits(activeExample.source)
   } else {
-    // A user edit (undoable): clears the draft and drops a shared-code hash.
+    // A user edit (undoable): clears the draft.
     editor.setValue(activeExample.source)
   }
+  // Reset discards shared code even when storage is unavailable.
+  dropSharedSource()
   clearCapturedEvents()
   void run()
 })
 
 shareButton.addEventListener("click", async () => {
+  const epoch = sourceEpoch
   const copied = editor.getValue()
   const url = await buildShareUrl(
     new URL(location.href),
@@ -378,7 +387,9 @@ shareButton.addEventListener("click", async () => {
     }, 1600)
   } catch {
     // No clipboard access: put the link in the address bar to copy by hand.
-    // A reload then restores the code in that link.
+    // A reload then restores the code in that link. Skip it when the user
+    // reset or switched examples while the clipboard request was pending.
+    if (epoch !== sourceEpoch) return
     history.replaceState(history.state, "", url)
     sharedSource = url.hash ? copied : null
   }
