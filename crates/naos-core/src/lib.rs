@@ -4754,9 +4754,10 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "lifecycle.wc.tsx");
 
-        assert!(code.contains("    (() => console.log(\"first\"))();"));
-        assert!(code.contains("    (() => console.log(\"first cleanup\"))();"));
-        assert!(code.contains("    (() => console.log(\"second cleanup\"))();"));
+        // Several callbacks also run isolated through `runCallback`.
+        assert!(code.contains("() => (() => console.log(\"first\"))());"));
+        assert!(code.contains("() => (() => console.log(\"first cleanup\"))());"));
+        assert!(code.contains("() => (() => console.log(\"second cleanup\"))());"));
         assert!(!code.contains("return console.log"));
         assert_eq!(code.matches("const el = ").count(), 2);
         let connected = code
