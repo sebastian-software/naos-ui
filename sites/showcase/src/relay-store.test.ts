@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 import {
   createRelayIssue,
   nextIssueStatus,
+  runDetailStatusUpdate,
   relayIssuesResource,
   updateRelayIssueStatus,
   type IssueStatus,
@@ -109,5 +110,25 @@ describe("overlapping Relay status changes", () => {
     await settled()
 
     expect(visibleIssue(id)).toMatchObject({ status: "done", title: "Queued behind create" })
+  })
+
+  it("reports the saved status when a newer change superseded the request", async () => {
+    const issue = visibleIssue("RLY-9992")!
+    const olderStatus = nextIssueStatus(issue.status)
+    const newerStatus = nextIssueStatus(olderStatus)
+    const messages: string[] = []
+
+    setXrayLatency(40)
+    const older = runDetailStatusUpdate(
+      issue,
+      olderStatus,
+      (_, message) => messages.push(message),
+      () => {},
+    )
+    setXrayLatency(5)
+    await updateRelayIssueStatus("RLY-9992", newerStatus)
+    await older
+
+    expect(messages).toEqual([`Status updated to "${newerStatus}"`])
   })
 })

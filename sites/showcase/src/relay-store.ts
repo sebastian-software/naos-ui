@@ -497,7 +497,8 @@ export async function runDetailStatusUpdate(
   onError("")
   try {
     const updated = await updateRelayIssueStatus(current.id, nextStatus)
-    onSuccess(updated, `Status updated to "${nextStatus}"`)
+    // A newer change may have superseded this one; report what was saved.
+    onSuccess(updated, `Status updated to "${updated.status}"`)
   } catch (err) {
     onError(err instanceof Error ? err.message : String(err))
   }
