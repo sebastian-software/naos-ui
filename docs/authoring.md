@@ -451,7 +451,9 @@ effect(() => {
 `host()` returns a typed lifecycle handle:
 
 * `id`: a stable instance id derived from a host `id` attribute or the
-  element's root-local order on first connection.
+  element's root-local order. The order is read on the first `id` read while
+  the host is connected and kept from then on, so components that never read
+  `id` skip the lookup.
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
 * `props`: the current generated prop values.

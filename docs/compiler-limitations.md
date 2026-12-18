@@ -172,8 +172,8 @@ previous and next keys, without rerunning the full keyed list reconciliation.
 
 ### Spread Attributes
 
-A spread on a native element is applied by the runtime on every update. Keys
-that disappear since the last update are removed again. Spread objects often
+A spread on a native element is applied by the runtime whenever its expression
+is re-evaluated. Keys that disappeared since the last application are removed. Spread objects often
 carry data from outside the component, such as server JSON or URL state, so
 the runtime filters keys before they reach the DOM:
 
@@ -188,9 +188,11 @@ the runtime filters keys before they reach the DOM:
 * Every other key is written as an attribute: `null`, `undefined` and `false`
   remove it (`aria-*` keeps `false` as `"false"`), `true` writes an empty
   attribute, and anything else is converted to a string.
-* Only the live form state that an attribute cannot reach, `value`, `checked`,
-  `selected` and `indeterminate`, is also assigned as a property. Removing one
-  of these keys resets the property to `""` or `false`.
+* Only live state that an attribute cannot reach, `value`, `checked`,
+  `selected`, `indeterminate`, `muted` and `selectedIndex`, is also assigned as
+  a property. Removing `value` resets it to `""`, or to the element's default
+  value where `value` reflects (such as `<option>` or a checkbox). Removing a
+  boolean resets it to `false`; removing `selectedIndex` keeps the selection.
 
 Each kind of skipped key logs one console warning. Spreads do not check URL
 values: as with a braced `href={...}`, validate URLs from untrusted data before

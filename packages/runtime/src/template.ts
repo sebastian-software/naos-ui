@@ -80,8 +80,17 @@ function isStaticTemplateLiteral(strings: unknown): strings is TemplateStringsAr
   if (!Array.isArray(strings) || strings.length !== 1 || typeof strings[0] !== "string") {
     return false
   }
-  const raw: unknown = (strings as unknown as { raw?: unknown }).raw
-  // Engines freeze both arrays of a template literal; a plain string or an
-  // ordinary array built from data fails this check.
-  return Array.isArray(raw) && Object.isFrozen(strings) && Object.isFrozen(raw)
+  // Engines freeze both arrays of a template literal and define `raw` as a
+  // non-enumerable own property. A plain string or an array built from data
+  // fails this check. JavaScript cannot prove where an array came from, so code
+  // that deliberately builds a look-alike can still pass; the check keeps
+  // runtime data from reaching the parser by accident, as in Lit.
+  const descriptor = Object.getOwnPropertyDescriptor(strings, "raw")
+  return (
+    descriptor !== undefined &&
+    descriptor.enumerable === false &&
+    Array.isArray(descriptor.value) &&
+    Object.isFrozen(strings) &&
+    Object.isFrozen(descriptor.value)
+  )
 }

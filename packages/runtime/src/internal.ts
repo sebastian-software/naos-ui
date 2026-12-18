@@ -939,9 +939,9 @@ export function setStyleProp(
  *   a string never becomes an inline event handler attribute (`onclick`).
  * - `innerHTML`, `outerHTML` and `srcdoc`, and the prototype keys `__proto__`,
  *   `constructor` and `prototype`, are skipped.
- * - Every other key is written as an attribute. Only the live form state that
- *   an attribute cannot reach (`value`, `checked`, `selected`,
- *   `indeterminate`) is also assigned as a property.
+ * - Every other key is written as an attribute. Only live state that an
+ *   attribute cannot reach (`value`, `checked`, `selected`, `indeterminate`,
+ *   `muted`, `selectedIndex`) is also assigned as a property.
  *
  * A skipped key logs one console warning per kind of key.
  */
@@ -975,15 +975,20 @@ const blockedSpreadKeys = new Set([
 ])
 
 // Live state that the matching attribute stops controlling after user input
-// (`value`, `checked`, `selected`) or that has no attribute (`indeterminate`).
-// Every other spread key is attribute-only: assigning reflected properties such
-// as `title` or `href` would write `false` or `""` back into the attribute.
-const spreadFormProperties: ReadonlyMap<string, unknown> = new Map<string, unknown>([
-  ["value", ""],
-  ["checked", false],
-  ["selected", false],
-  ["indeterminate", false],
-])
+// (`value`, `checked`, `selected`, `muted`) or that has no attribute
+// (`indeterminate`, `selectedIndex`). Every other spread key is attribute-only:
+// assigning reflected properties such as `title` or `href` would write `false`
+// or `""` back into the attribute. The entry is the property's type; removing
+// a key resets a string to `""` and a boolean to `false` and leaves a number
+// (`selectedIndex`) as it is.
+const spreadLiveProperties: ReadonlyMap<string, "string" | "boolean" | "number"> = new Map([
+  ["value", "string"],
+  ["checked", "boolean"],
+  ["selected", "boolean"],
+  ["indeterminate", "boolean"],
+  ["muted", "boolean"],
+  ["selectedIndex", "number"],
+] as const)
 
 const spreadWarnings = new Set<string>()
 
@@ -1018,13 +1023,34 @@ export function resetSpreadWarningsForTesting(): void {
   spreadWarnings.clear()
 }
 
-function writeSpreadFormProperty(target: StyleTarget, name: string, value: unknown): void {
-  if (!(name in target)) return
+function writeSpreadLiveProperty(
+  target: StyleTarget,
+  name: string,
+  value: unknown,
+  removed: boolean,
+): void {
+  const type = spreadLiveProperties.get(name)
+  if (!type || !(name in target)) return
+  const empty = removed || value == null || value === false
+  if (type === "number" && empty) return
   const next =
-    name === "value" ? (value == null || value === false ? "" : String(value)) : Boolean(value)
+    type === "string"
+      ? empty
+        ? ""
+        : String(value)
+      : type === "boolean"
+        ? Boolean(value)
+        : Number(value)
+  const attributeName = attributeNameFromSpreadKey(name)
+  const hadAttribute = target.hasAttribute(attributeName)
   try {
     ;(target as unknown as Record<string, unknown>)[name] = next
   } catch {}
+  // Some `value` properties reflect (`<option>`, checkbox and hidden inputs):
+  // clearing them must not leave `value=""` in place of their fallback value.
+  if (type === "string" && empty && !hadAttribute && target.hasAttribute(attributeName)) {
+    target.removeAttribute(attributeName)
+  }
 }
 
 function applySpreadValue(
@@ -1063,7 +1089,7 @@ function applySpreadValue(
         : String(value)
     target.setAttribute(attributeName, attributeValue)
   }
-  if (spreadFormProperties.has(name)) writeSpreadFormProperty(target, name, value)
+  writeSpreadLiveProperty(target, name, value, false)
 }
 
 function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, name: string): void {
@@ -1081,9 +1107,7 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
   }
 
   target.removeAttribute(attributeNameFromSpreadKey(name))
-  if (spreadFormProperties.has(name)) {
-    writeSpreadFormProperty(target, name, spreadFormProperties.get(name))
-  }
+  writeSpreadLiveProperty(target, name, undefined, true)
 }
 
 function applySpreadStyles(target: StyleTarget, cache: StylePropertiesCache, styles: object): void {
@@ -1763,12 +1787,13 @@ export function reportError(kernel: Kernel, error: unknown): void {
 /**
  * Returns the instance id: the host's own `id` attribute, otherwise its tag name
  * and its position among same-tag elements in its root. The position is read
- * on the first read after the host connected and then kept, so server-rendered
- * and hydrated instances agree. Before the first connection only the `id`
+ * on the first read while the host is connected and then kept, so
+ * server-rendered and hydrated instances agree. Until then only the `id`
  * attribute is known.
  */
 function hostId(kernel: Kernel): string {
-  if (!kernel.hostId && kernel.connection > 0) ensureHostId(kernel)
+  // An odd connection count means connected; a detached host has no root order.
+  if (!kernel.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
   return kernel.hostId || kernel.element.id
 }
 

@@ -32,10 +32,14 @@ describe("template HTML", () => {
     const untrusted = "<img src=x onerror=alert(1)>"
     const unsafe = createTemplate as unknown as (value: unknown, ...rest: unknown[]) => unknown
     const forged = Object.assign([untrusted], { raw: [untrusted] })
+    const frozenForged = Object.freeze(
+      Object.assign([untrusted], { raw: Object.freeze([untrusted]) }),
+    )
 
     expect(() => unsafe(untrusted)).toThrow(TypeError)
     expect(() => unsafe`<p>${untrusted}</p>`).toThrow(TypeError)
     expect(() => unsafe(forged)).toThrow(TypeError)
+    expect(() => unsafe(frozenForged)).toThrow(TypeError)
     expect(() => unsafe([untrusted])).toThrow(TypeError)
     expect(created.every((template) => template.innerHTML === "")).toBe(true)
   })
