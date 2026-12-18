@@ -2,6 +2,13 @@
 
 Status: Accepted
 
+Revised by: RFC 0009, which moves invariant generated-code mechanics
+(lifecycle sequencing, dirty tracking, effect scheduling, and minimal-move keyed
+DOM reordering) into a shared kernel in `@naos-ui/runtime/internal`. The
+compiler still decides what to update, and the kernel stays free of a virtual
+DOM, hooks, and a component base class. See
+[Runtime boundary](../runtime-boundary.md).
+
 Weight: P0
 
 ## Context

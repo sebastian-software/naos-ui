@@ -25,16 +25,17 @@ as inlined strings on bundlers without Vite's native `?inline` support.
 
 | Integration                                        | Package                |
 | -------------------------------------------------- | ---------------------- |
-| Vite (full-featured: DSD prerender, manifest, HMR) | `@naos-ui/vite`        |
+| Vite (full-featured: manifest, DSD flags, reloads) | `@naos-ui/vite`        |
 | Vite (transform only)                              | `naosPlugin.vite()`    |
 | Rollup                                             | `naosPlugin.rollup()`  |
 | esbuild                                            | `naosPlugin.esbuild()` |
 | webpack                                            | `naosPlugin.webpack()` |
 | Rspack                                             | `naosPlugin.rspack()`  |
 
-Vite users should prefer `@naos-ui/vite`, which layers Declarative Shadow
-DOM prerendering, manifest emission, and HMR wiring on top of the same
-compile step.
+Vite users should prefer `@naos-ui/vite`, which adds a `naos-manifest.json`
+build artifact (with a Declarative Shadow DOM flag per component) and full
+page reloads for edited components on top of the same compile step. Neither
+plugin writes prerendered HTML; use `renderDeclarativeShadowDom()` for that.
 
 ## The escape hatch
 

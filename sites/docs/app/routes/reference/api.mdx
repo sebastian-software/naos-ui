@@ -29,9 +29,14 @@ Browse the [core authoring API](/core-api/) for import paths, type definitions a
 
 ## `@naos-ui/runtime`
 
-Tiny platform helper runtime for generated output: events, scheduling, and
-hydration helpers. It is not a reconciler, virtual DOM, component runtime, or
-framework adapter.
+Shared kernel for generated output. The package root keeps small event and
+scheduling helpers. `@naos-ui/runtime/internal` holds the compiler-facing
+kernel: lifecycle sequencing, dirty tracking, flush scheduling, effect cleanup,
+listener abort scopes, style-sheet adoption, and minimal-move keyed DOM
+reordering. Generated code still decides what to update; the runtime is not a
+virtual DOM, a base class, or a framework adapter. See the
+[runtime boundary](https://github.com/sebastian-software/naos-ui/blob/main/docs/runtime-boundary.md)
+for the inventory.
 
 ## `@naos-ui/router`
 
@@ -129,7 +134,7 @@ Optional backend-neutral data resource layer for Custom Element applications.
 | Export | Stability | Notes |
 | --- | --- | --- |
 | `fetchResource()` | Experimental | Pull-based resource with cache, deduplication, retry, `AbortSignal`, `refetch()`, and `mutate()`. |
-| `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `dedupeBy`, `debounce`, `reset()`). |
+| `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `refetch()`, `dispose()`, plus `dedupeBy`, `debounce`, `retry`, and `lazy` options). |
 | `subscriptionResource()` | Experimental | Push-based resource for WebSockets and live backend adapters. |
 | `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource` or `NaosPaginatedResource` with automatic cleanup. |
 
@@ -147,21 +152,36 @@ Tree-shakeable windowing engine backing `<For virtual>` and data-backed collecti
 ## `@naos-ui/compiler`
 
 ```ts
-type TransformResult = {
+type TransformComponentResult = {
   code: string
+  map?: SourceMap
   hasChanged: boolean
-  map?: unknown
+  styleImports: NativeStyleImport[]
+  tagName: string
+  className: string
+  exportName?: string
+  shadow: boolean
+  formAssociated: boolean
+  formModel?: string
+  props: NativePropDefinition[]
+  events: NativeEventDefinition[]
+  package: NaosPackageContext
 }
 ```
 
-`transformComponent()` returns transformed code, optional source map data, and a
-change flag. Compiler failures throw structured errors with `diagnostics[]`.
+`transformComponent()` returns transformed code, optional source map data, a
+change flag, and the component metadata (tag, class, props, events, and owning
+package) that typed-element declarations and the build manifest use. Compiler
+failures throw structured errors with `diagnostics[]`.
 
 ## `@naos-ui/vite`
 
-`naos(options)` installs the Vite transform and emits prerender metadata by
-default for DSD workflows. Set `prerender: false` to disable metadata emission.
-Vite owns module graph, chunks, CSS imports, assets, and invalidation.
+`naos(options)` installs the Vite transform and emits a `naos-manifest.json`
+build artifact that lists compiled components and marks the ones that also
+prerender to Declarative Shadow DOM. The plugin does not write HTML. Set
+`manifestFile: false` to skip the manifest, or `prerender: false` to skip the
+build-time DSD check (every entry is then listed without DSD). Vite owns
+module graph, chunks, CSS imports, assets, and invalidation.
 
 ## `@naos-ui/cli`
 
