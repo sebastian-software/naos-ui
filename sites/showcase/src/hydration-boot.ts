@@ -11,7 +11,22 @@ import { restorePagesRedirect } from "./pages-redirect.ts"
 
 // A deep link such as /showcase/hydration/metrics arrives here through the
 // Pages 404 fallback. Restore it and boot right away so that route renders.
-const restoredDeepLink = restorePagesRedirect(import.meta.env.BASE_URL || "/")
+// The hydration router has no not-found route, so an unknown sub-path falls
+// back to this page's own URL without booting.
+const hydrationBase = import.meta.env.BASE_URL || "/"
+const hydrationSubRoutes = ["hydration/metrics", "hydration/checklist"].map(
+  (route) => `${hydrationBase}${route}`,
+)
+
+function restoreHydrationDeepLink(): boolean {
+  if (!restorePagesRedirect(hydrationBase)) return false
+  const pathname = window.location.pathname.replace(/\/+$/u, "")
+  if (hydrationSubRoutes.includes(pathname)) return true
+  window.history.replaceState(window.history.state, "", `${hydrationBase}hydration.html`)
+  return false
+}
+
+const restoredDeepLink = restoreHydrationDeepLink()
 
 const markImg = document.querySelector<HTMLImageElement>("[data-naos-mark]")
 if (markImg) markImg.src = markSmallUrl

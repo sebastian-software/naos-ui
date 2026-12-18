@@ -87,6 +87,25 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
     expect(pageErrors).toEqual([])
   })
 
+  test("a restored deep link keeps its route even with an ?app= param", async ({ page }) => {
+    const deepLink = "/showcase/relay/issues/RLY-0042?app=pulse#comments"
+    await page.goto(deepLink)
+    await expect(page.locator("showcase-relay-detail [data-issue-id='RLY-0042']")).toBeVisible()
+    await expect(page).toHaveURL(`${origin}${deepLink}`)
+  })
+
+  test("an unknown hydration sub-path falls back to the hydration page", async ({ page }) => {
+    const pageErrors = collectPageErrors(page)
+    await page.goto("/showcase/hydration/missing")
+
+    await expect(page).toHaveURL(`${origin}/showcase/hydration.html`)
+    const bootBtn = page.locator("[data-boot-router-btn]")
+    await expect(bootBtn).toBeEnabled()
+    await bootBtn.click()
+    await expect(page.locator("[data-hydration-proof]")).toBeVisible()
+    expect(pageErrors).toEqual([])
+  })
+
   test("the fallback ignores paths outside the app and off-site targets", async ({ page }) => {
     const response = await page.goto("/not-an-app/page")
     expect(response?.status()).toBe(404)

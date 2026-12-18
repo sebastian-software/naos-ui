@@ -185,7 +185,11 @@ if (xrayBtn) {
 router.start()
 
 // Support static deep-linking from Docs (?app=launchpad or ?app=pulse) without GitHub Pages 404s.
-const queryApp = new URLSearchParams(window.location.search).get("app")
+// Only on the showcase root, so a restored deep link keeps its own route.
+const queryApp =
+  router.match(window.location.href)?.route.path === "/"
+    ? new URLSearchParams(window.location.search).get("app")
+    : null
 if (queryApp === "launchpad") {
   void router.replace(hrefToUrl(router.href("/launchpad")))
 } else if (queryApp === "pulse") {
