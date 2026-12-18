@@ -8,6 +8,7 @@ import {
   getNativeInfo,
   isNaosCompilerError,
   renderDeclarativeShadowDom,
+  renderNaosElementDeclaration,
   transformComponent,
   type DomBackend,
   type NaosDiagnostic,
@@ -23,6 +24,7 @@ export type CliIo = {
 
 type ParsedArgs = {
   domBackend?: DomBackend
+  dts: boolean
   help: boolean
   input?: string
   json: boolean
@@ -55,13 +57,15 @@ Examples:
 `
 
 const compileHelpText = `Usage:
-  naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--stdout] [--json] [--pretty]
+  naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--dts] [--stdout] [--json] [--pretty]
 
 Compile one .wc.tsx module to JavaScript.
 
 Options:
   -o, --out, --output <file>  Write JavaScript to a file.
   --dom-backend <backend>     DOM construction backend (default: imperative).
+  --dts                       Also write the element's type declarations next to -o
+                              (counter.js -> counter.d.ts). Requires -o.
   --stdout                    Print JavaScript to stdout. Cannot be combined with -o.
   --json                      Print a deterministic JSON summary. Requires -o.
   --pretty                    Pretty-print JSON output.
@@ -235,7 +239,7 @@ function readOwnPackageVersion(fromPath: string, packageName: string): string {
 }
 
 async function compileCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, "compile", { domBackend: true, props: false })
+  const parsed = parseArgs(args, "compile", { domBackend: true, dts: true, props: false })
   if (parsed.help) {
     io.stdout.write(compileHelpText)
     return 0
@@ -243,9 +247,17 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
   const input = requireInput(parsed, "compile")
   const filename = resolve(cwd, input)
   validateOutputMode(parsed, "compile")
+  if (parsed.dts && !parsed.output) {
+    throw new CliUsageError("naos compile --dts requires -o or --output", "compile")
+  }
   const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
+  const dtsPath = outputPath && parsed.dts ? declarationPath(outputPath) : null
   if (outputPath) {
-    await assertOutputsDoNotOverwriteInput(filename, [outputPath, `${outputPath}.map`])
+    await assertOutputsDoNotOverwriteInput(filename, [
+      outputPath,
+      `${outputPath}.map`,
+      ...(dtsPath ? [dtsPath] : []),
+    ])
   }
   const source = await readInputFile(filename)
   const result = transformComponent({ domBackend: parsed.domBackend, filename, source })
@@ -262,12 +274,16 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
       const map = relativizeSourceMap(result.map, outputPath)
       await writeFile(mapPath, `${JSON.stringify(map, null, 2)}\n`)
     }
+    if (dtsPath) {
+      await writeFile(dtsPath, renderNaosElementDeclaration(result))
+    }
     if (parsed.json) {
       writeJson(
         io,
         {
           className: result.className,
           command: "compile",
+          ...(dtsPath ? { dts: dtsPath } : {}),
           hasChanged: result.hasChanged,
           input: filename,
           map: mapPath,
@@ -294,7 +310,7 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
 }
 
 async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, "prerender", { domBackend: false, props: true })
+  const parsed = parseArgs(args, "prerender", { domBackend: false, dts: false, props: true })
   if (parsed.help) {
     io.stdout.write(prerenderHelpText)
     return 0
@@ -341,7 +357,7 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
 }
 
 function infoCommand(args: readonly string[], io: CliIo): number {
-  const parsed = parseArgs(args, "info", { domBackend: false, props: false })
+  const parsed = parseArgs(args, "info", { domBackend: false, dts: false, props: false })
   if (parsed.help) {
     io.stdout.write(infoHelpText)
     return 0
@@ -366,9 +382,9 @@ function infoCommand(args: readonly string[], io: CliIo): number {
 function parseArgs(
   args: readonly string[],
   command: CommandName,
-  options: { domBackend: boolean; props: boolean },
+  options: { domBackend: boolean; dts: boolean; props: boolean },
 ): ParsedArgs {
-  const parsed: ParsedArgs = { help: false, json: false, pretty: false, stdout: false }
+  const parsed: ParsedArgs = { dts: false, help: false, json: false, pretty: false, stdout: false }
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
@@ -396,6 +412,10 @@ function parseArgs(
     if (arg === "--dom-backend" && options.domBackend) {
       parsed.domBackend = parseDomBackend(readOptionValue(args, index, arg, command), command)
       index += 1
+      continue
+    }
+    if (arg === "--dts" && options.dts) {
+      parsed.dts = true
       continue
     }
     if (arg === "--props" && options.props) {
@@ -439,6 +459,15 @@ function validateOutputMode(parsed: ParsedArgs, command: CommandName): void {
   if (!parsed.output) {
     throw new CliUsageError(`naos ${command} --json requires -o or --output`, command)
   }
+}
+
+/** The declaration file TypeScript looks up for a JavaScript output path. */
+function declarationPath(outputPath: string): string {
+  const match = /\.([cm]?)js$/.exec(outputPath)
+  if (!match) {
+    return `${outputPath}.d.ts`
+  }
+  return `${outputPath.slice(0, -match[0].length)}.d.${match[1]}ts`
 }
 
 /**

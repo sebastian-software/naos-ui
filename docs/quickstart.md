@@ -85,7 +85,7 @@ import { defineConfig } from "vite"
 import { naos } from "@naos-ui/vite"
 
 export default defineConfig({
-  plugins: [naos()],
+  plugins: [naos({ dts: true })],
 })
 ```
 
@@ -96,7 +96,18 @@ cache invalidation.
 During `vite dev`, editing a `.wc.tsx` file triggers a full page reload
 instead of hot module replacement. Custom element tags cannot be
 re-registered under the same name, so a reload is the only way an edited
-component definition can take effect.
+component definition can take effect. The same goes for edits to a component's
+dependencies, such as its `?inline` CSS or a helper module it imports, unless
+a module in between accepts the update itself.
+
+With `dts: true` the plugin writes a declaration next to each component it
+compiles, for example `src/counter.wc.tsx.d.ts`. It declares the element class
+with typed properties and `addEventListener` overloads for its events, and
+adds the tag to `HTMLElementTagNameMap`, so
+`document.querySelector("demo-counter")` returns the typed element. Commit
+these files so `tsc` works on a fresh checkout; the plugin rewrites them when a
+component's props or events change. Keep them out of your formatter (for
+example `*.wc.tsx.d.ts` in `.prettierignore`), or every build rewrites them.
 
 ## Write A Component
 
@@ -133,6 +144,18 @@ Import the component from your app entry:
 
 ```ts
 import "./counter.wc.tsx"
+```
+
+The compiled module's exports are the element class, not the setup function:
+`export default` and the named export (`Counter` here) are the class you'd pass
+to `new` or `instanceof`. TypeScript still types the import from the source
+file, where `Counter` is the setup function, so import the module for its side
+effect and reach the element through the DOM, typed by the generated
+declaration:
+
+```ts
+const counter = document.querySelector("demo-counter")
+counter?.addEventListener("change", (event) => console.log(event.detail))
 ```
 
 Host pages consume the generated element as regular DOM:

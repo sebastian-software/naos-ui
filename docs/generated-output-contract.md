@@ -60,10 +60,18 @@ The following generated behavior is user-facing for v0.1:
 - compiled components carry their form association, prop and event metadata in the transform
   result, and `renderNaosElementDeclaration()` turns it into a standalone
   `.d.ts` module: the element class with typed properties (rich props surface
-  as `unknown`), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
+  as `unknown`, and so do event detail types that name the module's own or
+  imported types), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
   `event()` declarations, and a global `HTMLElementTagNameMap` entry so
   `document.createElement`/`querySelector` return the typed element.
   `@naos-ui/primitives` ships these generated typings for every primitive.
+  For your own components, the `dts` option of `@naos-ui/vite` and
+  `@naos-ui/unplugin` writes them next to each `.wc.tsx` file, and
+  `naos compile --dts` writes them next to the compiled output;
+- the compiled module's default export and named export are the element
+  class. The setup function in the source is not exported at runtime. The
+  generated declaration exports the class's own name (such as
+  `CounterElement`) as a type only, because the JavaScript doesn't export it.
 
 ## Internal Details
 
