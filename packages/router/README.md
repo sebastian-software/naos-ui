@@ -64,6 +64,13 @@ button can override the destination, method and browsing context with
 `formaction`, `formmethod` and `formtarget`. Submissions to other browsing
 contexts or origins stay with the browser.
 
+Same-origin anchors and `data-naos-action` forms are only intercepted when
+their URL matches a route or the router has a `notFound` route. Otherwise they
+stay with the browser: a link such as `/report.pdf` or `/logout` navigates
+natively and an unmatched form submits natively. Add `rel="external"` to an
+anchor (or give it a `target`) to opt out of router interception even when the
+URL matches a route.
+
 The router defaults to browser-native app navigation behavior: new route commits
 scroll to the top or hash target, back/forward restores the previous scroll
 position, and focus moves to the route `focusTarget`, then `[autofocus]`, `main`,

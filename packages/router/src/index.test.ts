@@ -516,6 +516,117 @@ describe("NaosRouter", () => {
     router.stop()
   })
 
+  it("lets unmatched same-origin links fall through to native navigation", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="https://naos.test/invoices/42.pdf" data-unmatched>Download invoice</a>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    if (!customElements.get("app-unmatched-link-home"))
+      customElements.define("app-unmatched-link-home", AppHome)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const anchor = document.querySelector("[data-unmatched]")
+    if (!outlet || !linkRoot || !anchor) throw new Error("Missing test link setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-link-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      anchor.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("lets unmatched data action forms fall through to native submission", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <form data-naos-action action="https://naos.test/logout" method="post">
+          <button>Log out</button>
+        </form>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    if (!customElements.get("app-unmatched-form-home"))
+      customElements.define("app-unmatched-form-home", AppHome)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const form = document.querySelector("form")
+    if (!outlet || !linkRoot || !form) throw new Error("Missing test form setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-form-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      form.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(false)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("still intercepts unmatched same-origin links when a notFound route exists", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="https://naos.test/nowhere" data-unmatched-not-found>Nowhere</a>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    class AppNotFound extends HTMLElement {}
+    if (!customElements.get("app-unmatched-not-found-home"))
+      customElements.define("app-unmatched-not-found-home", AppHome)
+    if (!customElements.get("app-unmatched-not-found-page"))
+      customElements.define("app-unmatched-not-found-page", AppNotFound)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const anchor = document.querySelector("[data-unmatched-not-found]")
+    if (!outlet || !linkRoot || !anchor) throw new Error("Missing test link setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      notFound: { tag: "app-unmatched-not-found-page" },
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-not-found-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      anchor.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+    } finally {
+      router.stop()
+    }
+  })
+
   it("restores scroll positions when traversing history entries", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
 
@@ -1149,6 +1260,91 @@ describe("error-view URL semantics", () => {
     expect(errored).toBeNull()
     expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-error-page")
     expect(new URL(platform.location.href).pathname).toBe("/")
+  })
+
+  function setupMalformedUrlRouter(markup: string) {
+    document.body.innerHTML = markup
+    class AppMalformedHome extends HTMLElement {}
+    class AppMalformedError extends HTMLElement {}
+    if (!customElements.get("app-malformed-home"))
+      customElements.define("app-malformed-home", AppMalformedHome)
+    if (!customElements.get("app-malformed-error"))
+      customElements.define("app-malformed-error", AppMalformedError)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    if (!outlet || !linkRoot) throw new Error("Missing malformed-URL test setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      error: { tag: "app-malformed-error" },
+      linkRoot,
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-malformed-home" },
+        { path: "/products/:id", tag: "app-malformed-home" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { outlet, router }
+  }
+
+  it("routes malformed percent-encoded link clicks through the error boundary", async () => {
+    const { outlet, router } = setupMalformedUrlRouter(`
+      <section data-root>
+        <a href="https://naos.test/products/%">Broken product</a>
+        <main data-outlet></main>
+      </section>
+    `)
+    const errors: unknown[] = []
+    router.addEventListener("naos:navigationerror", (event) => {
+      errors.push((event as CustomEvent<{ error: unknown }>).detail.error)
+    })
+    const anchor = document.querySelector("a")
+    if (!anchor) throw new Error("Missing malformed link.")
+
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+      expect(() => anchor.dispatchEvent(event)).not.toThrow()
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-malformed-error"),
+      )
+      expect(errors.length).toBeGreaterThan(0)
+    } finally {
+      router.stop()
+    }
+  })
+
+  it("routes malformed percent-encoded form actions through the error boundary", async () => {
+    const { outlet, router } = setupMalformedUrlRouter(`
+      <section data-root>
+        <form data-naos-action action="https://naos.test/products/%" method="get">
+          <button>Open product</button>
+        </form>
+        <main data-outlet></main>
+      </section>
+    `)
+    const errors: unknown[] = []
+    router.addEventListener("naos:navigationerror", (event) => {
+      errors.push((event as CustomEvent<{ error: unknown }>).detail.error)
+    })
+    const form = document.querySelector("form")
+    if (!form) throw new Error("Missing malformed form.")
+
+    router.start()
+    try {
+      const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      expect(() => form.dispatchEvent(event)).not.toThrow()
+      expect(event.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-malformed-error"),
+      )
+      expect(errors.length).toBeGreaterThan(0)
+    } finally {
+      router.stop()
+    }
   })
 })
 
