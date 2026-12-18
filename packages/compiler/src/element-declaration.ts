@@ -30,9 +30,56 @@ function propType(prop: NativePropDefinition): string {
   return PROP_TYPE_BY_KIND[prop.kind as NaosPropKind] ?? "unknown"
 }
 
+/**
+ * `HTMLElement` properties a component prop can share a name with. A prop of
+ * another type there would make the class incompatible with `HTMLElement`
+ * (and break `HTMLElementTagNameMap` in lib.dom), so the DOM type stays.
+ */
+const HTML_ELEMENT_PROPERTY_TYPES: Readonly<Record<string, string>> = {
+  accessKey: "string",
+  autocapitalize: "string",
+  autofocus: "boolean",
+  className: "string",
+  dir: "string",
+  draggable: "boolean",
+  enterKeyHint: "string",
+  hidden: "boolean",
+  id: "string",
+  inert: "boolean",
+  inputMode: "string",
+  lang: "string",
+  nonce: "string",
+  slot: "string",
+  spellcheck: "boolean",
+  tabIndex: "number",
+  title: "string",
+  translate: "boolean",
+}
+
 function eventDetailType(event: NativeEventDefinition): string {
   const detailType = event.detailType?.trim()
   return detailType && isSelfContainedType(detailType) ? detailType : "unknown"
+}
+
+/** One entry per event name; repeated names get the union of their details. */
+function eventDetailTypes(events: readonly NativeEventDefinition[]): Map<string, string> {
+  const details = new Map<string, string[]>()
+  for (const event of events) {
+    const types = details.get(event.eventName) ?? []
+    const type = eventDetailType(event)
+    if (!types.includes(type)) types.push(type)
+    details.set(event.eventName, types)
+  }
+  return new Map(
+    [...details].map(([name, types]) => [
+      name,
+      types.includes("unknown")
+        ? "unknown"
+        : types.length === 1
+          ? (types[0] ?? "unknown")
+          : types.map((type) => `(${type})`).join(" | "),
+    ]),
+  )
 }
 
 /**
@@ -96,7 +143,7 @@ function isSelfContainedType(type: string): boolean {
   if (/\bextends\b|\btypeof\b|\bimport\b/.test(text)) {
     return false
   }
-  for (const match of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
+  for (const match of text.matchAll(/[\p{ID_Start}_$][\p{ID_Continue}$\u200c\u200d]*/gu)) {
     const rest = text.slice(match.index + match[0].length)
     if (/^\s*\??\s*:/.test(rest)) {
       continue
@@ -123,7 +170,7 @@ function isSelfContainedType(type: string): boolean {
 export function renderNaosElementDeclaration(input: NaosElementDeclarationInput): string {
   const { className, tagName } = input
   const props = input.props ?? []
-  const events = input.events ?? []
+  const events = eventDetailTypes(input.events ?? [])
   const eventMapName = `${className}EventMap`
   const lines: string[] = []
 
@@ -149,9 +196,15 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
     }
   }
   for (const prop of props) {
-    lines.push(`  ${prop.propName}: ${propType(prop)};`)
+    const type = propType(prop)
+    const domType = Object.hasOwn(HTML_ELEMENT_PROPERTY_TYPES, prop.propName)
+      ? HTML_ELEMENT_PROPERTY_TYPES[prop.propName]
+      : undefined
+    if (domType === undefined || domType === type) {
+      lines.push(`  ${prop.propName}: ${type};`)
+    }
   }
-  if (events.length > 0) {
+  if (events.size > 0) {
     lines.push(
       `  addEventListener<Type extends keyof ${eventMapName}>(type: Type, listener: (this: ${className}, event: ${eventMapName}[Type]) => void, options?: boolean | AddEventListenerOptions): void;`,
       `  addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;`,
@@ -161,13 +214,13 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   }
   lines.push(`}`)
 
-  if (events.length > 0) {
+  if (events.size > 0) {
     // Omitting the declared names keeps an event such as `click` with its own
     // detail type from clashing with the DOM's event of the same name.
-    const names = events.map((event) => JSON.stringify(event.eventName)).join(" | ")
+    const names = [...events.keys()].map((name) => JSON.stringify(name)).join(" | ")
     lines.push(``, `export interface ${eventMapName} extends Omit<HTMLElementEventMap, ${names}> {`)
-    for (const event of events) {
-      lines.push(`  ${JSON.stringify(event.eventName)}: CustomEvent<${eventDetailType(event)}>;`)
+    for (const [name, detailType] of events) {
+      lines.push(`  ${JSON.stringify(name)}: CustomEvent<${detailType}>;`)
     }
     lines.push(`}`)
   }
