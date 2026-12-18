@@ -100,6 +100,16 @@ export function validateReleaseSet({
       errors,
     )
     checkExportTypes(packageJson?.exports, packagePath, errors)
+    if (packagePath !== "packages/primitives") {
+      // Published packages ship only dist/, so declaration maps would point at
+      // src/ files that consumers don't have.
+      check(
+        readJson(join(packagePath, "tsconfig.build.json"))?.compilerOptions?.declarationMap ===
+          false,
+        `${packagePath} tsconfig.build.json must disable declarationMap`,
+        errors,
+      )
+    }
   }
 
   const compilerPackage = packageJsonByPath.get("packages/compiler")
@@ -281,6 +291,27 @@ function checkExportTypes(exports, packagePath, errors) {
       continue
     }
 
+    if ("require" in exportValue) {
+      // Dual ESM/CJS exports need a declaration file per format, or CommonJS
+      // consumers get ESM types (TS1479).
+      checkExportCondition(exportValue, "import", ".mjs", ".d.mts", packagePath, exportName, errors)
+      checkExportCondition(
+        exportValue,
+        "require",
+        ".cjs",
+        ".d.cts",
+        packagePath,
+        exportName,
+        errors,
+      )
+      check(
+        !("types" in exportValue),
+        `${packagePath} export ${exportName} must put types inside its import and require conditions`,
+        errors,
+      )
+      continue
+    }
+
     const types = exportValue.types
     check(
       typeof types === "string" && types.startsWith("./dist/") && types.endsWith(".d.mts"),
@@ -288,6 +319,29 @@ function checkExportTypes(exports, packagePath, errors) {
       errors,
     )
   }
+}
+
+function checkExportCondition(
+  exportValue,
+  conditionName,
+  jsExtension,
+  typesExtension,
+  packagePath,
+  exportName,
+  errors,
+) {
+  const condition = exportValue[conditionName]
+  check(
+    typeof condition?.types === "string" &&
+      condition.types.startsWith("./dist/") &&
+      condition.types.endsWith(typesExtension) &&
+      typeof condition.default === "string" &&
+      condition.default.startsWith("./dist/") &&
+      condition.default.endsWith(jsExtension) &&
+      Object.keys(condition)[0] === "types",
+    `${packagePath} export ${exportName} ${conditionName} must be { types: dist ${typesExtension}, default: dist ${jsExtension} }`,
+    errors,
+  )
 }
 
 function extractMarkedBlock(text, startMarker, endMarker) {

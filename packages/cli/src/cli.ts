@@ -1,5 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { basename, dirname, resolve } from "node:path"
+import { readFileSync } from "node:fs"
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
+import { createRequire } from "node:module"
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 
 import {
   getNativeInfo,
@@ -8,6 +11,7 @@ import {
   transformComponent,
   type DomBackend,
   type NaosDiagnostic,
+  type SourceMap,
 } from "@naos-ui/compiler"
 
 export type CliIo = {
@@ -28,9 +32,19 @@ type ParsedArgs = {
 }
 
 const helpText = `Usage:
-  naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--stdout] [--json] [--pretty]
-  naos prerender <input> [-o output] [--props json] [--json] [--pretty]
-  naos info [--json] [--pretty]
+  naos <command> [options]
+
+Commands:
+  compile <input>     Compile one .wc.tsx module to JavaScript.
+  prerender <input>   Prerender one .wc.tsx module to HTML with Declarative Shadow DOM.
+  info                Print platform and native compiler metadata as JSON.
+  help [command]      Show help for naos or for one command.
+
+Options:
+  -h, --help          Show this help.
+  -v, --version       Print the CLI, compiler, and native compiler versions.
+
+Run \`naos <command> --help\` for command options.
 
 Examples:
   naos compile src/counter.wc.tsx --dom-backend auto -o dist/counter.js
@@ -47,7 +61,7 @@ Compile one .wc.tsx module to JavaScript.
 Options:
   -o, --out, --output <file>  Write JavaScript to a file.
   --dom-backend <backend>     DOM construction backend (default: imperative).
-  --stdout                    Print JavaScript to stdout instead of writing files.
+  --stdout                    Print JavaScript to stdout. Cannot be combined with -o.
   --json                      Print a deterministic JSON summary. Requires -o.
   --pretty                    Pretty-print JSON output.
   -h, --help                  Show this help.
@@ -60,7 +74,7 @@ Prerender one .wc.tsx module to host HTML with Declarative Shadow DOM.
 
 Options:
   -o, --out, --output <file>  Write HTML to a file.
-  --stdout                   Print HTML to stdout instead of writing files.
+  --stdout                   Print HTML to stdout. Cannot be combined with -o.
   --props <json>             JSON object used as initial prerender props.
   --json                     Print a deterministic JSON summary. Requires -o.
   --pretty                   Pretty-print JSON output.
@@ -77,6 +91,31 @@ Options:
   --pretty   Pretty-print JSON output. This is the default for info.
   -h, --help Show this help.
 `
+
+const commandHelpTexts: Record<CommandName, string> = {
+  compile: compileHelpText,
+  info: infoHelpText,
+  prerender: prerenderHelpText,
+}
+
+type CommandName = "compile" | "info" | "prerender"
+
+function isCommandName(value: string | undefined): value is CommandName {
+  return value === "compile" || value === "info" || value === "prerender"
+}
+
+/**
+ * An error in how the command was called. The CLI prints the message followed
+ * by the usage of the command it belongs to.
+ */
+class CliUsageError extends Error {
+  readonly command: CommandName | undefined
+
+  constructor(message: string, command?: CommandName) {
+    super(message)
+    this.command = command
+  }
+}
 
 export async function runCli(
   argv = process.argv.slice(2),
@@ -96,16 +135,25 @@ export async function runCli(
         return await prerenderCommand(args, cwd, io)
       case "info":
         return infoCommand(args, io)
+      case "help":
+        return helpCommand(args, io)
+      case "-v":
+      case "--version":
+        return versionCommand(args, io)
       case "-h":
       case "--help":
       case undefined:
         io.stdout.write(helpText)
         return 0
       default:
-        io.stderr.write(`Unknown Naos command: ${command}\n${helpText}`)
-        return 1
+        throw new CliUsageError(`Unknown Naos command: ${command}`)
     }
   } catch (error) {
+    if (error instanceof CliUsageError) {
+      const usage = error.command ? commandHelpTexts[error.command] : helpText
+      io.stderr.write(`${error.message}\n\n${usage}`)
+      return 1
+    }
     if (isNaosCompilerError(error)) {
       io.stderr.write(`${formatDiagnostics(error.diagnostics)}\n`)
       return 1
@@ -117,20 +165,89 @@ export async function runCli(
   }
 }
 
+function helpCommand(args: readonly string[], io: CliIo): number {
+  const [topic, ...rest] = args
+  if (rest.length > 0) {
+    throw new CliUsageError(`Unexpected extra argument: ${rest[0]}`)
+  }
+  if (topic === undefined || topic === "-h" || topic === "--help") {
+    io.stdout.write(helpText)
+    return 0
+  }
+  if (!isCommandName(topic)) {
+    throw new CliUsageError(`Unknown Naos command: ${topic}`)
+  }
+  io.stdout.write(commandHelpTexts[topic])
+  return 0
+}
+
+function versionCommand(args: readonly string[], io: CliIo): number {
+  if (args.length > 0) {
+    throw new CliUsageError(`Unexpected argument: ${args[0]}`)
+  }
+  const require = createRequire(import.meta.url)
+  const cliVersion = readOwnPackageVersion(fileURLToPath(import.meta.url), "@naos-ui/cli")
+  let compilerVersion: string
+  try {
+    compilerVersion = readOwnPackageVersion(
+      require.resolve("@naos-ui/compiler"),
+      "@naos-ui/compiler",
+    )
+  } catch {
+    compilerVersion = "unknown"
+  }
+  let nativeVersion: string
+  try {
+    nativeVersion = getNativeInfo().coreVersion
+  } catch (error) {
+    nativeVersion = `unavailable (${error instanceof Error ? error.message : String(error)})`
+  }
+  io.stdout.write(
+    `@naos-ui/cli ${cliVersion}\n@naos-ui/compiler ${compilerVersion}\nnative compiler ${nativeVersion}\n`,
+  )
+  return 0
+}
+
+/** Walks up from `fromPath` to the package.json named `packageName` and returns its version. */
+function readOwnPackageVersion(fromPath: string, packageName: string): string {
+  let directory = dirname(fromPath)
+  while (true) {
+    try {
+      const manifest = JSON.parse(readFileSync(resolve(directory, "package.json"), "utf8")) as {
+        name?: unknown
+        version?: unknown
+      }
+      if (manifest.name === packageName && typeof manifest.version === "string") {
+        return manifest.version
+      }
+    } catch {
+      // No readable package.json here; keep walking up.
+    }
+    const parent = dirname(directory)
+    if (parent === directory) {
+      return "unknown"
+    }
+    directory = parent
+  }
+}
+
 async function compileCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, { domBackend: true, props: false })
+  const parsed = parseArgs(args, "compile", { domBackend: true, props: false })
   if (parsed.help) {
     io.stdout.write(compileHelpText)
     return 0
   }
   const input = requireInput(parsed, "compile")
   const filename = resolve(cwd, input)
-  validateJsonSummaryMode(parsed, "compile")
+  validateOutputMode(parsed, "compile")
+  const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
+  if (outputPath) {
+    await assertOutputsDoNotOverwriteInput(filename, [outputPath, `${outputPath}.map`])
+  }
   const source = await readInputFile(filename)
   const result = transformComponent({ domBackend: parsed.domBackend, filename, source })
-  const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
 
-  if (outputPath && !parsed.stdout) {
+  if (outputPath) {
     const code = result.map
       ? `${result.code}\n//# sourceMappingURL=${basename(outputPath)}.map\n`
       : result.code
@@ -139,7 +256,8 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
     let mapPath: string | null = null
     if (result.map) {
       mapPath = `${outputPath}.map`
-      await writeFile(mapPath, `${JSON.stringify(result.map, null, 2)}\n`)
+      const map = relativizeSourceMap(result.map, outputPath)
+      await writeFile(mapPath, `${JSON.stringify(map, null, 2)}\n`)
     }
     if (parsed.json) {
       writeJson(
@@ -173,14 +291,18 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
 }
 
 async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, { domBackend: false, props: true })
+  const parsed = parseArgs(args, "prerender", { domBackend: false, props: true })
   if (parsed.help) {
     io.stdout.write(prerenderHelpText)
     return 0
   }
   const input = requireInput(parsed, "prerender")
   const filename = resolve(cwd, input)
-  validateJsonSummaryMode(parsed, "prerender")
+  validateOutputMode(parsed, "prerender")
+  const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
+  if (outputPath) {
+    await assertOutputsDoNotOverwriteInput(filename, [outputPath])
+  }
   const source = await readInputFile(filename)
   const props = parsed.props ? parseProps(parsed.props) : undefined
   const inlineStyles = await resolveInlineStyles(source, filename)
@@ -190,9 +312,8 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
     props,
     source,
   })
-  const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
 
-  if (outputPath && !parsed.stdout) {
+  if (outputPath) {
     await mkdir(dirname(outputPath), { recursive: true })
     await writeFile(outputPath, `${result.html}\n`)
     if (parsed.json) {
@@ -217,13 +338,13 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
 }
 
 function infoCommand(args: readonly string[], io: CliIo): number {
-  const parsed = parseArgs(args, { domBackend: false, props: false })
+  const parsed = parseArgs(args, "info", { domBackend: false, props: false })
   if (parsed.help) {
     io.stdout.write(infoHelpText)
     return 0
   }
   if (parsed.input || parsed.output || parsed.stdout) {
-    throw new Error("naos info does not accept input, output, or --stdout")
+    throw new CliUsageError("naos info does not accept input, output, or --stdout", "info")
   }
   const native = getNativeInfo()
   writeJson(
@@ -241,6 +362,7 @@ function infoCommand(args: readonly string[], io: CliIo): number {
 
 function parseArgs(
   args: readonly string[],
+  command: CommandName,
   options: { domBackend: boolean; props: boolean },
 ): ParsedArgs {
   const parsed: ParsedArgs = { help: false, json: false, pretty: false, stdout: false }
@@ -252,7 +374,7 @@ function parseArgs(
       continue
     }
     if (arg === "-o" || arg === "--out" || arg === "--output") {
-      parsed.output = readOptionValue(args, index, arg)
+      parsed.output = readOptionValue(args, index, arg, command)
       index += 1
       continue
     }
@@ -269,20 +391,20 @@ function parseArgs(
       continue
     }
     if (arg === "--dom-backend" && options.domBackend) {
-      parsed.domBackend = parseDomBackend(readOptionValue(args, index, arg))
+      parsed.domBackend = parseDomBackend(readOptionValue(args, index, arg, command), command)
       index += 1
       continue
     }
     if (arg === "--props" && options.props) {
-      parsed.props = readOptionValue(args, index, arg)
+      parsed.props = readOptionValue(args, index, arg, command)
       index += 1
       continue
     }
     if (arg?.startsWith("-")) {
-      throw new Error(`Unsupported option: ${arg}`)
+      throw new CliUsageError(`Unsupported option: ${arg}`, command)
     }
     if (parsed.input) {
-      throw new Error(`Unexpected extra input: ${arg}`)
+      throw new CliUsageError(`Unexpected extra input: ${arg}`, command)
     }
     parsed.input = arg
   }
@@ -301,16 +423,63 @@ async function readInputFile(filename: string): Promise<string> {
   }
 }
 
-function validateJsonSummaryMode(parsed: ParsedArgs, command: string): void {
+function validateOutputMode(parsed: ParsedArgs, command: CommandName): void {
+  if (parsed.output && parsed.stdout) {
+    throw new CliUsageError(`naos ${command} cannot combine -o/--output with --stdout`, command)
+  }
   if (!parsed.json) {
     return
   }
   if (parsed.stdout) {
-    throw new Error(`naos ${command} --json cannot be combined with --stdout`)
+    throw new CliUsageError(`naos ${command} --json cannot be combined with --stdout`, command)
   }
   if (!parsed.output) {
-    throw new Error(`naos ${command} --json requires -o or --output`)
+    throw new CliUsageError(`naos ${command} --json requires -o or --output`, command)
   }
+}
+
+/**
+ * Refuses to write generated files over the input module. Paths are compared
+ * as resolved strings and, when both exist, by file identity, so symlinks and
+ * case-insensitive file systems are covered too.
+ */
+async function assertOutputsDoNotOverwriteInput(
+  input: string,
+  outputs: readonly string[],
+): Promise<void> {
+  const inputStats = await stat(input).catch(() => null)
+  for (const output of outputs) {
+    let sameFile = output === input
+    if (!sameFile && inputStats) {
+      const outputStats = await stat(output).catch(() => null)
+      sameFile =
+        outputStats !== null &&
+        outputStats.dev === inputStats.dev &&
+        outputStats.ino === inputStats.ino
+    }
+    if (sameFile) {
+      throw new Error(`Refusing to overwrite the input file: ${output}`)
+    }
+  }
+}
+
+/**
+ * Makes `file` and absolute `sources` entries relative to the map's own
+ * directory, so written maps don't embed the build machine's directory layout.
+ */
+function relativizeSourceMap(map: SourceMap, outputPath: string): SourceMap {
+  const mapDirectory = dirname(outputPath)
+  return {
+    ...map,
+    file: basename(outputPath),
+    sources: map.sources.map((source) =>
+      isAbsolute(source) ? toUrlPath(relative(mapDirectory, source)) : source,
+    ),
+  }
+}
+
+function toUrlPath(path: string): string {
+  return sep === "\\" ? path.replaceAll("\\", "/") : path
 }
 
 function writeJson(io: CliIo, value: unknown, pretty: boolean): void {
@@ -321,69 +490,100 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
   return error instanceof Error && "code" in error
 }
 
-function readOptionValue(args: readonly string[], index: number, option: string): string {
+function readOptionValue(
+  args: readonly string[],
+  index: number,
+  option: string,
+  command: CommandName,
+): string {
   const value = args[index + 1]
   if (!value || value.startsWith("-")) {
-    throw new Error(`Missing value for ${option}`)
+    throw new CliUsageError(`Missing value for ${option}`, command)
   }
   return value
 }
 
-function requireInput(parsed: ParsedArgs, command: string): string {
+function requireInput(parsed: ParsedArgs, command: CommandName): string {
   if (!parsed.input) {
-    throw new Error(`naos ${command} requires an input file`)
+    throw new CliUsageError(`naos ${command} requires an input file`, command)
   }
   return parsed.input
 }
 
 function parseProps(source: string): Record<string, unknown> {
-  const value = JSON.parse(source) as unknown
+  let value: unknown
+  try {
+    value = JSON.parse(source)
+  } catch (error) {
+    throw new Error(
+      `--props is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("--props must be a JSON object")
   }
   return value as Record<string, unknown>
 }
 
-function parseDomBackend(value: string): DomBackend {
+function parseDomBackend(value: string, command: CommandName): DomBackend {
   if (value === "auto" || value === "imperative" || value === "template") {
     return value
   }
-  throw new Error("--dom-backend must be auto, imperative, or template")
+  throw new CliUsageError("--dom-backend must be auto, imperative, or template", command)
 }
 
+/**
+ * Reads the CSS behind the module's `?inline` style imports. The compiler
+ * reports the imports from the parsed module, so commented-out or string
+ * lookalikes are never picked up. Specifiers resolve like Node resolves them
+ * from the importing module: relative and absolute paths directly, package
+ * specifiers through node_modules and package exports.
+ */
 async function resolveInlineStyles(
   source: string,
   filename: string,
 ): Promise<Record<string, string> | undefined> {
-  const imports = inlineCssImports(source)
-  if (imports.length === 0) {
+  if (!source.includes("?inline")) {
+    return undefined
+  }
+  const { styleImports } = transformComponent({ filename, source })
+  if (styleImports.length === 0) {
     return undefined
   }
 
   const inlineStyles: Record<string, string> = {}
-  for (const styleImport of imports) {
-    const cssPath = resolve(dirname(filename), stripQuery(styleImport.source))
-    inlineStyles[styleImport.localName] = await readFile(cssPath, "utf8")
+  for (const styleImport of styleImports) {
+    const cssPath = resolveStyleSpecifier(stripQuery(styleImport.source), filename)
+    try {
+      inlineStyles[styleImport.localName] = await readFile(cssPath, "utf8")
+    } catch (error) {
+      if (isNodeError(error) && error.code === "ENOENT") {
+        throw new Error(
+          `Inline CSS file not found: ${cssPath} (imported as "${styleImport.source}" from ${filename})`,
+        )
+      }
+      throw error
+    }
   }
   return inlineStyles
 }
 
-type InlineCssImport = {
-  localName: string
-  source: string
-}
-
-function inlineCssImports(source: string): InlineCssImport[] {
-  const imports: InlineCssImport[] = []
-  const regex =
-    /import\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+["']([^"']+\.css\?inline(?:&[^"']*)?)["']/g
-  for (const match of source.matchAll(regex)) {
-    const [, localName, importSource] = match
-    if (localName && importSource) {
-      imports.push({ localName, source: importSource })
-    }
+function resolveStyleSpecifier(specifier: string, importer: string): string {
+  if (specifier.startsWith("file:")) {
+    return fileURLToPath(specifier)
   }
-  return imports
+  if (specifier.startsWith("./") || specifier.startsWith("../") || isAbsolute(specifier)) {
+    return resolve(dirname(importer), specifier)
+  }
+  try {
+    return createRequire(importer).resolve(specifier)
+  } catch (error) {
+    throw new Error(
+      `Could not resolve inline CSS import "${specifier}" from ${importer}: ${
+        error instanceof Error ? error.message : String(error)
+      }. The CLI resolves package specifiers like Node does; bundler aliases are not supported.`,
+    )
+  }
 }
 
 function stripQuery(id: string): string {

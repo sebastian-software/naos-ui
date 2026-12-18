@@ -7,7 +7,6 @@ export default defineConfig({
   },
   dts: {
     build: true,
-    cjsReexport: true,
     tsconfig: "./tsconfig.build.json",
   },
   entry: {
@@ -18,5 +17,6 @@ export default defineConfig({
   fixedExtension: true,
   format: ["esm", "cjs"],
   platform: "browser",
+  sourcemap: true,
   target: "es2023",
 })

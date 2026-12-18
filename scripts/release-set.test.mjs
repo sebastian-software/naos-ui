@@ -70,3 +70,38 @@ test("release validation rejects a release-please version-file mismatch", () => 
 
   assert.ok(errors.some((error) => error.includes("release-please version files")))
 })
+
+test("release validation rejects dual exports that share one ESM types entry", () => {
+  const errors = validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      if (!path.endsWith("packages/runtime/package.json")) {
+        return content
+      }
+      const packageJson = JSON.parse(content)
+      packageJson.exports["."] = {
+        types: "./dist/runtime.d.mts",
+        import: "./dist/runtime.mjs",
+        require: "./dist/runtime.cjs",
+      }
+      return JSON.stringify(packageJson)
+    },
+  })
+
+  assert.ok(errors.some((error) => error.includes("packages/runtime export . require")))
+})
+
+test("release validation rejects declaration maps in published builds", () => {
+  const errors = validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      return path.endsWith("packages/cli/tsconfig.build.json")
+        ? content.replace('"declarationMap": false', '"declarationMap": true')
+        : content
+    },
+  })
+
+  assert.ok(errors.some((error) => error.includes("packages/cli tsconfig.build.json")))
+})

@@ -1,3 +1,5 @@
+import { resolve } from "node:path"
+
 import { describe, expect, it } from "vitest"
 
 import type { NativeBindings } from "./generated/naos-node-types.js"
@@ -56,7 +58,74 @@ describe("native compiler loader", () => {
 
   it("detects Linux libc from the Node process report", () => {
     expect(detectLinuxLibc({ header: { glibcVersionRuntime: "2.39" } })).toBe("gnu")
-    expect(detectLinuxLibc({ header: {} })).toBe("musl")
+    expect(
+      detectLinuxLibc({ header: {}, sharedObjects: ["/lib/ld-musl-x86_64.so.1", "/usr/bin/node"] }),
+    ).toBe("musl")
+    // Without a glibc version or a musl loader, the libc is unknown rather than musl.
+    expect(detectLinuxLibc({ header: {} })).toBeUndefined()
+    expect(detectLinuxLibc({ header: {}, sharedObjects: ["/usr/bin/node"] })).toBeUndefined()
+  })
+
+  it("tries the glibc package before the musl package when the libc is unknown", () => {
+    const bindings = createBindings()
+    const attempts: string[] = []
+
+    const loaded = loadNativeBindingsWithContext({
+      arch: "x64",
+      platform: "linux",
+      report: { header: {} },
+      requireBinding: (specifier) => {
+        attempts.push(specifier)
+        if (specifier === "@naos-ui/compiler-linux-x64-musl") {
+          return bindings
+        }
+        throw new Error("optional package not installed")
+      },
+    })
+
+    expect(loaded).toBe(bindings)
+    expect(attempts).toEqual([
+      "@naos-ui/compiler-linux-x64-gnu",
+      "@naos-ui/compiler-linux-x64-musl",
+    ])
+  })
+
+  it("loads the musl package directly when the report shows a musl loader", () => {
+    const attempts: string[] = []
+
+    loadNativeBindingsWithContext({
+      arch: "arm64",
+      platform: "linux",
+      report: { header: {}, sharedObjects: ["/lib/ld-musl-aarch64.so.1"] },
+      requireBinding: (specifier) => {
+        attempts.push(specifier)
+        return createBindings()
+      },
+    })
+
+    expect(attempts).toEqual(["@naos-ui/compiler-linux-arm64-musl"])
+  })
+
+  it("does not build a process report outside Linux", () => {
+    const original = process.report.getReport
+    let reportCalls = 0
+    process.report.getReport = ((...args: Parameters<typeof original>) => {
+      reportCalls += 1
+      return original.apply(process.report, args)
+    }) as typeof original
+    try {
+      for (const platform of ["darwin", "win32"]) {
+        loadNativeBindingsWithContext({
+          arch: "x64",
+          platform,
+          requireBinding: () => createBindings(),
+        })
+      }
+    } finally {
+      process.report.getReport = original
+    }
+
+    expect(reportCalls).toBe(0)
   })
 
   it("resolves Linux package names with libc as part of the target", () => {
@@ -87,6 +156,21 @@ describe("native compiler loader", () => {
     })
 
     expect(loaded).toBe(bindings)
+  })
+
+  it("resolves a relative explicit native binding path against the working directory", () => {
+    const attempts: string[] = []
+
+    loadNativeBindingsWithContext({
+      cwd: "/work/project",
+      env: { [NATIVE_BINDING_ENV]: "target/debug/naos.node" },
+      requireBinding: (specifier) => {
+        attempts.push(specifier)
+        return createBindings()
+      },
+    })
+
+    expect(attempts).toEqual([resolve("/work/project", "target/debug/naos.node")])
   })
 
   it("loads the selected optional package when it is available", () => {
@@ -195,6 +279,22 @@ describe("native compiler loader", () => {
       }),
     ).toThrow(
       /x86_64-unknown-linux-gnu.*@naos-ui\/compiler-linux-x64-gnu.*npm install @naos-ui\/compiler-wasm.*pnpm -w build:native/s,
+    )
+  })
+
+  it("reports both Linux packages when the libc is unknown and neither loads", () => {
+    expect(() =>
+      loadNativeBindingsWithContext({
+        arch: "x64",
+        bindingExists: () => false,
+        platform: "linux",
+        report: { header: {} },
+        requireBinding: () => {
+          throw new Error("Cannot find module")
+        },
+      }),
+    ).toThrow(
+      /x86_64-unknown-linux-gnu or x86_64-unknown-linux-musl.*@naos-ui\/compiler-linux-x64-gnu, @naos-ui\/compiler-linux-x64-musl/s,
     )
   })
 })

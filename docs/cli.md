@@ -9,11 +9,23 @@ over the same native compiler API used by `@naos-ui/vite`.
 naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--stdout] [--json] [--pretty]
 naos prerender <input> [-o output] [--props json] [--stdout] [--json] [--pretty]
 naos info [--json] [--pretty]
+naos help [command]
+naos --version
 ```
+
+`naos <command> --help` and `naos help <command>` print the options of one
+command. `naos --version` (or `-v`) prints the versions of the CLI, the
+compiler wrapper, and the native compiler. When a command is called with a
+missing input, an unknown option, or conflicting options, the CLI prints the
+error followed by that command's usage and exits with status `1`.
 
 `compile` transforms one `.wc.tsx` module and writes JavaScript. With `-o`, the
 CLI also writes a sibling `.map` file when the compiler returns a source map.
-Without `-o`, compiled JavaScript is printed to stdout.
+The map's `file` and `sources` are relative to the output file, so committed or
+deployed maps don't contain the build machine's absolute paths.
+Without `-o`, compiled JavaScript is printed to stdout. `-o` and `--stdout`
+can't be combined, and the CLI refuses an output path that would overwrite the
+input module.
 Use `--json` with `-o` to print a deterministic operation summary to stdout
 while keeping generated JavaScript in files. `--pretty` pretty-prints that JSON
 summary.
@@ -28,7 +40,12 @@ keeps the complete component on the imperative path.
 `prerender` emits static host HTML with Declarative Shadow DOM by default.
 `--props` must be a JSON object. CSS uses the same flat `?inline` import
 convention as Vite, and the CLI resolves those CSS files before calling the
-native prerender workflow.
+native prerender workflow. Only imports the compiler parses from the module
+count, so commented-out imports are ignored. Relative specifiers resolve
+against the importing file; package specifiers such as
+`some-pkg/theme.css?inline` resolve like Node resolves them from the importing
+file, including package `exports`. Bundler aliases such as `@/x.css` are not
+supported by the CLI.
 Use `--json` with `-o` to print a deterministic prerender summary while writing
 HTML to a file.
 

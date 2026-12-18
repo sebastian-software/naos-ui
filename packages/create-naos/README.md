@@ -9,6 +9,9 @@ pnpm install
 pnpm dev
 ```
 
+`create-naos --help` prints usage and `create-naos --version` prints the
+package version. Any other argument starting with `-` is rejected.
+
 The starter ships a pre-wired Vite project: `tsconfig.json` with the Naos JSX
 settings (`jsx: "react-jsx"`, `jsxImportSource: "@naos-ui/core"`), the
 `@naos-ui/vite` plugin, a sample `app-counter` component with styles and a

@@ -7,7 +7,6 @@ export default defineConfig({
   },
   dts: {
     build: true,
-    cjsReexport: true,
     tsconfig: "./tsconfig.build.json",
   },
   entry: {
@@ -18,5 +17,6 @@ export default defineConfig({
   failOnWarn: false,
   format: ["esm", "cjs"],
   platform: "node",
+  sourcemap: true,
   target: "node22",
 })

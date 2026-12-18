@@ -1,12 +1,16 @@
 import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { promisify } from "node:util"
 
-import { NaosCompilerError, setNativeBindingsForTesting } from "@naos-ui/compiler"
+import {
+  NaosCompilerError,
+  setNativeBindingsForTesting,
+  type NativeBindings,
+} from "@naos-ui/compiler"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { runCli, type CliIo } from "./cli.js"
@@ -25,6 +29,48 @@ async function createProjectRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "naos-cli-"))
   await writeFile(join(root, "package.json"), '{"name":"@example/counter","version":"1.0.0"}\n')
   return root
+}
+
+type NativeTransformResult = ReturnType<NativeBindings["transformComponent"]>
+
+/** Installs mocked native bindings; `transform` can override the transform result. */
+function mockNativeBindings(
+  transform?: (
+    request: Parameters<NativeBindings["transformComponent"]>[0],
+  ) => Partial<NativeTransformResult>,
+  coreVersion = "1.2.3",
+): { transformCalls: () => number } {
+  let transformCalls = 0
+  setNativeBindingsForTesting({
+    getNativeInfo: () => ({ coreVersion }),
+    renderDeclarativeShadowDom: () => ({
+      ...nativeMetadata,
+      html: "<example-counter-counter></example-counter-counter>",
+      templateHtml: "",
+      usesDeclarativeShadowDom: true,
+    }),
+    transformComponent: (request) => {
+      transformCalls += 1
+      return {
+        ...nativeMetadata,
+        code: "compiled",
+        formAssociated: false,
+        hasChanged: true,
+        styleImports: [],
+        props: [],
+        events: [],
+        ...transform?.(request),
+      }
+    },
+  })
+  return { transformCalls: () => transformCalls }
+}
+
+async function readPackageVersion(relativePath: string): Promise<string> {
+  const packageJson = JSON.parse(
+    await readFile(new URL(relativePath, import.meta.url), "utf8"),
+  ) as { version: string }
+  return packageJson.version
 }
 
 function createIo(cwd?: string): CliIo & { stderrText(): string; stdoutText(): string } {
@@ -131,7 +177,7 @@ describe("@naos-ui/cli", () => {
     for (const description of [
       "Write JavaScript to a file.",
       "DOM construction backend (default: imperative).",
-      "Print JavaScript to stdout instead of writing files.",
+      "Print JavaScript to stdout. Cannot be combined with -o.",
       "Print a deterministic JSON summary. Requires -o.",
       "Pretty-print JSON output.",
       "Show this help.",
@@ -323,7 +369,7 @@ describe("@naos-ui/cli", () => {
           code: "",
           formAssociated: false,
           hasChanged: false,
-          styleImports: [],
+          styleImports: [{ localName: "css", source: "./counter.css?inline" }],
           props: [],
           events: [],
         }),
@@ -419,7 +465,9 @@ describe("@naos-ui/cli", () => {
       const io = createIo(root)
 
       await expect(runCli(["compile", "counter.wc.tsx", "--stdout", "--json"], io)).resolves.toBe(1)
-      expect(io.stderrText()).toBe("naos compile --json cannot be combined with --stdout\n")
+      expect(io.stderrText()).toMatch(
+        /^naos compile --json cannot be combined with --stdout\n\nUsage:\n {2}naos compile <input>/,
+      )
       expect(io.stdoutText()).toBe("")
     } finally {
       await rm(root, { force: true, recursive: true })
@@ -560,6 +608,279 @@ describe("@naos-ui/cli", () => {
       await rm(root, { force: true, recursive: true })
     }
   })
+
+  describe("top-level commands", () => {
+    it("prints CLI, compiler, and native versions for --version and -v", async () => {
+      mockNativeBindings(undefined, "9.9.9")
+      const cliVersion = await readPackageVersion("../package.json")
+      const compilerVersion = await readPackageVersion("../../compiler/package.json")
+
+      for (const flag of ["--version", "-v"]) {
+        const io = createIo()
+        await expect(runCli([flag], io)).resolves.toBe(0)
+        expect(io.stdoutText()).toBe(
+          `@naos-ui/cli ${cliVersion}\n@naos-ui/compiler ${compilerVersion}\nnative compiler 9.9.9\n`,
+        )
+        expect(io.stderrText()).toBe("")
+      }
+    })
+
+    it("prints top-level help with command descriptions", async () => {
+      for (const argv of [[], ["--help"], ["help"], ["help", "--help"]]) {
+        const io = createIo()
+        await expect(runCli(argv, io)).resolves.toBe(0)
+        const output = io.stdoutText()
+        expect(output).toContain("compile <input>     Compile one .wc.tsx module to JavaScript.")
+        expect(output).toContain("prerender <input>   Prerender one .wc.tsx module")
+        expect(output).toContain("Run `naos <command> --help` for command options.")
+        expect(output).toContain("-v, --version")
+      }
+    })
+
+    it("prints command help for help <command>", async () => {
+      for (const command of ["compile", "prerender", "info"]) {
+        const viaHelp = createIo()
+        const viaFlag = createIo()
+        await expect(runCli(["help", command], viaHelp)).resolves.toBe(0)
+        await expect(runCli([command, "--help"], viaFlag)).resolves.toBe(0)
+        expect(viaHelp.stdoutText()).toBe(viaFlag.stdoutText())
+        expect(viaHelp.stdoutText()).toContain(`naos ${command}`)
+      }
+      // prerender help lists --stdout.
+      const prerender = createIo()
+      await runCli(["help", "prerender"], prerender)
+      expect(prerender.stdoutText()).toContain("--stdout")
+    })
+
+    it("rejects unknown commands and help topics with usage", async () => {
+      for (const argv of [["--versoin"], ["help", "bogus"], ["bogus"]]) {
+        const io = createIo()
+        await expect(runCli(argv, io)).resolves.toBe(1)
+        expect(io.stderrText()).toMatch(/^Unknown Naos command: \S+\n\nUsage:\n {2}naos <command>/)
+        expect(io.stdoutText()).toBe("")
+      }
+    })
+  })
+
+  describe("argument errors", () => {
+    it("prints command usage when the input is missing", async () => {
+      for (const command of ["compile", "prerender"]) {
+        const io = createIo()
+        await expect(runCli([command], io)).resolves.toBe(1)
+        expect(io.stderrText()).toMatch(
+          new RegExp(
+            `^naos ${command} requires an input file\\n\\nUsage:\\n {2}naos ${command} <input>`,
+          ),
+        )
+      }
+    })
+
+    it("prints command usage for unsupported options and missing option values", async () => {
+      const unsupported = createIo()
+      await expect(runCli(["compile", "x.wc.tsx", "--bogus"], unsupported)).resolves.toBe(1)
+      expect(unsupported.stderrText()).toMatch(
+        /^Unsupported option: --bogus\n\nUsage:\n {2}naos compile/,
+      )
+
+      const missingValue = createIo()
+      await expect(runCli(["prerender", "x.wc.tsx", "--props"], missingValue)).resolves.toBe(1)
+      expect(missingValue.stderrText()).toMatch(
+        /^Missing value for --props\n\nUsage:\n {2}naos prerender/,
+      )
+    })
+
+    it("rejects -o together with --stdout instead of silently skipping the file", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, "counter.wc.tsx"), "source")
+        const native = mockNativeBindings()
+
+        for (const command of ["compile", "prerender"]) {
+          const output = `out/counter.${command}`
+          const io = createIo(root)
+          await expect(
+            runCli([command, "counter.wc.tsx", "-o", output, "--stdout"], io),
+          ).resolves.toBe(1)
+          expect(io.stderrText()).toMatch(
+            new RegExp(`^naos ${command} cannot combine -o/--output with --stdout\\n\\nUsage:`),
+          )
+          expect(io.stdoutText()).toBe("")
+          expect(existsSync(join(root, output))).toBe(false)
+        }
+        expect(native.transformCalls()).toBe(0)
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+
+    it("names --props in JSON parse errors", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, "counter.wc.tsx"), "source")
+        mockNativeBindings()
+        const io = createIo(root)
+
+        await expect(
+          runCli(["prerender", "counter.wc.tsx", "--props", "{label:'y'}"], io),
+        ).resolves.toBe(1)
+        expect(io.stderrText()).toMatch(/^--props is not valid JSON: .+\n$/)
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+  })
+
+  describe("output safety", () => {
+    it("refuses to overwrite the input module with compile or prerender output", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, "counter.wc.tsx"), "source")
+        await mkdir(join(root, "sub"))
+        const native = mockNativeBindings((request) => ({
+          map: {
+            file: request.filename,
+            mappings: "AAAA",
+            names: [],
+            sources: [request.filename],
+            sourcesContent: [request.source],
+            version: 3,
+          },
+        }))
+
+        for (const [command, output] of [
+          ["compile", "counter.wc.tsx"],
+          ["compile", "./sub/../counter.wc.tsx"],
+          ["prerender", "counter.wc.tsx"],
+        ] as const) {
+          const io = createIo(root)
+          await expect(runCli([command, "counter.wc.tsx", "-o", output], io)).resolves.toBe(1)
+          expect(io.stderrText()).toBe(
+            `Refusing to overwrite the input file: ${join(root, "counter.wc.tsx")}\n`,
+          )
+        }
+        expect(await readFile(join(root, "counter.wc.tsx"), "utf8")).toBe("source")
+        expect(native.transformCalls()).toBe(0)
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+
+    it.skipIf(process.platform === "win32")(
+      "refuses to overwrite the input through a symlinked output path",
+      async () => {
+        const root = await createProjectRoot()
+        try {
+          await writeFile(join(root, "counter.wc.tsx"), "source")
+          await symlink(join(root, "counter.wc.tsx"), join(root, "alias.js"))
+          mockNativeBindings()
+          const io = createIo(root)
+
+          await expect(runCli(["compile", "counter.wc.tsx", "-o", "alias.js"], io)).resolves.toBe(1)
+          expect(io.stderrText()).toContain("Refusing to overwrite the input file")
+          expect(await readFile(join(root, "counter.wc.tsx"), "utf8")).toBe("source")
+        } finally {
+          await rm(root, { force: true, recursive: true })
+        }
+      },
+    )
+
+    it("writes source maps with paths relative to the output file", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, "counter.wc.tsx"), "source")
+        mockNativeBindings((request) => ({
+          map: {
+            file: request.filename,
+            mappings: "AAAA",
+            names: [],
+            sources: [request.filename, "virtual:helper"],
+            sourcesContent: [request.source, ""],
+            version: 3,
+          },
+        }))
+        const io = createIo(root)
+
+        await expect(
+          runCli(["compile", "counter.wc.tsx", "-o", "dist/nested/counter.js"], io),
+        ).resolves.toBe(0)
+        const map = JSON.parse(
+          await readFile(join(root, "dist", "nested", "counter.js.map"), "utf8"),
+        ) as { file: string; sources: string[] }
+        expect(map.file).toBe("counter.js")
+        expect(map.sources).toEqual(["../../counter.wc.tsx", "virtual:helper"])
+        expect(JSON.stringify(map)).not.toContain(root)
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+  })
+
+  describe("prerender inline CSS with the native compiler", () => {
+    // These tests use the real native binding, so the compiler's own parser
+    // decides which `?inline` imports exist.
+    it("ignores commented-out imports and resolves package specifiers from the importer", async () => {
+      const root = await createProjectRoot()
+      try {
+        const themeDirectory = join(root, "node_modules", "@acme", "theme")
+        await mkdir(themeDirectory, { recursive: true })
+        await writeFile(
+          join(themeDirectory, "package.json"),
+          JSON.stringify({ name: "@acme/theme", exports: { "./theme.css": "./theme.css" } }),
+        )
+        await writeFile(join(themeDirectory, "theme.css"), ":host { color: rebeccapurple; }")
+        await writeFile(join(root, "local.css"), ":host { display: block; }")
+        await writeFile(
+          join(root, "box.wc.tsx"),
+          [
+            '// import old from "./old.css?inline"',
+            '/* import older from "./older.css?inline" */',
+            'import theme from "@acme/theme/theme.css?inline"',
+            'import local from "./local.css?inline"',
+            "",
+            "export const options = { styles: [theme, local] }",
+            "",
+            "export function ThemedBox() {",
+            '  return <div part="box">x</div>',
+            "}",
+            "",
+          ].join("\n"),
+        )
+        const io = createIo(root)
+
+        await expect(runCli(["prerender", "box.wc.tsx"], io)).resolves.toBe(0)
+        expect(io.stderrText()).toBe("")
+        expect(io.stdoutText()).toContain("<style>:host { color: rebeccapurple; }</style>")
+        expect(io.stdoutText()).toContain("<style>:host { display: block; }</style>")
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+
+    it("reports unresolvable package specifiers with the importer", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(
+          join(root, "box.wc.tsx"),
+          [
+            'import theme from "@acme/missing/theme.css?inline"',
+            "export const options = { styles: [theme] }",
+            "export function ThemedBox() {",
+            "  return <div>x</div>",
+            "}",
+            "",
+          ].join("\n"),
+        )
+        const io = createIo(root)
+
+        await expect(runCli(["prerender", "box.wc.tsx"], io)).resolves.toBe(1)
+        expect(io.stderrText()).toContain(
+          `Could not resolve inline CSS import "@acme/missing/theme.css" from ${join(root, "box.wc.tsx")}`,
+        )
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+  })
 })
 
 describe("naos bin", () => {
@@ -581,7 +902,7 @@ describe("naos bin", () => {
         await symlink(binPath, link)
 
         const { stdout } = await promisify(execFile)(process.execPath, [link, "--help"])
-        expect(stdout).toContain("naos compile <input>")
+        expect(stdout).toContain("naos <command> [options]")
       } finally {
         await rm(root, { force: true, recursive: true })
       }
