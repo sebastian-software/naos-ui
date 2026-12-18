@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest"
 
 import {
+  createRelayIssue,
   nextIssueStatus,
   relayIssuesResource,
   updateRelayIssueStatus,
@@ -75,5 +76,38 @@ describe("overlapping Relay status changes", () => {
 
     expect(visibleIssue("RLY-9995")).toEqual(before)
     expect(visibleIssue("RLY-9994")).toMatchObject({ status: second.status, updatedAt: "just now" })
+  })
+
+  it("keeps the newer status when an older change on the same issue lands last", async () => {
+    const older = startStatusChange("RLY-9993", { latencyMs: 40 })
+    const newerStatus = nextIssueStatus(older.status)
+    setXrayLatency(5)
+    const newer = updateRelayIssueStatus("RLY-9993", newerStatus)
+
+    await Promise.all([older.done, newer])
+    await settled()
+
+    expect(visibleIssue("RLY-9993")).toMatchObject({ status: newerStatus, updatedAt: "just now" })
+  })
+
+  it("applies a status change made while the issue is still being created", async () => {
+    setXrayLatency(40)
+    const creating = createRelayIssue({
+      title: "Queued behind create",
+      priority: "high",
+      owner: "Mara Vance",
+      team: "Data",
+    })
+    await Promise.resolve()
+    const created = relayIssuesResource.snapshot()
+    const id = created.status === "success" ? created.data[0]!.id : ""
+    expect(visibleIssue(id)?.title).toBe("Queued behind create")
+
+    setXrayLatency(5)
+    const changed = updateRelayIssueStatus(id, "done")
+    await Promise.all([creating, changed])
+    await settled()
+
+    expect(visibleIssue(id)).toMatchObject({ status: "done", title: "Queued behind create" })
   })
 })
