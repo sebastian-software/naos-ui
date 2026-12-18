@@ -417,6 +417,27 @@ describe("custom-mode naos-tabs links tabs and panels (#303)", () => {
     b.unmount()
   })
 
+  it("unlinks a tab whose value was removed", async () => {
+    const tabs = document.createElement("naos-tabs")
+    tabs.innerHTML = `
+      <naos-tab value="a">A</naos-tab>
+      <naos-tab value="b">B</naos-tab>
+      <naos-tab-panel value="a">Panel A</naos-tab-panel>
+      <naos-tab-panel value="b">Panel B</naos-tab-panel>`
+    const component = await mount(tabs)
+    await flush()
+    const [first, second] = Array.from(tabs.querySelectorAll("naos-tab"))
+    const panelA = tabs.querySelector('naos-tab-panel[value="a"]')!
+    first!.removeAttribute("value")
+    second!.setAttribute("value", "a")
+    await flush()
+
+    expect(first!.hasAttribute("aria-controls")).toBe(false)
+    expect(second!.getAttribute("aria-controls")).toBe(panelA.id)
+    expect(panelA.getAttribute("aria-labelledby")).toBe(second!.id)
+    component.unmount()
+  })
+
   it("follows an author id set after mount", async () => {
     const tabs = document.createElement("naos-tabs")
     tabs.innerHTML = `

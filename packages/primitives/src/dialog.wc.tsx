@@ -10,6 +10,7 @@ import {
   isReopeningNativeDialog,
   releaseNativeDialogScrollLock,
   restoreNativeDialogFocus,
+  setNativeDialogOpen,
   showNativeDialog,
   syncNativeDialogScrollLock,
 } from "./internal/behavior/native-dialog.js"
@@ -48,34 +49,30 @@ export function NaosDialog({
   const expanded = state(open)
   const changed = event<{ open: boolean }>("naos-open-change")
   // Set while a naos-open-change is reported. A listener's `.open` write lands
-  // before the open or close has settled, so it's applied once it has.
+  // before the native open or close has happened; `toggle` and `close` apply
+  // it once the dialog has settled.
   const reporting = state(false)
+  // Whether the pending close was already reported from `beforetoggle`.
+  const closeReported = state(false)
   let dialog = null as HTMLDialogElement | null
   let trigger = null as HTMLButtonElement | null
 
   onConnected(() => {
     // `.open` follows the dialog and opens or closes it on later writes (#301).
-    const apply = (nextOpen: boolean) => {
-      const native = host().root.querySelector("dialog")
-      // Read the props now: they can change after the first connection.
-      const { alert: isAlert, modal: isModal } = host<NaosDialogProps>().props
-      if (nextOpen) showNativeDialog(native, Boolean(isAlert || isModal))
-      else native?.close()
-    }
     installLiveProperty(host().element, "open", {
       get: () => expanded(),
       set(next) {
         const nextOpen = Boolean(next)
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)
-        if (reporting()) {
-          // A task, not a microtask: an invoker command opens the dialog
-          // natively, so microtasks run between beforetoggle and the open.
-          setTimeout(() => {
-            // The latest write wins.
-            if (expanded() === nextOpen) apply(nextOpen)
-          }, 0)
-        } else apply(nextOpen)
+        if (reporting()) return
+        // Read the props now: they can change after the first connection.
+        const props = host<NaosDialogProps>().props
+        setNativeDialogOpen(
+          host().root.querySelector("dialog"),
+          nextOpen,
+          Boolean(props.alert || props.modal),
+        )
       },
     })
     const element = host().root.querySelector("dialog")
@@ -130,6 +127,7 @@ export function NaosDialog({
           const next = (event as ToggleEvent).newState === "open"
           if (next === expanded()) return
           expanded.set(next)
+          closeReported.set(!next)
           reporting.set(true)
           try {
             changed.emit({ open: next })
@@ -137,12 +135,29 @@ export function NaosDialog({
             reporting.set(false)
           }
         }}
-        onToggle={() => syncNativeDialogScrollLock(host().element, dialog)}
+        onToggle={() => {
+          syncNativeDialogScrollLock(host().element, dialog)
+          // An `.open` write made while the dialog was opening or closing
+          // (from a naos-open-change listener, or a microtask it queued)
+          // couldn't reach it then. Apply it now that the dialog has settled.
+          if (dialog?.isConnected && dialog.open !== expanded()) {
+            const props = host<NaosDialogProps>().props
+            setNativeDialogOpen(dialog, expanded(), Boolean(props.alert || props.modal))
+          }
+        }}
         onClose={() => {
           // A reconnect closes and re-opens the dialog in one go.
           if (dialog?.open) return
           syncNativeDialogScrollLock(host().element, dialog)
+          const reported = closeReported()
+          closeReported.set(false)
           if (expanded()) {
+            if (reported && dialog) {
+              // A listener asked to keep it open while it was closing.
+              const props = host<NaosDialogProps>().props
+              setNativeDialogOpen(dialog, true, Boolean(props.alert || props.modal))
+              return
+            }
             expanded.set(false)
             changed.emit({ open: false })
           }

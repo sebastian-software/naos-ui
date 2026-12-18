@@ -290,6 +290,57 @@ test("dialog applies an .open veto from its own open-change listener (#301)", as
   expect(await isOpen()).toBe(true)
 })
 
+test("dialog settles .open writes made while it opens or closes (#301)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog") as unknown as HTMLElement & {
+      open: boolean
+      mode: "microtask-veto" | "keep-open" | "none"
+    }
+    dialog.id = "settle-dialog"
+    dialog.mode = "microtask-veto"
+    dialog.addEventListener("naos-open-change", (event) => {
+      const open = (event as CustomEvent<{ open: boolean }>).detail.open
+      if (dialog.mode === "microtask-veto" && open) queueMicrotask(() => (dialog.open = false))
+      if (dialog.mode === "keep-open" && !open) {
+        dialog.mode = "none"
+        dialog.open = true
+      }
+    })
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#settle-dialog")
+  const content = dialog.locator("[part~='content']")
+  const trigger = dialog.locator("[part~='trigger']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
+
+  // A listener's microtask vetoes the open after the event has returned.
+  await trigger.click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect.poll(overflow).not.toBe("hidden")
+
+  // A listener keeps the dialog open while it is closing.
+  await dialog.evaluate((element) => {
+    ;(element as unknown as { mode: string }).mode = "keep-open"
+  })
+  await trigger.click()
+  await expect(content).toBeVisible()
+  await dialog.locator("[part~='close']").click()
+  await page.waitForTimeout(200)
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+
+  // With no listener left, it closes normally.
+  await dialog.locator("[part~='close']").click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect.poll(overflow).not.toBe("hidden")
+})
+
 test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
   await page.goto("/")
   const changes = await page.evaluate(async () => {
