@@ -566,3 +566,68 @@ fn mixed_case_svg_should_match_between_server_and_client() {
     );
     assert!(!code.contains("requiredHydrationChildText"), "{code}");
 }
+
+#[test]
+fn mathml_glyphs_in_text_integration_points_should_stay_escaped() {
+    // <mglyph> and <malignmark> stay MathML inside <mi>, so <style> under
+    // them is foreign content and its text must stay escaped.
+    let source = r#"
+        export function A({ label = "" }: { label?: string } = {}) {
+          return (
+            <math>
+              <mi><mglyph><style>{label}</style></mglyph></mi>
+              <mo><malignmark><style>{label}</style></malignmark></mo>
+              <mi><span><style>{label}</style></span></mi>
+            </math>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"<b>hello</b>"}"#)).template_html;
+    assert_eq!(
+        html.matches(">&lt;b&gt;hello&lt;/b&gt;</style>").count(),
+        2,
+        "{html}"
+    );
+    // Under an HTML element inside <mi> it is HTML raw text again.
+    assert_eq!(html.matches("><b>hello</b></style>").count(), 1, "{html}");
+}
+
+#[test]
+fn annotation_xml_encoding_should_use_the_serialized_attribute() {
+    let source = r#"
+        export function A({ css = "" }: { css?: string } = {}) {
+          return (
+            <math>
+              <annotation-xml encoding={"text/html"}><style>{css}</style></annotation-xml>
+              <annotation-xml ENCODING="Text/HTML"><style>{css}</style></annotation-xml>
+              <annotation-xml encoding={null}><style>{css}</style></annotation-xml>
+            </math>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"css":"p > b {}"}"#)).template_html;
+    assert_eq!(html.matches(">p > b {}</style>").count(), 2, "{html}");
+    assert_eq!(html.matches(">p &gt; b {}</style>").count(), 1, "{html}");
+}
+
+#[test]
+fn dsd_text_only_elements_other_than_script_inside_select_should_be_rejected() {
+    for element in [
+        "<title>{label}</title>",
+        "<textarea>{label}</textarea>",
+        "<noscript>{label}</noscript>",
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return <select>{element}</select>;
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(error.contains("inside <select>"), "{element}: {error}");
+    }
+}

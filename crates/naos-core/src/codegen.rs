@@ -5000,6 +5000,9 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// Whether an ancestor is `<math>`. The client builds no MathML, but the
     /// parser does, so text-only content is always entity-escaped there.
     in_math: bool,
+    /// Whether the parent is a MathML text integration point, where
+    /// `<mglyph>` and `<malignmark>` stay MathML.
+    in_mathml_text_integration: bool,
     /// Whether an ancestor is `<select>`, where the parser drops most start
     /// tags, including raw-text elements other than `<script>`.
     in_select: bool,
@@ -5018,6 +5021,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_text_index: 0,
             svg_children: false,
             in_math: false,
+            in_mathml_text_integration: false,
             in_select: false,
         })
     }
@@ -5148,35 +5152,73 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             return Ok(output);
         }
         if self.in_select
-            && matches!(
-                text_only_element_kind(&tag_name, is_svg_element),
-                Some(TextOnlyKind::RawText(raw)) if raw != "script"
-            )
+            && text_only_element_kind(&tag_name, is_svg_element)
+                .is_some_and(|kind| kind != TextOnlyKind::RawText("script"))
         {
-            // Inside <select> the parser drops this start tag and would read
-            // the unescaped content as markup.
+            // Inside <select> the parser drops these start tags (or closes
+            // the select), so raw content would be read as markup and the
+            // hydration markers would not line up.
             return Err(unsupported_at(
                 format!("<{tag_name}> cannot be prerendered inside <select>."),
                 element.span,
             ));
         }
         let parent_math = self.in_math;
+        let parent_mathml_text_integration = self.in_mathml_text_integration;
         let parent_select = self.in_select;
+        let lower_tag_name = tag_name.to_ascii_lowercase();
+        // A MathML text integration point parses its children as HTML,
+        // except <mglyph> and <malignmark>, which stay MathML.
+        let is_mathml_element = parent_math
+            || (parent_mathml_text_integration
+                && matches!(lower_tag_name.as_str(), "mglyph" | "malignmark"));
+        let encoding = self.serialized_attribute_value(element, "encoding");
         // The parser matches these names case-insensitively, so the
         // namespace tracking does too.
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
-        self.in_math = tag_name.eq_ignore_ascii_case("math")
-            || (parent_math && !is_mathml_html_integration_point(element, &tag_name));
-        self.in_select =
-            parent_select || (!is_svg_element && tag_name.eq_ignore_ascii_case("select"));
+        self.in_math = lower_tag_name == "math"
+            || (is_mathml_element
+                && !is_mathml_html_integration_point(&lower_tag_name, encoding.as_deref()));
+        self.in_mathml_text_integration =
+            is_mathml_element && is_mathml_text_integration_point(&lower_tag_name);
+        self.in_select = parent_select || (!is_svg_element && lower_tag_name == "select");
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
         self.in_math = parent_math;
+        self.in_mathml_text_integration = parent_mathml_text_integration;
         self.in_select = parent_select;
         output.push_str(&rendered?);
         write!(output, "</{tag_name}>").map_err(format_error)?;
         Ok(output)
+    }
+
+    /// The value the serializer writes for an attribute, as the parser will
+    /// see it (attribute names are case-insensitive, the first one wins).
+    fn serialized_attribute_value(&self, element: &TemplateElement, name: &str) -> Option<String> {
+        element.attributes.iter().find_map(|attribute| {
+            let TemplateAttribute::Named {
+                name: attribute_name,
+                value,
+            } = attribute
+            else {
+                return None;
+            };
+            if !attribute_name.eq_ignore_ascii_case(name) {
+                return None;
+            }
+            match value {
+                AttributeValue::Static(value) => Some(value.clone()),
+                AttributeValue::Boolean => Some(String::new()),
+                AttributeValue::Expression(expression) => {
+                    match evaluate_expression(expression, &self.context)? {
+                        StaticValue::Null | StaticValue::Bool(false) => None,
+                        value => Some(value.to_text()),
+                    }
+                }
+                AttributeValue::Element(_) | AttributeValue::EventHandler(_) => None,
+            }
+        })
     }
 
     fn render_element_children(
@@ -7054,17 +7096,21 @@ fn is_svg_root(tag_name: &str) -> bool {
     tag_name.eq_ignore_ascii_case("svg")
 }
 
+/// Whether a MathML element is a text integration point, whose children are
+/// parsed as HTML except `<mglyph>` and `<malignmark>`.
+fn is_mathml_text_integration_point(lower_tag_name: &str) -> bool {
+    matches!(lower_tag_name, "mi" | "mo" | "mn" | "ms" | "mtext")
+}
+
 /// Whether the children of a MathML element are parsed as HTML: the MathML
 /// text integration points, and `<annotation-xml>` with an HTML encoding.
-fn is_mathml_html_integration_point(element: &TemplateElement, tag_name: &str) -> bool {
-    match tag_name.to_ascii_lowercase().as_str() {
-        "mi" | "mo" | "mn" | "ms" | "mtext" => true,
-        "annotation-xml" => static_string_attribute(element, "encoding").is_some_and(|encoding| {
-            encoding.eq_ignore_ascii_case("text/html")
-                || encoding.eq_ignore_ascii_case("application/xhtml+xml")
-        }),
-        _ => false,
-    }
+fn is_mathml_html_integration_point(lower_tag_name: &str, encoding: Option<&str>) -> bool {
+    is_mathml_text_integration_point(lower_tag_name)
+        || (lower_tag_name == "annotation-xml"
+            && encoding.is_some_and(|encoding| {
+                encoding.eq_ignore_ascii_case("text/html")
+                    || encoding.eq_ignore_ascii_case("application/xhtml+xml")
+            }))
 }
 
 /// Whether the children of an SVG element are parsed as HTML. These are the
