@@ -818,19 +818,30 @@ fn control_flow_directly_inside_svg_should_be_rejected() {
 }
 
 #[test]
-fn select_restrictions_should_apply_whatever_the_assumed_namespace() {
-    // Even if the renderer's namespace tracking were wrong, a <select> must
-    // keep raw-text children out.
-    let source = r#"
-        export function A({ label = "" }: { label?: string } = {}) {
-          return <svg><select><desc><style>{label}</style></desc></select></svg>;
-        }
-    "#;
-    let error = render_declarative_shadow_dom_module(source, "a.wc.tsx", &package(), None)
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
-    assert!(error.contains("inside <select>"), "{error}");
+fn select_inside_foreign_content_should_be_rejected() {
+    // SVG and MathML have no <select>; parsers matching it by name can stay
+    // in select mode past its end (e.g. after a nested <template>).
+    for markup in [
+        "<svg><select><desc><style>{label}</style></desc></select></svg>",
+        "<div><svg><select><desc><template /></desc></select></svg><style>{label}</style></div>",
+        "<math><mi><select><option>{label}</option></select></mi></math>",
+    ] {
+        let source = format!(
+            r#"
+            export function A({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}
+        "#
+        );
+        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
+            .err()
+            .map(|error| error.to_string())
+            .unwrap_or_default();
+        assert!(
+            error.contains("<select> cannot be prerendered inside <svg> or <math>"),
+            "{markup}: {error}"
+        );
+    }
 }
 
 #[test]

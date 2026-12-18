@@ -5184,6 +5184,15 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 element.span,
             ));
         }
+        if lower_tag_name == "select" && (parent_svg || self.in_math) {
+            // SVG and MathML have no <select>, but parsers that match it by
+            // name alone (e.g. when resetting the insertion mode after a
+            // nested <template>) can stay in select mode past its end.
+            return Err(unsupported_at(
+                "<select> cannot be prerendered inside <svg> or <math>.",
+                element.span,
+            ));
+        }
         if !is_svg_element && is_void_html_element(&tag_name) {
             // Void elements have no end tag and cannot hold children: the
             // parser would read `</br>` as a second <br>.
