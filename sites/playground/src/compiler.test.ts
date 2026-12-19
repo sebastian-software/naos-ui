@@ -68,5 +68,12 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
     expect(isEngineTrap(new RangeError("Maximum call stack size exceeded"))).toBe(true)
     expect(isEngineTrap(new WebAssembly.RuntimeError("unreachable"))).toBe(true)
     expect(isEngineTrap(new TypeError("not a function"))).toBe(false)
+    // JS glue failures are not traps and must surface unchanged.
+    expect(isEngineTrap(new RangeError("Invalid string length"))).toBe(false)
+    expect(isEngineTrap(new RangeError("Invalid typed array length: -4"))).toBe(false)
+    const otherInternal = Object.assign(new Error("script stack space quota"), {
+      name: "InternalError",
+    })
+    expect(isEngineTrap(otherInternal)).toBe(false)
   })
 })
