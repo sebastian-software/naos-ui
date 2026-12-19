@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm"
+
 import { describe, expect, it, vi } from "vitest"
 
 import {
@@ -38,6 +40,102 @@ describe("resource keys", () => {
 
   it("rejects invalid dates before cache lookup", () => {
     expect(() => normalizeResourceKey([new Date(NaN)])).toThrow(TypeError)
+  })
+
+  it("keeps NaN and the infinities apart from null and from each other", () => {
+    const keys = [[NaN], [Infinity], [-Infinity], [null]].map(
+      (key) => normalizeResourceKey(key).key,
+    )
+    expect(new Set(keys).size).toBe(4)
+    expect(normalizeResourceKey([NaN]).key).toBe(normalizeResourceKey([Number.NaN]).key)
+    expect(normalizeResourceKey([null]).key).toBe("~[null]")
+  })
+
+  it("keys binary data by its type and contents", () => {
+    const key = (value: unknown) => normalizeResourceKey(["u", value]).key
+    expect(key(new Uint8Array([1, 2]).buffer)).toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(new Uint8Array([1, 2]).buffer)).not.toBe(key(new Uint8Array([1, 3]).buffer))
+    expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(new Uint8Array([1, 2]))).not.toBe(key(new Int8Array([1, 2])))
+    // Binary data from another realm (an iframe) keys like local data.
+    const foreign = runInNewContext(
+      "({ u8: new Uint8Array([255]), i8: new Int8Array([-1]), buffer: new Uint8Array([1, 2]).buffer, view: new DataView(new Uint8Array([1, 2]).buffer) })",
+    ) as { u8: Uint8Array; i8: Int8Array; buffer: ArrayBuffer; view: DataView }
+    expect(key(foreign.u8)).not.toBe(key(foreign.i8))
+    expect(key(foreign.u8)).toBe(key(new Uint8Array([255])))
+    expect(key(foreign.i8)).toBe(key(new Int8Array([-1])))
+    expect(key(foreign.buffer)).toBe(key(new Uint8Array([1, 2]).buffer))
+    expect(key(foreign.view)).toBe(key(new DataView(new Uint8Array([1, 2]).buffer)))
+    expect(key(new Uint8Array([9, 1, 2]).subarray(1))).toBe(key(new Uint8Array([1, 2])))
+    expect(key(new ArrayBuffer(0))).not.toBe(key({}))
+  })
+
+  it.each([
+    ["Map", new Map([[1, 2]])],
+    ["Set", new Set([1])],
+    ["URL", new URL("https://example.com/")],
+    ["class instance", new (class Point {})()],
+  ])("rejects a %s instead of treating it as an empty object", (_name, value) => {
+    expect(() => normalizeResourceKey(["u", value])).toThrow(TypeError)
+  })
+
+  it("accepts plain objects with a null prototype", () => {
+    const record = Object.assign(Object.create(null) as Record<string, unknown>, { a: 1 })
+    expect(normalizeResourceKey([record]).key).toBe(normalizeResourceKey([{ a: 1 }]).key)
+  })
+
+  it("keeps string keys apart from structured keys that serialize to them", () => {
+    expect(normalizeResourceKey("todos").key).toBe("todos")
+    expect(normalizeResourceKey('["a"]').key).not.toBe(normalizeResourceKey(["a"]).key)
+    expect(normalizeResourceKey('{"a":1}').key).not.toBe(normalizeResourceKey({ a: 1 }).key)
+    const date = new Date("2026-06-18T00:00:00.000Z")
+    expect(normalizeResourceKey(date as never).key).not.toBe(
+      normalizeResourceKey(`Date("${date.toISOString()}")`).key,
+    )
+  })
+
+  it("passes a normalized structured key through unchanged", () => {
+    const key = normalizeResourceKey(["todos", { page: 2 }]).key!
+    expect(normalizeResourceKey(key).key).toBe(key)
+  })
+
+  it("keeps -0 and array holes apart from 0 and empty arrays", () => {
+    expect(normalizeResourceKey([-0]).key).not.toBe(normalizeResourceKey([0]).key)
+    expect(normalizeResourceKey({ x: -0 }).key).not.toBe(normalizeResourceKey({ x: 0 }).key)
+    expect(normalizeResourceKey(Array.from({ length: 1 }) as unknown[]).key).not.toBe(
+      normalizeResourceKey([]).key,
+    )
+    // oxlint-disable-next-line no-sparse-arrays
+    expect(normalizeResourceKey([, 1]).key).toBe(normalizeResourceKey([undefined, 1]).key)
+  })
+
+  it("keys binary data by its real type, not a spoofed tag, and checks its symbols", () => {
+    const spoofed = new Uint8Array([255])
+    Object.defineProperty(spoofed, Symbol.toStringTag, { value: "Int8Array" })
+    expect(normalizeResourceKey([spoofed]).key).not.toBe(
+      normalizeResourceKey([new Int8Array([-1])]).key,
+    )
+    const tenant = Symbol("tenant")
+    expect(() =>
+      normalizeResourceKey([Object.assign(new Uint8Array([1]), { [tenant]: 1 })]),
+    ).toThrow(TypeError)
+  })
+
+  it("rejects objects and arrays with enumerable symbol-keyed properties", () => {
+    const tenant = Symbol("tenant")
+    expect(() => normalizeResourceKey([{ [tenant]: 1 }])).toThrow(TypeError)
+    expect(() => normalizeResourceKey(Object.assign(["q"], { [tenant]: 1 }))).toThrow(TypeError)
+  })
+
+  it("rejects cyclic keys with a TypeError but accepts shared references", () => {
+    const cyclic: Record<string, unknown> = { a: 1 }
+    cyclic.self = cyclic
+    expect(() => normalizeResourceKey([cyclic])).toThrow(TypeError)
+    const list: unknown[] = []
+    list.push(list)
+    expect(() => normalizeResourceKey(list)).toThrow(TypeError)
+    const shared = { a: 1 }
+    expect(normalizeResourceKey([shared, shared]).key).toBe('~[{"a":1},{"a":1}]')
   })
 
   it("fetches different dates separately and shares equivalent instances", async () => {
@@ -285,6 +383,715 @@ describe("optimistic mutation ordering", () => {
       }),
     ).rejects.toThrow("later failed")
     expect(cache.snapshot("key")).toEqual({ status: "success", data: 2 })
+  })
+
+  it("keeps the optimistic data and the result when a revalidation started before the mutation", async () => {
+    const cache = new NaosResourceCache()
+    const responses: Array<(value: string[]) => void> = []
+    const todos = fetchResource<string[], string>(
+      "todos",
+      () =>
+        new Promise<string[]>((resolve) => {
+          responses.push(resolve)
+        }),
+      { cache },
+    )
+    const stop = todos.subscribe(() => {})
+    responses.shift()!(["a"])
+    await waitForSnapshot(todos, { data: ["a"], status: "success" })
+
+    const revalidation = todos.refetch!()
+    let commit!: (value: string[]) => void
+    const mutation = todos.mutate!(
+      new Promise<string[]>((resolve) => {
+        commit = resolve
+      }),
+      { optimisticData: ["a", "b"] },
+    )
+    responses.shift()!(["a"])
+    await expect(revalidation).resolves.toEqual(["a"])
+    expect(todos.snapshot()).toEqual({ data: ["a", "b"], status: "success" })
+
+    commit(["a", "b"])
+    await expect(mutation).resolves.toEqual(["a", "b"])
+    expect(todos.snapshot()).toEqual({ data: ["a", "b"], status: "success" })
+    stop()
+    todos.dispose()
+  })
+
+  it("ignores a revalidation started before a mutation that has already committed", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let respond!: (value: number) => void
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () =>
+        new Promise<number>((resolve) => {
+          respond = resolve
+        }),
+      { revalidateIfStale: true },
+    )
+    await expect(cache.mutate<number>("key", Promise.resolve(2))).resolves.toBe(2)
+    respond(1)
+    await fetch.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 2 })
+    fetch.release()
+  })
+
+  it("rolls back to the data of a revalidation started before the mutation", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let respond!: (value: number) => void
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () =>
+        new Promise<number>((resolve) => {
+          respond = resolve
+        }),
+      { revalidateIfStale: true },
+    )
+    let reject!: (error: Error) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        reject = fail
+      }),
+      { optimisticData: 2 },
+    )
+    respond(5)
+    await fetch.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 2 })
+    reject(new Error("failed"))
+    await expect(mutation).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 5 })
+    fetch.release()
+  })
+
+  it("starts a fresh fetch instead of joining one that predates a mutation", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const signals: AbortSignal[] = []
+    const responses: Array<(value: number) => void> = []
+    const fetcher = (_key: string, { signal }: { signal: AbortSignal }) =>
+      new Promise<number>((resolve) => {
+        signals.push(signal)
+        responses.push(resolve)
+      })
+    const first = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    await cache.mutate<number>("key", Promise.resolve(2))
+    const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    expect(signals).toHaveLength(2)
+    responses[1]!(3)
+    await second.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 3 })
+    responses[0]!(1)
+    await first.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 3 })
+
+    const third = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    await cache.mutate<number>("key", Promise.resolve(4))
+    const fourth = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    third.release()
+    expect(signals[2]!.aborted).toBe(true)
+    expect(signals[3]!.aborted).toBe(false)
+    fourth.release()
+  })
+
+  it("aborts a replaced fetch that still has holders when the key is deleted", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const signals: AbortSignal[] = []
+    const fetcher = (_key: string, { signal }: { signal: AbortSignal }) =>
+      new Promise<number>(() => {
+        signals.push(signal)
+      })
+    const first = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    await cache.mutate<number>("key", Promise.resolve(2))
+    const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    expect(signals).toHaveLength(2)
+    cache.delete("key")
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
+    first.release()
+    second.release()
+  })
+
+  it("keeps a later mutation that committed before an earlier one", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let commitB!: (value: number) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitB = resolve
+      }),
+      { optimisticData: 20 },
+    )
+    commitB(22)
+    await expect(b).resolves.toBe(22)
+    commitA(11)
+    await expect(a).resolves.toBe(11)
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 22 })
+  })
+
+  it("keeps the newest committed result when an older mutation commits last", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const controls: Array<{ resolve: (value: number) => void; reject: (error: Error) => void }> = []
+    const start = (optimisticData: number) =>
+      cache.mutate<number>(
+        "key",
+        new Promise<number>((resolve, reject) => {
+          controls.push({ resolve, reject })
+        }),
+        { optimisticData },
+      )
+    const a = start(10)
+    const b = start(20)
+    const c = start(30)
+    controls[1]!.resolve(22)
+    await b
+    controls[0]!.resolve(11)
+    await a
+    controls[2]!.reject(new Error("failed"))
+    await expect(c).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 22 })
+  })
+
+  it("writes an older result once the later optimistic mutation rolled back", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let rejectB!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 10 },
+    )
+    const fetch = cache.startFetch<number, Error, string>("key", "key", async () => 5, {
+      revalidateIfStale: true,
+    })
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectB = fail
+      }),
+      { optimisticData: 20 },
+    )
+    await fetch.promise
+    rejectB(new Error("failed"))
+    await expect(b).rejects.toThrow("failed")
+    expect(cache.snapshot("key").fetching).toBeUndefined()
+    commitA(11)
+    await a
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+    fetch.release()
+  })
+
+  it("lets revalidation write again after a key with a pending mutation was deleted", async () => {
+    const cache = new NaosResourceCache()
+    const release = cache.retain("key")
+    cache.set("key", { status: "success", data: 0 })
+    void cache.mutate<number>("key", new Promise<number>(() => {}), { optimisticData: 5 })
+    cache.delete("key")
+    let value = 0
+    const fetcher = async () => ++value
+    const first = cache.startFetch<number, Error, string>("key", "key", fetcher)
+    await first.promise
+    first.release()
+    const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    await second.promise
+    second.release()
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 2 })
+    release()
+  })
+
+  it("keeps a revalidation that a listener starts when the mutation result lands", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let revalidation: Promise<number> | undefined
+    const stop = cache.subscribe("key", () => {
+      if (revalidation || cache.snapshot<number>("key").data !== 10) return
+      revalidation = cache.startFetch<number, Error, string>("key", "key", async () => 11, {
+        revalidateIfStale: true,
+      }).promise
+    })
+    await cache.mutate<number>("key", Promise.resolve(10))
+    await revalidation
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+    stop()
+  })
+
+  it("treats null optimistic data as data while revalidating", async () => {
+    const cache = new NaosResourceCache()
+    cache.set<number | null>("key", { status: "success", data: 1 })
+    let commit!: (value: number | null) => void
+    const mutation = cache.mutate<number | null>(
+      "key",
+      new Promise<number | null>((resolve) => {
+        commit = resolve
+      }),
+      { optimisticData: null },
+    )
+    const fetch = cache.startFetch<number | null, Error, string>("key", "key", async () => 1, {
+      revalidateIfStale: true,
+    })
+    expect(cache.snapshot("key")).toMatchObject({ status: "success", data: null })
+    await fetch.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: null, stale: true })
+    commit(null)
+    await mutation
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: null })
+    fetch.release()
+  })
+
+  it("aborts a replaced fetch on delete after its replacement finished", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const signals: AbortSignal[] = []
+    const first = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      (_key, { signal }) =>
+        new Promise<number>(() => {
+          signals.push(signal)
+        }),
+      { revalidateIfStale: true },
+    )
+    await cache.mutate<number>("key", Promise.resolve(2))
+    const second = cache.startFetch<number, Error, string>("key", "key", async () => 3, {
+      revalidateIfStale: true,
+    })
+    await second.promise
+    second.release()
+    cache.delete("key")
+    expect(signals[0]!.aborted).toBe(true)
+    first.release()
+  })
+
+  it("reschedules the eviction a mutation cancelled", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 5 })
+      cache.hydrate([["key", 1]])
+      await expect(
+        cache.mutate<number>("key", Promise.reject(new Error("failed"))),
+      ).rejects.toThrow("failed")
+      vi.advanceTimersByTime(10)
+      expect(cache.dehydrate()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("rolls back to a committed mutation through every pending optimistic one", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let rejectA!: (error: Error) => void
+    let commitB!: (value: number) => void
+    let rejectC!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectA = fail
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitB = resolve
+      }),
+    )
+    const c = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectC = fail
+      }),
+      { optimisticData: 30 },
+    )
+    commitB(22)
+    await b
+    rejectA(new Error("a"))
+    await expect(a).rejects.toThrow("a")
+    rejectC(new Error("c"))
+    await expect(c).rejects.toThrow("c")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 22 })
+  })
+
+  it("keeps a later optimistic value beneath a pending mutation when an earlier one commits", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let commitB!: (value: number) => void
+    let rejectC!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitB = resolve
+      }),
+      { optimisticData: 20, populateCache: false },
+    )
+    const c = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectC = fail
+      }),
+      { optimisticData: 30 },
+    )
+    commitA(11)
+    await a
+    commitB(0)
+    await b
+    rejectC(new Error("failed"))
+    await expect(c).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 20 })
+  })
+
+  it("leaves a replacement entry alone when an orphaned mutation settles", async () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    const release = cache.retain("key")
+    let commit!: (value: number) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commit = resolve
+      }),
+    )
+    release()
+    cache.set("key", { status: "success", data: 42 })
+    commit(1)
+    await mutation
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 42 })
+  })
+
+  it("does not let a failed mutation whose optimistic value a push replaced supersede others", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    let rejectB!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectB = fail
+      }),
+      { optimisticData: 2, rollbackOnError: false },
+    )
+    cache.set("key", { status: "success", data: 3 })
+    rejectB(new Error("failed"))
+    await expect(b).rejects.toThrow("failed")
+    commitA(11)
+    await a
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+  })
+
+  it("does not count a mutation whose populateCache threw as committed", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+    )
+    const populateError = new Error("populate failed")
+    await expect(
+      cache.mutate<number>("key", Promise.resolve(2), {
+        optimisticData: 2,
+        populateCache: () => {
+          throw populateError
+        },
+      }),
+    ).rejects.toBe(populateError)
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 1 })
+    commitA(11)
+    await a
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+  })
+
+  it("evicts an entry released while its mutation was pending", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 5 })
+      const release = cache.retain("key")
+      cache.set("key", { status: "success", data: 1 })
+      let commit!: (value: number) => void
+      const mutation = cache.mutate<number>(
+        "key",
+        new Promise<number>((resolve) => {
+          commit = resolve
+        }),
+      )
+      release()
+      commit(2)
+      await mutation
+      vi.advanceTimersByTime(10)
+      expect(cache.dehydrate()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("does not resurrect a deleted key after a push cleared the optimistic entry", async () => {
+    const cache = new NaosResourceCache()
+    let push!: (value: number) => void
+    const resource = subscriptionResource<number, string>(
+      "live",
+      (_key, { next }) => {
+        push = (value) => next(null, value)
+        next(null, 1)
+        return () => {}
+      },
+      { cache },
+    )
+    let commit!: (value: number) => void
+    const mutation = cache.mutate<number>(
+      "live",
+      new Promise<number>((resolve) => {
+        commit = resolve
+      }),
+      { optimisticData: 2 },
+    )
+    push(3)
+    cache.delete("live")
+    commit(4)
+    await expect(mutation).resolves.toBe(4)
+    expect(cache.snapshot("live")).toEqual({ status: "pending" })
+    resource.dispose()
+  })
+
+  it("does not let a fetch started during a pending mutation overwrite its result", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const responses: Array<(value: number) => void> = []
+    const fetcher = () =>
+      new Promise<number>((resolve) => {
+        responses.push(resolve)
+      })
+    let commit!: (value: number) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commit = resolve
+      }),
+      { optimisticData: 2 },
+    )
+    const fetch = cache.startFetch<number, Error, string>("key", "key", fetcher, {
+      revalidateIfStale: true,
+    })
+    commit(3)
+    await mutation
+    responses[0]!(1)
+    await fetch.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 3 })
+    fetch.release()
+  })
+
+  it("does not roll back past a committed mutation to an older revalidation", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let respond!: (value: number) => void
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () =>
+        new Promise<number>((resolve) => {
+          respond = resolve
+        }),
+      { revalidateIfStale: true },
+    )
+    let commitA!: (value: number) => void
+    let rejectB!: (error: Error) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 10 },
+    )
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectB = fail
+      }),
+      { optimisticData: 20 },
+    )
+    commitA(11)
+    await a
+    respond(99)
+    await fetch.promise
+    rejectB(new Error("failed"))
+    await expect(b).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 11 })
+    fetch.release()
+  })
+
+  it("writes a revalidation once the overlapping mutation rolled back", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 0 })
+    let respond!: (value: number) => void
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () =>
+        new Promise<number>((resolve) => {
+          respond = resolve
+        }),
+      { revalidateIfStale: true },
+    )
+    await expect(
+      cache.mutate<number>("key", Promise.reject(new Error("failed")), { optimisticData: 1 }),
+    ).rejects.toThrow("failed")
+    respond(99)
+    await fetch.promise
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 99 })
+    fetch.release()
+  })
+
+  it("rolls back to the error of an initial fetch that failed during the mutation", async () => {
+    const cache = new NaosResourceCache()
+    let fail!: (error: Error) => void
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () =>
+        new Promise<number>((_, reject) => {
+          fail = reject
+        }),
+    )
+    let reject!: (error: Error) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, failMutation) => {
+        reject = failMutation
+      }),
+      { optimisticData: 2 },
+    )
+    const fetchError = new Error("offline")
+    fail(fetchError)
+    await expect(fetch.promise).rejects.toBe(fetchError)
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 2 })
+    reject(new Error("failed"))
+    await expect(mutation).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "error", error: fetchError })
+    fetch.release()
+  })
+
+  it("does not restore a fetching flag after the revalidation was aborted", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    const fetch = cache.startFetch<number, Error, string>(
+      "key",
+      "key",
+      () => new Promise<number>(() => {}),
+      { revalidateIfStale: true },
+    )
+    let reject!: (error: Error) => void
+    const mutation = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        reject = fail
+      }),
+      { optimisticData: 2 },
+    )
+    fetch.release()
+    reject(new Error("failed"))
+    await expect(mutation).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 1, stale: true })
+  })
+
+  it("still writes a mutation result after a subscription push cleared its optimistic entry", async () => {
+    const cache = new NaosResourceCache()
+    let push!: (value: number) => void
+    const resource = subscriptionResource<number, string>(
+      "live",
+      (_key, { next }) => {
+        push = (value) => next(null, value)
+        next(null, 1)
+        return () => {}
+      },
+      { cache },
+    )
+    let commit!: (value: number) => void
+    const mutation = cache.mutate<number>(
+      "live",
+      new Promise<number>((resolve) => {
+        commit = resolve
+      }),
+      { optimisticData: 2 },
+    )
+    push(3)
+    commit(4)
+    await expect(mutation).resolves.toBe(4)
+    expect(resource.snapshot()).toEqual({ status: "success", data: 4 })
+    resource.dispose()
+  })
+
+  it("hands an older result to a newer mutation after a push cleared the stack", async () => {
+    const cache = new NaosResourceCache()
+    cache.set("key", { status: "success", data: 1 })
+    let commitA!: (value: number) => void
+    const a = cache.mutate<number>(
+      "key",
+      new Promise<number>((resolve) => {
+        commitA = resolve
+      }),
+      { optimisticData: 2 },
+    )
+    cache.set("key", { status: "success", data: 3 })
+    let rejectB!: (error: Error) => void
+    const b = cache.mutate<number>(
+      "key",
+      new Promise<number>((_, fail) => {
+        rejectB = fail
+      }),
+      { optimisticData: 4 },
+    )
+    commitA(5)
+    await expect(a).resolves.toBe(5)
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 4 })
+    rejectB(new Error("failed"))
+    await expect(b).rejects.toThrow("failed")
+    expect(cache.snapshot("key")).toEqual({ status: "success", data: 5 })
   })
 
   it.each(["reject", "resolve"])(
@@ -889,6 +1696,46 @@ describe("subscriptionResource", () => {
     )
 
     expect(resource.snapshot()).toEqual({ data: "ready:again", status: "success" })
+  })
+
+  it("does not reset a running shared subscription to its initialData", () => {
+    const cache = new NaosResourceCache()
+    let push!: (value: string[]) => void
+    const subscriber = (_key: string, { next }: { next: (e: null, v: string[]) => void }) => {
+      push = (value) => next(null, value)
+      return () => {}
+    }
+    const a = subscriptionResource<string[], string>("list", subscriber, {
+      cache,
+      initialData: [],
+    })
+    expect(a.snapshot()).toEqual({ status: "success", data: [] })
+    push(["live-1", "live-2"])
+    const b = subscriptionResource<string[], string>("list", subscriber, {
+      cache,
+      initialData: [],
+    })
+    expect(a.snapshot()).toEqual({ status: "success", data: ["live-1", "live-2"] })
+    expect(b.snapshot()).toEqual({ status: "success", data: ["live-1", "live-2"] })
+    a.dispose()
+    b.dispose()
+  })
+
+  it("keeps optimistic data when another handle with initialData joins", () => {
+    const cache = new NaosResourceCache()
+    const subscriber = () => () => {}
+    const a = subscriptionResource<number, string>("count", subscriber, {
+      cache,
+      initialData: 1,
+    })
+    void cache.mutate<number>("count", new Promise<number>(() => {}), { optimisticData: 2 })
+    const b = subscriptionResource<number, string>("count", subscriber, {
+      cache,
+      initialData: 1,
+    })
+    expect(b.snapshot()).toEqual({ status: "success", data: 2 })
+    a.dispose()
+    b.dispose()
   })
 
   it("retains stale data when a subscription reports an error", () => {

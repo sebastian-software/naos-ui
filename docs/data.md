@@ -79,6 +79,12 @@ Fetch resources:
 
 * accept string, tuple, or object keys;
 * treat `null`, `undefined`, and `false` keys as disabled;
+* build tuple and object keys from strings, numbers (including `NaN`, the
+  infinities and `-0`), booleans, `null`, `undefined`, valid `Date`s, binary
+  data (`ArrayBuffer` and typed arrays, keyed by type and contents), arrays,
+  and plain objects; anything else (`Map`, `Set`, class instances,
+  symbol-keyed properties, cycles) throws a `TypeError` instead of silently
+  sharing a cache entry with another key;
 * are **lazy by default**: the first fetch starts on the first `subscribe()`
   (or an explicit `refetch()`), so constructing a resource that is never used
   issues no request — pass `lazy: false` to fetch eagerly at creation;
@@ -89,7 +95,13 @@ Fetch resources:
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
   `delay` is milliseconds or a function of the 1-based attempt);
 * expose `refetch()`;
-* expose `mutate()` for cache updates and optimistic rollback.
+* expose `mutate()` for cache updates and optimistic rollback. A fetch that
+  overlaps a mutation never overwrites the optimistic or mutated data: while
+  the mutation is pending, the fetch result becomes what a failed optimistic
+  mutation rolls back to, and once a mutation committed, an older fetch result
+  is dropped. A mutation result is dropped when a later mutation already
+  committed or the key was deleted in the meantime; while a later optimistic
+  mutation is still pending, the result becomes what that one rolls back to.
 
 ## Component Lifecycle Binding
 
@@ -170,10 +182,24 @@ const table = pagedWindowResource(
 Pass `{ start, end }` from `<For virtual={{ onRangeChange }}>` or
 `<naos-data-grid>` into `table.setRange({ start, end })`. In-flight pages
 outside the active window + prefetch band are aborted immediately via
-`AbortSignal`, memory stays bounded by an LRU page cache that protects active
-visible pages, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
+`AbortSignal`, memory stays bounded by an LRU page cache that protects the
+active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
 resolve items or `{ kind: "placeholder", index }` without allocating a dense
 `totalCount`-length array.
+
+A page result's `totalCount` updates the count. When it grows, pages that were
+cut short by the old count are fetched again and the range widens back to what
+was last requested. Pass `totalCount: 0` when the count is unknown (or the list
+is empty for now): the resource fetches page 0 to discover it, and `refetch()`
+probes again later. Return `totalCount` from that fetch; without it the length
+of page 0 becomes the count. When the count shrinks below the requested range,
+the last page stays loaded so a growing count is noticed.
+
+Failures are tracked per page. `snapshot().failedPages` lists the pages whose
+last fetch failed, `status` stays `"error"` and `error` holds the most recent
+failure until those pages load, also while `refetch()` retries them. Failed
+pages still in the band are retried on the next `setRange()` or `refetch()`; a
+failure is dropped once its page leaves the band.
 
 ## Subscriptions
 
