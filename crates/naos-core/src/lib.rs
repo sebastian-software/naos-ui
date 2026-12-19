@@ -12,6 +12,7 @@ mod error;
 mod model;
 mod naming;
 mod parse;
+mod source_map;
 mod strip_types;
 
 pub use codegen::{
