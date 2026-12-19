@@ -158,6 +158,34 @@ test.describe("naos-combobox light-DOM filtering edge cases (#305)", () => {
     expect(await formValue(page, "combobox-hidden-selected", "fruit")).toBe("cherry")
   })
 
+  test("won't choose a highlighted item the author hides", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-hide-highlighted",
+      `<naos-combobox free-text>
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+        <naos-combobox-item value="cherry">Cherry</naos-combobox-item>
+      </naos-combobox>`,
+    )
+    const combobox = area.locator("naos-combobox")
+    await combobox.evaluate((element) => {
+      element.addEventListener("naos-change", (event) => {
+        element.setAttribute("data-changed", (event as CustomEvent<{ value: string }>).detail.value)
+      })
+    })
+    const input = area.locator("[part~='input']")
+    const cherry = area.locator("naos-combobox-item[value='cherry']")
+    await input.pressSequentially("Che")
+    await expect(cherry).toHaveAttribute("data-highlighted", "")
+    await cherry.evaluate((el: HTMLElement) => {
+      el.hidden = true
+      el.click()
+    })
+    await expect(combobox).not.toHaveAttribute("data-changed")
+    await input.press("Enter")
+    await expect(combobox).toHaveAttribute("data-changed", "Che")
+  })
+
   test("keeps typed text while filtering after a pointer choice", async ({ page }) => {
     const area = await mount(
       page,

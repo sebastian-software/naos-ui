@@ -521,7 +521,7 @@ export function bindOptions({
   }
 
   function choose(item: HTMLElement) {
-    chooseEntry(key(item), label(item), item.hasAttribute("disabled"))
+    chooseEntry(key(item), label(item), item.hasAttribute("disabled") || filteredOut(item))
   }
 
   function chooseData(item: NaosCollectionItem) {
@@ -537,7 +537,9 @@ export function bindOptions({
     const highlightedKey = navigation.get().highlighted
     const activeData = highlightedKey !== null ? dataByValue.get(highlightedKey) : undefined
     const active =
-      dataItems === undefined ? items.find((item) => key(item) === highlightedKey) : undefined
+      dataItems === undefined
+        ? items.find((item) => key(item) === highlightedKey && !filteredOut(item))
+        : undefined
     const hasActive = dataItems !== undefined ? activeData !== undefined : active !== undefined
 
     if (event.key === "Enter" || (!input && event.key === " " && !search.active())) {
@@ -659,7 +661,13 @@ export function bindOptions({
     (event) => {
       if (dataItems !== undefined) return
       const item = itemFrom(event)
-      if (item && (kind === "listbox" || open) && !disabled() && !item.hasAttribute("disabled"))
+      if (
+        item &&
+        (kind === "listbox" || open) &&
+        !disabled() &&
+        !item.hasAttribute("disabled") &&
+        !filteredOut(item)
+      )
         navigation.api.highlight(key(item), { event })
     },
     { signal },
