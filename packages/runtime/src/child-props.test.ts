@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   K,
@@ -443,13 +443,52 @@ describe("child component props", () => {
     expect(live.value).toBe("")
   })
 
-  it("leaves a custom element that has not upgraded at its defaults for null", () => {
-    const pending = new FakeElement() as FakeElement & { value?: unknown }
-    const host = parent(() => setChildProp(pending as unknown as Element, "value", undefined, ""))
+  describe("null for a custom element without a kernel", () => {
+    class Defined extends FakeElement {}
+    const registry = new Map<string, CustomElementConstructor>()
+    const write = (element: FakeElement, value: unknown) =>
+      flushSync(parent(() => setChildProp(element as unknown as Element, "value", value, "")))
 
-    flushSync(host)
+    afterEach(() => {
+      registry.clear()
+      vi.unstubAllGlobals()
+    })
 
-    expect(Object.hasOwn(pending, "value")).toBe(false)
+    it("leaves an element that has not upgraded at its defaults", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      const pending = new FakeElement() as FakeElement & { value?: unknown }
+
+      // An earlier write is dropped, so the upgrade does not adopt it.
+      write(pending, "x")
+      expect(pending.value).toBe("x")
+      write(pending, undefined)
+      expect(Object.hasOwn(pending, "value")).toBe(false)
+
+      // Registered, but this element has not upgraded yet (disconnected).
+      registry.set("x-child", Defined as unknown as CustomElementConstructor)
+      write(pending, "y")
+      write(pending, null)
+      expect(Object.hasOwn(pending, "value")).toBe(false)
+    })
+
+    it("assigns the empty value to an upgraded third-party element", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      registry.set("x-child", Defined as unknown as CustomElementConstructor)
+      const upgraded = new Defined() as Defined & { value?: unknown }
+
+      write(upgraded, null)
+
+      expect(upgraded.value).toBe("")
+    })
+
+    it("assigns the empty value without a custom element registry", () => {
+      vi.stubGlobal("customElements", undefined)
+      const element = new FakeElement() as FakeElement & { value?: unknown }
+
+      write(element, undefined)
+
+      expect(element.value).toBe("")
+    })
   })
 
   it("removes an attribute without a prop with its own reaction", () => {

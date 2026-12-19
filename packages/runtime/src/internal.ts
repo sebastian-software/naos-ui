@@ -512,12 +512,12 @@ export function setChildAttr(
   }
 }
 
-/** A custom element whose definition has not been registered yet. */
+/** A custom element that has not upgraded yet, registered or not. */
 function isPendingCustomElement(element: Element): boolean {
-  return (
-    element.localName.includes("-") &&
-    globalThis.customElements?.get(element.localName) === undefined
-  )
+  const registry = globalThis.customElements
+  if (!registry || !element.localName.includes("-")) return false
+  const definition = registry.get(element.localName)
+  return definition === undefined || !(element instanceof definition)
 }
 
 function removeAttributeQuietly(kernel: Kernel, name: string): void {
@@ -545,7 +545,16 @@ export function setChildProp(
 ): void {
   if (value == null) {
     const kernel = (element as KernelElement)[K]
-    if (kernel ? kernel.spec.attrs?.[name] !== undefined : isPendingCustomElement(element)) return
+    if (kernel) {
+      if (kernel.spec.attrs?.[name] !== undefined) return
+    } else if (isPendingCustomElement(element)) {
+      // Drop an earlier write the upgrade would otherwise adopt.
+      const descriptor = Object.getOwnPropertyDescriptor(element, name)
+      if (descriptor && "value" in descriptor && descriptor.configurable) {
+        delete (element as unknown as Record<string, unknown>)[name]
+      }
+      return
+    }
     value = emptyValue
   }
   const previous = deferredFlushElement
