@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 
 async function mount(page: Page, id: string, html: string, style = "") {
   await page.goto("/")
@@ -48,11 +48,23 @@ test.describe("naos-number-input range (#304)", () => {
     await field.fill("150")
     await field.press("Tab")
     await expect(field).toHaveValue("100")
+    await field.fill("42")
+    await field.press("Tab")
+    await expect(field).toHaveValue("42")
+    expect(await formValue(page, "number-initial", "n")).toBe("42")
     await area.locator("form").evaluate((form: HTMLFormElement) => form.reset())
     await expect(field).toHaveValue("100")
     expect(await formValue(page, "number-initial", "n")).toBe("100")
   })
 })
+
+// Chromium and WebKit use the cross-root element reference, Firefox the attribute.
+const activeDescendant = (input: Locator) =>
+  input.evaluate(
+    (element: HTMLInputElement & { ariaActiveDescendantElement?: Element | null }) =>
+      element.ariaActiveDescendantElement?.getAttribute("value") ??
+      element.getAttribute("aria-activedescendant"),
+  )
 
 test.describe("naos-combobox light-DOM filtering (#305)", () => {
   const markup = `<naos-combobox>
@@ -101,11 +113,78 @@ test.describe("naos-combobox light-DOM filtering (#305)", () => {
     await expect(status).toHaveText("No matching options")
     await expect(status).toBeVisible()
     await expect(area.locator("naos-combobox-item:visible")).toHaveCount(0)
-    await expect(input).not.toHaveAttribute("aria-activedescendant")
+    expect(await activeDescendant(input)).toBeNull()
     await input.press("Escape")
     await expect(status).toBeHidden()
     await expect(area.locator("naos-combobox-item[value='apple']")).not.toHaveAttribute("hidden")
     await expect(area.locator("naos-combobox-item[value='cherry']")).toHaveAttribute("hidden", "")
+  })
+})
+
+test.describe("naos-combobox light-DOM filtering edge cases (#305)", () => {
+  test("never offers an item the author hid", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-author-hidden",
+      `<naos-combobox>
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+        <naos-combobox-item value="cherry" hidden>Cherry</naos-combobox-item>
+      </naos-combobox>`,
+    )
+    const input = area.locator("[part~='input']")
+    await input.pressSequentially("ch")
+    await expect(area.locator("naos-combobox [part~='status']")).toHaveText("No matching options")
+    expect(await activeDescendant(input)).toBeNull()
+    await input.press("ArrowDown")
+    expect(await activeDescendant(input)).toBeNull()
+  })
+
+  test("doesn't highlight an unrelated option when filtering is off", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-no-filter",
+      `<naos-combobox free-text>
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+        <naos-combobox-item value="banana">Banana</naos-combobox-item>
+      </naos-combobox>`,
+    )
+    const combobox = area.locator("naos-combobox")
+    await combobox.evaluate((element) => {
+      ;(element as HTMLElement & { filter: false }).filter = false
+      element.addEventListener("naos-change", (event) => {
+        element.setAttribute("data-changed", (event as CustomEvent<{ value: string }>).detail.value)
+      })
+    })
+    const input = area.locator("[part~='input']")
+    await input.pressSequentially("zzz")
+    await expect(area.locator("naos-combobox-item[value='apple']")).toBeVisible()
+    expect(await activeDescendant(input)).toBeNull()
+    await input.press("Enter")
+    await expect(combobox).toHaveAttribute("data-changed", "zzz")
+  })
+
+  test("leaves one status node after reconnecting", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-reconnect",
+      `<naos-combobox>
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+      </naos-combobox>`,
+    )
+    const combobox = area.locator("naos-combobox")
+    const input = area.locator("[part~='input']")
+    await input.pressSequentially("zz")
+    await expect(area.locator("naos-combobox [part~='status']")).toBeVisible()
+    await input.press("Escape")
+    await combobox.evaluate((element) => {
+      const parent = element.parentElement!
+      element.remove()
+      parent.append(element)
+    })
+    await input.fill("")
+    await input.pressSequentially("zz")
+    await expect(area.locator("naos-combobox [part~='status']")).toHaveCount(1)
+    await expect(area.locator("naos-combobox [part~='status']")).toBeVisible()
   })
 })
 

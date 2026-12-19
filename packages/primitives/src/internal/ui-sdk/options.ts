@@ -272,7 +272,8 @@ export function bindOptions({
       item.removeAttribute(FILTERED)
     }
     items = []
-    syncLightDomStatus(false)
+    lightDomStatus?.remove()
+    lightDomStatus = undefined
   }
 
   // The "no matching options" state for light-DOM options. Data items get
@@ -308,7 +309,11 @@ export function bindOptions({
     if (dataItems !== undefined) return
     const itemTag = `naos-${kind}-item`
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
-      (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
+      (item) =>
+        item.closest(`naos-${kind}`) === element &&
+        key(item) !== "" &&
+        // A combobox item the author hid isn't shown, so it isn't an option.
+        !(kind === "combobox" && item.hidden && !item.hasAttribute(FILTERED)),
     )
     for (const [item, binding] of bindings) {
       if (items.includes(item) && binding.option.key === key(item)) continue
@@ -352,7 +357,7 @@ export function bindOptions({
     if (active) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: ["value", "disabled", "label"],
+        attributeFilter: ["value", "disabled", "label", "hidden"],
         childList: true,
         characterData: true,
         subtree: true,
@@ -701,7 +706,7 @@ export function bindOptions({
         const match =
           enabled.find((item) =>
             label(item).toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
-          ) ?? (activeQuery.trim() !== "" ? enabled[0] : undefined)
+          ) ?? (dataFilter !== false && activeQuery.trim() !== "" ? enabled[0] : undefined)
         navigation.api.highlight(match ? key(match) : null)
         render()
       },
