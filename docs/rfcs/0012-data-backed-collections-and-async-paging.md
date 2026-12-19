@@ -1,6 +1,15 @@
 # RFC 0012: Data-Backed Collections and Async Paging (RFC 0011 Phase 3)
 
-Status: Implemented (#261, #262, #263)
+Status: Implemented (#261, #262, #263); on `main`, not yet part of a tagged
+release.
+
+As shipped, two parts of this text differ from the code:
+
+* `paginatedResource()` (and `pagedWindowResource()` from RFC 0013) keep their
+  own state. They are not built on `NaosResourceCache` and take no `cache`
+  option, so their keys don't dedupe, hydrate, or share pages.
+* `shiftNext()` exists only on the compiler's internal virtual handle, which
+  is not public API. There is no public `virtual.shiftNext()`.
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)
