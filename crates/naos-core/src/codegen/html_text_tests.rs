@@ -128,20 +128,24 @@ fn dsd_style_should_keep_css_syntax_and_neutralize_closing_tags() {
     assert!(html.contains(".card > p { color: red }"), "{html}");
     assert!(html.contains("&:hover"), "{html}");
     assert!(html.contains("(width < 600px)"), "{html}");
-    assert!(html.contains(r#"content: "<\/style><b>x</b>""#), "{html}");
+    assert!(html.contains(r#"content: "<\/style><b>x<\/b>""#), "{html}");
     assert!(html.contains(r"/* <\/STYLE */"), "{html}");
     assert!(!html.contains("&gt;") && !html.contains("&amp;") && !html.contains("&lt;"));
     assert_eq!(html.matches("</style>").count(), 1, "{html}");
 }
 
 #[test]
-fn escape_raw_text_should_only_touch_closing_tags_of_its_element() {
+fn escape_raw_text_should_only_touch_end_tags() {
     assert_eq!(escape_raw_text("a > b & c < d", "style"), "a > b & c < d");
     assert_eq!(
         escape_raw_text("</style ></StYlE>", "style"),
         r"<\/style ><\/StYlE>"
     );
-    assert_eq!(escape_raw_text("</script>", "style"), "</script>");
+    // End tags of other elements are escaped too: the parser may read an
+    // enclosing element (e.g. a <title>) differently from the renderer.
+    assert_eq!(escape_raw_text("</script>", "style"), r"<\/script>");
+    assert_eq!(escape_raw_text("</title><b>", "style"), r"<\/title><b>");
+    assert_eq!(escape_raw_text("</ 1</", "style"), "</ 1</");
     let json = escape_raw_text(r#"{"a":"</script><!--<script>"}"#, "script");
     assert_eq!(json, r#"{"a":"<\/script>\u003C!--<script>"}"#);
     // The escaped payload is still valid JSON with the original value.
@@ -151,7 +155,7 @@ fn escape_raw_text_should_only_touch_closing_tags_of_its_element() {
     };
     assert_eq!(parsed["a"], "</script><!--<script>");
     assert_eq!(escape_raw_text("<", "style"), "<");
-    assert_eq!(escape_raw_text("</sty", "style"), "</sty");
+    assert_eq!(escape_raw_text("</sty", "style"), r"<\/sty");
 }
 
 #[test]
@@ -628,7 +632,7 @@ fn text_only_content_anywhere_under_math_should_stay_escaped() {
         "{html}"
     );
     // Outside <math> the <style> keeps its raw text.
-    assert_eq!(html.matches("><b>hello</b></style>").count(), 1, "{html}");
+    assert_eq!(html.matches(r"><b>hello<\/b></style>").count(), 1, "{html}");
 }
 
 #[test]
@@ -870,4 +874,44 @@ fn declarative_shadow_dom_inside_foreign_object_should_render() {
         "{html}"
     );
     assert!(html.contains("Details"), "{html}");
+}
+
+#[test]
+fn bound_raw_text_should_not_close_an_element_the_parser_reads_differently() {
+    // The parser can pop an <svg> (table-context tags inside an integration
+    // point) or drop it (inside <select>), so a later <title> or <textarea>
+    // becomes HTML RCDATA while the renderer still writes raw-text children.
+    let cases = [
+        (
+            "<table><svg><desc><col /></desc><title><style>{label}</style></title></svg></table>",
+            "</title><b>injected</b>",
+        ),
+        (
+            "<template><tbody /><svg><desc><col /></desc><title><style>{label}</style></title></svg></template>",
+            "</title><b>injected</b>",
+        ),
+        (
+            "<select><svg><input /><title><script>{label}</script></title></svg></select>",
+            "</title><b>injected</b>",
+        ),
+        (
+            "<select><svg><input /><title><template><style>{label}</style></template></title></svg></select>",
+            "</title><b>injected</b>",
+        ),
+        (
+            "<select><svg><textarea><desc><script>{label}</script></desc></textarea></svg></select>",
+            "</textarea><b>injected</b>",
+        ),
+    ];
+    for (markup, payload) in cases {
+        let source = format!(
+            r#"export function Probe({{ label = "" }}: {{ label?: string }} = {{}}) {{
+              return {markup};
+            }}"#
+        );
+        let props = serde_json::json!({ "label": payload }).to_string();
+        let html = render(&source, Some(&props)).html;
+        assert!(!html.contains(payload), "{markup}: {html}");
+        assert!(html.contains(r"<\/"), "{markup}: {html}");
+    }
 }

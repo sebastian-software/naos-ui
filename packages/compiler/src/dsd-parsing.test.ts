@@ -228,6 +228,20 @@ export function Probe({ label = "" }: { label?: string } = {}) {
   })
 
   it.each([
+    "<table><svg><desc><col /></desc><title><style>{label}</style></title></svg></table>",
+    "<template><tbody /><svg><desc><col /></desc><title><style>{label}</style></title></svg></template>",
+    "<select><svg><input /><title><script>{label}</script></title></svg></select>",
+    "<select><svg><textarea><desc><script>{label}</script></desc></textarea></svg></select>",
+  ])("cannot close an element the parser reads differently in %s", (markup) => {
+    const { content } = shadowContent(
+      renderProbe(markup, "</title></textarea><b>hello</b><option>x</option>"),
+    )
+    const tags = elements(content).map((element) => element.tagName)
+    expect(tags).not.toContain("b")
+    expect(tags).not.toContain("option")
+  })
+
+  it.each([
     "<select><template><math><template><div /></template></math><style>{label}</style></template></select>",
     "<select><template><col /><style>{label}</style></template></select>",
     // HTML breakout tags make the parser leave the SVG (and a <math> inside it).

@@ -6069,8 +6069,12 @@ fn escape_html_attribute(value: &str) -> String {
 
 /// Text for a raw-text element (`<style>`, `<script>`, ...). The HTML parser
 /// does not decode entities there, so the value is written unchanged except
-/// for a case-insensitive `</tag`, which would end the element early and is
-/// written as `<\/tag` (a valid escape in CSS, JavaScript and JSON strings).
+/// for the start of any end tag (`</` followed by an ASCII letter), which is
+/// written as `<\/` (a valid escape in CSS, JavaScript and JSON strings).
+/// Escaping every end tag, not just `</tag`, keeps the value inert even when
+/// the parser reads an enclosing element differently from the renderer (for
+/// example an SVG `<title>` that the parser treats as an HTML RCDATA
+/// `<title>`): the value can never close any element.
 /// In `<script>`, `<!--` is written as `\u003C!--` (valid in JavaScript and
 /// JSON strings) so it cannot switch the parser into the escaped script
 /// states, where the real end tag could be swallowed.
@@ -6080,11 +6084,7 @@ fn escape_raw_text(value: &str, tag_name: &str) -> String {
     while let Some(index) = rest.find('<') {
         output.push_str(&rest[..index]);
         let after = &rest[index + 1..];
-        if after.starts_with('/')
-            && after
-                .get(1..=tag_name.len())
-                .is_some_and(|name| name.eq_ignore_ascii_case(tag_name))
-        {
+        if after.starts_with('/') && after[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             output.push_str("<\\/");
             rest = &after[1..];
         } else if tag_name == "script" && after.starts_with("!--") {
