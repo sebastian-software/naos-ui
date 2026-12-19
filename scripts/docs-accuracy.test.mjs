@@ -1,8 +1,10 @@
 import assert from "node:assert/strict"
-import { readFileSync, readdirSync } from "node:fs"
+import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
+
+import ts from "typescript"
 
 import {
   classifyPackageName,
@@ -166,4 +168,69 @@ test("docs site package reference lists every published JavaScript package", () 
   for (const { name } of javaScriptPackages) {
     assert.ok(firstCells.has(name), `packages.mdx is missing a row for ${name}`)
   }
+})
+
+// The source module behind a package's root export, from the built file name
+// `package.json` points at (`./dist/vite.mjs` comes from `src/vite.ts`).
+// Packages whose entry is generated (the primitives' element modules) have no
+// such source and are covered by their own tests.
+function packageEntrySource(path) {
+  const manifest = JSON.parse(read(join(path, "package.json")))
+  const root = manifest.exports?.["."]
+  const built = typeof root === "string" ? root : (root?.import?.default ?? root?.import)
+  const name = typeof built === "string" ? built.match(/^\.\/dist\/(.+)\.mjs$/)?.[1] : undefined
+  const source = name && join(path, "src", `${name}.ts`)
+  return source && existsSync(join(rootDir, source)) ? source : undefined
+}
+
+function entryValueExports() {
+  const entries = javaScriptPackages
+    .map(({ name, path }) => ({ name, source: packageEntrySource(path) }))
+    .filter(({ source }) => source)
+  const program = ts.createProgram(
+    entries.map(({ source }) => join(rootDir, source)),
+    {
+      allowImportingTsExtensions: true,
+      jsx: ts.JsxEmit.Preserve,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      noEmit: true,
+      skipLibCheck: true,
+      target: ts.ScriptTarget.ESNext,
+    },
+  )
+  const checker = program.getTypeChecker()
+  return entries.map(({ name, source }) => {
+    const module = checker.getSymbolAtLocation(program.getSourceFile(join(rootDir, source)))
+    const values = checker
+      .getExportsOfModule(module)
+      .map((symbol) => ({
+        name: symbol.name,
+        target: symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
+      }))
+      .filter(({ name, target }) => name !== "default" && target.flags & ts.SymbolFlags.Value)
+    return { name, source, values, checker }
+  })
+}
+
+test("every package entry value export is in the API reference and has TSDoc", () => {
+  const reference = read("docs/api-reference.md")
+  const packages = entryValueExports()
+  assert.ok(packages.length >= 14, "expected to find the package entry modules")
+
+  const unlisted = []
+  const undocumented = []
+  for (const { name, source, values, checker } of packages) {
+    for (const value of values) {
+      // Mentioned as code: `name`, `name(…)`, `name<…>` or `name.member`.
+      if (!new RegExp("`" + value.name + "[`(<.]").test(reference)) {
+        unlisted.push(`${name}: ${value.name}`)
+      }
+      if (value.target.getDocumentationComment(checker).length === 0) {
+        undocumented.push(`${value.name} (${source})`)
+      }
+    }
+  }
+  assert.deepEqual(unlisted, [], "add these exports to docs/api-reference.md")
+  assert.deepEqual(undocumented, [], "add TSDoc to these exports")
 })
