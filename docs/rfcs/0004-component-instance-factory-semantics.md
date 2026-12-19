@@ -1,6 +1,8 @@
 # RFC 0004: Component Instance Factory Semantics
 
-Status: Draft
+Status: Implemented (Option B). Function components are instance setup
+declarations with one JSX view; see
+[Authoring](../authoring.md#function-components).
 Date: 2026-06-19
 
 ## Summary

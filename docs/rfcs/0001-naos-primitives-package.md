@@ -1,6 +1,9 @@
 # RFC 0001: Naos Primitives Package
 
-Status: Draft
+Status: Implemented. `@naos-ui/primitives` shipped in 1.0.0; `main` now
+distributes 44 elements, all still marked experimental in the
+[package README](../../packages/primitives/README.md). The behavior layer moved
+from Zag to Vercel UI SDK under [RFC 0010](0010-ui-sdk-primitives-migration.md).
 Date: 2026-06-17
 Updated: 2026-06-18
 

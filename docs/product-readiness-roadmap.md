@@ -1,5 +1,10 @@
 # Naos Product Readiness Roadmap
 
+> **Historical document.** This roadmap dates from June 2026, before the 1.0.0
+> release. Its baseline and open items no longer describe the project. See the
+> [documentation index](README.md) for current guides and the
+> [RFC index](rfcs/README.md) for what shipped.
+
 Status: 2026-06-16
 
 This roadmap describes the work needed to move Naos from a strong compiler MVP

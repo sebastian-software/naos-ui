@@ -1,5 +1,11 @@
 # MVP Verification Checklist
 
+> **Historical document.** Superseded by
+> [CONTRIBUTING.md](../CONTRIBUTING.md#command-vocabulary). This checklist
+> predates the release and leaves out gates CI now runs, such as `pnpm check`
+> and `pnpm lint`; parts of its coverage list, such as "without a framework
+> runtime", changed with [RFC 0009](rfcs/0009-shared-runtime-kernel.md).
+
 This checklist records the commands and manual checks expected before declaring
 the current compiler MVP healthy.
 

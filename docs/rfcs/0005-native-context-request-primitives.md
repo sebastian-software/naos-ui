@@ -1,6 +1,9 @@
 # RFC 0005: Native Context Request for Compound Primitives
 
-Status: Draft
+Status: Partially implemented. The package-private helper
+(`packages/primitives/src/internal/behavior/context.ts`) and the radio group
+migration shipped in `@naos-ui/primitives` 1.0.0. Broader migrations have not
+happened.
 Date: 2026-06-20
 
 ## Summary
