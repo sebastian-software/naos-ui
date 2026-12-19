@@ -242,6 +242,7 @@ See [Testing](testing.md).
 | `NaosCompilerError`                                     | Preview   | Error thrown for compile failures, with structured `diagnostics[]`.                                    |
 | `isNaosCompilerError(error)`                            | Preview   | Type guard for `NaosCompilerError`.                                                                    |
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
+| `naosDiagnosticDocsUrl(code)`                           | Preview   | Docs link for a diagnostic code: its row in the diagnostic catalog.                                    |
 | `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
 | `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
