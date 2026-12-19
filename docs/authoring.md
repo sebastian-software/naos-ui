@@ -302,6 +302,26 @@ handling for the primitive kinds. String and number props synchronize as
 string attributes. Boolean props synchronize through attribute presence.
 Rich props stay off `observedAttributes` entirely.
 
+An absent attribute leaves a prop at its default, so a boolean prop that
+defaults to `true` needs a way to say `false` in HTML: the attribute value
+`"false"` (exactly that text) parses as `false`. Any other value, including the
+empty one, means `true`:
+
+```html
+<x-counter enabled="false"></x-counter>
+<x-counter enabled></x-counter>
+```
+
+A Naos parent turns the prop off with `<Counter enabled={false} />`. `null`
+and `undefined` restore the child's declared default, like leaving the
+attribute out and like a JavaScript default parameter, also when they replace
+an earlier `true` or `false`. Declarative Shadow DOM prerendering treats a
+`null` prop the same way, and writes a `false` prop whose default is not
+`false` as `enabled="false"`, so it hydrates as `false`.
+
+A number attribute that is missing, empty, or not a finite number parses as
+the prop's default.
+
 String, number, and boolean prop writes use `Object.is` equality on the
 converted value, like state writes. A property assignment or attribute change
 that leaves the value unchanged still reflects the attribute but does not

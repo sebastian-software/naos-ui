@@ -16,6 +16,7 @@ import {
   type UnpluginInstance,
 } from "unplugin"
 
+/** Options for the bundler-agnostic Naos plugin. */
 export type NaosUnpluginOptions = {
   /** DOM backend forwarded to each component transform. Defaults to `imperative`. */
   readonly domBackend?: DomBackend
@@ -58,6 +59,7 @@ async function readInlineCssModule(path: string): Promise<string | null> {
   }
 }
 
+/** The unplugin factory behind {@link naosPlugin}, for composing custom unplugin instances. */
 export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefined> = (
   options = {},
   meta,

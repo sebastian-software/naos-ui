@@ -16,6 +16,7 @@ import {
 
 import { relativizeSourceMap } from "./source-map.js"
 
+/** Working directory and output streams for {@link runCli}. */
 export type CliIo = {
   cwd?: string
   stderr: { write(chunk: string): unknown }
@@ -122,6 +123,10 @@ class CliUsageError extends Error {
   }
 }
 
+/**
+ * Run the `naos` CLI (`compile`, `prerender`, `info`) with the given arguments.
+ * Resolves to the process exit code.
+ */
 export async function runCli(
   argv = process.argv.slice(2),
   io: CliIo = {

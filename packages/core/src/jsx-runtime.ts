@@ -12,6 +12,11 @@ export type EventHandler<EventType extends Event = Event> = {
   bivarianceHack(event: EventType & { currentTarget: EventTarget }): void
 }["bivarianceHack"]
 
+/**
+ * Value of a JSX `ref`: a variable the compiler assigns the element to, or a
+ * callback that receives it. A returned cleanup runs only for row refs inside
+ * `<For>` and `<Index>`.
+ */
 export type ElementRef<ElementType extends Element = HTMLElement> =
   | ElementType
   | null
@@ -135,6 +140,7 @@ export type IntrinsicElementAttributes = {
   value?: string | number | readonly string[]
 }
 
+/** Intrinsic element and attribute types for Naos TSX. */
 export namespace JSX {
   export type Element = JsxElement
   export type ElementChildrenAttribute = {

@@ -98,7 +98,8 @@ function deepActiveElement(): Element | null {
 }
 
 /** Whether `node` sits inside `container` in the flat tree, slots included. */
-function isInFlatTree(node: Node | null, container: Node): boolean {
+/** Whether `node` renders inside `container`, following slots and shadow hosts. */
+export function isInFlatTree(node: Node | null, container: Node): boolean {
   while (node) {
     if (node === container) return true
     node =
@@ -119,4 +120,27 @@ function isInFlatTree(node: Node | null, container: Node): boolean {
 export function restoreNativeDialogFocus(dialog: HTMLDialogElement, trigger: HTMLElement | null) {
   const active = deepActiveElement()
   if (!active || active === document.body || isInFlatTree(active, dialog)) trigger?.focus()
+}
+
+const interactive =
+  "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable], audio[controls], video[controls]"
+const describedSlots = new WeakMap<HTMLSlotElement, (described: boolean) => void>()
+
+/**
+ * Reports whether the dialog body can serve as its accessible description,
+ * now and whenever the body changes. A short message can, but a form or other
+ * interactive content would be read out as one long string (#347).
+ */
+export function watchNativeDialogDescription(
+  slot: HTMLSlotElement,
+  report: (described: boolean) => void,
+) {
+  const check = () =>
+    !slot
+      .assignedElements({ flatten: true })
+      .some((element) => element.matches(interactive) || element.querySelector(interactive))
+  if (!describedSlots.has(slot))
+    slot.addEventListener("slotchange", () => describedSlots.get(slot)?.(check()))
+  describedSlots.set(slot, report)
+  report(check())
 }

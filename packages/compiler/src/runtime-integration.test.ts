@@ -155,6 +155,92 @@ end\`)
 }
 `
 
+// A boolean prop that defaults to true and a number prop with a default,
+// switched off and cleared from a Naos parent and from HTML (#287).
+const lampSource = `
+export type LampProps = { lit?: boolean; delay?: number }
+
+export function Lamp({ lit = true, delay = 300 }: LampProps = {}) {
+  return <span class="lamp">{String(lit)}:{delay}</span>
+}
+`
+
+// `value` and `disabled` take the child-property path as well.
+const knobSource = `
+export function Knob({ value = "on", disabled = true }: { value?: string; disabled?: boolean } = {}) {
+  return <i>{value}:{String(disabled)}</i>
+}
+`
+
+const lampPanelSource = `
+import { For, state } from "@naos-ui/core"
+import { Knob } from "./knob.wc.tsx"
+import { Lamp } from "./lamp.wc.tsx"
+
+export function LampPanel() {
+  const lit = state(false)
+  const choice = state<boolean | null | undefined>(undefined)
+  const knob = state<{ value?: string | null; disabled?: boolean | null }>({})
+  const rows = state<Array<{ id: number; lit?: boolean }>>([
+    { id: 1, lit: false },
+    { id: 2, lit: true },
+    { id: 3 },
+  ])
+
+  return (
+    <section>
+      <Lamp lit={false} />
+      <Lamp lit={lit()} />
+      <Lamp />
+      <Lamp lit={choice()} />
+      <Knob value={knob().value} disabled={knob().disabled} />
+      <button class="knob-set" onClick={() => knob.set({ value: "x", disabled: false })}>set</button>
+      <button class="knob-null" onClick={() => knob.set({ value: null, disabled: null })}>null</button>
+      <button class="knob-clear" onClick={() => knob.set({})}>clear</button>
+      <button class="toggle" onClick={() => lit.set(!lit())}>toggle</button>
+      <button class="choose-true" onClick={() => choice.set(true)}>true</button>
+      <button class="choose-false" onClick={() => choice.set(false)}>false</button>
+      <button class="choose-null" onClick={() => choice.set(null)}>null</button>
+      <button class="choose-undefined" onClick={() => choice.set(undefined)}>undefined</button>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row.id}><Lamp lit={row.lit} /></li>}
+        </For>
+      </ul>
+      <button class="flip" onClick={() => rows.set(rows().map((row) => ({ ...row, lit: !row.lit })))}>
+        flip
+      </button>
+      <button class="clear" onClick={() => rows.set(rows().map((row) => ({ id: row.id })))}>
+        clear
+      </button>
+    </section>
+  )
+}
+`
+
+// Registered by hand after its parent renders, like a library subclass.
+const lateLampSource = `
+import type { ComponentOptions } from "@naos-ui/core"
+
+export const options = { define: false } satisfies ComponentOptions
+
+export function LateLamp({ lit = true }: { lit?: boolean } = {}) {
+  return <span>{String(lit)}</span>
+}
+`
+
+const lateLampPanelSource = `
+import { LateLamp } from "./late-lamp.wc.tsx"
+
+export function LateLampPanel() {
+  return (
+    <section>
+      <LateLamp lit={false} />
+    </section>
+  )
+}
+`
+
 type LogModule = { log: string[]; signals: AbortSignal[] }
 
 let directory = ""
@@ -162,6 +248,11 @@ let boardCode = ""
 let boardTag = ""
 let cardTag = ""
 let callbacksTag = ""
+let lampTag = ""
+let knobTag = ""
+let lampPanelTag = ""
+let lateLampTag = ""
+let lateLampPanelTag = ""
 let logs: LogModule
 
 const fileUrl = (path: string) => pathToFileURL(path).href
@@ -175,6 +266,12 @@ function compile(name: string, source: string): { code: string; tagName: string 
   const code = result.code
     .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
     .replaceAll('"./card.wc.tsx"', JSON.stringify(fileUrl(join(directory, "card.gen.js"))))
+    .replaceAll('"./lamp.wc.tsx"', JSON.stringify(fileUrl(join(directory, "lamp.gen.js"))))
+    .replaceAll('"./knob.wc.tsx"', JSON.stringify(fileUrl(join(directory, "knob.gen.js"))))
+    .replaceAll(
+      '"./late-lamp.wc.tsx"',
+      JSON.stringify(fileUrl(join(directory, "late-lamp.gen.js"))),
+    )
     .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
   writeFileSync(join(directory, `${name}.gen.js`), code)
   return { code: result.code, tagName: result.tagName }
@@ -194,10 +291,19 @@ beforeAll(async () => {
   boardCode = board.code
   boardTag = board.tagName
   callbacksTag = compile("callbacks", callbacksSource).tagName
+  lampTag = compile("lamp", lampSource).tagName
+  knobTag = compile("knob", knobSource).tagName
+  lampPanelTag = compile("lamp-panel", lampPanelSource).tagName
+  lateLampTag = compile("late-lamp", lateLampSource).tagName
+  lateLampPanelTag = compile("late-lamp-panel", lateLampPanelSource).tagName
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "card.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "callbacks.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "lamp.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "knob.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "lamp-panel.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "late-lamp-panel.gen.js")))
 })
 
 afterAll(() => {
@@ -362,5 +468,106 @@ describe("compiled callbacks and handlers", () => {
     element.remove()
     await tick()
     expect(logs.log).toEqual(["disconnected first", "disconnected second"])
+  })
+})
+
+describe("compiled primitive props", () => {
+  const lampText = (lamp: Element) => lamp.shadowRoot!.textContent
+
+  it("passes false from a Naos parent to a boolean prop that defaults to true", async () => {
+    const panel = document.createElement(lampPanelTag)
+    document.body.append(panel)
+    await tick()
+    const root = panel.shadowRoot!
+    const lamps = () => [...root.querySelectorAll(`section > ${lampTag}`)].map(lampText)
+    const rowLamps = () => [...root.querySelectorAll(`li > ${lampTag}`)].map(lampText)
+    const click = async (selector: string) => {
+      root.querySelector<HTMLElement>(selector)!.click()
+      await tick()
+    }
+
+    // `undefined` keeps the declared default, like a missing attribute.
+    expect(lamps()).toEqual(["false:300", "false:300", "true:300", "true:300"])
+    // List rows pass false to a new child as well.
+    expect(rowLamps()).toEqual(["false:300", "true:300", "true:300"])
+
+    await click(".toggle")
+    expect(lamps().slice(0, 3)).toEqual(["false:300", "true:300", "true:300"])
+    await click(".toggle")
+    expect(lamps().slice(0, 3)).toEqual(["false:300", "false:300", "true:300"])
+
+    // Later updates: only `false` turns it off; `null` and `undefined`
+    // restore the default.
+    const chosen = async (selector: string) => {
+      await click(selector)
+      return lamps()[3]
+    }
+    expect(await chosen(".choose-false")).toBe("false:300")
+    expect(await chosen(".choose-undefined")).toBe("true:300")
+    expect(await chosen(".choose-false")).toBe("false:300")
+    expect(await chosen(".choose-null")).toBe("true:300")
+    expect(await chosen(".choose-true")).toBe("true:300")
+    expect(await chosen(".choose-undefined")).toBe("true:300")
+
+    // `value` and `disabled` restore their defaults for null and undefined too.
+    const knobText = () => root.querySelector(knobTag)!.shadowRoot!.textContent
+    expect(knobText()).toBe("on:true")
+    await click(".knob-set")
+    expect(knobText()).toBe("x:false")
+    await click(".knob-clear")
+    expect(knobText()).toBe("on:true")
+    await click(".knob-set")
+    await click(".knob-null")
+    expect(knobText()).toBe("on:true")
+
+    await click(".flip")
+    expect(rowLamps()).toEqual(["true:300", "false:300", "true:300"])
+    await click(".clear")
+    expect(rowLamps()).toEqual(["true:300", "true:300", "true:300"])
+  })
+
+  it("passes false to a child that is defined after the parent rendered", async () => {
+    const panel = document.createElement(lateLampPanelTag)
+    document.body.append(panel)
+    await tick()
+    const lamp = panel.shadowRoot!.querySelector(lateLampTag)!
+    expect(lamp.shadowRoot).toBeNull()
+
+    const { LateLamp } = (await import(
+      /* @vite-ignore */ fileUrl(join(directory, "late-lamp.gen.js"))
+    )) as { LateLamp: CustomElementConstructor }
+    customElements.define(lateLampTag, LateLamp)
+    await tick()
+
+    expect(lamp.shadowRoot!.textContent).toBe("false")
+  })
+
+  it('turns a boolean prop that defaults to true off with ="false" in HTML', async () => {
+    document.body.innerHTML = `<${lampTag} lit="false"></${lampTag}><${lampTag} lit></${lampTag}>`
+    await tick()
+    const [off, on] = [...document.body.querySelectorAll(lampTag)]
+
+    expect(lampText(off!)).toBe("false:300")
+    expect(lampText(on!)).toBe("true:300")
+
+    on!.setAttribute("lit", "false")
+    await tick()
+    expect(lampText(on!)).toBe("false:300")
+  })
+
+  it("parses a removed or blank number attribute as the default", async () => {
+    document.body.innerHTML = `<${lampTag} delay="50"></${lampTag}>`
+    await tick()
+    const lamp = document.body.querySelector(lampTag)!
+    expect(lampText(lamp)).toBe("true:50")
+
+    lamp.setAttribute("delay", " ")
+    await tick()
+    expect(lampText(lamp)).toBe("true:300")
+
+    lamp.setAttribute("delay", "70")
+    lamp.removeAttribute("delay")
+    await tick()
+    expect(lampText(lamp)).toBe("true:300")
   })
 })

@@ -18,7 +18,16 @@ export function bindTagsInput(options: TagsInputOptions) {
   const { root, signal } = options
   const input = root.querySelector<HTMLInputElement>('[part~="input"]')
   const control = root.querySelector<HTMLElement>('[part~="control"]')
+  // Highlighting and deleting a tag happen with the focus left in the input,
+  // so they are announced here (#347).
+  const live = root.querySelector<HTMLElement>('[part~="live"]')
   if (!input || !control) return null
+  const announce = (message: string) => {
+    if (!live) return
+    // A repeated message (say, deleting two equal tags) still has to change
+    // the region's text to be announced again.
+    live.textContent = live.textContent === message ? `${message}\u00a0` : message
+  }
 
   const listenerOptions = { signal }
   let highlighted: number | null = null
@@ -26,7 +35,10 @@ export function bindTagsInput(options: TagsInputOptions) {
   const setHighlight = (index: number | null) => {
     if (index === highlighted) return
     highlighted = index
-    options.highlight(index, index === null ? null : (options.values()[index] ?? null))
+    const value = index === null ? null : (options.values()[index] ?? null)
+    options.highlight(index, value)
+    // Clearing on unhighlight lets the same message be announced again.
+    announce(value === null ? "" : `Tag ${value} selected. Press Backspace to delete it.`)
   }
   const clearDraft = () => {
     if (input.value === "") return
@@ -58,8 +70,10 @@ export function bindTagsInput(options: TagsInputOptions) {
     commit(next)
   }
   const remove = (index: number) => {
+    const value = options.values()[index]
     setHighlight(null)
     commit(options.values().filter((_, position) => position !== index))
+    if (value !== undefined) announce(`Tag ${value} deleted.`)
     input.focus()
   }
   const editInput = () =>
@@ -207,8 +221,8 @@ export function bindTagsInput(options: TagsInputOptions) {
     (event) => {
       if (event.target === editInput()) endEdit(!disabled(), false)
       if (event.relatedTarget instanceof Node && control.contains(event.relatedTarget)) return
+      // Keep the draft: leaving the field shouldn't throw away typed text (#347).
       setHighlight(null)
-      clearDraft()
     },
     listenerOptions,
   )

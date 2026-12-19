@@ -1,12 +1,25 @@
 import { reconcileKeyedNodes } from "@naos-ui/runtime/internal"
-import {
-  containerDriver,
-  fixedLayout,
-  measuredLayout,
-  syncSpacer,
-  type NaosVirtualDriver,
-  type NaosVirtualLayout,
-} from "@naos-ui/virtual"
+import type { NaosVirtualDriver, NaosVirtualLayout } from "@naos-ui/virtual"
+
+type NaosVirtualModule = typeof import("@naos-ui/virtual")
+
+// `@naos-ui/virtual` is only needed once a list sets `virtual`, so it loads on
+// demand and stays out of the element's own bundle (#455).
+let virtualModule: NaosVirtualModule | undefined
+let virtualModuleLoad: Promise<NaosVirtualModule> | undefined
+
+/** Loads (once) the virtual driver; exported so tests can warm it up. */
+export function loadVirtualModule(): Promise<NaosVirtualModule> {
+  virtualModuleLoad ??= import("@naos-ui/virtual").then(
+    (loaded) => (virtualModule = loaded),
+    (error: unknown) => {
+      // A failed chunk load can succeed later, so the next render tries again.
+      virtualModuleLoad = undefined
+      throw error
+    },
+  )
+  return virtualModuleLoad
+}
 
 export type NaosCollectionItem = {
   readonly value: string
@@ -38,6 +51,8 @@ export type DataOptionViewConfig = {
   readonly getOptionId: (value: string) => string
   readonly getState: (item: NaosCollectionItem) => DataOptionState
   readonly onNearEnd: (loadedCount: number) => void
+  /** Called once rows render after the virtual driver finished loading. */
+  readonly onVirtualReady?: () => void
 }
 
 type RowRecord = {
@@ -61,7 +76,10 @@ function virtualConfigKey(virtual: boolean | NaosPrimitiveVirtualOptions | undef
   return `fixed:${virtual.size ?? DEFAULT_ROW_SIZE}:${virtual.overscan ?? DEFAULT_OVERSCAN}`
 }
 
-function createVirtualLayout(virtual: true | NaosPrimitiveVirtualOptions): NaosVirtualLayout {
+function createVirtualLayout(
+  { fixedLayout, measuredLayout }: NaosVirtualModule,
+  virtual: true | NaosPrimitiveVirtualOptions,
+): NaosVirtualLayout {
   if (virtual === true) return fixedLayout(DEFAULT_ROW_SIZE)
   if (virtual.estimate !== undefined) return measuredLayout(virtual.estimate)
   return fixedLayout(virtual.size ?? DEFAULT_ROW_SIZE)
@@ -70,6 +88,11 @@ function createVirtualLayout(virtual: true | NaosPrimitiveVirtualOptions): NaosV
 function resolveOverscan(virtual: boolean | NaosPrimitiveVirtualOptions | undefined): number {
   if (!virtual || virtual === true) return DEFAULT_OVERSCAN
   return virtual.overscan ?? DEFAULT_OVERSCAN
+}
+
+function reportLoadError(error: unknown): void {
+  if (typeof reportError === "function") reportError(error)
+  else console.error(error)
 }
 
 function renderDefaultOptionContent(node: HTMLDivElement, item: NaosCollectionItem): void {
@@ -91,6 +114,7 @@ export function createDataOptionView({
   getOptionId,
   getState,
   onNearEnd,
+  onVirtualReady,
 }: DataOptionViewConfig) {
   const container = document.createElement("div")
   container.setAttribute("data-naos-data-list", "")
@@ -122,6 +146,8 @@ export function createDataOptionView({
   let spacerCount = 0
   let flushScheduled = false
   let lastNotifiedEndCount = -1
+  // A scroll request made while the virtual driver was still loading.
+  let pendingScrollIndex: number | undefined
 
   function mountDom(): void {
     if (mounted) return
@@ -131,6 +157,7 @@ export function createDataOptionView({
   }
 
   function unmountDom(): void {
+    pendingScrollIndex = undefined
     if (!mounted) return
     mounted = false
     destroyDriver()
@@ -157,24 +184,35 @@ export function createDataOptionView({
     spacerCount = 0
   }
 
-  function ensureDriver(): void {
-    const nextKey = virtualConfigKey(virtual)
-    if (nextKey === currentVirtualKey) return
-    destroyDriver()
-    currentVirtualKey = nextKey
+  /** `false` while the virtual driver this list asks for is still loading. */
+  function ensureDriver(): boolean {
     list.toggleAttribute("data-virtual", Boolean(virtual))
-    if (!virtual) return
+    const nextKey = virtualConfigKey(virtual)
+    if (nextKey === currentVirtualKey) return true
+    destroyDriver()
+    if (!virtual) return true
+    const loaded = virtualModule
+    if (!loaded) {
+      loadVirtualModule().then(() => {
+        if (destroyed || !mounted) return
+        renderNow()
+        onVirtualReady?.()
+      }, reportLoadError)
+      return false
+    }
+    currentVirtualKey = nextKey
 
-    const layout = createVirtualLayout(virtual)
+    const layout = createVirtualLayout(loaded, virtual)
     isMeasured = Boolean(layout.measured)
     driverAbort = new AbortController()
-    driver = containerDriver(container, {
+    driver = loaded.containerDriver(container, {
       layout,
       scroller: "parent",
       overscan: resolveOverscan(virtual),
       signal: driverAbort.signal,
       onRange: scheduleRender,
     })
+    return true
   }
 
   function applyRowState(record: RowRecord, item: NaosCollectionItem): void {
@@ -266,8 +304,9 @@ export function createDataOptionView({
     flushScheduled = false
     if (destroyed || !mounted) return
 
-    ensureDriver()
     syncStatus()
+    // Rows wait for the virtual driver, so a long list never renders in full.
+    if (!ensureDriver()) return
 
     const totalCount = items.length
     const nextRecords = new Map<string, RowRecord>()
@@ -283,7 +322,7 @@ export function createDataOptionView({
       for (const segment of segments) {
         if (segment.kind === "spacer") {
           const prev = spacers[nextSpacerCount]
-          const spacer = syncSpacer(container, prev, segment.size)
+          const spacer = virtualModule!.syncSpacer(container, prev, segment.size)
           spacers[nextSpacerCount] = spacer
           if (nextSpacerCount < prevSpacerCount && spacer === prev) {
             retainedSpacers += 1
@@ -344,6 +383,15 @@ export function createDataOptionView({
       reconcileKeyedNodes(container, nodes)
       order = undefined
     }
+
+    // A scroll requested while the driver loaded needs its length and
+    // spacers in place first, so it runs after this first render.
+    const pending = pendingScrollIndex
+    pendingScrollIndex = undefined
+    if (driver && pending !== undefined && pending < totalCount) {
+      driver.scrollToIndex(pending, { align: "nearest" })
+      renderNow()
+    }
   }
 
   function scheduleRender(): void {
@@ -401,6 +449,8 @@ export function createDataOptionView({
       if (driver) {
         driver.scrollToIndex(index, { align: "nearest" })
         renderNow()
+      } else if (virtual) {
+        pendingScrollIndex = index
       } else {
         const item = items[index]
         const node = item ? records.get(item.value)?.node : undefined

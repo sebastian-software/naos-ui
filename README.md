@@ -172,10 +172,18 @@ import "./counter.wc.tsx"
 ```
 
 Use the first packaged primitives when you want a compiled baseline UI surface.
+Import each element you use from its own subpath, so a page only ships those
+elements:
 
 ```ts
-import "@naos-ui/primitives"
+import "@naos-ui/primitives/button"
+import "@naos-ui/primitives/select"
+import "@naos-ui/primitives/select-item"
 ```
+
+The package entry, `import "@naos-ui/primitives"`, registers every element,
+which is about 185 kB min+gzip. Use it only when a page really needs all of
+them, such as a component gallery.
 
 The primitive package ships experimental actions, form controls, collections,
 overlays, and feedback elements; the form controls are form-associated Custom

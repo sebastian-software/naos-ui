@@ -14,6 +14,7 @@ import {
   setNativeDialogOpen,
   showNativeDialog,
   syncNativeDialogScrollLock,
+  watchNativeDialogDescription,
 } from "./internal/behavior/native-dialog.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
@@ -55,6 +56,7 @@ export function NaosDialog({
   const reporting = state(false)
   // Whether the pending close was already reported from `beforetoggle`.
   const closeReported = state(false)
+  const describedByBody = state(true)
   let dialog = null as HTMLDialogElement | null
   let trigger = null as HTMLButtonElement | null
 
@@ -76,6 +78,8 @@ export function NaosDialog({
         )
       },
     })
+    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
+    if (body) watchNativeDialogDescription(body, (described) => describedByBody.set(described))
     const element = host().root.querySelector("dialog")
     if (expanded() || element?.open) showNativeDialog(element, alert || modal)
     syncNativeDialogScrollLock(host().element, element)
@@ -91,6 +95,15 @@ export function NaosDialog({
         open: expanded(),
       })}
       {...getNaosPresenceMotionAttributes()}
+      // A non-modal dialog gets no native Escape handling. The root also
+      // hears Escape from the trigger, which keeps focus after show() (#347).
+      onKeyDown={(event) => {
+        const key = event as KeyboardEvent
+        if (key.key !== "Escape" || key.defaultPrevented || key.isComposing) return
+        if (!dialog?.open || dialog.matches(":modal")) return
+        key.preventDefault()
+        dialog.requestClose()
+      }}
     >
       <button
         ref={trigger}
@@ -110,7 +123,7 @@ export function NaosDialog({
         role={alert ? "alertdialog" : undefined}
         aria-modal={alert || modal ? "true" : undefined}
         aria-labelledby="title"
-        aria-describedby="description"
+        aria-describedby={describedByBody() ? "description" : undefined}
         {...getNaosOverlayStateAttributes({
           kind: "dialog",
           modal: alert || modal,

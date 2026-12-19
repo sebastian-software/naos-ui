@@ -232,7 +232,7 @@ export function createKernel(
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
 
-  return {
+  const kernel: Kernel = {
     element,
     spec,
     root,
@@ -256,6 +256,27 @@ export function createKernel(
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
+  }
+  applyPendingAttrRemovals(kernel)
+  return kernel
+}
+
+/**
+ * Attributes a generated parent removed from a child before it upgraded.
+ * Removing an absent attribute leaves no trace for the upgrade to see, so the
+ * new kernel applies them itself (#287).
+ */
+const pendingAttrRemovals = new WeakMap<Element, Set<string>>()
+
+function applyPendingAttrRemovals(kernel: Kernel): void {
+  const names = pendingAttrRemovals.get(kernel.element)
+  if (!names) return
+  pendingAttrRemovals.delete(kernel.element)
+  for (const name of names) {
+    const definition = kernel.spec.attrs?.[name]
+    // An attribute set since then wins, through its upgrade reaction.
+    if (!definition || kernel.element.getAttribute(name) !== null) continue
+    kernel.props[definition.prop] = definition.parse(null)
   }
 }
 
@@ -394,6 +415,19 @@ export function attrChanged(
     return
   }
 
+  applyAttr(kernel, name, newValue)
+}
+
+/**
+ * Writes the prop behind an observed attribute from its attribute value, or
+ * restores the prop's declared default.
+ */
+function applyAttr(
+  kernel: Kernel,
+  name: string,
+  value: string | null,
+  restoreDefault = false,
+): void {
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
@@ -403,7 +437,9 @@ export function attrChanged(
       (prop) => kernel.spec.props![prop]!.attribute !== name,
     )
   }
-  const nextValue = definition.parse(newValue)
+  const nextValue = restoreDefault
+    ? freshDefault(kernel.spec.defaults?.[definition.prop])
+    : definition.parse(value)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
   markDirty(kernel, definition.prop)
@@ -430,6 +466,12 @@ function flushPropChange(kernel: Kernel): void {
  * `setAttr()` semantics. An upgraded Naos child skips an unchanged value;
  * inside an update pass the child flushes once after the pass instead of once
  * per written attribute. Other elements get a plain attribute write.
+ *
+ * A removed attribute writes a Naos child's prop directly, since removing an
+ * attribute the child never had fires no reaction (#287). `false` sets what
+ * the absent attribute parses to, so it turns off a boolean prop that defaults
+ * to `true`. `null` and `undefined` restore the declared default, like leaving
+ * the attribute out of the markup and like a JS default parameter.
  */
 export function setChildAttr(
   element: Element,
@@ -438,21 +480,96 @@ export function setChildAttr(
   removeFalse = true,
 ): void {
   const next = value == null || (removeFalse && value === false) ? null : String(value)
-  const isKernelElement = (element as KernelElement)[K] !== undefined
+  const restoresDefault = value == null
+  const kernel = (element as KernelElement)[K]
+  if (kernel === undefined) {
+    // A child that upgrades later applies a `false` when it does; it starts
+    // from its defaults anyway.
+    const pending = pendingAttrRemovals.get(element)
+    if (next !== null || restoresDefault) pending?.delete(name)
+    else if (pending) pending.add(name)
+    else pendingAttrRemovals.set(element, new Set([name]))
+  }
   // An observed attribute write with an unchanged value is a no-op for a Naos child.
-  if (isKernelElement && element.getAttribute(name) === next) return
+  const unchanged = kernel !== undefined && element.getAttribute(name) === next
+  if (unchanged && next !== null) return
   const previous = deferredFlushElement
-  if (isKernelElement && updatePassDepth > 0) deferredFlushElement = element
+  if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
-    if (next === null) element.removeAttribute(name)
-    else element.setAttribute(name, next)
+    if (next !== null) element.setAttribute(name, next)
+    // An attribute without a prop, such as a form model's `checked`, keeps
+    // its own reaction.
+    else if (kernel?.spec.attrs?.[name] === undefined) {
+      if (!unchanged) element.removeAttribute(name)
+    } else {
+      // The removal's reaction would parse the absent attribute, so the prop
+      // is written here instead.
+      if (!unchanged) removeAttributeQuietly(kernel, name)
+      applyAttr(kernel, name, null, restoresDefault)
+    }
   } finally {
     deferredFlushElement = previous
   }
 }
 
-/** Assigns a property of a compiler-known child component, batching its flush like `setChildAttr()`. */
-export function setChildProp(element: Element, name: string, value: unknown): void {
+/** Drops an earlier pre-upgrade write that the upgrade would otherwise adopt. */
+function deleteOwnDataProperty(element: Element, name: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(element, name)
+  if (descriptor && "value" in descriptor && descriptor.configurable) {
+    delete (element as unknown as Record<string, unknown>)[name]
+  }
+}
+
+/** A custom element that has not upgraded yet, registered or not. */
+function isPendingCustomElement(element: Element): boolean {
+  // The element's own registry: a scoped one, or its window's in an iframe.
+  const registry =
+    (element as Element & { customElementRegistry?: CustomElementRegistry | null })
+      .customElementRegistry ??
+    element.ownerDocument?.defaultView?.customElements ??
+    globalThis.customElements
+  if (!registry || !element.localName.includes("-")) return false
+  const definition = registry.get(element.localName)
+  return definition === undefined || !(element instanceof definition)
+}
+
+function removeAttributeQuietly(kernel: Kernel, name: string): void {
+  const previous = reflectingElement
+  reflectingElement = kernel.element
+  try {
+    kernel.element.removeAttribute(name)
+  } finally {
+    reflectingElement = previous
+  }
+}
+
+/**
+ * Assigns a property of a compiler-known child component, batching its flush
+ * like `setChildAttr()`. `null` and `undefined` leave a Naos prop to the
+ * attribute write, which restores its declared default, and leave an element
+ * that has not upgraded yet at its defaults. Other properties get
+ * `emptyValue` for them.
+ */
+export function setChildProp(
+  element: Element,
+  name: string,
+  value: unknown,
+  emptyValue?: unknown,
+): void {
+  if (value == null) {
+    const kernel = (element as KernelElement)[K]
+    if (kernel) {
+      if (kernel.spec.attrs?.[name] !== undefined) {
+        // The first connect adopts a pre-upgrade write over the default.
+        if (!kernel.mounted) deleteOwnDataProperty(element, name)
+        return
+      }
+    } else if (isPendingCustomElement(element)) {
+      deleteOwnDataProperty(element, name)
+      return
+    }
+    value = emptyValue
+  }
   const previous = deferredFlushElement
   if (updatePassDepth > 0 && (element as KernelElement)[K] !== undefined) {
     deferredFlushElement = element

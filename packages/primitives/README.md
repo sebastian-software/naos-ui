@@ -7,16 +7,25 @@ Elements for distribution.
 **Stability: experimental.** Pre-1.0 and under active design; component APIs
 may change in any release.
 
-```ts
-import "@naos-ui/primitives"
-```
-
-Or import individual elements:
+Import each element you use from its own subpath. Each module registers its
+tag, so a page only ships the elements it imports:
 
 ```ts
 import "@naos-ui/primitives/button"
 import "@naos-ui/primitives/toggle"
 ```
+
+The package entry registers every element at once, which is about 185 kB
+min+gzip against about 4 kB for `button` alone. Use it only when a page really
+needs all of them, such as a component gallery:
+
+```ts
+import "@naos-ui/primitives"
+```
+
+`naos-select`, `naos-combobox` and `naos-listbox` load `@naos-ui/virtual`
+on demand, the first time a list sets `virtual`. `pnpm check-primitives-size`
+keeps these numbers in budget.
 
 ## First Components
 
@@ -178,7 +187,8 @@ with `{ value, checked }`. Radio items with the same `name` within one menu are
 exclusive (unnamed radios form one group). Initially, the first checked radio in a
 group wins; a newly checked, inserted, or regrouped radio wins over its peers.
 Reactivating the selected radio has no effect or event.
-Disabled items cannot be activated. For example:
+Disabled items cannot be activated. An item without a `value` uses its `label`,
+or else its text, as the value. For example:
 
 ```html
 <naos-menu label="Preferences">
@@ -188,3 +198,12 @@ Disabled items cannot be activated. For example:
   <naos-menu-item value="reset">Reset</naos-menu-item>
 </naos-menu>
 ```
+
+## Toasts
+
+There is one toaster per page. Every `naos-toast` adds to it, and every
+`naos-toast-root` shows all of its toasts, so a page should have a single
+`naos-toast-root`. The root shows up to four toasts at a time.
+`naos-status-change` reports `visible` when a toast is shown, `queued` when
+newer toasts push it out of view while it is still waiting, and `dismissing`
+then `unmounted` once it is gone.

@@ -1,5 +1,6 @@
 import { tabs } from "@ui-sdk/core/tabs"
 import { primitiveId } from "../ui-sdk/id.js"
+import { touchesItems } from "./item-mutations.js"
 
 export type NaosTabsController = ReturnType<typeof tabs>
 
@@ -48,7 +49,9 @@ export function syncNaosTabsItems({
   }
   for (const panel of panels) syncTabPanel({ api, panel })
 
-  const observer = new MutationObserver(() => onRequestUpdate())
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, `${tabSelector}, ${panelSelector}`)) onRequestUpdate()
+  })
   observer.observe(host, {
     // `id` too: an author id set later must update the IDREFs (#303).
     attributeFilter: ["disabled", "id", "value"],

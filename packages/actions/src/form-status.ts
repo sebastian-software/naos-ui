@@ -1,3 +1,4 @@
+/** Pending status of an enhanced form. */
 export type NaosFormStatus = {
   readonly pending: boolean
 }

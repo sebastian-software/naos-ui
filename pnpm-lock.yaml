@@ -519,6 +519,9 @@ importers:
 
   packages/virtual:
     devDependencies:
+      '@playwright/test':
+        specifier: ^1.60.0
+        version: 1.65.1
       '@types/node':
         specifier: ^25.0.0
         version: 25.9.9

@@ -2,21 +2,25 @@ import { registerFormStatus } from "./form-status.js"
 
 export { bindFormStatus, getFormStatus, type NaosFormStatus } from "./form-status.js"
 
+/** Third reducer argument. `signal` aborts on `reset()` or `dispose()`. */
 export type NaosActionContext = {
   readonly signal: AbortSignal
 }
 
+/** Computes the next state from the previous state and a submitted payload. */
 export type NaosActionReducer<State, Payload> = (
   previousState: State,
   payload: Payload,
   context: NaosActionContext,
 ) => State | Promise<State>
 
+/** Options for {@link action} and {@link formAction}. */
 export type NaosActionOptions<State> = {
   /** Called after every settled submission with the resulting state or error. */
   onSettled?(result: { readonly error?: unknown; readonly state: State }): void
 }
 
+/** Action state delivered to {@link bindAction} listeners. */
 export type NaosActionSnapshot<State> = {
   readonly data: State
   readonly error: unknown
@@ -24,6 +28,7 @@ export type NaosActionSnapshot<State> = {
   readonly state: State
 }
 
+/** Handle returned by {@link action}. */
 export type NaosAction<State, Payload = void> = {
   /** Latest committed state (initial state until a submission succeeds). */
   state(): State
@@ -48,6 +53,7 @@ export type NaosAction<State, Payload = void> = {
   dispose(): void
 }
 
+/** Handle returned by {@link formAction}: an action that takes `FormData` and can enhance a form. */
 export type NaosFormAction<State> = NaosAction<State, FormData> & {
   /**
    * Enhances a native form: submissions that pass native constraint
@@ -221,6 +227,17 @@ function reportCallbackError(error: unknown): void {
   })
 }
 
+/**
+ * Create an action: a reducer that runs submissions one at a time, with
+ * pending and error state and abort on reset.
+ *
+ * @example
+ * ```ts
+ * const counter = action(async (count: number, step: number) => count + step, 0)
+ * await counter.submit(2)
+ * counter.state() // 2
+ * ```
+ */
 export function action<State, Payload = void>(
   reducer: NaosActionReducer<State, Payload>,
   initialState: State,
@@ -239,6 +256,17 @@ export function action<State, Payload = void>(
   }
 }
 
+/**
+ * Create an action whose payload is `FormData`. `enhance(form)` routes the
+ * form's valid submissions through it and exposes its pending status to
+ * {@link getFormStatus} and {@link bindFormStatus}.
+ *
+ * @example
+ * ```ts
+ * const save = formAction(async (_state, formData: FormData) => saveProfile(formData), null)
+ * const cleanup = save.enhance(form)
+ * ```
+ */
 export function formAction<State>(
   reducer: NaosActionReducer<State, FormData>,
   initialState: State,
@@ -331,6 +359,7 @@ export function isNaosFormAction(value: unknown): value is NaosFormAction<unknow
   )
 }
 
+/** Listener passed to {@link bindAction}. */
 export type NaosActionBinding<State> = (snapshot: NaosActionSnapshot<State>) => void
 
 /**

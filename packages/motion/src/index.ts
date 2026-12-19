@@ -1,12 +1,19 @@
+/** `true` skips motion, `false` always animates, `"media"` (default) follows `prefers-reduced-motion`. */
 export type NaosReducedMotionPreference = boolean | "media"
 
+/** Options for {@link waitForAnimations}. */
 export type NaosAnimationWaitOptions = {
+  /** Resolve at once when motion is reduced. Defaults to `"media"`. */
   reducedMotion?: NaosReducedMotionPreference
+  /** Resolve early when the signal aborts. */
   signal?: AbortSignal | null
+  /** Include animations of descendants. Defaults to `true`. */
   subtree?: boolean
+  /** Resolve after this many milliseconds at the latest, or never with `false`. Defaults to 4000. */
   timeout?: false | number
 }
 
+/** Physical spring parameters. Missing or invalid values fall back to the defaults. */
 export type NaosSpringOptions = {
   damping?: number
   initialVelocity?: number
@@ -18,21 +25,26 @@ export type NaosSpringOptions = {
   stiffness?: number
 }
 
+/** Name of a spring preset in {@link motionTokens}: `"gentle"`, `"smooth"` or `"snappy"`. */
 export type NaosSpringPreset = keyof typeof motionTokens.springs
 
+/** Spring as CSS timing: `duration` in milliseconds and a `linear(…)` `easing`. */
 export type NaosSpringTiming = {
   duration: number
   easing: string
 }
 
+/** Which `--naos-<kind>-motion-*` custom properties a motion token sets. */
 export type NaosMotionTokenKind = "layout" | "presence" | "transition"
 
+/** Options for the spring motion token helpers. `kind` defaults to `"transition"`. */
 export type NaosSpringMotionTokenOptions = {
   kind?: NaosMotionTokenKind
   preset?: NaosSpringPreset
   options?: NaosSpringOptions
 }
 
+/** A spring motion token: timing plus its class name and CSS rule. */
 export type NaosSpringMotionToken = NaosSpringTiming & {
   className: string
   css: string
@@ -41,6 +53,7 @@ export type NaosSpringMotionToken = NaosSpringTiming & {
 /** The part of a rect FLIP compares: any `DOMRectReadOnly` fits. */
 export type NaosFlipRect = Pick<DOMRectReadOnly, "left" | "top">
 
+/** Options for {@link flipMovedElements}. */
 export type NaosFlipOptions = {
   duration?: number
   easing?: string
@@ -55,12 +68,18 @@ export type NaosFlipOptions = {
   reducedMotion?: NaosReducedMotionPreference
 }
 
+/** Enter animation for children {@link autoLayout} sees added. */
 export type NaosAutoLayoutEnterPreset = "fade" | "fade-scale"
 
+/** Options for {@link autoLayout}. */
 export type NaosAutoLayoutOptions = {
+  /** Animate added children in. Off by default. */
   enter?: NaosAutoLayoutEnterPreset | false
+  /** Spring for layout moves. Defaults to `"snappy"`. */
   layout?: NaosSpringPreset | NaosSpringOptions
+  /** Skip animation when motion is reduced. Defaults to `"media"`. */
   reducedMotion?: NaosReducedMotionPreference
+  /** Dispose the controller when the signal aborts. */
   signal?: AbortSignal | null
 }
 
@@ -75,6 +94,7 @@ const warnedSpringOptions = new Set<string>()
 // can cancel it before measuring instead of baking its transform in.
 const runningFlipAnimations = new WeakMap<Element, Animation>()
 
+/** Built-in spring presets. */
 export const motionTokens = {
   springs: {
     gentle: {
@@ -98,6 +118,12 @@ export const motionTokens = {
   },
 } as const
 
+/**
+ * Whether the user asks for reduced motion. Returns `false` where
+ * `matchMedia` is unavailable.
+ *
+ * @param query - Media query to test. Defaults to `(prefers-reduced-motion: reduce)`.
+ */
 export function prefersReducedMotion(query = REDUCED_MOTION_QUERY) {
   if (typeof globalThis.matchMedia !== "function") return false
   try {
@@ -107,6 +133,11 @@ export function prefersReducedMotion(query = REDUCED_MOTION_QUERY) {
   }
 }
 
+/**
+ * Resolve once the element's pending Web Animations finish. Infinite
+ * animations are ignored. Resolves at once for a missing element or reduced
+ * motion, and after `timeout` milliseconds at the latest.
+ */
 export function waitForAnimations(
   element: Element | null | undefined,
   options: NaosAnimationWaitOptions = {},
@@ -150,6 +181,16 @@ export function waitForAnimations(
   })
 }
 
+/**
+ * Resolve a spring preset or options into a CSS duration and `linear(…)`
+ * easing. Invalid options fall back to the defaults with a console warning.
+ *
+ * @example
+ * ```ts
+ * const { duration, easing } = spring("snappy")
+ * element.animate(keyframes, { duration, easing })
+ * ```
+ */
 export function spring(options: NaosSpringOptions | NaosSpringPreset = "smooth"): NaosSpringTiming {
   if (typeof options === "string" && Object.hasOwn(motionTokens.springs, options)) {
     let timing = springPresetTimings.get(options)
@@ -193,10 +234,15 @@ function computeSpringTiming(resolved: RequiredSpringOptions): NaosSpringTiming 
   }
 }
 
+/** Return only the `linear(…)` easing of {@link spring}. */
 export function springEasing(options: NaosSpringOptions | NaosSpringPreset = "smooth") {
   return spring(options).easing
 }
 
+/**
+ * Generate a deterministic class name and CSS rule that set
+ * `--naos-<kind>-motion-duration` and `--naos-<kind>-motion-easing` for a spring.
+ */
 export function springMotionToken(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
 ): NaosSpringMotionToken {
@@ -216,6 +262,7 @@ export function springMotionToken(
   }
 }
 
+/** Return only the class name of {@link springMotionToken}. */
 export function springMotionTokenClassName(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
 ) {
@@ -228,6 +275,7 @@ export function springMotionTokenClassName(
   return `naos-motion-${token.kind}-spring-${hashMotionTokenSignature(JSON.stringify(normalized))}`
 }
 
+/** Return only the CSS rule of {@link springMotionToken}. */
 export function springMotionTokenCss(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
 ) {
@@ -340,6 +388,12 @@ function isRunning(animation: Animation | undefined) {
  * scrolling the page or the container between two mutations doesn't count as
  * movement. Running layout animations are canceled before each new pass and
  * on disposal so measurements always see untransformed layout positions.
+ *
+ * @returns A function that disconnects the observer and cancels running animations.
+ * @example
+ * ```ts
+ * const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
+ * ```
  */
 export function autoLayout(container: Element, options: NaosAutoLayoutOptions = {}): () => void {
   if (typeof MutationObserver !== "function") return () => undefined

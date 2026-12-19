@@ -1,5 +1,7 @@
+/** How a navigation started: initial `load`, `push`, `replace`, back/forward `traverse`, or a form `action`. */
 export type NaosNavigationType = "action" | "load" | "push" | "replace" | "traverse"
 
+/** One navigation attempt. Its `signal` aborts when a newer navigation supersedes it. */
 export type NaosNavigation = {
   readonly id: number
   readonly url: URL
@@ -8,6 +10,10 @@ export type NaosNavigation = {
   readonly signal: AbortSignal
 }
 
+/**
+ * A route matched against a URL, with typed params, search params and the
+ * loader and action results. Mounted route elements receive it as `naosRoute`.
+ */
 export type NaosRouteMatch<Route extends NaosRoute = NaosRoute> = {
   readonly actionData?: unknown
   readonly data?: unknown
@@ -18,6 +24,7 @@ export type NaosRouteMatch<Route extends NaosRoute = NaosRoute> = {
   readonly navigation: NaosNavigation
 }
 
+/** Arguments passed to a route `loader`. */
 export type NaosLoaderArgs<Route extends NaosRoute = NaosRoute> = {
   readonly navigation: NaosNavigation
   readonly params: NaosRouteParams<Route["path"]>
@@ -27,6 +34,7 @@ export type NaosLoaderArgs<Route extends NaosRoute = NaosRoute> = {
   readonly url: URL
 }
 
+/** The form submission handed to a route `action`. */
 export type NaosActionSubmission = {
   readonly form: HTMLFormElement | null
   readonly formData: FormData
@@ -34,6 +42,7 @@ export type NaosActionSubmission = {
   readonly submitter: HTMLElement | null
 }
 
+/** Arguments passed to a route `action`: the loader arguments plus the submission. */
 export type NaosActionArgs<Route extends NaosRoute = NaosRoute> = NaosLoaderArgs<Route> &
   NaosActionSubmission
 
@@ -43,32 +52,39 @@ export type NaosActionArgs<Route extends NaosRoute = NaosRoute> = NaosLoaderArgs
  */
 export type NaosNavigationAbortReason = "blocked" | "not-found" | "superseded"
 
+/** Redirect result created by {@link redirect}. */
 export type NaosRedirect = {
   readonly replace?: boolean
   readonly to: string | URL
 }
 
+/** Element to focus after a route commit: a selector, or a function of the match. */
 export type NaosFocusTarget = string | ((match: NaosRouteMatch) => Element | null | undefined)
 
+/** Options for `focusRestoration`. */
 export type NaosFocusRestorationOptions = {
   readonly target?: NaosFocusTarget
 }
 
+/** Arguments of `scrollRestoration.getKey`. */
 export type NaosScrollKeyArgs = {
   readonly navigation: NaosNavigation | null
   readonly state: unknown
   readonly url: URL
 }
 
+/** A recorded scroll position. */
 export type NaosScrollPosition = {
   readonly x: number
   readonly y: number
 }
 
+/** Options for `scrollRestoration`. `getKey` decides which entries share a position. */
 export type NaosScrollRestorationOptions = {
   readonly getKey?: (args: NaosScrollKeyArgs) => string
 }
 
+/** Document title and head metadata a route applies when it commits. */
 export type NaosRouteMeta = {
   readonly canonical?: string
   readonly description?: string
@@ -77,6 +93,7 @@ export type NaosRouteMeta = {
   readonly title?: string
 }
 
+/** Fields shared by every route record. */
 export type NaosRouteBase<Path extends string = string> = {
   readonly path: Path
   /**
@@ -88,9 +105,13 @@ export type NaosRouteBase<Path extends string = string> = {
   // Callbacks receiving typed params use method syntax on purpose: methods are
   // compared bivariantly, so a route with a literal path (and therefore
   // narrower params) stays assignable to the base NaosRoute type.
+  /** Handle a `data-naos-action` form or `router.submit()`. Return {@link redirect} to redirect. */
   action?(args: NaosActionArgs<NaosRoute<Path>>): Promise<unknown> | unknown
+  /** Load data for the route. The result is `naosRoute.data`. Abort work on `navigation.signal`. */
   loader?(args: NaosLoaderArgs<NaosRoute<Path>>): Promise<unknown> | unknown
+  /** Load the route's module, usually `() => import("./route.js")`. */
   load?(navigation: NaosNavigation): Promise<unknown> | unknown
+  /** Where focus goes after this route commits. */
   readonly focusTarget?: NaosFocusTarget
   /**
    * Explicit child outlet resolver. When absent, the router looks for
@@ -98,38 +119,52 @@ export type NaosRouteBase<Path extends string = string> = {
    * open shadow root.
    */
   outlet?(element: HTMLElement, match: NaosRouteMatch<NaosRoute<Path>>): Element | null | undefined
+  /** Properties to assign to the route element. */
   props?(match: NaosRouteMatch<NaosRoute<Path>>): Record<string, unknown>
+  /** Attributes to set on the route element. `null` removes one. */
   attrs?(match: NaosRouteMatch<NaosRoute<Path>>): Record<string, string | null>
+  /** Guard: `true` allows, `false` blocks, a URL or path redirects. */
   canEnter?(
     match: NaosRouteMatch<NaosRoute<Path>>,
   ): boolean | string | URL | Promise<boolean | string | URL>
+  /** Head metadata for this route. */
   readonly meta?: NaosRouteMeta | ((match: NaosRouteMatch) => NaosRouteMeta)
+  /** Document title for this route. */
   readonly title?: string | ((match: NaosRouteMatch) => string)
 }
 
+/** Route that mounts a custom element by tag name. */
 export type NaosTagRoute<Path extends string = string> = NaosRouteBase<Path> & {
   readonly tag: string
   readonly createElement?: never
 }
 
+/** Route that mounts the element its `createElement` returns. */
 export type NaosCreateElementRoute<Path extends string = string> = NaosRouteBase<Path> & {
   readonly tag?: never
   createElement(match: NaosRouteMatch<NaosRoute<Path>>): HTMLElement
 }
 
+/** A route record: a {@link NaosTagRoute} or a {@link NaosCreateElementRoute}. */
 export type NaosRoute<Path extends string = string> =
   NaosTagRoute<Path> | NaosCreateElementRoute<Path>
 
+/** A `notFound` or `error` route. Its `path` is optional. */
 export type NaosFallbackRoute =
   | (Omit<NaosTagRoute, "path"> & { readonly path?: string })
   | (Omit<NaosCreateElementRoute, "path"> & { readonly path?: string })
 
+/** Search and hash parts for `router.href()`. */
 export type NaosHrefOptions = {
   readonly hash?: string
   readonly search?:
     URLSearchParams | Record<string, string | number | boolean | null | undefined> | string
 }
 
+/**
+ * Per-navigation options. `focus` and `scroll` default to `true` (when the
+ * router-wide restoration is on); `viewTransition` defaults to `false`.
+ */
 export type NaosNavigateOptions = {
   readonly focus?: boolean
   readonly replace?: boolean
@@ -137,6 +172,7 @@ export type NaosNavigateOptions = {
   readonly viewTransition?: boolean
 }
 
+/** Options for `router.submit()`. A `GET` submission navigates with the form data as search params. */
 export type NaosSubmitOptions = {
   readonly focus?: boolean
   readonly form?: HTMLFormElement | null
@@ -151,11 +187,13 @@ export type NaosSubmitOptions = {
   readonly viewTransition?: boolean
 }
 
+/** Resource cache that can be serialized into and restored from an app snapshot. */
 export type NaosSnapshotCache = {
   dehydrate(): ReadonlyArray<readonly [string, unknown]>
   hydrate(entries: ReadonlyArray<readonly [string, unknown]>): void
 }
 
+/** Server-rendered route state produced by {@link renderApp}. */
 export type NaosAppSnapshot = {
   readonly version: 1
   readonly url: string
@@ -166,17 +204,28 @@ export type NaosAppSnapshot = {
   readonly resources: ReadonlyArray<readonly [string, unknown]>
 }
 
+/** Why the client router discarded a snapshot and loaded the route itself. */
 export type NaosSnapshotMismatchReason = "invalid" | "stale" | "url" | "route" | "shell" | "cache"
 
+/** Options for {@link createRouter}. Only `outlet` and `routes` are required. */
 export type NaosRouterOptions<Routes extends readonly NaosRoute[]> = {
+  /** Snapshot from {@link renderApp}, to reuse the server-rendered route on start. */
   readonly snapshot?: unknown
+  /** Cache to hydrate from the snapshot's resources. */
   readonly snapshotCache?: NaosSnapshotCache
+  /** Called when the snapshot can't be used. */
   readonly onSnapshotMismatch?: (reason: NaosSnapshotMismatchReason) => void
+  /** Path prefix the app is mounted under. Defaults to `"/"`. */
   readonly basePath?: string
+  /** Move focus after route commits. Defaults to `true`. */
   readonly focusRestoration?: boolean | NaosFocusRestorationOptions
+  /** Where links and action forms are intercepted. Defaults to `document`. */
   readonly linkRoot?: ParentNode & EventTarget
+  /** Route mounted when nothing matches. */
   readonly notFound?: NaosFallbackRoute
+  /** Route mounted when a navigation fails. */
   readonly error?: NaosFallbackRoute
+  /** Element the matched route element mounts into. */
   readonly outlet: Element
   /**
    * Milliseconds a prefetched loader result stays reusable by the next
@@ -184,15 +233,19 @@ export type NaosRouterOptions<Routes extends readonly NaosRoute[]> = {
    * `prefetch()` only warms route modules. Defaults to 30 seconds.
    */
   readonly prefetchTtl?: number
+  /** Route table, usually from {@link defineRoutes}. */
   readonly routes: Routes
+  /** Restore scroll positions on back/forward and scroll to top or hash otherwise. Defaults to `true`. */
   readonly scrollRestoration?: boolean | NaosScrollRestorationOptions
 }
 
+/** The view transition in progress, from `router.activeViewTransition`. */
 export type NaosViewTransitionState = {
   readonly navigation: NaosNavigation
   readonly url: URL
 }
 
+/** `detail` types of the events the router dispatches on itself and on the outlet. */
 export type NaosRouterEventMap<Routes extends readonly NaosRoute[]> = {
   "naos:actioncommit": {
     readonly data: unknown
@@ -238,6 +291,7 @@ export type NaosRouterEventMap<Routes extends readonly NaosRoute[]> = {
   }
 }
 
+/** Name of a router event. */
 export type NaosRouterEventName = keyof NaosRouterEventMap<readonly NaosRoute[]>
 
 type InternalRouterOptions<Routes extends readonly NaosRoute[]> = NaosRouterOptions<Routes> & {
@@ -286,6 +340,7 @@ type OptionalPathParamName<Spec extends string> = Spec extends `${infer Name}?`
     ? Name
     : never
 
+/** Params parsed from a path template: `:name` is required, `:name?` and `:name*` are optional. */
 export type NaosRouteParams<Path extends string> = string extends Path
   ? Readonly<Record<string, string>>
   : Readonly<
@@ -388,18 +443,53 @@ type PrefetchEntry = {
 // and match callbacks get typed params contextually. Elements widen to
 // NaosRoute<Path> in the return type; code that needs the tag/createElement
 // subtype after defineRoutes narrows via "tag" in route.
+/**
+ * Declare a route table. Returns `routes` unchanged, but infers each path
+ * literal so loaders, actions and match callbacks get typed params.
+ *
+ * @example
+ * ```ts
+ * const routes = defineRoutes([
+ *   { path: "/", tag: "app-home" },
+ *   {
+ *     path: "/products/:id",
+ *     tag: "app-product",
+ *     load: () => import("./routes/app-product.js"),
+ *     loader: ({ params, navigation }) =>
+ *       fetch(`/api/products/${params.id}`, { signal: navigation.signal }).then((r) => r.json()),
+ *   },
+ * ])
+ * ```
+ */
 export function defineRoutes<const Paths extends readonly string[]>(routes: {
   readonly [Index in keyof Paths]: NaosRoute<Paths[Index]>
 }): { readonly [Index in keyof Paths]: NaosRoute<Paths[Index]> } {
   return routes
 }
 
+/**
+ * Create a router that mounts route elements into `options.outlet`. Call
+ * `start()` to intercept links and forms and render the current URL.
+ *
+ * @example
+ * ```ts
+ * const router = createRouter({ outlet: document.querySelector("main")!, routes })
+ * router.start()
+ * ```
+ */
 export function createRouter<const Routes extends readonly NaosRoute[]>(
   options: NaosRouterOptions<Routes>,
 ): NaosRouter<Routes> {
   return new NaosRouter(options)
 }
 
+/**
+ * Create a redirect result for a route `action`. Other action results,
+ * including objects with a `to` field, become `actionData`.
+ *
+ * @param to - Target path or URL. Root-relative paths are inside `basePath`.
+ * @param options - `replace: true` replaces the current history entry.
+ */
 export function redirect(
   to: string | URL,
   options: { readonly replace?: boolean } = {},
@@ -409,11 +499,18 @@ export function redirect(
   return Object.assign({ replace: options.replace, to }, { [REDIRECT_BRAND]: true })
 }
 
+/**
+ * Router instance returned by {@link createRouter}. It is an `EventTarget`
+ * that dispatches the events in {@link NaosRouterEventMap}.
+ */
 export class NaosRouter<
   Routes extends readonly NaosRoute[] = readonly NaosRoute[],
 > extends EventTarget {
+  /** Normalized base path, `"/"` when the app is at the root. */
   readonly basePath: string
+  /** Element the route elements mount into. */
   readonly outlet: Element
+  /** The route table. */
   readonly routes: Routes
 
   #activeController: AbortController | null = null
@@ -487,14 +584,17 @@ export class NaosRouter<
     this.#matchers = compileRouteMatchers(options.routes)
   }
 
+  /** Match of the committed route, or `null` before the first commit. */
   get currentMatch(): NaosRouteMatch<Routes[number]> | null {
     return this.#currentMatch
   }
 
+  /** The view transition in progress, or `null`. */
   get activeViewTransition(): NaosViewTransitionState | null {
     return this.#activeViewTransition
   }
 
+  /** Start intercepting links, forms and history changes, and render the current URL. */
   start(): void {
     if (this.#started) return
     this.#started = true
@@ -516,6 +616,7 @@ export class NaosRouter<
     }).catch(this.#reportDetachedFailure)
   }
 
+  /** Remove the router's listeners and abort pending navigations and prefetches. Mounted elements stay. */
   stop(): void {
     if (!this.#started) return
     this.#started = false
@@ -541,6 +642,7 @@ export class NaosRouter<
     this.#navigationId += 1
   }
 
+  /** Build an href inside `basePath` from a route path template and its params. */
   href<Path extends RoutePath<Routes>>(
     path: Path,
     params?: NaosPathParams<Path>,
@@ -551,6 +653,7 @@ export class NaosRouter<
     return appendUrlParts(pathname, options)
   }
 
+  /** Match a URL against the route table without navigating. */
   match(to: string | URL): NaosRouteMatch<Routes[number]> | null {
     const url = this.#resolveUrl(to)
     const matched = this.#findRoute(url)
@@ -564,6 +667,10 @@ export class NaosRouter<
     }
   }
 
+  /**
+   * Navigate to `to`. Resolves to the committed match, or `null` when the
+   * navigation didn't commit (superseded, blocked or not found).
+   */
   navigate(
     to: string | URL,
     options: NaosNavigateOptions = {},
@@ -586,6 +693,7 @@ export class NaosRouter<
     })
   }
 
+  /** Navigate to `to`, replacing the current history entry. */
   replace(
     to: string | URL,
     options: Omit<NaosNavigateOptions, "replace"> = {},
@@ -593,20 +701,27 @@ export class NaosRouter<
     return this.navigate(to, { ...options, replace: true })
   }
 
+  /** Go back one history entry. */
   back(): void {
     this.#platform.history.back()
   }
 
+  /** Go forward one history entry. */
   forward(): void {
     this.#platform.history.forward()
   }
 
+  /** Navigate to the current URL again, re-running guards and loaders. */
   reload(
     options: Omit<NaosNavigateOptions, "replace"> = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
     return this.replace(this.#currentUrl(), options)
   }
 
+  /**
+   * Warm the route module and loader data for `to` without committing UI.
+   * Loader results are reused for `prefetchTtl` milliseconds.
+   */
   async prefetch(to: string | URL): Promise<void> {
     const url = this.#resolveUrl(to)
     const matched = this.#findRoute(url)
@@ -711,6 +826,11 @@ export class NaosRouter<
     }
   }
 
+  /**
+   * Submit form data to the route at `to`, like a `data-naos-action` form.
+   * `GET` navigates with the data as search params; other methods run the
+   * route `action`.
+   */
   submit(
     to: string | URL,
     options: NaosSubmitOptions = {},
@@ -3011,12 +3131,19 @@ const ACTIVE_RENDERS = Symbol.for("@naos-ui/router.activeRenders")
 
 type RenderGlobals = { [ACTIVE_RENDERS]?: number }
 
+/** Options for {@link renderApp}. */
 export type NaosRenderAppOptions<Cache extends NaosSnapshotCache> = {
+  /** The incoming request. Only `GET` is rendered. */
   request: Request
+  /** Cache class; one fresh instance is created per request. */
   Cache: new () => Cache
+  /** Build the route table around this request's cache. */
   routes(cache: Cache): readonly NaosRoute[]
+  /** Render the matched route to HTML. */
   render(match: NaosRouteMatch, cache: Cache): string | Promise<string>
+  /** Epoch milliseconds after which the client discards the snapshot as stale. */
   expiresAt: number
+  /** Action result to expose as `actionData`, for a render after a POST. */
   actionData?: unknown
   /** The client router's `basePath`; URLs outside it are not found. */
   basePath?: string
@@ -3029,15 +3156,35 @@ export type NaosRenderAppOptions<Cache extends NaosSnapshotCache> = {
   dehydrate?(key: string, data: unknown): boolean
 }
 
+/** Result of {@link renderApp}. */
 export type NaosRenderAppResult = {
+  /** The rendered route HTML. */
   html: string
+  /** Snapshot for `createRouter({ snapshot })`. */
   snapshot: NaosAppSnapshot
+  /** The snapshot as JSON with `<` escaped, safe to inline in a `<script>`. */
   serializedSnapshot: string
 }
 
 /**
  * Render a single matched route with a fresh resource cache for this request.
  * Throws a `NaosRenderError` for requests to answer with another status.
+ *
+ * Supports one flat, tagged route per request. Only cache entries that
+ * `dehydrate(key, data)` accepts are serialized into the snapshot.
+ *
+ * @example
+ * ```ts
+ * const { html, serializedSnapshot } = await renderApp({
+ *   request,
+ *   Cache: NaosResourceCache,
+ *   routes: (cache) => createRoutes(cache),
+ *   render: (match) => renderPage(match),
+ *   expiresAt: Date.now() + 30_000,
+ *   // Keys arrive normalized, for example '~["product","42"]'.
+ *   dehydrate: (key) => key.startsWith('~["product",'),
+ * })
+ * ```
  */
 export async function renderApp<Cache extends NaosSnapshotCache>(
   options: NaosRenderAppOptions<Cache>,

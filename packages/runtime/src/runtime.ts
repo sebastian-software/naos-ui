@@ -11,12 +11,17 @@ export {
   verifyTemplateHtml,
 } from "./template.js"
 
+/** Event flags for {@link createNaosEvent}. */
 export type EventInitOptions = {
   bubbles?: boolean
   cancelable?: boolean
   composed?: boolean
 }
 
+/**
+ * Create a `CustomEvent` with Naos defaults: bubbling, composed and not
+ * cancelable unless `options` says otherwise.
+ */
 export function createNaosEvent<Detail>(
   name: string,
   detail: Detail,
@@ -30,6 +35,10 @@ export function createNaosEvent<Detail>(
   })
 }
 
+/**
+ * Queue `callback` on the microtask channel generated components use for
+ * batched updates.
+ */
 export function scheduleNaosUpdate(callback: () => void): void {
   if (typeof queueMicrotask === "function") {
     queueMicrotask(callback)

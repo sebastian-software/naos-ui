@@ -3,6 +3,7 @@ import { dirname, parse, resolve } from "node:path"
 
 import { NaosCompilerError, naosDiagnosticDocsUrl, type NaosDiagnostic } from "./index.js"
 
+/** The package that owns a component: name, version, tag prefix and `package.json` path. */
 export type NaosPackageContext = {
   name: string
   version: string | null
@@ -10,6 +11,10 @@ export type NaosPackageContext = {
   packageJsonPath: string
 }
 
+/**
+ * Find the owning `package.json` of `filename` (or read `packageJsonPath`) and
+ * resolve its tag prefix. Throws a `NaosCompilerError` for a missing or invalid package.
+ */
 export function resolveNaosPackageContext(
   filename: string,
   packageJsonPath?: string,
@@ -79,6 +84,7 @@ export function resolveNaosPackageContext(
   }
 }
 
+/** Turn a package name into a tag prefix: `@acme/MyWidgets` becomes `acme-my-widgets`. */
 export function normalizePackageName(packageName: string): string {
   return packageName
     .replace(/^@/, "")

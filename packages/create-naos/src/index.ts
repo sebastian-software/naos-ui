@@ -2,6 +2,7 @@ import { cp, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promise
 import { basename, dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+/** Result of {@link scaffoldNaosProject}. */
 export type NaosScaffoldResult = {
   readonly projectName: string
   readonly targetDir: string

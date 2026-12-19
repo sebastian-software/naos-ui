@@ -178,6 +178,7 @@ export function NaosTagsInput({
           Clear
         </button>
       </div>
+      <span part="live" role="status" aria-live="polite" aria-atomic="true" />
     </section>
   )
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   K,
@@ -76,6 +76,20 @@ const childSpec = {
     active: { prop: "active", parse: (value: string | null) => value !== null },
   },
 } satisfies KernelSpec
+
+/** A boolean prop that defaults to `true`, parsed like the generated attribute table. */
+const trueDefaultSpec = {
+  defaults: { enabled: true },
+  props: {
+    enabled: { attribute: "enabled", coerce: (value: unknown) => Boolean(value), reflect: true },
+  },
+  attrs: {
+    enabled: {
+      prop: "enabled",
+      parse: (value: string | null) => value !== null && value !== "false",
+    },
+  },
+} satisfies Partial<KernelSpec>
 
 class ChildElement extends FakeElement {}
 defineProps(ChildElement as unknown as CustomElementConstructor, childSpec)
@@ -186,6 +200,113 @@ describe("child component props", () => {
     expect(card.kernel.props).toMatchObject({ label: "", active: false })
   })
 
+  it("passes false to a boolean prop that defaults to true (#287)", () => {
+    const toggle = mounted(trueDefaultSpec)
+    const element = toggle.element as unknown as Element
+    let enabled: boolean | null | undefined = false
+    const host = parent(() => setChildAttr(element, "enabled", enabled))
+
+    flushSync(host)
+
+    expect(toggle.kernel.props.enabled).toBe(false)
+    expect(toggle.passes).toEqual([new Set(["enabled"])])
+    expect(toggle.element.writes).toEqual([])
+
+    enabled = true
+    flushSync(host)
+    expect(toggle.kernel.props.enabled).toBe(true)
+
+    enabled = false
+    flushSync(host)
+    expect(toggle.kernel.props.enabled).toBe(false)
+    expect(toggle.element.getAttribute("enabled")).toBeNull()
+  })
+
+  it.each([undefined, null])(
+    "restores the declared default for %s, like a missing attribute",
+    (value) => {
+      const toggle = mounted(trueDefaultSpec)
+      const element = toggle.element as unknown as Element
+      let enabled: boolean | null | undefined = value
+      const host = parent(() => setChildAttr(element, "enabled", enabled))
+
+      // First render: the default stays, without a pass.
+      flushSync(host)
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([])
+
+      // After `true`, the attribute is removed and the default comes back
+      // without passing through `false`.
+      enabled = true
+      flushSync(host)
+      toggle.passes.length = 0
+      enabled = value
+      flushSync(host)
+      expect(toggle.element.getAttribute("enabled")).toBeNull()
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([])
+
+      // After `false`, the default comes back in one pass.
+      enabled = false
+      flushSync(host)
+      toggle.passes.length = 0
+      enabled = value
+      flushSync(host)
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([new Set(["enabled"])])
+    },
+  )
+
+  it("passes false to an unmounted child before its first render (#287)", () => {
+    const toggle = child(trueDefaultSpec)
+    const host = parent(() => setChildAttr(toggle.element as unknown as Element, "enabled", false))
+
+    flushSync(host)
+    connect(toggle.kernel)
+
+    expect(toggle.passes).toEqual([null])
+    expect(toggle.kernel.props.enabled).toBe(false)
+  })
+
+  it("passes false to a child that upgrades after the parent wrote it (#287)", () => {
+    const element = new ChildElement() as FakeElement & Record<string, unknown>
+    const kept = new ChildElement() as FakeElement & Record<string, unknown>
+    const restored = new ChildElement() as FakeElement & Record<string, unknown>
+    const host = parent(() => {
+      setChildAttr(element as unknown as Element, "enabled", false)
+      setChildAttr(kept as unknown as Element, "enabled", false)
+      setChildAttr(kept as unknown as Element, "enabled", true)
+      setChildAttr(restored as unknown as Element, "enabled", false)
+      setChildAttr(restored as unknown as Element, "enabled", undefined)
+    })
+    flushSync(host)
+
+    const upgrade = (target: FakeElement) =>
+      createKernel(target as unknown as HTMLElement, { ...childSpec, ...trueDefaultSpec })
+
+    expect(upgrade(element).props.enabled).toBe(false)
+    // A later write that set the attribute wins through its upgrade reaction.
+    expect(kept.getAttribute("enabled")).toBe("true")
+    expect(upgrade(kept).props.enabled).toBe(true)
+    // A later `undefined` drops the pending `false`: the default stays.
+    expect(upgrade(restored).props.enabled).toBe(true)
+    // The removal applies once, to the first kernel.
+    expect(upgrade(element).props.enabled).toBe(true)
+  })
+
+  it("leaves other props at their default when an absent attribute is removed again", () => {
+    const card = mounted()
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", null)
+      setChildAttr(card.element as unknown as Element, "count", undefined)
+    })
+
+    flushSync(host)
+
+    expect(card.passes).toEqual([])
+    expect(card.kernel.props).toMatchObject({ label: "", count: 0 })
+  })
+
   it("writes plain attributes to elements without a Naos kernel", () => {
     const plain = new FakeElement()
     const seen: string[] = []
@@ -288,6 +409,134 @@ describe("child component props", () => {
 
     expect(card.passes).toEqual([new Set(["count"])])
     expect(card.kernel.props.count).toBe(5)
+  })
+
+  it("leaves null and undefined of a Naos prop to the attribute write (#287)", () => {
+    const card = mounted({ defaults: { ...childSpec.defaults, label: "fallback" } })
+    card.element.label = "set"
+    const element = card.element as unknown as Element
+    let label: string | null | undefined = "x"
+    const host = parent(() => {
+      setChildAttr(element, "label", label)
+      setChildProp(element, "label", label, "")
+    })
+    flushSync(host)
+    expect(card.kernel.props.label).toBe("x")
+
+    for (const value of [undefined, null]) {
+      label = "x"
+      flushSync(host)
+      label = value
+      flushSync(host)
+      expect(card.kernel.props.label).toBe("fallback")
+    }
+  })
+
+  it("assigns the empty value for null to a property without an attribute prop", () => {
+    // A form model's live `value` is a property, not an attribute prop.
+    const card = mounted()
+    const live = card.element as FakeElement & { value?: unknown }
+    const host = parent(() => setChildProp(card.element as unknown as Element, "value", null, ""))
+
+    flushSync(host)
+
+    expect(live.value).toBe("")
+  })
+
+  describe("null for a custom element without a kernel", () => {
+    class Defined extends FakeElement {}
+    const registry = new Map<string, CustomElementConstructor>()
+    const write = (element: FakeElement, value: unknown) =>
+      flushSync(parent(() => setChildProp(element as unknown as Element, "value", value, "")))
+
+    afterEach(() => {
+      registry.clear()
+      vi.unstubAllGlobals()
+    })
+
+    it("leaves an element that has not upgraded at its defaults", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      const pending = new FakeElement() as FakeElement & { value?: unknown }
+
+      // An earlier write is dropped, so the upgrade does not adopt it.
+      write(pending, "x")
+      expect(pending.value).toBe("x")
+      write(pending, undefined)
+      expect(Object.hasOwn(pending, "value")).toBe(false)
+
+      // Registered, but this element has not upgraded yet (disconnected).
+      registry.set("x-child", Defined as unknown as CustomElementConstructor)
+      write(pending, "y")
+      write(pending, null)
+      expect(Object.hasOwn(pending, "value")).toBe(false)
+    })
+
+    it("assigns the empty value to an upgraded third-party element", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      registry.set("x-child", Defined as unknown as CustomElementConstructor)
+      const upgraded = new Defined() as Defined & { value?: unknown }
+
+      write(upgraded, null)
+
+      expect(upgraded.value).toBe("")
+    })
+
+    it("uses the element's own registry", () => {
+      vi.stubGlobal("customElements", { get: () => undefined })
+      const own = new Map([["x-child", Defined as unknown as CustomElementConstructor]])
+      const upgraded = new Defined() as Defined & {
+        value?: unknown
+        customElementRegistry?: unknown
+      }
+      upgraded.customElementRegistry = { get: (name: string) => own.get(name) }
+
+      write(upgraded, null)
+
+      expect(upgraded.value).toBe("")
+    })
+
+    it("drops a pre-upgrade write on an upgraded child that has not connected yet", () => {
+      const card = child({ defaults: { ...childSpec.defaults, label: "fallback" } })
+      const element = card.element as unknown as Element
+      Object.defineProperty(card.element, "label", {
+        configurable: true,
+        enumerable: true,
+        value: "stale",
+        writable: true,
+      })
+
+      flushSync(parent(() => setChildProp(element, "label", null, "")))
+      connect(card.kernel)
+
+      expect(Object.hasOwn(card.element, "label")).toBe(false)
+      expect(card.kernel.props.label).toBe("fallback")
+    })
+
+    it("assigns the empty value without a custom element registry", () => {
+      vi.stubGlobal("customElements", undefined)
+      const element = new FakeElement() as FakeElement & { value?: unknown }
+
+      write(element, undefined)
+
+      expect(element.value).toBe("")
+    })
+  })
+
+  it("removes an attribute without a prop with its own reaction", () => {
+    const card = mounted()
+    const seen: string[] = []
+    card.element.observed = (name, oldValue, newValue) => {
+      seen.push(`${name}:${oldValue}->${newValue}`)
+      attrChanged(card.kernel, name, oldValue, newValue)
+    }
+    card.element.setAttribute("checked", "")
+    seen.length = 0
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "checked", false))
+
+    flushSync(host)
+
+    expect(seen).toEqual(["checked:->null"])
+    expect(card.element.getAttribute("checked")).toBeNull()
   })
 
   it("assigns plain properties on elements without a Naos kernel", () => {

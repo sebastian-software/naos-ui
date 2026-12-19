@@ -17,6 +17,7 @@ import {
   syncNaosTabsItems,
   type NaosTabsController,
 } from "./internal/behavior/tabs-sdk.js"
+import { touchesItems } from "./internal/behavior/item-mutations.js"
 import css from "./tabs.wc.css?inline"
 
 export type NaosTabsProps = {
@@ -64,7 +65,9 @@ export function NaosTabs({
     seeded.set(true)
     selected.set(initialValue)
     updateHasCustomTabs()
-    const observer = new MutationObserver(updateHasCustomTabs)
+    const observer = new MutationObserver((records) => {
+      if (touchesItems(records, "naos-tab, naos-tab-panel")) updateHasCustomTabs()
+    })
     observer.observe(hostElement, { childList: true, subtree: true })
     childObserver.set(observer)
     controller.set(

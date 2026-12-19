@@ -1,4 +1,5 @@
 import { bindLayer, position } from "@ui-sdk/core"
+import { isInFlatTree } from "../behavior/native-dialog.js"
 import { primitiveId } from "./id.js"
 
 type Options = {
@@ -36,10 +37,10 @@ export function bindHover({
   }
   const disabled = () => element.hasAttribute("disabled")
   content.id = primitiveId(kind) + "-content"
-  if (kind === "tooltip") {
-    content.setAttribute("role", "tooltip")
-    trigger.setAttribute("aria-describedby", content.id)
-  } else content.setAttribute("data-scope", "hover-card")
+  if (kind === "tooltip") content.setAttribute("role", "tooltip")
+  else content.setAttribute("data-scope", "hover-card")
+  // The hover card is linked too, so assistive tech can reach it (#347).
+  trigger.setAttribute("aria-describedby", content.id)
   function setOpen(next: boolean, notify = true) {
     cancelTimer()
     if (next === open || (next && disabled())) return
@@ -79,8 +80,21 @@ export function bindHover({
   trigger.addEventListener("pointerenter", openPointer, { signal: abort.signal })
   trigger.addEventListener("pointermove", openPointer, { signal: abort.signal })
   trigger.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
+  // Focus that moves between the trigger and the content keeps it open, so a
+  // keyboard user can Tab into links in a hover card (#347).
+  // Slotted content, even forwarded through another component's slot, counts
+  // as inside; so does a pointer still resting on the trigger or the content.
+  const staysInside = (event: FocusEvent) =>
+    isInFlatTree(event.relatedTarget as Node | null, element) ||
+    trigger.matches(":hover") ||
+    content.matches(":hover")
+  const closeOnFocusLeave = (event: FocusEvent) => {
+    if (!staysInside(event)) schedule(false)
+  }
   trigger.addEventListener("focus", () => schedule(true), { signal: abort.signal })
-  trigger.addEventListener("blur", () => schedule(false), { signal: abort.signal })
+  trigger.addEventListener("blur", closeOnFocusLeave, { signal: abort.signal })
+  content.addEventListener("focusin", () => schedule(true), { signal: abort.signal })
+  content.addEventListener("focusout", closeOnFocusLeave, { signal: abort.signal })
   // Content shown on hover stays open while the pointer is over it, for
   // tooltips too (WCAG 2.2 SC 1.4.13, #306). The close delay lets the pointer
   // cross the gap between the trigger and the content.

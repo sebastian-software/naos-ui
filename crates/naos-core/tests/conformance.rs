@@ -94,7 +94,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
             // Annotation-derived kinds: boolean without a default is
             // presence-based; rich props never observe or reflect attributes.
             "return [\"disabled\", \"count\", \"label\"];",
-            "\"disabled\": { prop: \"disabled\", parse: (value) => value !== null }",
+            "\"disabled\": { prop: \"disabled\", parse: (value) => value !== null && value !== \"false\" }",
             "items: { source: \"items\"",
         ],
         expected_dependency_guards: "",

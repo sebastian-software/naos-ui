@@ -6,6 +6,14 @@ import "../dist/combobox.mjs"
 import "../dist/select.mjs"
 import type { NaosCollectionItem } from "./internal/ui-sdk/data-options.js"
 
+// The elements load @naos-ui/virtual on demand (#455). Load it up front so
+// the first virtual render is synchronous, as these tests expect.
+beforeAll(async () => {
+  // @ts-expect-error -- untyped build output
+  const dataOptions = await import("../dist/internal/ui-sdk/data-options.js")
+  await dataOptions.loadVirtualModule()
+})
+
 beforeAll(() => {
   if (typeof HTMLElement.prototype.attachInternals !== "function") {
     HTMLElement.prototype.attachInternals = function attachInternals() {
