@@ -1180,6 +1180,8 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Count = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
+            writeln!(code, "  #{field}PersistedSource;").map_err(format_error)?;
+            writeln!(code, "  #{field}PersistedAt = [];").map_err(format_error)?;
             writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
@@ -1327,7 +1329,7 @@ impl<'a> CodeGenerator<'a> {
             let field = &first_virtual.field;
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
             )
             .map_err(format_error)?;
         }
@@ -2897,22 +2899,36 @@ impl<'a> CodeGenerator<'a> {
             ));
             virtual_update_lines.push("  }".to_owned());
 
+            // Persisted keys resolve to indices once per items array and after each
+            // persist()/unpersist(), which clear the cached array. Scroll flushes reuse them
+            // (#386). Non-array iterables get a fresh array per flush and rescan as before.
             virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
             virtual_update_lines.push(format!(
-                "    for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+                "    if (this.#{field}PersistedSource !== {items_variable}) {{"
             ));
             virtual_update_lines.push(format!(
-                "      const {} = {items_variable}[{loop_index_variable}];",
+                "      this.#{field}PersistedSource = {items_variable};"
+            ));
+            virtual_update_lines.push(format!("      this.#{field}PersistedAt = [];"));
+            virtual_update_lines.push(format!(
+                "      for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+            ));
+            virtual_update_lines.push(format!(
+                "        const {} = {items_variable}[{loop_index_variable}];",
                 renderer.item_name
             ));
             virtual_update_lines.push(format!(
-                "      const {} = {loop_index_variable};",
+                "        const {} = {loop_index_variable};",
                 renderer.index_name
             ));
             virtual_update_lines.push(format!(
-                "      if (this.#{field}Persisted.has({key_expr_for_lookup})) ({persisted_indices_variable} ??= []).push({loop_index_variable});"
+                "        if (this.#{field}Persisted.has({key_expr_for_lookup})) this.#{field}PersistedAt.push({loop_index_variable});"
             ));
+            virtual_update_lines.push("      }".to_owned());
             virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!(
+                "    {persisted_indices_variable} = {persisted_indices_variable} ? [...{persisted_indices_variable}, ...this.#{field}PersistedAt] : this.#{field}PersistedAt;"
+            ));
             virtual_update_lines.push("  }".to_owned());
 
             virtual_update_lines.push(format!(

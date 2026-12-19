@@ -4264,6 +4264,14 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
         assert!(js.contains("__naosVirtualResolveFocusedChild"));
         assert!(js.contains("__naosVirtualWatchPinnedFocusOut"));
         assert!(js.contains("__naosRegisterKeyedBinding"));
+        // Persisted keys resolve once per items array, not on every scroll flush (#386).
+        assert!(js.contains("if (this.#node1PersistedSource !== "));
+        assert!(
+            js.contains("this.#node1Persisted.add(key); this.#node1PersistedSource = undefined;")
+        );
+        assert!(js.contains(
+            "if (this.#node1Persisted.delete(key)) { this.#node1PersistedSource = undefined;"
+        ));
         // Components with virtual lists have connection-scoped observers and must not skip reconnect.
         assert!(!js.contains("connectedMoveCallback() {}"));
     }
