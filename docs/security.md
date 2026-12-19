@@ -61,7 +61,12 @@ values they serialize:
 - event handlers, `ref` and `key` are never serialized, and rich
   (property-only) props are skipped.
 
-Component CSS is written into a `<style>` element with the same text escaping.
+Raw-text elements (`<style>`, `<script>` and the like) can't use entities, so
+bound values there are written as they are, except that `</` before a letter
+becomes `<\/` and `<!--` is escaped too (`\u003C!--` in `<script>`). A value
+therefore can't end its element, or any element the HTML parser reads around
+it. Component CSS is written into a `<style>` element the same way, so CSS
+syntax such as `>` stays intact.
 
 ## Server Rendering With the Router
 
@@ -75,8 +80,13 @@ The `html` that `renderApp()` returns is whatever your `render()` callback
 produced. The router doesn't escape it, so escape any value you interpolate
 into that HTML yourself, and use the compiler to serialize component props.
 
-The snapshot contains the same data as the rendered page. Apply the same HTTP
-caching and privacy rules to it; see [App rendering](app-rendering.md).
+The snapshot holds the loader's complete return value and only the cached
+resources that the `dehydrate(key, data)` option accepts; without `dehydrate`
+it holds none. Return a view model from loaders rather than full records, and
+accept only the keys the client reads again. While `renderApp()` runs, using a
+resource on the default cache throws, so requests can't share data through it.
+Apply the same HTTP caching and privacy rules to the snapshot as to the page;
+see [App rendering](app-rendering.md).
 
 ## Router Redirects and Metadata
 
