@@ -26,10 +26,11 @@ pub use error::{
 pub use model::{
     AttributeValue, CompilerDiagnostic, ComponentImport, ComponentModule, ComponentOptions,
     ComputedDefinition, DeclarativeShadowDomRenderResult, DiagnosticLocation, DiagnosticSeverity,
-    DiagnosticSpan, EffectDefinition, EventDefinition, InspectDefinition, KeyedSelectorDefinition,
-    PackageContext, PropAccess, PropDefinition, PropKind, SourceMap, StateDefinition, StateKind,
-    StyleImport, TemplateAttribute, TemplateChild, TemplateElement, TemplateEventHandler,
-    TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion, TransformResult,
+    DiagnosticSpan, EffectDefinition, EventDefinition, EventDispatchOptions, InspectDefinition,
+    KeyedSelectorDefinition, PackageContext, PropAccess, PropDefinition, PropKind, SourceMap,
+    StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
+    TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
+    TransformResult,
 };
 pub use parse::analyze_component_module;
 
@@ -2787,19 +2788,32 @@ mod tests {
         assert!(result.code.contains(
             "import { flipMovedElements as __naosFlipMovedElements } from \"@naos-ui/motion\";"
         ));
-        assert!(result.code.contains("const node1FlipRects = new Map();"));
-        assert!(result.code.contains(
-            "node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());"
-        ));
+        // Rows are measured only when the key order or the key set changes
+        // (#454), so a row patch reads no layout.
+        for expected in [
+            "let node1FlipRects;",
+            "let node1FlipKeys = node1Items.length !== this.#node1Records.size ? undefined : this.#node1Records.keys();",
+            "for (let node1Index = 0; node1FlipKeys !== undefined && node1Index < node1Items.length; node1Index += 1) {",
+            "  const index = node1Index;",
+            "  const row = node1Items[node1Index];",
+            "  if (row.id !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
+            "if (node1FlipKeys === undefined) {",
+            "  node1FlipRects = new Map();",
+            "    node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());",
+            "if (node1FlipRects !== undefined) __naosFlipMovedElements(node1FlipRects);",
+        ] {
+            assert_contains(&result.code, expected);
+        }
         assert_contains(
             &result.code,
             "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
         );
-        assert!(
-            result
-                .code
-                .contains("__naosFlipMovedElements(node1FlipRects);")
-        );
+        let flip_check = result.code.find("let node1FlipKeys").unwrap_or(usize::MAX);
+        let patch_loop = result
+            .code
+            .find("let node1Record = node1Previous.get(")
+            .unwrap_or(0);
+        assert!(flip_check < patch_loop, "{}", result.code);
     }
 
     #[test]

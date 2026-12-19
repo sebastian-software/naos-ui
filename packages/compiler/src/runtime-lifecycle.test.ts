@@ -9,7 +9,8 @@ import { transformComponent } from "./index.js"
 // Compiles real components with the native compiler and runs them against the
 // runtime source to cover lifecycle edge cases: props assigned before the
 // element upgrades, throwing effects, cleanups and lifecycle callbacks, and a
-// host removed in the middle of an effect pass.
+// host removed in the middle of an effect pass. Also `event()` dispatch flags
+// and `eventName`.
 
 // happy-dom replaces the global URL, so resolve paths from the module path string.
 const sourceDirectory = dirname(fileURLToPath(import.meta.url))
@@ -96,6 +97,26 @@ export function Removal() {
   return <button onClick={() => n.set(1)}>x</button>
 }
 `,
+  emits: `
+import { event } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export function Emits() {
+  const shared = event<number>("emits-shared")
+  const local = event<number>("emits-local", { bubbles: false, cancelable: true, composed: false })
+  return (
+    <button
+      onClick={() => {
+        record(shared.eventName + " " + local.eventName)
+        shared.emit(1)
+        local.emit(2)
+      }}
+    >
+      emit
+    </button>
+  )
+}
+`,
 } as const
 
 type Name = keyof typeof sources
@@ -133,7 +154,7 @@ beforeAll(async () => {
   log = ((await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as { log: string[] })
     .log
   // `lazy` stays undefined until its test defines it.
-  await Promise.all((["isolated", "teardown", "removal"] as const).map(load))
+  await Promise.all((["isolated", "teardown", "removal", "emits"] as const).map(load))
 })
 
 afterAll(() => {
@@ -220,5 +241,27 @@ describe("compiled component lifecycle edge cases", () => {
     expect(view.element.isConnected).toBe(false)
     // The disconnect cleaned up B's first run; B did not run again for a removed host.
     expect(log).toEqual(["B run 0", "B cleanup 1"])
+  })
+})
+
+describe("compiled event() emitters", () => {
+  it("dispatches with the static options and exposes eventName", async () => {
+    const element = document.createElement(tags.emits)
+    document.body.append(element)
+    await tick()
+    const events: CustomEvent[] = []
+    for (const name of ["emits-shared", "emits-local"]) {
+      element.addEventListener(name, (event) => events.push(event as CustomEvent))
+    }
+    let bubbled = 0
+    document.body.addEventListener("emits-local", () => (bubbled += 1))
+
+    element.shadowRoot!.querySelector("button")!.click()
+
+    expect(log).toContain("emits-shared emits-local")
+    const [shared, local] = events
+    expect(shared).toMatchObject({ bubbles: true, cancelable: false, composed: true, detail: 1 })
+    expect(local).toMatchObject({ bubbles: false, cancelable: true, composed: false, detail: 2 })
+    expect(bubbled).toBe(0)
   })
 })

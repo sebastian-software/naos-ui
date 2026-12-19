@@ -28,9 +28,9 @@ use crate::error::{
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
-    EffectDefinition, EventDefinition, FormControlDefinition, InspectDefinition,
-    KeyedSelectorDefinition, LifecycleCallbackDefinition, RuntimeImport, StateDefinition,
-    StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
+    EffectDefinition, EventDefinition, EventDispatchOptions, FormControlDefinition,
+    InspectDefinition, KeyedSelectorDefinition, LifecycleCallbackDefinition, RuntimeImport,
+    StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
     TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
     TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
     TemplateListVirtualScaled, TemplateListVirtualScroller,
@@ -1854,6 +1854,12 @@ fn capture_authoring_const(
                     })
                     .transpose()?,
                 event_name: event_name.to_owned(),
+                options: call
+                    .arguments
+                    .get(1)
+                    .map(|options| capture_event_dispatch_options(local_name, options))
+                    .transpose()?
+                    .unwrap_or_default(),
             });
         }
         Some("formControl") => {
@@ -2218,6 +2224,57 @@ impl<'a> Visit<'a> for DirectCallVisitor<'_> {
             walk::walk_call_expression(self, call);
         }
     }
+}
+
+/// Reads the static `event(name, options)` dispatch flags. Only an object
+/// literal with boolean literal `bubbles`, `cancelable`, and `composed` is
+/// accepted: the flags are fixed into the generated emitter.
+fn capture_event_dispatch_options(
+    local_name: &str,
+    argument: &Argument<'_>,
+) -> CompilerResult<EventDispatchOptions> {
+    let invalid = |detail: &str, span: Span| {
+        unsupported_setup_statement(
+            format!(
+                "event() options for `{local_name}` {detail}: use an object literal with boolean literal `bubbles`, `cancelable`, and `composed`."
+            ),
+            span,
+        )
+    };
+    let Some(Expression::ObjectExpression(object)) = argument
+        .as_expression()
+        .map(Expression::get_inner_expression)
+    else {
+        return Err(invalid("must be a static object literal", argument.span()));
+    };
+    let mut options = EventDispatchOptions::default();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return Err(invalid("can't use spread", property.span()));
+        };
+        if property.computed {
+            return Err(invalid("can't use computed keys", property.span));
+        }
+        let Some(key) = property_key_name(&property.key) else {
+            return Err(invalid("need static option names", property.span));
+        };
+        let slot = match key {
+            "bubbles" => &mut options.bubbles,
+            "cancelable" => &mut options.cancelable,
+            "composed" => &mut options.composed,
+            _ => {
+                return Err(invalid(&format!("don't support `{key}`"), property.span));
+            }
+        };
+        let Expression::BooleanLiteral(value) = property.value.get_inner_expression() else {
+            return Err(invalid(
+                &format!("need a boolean literal for `{key}`"),
+                property.value.span(),
+            ));
+        };
+        *slot = Some(value.value);
+    }
+    Ok(options)
 }
 
 fn argument_string_literal<'a>(argument: &'a Argument<'a>) -> Option<&'a str> {

@@ -1,4 +1,4 @@
-import { createNaosEvent, scheduleNaosUpdate } from "./runtime.js"
+import { createNaosEvent, type EventInitOptions, scheduleNaosUpdate } from "./runtime.js"
 
 export { createTemplate } from "./template.js"
 
@@ -855,11 +855,19 @@ export function computedAccessor<Value>(
   }
 }
 
-/** Creates a compiler-declared Custom Event emitter. */
-export function emitter<Detail>(kernel: Kernel, name: string): { emit(detail: Detail): void } {
+/**
+ * Creates a compiler-declared Custom Event emitter. `options` holds the static
+ * dispatch flags the compiler read from `event(name, options)`.
+ */
+export function emitter<Detail>(
+  kernel: Kernel,
+  name: string,
+  options?: Readonly<EventInitOptions>,
+): { readonly eventName: string; emit(detail: Detail): void } {
   return {
+    eventName: name,
     emit(detail) {
-      kernel.element.dispatchEvent(createNaosEvent(name, detail))
+      kernel.element.dispatchEvent(createNaosEvent(name, detail, options))
     },
   }
 }
@@ -992,13 +1000,25 @@ export function childText(value: unknown): string {
   return value == null || typeof value === "boolean" ? "" : String(value)
 }
 
-/** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
-export function setAttr(element: Element, name: string, value: unknown, removeFalse = true): void {
+/**
+ * Writes or removes one native attribute using JSX's nullish/falsy semantics.
+ * With `namespace`, `name` is the qualified name (`xlink:href`) and the write
+ * goes through `setAttributeNS()`.
+ */
+export function setAttr(
+  element: Element,
+  name: string,
+  value: unknown,
+  removeFalse = true,
+  namespace?: string,
+): void {
   if (value == null || (removeFalse && value === false)) {
-    element.removeAttribute(name)
+    if (namespace === undefined) element.removeAttribute(name)
+    else element.removeAttributeNS(namespace, name.slice(name.indexOf(":") + 1))
     return
   }
-  element.setAttribute(name, String(value))
+  if (namespace === undefined) element.setAttribute(name, String(value))
+  else element.setAttributeNS(namespace, name, String(value))
 }
 
 /** Joins JSX class values while preserving the authoring `clx()` semantics. */

@@ -431,6 +431,21 @@ pub struct EventDefinition {
     pub event_name: String,
     /// TypeScript detail type source, when provided.
     pub detail_type: Option<String>,
+    /// Dispatch flags from the `event()` options literal. `None` keeps the
+    /// runtime default (bubbling, composed, not cancelable).
+    #[serde(default)]
+    pub options: EventDispatchOptions,
+}
+
+/// Static dispatch flags passed to `event(name, options)`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDispatchOptions {
+    /// `bubbles` flag, when given.
+    pub bubbles: Option<bool>,
+    /// `cancelable` flag, when given.
+    pub cancelable: Option<bool>,
+    /// `composed` flag, when given.
+    pub composed: Option<bool>,
 }
 
 /// Compiler diagnostic severity.

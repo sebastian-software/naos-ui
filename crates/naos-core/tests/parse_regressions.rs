@@ -223,6 +223,71 @@ fn dropped_setup_statements_should_fail_with_a_spanned_diagnostic() {
 }
 
 #[test]
+fn event_options_should_compile_into_the_emitter() {
+    let source = r#"
+        import { event } from "@naos-ui/core";
+        export function Emits() {
+          const local = event<number>("local-change", { composed: false, "bubbles": false, cancelable: true });
+          const plain = event("plain-change");
+          const empty = event("empty-change", {});
+          return <button onClick={() => { local.emit(1); plain.emit(); empty.emit(); }}>go</button>;
+        }
+    "#;
+    let code = transform_ok(source, "emits.wc.tsx");
+    for expected in [
+        "local: __naosEmitter(this[__naosKernel], \"local-change\", { bubbles: false, cancelable: true, composed: false }),",
+        "plain: __naosEmitter(this[__naosKernel], \"plain-change\"),",
+        "empty: __naosEmitter(this[__naosKernel], \"empty-change\"),",
+    ] {
+        assert!(code.contains(expected), "missing {expected}\n{code}");
+    }
+}
+
+#[test]
+fn non_literal_event_options_should_fail_with_a_spanned_diagnostic() {
+    let cases = [
+        ("name", "name", "must be a static object literal"),
+        (
+            "{ bubbles: step > 0 }",
+            "step > 0",
+            "need a boolean literal for `bubbles`",
+        ),
+        (
+            "{ ...{ bubbles: false } }",
+            "...{ bubbles: false }",
+            "can't use spread",
+        ),
+        (
+            "{ [name]: true }",
+            "[name]: true",
+            "can't use computed keys",
+        ),
+        ("{ detail: 1 }", "detail: 1", "don't support `detail`"),
+    ];
+    for (options, expected_span, expected_message) in cases {
+        let source = format!(
+            r#"
+        import {{ event }} from "@naos-ui/core";
+        export function Emits({{ step = 1, name = "x" }}) {{
+          const change = event("change", {options});
+          return <button onClick={{() => change.emit()}}>{{step}}{{name}}</button>;
+        }}
+    "#
+        );
+        let (code, message, span) = transform_err(&source, "emits.wc.tsx");
+        assert_eq!(
+            code, "NAOS_UNSUPPORTED_SETUP_STATEMENT",
+            "{options}: {message}"
+        );
+        assert!(
+            message.contains(expected_message) && message.contains("`change`"),
+            "{options}: unexpected message {message}"
+        );
+        assert_eq!(span.as_deref(), Some(expected_span), "{options}");
+    }
+}
+
+#[test]
 fn a_second_return_should_fail_with_a_spanned_diagnostic() {
     let source = r#"
         export function Twice() {

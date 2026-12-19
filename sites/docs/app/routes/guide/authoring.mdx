@@ -45,12 +45,15 @@ return (
 )
 ```
 
-`event(name)` creates the typed emitter. `on(handler, listenerOptions)` passes
+`event(name)` creates the typed emitter; `changed.eventName` is the DOM event
+name. Events bubble, are composed and aren't cancelable by default.
+`event(name, { bubbles, cancelable, composed })` changes that; the compiler
+reads the flags at build time, so they must be boolean literals in an object
+literal. `on(handler, listenerOptions)` passes
 native `addEventListener()` options such as `capture`, `passive`, or `once`.
 The handler's second argument is an `AbortSignal` that aborts on listener
 re-entry or host disconnect. The older `on(type, handler, options)` form was
-removed and now fails with `NAOS_UNSUPPORTED_EVENT_HANDLER`. Event option code
-generation for `event(name, options)` is a later milestone.
+removed and now fails with `NAOS_UNSUPPORTED_EVENT_HANDLER`.
 
 ## Keyed Lists
 

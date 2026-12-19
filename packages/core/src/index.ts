@@ -139,8 +139,9 @@ export type HostHandle<Props extends object = Record<string, unknown>> = {
 }
 
 /**
- * Dispatch options for {@link event}. The compiler doesn't apply them yet:
- * generated events always bubble, are composed and are not cancelable.
+ * Dispatch flags for {@link event}. Flags you leave out keep the defaults:
+ * generated events bubble, are composed and are not cancelable. The compiler
+ * reads them at build time, so pass an object literal with boolean literals.
  */
 export type EventOptions = {
   bubbles?: boolean
@@ -153,7 +154,7 @@ export type ListenerOptions = AddEventListenerOptions
 
 /** Typed `CustomEvent` dispatcher returned by {@link event}. */
 export type EventEmitter<Detail> = {
-  /** DOM event name passed to {@link event}. Generated emitters don't set it yet. */
+  /** DOM event name passed to {@link event}. */
   readonly eventName: string
   /** Dispatch the event from the host with `detail`. */
   emit: [Detail] extends [void] ? (detail?: void) => void : (detail: Detail) => void
@@ -423,12 +424,15 @@ export function host(): never {
  * Compile-time API: call it synchronously in the component body.
  *
  * @param name - DOM event name, for example `"naos-change"`.
- * @param options - Dispatch flags. Ignored by the compiler for now: generated
- *   events always bubble, are composed and are not cancelable.
+ * @param options - Dispatch flags `bubbles`, `cancelable` and `composed`, as an
+ *   object literal with boolean literals. Omitted flags default to bubbling,
+ *   composed and not cancelable.
  * @example
  * ```ts
  * const change = event<number>("naos-change")
  * change.emit(count())
+ *
+ * const local = event("naos-local", { bubbles: false, composed: false })
  * ```
  */
 export function event<Detail = void>(name: string, options?: EventOptions): EventEmitter<Detail>

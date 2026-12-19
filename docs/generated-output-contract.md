@@ -47,7 +47,8 @@ The following generated behavior is user-facing for v0.1:
   and `autocorrect` gets `"on"`/`"off"` (native elements, including spreads
   and Declarative Shadow DOM output);
 - `event()` dispatches native `CustomEvent` instances with Naos's v0.1
-  defaults: bubbling, composed, and not cancelable;
+  defaults (bubbling, composed, and not cancelable) unless its static options
+  literal sets `bubbles`, `cancelable`, or `composed`;
 - keyed list updates move preserved rows with `Element.moveBefore()` where the
   browser supports it; a generated element with no connection-scoped work
   (effects, lifecycle callbacks, `host()` helpers, form controls, row refs, or
