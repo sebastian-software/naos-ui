@@ -418,8 +418,16 @@ export function attrChanged(
   applyAttr(kernel, name, newValue)
 }
 
-/** Writes the prop behind an observed attribute from its attribute value. */
-function applyAttr(kernel: Kernel, name: string, value: string | null): void {
+/**
+ * Writes the prop behind an observed attribute from its attribute value, or
+ * restores the prop's declared default.
+ */
+function applyAttr(
+  kernel: Kernel,
+  name: string,
+  value: string | null,
+  restoreDefault = false,
+): void {
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
@@ -429,7 +437,9 @@ function applyAttr(kernel: Kernel, name: string, value: string | null): void {
       (prop) => kernel.spec.props![prop]!.attribute !== name,
     )
   }
-  const nextValue = definition.parse(value)
+  const nextValue = restoreDefault
+    ? freshDefault(kernel.spec.defaults?.[definition.prop])
+    : definition.parse(value)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
   markDirty(kernel, definition.prop)
@@ -457,9 +467,11 @@ function flushPropChange(kernel: Kernel): void {
  * inside an update pass the child flushes once after the pass instead of once
  * per written attribute. Other elements get a plain attribute write.
  *
- * Removing an attribute a Naos child never had fires no reaction, so the
- * child's prop is set to what the absent attribute parses to instead. That is
- * how `false` reaches a boolean prop that defaults to `true` (#287).
+ * A removed attribute writes a Naos child's prop directly, since removing an
+ * attribute the child never had fires no reaction (#287). `false` sets what
+ * the absent attribute parses to, so it turns off a boolean prop that defaults
+ * to `true`. `null` and `undefined` restore the declared default, like leaving
+ * the attribute out of the markup and like a JS default parameter.
  */
 export function setChildAttr(
   element: Element,
@@ -468,11 +480,13 @@ export function setChildAttr(
   removeFalse = true,
 ): void {
   const next = value == null || (removeFalse && value === false) ? null : String(value)
+  const restoresDefault = value == null
   const kernel = (element as KernelElement)[K]
   if (kernel === undefined) {
-    // A child that upgrades later applies the removal when it does.
+    // A child that upgrades later applies a `false` when it does; it starts
+    // from its defaults anyway.
     const pending = pendingAttrRemovals.get(element)
-    if (next !== null) pending?.delete(name)
+    if (next !== null || restoresDefault) pending?.delete(name)
     else if (pending) pending.add(name)
     else pendingAttrRemovals.set(element, new Set([name]))
   }
@@ -482,11 +496,26 @@ export function setChildAttr(
   const previous = deferredFlushElement
   if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
-    if (unchanged) applyAttr(kernel, name, null)
-    else if (next === null) element.removeAttribute(name)
-    else element.setAttribute(name, next)
+    if (next !== null) element.setAttribute(name, next)
+    else if (kernel === undefined) element.removeAttribute(name)
+    else {
+      // The removal's reaction would parse the absent attribute, so the prop
+      // is written here instead.
+      if (!unchanged) removeAttributeQuietly(kernel, name)
+      applyAttr(kernel, name, null, restoresDefault)
+    }
   } finally {
     deferredFlushElement = previous
+  }
+}
+
+function removeAttributeQuietly(kernel: Kernel, name: string): void {
+  const previous = reflectingElement
+  reflectingElement = kernel.element
+  try {
+    kernel.element.removeAttribute(name)
+  } finally {
+    reflectingElement = previous
   }
 }
 

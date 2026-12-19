@@ -171,14 +171,24 @@ import { Lamp } from "./lamp.wc.tsx"
 
 export function LampPanel() {
   const lit = state(false)
-  const rows = state([{ id: 1, lit: false }, { id: 2, lit: true }])
+  const choice = state<boolean | null | undefined>(undefined)
+  const rows = state<Array<{ id: number; lit?: boolean }>>([
+    { id: 1, lit: false },
+    { id: 2, lit: true },
+    { id: 3 },
+  ])
 
   return (
     <section>
       <Lamp lit={false} />
       <Lamp lit={lit()} />
       <Lamp />
+      <Lamp lit={choice()} />
       <button class="toggle" onClick={() => lit.set(!lit())}>toggle</button>
+      <button class="choose-true" onClick={() => choice.set(true)}>true</button>
+      <button class="choose-false" onClick={() => choice.set(false)}>false</button>
+      <button class="choose-null" onClick={() => choice.set(null)}>null</button>
+      <button class="choose-undefined" onClick={() => choice.set(undefined)}>undefined</button>
       <ul>
         <For each={rows()}>
           {(row) => <li key={row.id}><Lamp lit={row.lit} /></li>}
@@ -186,6 +196,9 @@ export function LampPanel() {
       </ul>
       <button class="flip" onClick={() => rows.set(rows().map((row) => ({ ...row, lit: !row.lit })))}>
         flip
+      </button>
+      <button class="clear" onClick={() => rows.set(rows().map((row) => ({ id: row.id })))}>
+        clear
       </button>
     </section>
   )
@@ -451,22 +464,38 @@ describe("compiled primitive props", () => {
     const root = panel.shadowRoot!
     const lamps = () => [...root.querySelectorAll(`section > ${lampTag}`)].map(lampText)
     const rowLamps = () => [...root.querySelectorAll(`li > ${lampTag}`)].map(lampText)
+    const click = async (selector: string) => {
+      root.querySelector<HTMLElement>(selector)!.click()
+      await tick()
+    }
 
-    expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+    // `undefined` keeps the declared default, like a missing attribute.
+    expect(lamps()).toEqual(["false:300", "false:300", "true:300", "true:300"])
     // List rows pass false to a new child as well.
-    expect(rowLamps()).toEqual(["false:300", "true:300"])
+    expect(rowLamps()).toEqual(["false:300", "true:300", "true:300"])
 
-    root.querySelector<HTMLElement>(".toggle")!.click()
-    await tick()
-    expect(lamps()).toEqual(["false:300", "true:300", "true:300"])
+    await click(".toggle")
+    expect(lamps().slice(0, 3)).toEqual(["false:300", "true:300", "true:300"])
+    await click(".toggle")
+    expect(lamps().slice(0, 3)).toEqual(["false:300", "false:300", "true:300"])
 
-    root.querySelector<HTMLElement>(".toggle")!.click()
-    await tick()
-    expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+    // Later updates: only `false` turns it off; `null` and `undefined`
+    // restore the default.
+    const chosen = async (selector: string) => {
+      await click(selector)
+      return lamps()[3]
+    }
+    expect(await chosen(".choose-false")).toBe("false:300")
+    expect(await chosen(".choose-undefined")).toBe("true:300")
+    expect(await chosen(".choose-false")).toBe("false:300")
+    expect(await chosen(".choose-null")).toBe("true:300")
+    expect(await chosen(".choose-true")).toBe("true:300")
+    expect(await chosen(".choose-undefined")).toBe("true:300")
 
-    root.querySelector<HTMLElement>(".flip")!.click()
-    await tick()
-    expect(rowLamps()).toEqual(["true:300", "false:300"])
+    await click(".flip")
+    expect(rowLamps()).toEqual(["true:300", "false:300", "true:300"])
+    await click(".clear")
+    expect(rowLamps()).toEqual(["true:300", "true:300", "true:300"])
   })
 
   it("passes false to a child that is defined after the parent rendered", async () => {

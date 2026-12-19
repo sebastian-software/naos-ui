@@ -312,10 +312,12 @@ empty one, means `true`:
 <x-counter enabled></x-counter>
 ```
 
-A Naos parent passes `false` with `<Counter enabled={false} />`; `null` and
-`undefined` turn the prop off the same way, so leave the attribute out to keep
-the default. Declarative Shadow DOM prerendering writes a `false` prop whose
-default is not `false` as `enabled="false"`, so it hydrates as `false`.
+A Naos parent turns the prop off with `<Counter enabled={false} />`. `null`
+and `undefined` restore the child's declared default, like leaving the
+attribute out and like a JavaScript default parameter, also when they replace
+an earlier `true` or `false`. Declarative Shadow DOM prerendering treats a
+`null` prop the same way, and writes a `false` prop whose default is not
+`false` as `enabled="false"`, so it hydrates as `false`.
 
 A number attribute that is missing, empty, or not a finite number parses as
 the prop's default.

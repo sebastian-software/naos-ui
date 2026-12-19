@@ -5743,6 +5743,9 @@ impl StaticEvaluationContext {
                 .get(&prop.prop_name)
                 .or_else(|| props.get(&prop.attribute_name))
                 .or_else(|| props.get(&prop.local_name))
+                // `null` keeps the default, as it does on the client (#287);
+                // only a rich prop takes `null` as its value.
+                .filter(|value| prop.kind == PropKind::Rich || **value != StaticValue::Null)
                 .cloned()
                 .unwrap_or(default_value);
             context.values.insert(prop.local_name.clone(), value);
@@ -6449,12 +6452,17 @@ impl ListRowBinding {
                 child_component,
             } => {
                 let name = escape_js_string(name);
-                let mut lines = list_row_attribute_value_lines(cache, expression, *remove_false);
+                let mut lines = list_row_attribute_value_lines(
+                    cache,
+                    expression,
+                    *remove_false,
+                    *child_component,
+                );
                 lines.push(format!("{record}.{cache} = {cache};"));
                 if *child_component {
-                    // Written even when absent: removing an attribute a Naos
-                    // child never had still sets its prop, which is how a
-                    // boolean prop that defaults to `true` gets `false` (#287).
+                    // Written even when absent: `false` still sets the prop of
+                    // a Naos child that never had the attribute, which is how
+                    // a boolean prop that defaults to `true` gets `false` (#287).
                     lines.push(format!(
                         "__naosSetChildAttr({record}.{target}, \"{name}\", {cache});"
                     ));
@@ -6493,7 +6501,12 @@ impl ListRowBinding {
                 ..
             } => {
                 let name = escape_js_string(name);
-                let mut lines = list_row_attribute_value_lines(cache, expression, *remove_false);
+                let mut lines = list_row_attribute_value_lines(
+                    cache,
+                    expression,
+                    *remove_false,
+                    *child_component,
+                );
                 let write = if *child_component {
                     format!("  __naosSetChildAttr({record}.{target}, \"{name}\", {cache});")
                 } else {
@@ -6515,19 +6528,25 @@ impl ListRowBinding {
 }
 
 /// Normalizes an attribute value the way `setAttr()` writes it: `null` removes.
+/// A Naos child also gets `false` itself, which `setChildAttr()` tells apart.
 fn list_row_attribute_value_lines(
     cache: &str,
     expression: &str,
     remove_false: bool,
+    child_component: bool,
 ) -> Vec<String> {
-    let removes = if remove_false {
-        format!("{cache}Raw == null || {cache}Raw === false")
+    let value = if remove_false && child_component {
+        // A Naos child tells `false` (set the prop false) from `null` and
+        // `undefined` (restore its default), so the cache keeps `false`.
+        format!("{cache}Raw == null ? null : {cache}Raw === false ? false : String({cache}Raw)")
+    } else if remove_false {
+        format!("{cache}Raw == null || {cache}Raw === false ? null : String({cache}Raw)")
     } else {
-        format!("{cache}Raw == null")
+        format!("{cache}Raw == null ? null : String({cache}Raw)")
     };
     vec![
         format!("const {cache}Raw = {};", expression.trim()),
-        format!("const {cache} = {removes} ? null : String({cache}Raw);"),
+        format!("const {cache} = {value};"),
     ]
 }
 

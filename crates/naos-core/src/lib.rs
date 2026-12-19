@@ -3323,6 +3323,12 @@ mod tests {
             "node3Record.for3Value0 = for3Value0;\n          __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n        } else {",
         );
         assert_not_contains(&result.code, "if (for3Value0 !== null) __naosSetChildAttr(");
+        // The row cache keeps `false` apart from `null`/`undefined`, which
+        // restore the child's default.
+        assert_contains(
+            &result.code,
+            "const for3Value0 = for3Value0Raw == null ? null : for3Value0Raw === false ? false : String(for3Value0Raw);",
+        );
         assert_contains(
             &result.code,
             "  __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n    }",
@@ -3942,6 +3948,8 @@ mod tests {
                 .starts_with("<x-kid enabled=\"false\">")
         );
         assert!(render("{}").starts_with("<x-kid enabled=\"true\">"));
+        // `null` keeps the default, as it does for a Naos parent.
+        assert!(render(r#"{"enabled":null,"open":null}"#).starts_with("<x-kid enabled=\"true\">"));
         assert!(
             render(r#"{"enabled":true,"open":true}"#)
                 .starts_with("<x-kid enabled=\"true\" open=\"true\">")

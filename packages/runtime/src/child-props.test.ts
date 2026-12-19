@@ -203,7 +203,7 @@ describe("child component props", () => {
   it("passes false to a boolean prop that defaults to true (#287)", () => {
     const toggle = mounted(trueDefaultSpec)
     const element = toggle.element as unknown as Element
-    let enabled: boolean | undefined = false
+    let enabled: boolean | null | undefined = false
     const host = parent(() => setChildAttr(element, "enabled", enabled))
 
     flushSync(host)
@@ -216,11 +216,46 @@ describe("child component props", () => {
     flushSync(host)
     expect(toggle.kernel.props.enabled).toBe(true)
 
-    enabled = undefined
+    enabled = false
     flushSync(host)
     expect(toggle.kernel.props.enabled).toBe(false)
     expect(toggle.element.getAttribute("enabled")).toBeNull()
   })
+
+  it.each([undefined, null])(
+    "restores the declared default for %s, like a missing attribute",
+    (value) => {
+      const toggle = mounted(trueDefaultSpec)
+      const element = toggle.element as unknown as Element
+      let enabled: boolean | null | undefined = value
+      const host = parent(() => setChildAttr(element, "enabled", enabled))
+
+      // First render: the default stays, without a pass.
+      flushSync(host)
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([])
+
+      // After `true`, the attribute is removed and the default comes back
+      // without passing through `false`.
+      enabled = true
+      flushSync(host)
+      toggle.passes.length = 0
+      enabled = value
+      flushSync(host)
+      expect(toggle.element.getAttribute("enabled")).toBeNull()
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([])
+
+      // After `false`, the default comes back in one pass.
+      enabled = false
+      flushSync(host)
+      toggle.passes.length = 0
+      enabled = value
+      flushSync(host)
+      expect(toggle.kernel.props.enabled).toBe(true)
+      expect(toggle.passes).toEqual([new Set(["enabled"])])
+    },
+  )
 
   it("passes false to an unmounted child before its first render (#287)", () => {
     const toggle = child(trueDefaultSpec)
@@ -236,10 +271,13 @@ describe("child component props", () => {
   it("passes false to a child that upgrades after the parent wrote it (#287)", () => {
     const element = new ChildElement() as FakeElement & Record<string, unknown>
     const kept = new ChildElement() as FakeElement & Record<string, unknown>
+    const restored = new ChildElement() as FakeElement & Record<string, unknown>
     const host = parent(() => {
       setChildAttr(element as unknown as Element, "enabled", false)
       setChildAttr(kept as unknown as Element, "enabled", false)
       setChildAttr(kept as unknown as Element, "enabled", true)
+      setChildAttr(restored as unknown as Element, "enabled", false)
+      setChildAttr(restored as unknown as Element, "enabled", undefined)
     })
     flushSync(host)
 
@@ -250,6 +288,8 @@ describe("child component props", () => {
     // A later write that set the attribute wins through its upgrade reaction.
     expect(kept.getAttribute("enabled")).toBe("true")
     expect(upgrade(kept).props.enabled).toBe(true)
+    // A later `undefined` drops the pending `false`: the default stays.
+    expect(upgrade(restored).props.enabled).toBe(true)
     // The removal applies once, to the first kernel.
     expect(upgrade(element).props.enabled).toBe(true)
   })
