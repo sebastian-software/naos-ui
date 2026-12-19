@@ -468,6 +468,12 @@ export class NaosRouter<
    * starts over, while older history entries still carry their keys.
    */
   #scrollKeyPrefix = Math.random().toString(36).slice(2, 10)
+  /**
+   * Until the first commit after start(), nothing saves the scroll position:
+   * the initial load still has to restore the stored one, and the page may
+   * not show the entry the scroll key belongs to yet.
+   */
+  #scrollSavesPaused = true
   /** Scroll position per history entry, least recently saved first. */
   #scrollPositions = new Map<string, NaosScrollPosition>()
   #scrollRestoration: NaosScrollRestorationOptions | false
@@ -517,6 +523,7 @@ export class NaosRouter<
     this.#platform.addEventListener("popstate", this.#onPopState)
     this.#startViewportPrefetch()
     this.#startDomObserver()
+    this.#scrollSavesPaused = true
     this.#startNativeScrollRestoration()
     this.#navigateToUrl(this.#currentUrl(), {
       detached: true,
@@ -542,7 +549,7 @@ export class NaosRouter<
     this.#domObserver = null
     this.#observedShadowRoots = new WeakSet()
     // A later start() restores this position like after a reload.
-    this.#saveCurrentScrollPosition()
+    this.#saveScrollBeforeLeaving()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -1662,11 +1669,14 @@ export class NaosRouter<
     let committed = false
     let failed = false
     let failure: unknown
+    // Set once #commit returned without committing: a view transition
+    // callback that only runs after that must not mount anything.
+    let abandoned = false
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor. Whatever history its
       // navigation wrote (an error route's failed first mount) goes back.
-      if (match.navigation.signal.aborted) {
+      if (abandoned || match.navigation.signal.aborted) {
         options.revertHistory?.()
         return
       }
@@ -1705,6 +1715,7 @@ export class NaosRouter<
       // navigation is done: a navigation started by a commit listener (or
       // during the rest of a view transition) replaces it without aborting it.
       committed = true
+      this.#scrollSavesPaused = false
       this.#traversalPending = false
       // A commit owns the address bar now (even without writing history):
       // an older navigation must not take its own write back over it.
@@ -1769,6 +1780,7 @@ export class NaosRouter<
         if (!committed) {
           // Superseded or stopped before its view mounted: nobody wants this
           // animation, and the navigation ends now rather than after it.
+          abandoned = true
           transition.skipTransition?.()
           transition.finished?.catch(() => {})
           return false
@@ -2415,9 +2427,7 @@ export class NaosRouter<
   }
 
   #saveCurrentScrollPosition(): void {
-    // Before the first commit there is no view to leave yet, and saving
-    // would replace the position a reload is about to restore.
-    if (this.#scrollRestoration === false || !this.#currentMatch) return
+    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !this.#currentMatch) return
     const url = this.#currentMatch.url
     const key = this.#currentScrollKey ?? this.#resolveScrollKey(url, this.#activeNavigation)
     this.#currentScrollKey = key
@@ -2433,11 +2443,28 @@ export class NaosRouter<
 
   /** The document is about to unload (reload, or a visit elsewhere). */
   #onPageHide = (): void => {
-    if (this.#scrollRestoration === false || !this.#currentMatch) return
-    // An entry a native fragment link created has no key yet; it needs one
-    // the reloaded document finds. While back/forward is still loading, the
-    // current entry isn't the mounted view's, so its key stays as it is.
-    if (!this.#traversalPending) this.#currentScrollKey = this.#ensureCurrentHistoryScrollKey()
+    this.#saveScrollBeforeLeaving()
+  }
+
+  /**
+   * Saves the position for a later document (or start()) to restore. An
+   * entry a native fragment link created has no key yet, so it gets one the
+   * next document finds. Only when the entry shows the mounted view: during
+   * back/forward or a navigation that wrote history but hasn't committed,
+   * the entry belongs to another page.
+   */
+  #saveScrollBeforeLeaving(): void {
+    const current = this.#currentMatch
+    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !current) return
+    const url = this.#currentUrl()
+    if (
+      !this.#traversalPending &&
+      url.origin === current.url.origin &&
+      url.pathname === current.url.pathname &&
+      url.search === current.url.search
+    ) {
+      this.#currentScrollKey = this.#ensureCurrentHistoryScrollKey()
+    }
     this.#saveCurrentScrollPosition()
   }
 

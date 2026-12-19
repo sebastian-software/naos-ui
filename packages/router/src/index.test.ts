@@ -5339,6 +5339,82 @@ describe("scroll positions across documents (#417)", () => {
     second.stop()
   })
 
+  it("restores the position stop() saved even when the page scrolled while stopped", async () => {
+    const platform = setupPlatform("https://naos.test/a")
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 900 })
+    router.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    router.start()
+    await waitForRouterWork()
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 900 })
+    router.stop()
+  })
+
+  it("gives a fragment entry a key when stop() saves its position", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const first = setupScrollRouter(platform)
+    first.start()
+    await waitForRouterWork()
+    platform.history.pushState(null, "", "/a#details")
+    platform.setScroll({ x: 0, y: 1500 })
+    first.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    const second = setupScrollRouter(platform)
+    second.start()
+    await vi.waitFor(() => expect(second.currentMatch).not.toBeNull())
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 1500 })
+    second.stop()
+  })
+
+  it("keeps the mounted view's key when pagehide fires while an error route loads", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    let failLoad = (_error: Error) => {}
+    const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-persist-a" },
+        { path: "/c", tag: "app-persist-c" },
+        // No child outlet: the mount fails after history moved to /broken.
+        {
+          path: "/broken",
+          tag: "app-persist-b",
+          children: [{ path: "/", tag: "app-persist-c" }],
+        },
+      ] as const),
+      error: {
+        tag: "app-persist-error",
+        load: () => new Promise<void>((_resolve, reject) => (failLoad = reject)),
+      },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 400 })
+
+    const failing = router.navigate("/broken")
+    await vi.waitFor(() => expect(platform.location.href).toBe("https://naos.test/broken"))
+    platform.dispatchPageHide()
+    failLoad(new Error("error view failed to load"))
+    await expect(failing).rejects.toThrow("error view failed to load")
+
+    platform.setScroll({ x: 0, y: 700 })
+    await router.navigate("/c")
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 700 })
+    router.stop()
+  })
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)
@@ -5652,6 +5728,30 @@ describe("view transitions that end without committing (#485)", () => {
       expect(match?.url.pathname).toBe("/next")
       expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-vt-end-next")
       expect(ends).toHaveBeenCalledTimes(1)
+    } finally {
+      delete shimDocument().startViewTransition
+      router.stop()
+    }
+  })
+
+  it("doesn't mount from an update callback that runs after the navigation gave up", async () => {
+    let runCallback = () => {}
+    shimDocument().startViewTransition = (callback) => {
+      runCallback = callback
+      // A shim whose animation fails before the DOM update ran.
+      return { finished: Promise.reject(new Error("skipped")) }
+    }
+    const { outlet, platform, router } = setupTransitionRouter()
+    try {
+      router.start()
+      await waitForRouterWork()
+
+      await expect(router.navigate("/next", { viewTransition: true })).resolves.toBeNull()
+      runCallback()
+
+      expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-vt-end-home")
+      expect(router.currentMatch?.url.pathname).toBe("/home")
+      expect(platform.location.href).toBe("https://naos.test/home")
     } finally {
       delete shimDocument().startViewTransition
       router.stop()
