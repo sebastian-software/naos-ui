@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest"
+import { describe, expect, expectTypeOf, it, vi } from "vitest"
 import {
   computeVirtualSegments,
   containerDriver,
@@ -336,6 +336,13 @@ type FakeElement = {
 }
 
 describe("containerDriver & DOM helpers", () => {
+  it("offers axis only on the drivers that read it (#386)", () => {
+    // containerDriver() and windowDriver() always virtualize vertically.
+    expectTypeOf<Parameters<typeof containerDriver>[1]>().not.toHaveProperty("axis")
+    expectTypeOf<Parameters<typeof windowDriver>[1]>().not.toHaveProperty("axis")
+    expectTypeOf<Parameters<typeof scaledContainerDriver>[1]>().toHaveProperty("axis")
+  })
+
   it("renders overscan * 2 items in zero-layout environments and supports data-naos-virtual=off", () => {
     const layout = fixedLayout(32)
     layout.setLength(1000)
@@ -654,6 +661,9 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       return seed % max
     }
 
+    // Same tolerance as `toBeCloseTo(x, 5)`.
+    const close = (a: number, b: number) => Math.abs(a - b) < 5e-6
+
     for (let trial = 0; trial < 80; trial += 1) {
       const initialEst = 24 + nextInt(40)
       const gap = nextInt(3) === 0 ? 0 : nextInt(10)
@@ -730,13 +740,24 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
           }
         }
 
-        // Verify full oracle parity
+        // Verify full oracle parity. Offsets come from one prefix pass and mismatches are
+        // collected, so the check stays linear and cheap under load.
+        const offsets = [padStart]
+        for (let i = 0; i < oracleSizes.length; i += 1) {
+          offsets.push(offsets[i]! + oracleSize(i) + gap)
+        }
+        const mismatches: string[] = []
+        for (let i = 0; i < oracleSizes.length; i += 1) {
+          if (!close(layout.size(i), oracleSize(i))) {
+            mismatches.push(`size(${i}) ${layout.size(i)} != ${oracleSize(i)}`)
+          }
+          if (!close(layout.offset(i), offsets[i]!)) {
+            mismatches.push(`offset(${i}) ${layout.offset(i)} != ${offsets[i]}`)
+          }
+        }
+        expect(mismatches).toEqual([])
         expect(layout.length()).toBe(oracleSizes.length)
         expect(layout.total()).toBeCloseTo(oracleTotal(), 5)
-        for (let i = 0; i < oracleSizes.length; i += 1) {
-          expect(layout.size(i)).toBeCloseTo(oracleSize(i), 5)
-          expect(layout.offset(i)).toBeCloseTo(oracleOffset(i), 5)
-        }
 
         // Verify range + segments telescoping invariant
         const tot = oracleTotal()
@@ -755,12 +776,15 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
             cursor += seg.size
           } else {
             for (let i = seg.start; i < seg.end; i += 1) {
-              expect(cursor).toBeCloseTo(oracleOffset(i), 5)
+              if (!close(cursor, offsets[i]!)) {
+                mismatches.push(`segment row ${i} at ${cursor} != ${offsets[i]}`)
+              }
               cursor += oracleSize(i)
               if (i + 1 < seg.end) cursor += gap
             }
           }
         }
+        expect(mismatches).toEqual([])
         expect(cursor).toBeCloseTo(tot, 5)
       }
     }
