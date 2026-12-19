@@ -86,11 +86,11 @@ fn child_expressions_should_render_nullish_and_boolean_values_as_nothing() {
     // The prerender agrees: no "false", "true" or "null" text.
     let html = render(NULLISH_CHILDREN, None);
     assert!(
-        html.contains(r#"<u data-naos-node="node3"><span style="display: contents" data-naos-text="text2"></span></u>"#),
+        html.contains(r#"<u><span style="display: contents" data-naos-text="text2"></span></u>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<s data-naos-node="node4"><span style="display: contents" data-naos-text="text3"></span></s>"#),
+        html.contains(r#"<s><span style="display: contents" data-naos-text="text3"></span></s>"#),
         "{html}"
     );
     assert!(html.contains("></textarea>"), "{html}");
@@ -309,8 +309,8 @@ fn mathml_should_handle_template_and_token_element_exceptions() {
 #[test]
 fn mathml_should_keep_svg_and_lowercase_names() {
     let source = r#"
-        export function Probe() {
-          return <mAth><mRow><svg><title>x</title></svg><mI>y</mI></mRow></mAth>;
+        export function Probe({ label = "x" }: { label?: string } = {}) {
+          return <mAth><mRow><svg><title>{label}</title></svg><mI>y</mI></mRow></mAth>;
         }
     "#;
     let code = transform(source);
@@ -328,7 +328,7 @@ fn mathml_should_keep_svg_and_lowercase_names() {
     }
     // SVG `<title>` text hydrates through its own marker, as in the DSD.
     assert!(
-        code.contains(r#"#requiredHydrationText("text0")"#),
+        code.contains(r#"__naosHydrationText(markers, "text0")"#),
         "{code}"
     );
     let html = render(source, None);

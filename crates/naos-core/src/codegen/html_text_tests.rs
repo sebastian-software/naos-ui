@@ -51,7 +51,7 @@ fn entity_escaped_braces_in_jsx_text_should_stay_literal() {
     assert!(
         result
             .template_html
-            .contains(">Write {label} or {alert(1)} in templates</span>"),
+            .contains(">Write {label} or {alert(1)} in templates</p>"),
         "{}",
         result.template_html
     );
@@ -169,7 +169,10 @@ fn dsd_void_elements_should_have_no_end_tag() {
     "#;
     let html = render(source, None).template_html;
     for tag in ["br", "img", "input", "hr", "wbr"] {
-        assert!(html.contains(&format!("<{tag} ")), "{html}");
+        assert!(
+            html.contains(&format!("<{tag}>")) || html.contains(&format!("<{tag} ")),
+            "{html}"
+        );
         assert!(!html.contains(&format!("</{tag}>")), "{html}");
     }
 }
@@ -229,11 +232,14 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
     );
     assert!(html.contains(">static &amp; text</textarea>"), "{html}");
     // Text fields stay aligned with the client: text0..text4 are consumed by
-    // the text-only parents, so the paragraph marker is text5.
+    // the text-only parents, so the paragraph marker is text5. The static
+    // textarea and the paragraph are never read after mount: no node marker.
     assert!(
-        html.contains(
-            r#"<p data-naos-node="node6"><span style="display: contents" data-naos-text="text5">"#
-        ),
+        html.contains(r#"<p><span style="display: contents" data-naos-text="text5">"#),
+        "{html}"
+    );
+    assert!(
+        html.contains("<textarea>static &amp; text</textarea>"),
         "{html}"
     );
     assert_eq!(html.matches("data-naos-text").count(), 1, "{html}");
@@ -243,19 +249,18 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
 fn client_should_hydrate_text_only_children_through_their_parent() {
     let code = transform(TEXT_ONLY);
     assert!(
-        code.contains("this.#text0 = this.#requiredHydrationChildText(this.#node1);"),
+        code.contains("this.#text0 = __naosHydrationText(markers, this.#node1);"),
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = this.#requiredHydrationChildText(this.#node2);"),
+        code.contains("this.#text1 = __naosHydrationText(markers, this.#node2);"),
         "{code}"
     );
+    // The static textarea text is never updated: no field, no lookup.
+    assert!(!code.contains("#text4"), "{code}");
+    assert!(!code.contains("#node5"), "{code}");
     assert!(
-        code.contains("this.#text4 = this.#requiredHydrationChildText(this.#node5);"),
-        "{code}"
-    );
-    assert!(
-        code.contains(r#"this.#text5 = this.#requiredHydrationText("text5");"#),
+        code.contains(r#"this.#text5 = __naosHydrationText(markers, "text5");"#),
         "{code}"
     );
     // `<title>Hello {label}!</title>` is one text node on the client too.
@@ -264,7 +269,7 @@ fn client_should_hydrate_text_only_children_through_their_parent() {
         "{code}"
     );
     assert!(
-        code.contains("#requiredHydrationChildText(parent) {"),
+        code.contains("hydrationText as __naosHydrationText"),
         "{code}"
     );
 }
@@ -358,7 +363,7 @@ fn dsd_empty_static_show_fallback_should_not_consume_a_text_marker() {
     assert!(!html.contains("text2"), "{html}");
     let code = transform(source);
     assert!(
-        code.contains(r#"this.#text1 = this.#requiredHydrationText("text1");"#),
+        code.contains(r#"this.#text1 = __naosHydrationText(markers, "text1");"#),
         "{code}"
     );
     assert!(!code.contains("text2"), "{code}");
@@ -397,35 +402,34 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
     "#;
     let html = render(source, None).template_html;
     assert!(
-        html.contains(r#"<text data-naos-node="node2" x="1" y="5"><tspan data-naos-text="text0">Hi</tspan></text>"#),
+        html.contains(r#"<text x="1" y="5"><tspan data-naos-text="text0">Hi</tspan></text>"#),
         "{html}"
     );
-    assert!(
-        html.contains(r#"<circle data-naos-node="node3" r="1"></circle>"#),
-        "{html}"
-    );
+    assert!(html.contains(r#"<circle r="1"></circle>"#), "{html}");
     assert!(
         html.contains(r#"<style data-naos-node="node4">text &gt; tspan { fill: red }</style>"#),
         "{html}"
     );
     // HTML content inside foreignObject and after the svg keeps span markers.
     assert!(
-        html.contains(r#"<p data-naos-node="node6"><span style="display: contents" data-naos-text="text2">Hi</span></p>"#),
+        html.contains(r#"<p><span style="display: contents" data-naos-text="text2">Hi</span></p>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<span data-naos-node="node7"><span style="display: contents" data-naos-text="text3">Hi</span></span>"#),
+        html.contains(
+            r#"<span><span style="display: contents" data-naos-text="text3">Hi</span></span>"#
+        ),
         "{html}"
     );
     assert!(!html.contains("<tspan style"), "{html}");
 
     let code = transform(source);
     assert!(
-        code.contains(r#"this.#text0 = this.#requiredHydrationText("text0");"#),
+        code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = this.#requiredHydrationChildText(this.#node4);"),
+        code.contains("this.#text1 = __naosHydrationText(markers, this.#node4);"),
         "{code}"
     );
 }
@@ -472,7 +476,9 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         "{html}"
     );
     assert!(
-        html.contains(r#"<title data-naos-node="node3"><span style="display: contents" data-naos-text="text1">Hi</span></title>"#),
+        html.contains(
+            r#"<title><span style="display: contents" data-naos-text="text1">Hi</span></title>"#
+        ),
         "{html}"
     );
     assert!(
@@ -486,7 +492,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         "{code}"
     );
     assert!(
-        code.contains("this.#text0 = this.#requiredHydrationChildText(this.#node2);"),
+        code.contains("this.#text0 = __naosHydrationText(markers, this.#node2);"),
         "{code}"
     );
 
@@ -550,10 +556,13 @@ fn mixed_case_svg_should_match_between_server_and_client() {
         "{code}"
     );
     assert!(
-        code.contains(r#"this.#text0 = this.#requiredHydrationText("text0");"#),
+        code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
         "{code}"
     );
-    assert!(!code.contains("requiredHydrationChildText"), "{code}");
+    assert!(
+        !code.contains("__naosHydrationText(markers, this.#"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -864,7 +873,9 @@ fn declarative_shadow_dom_inside_foreign_object_should_render() {
     "#;
     let html = render(source, None).template_html;
     assert!(
-        html.contains("<template data-naos-node=\"node3\" shadowrootmode=\"open\">"),
+        html.contains(
+            "<x-card><template shadowrootmode=\"open\"><p>Details</p></template></x-card>"
+        ),
         "{html}"
     );
     assert!(html.contains("Details"), "{html}");
