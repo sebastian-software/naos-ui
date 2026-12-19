@@ -77,7 +77,11 @@ export type NaosResourceMutateOptions<Data, MutationData = Data> = {
 export type NaosResourceMutation<Data, MutationData = Data> =
   | MutationData
   | Promise<MutationData>
-  | ((current: Data | undefined) => MutationData | Promise<MutationData>)
+  // NoInfer<Data> keeps the updater's literals from widening (its return
+  // type is fixed on the first overload tried) without inferring from Data.
+  | ((
+      current: Data | undefined,
+    ) => MutationData | NoInfer<Data> | Promise<MutationData | NoInfer<Data>>)
 
 /**
  * Options for a mutation whose result isn't cache data (a created item for a
@@ -92,18 +96,31 @@ export type NaosResourceForeignMutateOptions<Data, MutationData> = NaosResourceM
   populateCache: false | ((result: MutationData, current: Data | undefined) => Data)
 }
 
+/**
+ * The options argument of `mutate()`: optional for a result that is cache
+ * data, required with `NaosResourceForeignMutateOptions` for any other.
+ */
+export type NaosResourceMutateArgs<Data, MutationData> = [MutationData] extends [Data]
+  ? [options?: NaosResourceMutateOptions<Data, MutationData>]
+  : [options: NaosResourceForeignMutateOptions<Data, MutationData>]
+
 export type NaosResource<Data, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosResourceState<Data, Error>
   subscribe(callback: () => void): () => void
   refetch?(): Promise<Data>
-  // Results that are cache data take the first overload (its constraint also
-  // keeps literals from widening); any other result needs options that keep
-  // it out of the cache as-is.
-  mutate?<MutationData extends Data = Data>(
+  // A result that is cache data needs no options. Any other result needs
+  // options that keep it out of the cache as-is. The second overload types
+  // `next` against Data, for literals and generic callers the first can't
+  // check.
+  mutate?<MutationData = Data>(
     next: NaosResourceMutation<Data, MutationData>,
-    options?: NaosResourceMutateOptions<Data, MutationData>,
+    ...options: NaosResourceMutateArgs<Data, MutationData>
   ): Promise<MutationData | undefined>
+  mutate?(
+    next: NaosResourceMutation<Data>,
+    options?: NaosResourceMutateOptions<Data>,
+  ): Promise<Data | undefined>
   mutate?<MutationData>(
     next: NaosResourceMutation<Data, MutationData>,
     options: NaosResourceForeignMutateOptions<Data, MutationData>,
@@ -352,11 +369,16 @@ export class NaosResourceCache {
     }
   }
 
-  mutate<Data, MutationData extends Data = Data>(
+  mutate<Data, MutationData = Data>(
     key: string,
     next: NaosResourceMutation<Data, MutationData>,
-    options?: NaosResourceMutateOptions<Data, MutationData>,
+    ...options: NaosResourceMutateArgs<Data, MutationData>
   ): Promise<MutationData | undefined>
+  mutate<Data>(
+    key: string,
+    next: NaosResourceMutation<Data>,
+    options?: NaosResourceMutateOptions<Data>,
+  ): Promise<Data | undefined>
   mutate<Data, MutationData>(
     key: string,
     next: NaosResourceMutation<Data, MutationData>,
