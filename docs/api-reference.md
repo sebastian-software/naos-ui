@@ -204,6 +204,19 @@ focus moves to a route `focusTarget` selector or callback, then `[autofocus]`,
 real page heading or primary landmark as the focus target so keyboard and screen
 reader users get a clear route-change point.
 
+Other `createRouter()` options: `basePath` (default `"/"`) mounts the app under
+a path prefix, `linkRoot` (default `document`) sets where links and forms are
+intercepted, `notFound` and `error` name fallback routes, and `prefetchTtl`
+(default 30 seconds) sets how long a prefetched loader result stays reusable.
+`snapshot`, `snapshotCache`, and `onSnapshotMismatch` restore a page rendered
+by `renderApp()`. The [router README](../packages/router/README.md#router-options)
+covers each option and the current interception limits.
+
+`renderApp({ request, Cache, routes, render, expiresAt, actionData? })` renders
+one GET request for a flat, tagged route with a fresh resource cache and
+returns `{ html, snapshot, serializedSnapshot }`. See
+[App rendering](app-rendering.md).
+
 The router emits `naos:navigationstart`, `naos:navigationcommit`,
 `naos:navigationabort`, `naos:navigationerror`, `naos:routechange`,
 `naos:actionstart`, `naos:actioncommit`, and `naos:actionerror` from the
@@ -212,7 +225,8 @@ router and the outlet.
 The package has no React, Next.js, TanStack Router, Angular, Lit, Vaadin Router,
 Waku, or virtual DOM runtime dependency and is not used by generated components
 unless an app imports it. It does not own application caching, sessions,
-cookies, SSR, or backend routing.
+cookies, or backend routing. Its server rendering is limited to `renderApp()`
+and the client snapshot restore.
 
 ## `@naos-ui/cli`
 
