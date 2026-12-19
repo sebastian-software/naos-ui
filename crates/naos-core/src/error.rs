@@ -24,6 +24,7 @@ pub(crate) const DIAGNOSTIC_HINT_SHOW: &str =
     "Use explicit <Show when={...} fallback={...}> or <Switch>/<Match> control flow.";
 pub(crate) const DIAGNOSTIC_HINT_SWITCH: &str = "Use static <Switch> children with <Match when={...}> arms and one optional trailing <Match> default.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_NAME_CONFLICT: &str = "Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts.";
+pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed().";
 pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number reflect to attributes while other types stay property-only.";
 
 pub(crate) const DIAGNOSTIC_CODE_DSD_INPUT: &str = "NAOS_DSD_INPUT";
@@ -52,6 +53,8 @@ pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER: &str = "NAOS_UNSUPPO
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER: &str = "NAOS_UNSUPPORTED_EVENT_HANDLER";
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK: &str = "NAOS_UNSUPPORTED_SHOW_FALLBACK";
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH: &str = "NAOS_UNSUPPORTED_SWITCH_MATCH";
+pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT: &str =
+    "NAOS_UNSUPPORTED_SETUP_STATEMENT";
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX: &str = "NAOS_UNSUPPORTED_SYNTAX";
 pub(crate) const DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH: &str = "NAOS_PROP_TYPE_MISMATCH";
 pub(crate) const DIAGNOSTIC_CODE_PROP_NAME_CONFLICT: &str = "NAOS_PROP_NAME_CONFLICT";
@@ -140,7 +143,7 @@ impl CompilerError {
                 code: "NAOS_COMPONENT_NOT_FOUND".to_owned(),
                 filename: filename.clone(),
                 hint: Some(
-                    "Export a supported function component from a .wc.tsx module.".to_owned(),
+                    "Export a PascalCase function component declaration, for example `export function Counter({ label = \"\" }) { ... }`. Arrow functions and `export const` components are not supported.".to_owned(),
                 ),
                 message: self.to_string(),
                 loc: None,

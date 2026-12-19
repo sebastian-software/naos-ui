@@ -1,5 +1,6 @@
 import { scheduleNaosUpdate } from "@naos-ui/runtime"
 
+/** Options for {@link mount}. */
 export type NaosMountOptions = {
   /** Initial attribute values applied before the element upgrades. */
   attrs?: Record<string, string>
@@ -9,6 +10,7 @@ export type NaosMountOptions = {
   props?: Record<string, unknown>
 }
 
+/** Events recorded by {@link captureEvents} or `mounted.capture()`. */
 export type NaosEventCapture<Detail = unknown> = {
   /** Captured events in dispatch order. */
   readonly events: readonly CustomEvent<Detail>[]
@@ -24,6 +26,7 @@ export type NaosEventCapture<Detail = unknown> = {
   dispose(): void
 }
 
+/** Handle returned by {@link mount}. */
 export type NaosMountedComponent<Host extends HTMLElement = HTMLElement> = {
   /** The mounted element. */
   readonly element: Host
@@ -72,6 +75,18 @@ export async function flush(turns = DEFAULT_FLUSH_TURNS): Promise<void> {
   }
 }
 
+/**
+ * Create (or take) an element, apply `attrs` and `props`, append it to a
+ * container, and wait for its first render.
+ *
+ * @example
+ * ```ts
+ * const counter = await mount("naos-counter", { attrs: { label: "Clicks" } })
+ * counter.query("button")?.click()
+ * await flush()
+ * counter.unmount()
+ * ```
+ */
 export async function mount<TagName extends keyof HTMLElementTagNameMap>(
   tag: TagName,
   options?: NaosMountOptions,

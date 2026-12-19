@@ -8,8 +8,10 @@ import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
 import { runWithRetry } from "./retry.js"
 
+/** Which page a paginated fetch loads. */
 export type NaosPageDirection = "initial" | "next" | "previous"
 
+/** One page returned by a page fetcher. A `null` or missing cursor ends that direction. */
 export type NaosPageResult<Item, Cursor = string> = {
   readonly items: readonly Item[]
   readonly nextCursor?: Cursor | null
@@ -17,17 +19,20 @@ export type NaosPageResult<Item, Cursor = string> = {
   readonly totalCount?: number
 }
 
+/** Second argument of a page fetcher. */
 export type NaosPageFetchContext<Cursor = string> = {
   readonly signal: AbortSignal
   readonly cursor: Cursor | undefined
   readonly direction: NaosPageDirection
 }
 
+/** Loads one page for a key and cursor. */
 export type NaosPageFetcher<Item, Key extends NaosEnabledResourceKey, Cursor = string> = (
   key: Key,
   context: NaosPageFetchContext<Cursor>,
 ) => NaosPageResult<Item, Cursor> | Promise<NaosPageResult<Item, Cursor>>
 
+/** Options for {@link paginatedResource}. */
 export type NaosPaginatedResourceOptions<Item> = {
   /**
    * Lazy resources start their initial fetch on first `subscribe()` (or an
@@ -43,6 +48,7 @@ export type NaosPaginatedResourceOptions<Item> = {
   dedupeBy?: (item: Item) => unknown
 }
 
+/** Snapshot of a paginated resource: the loaded items plus paging flags. */
 export type NaosPaginatedState<Item, Error = unknown> = {
   readonly status: "pending" | "success" | "error"
   readonly items: readonly Item[]
@@ -55,6 +61,7 @@ export type NaosPaginatedState<Item, Error = unknown> = {
   readonly error?: Error
 }
 
+/** Handle returned by {@link paginatedResource}. */
 export type NaosPaginatedResource<Item, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosPaginatedState<Item, Error>

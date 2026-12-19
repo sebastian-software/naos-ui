@@ -8,6 +8,7 @@ import { HTML_ELEMENT_MEMBER_PRIMITIVES } from "./html-element-members.js"
  */
 export type NaosPropKind = "boolean" | "number" | "rich" | "string"
 
+/** Input of {@link renderNaosElementDeclaration}, usually taken from a transform result. */
 export type NaosElementDeclarationInput = {
   className: string
   exportName?: string | null

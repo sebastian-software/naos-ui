@@ -284,7 +284,7 @@ describe("@naos-ui/primitives build output", () => {
     const tabs = readFileSync(join(distRoot, "tabs.mjs"), "utf8")
 
     // Handlers without an invocation-signal parameter install plain listeners.
-    expect(dropdown).toContain('.addEventListener("keydown", (event) => {')
+    expect(dropdown).toContain('.addEventListener("keydown", (__naosEvent) => {')
     expect(tabs).toContain("__naosApplySpreadAttributes")
     expect(tabs).not.toContain('"key-down": "keydown"')
     expect(dropdown).not.toContain('"key-down"')
