@@ -13,12 +13,15 @@ import {
 type FakeAnimation = {
   cancel: () => void
   canceled: boolean
+  effect: { target: Element }
   finished: Promise<void>
   keyframes: Keyframe[]
 }
 
 type FakeElement = Element & {
   animations: FakeAnimation[]
+  /** Where a running animation currently draws the element, relative to its layout. */
+  animationOffset: { left: number; top: number }
   moveTo: (left: number, top: number) => void
   parent: { children: FakeElement[] } | null
 }
@@ -61,6 +64,7 @@ function createFakeContainer() {
             animation.canceled = true
           },
           canceled: false,
+          effect: { target: element as unknown as Element },
           finished: new Promise<void>(() => undefined),
           keyframes,
         }
@@ -68,7 +72,13 @@ function createFakeContainer() {
         return animation as unknown as Animation
       },
       animations: [] as FakeAnimation[],
-      getBoundingClientRect: () => ({ ...rect, bottom: rect.top + 10, right: rect.left + 10 }),
+      animationOffset: { left: 0, top: 0 },
+      getBoundingClientRect: () => {
+        const animating = element.animations.some((animation) => !animation.canceled)
+        const left = rect.left + (animating ? element.animationOffset.left : 0)
+        const top = rect.top + (animating ? element.animationOffset.top : 0)
+        return { bottom: top + 10, left, right: left + 10, top }
+      },
       moveTo: (nextLeft: number, nextTop: number) => {
         rect = { left: nextLeft, top: nextTop }
       },
@@ -534,6 +544,38 @@ describe("autoLayout", () => {
       expect(second.animations).toHaveLength(1)
       expect(first.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
       expect(second.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, 20px)")
+      dispose()
+    })
+  })
+
+  it("continues an interrupted move from where the child is on screen", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const first = createChild(0, 0)
+      const second = createChild(0, 20)
+      container.children.push(first, second)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      first.moveTo(0, 20)
+      second.moveTo(0, 0)
+      container.children.reverse()
+      observer.trigger([{}])
+      expect(first.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
+
+      // Mid-flight, the first child is drawn 8px above its slot at 20, so at 12.
+      first.animationOffset = { left: 0, top: -8 }
+      second.animationOffset = { left: 0, top: 8 }
+      first.moveTo(0, 0)
+      second.moveTo(0, 20)
+      container.children.reverse()
+      observer.trigger([{}])
+
+      expect(first.animations[0]?.canceled).toBe(true)
+      // #345: starting from the previous layout rect (20) made it jump 8px first.
+      expect(first.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, 12px)")
+      expect(second.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, -12px)")
       dispose()
     })
   })

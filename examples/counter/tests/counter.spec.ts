@@ -201,6 +201,48 @@ test("autoLayout animates reordered and added list children", async ({ page }) =
   await expect(items.last()).toHaveText("Item 4")
 })
 
+test("autoLayout continues an interrupted move from where the row is", async ({ page }) => {
+  await page.goto("/")
+  await expect(page.locator("#auto-layout-list li").first()).toHaveText("Alpha")
+
+  const result = await page.evaluate(async () => {
+    const list = document.querySelector("#auto-layout-list")!
+    const rotate = document.querySelector<HTMLButtonElement>("#auto-layout-rotate")!
+    const beta = list.querySelector("[data-auto-layout-item='beta']")!
+    rotate.click()
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    return interruptMidFlight(beta, () => rotate.click())
+
+    async function interruptMidFlight(row: Element, mutate: () => void) {
+      const running = row.getAnimations()
+      // Seek the move to 15% so the row sits between its old and new slot.
+      for (const animation of running) {
+        animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.15
+      }
+      const before = row.getBoundingClientRect()
+      mutate()
+      // The next pass runs in a microtask after the mutation.
+      await Promise.resolve()
+      await Promise.resolve()
+      const after = row.getBoundingClientRect()
+      return {
+        ends: row.getAnimations().map((animation) => {
+          const keyframes = (animation.effect as KeyframeEffect).getKeyframes()
+          return String(keyframes.at(-1)?.transform)
+        }),
+        jump: Math.hypot(after.left - before.left, after.top - before.top),
+        running: running.length,
+      }
+    }
+  })
+
+  expect(result.running).toBeGreaterThan(0)
+  // #345: the second pass started from the previous layout rect, so the row
+  // jumped toward its old slot in one frame.
+  expect(result.jump).toBeLessThan(1)
+  expect(result.ends).toEqual(["translate(0px, 0px)"])
+})
+
 test("autoLayout keeps DOM updates without animation under reduced motion", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" })
   await page.goto("/")
@@ -590,6 +632,49 @@ test("compiled list reconcilers preserve keyed and indexed row nodes", async ({ 
     await indexRows.nth(0).evaluate((element, previous) => element === previous, firstInput),
   ).toBe(true)
   await firstInput.dispose()
+})
+
+test("compiled keyed For FLIP continues an interrupted reorder from where the row is", async ({
+  page,
+}) => {
+  await page.goto("/")
+  const probe = page.locator("#list-reconciler-probe-case demo-list-reconciler-probe")
+  await expect(probe.locator("[data-probe-for-row]").first()).toHaveText("Alpha")
+
+  const result = await probe.evaluate(async (element) => {
+    const root = element.shadowRoot ?? element
+    const reorder = root.querySelector<HTMLButtonElement>("[data-probe-for-reorder]")!
+    // Beta, Alpha, Gamma; the second click swaps Alpha back mid-flight.
+    reorder.click()
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    const alpha = root.querySelector("[data-probe-for-row][data-id='a']")!
+    return interruptMidFlight(alpha, () => reorder.click())
+
+    async function interruptMidFlight(row: Element, mutate: () => void) {
+      const running = row.getAnimations()
+      for (const animation of running) {
+        animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.15
+      }
+      const before = row.getBoundingClientRect()
+      mutate()
+      // The update pass and its FLIP run in a microtask after the state write.
+      await Promise.resolve()
+      await Promise.resolve()
+      const after = row.getBoundingClientRect()
+      return {
+        ends: row.getAnimations().map((animation) => {
+          const keyframes = (animation.effect as KeyframeEffect).getKeyframes()
+          return String(keyframes.at(-1)?.transform)
+        }),
+        jump: Math.hypot(after.left - before.left, after.top - before.top),
+        running: running.length,
+      }
+    }
+  })
+
+  expect(result.running).toBeGreaterThan(0)
+  expect(result.jump).toBeLessThan(1)
+  expect(result.ends).toEqual(["translate(0px, 0px)"])
 })
 
 test("compiled keyed For FLIP respects reduced motion", async ({ page }) => {
