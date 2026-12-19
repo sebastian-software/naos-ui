@@ -154,8 +154,8 @@ export function RelayDetail({ issueId = "", actionNotice = "" }: RelayDetailProp
                     data-detail-status
                     value={issue()?.status ?? "open"}
                     onChange={(changeEvent: Event) => {
-                      const nextStatus = (changeEvent.target as HTMLSelectElement)
-                        .value as IssueStatus
+                      const select = changeEvent.target as HTMLSelectElement
+                      const nextStatus = select.value as IssueStatus
                       void runDetailStatusUpdate(
                         issue(),
                         nextStatus,
@@ -163,7 +163,13 @@ export function RelayDetail({ issueId = "", actionNotice = "" }: RelayDetailProp
                           issue.set(updated)
                           notice.set(msg)
                         },
-                        (msg) => errorText.set(msg),
+                        (msg) => {
+                          errorText.set(msg)
+                          // A rejected change leaves issue() as it was, so the
+                          // value binding does not run again: put the select
+                          // back on the saved status by hand.
+                          if (msg) select.value = issue()?.status ?? "open"
+                        },
                       )
                     }}
                   >

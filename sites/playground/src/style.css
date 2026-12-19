@@ -151,6 +151,11 @@ body {
   color: var(--studio-brand);
 }
 
+/* Shown below 820px, where the site links collapse into a menu. */
+.nav-toggle {
+  display: none;
+}
+
 .topbar-mobile-picker {
   display: none;
 }
@@ -356,6 +361,11 @@ body {
   position: relative;
   user-select: none;
   touch-action: none;
+}
+
+/* Editor/preview switch, shown below 820px. */
+.workspace > .view-switch {
+  display: none;
 }
 
 .splitter::after {
@@ -615,6 +625,11 @@ body {
   font-weight: 600;
 }
 
+.pane-editor .stale-note {
+  flex: none;
+  margin: 0.6rem 0.75rem;
+}
+
 /* --- Inspector (Events & FormData) -------------------------------------- */
 
 .inspector-panel {
@@ -798,7 +813,7 @@ body {
   cursor: pointer;
 }
 
-.diagnostics h3 {
+.diagnostics h2 {
   margin: 0 0 0.4rem;
   font-size: 0.8rem;
   font-weight: 700;
@@ -823,13 +838,70 @@ select:focus-visible,
   outline-offset: 2px;
 }
 
+/* Below 1080px the example list moves into the top bar picker and the site
+   links collapse into a menu, so the top bar has room to wrap. */
 @media (max-width: 1080px) {
   .gallery {
     display: none;
   }
 
+  .topbar {
+    position: relative;
+    flex-wrap: wrap;
+    gap: 0.5rem 0.75rem;
+  }
+
+  .topbar-brand {
+    gap: 0.6rem;
+  }
+
+  .nav-toggle {
+    display: inline-block;
+  }
+
+  .topbar-nav {
+    display: none;
+    position: absolute;
+    top: calc(100% + 1px);
+    left: 0.75rem;
+    z-index: 20;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.15rem;
+    min-width: 12rem;
+    margin: 0;
+    border: 1px solid var(--studio-border);
+    border-radius: 0.5rem;
+    padding: 0.35rem;
+    background: var(--studio-panel);
+    box-shadow: 0 8px 24px rgb(15 23 42 / 0.14);
+  }
+
+  .topbar-nav[data-open] {
+    display: flex;
+  }
+
+  .topbar-link {
+    padding: 0.55rem 0.7rem;
+    font-size: 0.92rem;
+  }
+
   .topbar-mobile-picker {
     display: block;
+    flex: 1 1 10rem;
+    min-width: 0;
+    max-width: 20rem;
+  }
+
+  .topbar-mobile-picker select {
+    width: 100%;
+    max-width: none;
+  }
+
+  .topbar-actions {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 }
 
@@ -839,17 +911,60 @@ select:focus-visible,
   }
 
   .topbar {
-    flex-wrap: wrap;
+    padding: 0.45rem 0.75rem;
   }
 
-  .topbar-nav {
+  .topbar-mobile-picker {
+    max-width: none;
+  }
+
+  /* One pane at a time: the editor or the output, picked with the switch. */
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(22rem, 1fr);
+    gap: 0.5rem;
+    padding: 0.5rem;
+  }
+
+  .workspace > .view-switch {
+    display: flex;
+  }
+
+  .view-switch .seg-btn {
+    flex: 1;
+    padding: 0.42rem 0.62rem;
+    font-size: 0.84rem;
+  }
+
+  .workspace[data-view="editor"] .pane-output,
+  .workspace[data-view="output"] .pane-editor {
     display: none;
   }
 
-  .workspace {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(20rem, 45vh) minmax(24rem, 1fr);
-    gap: 0.75rem;
+  .pane-tools kbd {
+    display: none;
+  }
+
+  /* The output tabs get the full row; the tag name moves under them. */
+  .pane-header-tabs {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .tab-bar {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .tab-btn {
+    padding-inline: 0.5rem;
+    white-space: nowrap;
+  }
+
+  .tag-chip {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .splitter {

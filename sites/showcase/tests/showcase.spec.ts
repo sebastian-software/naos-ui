@@ -67,6 +67,24 @@ test.describe("Naos UI Showcase Hub", () => {
     expect(pageErrors).toEqual([])
   })
 
+  test("Relay issue page puts the status select back when the server rejects a change", async ({
+    page,
+  }) => {
+    await page.goto("/relay/issues/RLY-1001")
+    const detail = page.locator("showcase-relay-detail")
+    const select = detail.locator("[data-detail-status]")
+    await expect(select).toBeVisible()
+    const saved = await select.inputValue()
+    const rejected = saved === "done" ? "open" : "done"
+
+    await page.locator("#xray-toggle").click()
+    await page.locator("showcase-xray-hud [data-xray-error-toggle]").click()
+    await select.selectOption(rejected)
+
+    await expect(detail.getByRole("alert")).toContainText("503 Service Unavailable")
+    await expect(select).toHaveValue(saved)
+  })
+
   test("Launchpad collects native FormData from ElementInternals controls, switches Shadow DOM themes, and locks fieldset", async ({
     page,
   }) => {
