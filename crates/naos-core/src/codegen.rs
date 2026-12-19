@@ -6040,7 +6040,10 @@ fn css_property_name(key: &str) -> Option<String> {
 /// unclosed string, function or bracket could, so such values are left to
 /// the client. An unquoted `url(` follows its own token rules: a quote or `(`
 /// inside it, or anything but `)` after whitespace, makes a bad URL that the
-/// CSS parser reads past its `)`, so those are left to the client too.
+/// CSS parser reads past its `)`. Whether `url(` starts a URL at all depends
+/// on what precedes it (`#url(` and `@url(` don't), so every `url(` must be
+/// safe both ways: a quoted argument, or one without quotes, parentheses or
+/// brackets, which ends at its `)` either way.
 fn is_inert_css_value(value: &str) -> bool {
     if value.trim().is_empty() || value.contains("/*") {
         return false;
@@ -6064,13 +6067,14 @@ fn is_inert_css_value(value: &str) -> bool {
         }
         match ch {
             '"' | '\'' => quote = Some(ch),
-            '(' if follows_url_name(&chars[..index]) => {
+            '(' if ends_with_url_name(&chars[..index]) => {
                 let mut next = index + 1;
                 while chars.get(next).is_some_and(|ch| is_css_space(*ch)) {
                     next += 1;
                 }
                 if chars.get(next).is_some_and(|ch| matches!(ch, '"' | '\'')) {
-                    // `url("...")` is a function with a string argument.
+                    // `url("...")` is a function with a string argument, and
+                    // `#url("...")` a block holding a string.
                     closers.push(')');
                 } else {
                     let Some(close) = unquoted_url_end(&chars, next, forbidden) else {
@@ -6098,21 +6102,20 @@ fn is_css_space(ch: char) -> bool {
     ch == ' '
 }
 
-/// Whether the identifier right before a `(` is `url` (ASCII case-insensitive),
-/// which makes the CSS tokenizer read an unquoted URL instead of a function.
-fn follows_url_name(before: &[char]) -> bool {
-    let is_name_char =
-        |ch: &char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') || !ch.is_ascii();
-    let start = before
-        .iter()
-        .rposition(|ch| !is_name_char(ch))
-        .map_or(0, |position| position + 1);
-    let name: String = before[start..].iter().collect();
-    name.eq_ignore_ascii_case("url")
+/// Whether the text before a `(` ends in `url` (ASCII case-insensitive), so
+/// the CSS tokenizer may read an unquoted URL there. What comes before `url`
+/// is not checked on purpose; see [`is_inert_css_value`].
+fn ends_with_url_name(before: &[char]) -> bool {
+    before.len() >= 3
+        && before[before.len() - 3..]
+            .iter()
+            .zip("url".chars())
+            .all(|(ch, expected)| ch.to_ascii_lowercase() == expected)
 }
 
 /// The index of the `)` that ends an unquoted URL starting at `start`, or
-/// `None` when the URL would be a bad URL token or is not closed.
+/// `None` when the URL would be a bad URL token, is not closed, or holds a
+/// bracket that would leave a plain `(` block open.
 fn unquoted_url_end(
     chars: &[char],
     start: usize,
@@ -6123,7 +6126,7 @@ fn unquoted_url_end(
         if ch == ')' || is_css_space(ch) {
             break;
         }
-        if forbidden(ch) || matches!(ch, '"' | '\'' | '(') {
+        if forbidden(ch) || matches!(ch, '"' | '\'' | '(' | '[' | ']') {
             return None;
         }
         index += 1;

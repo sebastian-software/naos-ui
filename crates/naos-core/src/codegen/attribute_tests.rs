@@ -269,6 +269,13 @@ fn style_object_values_should_never_add_declarations_in_prerendered_html() {
         "url(\u{a0}'a)b')",
         "url(\u{3000}\"a)b\")",
         "url(a \u{a0})",
+        // `#url(` and `@url(` open a plain `(` block, where `[` stays open.
+        "#url([)",
+        "@URL(a[b)",
+        "myurl([)",
+        // Whether U+00A0 can be part of a name differs between engines.
+        "\u{a0}url(a'b)c')",
+        "\u{3000}url([)",
     ] {
         let props = serde_json::json!({ "tone": tone }).to_string();
         let html = render(STYLES, Some(&props));
@@ -289,6 +296,13 @@ fn style_object_urls_should_prerender_when_they_stay_one_token() {
         ("url( a.png )", "url( a.png )"),
         (r#"url("a b.png")"#, "url(&quot;a b.png&quot;)"),
         ("u(a'b')", "u(a'b')"),
+        ("rgb(0 0 0 / 50%)", "rgb(0 0 0 / 50%)"),
+        ("calc(1px + 2px)", "calc(1px + 2px)"),
+        (
+            "image-set(url(a.png) 1x, url('b.png') 2x)",
+            "image-set(url(a.png) 1x, url('b.png') 2x)",
+        ),
+        ("#url(a)", "#url(a)"),
     ] {
         let props = serde_json::json!({ "tone": tone }).to_string();
         let html = render(STYLES, Some(&props));
