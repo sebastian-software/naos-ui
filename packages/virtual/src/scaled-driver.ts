@@ -416,6 +416,11 @@ export function scaledContainerDriver(
     return pos >= end - PIN_END_THRESHOLD_PX && (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
   }
 
+  /** The furthest the rendered DOM scrolls now (NaN when the scroller can't tell). */
+  function renderedMaxScroll(): number {
+    return (horizontal ? scroller.scrollWidth : scroller.scrollHeight) - viewportSize
+  }
+
   function applyPendingScroll(): void {
     const target = pendingScroll
     pendingScroll = null
@@ -423,8 +428,14 @@ export function scaledContainerDriver(
     if (destroyed || target === null) return
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
+    const from = getScroll()
     setScroll(clamped, pendingBehavior)
-    lastScroll = getScroll() || clamped
+    const animated = pendingBehavior !== "instant"
+    lastScroll = getScroll() || (animated ? 0 : clamped)
+    // An animation that can't move fires no scroll events to end its target.
+    if (animated && Math.abs(Math.min(clamped, renderedMaxScroll()) - from) <= 1) {
+      smoothTarget = null
+    }
     syncAnchorDom()
     // Landing short of the target (the list shrank) may not move the DOM, so
     // no scroll event would refresh a range computed for the target.
@@ -667,14 +678,19 @@ export function scaledContainerDriver(
         anchorLogical(targetLogical)
       }
     }
-    setScroll(next, behavior)
+    if (smooth && behavior === "auto" && next > renderedMaxScroll() + 1) {
+      // CSS smooth would animate toward a target the rows don't reach yet and
+      // stop short: start it once they render.
+      schedulePostRenderScroll(next, false, behavior)
+    } else {
+      setScroll(next, behavior)
+    }
     measurer?.onScrollTo(clamped, align, smooth)
 
     if (!smooth) {
       const applied = getScroll()
       if (Math.abs(applied - next) > 1) {
-        // Retried with the caller's behavior: under CSS `scroll-behavior:
-        // smooth`, "auto" is still animating there and must not be cut short.
+        // Retried after the render with the caller's behavior.
         scrollOverride = next
         schedulePostRenderScroll(next, false, behavior)
       } else {

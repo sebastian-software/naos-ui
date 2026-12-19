@@ -2496,4 +2496,79 @@ describe("December 2026 audit, P2 regressions", () => {
       globalThis.matchMedia = prevMatchMedia
     }
   })
+
+  it("starts a CSS-smooth auto jump once the rows it runs to render", async () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (() => ({
+      direction: "ltr",
+      overflowY: "auto",
+      scrollBehavior: "smooth",
+    })) as unknown as typeof getComputedStyle
+    try {
+      const layout = fixedLayout(36)
+      layout.setLength(50)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      let rendered = 50 * 36
+      Object.defineProperty(scroller, "scrollHeight", { get: () => rendered })
+      // CSS smooth animates toward the target, but no further than the rows reach.
+      const targets: number[] = []
+      scroller.scrollTo = ({ top }: { top?: number }) => {
+        targets.push(Math.min(top ?? 0, rendered - 400))
+      }
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange() {},
+      })
+      driver.setLength(1000)
+      // The render for the new length, queued before the jump.
+      queueMicrotask(() => {
+        rendered = 1000 * 36
+      })
+      driver.scrollToIndex(500, { align: "start" })
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      expect(targets).toEqual([500 * 36])
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it("forgets a CSS-smooth scaled target the scroller can't move toward", async () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (() => ({
+      direction: "ltr",
+      overflowY: "auto",
+      scrollBehavior: "smooth",
+    })) as unknown as typeof getComputedStyle
+    try {
+      const layout = fixedLayout(36)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      // Only 50 rows rendered so far, and the reader sits at their end.
+      let rendered = 50 * 36
+      Object.defineProperty(scroller, "scrollHeight", { get: () => rendered })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange() {},
+      })
+      driver.setLength(10_000_000)
+      scroller.scrollTop = rendered - 400
+      scroller.dispatch("scroll")
+      // An animation that can't go further doesn't move at all.
+      scroller.scrollTo = () => {}
+      driver.scrollToIndex(5_000_000, { align: "start" })
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+      // Later the rows render and the reader steps 40px down: a 1:1 step.
+      rendered = 10_000_000
+      const before = driver.start
+      scroller.scrollTop += 40
+      scroller.dispatch("scroll")
+      expect(driver.start - before).toBeLessThanOrEqual(2)
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
 })
