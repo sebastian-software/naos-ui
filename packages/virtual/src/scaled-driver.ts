@@ -73,8 +73,11 @@ export function scaledContainerDriver(
   let rtl = false
   const getScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
-  const setScroll = (px: number, behavior?: ScrollBehavior): void => {
-    if (behavior && typeof scroller.scrollTo === "function") {
+  // The driver's own corrections are instant: under CSS `scroll-behavior:
+  // smooth`, a plain `scrollTop` write would animate, and the animation would
+  // read as the user scrolling. `scrollToIndex` passes the caller's behavior.
+  const setScroll = (px: number, behavior: ScrollBehavior = "instant"): void => {
+    if (typeof scroller.scrollTo === "function") {
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
@@ -591,6 +594,13 @@ export function scaledContainerDriver(
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
       if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
+    }
+    if (layout.length() === 0) {
+      // Nothing left to scroll to: corrections queued for the old rows would
+      // otherwise land on whatever fills the list next.
+      pendingScroll = null
+      scrollOverride = null
+      smoothTarget = null
     }
     // This call handled a switch out of scaling itself.
     if (!isScaled()) syncedScaled = false

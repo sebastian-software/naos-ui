@@ -2227,4 +2227,83 @@ describe("December 2026 audit, P2 regressions", () => {
     expect(domOffsetOf(driver, layout, 5_000_000)).toBe(scroller.scrollTop)
     driver.destroy()
   })
+
+  it("writes scaled corrections instantly under CSS scroll-behavior: smooth", async () => {
+    const layout = fixedLayout(36)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // Like CSS `scroll-behavior: smooth`: only instant writes move right away;
+    // the rest start an animation (recorded here).
+    let top = 0
+    const animations: number[] = []
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (next: number) => {
+        animations.push(next)
+      },
+    })
+    scroller.scrollTo = ({ top: next, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+      if (typeof next !== "number") return
+      if (behavior === "instant") top = next
+      else animations.push(next)
+    }
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    top = 5_000_000
+    scroller.dispatch("scroll")
+    const probe = driver.start + 8
+    const before = domOffsetOf(driver, layout, probe)! - top
+
+    // An append re-anchors the DOM onto the new ratio.
+    driver.setLength(2_000_000)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    scroller.dispatch("scroll")
+    expect(animations).toEqual([])
+    expect(top).not.toBe(5_000_000)
+    expect(domOffsetOf(driver, layout, probe)! - top).toBeCloseTo(before, 6)
+
+    // So does scrollend after a 1:1 step.
+    top += 40
+    scroller.dispatch("scroll")
+    const settled = top
+    scroller.dispatch("scrollend")
+    expect(animations).toEqual([])
+    expect(top).not.toBe(settled)
+    expect(domOffsetOf(driver, layout, probe)! - top).toBeCloseTo(before - 40, 6)
+    driver.destroy()
+  })
+
+  it("drops a queued scaled correction when the list is cleared", async () => {
+    const layout = fixedLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // The browser clamps scrollTop to the content.
+    let top = 0
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(Math.min(layout.total(), 10_000_000) - 400, next))
+      },
+    })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.setLength(1_000_000)
+    scroller.scrollTop = 5_000_000
+    scroller.dispatch("scroll")
+    scroller.dispatch("scrollend")
+    // An append queues a correction; the list is cleared and refilled before it runs.
+    driver.setLength(1_100_000)
+    driver.setLength(0)
+    scroller.scrollTop = 0
+    driver.setLength(25_000)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(scroller.scrollTop).toBe(0)
+    expect(driver.start).toBe(0)
+    driver.destroy()
+  })
 })

@@ -1064,6 +1064,36 @@ try {
         driver.destroy()
         list.remove()
       }
+      // Under CSS scroll-behavior: smooth, the driver's own corrections stay instant.
+      {
+        const list = document.createElement("div")
+        list.style.cssText = "height:400px;overflow-y:auto;scroll-behavior:smooth"
+        document.body.append(list)
+        const layout = V.fixedLayout(36)
+        layout.setLength(10_000_000)
+        const { driver, render } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          rowSize: () => 36,
+          options: { scroller: "self" },
+        })
+        list.scrollTo({ top: 5_000_000, behavior: "instant" })
+        await settle()
+        const top = list.getBoundingClientRect().top
+        const probe = Array.from(list.querySelectorAll("[data-i]")).find(
+          (row) => row.getBoundingClientRect().bottom > top + 200,
+        ).dataset.i
+        const before = rowEdge(list, probe, "top")
+        driver.setLength(11_000_000)
+        render()
+        await new Promise((r) => setTimeout(r, 100))
+        await waitFrames(2)
+        const after = rowEdge(list, probe, "top")
+        result.smoothCssAppendShift = after === null ? null : Math.round(after - before)
+        driver.destroy()
+        list.remove()
+      }
       return result
     })
     await page3.close()
@@ -1080,6 +1110,11 @@ try {
     assert.deepEqual(p2.scaledJumpMisses, [], "#377: scaled scrollToIndex lands exactly")
     assert.deepEqual(p2.scaledSteps, [40, 100, 350], "#377: small scaled steps move 1:1")
     assert.equal(p2.scaledAppendShift, 0, "#375: appending to a scaled list keeps the viewport")
+    assert.equal(
+      p2.smoothCssAppendShift,
+      0,
+      "#375: corrections stay instant under CSS scroll-behavior: smooth",
+    )
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
   } finally {
     await browser.close()
