@@ -7,8 +7,8 @@ target against it.
 ## Build Tools
 
 - **Node.js 22 or newer.** Every published package declares
-  `"engines": { "node": ">=22.0.0" }`. CI runs the package tests on Node.js 22
-  and 24.
+  `"engines": { "node": ">=22.0.0" }`. CI runs the package tests on Node.js 22,
+  24 and 26.
 - **Native compiler.** `@naos-ui/compiler` loads a prebuilt binding for macOS
   (arm64, x64), Linux (arm64, x64; glibc and musl) and Windows (arm64, x64).
   Other platforms can install `@naos-ui/compiler-wasm`, a slower WebAssembly
@@ -32,8 +32,8 @@ without polyfills:
 | Popover API (`popover`, `showPopover()`)                                  | Top-layer popups                                             | `<naos-toast-root>` and the UI SDK popups behind several overlay primitives      |
 | Modern JavaScript syntax                                                  | Private class fields, optional chaining, and similar         | All packages                                                                     |
 
-The runtime is compiled for ES2023; the other packages are compiled for the
-Node.js 22 syntax level, which current evergreen browsers also support. Naos
+The runtime and the primitives are compiled for ES2023; the other packages
+are compiled for the Node.js 22 syntax level, which current evergreen browsers also support. Naos
 doesn't ship a down-leveled build for older browsers.
 
 Some features are used only when the browser has them, with a fallback
