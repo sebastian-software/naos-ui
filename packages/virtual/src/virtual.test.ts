@@ -2571,4 +2571,40 @@ describe("December 2026 audit, P2 regressions", () => {
       globalThis.getComputedStyle = prevGetComputedStyle
     }
   })
+
+  it("forgets a CSS-smooth scaled target while the scroller is shorter than its viewport", async () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (() => ({
+      direction: "ltr",
+      overflowY: "auto",
+      scrollBehavior: "smooth",
+    })) as unknown as typeof getComputedStyle
+    try {
+      const layout = fixedLayout(36)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      // Nothing rendered yet (or the scroller is hidden), reader at the top.
+      let rendered = 0
+      Object.defineProperty(scroller, "scrollHeight", { get: () => rendered })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange() {},
+      })
+      driver.setLength(10_000_000)
+      // An animation that can't go further doesn't move at all.
+      scroller.scrollTo = () => {}
+      driver.scrollToIndex(5_000_000, { align: "start" })
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+      // Later the rows render and the reader steps 40px down: a 1:1 step.
+      rendered = 10_000_000
+      const before = driver.start
+      scroller.scrollTop += 40
+      scroller.dispatch("scroll")
+      expect(driver.start - before).toBeLessThanOrEqual(2)
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
 })

@@ -418,7 +418,7 @@ export function scaledContainerDriver(
 
   /** The furthest the rendered DOM scrolls now (NaN when the scroller can't tell). */
   function renderedMaxScroll(): number {
-    return (horizontal ? scroller.scrollWidth : scroller.scrollHeight) - viewportSize
+    return Math.max(0, (horizontal ? scroller.scrollWidth : scroller.scrollHeight) - viewportSize)
   }
 
   function applyPendingScroll(): void {
