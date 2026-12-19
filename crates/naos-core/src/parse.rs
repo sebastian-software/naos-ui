@@ -4,7 +4,7 @@ use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
     DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
     DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
-    DIAGNOSTIC_HINT_PROP_TYPES, unsupported, unsupported_with_code, unsupported_with_code_and_span,
+    DIAGNOSTIC_HINT_PROP_TYPES, unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
     ComponentImport, ComponentModule, ComponentOptions, DiagnosticSpan, PackageContext, PropAccess,
@@ -74,7 +74,7 @@ fn analyze_function_component(
         .map(prop_definition)
         .collect::<CompilerResult<Vec<_>>>()?;
     if let Some(form) = function_component.semantics.form_controls.first()
-        && let Some(prop) = props.iter().find(|prop| {
+        && let Some(prop) = function_component.props.iter().find(|prop| {
             matches!(
                 prop.prop_name.as_str(),
                 "form"
@@ -91,10 +91,15 @@ fn analyze_function_component(
             })
         })
     {
-        return Err(unsupported(format!(
-            "Prop `{}` conflicts with the native formControl() API.",
-            prop.prop_name
-        )));
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+            format!(
+                "Prop `{}` conflicts with the native formControl() API.",
+                prop.prop_name
+            ),
+            DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
+            prop.span,
+        ));
     }
     Ok(ComponentModule {
         package: package.clone(),
@@ -197,6 +202,16 @@ fn prop_definition(prop: &AstFunctionProp) -> CompilerResult<PropDefinition> {
 /// member's DOM type already accepts keep the element a valid `HTMLElement`.
 fn check_html_element_member(prop: &AstFunctionProp, kind: PropKind) -> CompilerResult<()> {
     let prop_name = prop.prop_name.as_str();
+    if is_element_class_member(prop_name) {
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+            format!(
+                "Prop `{prop_name}` would replace the custom element's own `{prop_name}`, which the browser calls to run the element."
+            ),
+            DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
+            prop.span,
+        ));
+    }
     let Some(accepted) = html_element_member_kinds(prop_name) else {
         return Ok(());
     };
@@ -228,6 +243,26 @@ fn check_html_element_member(prop: &AstFunctionProp, kind: PropKind) -> Compiler
         DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
         prop.span,
     ))
+}
+
+/// Members of the generated element class that are not `HTMLElement`
+/// members: its constructor and the custom element reactions the browser
+/// looks up on the prototype. A prop accessor installed under one of these
+/// names would replace it.
+fn is_element_class_member(name: &str) -> bool {
+    matches!(
+        name,
+        "constructor"
+            | "connectedCallback"
+            | "disconnectedCallback"
+            | "adoptedCallback"
+            | "attributeChangedCallback"
+            | "connectedMoveCallback"
+            | "formAssociatedCallback"
+            | "formResetCallback"
+            | "formDisabledCallback"
+            | "formStateRestoreCallback"
+    )
 }
 
 fn kind_label(kind: PropKind) -> &'static str {

@@ -1101,6 +1101,20 @@ mod tests {
                 "addEventListener",
             ),
             ("{ hidden = [] }: { hidden?: string[] } = {}", "hidden"),
+            // The element class's own members, which the browser calls (#329).
+            (
+                "{ connectedCallback = \"\" }: { connectedCallback?: string } = {}",
+                "connectedCallback",
+            ),
+            (
+                "{ attributeChangedCallback = false }: { attributeChangedCallback?: boolean } = {}",
+                "attributeChangedCallback",
+            ),
+            (
+                "{ constructor = 0 }: { constructor?: number } = {}",
+                "constructor",
+            ),
+            ("{ formResetCallback = \"\" } = {}", "formResetCallback"),
         ] {
             let source =
                 format!("export function Broken({props}) {{\n  return <span>x</span>;\n}}\n");
@@ -2222,6 +2236,9 @@ mod tests {
         let error = transform_component_module(source, "field.wc.tsx")
             .expect_err("native accessor collision");
         assert!(error.to_string().contains("Prop `validity` conflicts"));
+        let diagnostics = error.diagnostics_with_source("field.wc.tsx", Some(source));
+        assert_eq!(diagnostics[0].code, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT);
+        assert!(diagnostics[0].loc.is_some(), "{:?}", diagnostics[0]);
         let plain = source.replace("const form = formControl({ value: () => validity });", "");
         assert!(
             !transform_component_module(&plain, "field.wc.tsx")
@@ -4166,17 +4183,21 @@ mod tests {
             Err(error) => panic!("DSD render failed: {error}"),
         };
 
+        // Values print the way the client writes them, with `String(value)`
+        // (#235), not as JSON.
         assert!(
-            result
-                .template_html
-                .contains("data-items=\"[&quot;A&quot;,&quot;Count&quot;]\"")
+            result.template_html.contains("data-items=\"A,Count\""),
+            "{}",
+            result.template_html
         );
         assert!(
             result
                 .template_html
-                .contains("data-meta=\"{&quot;count&quot;:0,&quot;name&quot;:&quot;Count&quot;}\"")
+                .contains("data-meta=\"[object Object]\""),
+            "{}",
+            result.template_html
         );
-        assert!(result.template_html.contains("Count: [\"A\",\"Count\"]"));
+        assert!(result.template_html.contains("Count: A,Count"));
         assert!(
             result
                 .template_html

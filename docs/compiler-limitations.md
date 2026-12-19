@@ -330,8 +330,15 @@ The DSD serializer supports:
 * `state()` initializers when they are supported literals or supported
   prop-derived values.
 * Literal arrays and objects for initial values.
-* Simple template strings, identifier reads, accessor reads, boolean negation,
-  and simple boolean conditionals over supported values.
+* Template strings, identifier reads, accessor reads, `+` (string
+  concatenation and number addition), unary `-`, `!`, `||`, `&&`, `??`, and
+  conditionals over supported values, with JavaScript semantics. An expression
+  with any other part (a method call, `-` between values, a comparison) is
+  left for the client as a whole.
+* Values printed the way the client writes them (`String(value)`), and style
+  objects written as CSS declarations. A style value that could end its
+  declaration (a `;`, a comment, `!important`, an unclosed string or bracket)
+  is left for the client.
 * Visible `data-naos-*` markers in DSD HTML only.
 
 The DSD serializer does not execute arbitrary JavaScript or TypeScript. Computed
