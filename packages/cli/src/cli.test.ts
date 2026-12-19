@@ -854,6 +854,75 @@ describe("@naos-ui/cli", () => {
     })
   })
 
+  describe("compile with the native compiler", () => {
+    // The TypeScript in these handler and effect bodies comes from the docs
+    // (ADR 0018 and the virtualization guide). The output must be plain
+    // JavaScript a browser or Node can load, not TypeScript.
+    const samples = {
+      "text-field.wc.tsx": `import { formControl, state } from "@naos-ui/core"
+
+export type TextFieldProps = { disabled?: boolean; value?: string }
+
+export function TextField({ disabled = false, value = "" }: TextFieldProps = {}) {
+  const currentValue = state(value)
+  formControl({ value: () => currentValue(), reset: () => currentValue.set(value), disabled })
+  return (
+    <input
+      value={currentValue()}
+      onInput={(event) => {
+        const input = event.currentTarget as HTMLInputElement
+        currentValue.set(input.value)
+      }}
+    />
+  )
+}
+`,
+      "city-search.wc.tsx": `import { effect, host, state } from "@naos-ui/core"
+import type { NaosComboboxElement } from "@naos-ui/primitives/combobox"
+import { getSearchResource, type CityOption } from "./city-search.resource.ts"
+
+export function CitySearch() {
+  const query = state("")
+  const items = state<readonly CityOption[]>([])
+
+  effect(() => {
+    const box = host().root.querySelector<NaosComboboxElement>("naos-combobox")!
+    box.items = items()
+    void getSearchResource(query())
+  })
+
+  return (
+    <naos-combobox
+      onNaosInput={(e: Event) =>
+        query.set((e as CustomEvent<{ inputValue: string }>).detail.inputValue)
+      }
+    />
+  )
+}
+`,
+    }
+
+    it.each(Object.keys(samples))("writes plain JavaScript for %s", async (input) => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(join(root, input), samples[input as keyof typeof samples])
+        const output = input.replace(/\.wc\.tsx$/, ".mjs")
+        const io = createIo(root)
+
+        await expect(runCli(["compile", input, "-o", output], io)).resolves.toBe(0)
+        expect(io.stderrText()).toBe("")
+        const code = await readFile(join(root, output), "utf8")
+        expect(code).not.toMatch(/ as (HTMLInputElement|CustomEvent)|<NaosComboboxElement>/)
+        expect(code).not.toContain("CityOption")
+        await expect(
+          promisify(execFile)(process.execPath, ["--check", join(root, output)]),
+        ).resolves.toBeDefined()
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+  })
+
   describe("prerender inline CSS with the native compiler", () => {
     // These tests use the real native binding, so the compiler's own parser
     // decides which `?inline` imports exist.

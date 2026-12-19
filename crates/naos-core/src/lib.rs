@@ -12,11 +12,11 @@ mod error;
 mod model;
 mod naming;
 mod parse;
+mod strip_types;
 
 pub use codegen::{
     DomBackend, render_declarative_shadow_dom_module,
-    render_declarative_shadow_dom_module_with_inline_styles, transform_component_module,
-    transform_component_module_with_dom_backend,
+    render_declarative_shadow_dom_module_with_inline_styles,
 };
 pub use error::{CompilerError, CompilerResult, location_for_span};
 pub use model::{
@@ -28,6 +28,53 @@ pub use model::{
     TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion, TransformResult,
 };
 pub use parse::analyze_component_module;
+
+/// Transforms a TSX component module into a plain JavaScript Custom Element
+/// module with the imperative DOM backend.
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when analysis fails, the TSX template uses a
+/// pattern outside the current compiler milestone, or component code uses
+/// TypeScript syntax that doesn't erase to JavaScript (such as `enum`).
+pub fn transform_component_module(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+) -> CompilerResult<TransformResult> {
+    let mut result = codegen::transform_component_module(source, filename, package)?;
+    result.code = strip_types::strip_typescript(&result.code)?;
+    Ok(result)
+}
+
+/// Transforms a TSX component module into a plain JavaScript Custom Element
+/// module with an explicit DOM construction backend.
+///
+/// Handler, effect, and callback bodies are copied from the source, so the
+/// TypeScript syntax in them (casts, generics, non-null assertions, inline
+/// `type` imports) is erased from the generated module afterwards. Erasure
+/// keeps line breaks and columns, so the source map still applies.
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when analysis fails, the requested backend is not
+/// eligible for the complete component, code generation fails, or component
+/// code uses TypeScript syntax that doesn't erase to JavaScript.
+pub fn transform_component_module_with_dom_backend(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    dom_backend: DomBackend,
+) -> CompilerResult<TransformResult> {
+    let mut result = codegen::transform_component_module_with_dom_backend(
+        source,
+        filename,
+        package,
+        dom_backend,
+    )?;
+    result.code = strip_types::strip_typescript(&result.code)?;
+    Ok(result)
+}
 
 /// Returns version metadata for the loaded compiler core.
 #[must_use]
@@ -4763,7 +4810,9 @@ export function BadMaxSize() {
         assert!(!code.contains("busy() ? cancel : save(event"));
         assert!(code.contains("(onPick || save)(event, __naosEventSignal);"));
         assert!(code.contains("(async function () { await Promise.resolve(); })(event);"));
-        assert!(code.contains("(save as EventListener)(event, __naosEventSignal);"));
+        // The cast is erased in place, so the call still evaluates `save` first.
+        let erased_cast = " ".repeat(" as EventListener".len());
+        assert!(code.contains(&format!("(save{erased_cast})(event, __naosEventSignal);")));
         assert!(code.contains("  save(event, __naosEventSignal);"));
         assert!(code.contains("  actions.save(event, __naosEventSignal);"));
         assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
@@ -4775,7 +4824,10 @@ export function BadMaxSize() {
         // `function`, so the whole call is parenthesized.
         assert!(code.contains("  (function () { save(); }.bind(null)(event, __naosEventSignal));"));
         // A `<T>` instantiation keeps the optional chain's short-circuit.
-        assert!(code.contains("  actions?.save<string>(event, __naosEventSignal);"));
+        let erased_type_arguments = " ".repeat("<string>".len());
+        assert!(code.contains(&format!(
+            "  actions?.save{erased_type_arguments}(event, __naosEventSignal);"
+        )));
     }
 
     #[test]

@@ -106,6 +106,29 @@ naos info
 Use the CLI for smoke tests, standalone transforms, and static HTML output.
 Application builds should use the Vite plugin.
 
+`naos compile` writes a plain JavaScript ES module: TypeScript in handler and
+effect bodies is erased. The module imports `@naos-ui/runtime/internal` by name
+(plus `@naos-ui/virtual` for `<For virtual>` and `@naos-ui/motion` for
+`motion="flip"`), and browsers can't resolve bare names on their own. Bundle it,
+or give a plain HTML page an import map that points at the runtime version
+matching your compiler:
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@naos-ui/runtime/internal": "/vendor/naos-runtime/internal.mjs"
+    }
+  }
+</script>
+<script type="module" src="/counter.js"></script>
+```
+
+`/vendor/naos-runtime/` is a copy of `node_modules/@naos-ui/runtime/dist/`. Map
+any other package the component imports the same way. Standalone
+`naos compile` output also runs in development mode, so a hydration mismatch
+throws.
+
 ## Static HTML And DSD
 
 Declarative Shadow DOM is the default HTML output inside the prerender path:
