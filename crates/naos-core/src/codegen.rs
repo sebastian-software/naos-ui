@@ -6956,9 +6956,11 @@ fn dynamic_child_attribute_update(
     expression: &str,
 ) -> String {
     let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    // `null` and `undefined` reach the runtime as they are, so a Naos child
+    // restores its declared default for them (#287).
     if name == "disabled" {
         return format!(
-            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"disabled\", Boolean({value_variable})); __naosSetChildProp({target}, \"disabled\", Boolean({value_variable}));"
+            "const {value_variable}Raw = {expression}; const {value_variable} = {value_variable}Raw == null ? {value_variable}Raw : Boolean({value_variable}Raw); __naosSetChildAttr({target}, \"disabled\", {value_variable}); __naosSetChildProp({target}, \"disabled\", {value_variable}, false);"
         );
     }
     if name.starts_with("aria-") {
@@ -6968,7 +6970,7 @@ fn dynamic_child_attribute_update(
     }
     if name == "value" {
         return format!(
-            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}); __naosSetChildProp({target}, \"value\", {value_variable} == null || {value_variable} === false ? \"\" : String({value_variable}));"
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}); __naosSetChildProp({target}, \"value\", {value_variable} == null ? {value_variable} : {value_variable} === false ? \"\" : String({value_variable}), \"\");"
         );
     }
     format!(

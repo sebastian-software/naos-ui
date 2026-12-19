@@ -165,13 +165,22 @@ export function Lamp({ lit = true, delay = 300 }: LampProps = {}) {
 }
 `
 
+// `value` and `disabled` take the child-property path as well.
+const knobSource = `
+export function Knob({ value = "on", disabled = true }: { value?: string; disabled?: boolean } = {}) {
+  return <i>{value}:{String(disabled)}</i>
+}
+`
+
 const lampPanelSource = `
 import { For, state } from "@naos-ui/core"
+import { Knob } from "./knob.wc.tsx"
 import { Lamp } from "./lamp.wc.tsx"
 
 export function LampPanel() {
   const lit = state(false)
   const choice = state<boolean | null | undefined>(undefined)
+  const knob = state<{ value?: string | null; disabled?: boolean | null }>({})
   const rows = state<Array<{ id: number; lit?: boolean }>>([
     { id: 1, lit: false },
     { id: 2, lit: true },
@@ -184,6 +193,10 @@ export function LampPanel() {
       <Lamp lit={lit()} />
       <Lamp />
       <Lamp lit={choice()} />
+      <Knob value={knob().value} disabled={knob().disabled} />
+      <button class="knob-set" onClick={() => knob.set({ value: "x", disabled: false })}>set</button>
+      <button class="knob-null" onClick={() => knob.set({ value: null, disabled: null })}>null</button>
+      <button class="knob-clear" onClick={() => knob.set({})}>clear</button>
       <button class="toggle" onClick={() => lit.set(!lit())}>toggle</button>
       <button class="choose-true" onClick={() => choice.set(true)}>true</button>
       <button class="choose-false" onClick={() => choice.set(false)}>false</button>
@@ -236,6 +249,7 @@ let boardTag = ""
 let cardTag = ""
 let callbacksTag = ""
 let lampTag = ""
+let knobTag = ""
 let lampPanelTag = ""
 let lateLampTag = ""
 let lateLampPanelTag = ""
@@ -253,6 +267,7 @@ function compile(name: string, source: string): { code: string; tagName: string 
     .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
     .replaceAll('"./card.wc.tsx"', JSON.stringify(fileUrl(join(directory, "card.gen.js"))))
     .replaceAll('"./lamp.wc.tsx"', JSON.stringify(fileUrl(join(directory, "lamp.gen.js"))))
+    .replaceAll('"./knob.wc.tsx"', JSON.stringify(fileUrl(join(directory, "knob.gen.js"))))
     .replaceAll(
       '"./late-lamp.wc.tsx"',
       JSON.stringify(fileUrl(join(directory, "late-lamp.gen.js"))),
@@ -277,6 +292,7 @@ beforeAll(async () => {
   boardTag = board.tagName
   callbacksTag = compile("callbacks", callbacksSource).tagName
   lampTag = compile("lamp", lampSource).tagName
+  knobTag = compile("knob", knobSource).tagName
   lampPanelTag = compile("lamp-panel", lampPanelSource).tagName
   lateLampTag = compile("late-lamp", lateLampSource).tagName
   lateLampPanelTag = compile("late-lamp-panel", lateLampPanelSource).tagName
@@ -285,6 +301,7 @@ beforeAll(async () => {
   await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "callbacks.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "lamp.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "knob.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "lamp-panel.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "late-lamp-panel.gen.js")))
 })
@@ -491,6 +508,17 @@ describe("compiled primitive props", () => {
     expect(await chosen(".choose-null")).toBe("true:300")
     expect(await chosen(".choose-true")).toBe("true:300")
     expect(await chosen(".choose-undefined")).toBe("true:300")
+
+    // `value` and `disabled` restore their defaults for null and undefined too.
+    const knobText = () => root.querySelector(knobTag)!.shadowRoot!.textContent
+    expect(knobText()).toBe("on:true")
+    await click(".knob-set")
+    expect(knobText()).toBe("x:false")
+    await click(".knob-clear")
+    expect(knobText()).toBe("on:true")
+    await click(".knob-set")
+    await click(".knob-null")
+    expect(knobText()).toBe("on:true")
 
     await click(".flip")
     expect(rowLamps()).toEqual(["true:300", "false:300", "true:300"])

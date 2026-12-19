@@ -207,6 +207,10 @@ fn is_prop_name(name: &str) -> bool {
 }
 
 fn default_value_source(source: &str, expression: &Expression<'_>) -> CompilerResult<String> {
+    // Type-only wrappers (`true as const`, `1!`, `"x" satisfies Tone`) erase
+    // on the client, so the default is their operand; DSD prerendering then
+    // evaluates plain JavaScript.
+    let expression = expression.get_inner_expression();
     let span = expression.span();
     let text = source
         .get(span.start as usize..span.end as usize)

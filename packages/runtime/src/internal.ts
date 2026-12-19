@@ -497,8 +497,11 @@ export function setChildAttr(
   if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
     if (next !== null) element.setAttribute(name, next)
-    else if (kernel === undefined) element.removeAttribute(name)
-    else {
+    // An attribute without a prop, such as a form model's `checked`, keeps
+    // its own reaction.
+    else if (kernel?.spec.attrs?.[name] === undefined) {
+      if (!unchanged) element.removeAttribute(name)
+    } else {
       // The removal's reaction would parse the absent attribute, so the prop
       // is written here instead.
       if (!unchanged) removeAttributeQuietly(kernel, name)
@@ -507,6 +510,14 @@ export function setChildAttr(
   } finally {
     deferredFlushElement = previous
   }
+}
+
+/** A custom element whose definition has not been registered yet. */
+function isPendingCustomElement(element: Element): boolean {
+  return (
+    element.localName.includes("-") &&
+    globalThis.customElements?.get(element.localName) === undefined
+  )
 }
 
 function removeAttributeQuietly(kernel: Kernel, name: string): void {
@@ -519,8 +530,24 @@ function removeAttributeQuietly(kernel: Kernel, name: string): void {
   }
 }
 
-/** Assigns a property of a compiler-known child component, batching its flush like `setChildAttr()`. */
-export function setChildProp(element: Element, name: string, value: unknown): void {
+/**
+ * Assigns a property of a compiler-known child component, batching its flush
+ * like `setChildAttr()`. `null` and `undefined` leave a Naos prop to the
+ * attribute write, which restores its declared default, and leave an element
+ * that has not upgraded yet at its defaults. Other properties get
+ * `emptyValue` for them.
+ */
+export function setChildProp(
+  element: Element,
+  name: string,
+  value: unknown,
+  emptyValue?: unknown,
+): void {
+  if (value == null) {
+    const kernel = (element as KernelElement)[K]
+    if (kernel ? kernel.spec.attrs?.[name] !== undefined : isPendingCustomElement(element)) return
+    value = emptyValue
+  }
   const previous = deferredFlushElement
   if (updatePassDepth > 0 && (element as KernelElement)[K] !== undefined) {
     deferredFlushElement = element

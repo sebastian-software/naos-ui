@@ -3322,11 +3322,11 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null || node1_value_value === false ? \"\" : String(node1_value_value));",
+            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"disabled\", Boolean(node1_disabled_value)); __naosSetChildProp(this.#node1, \"disabled\", Boolean(node1_disabled_value));",
+            "const node1_disabled_value = node1_disabled_valueRaw == null ? node1_disabled_valueRaw : Boolean(node1_disabled_valueRaw); __naosSetChildAttr(this.#node1, \"disabled\", node1_disabled_value); __naosSetChildProp(this.#node1, \"disabled\", node1_disabled_value, false);",
         );
         assert_contains(
             &result.code,
@@ -3990,6 +3990,31 @@ mod tests {
             Err(error) => panic!("DSD render failed: {error}"),
         };
         assert!(html.starts_with("<x-panel modal=\"false\">"), "{html}");
+
+        // A type-only wrapper around a literal default is erased on the
+        // client, so DSD reads the literal.
+        let wrapped = r#"
+            export function Chip({
+              enabled = true as const,
+              count = 3!,
+            }: { enabled?: boolean; count?: number } = {}) {
+              return <b>{String(enabled)}:{count}</b>;
+            }
+        "#;
+        let render_wrapped = |props: &str| match render_declarative_shadow_dom_module(
+            wrapped,
+            "chip.wc.tsx",
+            Some(props),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        let html = render_wrapped("{}");
+        assert!(
+            html.starts_with("<x-chip enabled=\"true\" count=\"3\">") && html.contains(">3</span>"),
+            "{html}"
+        );
+        assert!(render_wrapped(r#"{"enabled":false}"#).starts_with("<x-chip enabled=\"false\""));
     }
 
     #[test]

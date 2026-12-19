@@ -411,6 +411,64 @@ describe("child component props", () => {
     expect(card.kernel.props.count).toBe(5)
   })
 
+  it("leaves null and undefined of a Naos prop to the attribute write (#287)", () => {
+    const card = mounted({ defaults: { ...childSpec.defaults, label: "fallback" } })
+    card.element.label = "set"
+    const element = card.element as unknown as Element
+    let label: string | null | undefined = "x"
+    const host = parent(() => {
+      setChildAttr(element, "label", label)
+      setChildProp(element, "label", label, "")
+    })
+    flushSync(host)
+    expect(card.kernel.props.label).toBe("x")
+
+    for (const value of [undefined, null]) {
+      label = "x"
+      flushSync(host)
+      label = value
+      flushSync(host)
+      expect(card.kernel.props.label).toBe("fallback")
+    }
+  })
+
+  it("assigns the empty value for null to a property without an attribute prop", () => {
+    // A form model's live `value` is a property, not an attribute prop.
+    const card = mounted()
+    const live = card.element as FakeElement & { value?: unknown }
+    const host = parent(() => setChildProp(card.element as unknown as Element, "value", null, ""))
+
+    flushSync(host)
+
+    expect(live.value).toBe("")
+  })
+
+  it("leaves a custom element that has not upgraded at its defaults for null", () => {
+    const pending = new FakeElement() as FakeElement & { value?: unknown }
+    const host = parent(() => setChildProp(pending as unknown as Element, "value", undefined, ""))
+
+    flushSync(host)
+
+    expect(Object.hasOwn(pending, "value")).toBe(false)
+  })
+
+  it("removes an attribute without a prop with its own reaction", () => {
+    const card = mounted()
+    const seen: string[] = []
+    card.element.observed = (name, oldValue, newValue) => {
+      seen.push(`${name}:${oldValue}->${newValue}`)
+      attrChanged(card.kernel, name, oldValue, newValue)
+    }
+    card.element.setAttribute("checked", "")
+    seen.length = 0
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "checked", false))
+
+    flushSync(host)
+
+    expect(seen).toEqual(["checked:->null"])
+    expect(card.element.getAttribute("checked")).toBeNull()
+  })
+
   it("assigns plain properties on elements without a Naos kernel", () => {
     const plain = new FakeElement() as FakeElement & { value?: string }
     const host = parent(() => setChildProp(plain as unknown as Element, "value", "next"))
