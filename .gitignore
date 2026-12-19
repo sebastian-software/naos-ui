@@ -16,3 +16,8 @@ test-results/
 .DS_Store
 sites/docs/app/routes/core-api/
 sites/docs/app/routes/reference/components.md
+# Written by sites/docs/scripts/brand-assets.mjs before each docs build.
+sites/docs/public/favicon.ico
+sites/docs/public/icon.svg
+sites/docs/public/apple-touch-icon.png
+sites/docs/public/og-image.png
