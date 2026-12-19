@@ -4338,6 +4338,28 @@ mod tests {
     }
 
     #[test]
+    fn nesting_guard_should_stop_on_chains_the_parser_builds_in_a_loop() {
+        // OXC parses dotted type names iteratively, so only the guard would
+        // recurse through them. It must stop at the limit, even on a small
+        // test-thread stack. (Dotted namespaces recurse in the parser itself,
+        // like parentheses; the Node binding's large stack covers those.)
+        let chain = ".B".repeat(100_000);
+        for source in [
+            format!("type T = A{chain}\nexport function C() {{\n  return <p />\n}}\n"),
+            format!(
+                "type T = import(\"m\").A{chain}\nexport function C() {{\n  return <p />\n}}\n"
+            ),
+        ] {
+            let error = transform_component_module(&source, "chain.wc.tsx")
+                .expect_err("a 100k-level chain should be rejected");
+            assert_eq!(
+                error.diagnostics("chain.wc.tsx")[0].code,
+                "NAOS_NESTING_TOO_DEEP"
+            );
+        }
+    }
+
+    #[test]
     fn list_row_diagnostics_should_keep_their_own_code_and_span() {
         // Errors inside a list row used to be replaced by a generic "must
         // return a JSX element expression" error on the whole callback.

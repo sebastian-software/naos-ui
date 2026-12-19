@@ -120,8 +120,10 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     let trapped = 0
     for (const depth of [1000, 1200, 1400, 1500, 1600, 1800, 20_000]) {
       const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+      let compiled = false
       try {
         transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
+        compiled = true
       } catch (error) {
         expect(error).toBeInstanceOf(Error)
         const message = (error as Error).message
@@ -135,6 +137,7 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
         expect(diagnostic?.docsUrl).toMatch(/compiler-diagnostics\.md#naos_/)
         if (diagnostic?.code === "NAOS_WASM_TRAP") trapped += 1
       }
+      expect(compiled, `depth ${depth} should be rejected`).toBe(false)
       expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
         "wasm-counter",
       )

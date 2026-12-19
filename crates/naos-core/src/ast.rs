@@ -234,6 +234,28 @@ impl<'a> Visit<'a> for NestingDepthGuard {
             walk::walk_jsx_element(self, element);
         }
     }
+
+    // Dotted type names and namespaces parse in a loop but nest in the tree.
+    fn visit_ts_type_name(&mut self, name: &oxc_ast::ast::TSTypeName<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_type_name(self, name);
+        }
+    }
+
+    fn visit_ts_import_type_qualifier(
+        &mut self,
+        qualifier: &oxc_ast::ast::TSImportTypeQualifier<'a>,
+    ) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_import_type_qualifier(self, qualifier);
+        }
+    }
+
+    fn visit_ts_module_declaration(&mut self, declaration: &oxc_ast::ast::TSModuleDeclaration<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_module_declaration(self, declaration);
+        }
+    }
 }
 
 struct AstAnalyzer<'a, 'program> {
