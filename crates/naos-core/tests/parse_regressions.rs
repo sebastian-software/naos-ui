@@ -630,3 +630,52 @@ fn jsx_outside_a_map_call_should_be_reported_as_conditional() {
     let (code, _, _) = transform_err(source, "tags.wc.tsx");
     assert_eq!(code, "NAOS_UNSUPPORTED_CONDITIONAL_JSX");
 }
+
+#[test]
+fn cast_defaults_should_not_count_as_primitive_literals() {
+    let widened = r#"
+        export function Input({ value = 0 as number | string }) {
+          return <p>{String(value)}</p>;
+        }
+    "#;
+    assert_eq!(prop_kinds(widened, "input.wc.tsx")[0].2, PropKind::Rich);
+
+    let annotated = r#"
+        export function Meter({ count = "0" as unknown as number }: { count?: number }) {
+          return <p>{count}</p>;
+        }
+    "#;
+    assert_eq!(prop_kinds(annotated, "meter.wc.tsx")[0].2, PropKind::Number);
+}
+
+#[test]
+fn a_props_parameter_default_other_than_an_empty_object_should_be_rejected() {
+    let empty = r#"
+        export function Greeting({ label = "" }: { label?: string } = {}) {
+          return <p>{label}</p>;
+        }
+    "#;
+    transform_ok(empty, "greeting.wc.tsx");
+
+    let filled = r#"
+        export function Greeting({ label }: { label?: string } = { label: "Hello" }) {
+          return <p>{label}</p>;
+        }
+    "#;
+    let (code, message, span) = transform_err(filled, "greeting.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS");
+    assert!(message.contains("may only default to `{}`"), "{message}");
+    assert_eq!(span.as_deref(), Some("{ label: \"Hello\" }"));
+}
+
+#[test]
+fn a_prop_bound_to_proto_should_be_rejected() {
+    let source = r#"
+        export function Card({ label: __proto__ = "" }) {
+          return <p>{__proto__}</p>;
+        }
+    "#;
+    let (code, message, _) = transform_err(source, "card.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS");
+    assert!(message.contains("`__proto__`"), "{message}");
+}

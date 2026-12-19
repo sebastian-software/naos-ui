@@ -82,6 +82,17 @@ pub(crate) fn lower_function_props(
             extra.span,
         ));
     }
+    if let Some(initializer) = &parameter.initializer
+        && !matches!(
+            initializer.without_parentheses(),
+            Expression::ObjectExpression(object) if object.properties.is_empty()
+        )
+    {
+        return Err(function_props_error(
+            "The props parameter may only default to `{}`. Give each prop its own default instead, for example `{ label = \"Hello\" }`.",
+            initializer.span(),
+        ));
+    }
     let pattern = match &parameter.pattern {
         BindingPattern::ObjectPattern(pattern) => pattern,
         BindingPattern::BindingIdentifier(identifier) => {
@@ -154,6 +165,14 @@ fn lower_object_pattern(
                 property.span,
             ));
         };
+        // Local names become shorthand object keys in generated code, where
+        // `__proto__` would set the prototype instead of a property.
+        if local.name == "__proto__" {
+            return Err(function_props_error(
+                format!("Prop `{key}` cannot bind to the local name `__proto__`."),
+                property.span,
+            ));
+        }
         let default_value = default
             .map(|expression| default_value_source(source, expression))
             .transpose()?;
@@ -226,7 +245,9 @@ const fn binds_as_single_operand(expression: &Expression<'_>) -> bool {
 
 /// Kind of a primitive literal default, or `None` for any other expression.
 fn literal_kind(expression: &Expression<'_>) -> Option<PropKind> {
-    match expression.get_inner_expression() {
+    // Only parentheses are transparent: `0 as number | string` declares a
+    // wider type than its literal, so it is not a primitive literal default.
+    match expression.without_parentheses() {
         Expression::BooleanLiteral(_) => Some(PropKind::Boolean),
         Expression::NumericLiteral(_) => Some(PropKind::Number),
         Expression::UnaryExpression(unary)
