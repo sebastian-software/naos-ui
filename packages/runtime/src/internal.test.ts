@@ -16,6 +16,10 @@ import {
   disconnect,
   findHydrationMarker,
   flushSync,
+  hydrationChildText,
+  hydrationElement,
+  hydrationMarkers,
+  hydrationText,
   hostApi,
   lifecycleSignal,
   listen,
@@ -270,6 +274,96 @@ describe("shared runtime kernel", () => {
     const root = fragment(null, [fragment(null), fragment(null, [fragment(marker)])])
     expect(findHydrationMarker(root, "[data-naos-node]")).toBe(marker)
     expect(findHydrationMarker(fragment(null), "[data-naos-text]")).toBeNull()
+  })
+
+  it("collects hydration markers in one tree walk, first match wins, templates last", () => {
+    type FakeRoot = ParentNode & { selectors: string[] }
+    function root(elements: Element[]): FakeRoot {
+      const selectors: string[] = []
+      return {
+        selectors,
+        querySelectorAll: (selector: string) => {
+          selectors.push(selector)
+          return elements
+        },
+      } as unknown as FakeRoot
+    }
+    function element(attributes: Record<string, string>, localName = "span", content?: FakeRoot) {
+      return {
+        content,
+        localName,
+        getAttribute: (name: string) => attributes[name] ?? null,
+      } as unknown as Element
+    }
+    const inTemplate = element({ "data-naos-node": "node1" })
+    const shadowedByTree = element({ "data-naos-node": "node0" })
+    const content = root([inTemplate, shadowedByTree])
+    const first = element({ "data-naos-node": "node0" })
+    const text = element({ "data-naos-text": "text0" })
+    const tree = root([
+      element({}, "template", content),
+      first,
+      text,
+      element({ "data-naos-node": "node0" }),
+    ])
+
+    const markers = hydrationMarkers(tree, "x-demo")
+
+    expect(tree.selectors).toEqual(["[data-naos-node],[data-naos-text],template"])
+    expect(content.selectors).toHaveLength(1)
+    expect(hydrationElement(markers, "node0")).toBe(first)
+    expect(hydrationElement(markers, "node1")).toBe(inTemplate)
+    expect(markers.texts.get("text0")).toBe(text)
+    expect(() => hydrationElement(markers, "node9")).toThrow(
+      'Naos hydration mismatch for <x-demo>: missing [data-naos-node="node9"].',
+    )
+    expect(() => hydrationText(markers, "text9")).toThrow(
+      'Naos hydration mismatch for <x-demo>: missing [data-naos-text="text9"].',
+    )
+  })
+
+  it("adopts or creates the text node behind a hydration marker", () => {
+    vi.stubGlobal("Node", { TEXT_NODE: 3 })
+    const created = { nodeType: 3, nextSibling: null }
+    vi.stubGlobal("document", { createTextNode: () => created })
+    function parent(children: Array<{ nodeType: number }>, localName = "span") {
+      const node = {
+        localName,
+        get firstChild() {
+          return children[0] ?? null
+        },
+        append: (child: { nodeType: number }) => children.push(child),
+      }
+      children.forEach((child, index) =>
+        Object.assign(child, { nextSibling: children[index + 1] ?? null }),
+      )
+      return node as unknown as Element
+    }
+    const serverText = { nodeType: 3 }
+    const markers = {
+      host: "x-demo",
+      nodes: new Map<string, Element>(),
+      texts: new Map<string, Element>([
+        ["text0", parent([serverText])],
+        ["text1", parent([])],
+        ["text2", parent([{ nodeType: 1 }])],
+      ]),
+    }
+
+    expect(hydrationText(markers, "text0")).toBe(serverText)
+    expect(hydrationText(markers, "text1")).toBe(created)
+    expect(markers.texts.get("text1")!.firstChild).toBe(created)
+    expect(() => hydrationText(markers, "text2")).toThrow(
+      'Naos hydration mismatch for <x-demo>: expected text for [data-naos-text="text2"].',
+    )
+
+    const textarea = parent([{ nodeType: 3 }], "textarea")
+    expect(hydrationChildText(markers, textarea)).toBe(textarea.firstChild)
+    expect(hydrationChildText(markers, parent([], "style"))).toBe(created)
+    expect(() =>
+      hydrationChildText(markers, parent([{ nodeType: 3 }, { nodeType: 3 }], "title")),
+    ).toThrow("Naos hydration mismatch for <x-demo>: expected one text child in <title>.")
+    vi.unstubAllGlobals()
   })
 
   it("defines data-driven properties and attribute parsing against one kernel record", () => {

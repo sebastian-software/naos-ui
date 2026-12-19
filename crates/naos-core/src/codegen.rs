@@ -192,7 +192,23 @@ pub fn render_declarative_shadow_dom_module_with_inline_styles(
     let props = parse_prerender_props(props_json)?;
     let inline_styles = parse_inline_styles(inline_styles_json)?;
     let mut renderer = DeclarativeShadowDomRenderer::new(&module, props, inline_styles)?;
+    renderer.hydrated_fields = hydrated_fields(&module);
     renderer.render(&module.template)
+}
+
+/// The node and text fields a client build of `module` resolves during
+/// hydration, with either DOM backend: the prerender marks only these.
+/// `None` (the client output cannot be generated) marks every node.
+fn hydrated_fields(module: &ComponentModule) -> Option<BTreeSet<String>> {
+    let mut imperative = CodeGenerator::new(module);
+    imperative.generate(&module.template).ok()?;
+    let mut fields: BTreeSet<String> = imperative.hydrated_fields().cloned().collect();
+    if template_backend_eligibility(module).is_ok() {
+        let mut template = CodeGenerator::with_template_backend(module);
+        template.generate(&module.template).ok()?;
+        fields.extend(template.hydrated_fields().cloned());
+    }
+    Some(fields)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +318,13 @@ struct CodeGenerator<'a> {
     element_ancestors: Vec<ElementAncestor>,
     virtual_thead_row_index: Option<u32>,
     dependency_cache: DependencyCache,
+    /// Set while emitting the probe pass that finds the node and text fields
+    /// read after mount: field assignments in `#mount` and hydration lookups
+    /// are left out, so every remaining `.#field` is a real read.
+    hydration_probe: bool,
+    /// Node and text fields nothing reads after mount. They get no private
+    /// field, no hydration lookup and no prerender marker (#452).
+    elided_fields: BTreeSet<String>,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -353,6 +376,8 @@ impl<'a> CodeGenerator<'a> {
             element_ancestors: Vec::new(),
             virtual_thead_row_index: None,
             dependency_cache: DependencyCache::default(),
+            hydration_probe: false,
+            elided_fields: BTreeSet::new(),
         }
     }
 
@@ -373,6 +398,56 @@ impl<'a> CodeGenerator<'a> {
         }
         self.push_inspect_steps();
 
+        // Emit once without the field writes of `#mount` and the hydration
+        // lookups, then drop every node and text field that code never reads.
+        self.hydration_probe = true;
+        let probe = self.emit_module();
+        self.hydration_probe = false;
+        self.elided_fields = self.unread_node_fields(&probe?);
+        self.emit_module()
+    }
+
+    /// Node and text fields only `#mount` and `#hydrate` would write.
+    fn unread_node_fields(&self, probe: &str) -> BTreeSet<String> {
+        let mut read = referenced_private_fields(probe);
+        // Hydration reads a list's container field for the list field, and a
+        // text-only element's field for its text child.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (alias, target) in &self.node_aliases {
+                if read.contains(alias.as_str()) && read.insert(target.clone()) {
+                    changed = true;
+                }
+            }
+            for (text, parent) in &self.parent_text_fields {
+                if read.contains(text.as_str()) && read.insert(parent.clone()) {
+                    changed = true;
+                }
+            }
+        }
+        self.node_fields
+            .iter()
+            .chain(&self.text_fields)
+            .filter(|field| !read.contains(field.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// Node and text fields read after mount. The prerender marks exactly
+    /// these, and `#hydrate()` looks up only these.
+    fn hydrated_fields(&self) -> impl Iterator<Item = &String> {
+        self.node_fields
+            .iter()
+            .chain(&self.text_fields)
+            .filter(|field| !self.elided_fields.contains(field.as_str()))
+    }
+
+    fn is_elided(&self, field: &str) -> bool {
+        self.elided_fields.contains(field)
+    }
+
+    fn emit_module(&self) -> CompilerResult<String> {
         let mut code = String::new();
         self.emit_runtime_imports(&mut code)?;
         self.emit_style_imports(&mut code)?;
@@ -924,7 +999,6 @@ impl<'a> CodeGenerator<'a> {
         let mut kernel_helpers = vec![
             "K as __naosKernel",
             "connect as __naosConnect",
-            "findHydrationMarker as __naosFindHydrationMarker",
             "createKernel as __naosCreateKernel",
             "disconnect as __naosDisconnect",
         ];
@@ -999,6 +1073,18 @@ impl<'a> CodeGenerator<'a> {
         }
         if !self.form_enhancement_lines.is_empty() {
             kernel_helpers.push("registerFormEnhancement as __naosRegisterFormEnhancement");
+        }
+        if self.uses_hydration_markers() {
+            kernel_helpers.push("hydrationMarkers as __naosHydrationMarkers");
+        }
+        if self.uses_hydration_element() {
+            kernel_helpers.push("hydrationElement as __naosHydrationElement");
+        }
+        if self.uses_hydration_text(false) {
+            kernel_helpers.push("hydrationText as __naosHydrationText");
+        }
+        if self.uses_hydration_text(true) {
+            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
         }
         if self.template_plan.is_some() {
             kernel_helpers.push("createTemplate as __naosCreateTemplate");
@@ -1259,7 +1345,11 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.states.is_empty() {
             writeln!(code, "  #state = {{}};").map_err(format_error)?;
         }
-        for field in &self.node_fields {
+        for field in self
+            .node_fields
+            .iter()
+            .filter(|field| !self.is_elided(field))
+        {
             writeln!(code, "  #{field};").map_err(format_error)?;
         }
         for field in &self.list_record_fields {
@@ -1303,7 +1393,11 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.style_value_fields {
             writeln!(code, "  #{field} = null;").map_err(format_error)?;
         }
-        for field in &self.text_fields {
+        for field in self
+            .text_fields
+            .iter()
+            .filter(|field| !self.is_elided(field))
+        {
             writeln!(code, "  #{field};").map_err(format_error)?;
         }
         for (field, initial) in &self.control_state_fields {
@@ -1811,6 +1905,11 @@ impl<'a> CodeGenerator<'a> {
     fn emit_mount(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #mount() {{").map_err(format_error)?;
         for line in &self.mount_lines {
+            if let Some(field) = Self::mount_field_write(line)
+                && (self.hydration_probe || self.is_elided(field))
+            {
+                continue;
+            }
             writeln!(code, "    {line}").map_err(format_error)?;
         }
         if !self.ref_lines.is_empty() {
@@ -1823,45 +1922,20 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
+    /// The field a `#mount` line only writes, as in `this.#node3 = node3;`
+    /// or `this.#text1 = holes[1];`: the value reads no field and calls
+    /// nothing, so leaving the line out of the probe hides no read.
+    fn mount_field_write(line: &str) -> Option<&str> {
+        let (field, value) = line.strip_prefix("this.#")?.split_once(" = ")?;
+        let value = value.strip_suffix(';')?;
+        (!value.contains('#') && !value.contains('(')).then_some(field)
+    }
+
     fn emit_hydration(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #hydrate() {{").map_err(format_error)?;
         writeln!(code, "    try {{").map_err(format_error)?;
-        for field in &self.node_fields {
-            if let Some((_, target)) = self.node_aliases.iter().find(|(alias, _)| alias == field) {
-                writeln!(code, "      this.#{field} = this.#{target};").map_err(format_error)?;
-                continue;
-            }
-            writeln!(
-                code,
-                "      this.#{field} = this.#requiredHydrationElement(\"{field}\");"
-            )
-            .map_err(format_error)?;
-        }
-        for field in &self.text_fields {
-            if let Some((_, parent)) = self
-                .parent_text_fields
-                .iter()
-                .find(|(text_field, _)| text_field == field)
-            {
-                writeln!(
-                    code,
-                    "      this.#{field} = this.#requiredHydrationChildText(this.#{parent});"
-                )
-                .map_err(format_error)?;
-                continue;
-            }
-            writeln!(
-                code,
-                "      this.#{field} = this.#requiredHydrationText(\"{field}\");"
-            )
-            .map_err(format_error)?;
-        }
-        for (field, literal) in &self.static_text_fields {
-            writeln!(
-                code,
-                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
-            )
-            .map_err(format_error)?;
+        if !self.hydration_probe {
+            self.emit_hydration_lookups(code)?;
         }
         if !self.ref_lines.is_empty() {
             writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
@@ -1879,76 +1953,6 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  #remount() {{").map_err(format_error)?;
         writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
         writeln!(code, "    this.#mount();").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  #requiredHydrationElement(marker) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "    const node = __naosFindHydrationMarker(this.#root, `[data-naos-node=\"${{marker}}\"]`);"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    if (!(node instanceof Element)) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "      throw this.#hydrationError(`missing [data-naos-node=\"${{marker}}\"]`);"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    }}").map_err(format_error)?;
-        writeln!(code, "    return node;").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  #requiredHydrationText(marker) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "    const markerElement = __naosFindHydrationMarker(this.#root, `[data-naos-text=\"${{marker}}\"]`);"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    if (!(markerElement instanceof Element)) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "      throw this.#hydrationError(`missing [data-naos-text=\"${{marker}}\"]`);"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    }}").map_err(format_error)?;
-        writeln!(code, "    let node = markerElement.firstChild;").map_err(format_error)?;
-        writeln!(code, "    if (!node) {{").map_err(format_error)?;
-        writeln!(code, "      node = document.createTextNode(\"\");").map_err(format_error)?;
-        writeln!(code, "      markerElement.append(node);").map_err(format_error)?;
-        writeln!(code, "    }}").map_err(format_error)?;
-        writeln!(code, "    if (node.nodeType !== Node.TEXT_NODE) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "      throw this.#hydrationError(`expected text for [data-naos-text=\"${{marker}}\"]`);"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    }}").map_err(format_error)?;
-        writeln!(code, "    return node;").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        if !self.parent_text_fields.is_empty() {
-            writeln!(code, "  #requiredHydrationChildText(parent) {{").map_err(format_error)?;
-            writeln!(code, "    let node = parent.firstChild;").map_err(format_error)?;
-            writeln!(code, "    if (!node) {{").map_err(format_error)?;
-            writeln!(code, "      node = document.createTextNode(\"\");").map_err(format_error)?;
-            writeln!(code, "      parent.append(node);").map_err(format_error)?;
-            writeln!(code, "    }}").map_err(format_error)?;
-            writeln!(
-                code,
-                "    if (node.nodeType !== Node.TEXT_NODE || node.nextSibling) {{"
-            )
-            .map_err(format_error)?;
-            writeln!(
-                code,
-                "      throw this.#hydrationError(`expected one text child in <${{parent.localName}}>`);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "    }}").map_err(format_error)?;
-            writeln!(code, "    return node;").map_err(format_error)?;
-            writeln!(code, "  }}").map_err(format_error)?;
-        }
-        writeln!(code, "  #hydrationError(reason) {{").map_err(format_error)?;
-        writeln!(
-            code,
-            "    return new Error(`Naos hydration mismatch for <${{this.localName}}>: ${{reason}}.`);"
-        )
-        .map_err(format_error)?;
         writeln!(code, "  }}").map_err(format_error)?;
         writeln!(code, "  #isDevelopment() {{").map_err(format_error)?;
         writeln!(code, "    return import.meta.env?.DEV ?? true;").map_err(format_error)?;
@@ -1968,6 +1972,91 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  }}").map_err(format_error)?;
         }
         Ok(())
+    }
+
+    /// Resolves the hydrated fields from one marker map, built in a single
+    /// pass over the shadow root (#452).
+    fn emit_hydration_lookups(&self, code: &mut String) -> CompilerResult<()> {
+        if self.uses_hydration_markers() {
+            writeln!(
+                code,
+                "      const markers = __naosHydrationMarkers(this.#root, this.localName);"
+            )
+            .map_err(format_error)?;
+        }
+        for field in self
+            .node_fields
+            .iter()
+            .filter(|field| !self.is_elided(field))
+        {
+            if let Some((_, target)) = self.node_aliases.iter().find(|(alias, _)| alias == field) {
+                writeln!(code, "      this.#{field} = this.#{target};").map_err(format_error)?;
+                continue;
+            }
+            writeln!(
+                code,
+                "      this.#{field} = __naosHydrationElement(markers, \"{field}\");"
+            )
+            .map_err(format_error)?;
+        }
+        for field in self
+            .text_fields
+            .iter()
+            .filter(|field| !self.is_elided(field))
+        {
+            if let Some((_, parent)) = self
+                .parent_text_fields
+                .iter()
+                .find(|(text_field, _)| text_field == field)
+            {
+                writeln!(
+                    code,
+                    "      this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
+                )
+                .map_err(format_error)?;
+                continue;
+            }
+            writeln!(
+                code,
+                "      this.#{field} = __naosHydrationText(markers, \"{field}\");"
+            )
+            .map_err(format_error)?;
+        }
+        for (field, literal) in &self.static_text_fields {
+            if self.is_elided(field) {
+                continue;
+            }
+            writeln!(
+                code,
+                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
+            )
+            .map_err(format_error)?;
+        }
+        Ok(())
+    }
+
+    /// Whether `#hydrate()` resolves any field: it then builds the marker map.
+    fn uses_hydration_markers(&self) -> bool {
+        !self.hydration_probe && self.hydrated_fields().next().is_some()
+    }
+
+    fn uses_hydration_element(&self) -> bool {
+        !self.hydration_probe
+            && self.node_fields.iter().any(|field| {
+                !self.is_elided(field) && !self.node_aliases.iter().any(|(alias, _)| alias == field)
+            })
+    }
+
+    fn uses_hydration_text(&self, child_text: bool) -> bool {
+        !self.hydration_probe
+            && self.text_fields.iter().any(|field| {
+                !self.is_elided(field)
+                    && self
+                        .parent_text_fields
+                        .iter()
+                        .any(|(text_field, _)| text_field == field)
+                        == child_text
+            })
     }
 
     fn emit_form_enhancements(&self, code: &mut String) -> CompilerResult<()> {
@@ -4939,6 +5028,22 @@ impl<'a> CodeGenerator<'a> {
     }
 }
 
+/// Every private member name read through a receiver (`this.#node3`,
+/// `element.#text1`) in generated code.
+fn referenced_private_fields(code: &str) -> BTreeSet<String> {
+    let mut fields = BTreeSet::new();
+    let mut rest = code;
+    while let Some(position) = rest.find(".#") {
+        let after = &rest[position + 2..];
+        let end = after
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+            .unwrap_or(after.len());
+        fields.insert(after[..end].to_owned());
+        rest = &after[end..];
+    }
+    fields
+}
+
 /// Local holding whether `source` is dirty in the current flush.
 fn dirty_flag_name(source: &str) -> String {
     let mut name = String::from("__naosDirty_");
@@ -5344,6 +5449,9 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// tags, including raw-text elements other than `<script>`. A nested
     /// `<template>` resets it.
     in_select: bool,
+    /// The fields the client looks up during hydration; only these get a
+    /// marker. `None` marks every node and text.
+    hydrated_fields: Option<BTreeSet<String>>,
 }
 
 impl<'a> DeclarativeShadowDomRenderer<'a> {
@@ -5361,7 +5469,14 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             svg_text: false,
             in_math: false,
             in_select: false,
+            hydrated_fields: None,
         })
+    }
+
+    fn is_hydrated(&self, field: &str) -> bool {
+        self.hydrated_fields
+            .as_ref()
+            .is_none_or(|fields| fields.contains(field))
     }
 
     fn render(
@@ -5474,12 +5589,14 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let mut output = String::new();
         write!(output, "<{tag_name}").map_err(format_error)?;
-        write!(
-            output,
-            " data-naos-node=\"{}\"",
-            escape_html_attribute(&field)
-        )
-        .map_err(format_error)?;
+        if self.is_hydrated(&field) {
+            write!(
+                output,
+                " data-naos-node=\"{}\"",
+                escape_html_attribute(&field)
+            )
+            .map_err(format_error)?;
+        }
         if is_root {
             output.push_str(" data-naos-root=\"\"");
         }
@@ -5897,6 +6014,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
 
     fn text_marker(&mut self, value: &str) -> String {
         let field = self.next_text_field();
+        if !self.is_hydrated(&field) {
+            // Text the client never updates needs no marker; the parser
+            // builds the same text node the client mounts.
+            return escape_html_text(value);
+        }
         if self.svg_children {
             // `<span>` closes an open <svg> in foreign content; an
             // attribute-free <tspan> renders its text in place.
@@ -7617,6 +7739,8 @@ mod attribute_tests;
 mod control_flow_tests;
 #[cfg(test)]
 mod html_text_tests;
+#[cfg(test)]
+mod hydration_marker_tests;
 
 #[cfg(test)]
 mod output_gap_tests;
