@@ -4316,7 +4316,12 @@ export function GroupedList({{
         };
 
         // Keys built from the row's item and index are cached per items array (#386).
-        for key in ["item.id", "`${item.id}-${i}`"] {
+        for key in [
+            "item.id",
+            "`${item.id}-${i}`",
+            "item?.meta[\"key\"] ?? i",
+            "item.ids[i]",
+        ] {
             let js = compile(key);
             assert!(!rescans_every_update(&js), "{key} should be cached");
             assert!(js.contains("this.#node1PersistedSource !== "), "{key}");
@@ -4328,6 +4333,11 @@ export function GroupedList({{
             "keys.forItem(item)",
             "`${store.group}-${item.id}`",
             "String(item.id)",
+            "item.getKey()",
+            "item?.getKey?.()",
+            "`${this.dataset.group}-${item.id}`",
+            "this.id",
+            "item.tag`${i}`",
         ] {
             let js = compile(key);
             assert!(rescans_every_update(&js), "{key} should rescan");
