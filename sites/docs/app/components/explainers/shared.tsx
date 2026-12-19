@@ -4,7 +4,7 @@ import config from "virtual:ardo/config"
 /** Absolute link to an explainer page that respects the site base path. */
 function explainerHref(slug: string): string {
   const base = config.base?.replace(/\/?$/, "/") ?? "/"
-  return `${base}how-it-works/${slug}`
+  return `${base}how-it-works/${slug}/`
 }
 
 /** The one-sentence answer at the top of every explainer page. */

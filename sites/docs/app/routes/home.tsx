@@ -1,14 +1,46 @@
 import { useState } from "ardo/react"
 import sebastianConsultingLogo from "kerameikos/brands/sebastian-consulting.svg"
 import sebastianSoftwareLogo from "kerameikos/brands/sebastian-software.svg"
-import markOnDarkUrl from "kerameikos/marks/naos/mark-on-dark.svg"
 import markUrl from "kerameikos/marks/naos/mark.svg"
+import type { ArdoMetaDescriptor } from "ardo/runtime"
 import { ArrowRight, ArrowUpRight, Check, Copy } from "lucide-react"
 import config from "virtual:ardo/config"
 
 function withBase(path: string): string {
   const base = config.base?.replace(/\/?$/, "/") ?? "/"
   return `${base}${path.replace(/^\//, "")}`
+}
+
+const HOME_TITLE = "Naos: React-like TSX for native Web Components"
+const HOME_DESCRIPTION =
+  "Naos compiles typed TSX components into native Custom Elements with Shadow DOM, slots, form association, and Declarative Shadow DOM output, on a small shared runtime."
+
+/** The home page is a TSX route, so it states the tags Ardo writes for Markdown pages itself. */
+export function meta(): ArdoMetaDescriptor[] {
+  const siteUrl = config.siteUrl ?? ""
+  const url = new URL(withBase(""), siteUrl).href
+  const image = new URL(withBase("og-image.png"), siteUrl).href
+  return [
+    { title: HOME_TITLE },
+    { name: "description", content: HOME_DESCRIPTION },
+    { tagName: "link", rel: "canonical", href: url },
+    { property: "og:type", content: "website" },
+    { property: "og:site_name", content: "Naos" },
+    { property: "og:title", content: HOME_TITLE },
+    { property: "og:description", content: HOME_DESCRIPTION },
+    { property: "og:url", content: url },
+    { property: "og:image", content: image },
+    { property: "og:image:width", content: "1200" },
+    { property: "og:image:height", content: "630" },
+    {
+      property: "og:image:alt",
+      content: "Naos mark and the line: React-like TSX in, native elements out.",
+    },
+    { name: "twitter:card", content: "summary_large_image" },
+    { name: "twitter:title", content: HOME_TITLE },
+    { name: "twitter:description", content: HOME_DESCRIPTION },
+    { name: "twitter:image", content: image },
+  ]
 }
 
 const INSTALL_COMMAND = "pnpm add @naos-ui/core @naos-ui/runtime"
@@ -310,22 +342,16 @@ function InstallCommand() {
 
 export default function HomePage() {
   return (
-    <main className="naos-home kr-page">
+    <div className="naos-home kr-page">
       <section className="kr-band naos-hero">
         <div className="kr-wrap naos-hero-inner">
           <div className="naos-hero-copy">
             <div className="naos-hero-mark-row">
+              {/* One file for both schemes: .naos-mark paints the paper disc in dark mode. */}
               <img
                 src={markUrl}
                 alt="Naos mark — a master builder setting a block into a wall"
-                className="naos-hero-mark kr-only-light"
-                width={72}
-                height={72}
-              />
-              <img
-                src={markOnDarkUrl}
-                alt="Naos mark — a master builder setting a block into a wall"
-                className="naos-hero-mark kr-only-dark"
+                className="naos-hero-mark naos-mark"
                 width={72}
                 height={72}
               />
@@ -348,7 +374,7 @@ export default function HomePage() {
             </p>
 
             <div className="naos-hero-actions">
-              <a className="kr-action" href={withBase("guide/getting-started")}>
+              <a className="kr-action" href={withBase("guide/getting-started/")}>
                 Get started
                 <ArrowRight size={16} aria-hidden="true" />
               </a>
@@ -403,7 +429,7 @@ export default function HomePage() {
           </ol>
 
           <p className="naos-band-more">
-            <a className="kr-action kr-action-quiet" href={withBase("how-it-works/overview")}>
+            <a className="kr-action kr-action-quiet" href={withBase("how-it-works/overview/")}>
               See how Naos works, step by step
               <ArrowRight size={16} aria-hidden="true" />
             </a>
@@ -477,7 +503,7 @@ export default function HomePage() {
               <a
                 key={item.slug}
                 className="naos-link-cell"
-                href={withBase(`comparisons/${item.slug}`)}
+                href={withBase(`comparisons/${item.slug}/`)}
               >
                 <span className="naos-link-head">
                   <span className="naos-link-name">{item.name}</span>
@@ -488,7 +514,7 @@ export default function HomePage() {
             ))}
             <a
               className="naos-link-cell naos-link-cell--wash"
-              href={withBase("comparisons/overview")}
+              href={withBase("comparisons/overview/")}
             >
               <span className="naos-link-head">
                 <span className="naos-link-name">All comparisons</span>
@@ -514,14 +540,14 @@ export default function HomePage() {
               in turn.
             </p>
             <div className="naos-hero-actions">
-              <a className="kr-action" href={withBase("guide/getting-started")}>
+              <a className="kr-action" href={withBase("guide/getting-started/")}>
                 Get started
                 <ArrowRight size={16} aria-hidden="true" />
               </a>
               <a className="kr-action kr-action-quiet" href={withBase("showcase/")}>
                 Explore showcase apps
               </a>
-              <a className="kr-action kr-action-quiet" href={withBase("comparisons/overview")}>
+              <a className="kr-action kr-action-quiet" href={withBase("comparisons/overview/")}>
                 Read the comparisons
               </a>
             </div>
@@ -533,6 +559,10 @@ export default function HomePage() {
                 <img
                   className="kr-workshop-logo"
                   src={sebastianSoftwareLogo}
+                  width={513}
+                  height={100}
+                  loading="lazy"
+                  decoding="async"
                   alt="Sebastian Software"
                 />
                 <span>Open-source developer tools and compilers from Mainz, Germany.</span>
@@ -543,6 +573,10 @@ export default function HomePage() {
                 <img
                   className="kr-workshop-logo"
                   src={sebastianConsultingLogo}
+                  width={530}
+                  height={100}
+                  loading="lazy"
+                  decoding="async"
                   alt="Sebastian Consulting"
                 />
                 <span>Frontend architecture, design systems, and Web Component engineering.</span>
@@ -551,6 +585,6 @@ export default function HomePage() {
           </ul>
         </div>
       </section>
-    </main>
+    </div>
   )
 }

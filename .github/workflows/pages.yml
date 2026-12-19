@@ -115,6 +115,17 @@ jobs:
           node scripts/pages-spa-fallback.mjs sites/docs/build/client/404.html
           /showcase/hydration/=/showcase/hydration.html /showcase/ /demos/
 
+      # Ardo's sitemap lists the docs pages only.
+      - name: Add the app entry pages to the sitemap
+        run: >-
+          node scripts/pages-sitemap.mjs sites/docs/build/client/sitemap.xml
+          https://naos-ui.dev/playground/ https://naos-ui.dev/showcase/
+          https://naos-ui.dev/showcase/hydration.html https://naos-ui.dev/demos/
+          https://naos-ui.dev/demos/dsd.html
+
+      - name: Check page metadata, icons, and sitemap in the artifact
+        run: node scripts/check-pages-output.mjs sites/docs/build/client https://naos-ui.dev/
+
       - name: Add custom domain (CNAME)
         run: echo "naos-ui.dev" > sites/docs/build/client/CNAME
 
@@ -125,6 +136,8 @@ jobs:
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
         with:
           path: sites/docs/build/client
+          # Ardo writes .well-known/ard.json and ai-catalog.json and links them from every page.
+          include-hidden-files: true
 
   deploy:
     name: Deploy docs and demo site
