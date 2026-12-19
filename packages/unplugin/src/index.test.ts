@@ -145,7 +145,9 @@ export function Field() {
           naosPlugin.rollup(),
         ],
       }),
-    ).rejects.toThrow(/NAOS_UNSUPPORTED_CONDITIONAL_JSX/)
+    ).rejects.toThrow(
+      /NAOS_UNSUPPORTED_CONDITIONAL_JSX\] broken\.wc\.tsx:2:14: .* See https:\/\/github\.com\/sebastian-software\/naos-ui\/blob\/main\/docs\/compiler-diagnostics\.md#naos_unsupported_conditional_jsx/,
+    )
   })
 
   it("leaves ?raw and ?url imports of component files untouched", async () => {

@@ -615,7 +615,8 @@ function formatDiagnostics(diagnostics: readonly NaosDiagnostic[]): string {
           ? `:${diagnostic.span.start}-${diagnostic.span.end}`
           : ""
       const hint = diagnostic.hint ? `\nhint: ${diagnostic.hint}` : ""
-      return `${diagnostic.filename}${location} ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${hint}`
+      const docs = diagnostic.docsUrl ? `\ndocs: ${diagnostic.docsUrl}` : ""
+      return `${diagnostic.filename}${location} ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${hint}${docs}`
     })
     .join("\n")
 }

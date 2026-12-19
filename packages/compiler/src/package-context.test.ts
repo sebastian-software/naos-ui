@@ -107,7 +107,11 @@ describe("Naos package context", () => {
     try {
       resolveNaosPackageContext("virtual.wc.tsx", packageJsonPath)
     } catch (error) {
-      expect((error as NaosCompilerError).diagnostics[0]?.code).toBe("NAOS_TAG_PREFIX_INVALID")
+      expect((error as NaosCompilerError).diagnostics[0]).toMatchObject({
+        code: "NAOS_TAG_PREFIX_INVALID",
+        docsUrl:
+          "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md#naos_tag_prefix_invalid",
+      })
     }
   })
 })

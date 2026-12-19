@@ -228,11 +228,23 @@ function withInstance<Result>(filename: string, call: (exports: WasmExports) => 
     const message = `The WebAssembly compiler trapped (${error.message}). The input may be nested too deeply; the compiler instance was reset.`
     const payload = JSON.stringify({
       message,
-      diagnostics: [{ code: "NAOS_WASM_TRAP", severity: "error", message, filename, span: null }],
+      diagnostics: [
+        {
+          code: "NAOS_WASM_TRAP",
+          docsUrl: WASM_TRAP_DOCS_URL,
+          severity: "error",
+          message,
+          filename,
+          span: null,
+        },
+      ],
     })
     throw new Error(`${DIAGNOSTIC_REASON_PREFIX}${payload}`, { cause: error })
   }
 }
+
+const WASM_TRAP_DOCS_URL =
+  "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md#naos_wasm_trap"
 
 function readAndFree(exports: WasmExports, ptr: number, len: number): string {
   try {

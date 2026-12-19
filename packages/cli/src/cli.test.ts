@@ -545,6 +545,7 @@ describe("@naos-ui/cli", () => {
           throw new NaosCompilerError("Unsupported JSX", [
             {
               code: "NAOS_UNSUPPORTED_SYNTAX",
+              docsUrl: "https://example.test/diagnostics#naos_unsupported_syntax",
               filename: "counter.wc.tsx",
               hint: "Use supported syntax.",
               message: "Unsupported JSX",
@@ -558,7 +559,7 @@ describe("@naos-ui/cli", () => {
 
       await expect(runCli(["compile", "counter.wc.tsx"], io)).resolves.toBe(1)
       expect(io.stderrText()).toBe(
-        "counter.wc.tsx:4-12 error NAOS_UNSUPPORTED_SYNTAX: Unsupported JSX\nhint: Use supported syntax.\n",
+        "counter.wc.tsx:4-12 error NAOS_UNSUPPORTED_SYNTAX: Unsupported JSX\nhint: Use supported syntax.\ndocs: https://example.test/diagnostics#naos_unsupported_syntax\n",
       )
     } finally {
       await rm(root, { force: true, recursive: true })

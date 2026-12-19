@@ -369,9 +369,11 @@ type RouterPlatform = {
   readonly document: Document
   readonly history: History
   readonly location: Location
-  addEventListener(name: "popstate", listener: EventListener): void
+  /** Keeps scroll positions across reloads; `null` when unavailable. */
+  readonly storage?: Pick<Storage, "getItem" | "setItem"> | null
+  addEventListener(name: "pagehide" | "popstate", listener: EventListener): void
   getScrollPosition(): NaosScrollPosition
-  removeEventListener(name: "popstate", listener: EventListener): void
+  removeEventListener(name: "pagehide" | "popstate", listener: EventListener): void
   scrollTo(position: NaosScrollPosition): void
 }
 
@@ -407,6 +409,10 @@ const MAX_REDIRECTS = 10
 const VIEWPORT_PREFETCH_SELECTOR = 'a[data-naos-prefetch="viewport"]'
 const SHADOW_ROOT_EVENTS = ["submit", "pointerover", "focusin"] as const
 const SCROLL_STATE_KEY = "__naosScrollKey"
+/** sessionStorage item holding scroll positions per history entry. */
+const SCROLL_STORAGE_KEY = "naos-router:scroll-positions"
+/** History entries whose scroll position is remembered, most recent first. */
+const MAX_SCROLL_POSITIONS = 200
 const DEFAULT_PREFETCH_TTL = 30_000
 
 /** One level of a match, ready to mount: every route callback already ran. */
@@ -554,6 +560,23 @@ export class NaosRouter<
   #activeViewTransition: NaosViewTransitionState | null = null
   #previousNativeScrollRestoration: History["scrollRestoration"] | null = null
   #scrollKeyId = 0
+  /**
+   * Makes this document's scroll keys unique: after a reload the counter
+   * starts over, while older history entries still carry their keys.
+   */
+  #scrollKeyPrefix = Math.random().toString(36).slice(2, 10)
+  /**
+   * Until the first commit after start(), nothing saves the scroll position:
+   * the initial load still has to restore the stored one, and the page may
+   * not show the entry the scroll key belongs to yet.
+   */
+  #scrollSavesPaused = true
+  /**
+   * A view committed but its scroll isn't restored yet: `#currentScrollKey`
+   * still names the previous entry, so the address bar's entry isn't adopted.
+   */
+  #scrollSettling = false
+  /** Scroll position per history entry, least recently saved first. */
   #scrollPositions = new Map<string, NaosScrollPosition>()
   #scrollRestoration: NaosScrollRestorationOptions | false
   #started = false
@@ -605,6 +628,7 @@ export class NaosRouter<
     this.#platform.addEventListener("popstate", this.#onPopState)
     this.#startViewportPrefetch()
     this.#startDomObserver()
+    this.#scrollSavesPaused = true
     this.#startNativeScrollRestoration()
     this.#navigateToUrl(this.#currentUrl(), {
       detached: true,
@@ -630,6 +654,8 @@ export class NaosRouter<
     this.#domObserver?.disconnect()
     this.#domObserver = null
     this.#observedShadowRoots = new WeakSet()
+    // A later start() restores this position like after a reload.
+    this.#saveScrollBeforeLeaving()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -715,6 +741,9 @@ export class NaosRouter<
   reload(
     options: Omit<NaosNavigateOptions, "replace"> = {},
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    // A reload asks for fresh data: like after an action, no prefetched
+    // loader result (for this URL or any other) is trusted any more.
+    this.#dropPrefetchedData()
     return this.replace(this.#currentUrl(), options)
   }
 
@@ -779,6 +808,7 @@ export class NaosRouter<
       return
     }
 
+    this.#pruneExpiredPrefetches()
     const promise = this.#runLoaders(matched.chain, match)
     const entry: PrefetchEntry = {
       controller,
@@ -809,6 +839,20 @@ export class NaosRouter<
       return null
     }
     return entry
+  }
+
+  /** Aborts every prefetch and forgets every prefetched loader result. */
+  #dropPrefetchedData(): void {
+    this.#abortPrefetches(null)
+    this.#prefetchCache.clear()
+  }
+
+  /** Forgets finished prefetches nobody consumed in time. */
+  #pruneExpiredPrefetches(): void {
+    const now = Date.now()
+    for (const [href, entry] of this.#prefetchCache) {
+      if (entry.settled && now >= entry.expiresAt) this.#prefetchCache.delete(href)
+    }
   }
 
   #abortPrefetches(except: URL | null): void {
@@ -1424,35 +1468,17 @@ export class NaosRouter<
         return null
       }
       if (this.#error) {
-        const errorRoute = normalizeFallbackRoute(this.#error)
-        const match = {
-          route: errorRoute as Routes[number],
-          url,
-          params: {} as NaosRouteParams<Routes[number]["path"]>,
-          search: url.searchParams,
-          navigation,
-        } satisfies NaosRouteMatch<Routes[number]>
         // The URL advances exactly like a successful navigation so the address
         // bar, reload, and back/forward reflect the URL whose load failed. It
         // advances with the error view's mount, so an error route whose own
         // callbacks start a newer navigation leaves no entry behind.
-        let committed: boolean
-        try {
-          committed = await this.#commit(match, this.#error, {
-            focus: options.focus,
-            scroll: options.scroll,
-            viewTransition: false,
-            updateHistory: advanceHistory,
-            revertHistory: revertOwnHistory,
-          })
-        } catch (errorRouteFailure) {
-          // Not even the error view mounted: the old view stays, and so
-          // does its URL.
-          if (this.#traversalPending) this.#restoreTraversedUrl()
-          else revertOwnHistory()
-          throw errorRouteFailure
-        }
-        return committed ? match : null
+        // Awaited here, so the finally below runs once it settled.
+        return await this.#commitErrorRoute(this.#error, url, navigation, {
+          focus: options.focus,
+          scroll: options.scroll,
+          updateHistory: advanceHistory,
+          revertHistory: revertOwnHistory,
+        })
       }
       // The old view stays, so the address bar goes back to its URL: a failed
       // mount may have advanced history, and back/forward already showed it.
@@ -1593,8 +1619,7 @@ export class NaosRouter<
       })
       // An action may change what any loader returns (shared layouts
       // included), so prefetched loader data is no longer trustworthy.
-      this.#abortPrefetches(null)
-      this.#prefetchCache.clear()
+      this.#dropPrefetchedData()
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {
@@ -1675,33 +1700,15 @@ export class NaosRouter<
         return null
       }
       if (this.#error) {
-        const errorRoute = normalizeFallbackRoute(this.#error)
-        const match = {
-          route: errorRoute as Routes[number],
-          url,
-          params: {} as NaosRouteParams<Routes[number]["path"]>,
-          search: url.searchParams,
-          navigation,
-        } satisfies NaosRouteMatch<Routes[number]>
         // Failed actions advance the URL with the same push/replace rules as
         // successful ones so the error view is reload- and deep-link-stable.
-        let committed: boolean
-        try {
-          committed = await this.#commit(match, this.#error, {
-            focus: options.focus,
-            scroll: options.scroll,
-            viewTransition: false,
-            updateHistory: advanceHistory,
-            revertHistory: revertOwnHistory,
-          })
-        } catch (errorRouteFailure) {
-          // Not even the error view mounted: the old view stays, and so
-          // does its URL.
-          if (this.#traversalPending) this.#restoreTraversedUrl()
-          else revertOwnHistory()
-          throw errorRouteFailure
-        }
-        return committed ? match : null
+        // Awaited here, so the finally below runs once it settled.
+        return await this.#commitErrorRoute(this.#error, url, navigation, {
+          focus: options.focus,
+          scroll: options.scroll,
+          updateHistory: advanceHistory,
+          revertHistory: revertOwnHistory,
+        })
       }
       // The old view stays: a failed mount must not leave its URL behind.
       if (this.#traversalPending) this.#restoreTraversedUrl()
@@ -1710,6 +1717,57 @@ export class NaosRouter<
       throw error
     } finally {
       this.#clearActiveNavigation(navigation)
+    }
+  }
+
+  /**
+   * Shows the error route for a navigation that failed. Its module loads
+   * first, like any route's, so a lazy error view is defined when it mounts.
+   */
+  async #commitErrorRoute(
+    errorRoute: NaosFallbackRoute,
+    url: URL,
+    navigation: NaosNavigation,
+    options: {
+      readonly focus: boolean
+      readonly scroll: boolean
+      readonly updateHistory: () => void
+      readonly revertHistory: () => void
+    },
+  ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    const match = {
+      route: normalizeFallbackRoute(errorRoute) as Routes[number],
+      url,
+      params: {} as NaosRouteParams<Routes[number]["path"]>,
+      search: url.searchParams,
+      navigation,
+    } satisfies NaosRouteMatch<Routes[number]>
+    try {
+      await this.#loadRoute(errorRoute, navigation)
+      // A newer navigation may have started while the module loaded.
+      if (!this.#isCurrent(navigation)) {
+        options.revertHistory()
+        return null
+      }
+      const committed = await this.#commit(match, errorRoute, {
+        focus: options.focus,
+        scroll: options.scroll,
+        viewTransition: false,
+        updateHistory: options.updateHistory,
+        revertHistory: options.revertHistory,
+      })
+      return committed ? match : null
+    } catch (errorRouteFailure) {
+      // Superseded while loading: the newer navigation owns the address bar.
+      if (!this.#isCurrent(navigation)) {
+        options.revertHistory()
+        return null
+      }
+      // Not even the error view loaded or mounted: the old view stays, and
+      // so does its URL.
+      if (this.#traversalPending) this.#restoreTraversedUrl()
+      else options.revertHistory()
+      throw errorRouteFailure
     }
   }
 
@@ -1736,11 +1794,14 @@ export class NaosRouter<
     let committed = false
     let failed = false
     let failure: unknown
+    // Set once #commit returned without committing: a view transition
+    // callback that only runs after that must not mount anything.
+    let abandoned = false
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor. Whatever history its
       // navigation wrote (an error route's failed first mount) goes back.
-      if (match.navigation.signal.aborted) {
+      if (abandoned || match.navigation.signal.aborted) {
         options.revertHistory?.()
         return
       }
@@ -1779,6 +1840,7 @@ export class NaosRouter<
       // navigation is done: a navigation started by a commit listener (or
       // during the rest of a view transition) replaces it without aborting it.
       committed = true
+      this.#scrollSettling = true
       this.#traversalPending = false
       // A commit owns the address bar now (even without writing history):
       // an older navigation must not take its own write back over it.
@@ -1817,6 +1879,12 @@ export class NaosRouter<
       let callbackRan: () => void = () => {}
       const ran = new Promise<void>((resolve) => (callbackRan = resolve))
       try {
+        // A viewtransitionstart listener may have navigated or stopped the
+        // router: no transition for a navigation that already ended.
+        if (match.navigation.signal.aborted) {
+          options.revertHistory?.()
+          return false
+        }
         const transition = documentWithTransitions.startViewTransition(() => {
           try {
             commit()
@@ -1826,16 +1894,24 @@ export class NaosRouter<
         })
         // The DOM update settles the navigation: its errors take the normal
         // error path, and scroll and focus land in the transition's new state
-        // instead of jumping once the animation is over.
-        await Promise.race([
-          ran,
-          (transition.updateCallbackDone ?? transition.finished)?.catch(() => {}),
-        ])
+        // instead of jumping once the animation is over. A transition without
+        // either promise (a minimal shim) is waited on through the callback.
+        const settled = (transition.updateCallbackDone ?? transition.finished)?.catch(() => {})
+        await (settled ? Promise.race([ran, settled]) : ran)
         if (failed) {
           transition.skipTransition?.()
           throw failure
         }
+        if (!committed) {
+          // Superseded or stopped before its view mounted: nobody wants this
+          // animation, and the navigation ends now rather than after it.
+          abandoned = true
+          transition.skipTransition?.()
+          transition.finished?.catch(() => {})
+          return false
+        }
         this.#restoreAfterCommit(match, route, options, committed)
+        this.#settleScroll()
         await transition.finished?.catch(() => {})
       } finally {
         // A later transition may have started meanwhile; it owns the state.
@@ -1848,7 +1924,18 @@ export class NaosRouter<
     commit()
     if (failed) throw failure
     this.#restoreAfterCommit(match, route, options, committed)
+    if (committed) this.#settleScroll()
     return committed
+  }
+
+  /**
+   * Runs once a committed view had its scroll restored (or skipped). Until
+   * then, commit listeners that navigate or stop the router save nothing
+   * over the position the initial load is about to restore.
+   */
+  #settleScroll(): void {
+    this.#scrollSettling = false
+    this.#scrollSavesPaused = false
   }
 
   #restoreAfterCommit(
@@ -1864,6 +1951,7 @@ export class NaosRouter<
     try {
       this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
       if (options.scroll) this.#restoreScroll(match)
+      else if (match.navigation.type === "load") this.#restoreInitialScroll()
       if (options.focus) this.#restoreFocus(match, route)
     } catch (error) {
       // The navigation already committed, so it doesn't turn into a failure;
@@ -2222,10 +2310,13 @@ export class NaosRouter<
 
       const matchMode =
         anchor.getAttribute("data-naos-active-match") === "prefix" ? "prefix" : "exact"
+      // An exact link with a query (`/orders?status=open`) is only the
+      // current page while the URL has those parameters too, so two filters
+      // of one page don't both get aria-current. Prefix links mark sections.
       const active =
         matchMode === "prefix"
           ? currentPath === linkPath || currentPath.startsWith(`${removeTrailingSlash(linkPath)}/`)
-          : currentPath === linkPath
+          : currentPath === linkPath && hasSearchParams(url.searchParams, linkUrl.searchParams)
 
       if (active) {
         anchor.setAttribute("data-active", "")
@@ -2447,6 +2538,17 @@ export class NaosRouter<
     this.#platform.scrollTo({ x: 0, y: 0 })
   }
 
+  /**
+   * Native restoration is off while the router runs, so a reload or a Back
+   * from another document gets the position saved on pagehide instead. A
+   * first visit stays where the browser put it.
+   */
+  #restoreInitialScroll(): void {
+    if (this.#scrollRestoration === false || this.#currentScrollKey === null) return
+    const position = this.#scrollPositions.get(this.#currentScrollKey)
+    if (position) this.#platform.scrollTo(position)
+  }
+
   #resolveScrollKey(url: URL, navigation: NaosNavigation | null): string {
     if (this.#scrollRestoration && this.#scrollRestoration.getKey) {
       return this.#scrollRestoration.getKey({
@@ -2462,11 +2564,81 @@ export class NaosRouter<
   }
 
   #saveCurrentScrollPosition(): void {
-    if (this.#scrollRestoration === false) return
-    const url = this.#currentMatch?.url ?? this.#currentUrl()
+    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !this.#currentMatch) return
+    const url = this.#currentMatch.url
     const key = this.#currentScrollKey ?? this.#resolveScrollKey(url, this.#activeNavigation)
     this.#currentScrollKey = key
+    // Re-inserted, so the map stays ordered by when each entry was saved.
+    this.#scrollPositions.delete(key)
     this.#scrollPositions.set(key, this.#platform.getScrollPosition())
+    for (const oldest of this.#scrollPositions.keys()) {
+      if (this.#scrollPositions.size <= MAX_SCROLL_POSITIONS) break
+      this.#scrollPositions.delete(oldest)
+    }
+    this.#persistScrollPositions()
+  }
+
+  /** The document is about to unload (reload, or a visit elsewhere). */
+  #onPageHide = (): void => {
+    this.#saveScrollBeforeLeaving()
+  }
+
+  /**
+   * Saves the position for a later document (or start()) to restore. An
+   * entry a native fragment link created has no key yet, so it gets one the
+   * next document finds. Only when the entry shows the mounted view: during
+   * back/forward or a navigation that wrote history but hasn't committed,
+   * the entry belongs to another page.
+   */
+  #saveScrollBeforeLeaving(): void {
+    const current = this.#currentMatch
+    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !current) return
+    const url = this.#currentUrl()
+    if (
+      !this.#traversalPending &&
+      !this.#scrollSettling &&
+      url.origin === current.url.origin &&
+      url.pathname === current.url.pathname &&
+      url.search === current.url.search
+    ) {
+      this.#currentScrollKey = this.#ensureCurrentHistoryScrollKey()
+    }
+    this.#saveCurrentScrollPosition()
+  }
+
+  #persistScrollPositions(): void {
+    const storage = this.#platform.storage
+    if (!storage) return
+    try {
+      storage.setItem(SCROLL_STORAGE_KEY, JSON.stringify([...this.#scrollPositions]))
+    } catch {
+      // Storage full or blocked: positions just don't survive a reload.
+    }
+  }
+
+  /** Positions an earlier document of this tab saved, under their keys. */
+  #readPersistedScrollPositions(): void {
+    const storage = this.#platform.storage
+    if (!storage) return
+    let entries: unknown
+    try {
+      entries = JSON.parse(storage.getItem(SCROLL_STORAGE_KEY) ?? "[]")
+    } catch {
+      return
+    }
+    if (!Array.isArray(entries)) return
+    const restored = new Map<string, NaosScrollPosition>()
+    for (const entry of entries.slice(-MAX_SCROLL_POSITIONS)) {
+      if (!Array.isArray(entry) || typeof entry[0] !== "string" || !isRecord(entry[1])) continue
+      const { x, y } = entry[1]
+      if (typeof x === "number" && typeof y === "number") restored.set(entry[0], { x, y })
+    }
+    // Positions this document saved already are newer.
+    for (const [key, position] of this.#scrollPositions) {
+      restored.delete(key)
+      restored.set(key, position)
+    }
+    this.#scrollPositions = restored
   }
 
   #createScrollKey(url: URL, navigation: NaosNavigation | null): string {
@@ -2478,18 +2650,22 @@ export class NaosRouter<
       })
     }
     this.#scrollKeyId += 1
-    return `${url.pathname}${url.search}${url.hash}:${this.#scrollKeyId}`
+    return `${url.pathname}${url.search}${url.hash}:${this.#scrollKeyPrefix}.${this.#scrollKeyId}`
   }
 
   #startNativeScrollRestoration(): void {
-    if (this.#scrollRestoration === false || !("scrollRestoration" in this.#platform.history))
-      return
+    if (this.#scrollRestoration === false) return
+    // The router restores positions itself, reloads included.
+    this.#readPersistedScrollPositions()
+    this.#platform.addEventListener("pagehide", this.#onPageHide)
+    if (!("scrollRestoration" in this.#platform.history)) return
     this.#previousNativeScrollRestoration = this.#platform.history.scrollRestoration
     this.#platform.history.scrollRestoration = "manual"
     this.#currentScrollKey = this.#ensureCurrentHistoryScrollKey()
   }
 
   #stopNativeScrollRestoration(): void {
+    this.#platform.removeEventListener("pagehide", this.#onPageHide)
     if (
       this.#previousNativeScrollRestoration === null ||
       !("scrollRestoration" in this.#platform.history)
@@ -2537,10 +2713,20 @@ function defaultPlatform(): RouterPlatform {
     document: window.document,
     history: window.history,
     location: window.location,
+    storage: sessionStorageOrNull(),
     addEventListener: (name, listener) => window.addEventListener(name, listener),
     getScrollPosition: () => ({ x: window.scrollX, y: window.scrollY }),
     removeEventListener: (name, listener) => window.removeEventListener(name, listener),
     scrollTo: (position) => window.scrollTo(position.x, position.y),
+  }
+}
+
+function sessionStorageOrNull(): Storage | null {
+  try {
+    // Reading the property throws where storage is blocked.
+    return window.sessionStorage
+  } catch {
+    return null
   }
 }
 
@@ -2616,10 +2802,24 @@ function resolveFocusTarget(
   return queryWithin(root, target)
 }
 
+/**
+ * The first match at or below `root`, open shadow roots included: route
+ * elements usually render their content into their own shadow root. The
+ * route's own shadow root is searched first, then its light DOM, then the
+ * shadow roots of nested components.
+ */
 function queryWithin(root: Element, selector: string): Element | null {
   try {
     if (root.matches(selector)) return root
-    return root.querySelector(selector)
+    const own = root.shadowRoot
+    const found = own?.querySelector(selector) ?? root.querySelector(selector)
+    if (found) return found
+    for (const shadowRoot of openShadowRootsWithin(root)) {
+      if (shadowRoot === own) continue
+      const nested = shadowRoot.querySelector(selector)
+      if (nested) return nested
+    }
+    return null
   } catch {
     return null
   }
@@ -2640,6 +2840,14 @@ function focusElement(element: Element | null): void {
 
 function isNaturallyFocusable(element: HTMLElement): boolean {
   return element.matches("a[href],button,input,select,textarea,summary,iframe,[tabindex]")
+}
+
+/** Whether `current` has every name/value pair of `required`. */
+function hasSearchParams(current: URLSearchParams, required: URLSearchParams): boolean {
+  for (const [name, value] of required) {
+    if (!current.getAll(name).includes(value)) return false
+  }
+  return true
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2919,20 +3127,9 @@ function routeParamsKey(
 function compileRoutePath(
   path: string,
 ): (pathname: string) => Readonly<Record<string, string>> | null {
-  const normalizedPath = normalizeRoutePath(path)
-  if (typeof URLPattern === "function" && normalizedPath !== "*") {
-    try {
-      const pattern = new URLPattern({ pathname: normalizedPath }, "https://naos.local")
-      return (pathname) => {
-        const result = pattern.exec(new URL(pathname, "https://naos.local"))
-        return result?.pathname.groups ? normalizeGroups(result.pathname.groups) : null
-      }
-    } catch {
-      // Some DOM test environments expose URLPattern but not the full browser syntax.
-    }
-  }
-
-  const fallback = compileFallbackRoutePath(normalizedPath)
+  // A regex matcher in every environment: one matching syntax, whatever
+  // URLPattern support the browser has.
+  const fallback = compileFallbackRoutePath(normalizeRoutePath(path))
   return (pathname) => {
     const match = fallback.regex.exec(pathname)
     if (!match?.groups) return match ? {} : null

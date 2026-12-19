@@ -67,7 +67,11 @@ contexts or origins stay with the browser.
 The router defaults to browser-native app navigation behavior: new route commits
 scroll to the top or hash target, back/forward restores the previous scroll
 position, and focus moves to the route `focusTarget`, then `[autofocus]`, `main`,
-the first heading, or the outlet. Apps that own this behavior can pass
+the first heading, or the outlet. Focus targets are found in the route
+element's open shadow roots too, its own first. Scroll positions are kept per
+history entry in `sessionStorage` (the last 200 entries), so a reload, or Back
+from another site, opens the page where the user left it; a first visit stays
+where the browser put it. Apps that own this behavior can pass
 `scrollRestoration: false`, `focusRestoration: false`, or per-navigation
 `{ scroll: false, focus: false }`. Same-page hash links still fall through to
 native fragment navigation: when a fragment link or back/forward only changes
@@ -165,6 +169,9 @@ link whose href doesn't parse.
 `linkRoot` defaults to `document`. The router listens there for `click`,
 `submit`, `pointerover` and `focusin`, and scans it for active links
 (`data-active`, `aria-current="page"`) and for `data-naos-prefetch` anchors.
+An exact link with a query, like `/orders?status=open`, is only active while
+the current URL has those query parameters too; a link without one matches
+the path alone.
 Open shadow roots inside the link root are covered as described above. Pass a
 narrower element to limit interception and active-link updates to that part
 of the page; links outside it fall through to the browser.
@@ -227,6 +234,8 @@ navigation to that URL consumes the cached result instead of re-running the
 loader. Prefetching never commits UI, an in-flight prefetch is aborted through
 its loader `AbortSignal` when a navigation to a different URL supersedes it,
 and a failed prefetch is dropped so the real navigation retries cleanly.
+An action that ran and `router.reload()` drop all prefetched loader data, so
+the next navigation loads fresh data.
 
 Anchors opt into declarative prefetch with `data-naos-prefetch`:
 
@@ -316,7 +325,9 @@ When a loader or action throws and an `error` fallback route is configured,
 the URL advances with the same push/replace rules as a successful navigation
 before the error view commits. The address bar always reflects the URL whose
 load failed, so reloading reproduces the error state and back/forward stays
-consistent with what is on screen.
+consistent with what is on screen. The error route's `load()` runs before it
+mounts, like any route's; if that fails too, the previous view and its URL
+stay and the navigation rejects with the load error.
 
 The package is optional. It is not a dependency of generated Naos components,
 `@naos-ui/runtime`, or `@naos-ui/primitives`, and it does not depend on React,

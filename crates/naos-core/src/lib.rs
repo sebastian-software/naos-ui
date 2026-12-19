@@ -20,7 +20,9 @@ pub use codegen::{
     DomBackend, render_declarative_shadow_dom_module,
     render_declarative_shadow_dom_module_with_inline_styles,
 };
-pub use error::{CompilerError, CompilerResult, location_for_span};
+pub use error::{
+    CompilerError, CompilerResult, ParseErrorDetail, diagnostic_docs_url, location_for_span,
+};
 pub use model::{
     AttributeValue, CompilerDiagnostic, ComponentImport, ComponentModule, ComponentOptions,
     ComputedDefinition, DeclarativeShadowDomRenderResult, DiagnosticLocation, DiagnosticSeverity,
@@ -522,7 +524,7 @@ mod tests {
                 "#,
                 DIAGNOSTIC_CODE_REMOVED_AUTHORING_API,
                 "signal() was removed",
-                "function component authoring API",
+                "Export a PascalCase function component",
             ),
             (
                 "unsupported-options.wc.tsx",
@@ -612,7 +614,7 @@ mod tests {
                 "#,
                 DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
                 "computed() must use an expression body",
-                "authoring limitations",
+                "(() =>",
             ),
             (
                 "effect-malformed-callback.wc.tsx",
@@ -629,7 +631,7 @@ mod tests {
                 "#,
                 DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
                 "effect() requires an arrow function callback",
-                "authoring limitations",
+                "(() =>",
             ),
             (
                 "unkeyed-map.wc.tsx",
@@ -4401,7 +4403,275 @@ mod tests {
         let loc = diagnostic
             .loc
             .expect("diagnostic should resolve a location");
-        assert_eq!((loc.start_line, loc.start_column), (6, 5));
+        // Points at the conditional expression itself, not at the enclosing
+        // <section> one line above it (#446).
+        assert_eq!((loc.start_line, loc.start_column), (7, 8));
+        assert_eq!(
+            diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
+            "{diagnostic:?}"
+        );
+    }
+
+    #[test]
+    fn conditional_jsx_diagnostics_should_point_at_the_expression_in_every_backend() {
+        // The ternary sits three lines below the <main> that encloses it (#446).
+        let source = "import { state } from \"@naos-ui/core\"\n\nexport function Probe() {\n  const open = state(false)\n  return (\n    <main>\n      <p>\n        intro\n        {open() && <b>Y</b>}\n      </p>\n    </main>\n  )\n}\n";
+        let conditional = source.find("open() &&").expect("conditional");
+        for backend in [
+            DomBackend::Imperative,
+            DomBackend::Template,
+            DomBackend::Auto,
+        ] {
+            let error = transform_component_module_with_dom_backend_with_package(
+                source,
+                "probe.wc.tsx",
+                &test_package(),
+                backend,
+            )
+            .expect_err("conditional JSX should be rejected");
+            let diagnostic = &error.diagnostics_with_source("probe.wc.tsx", Some(source))[0];
+            assert_eq!(diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX);
+            assert_eq!(
+                diagnostic.span.map(|span| span.start),
+                Some(conditional),
+                "{backend:?}"
+            );
+            let loc = diagnostic.loc.expect("location");
+            assert_eq!((loc.start_line, loc.start_column), (9, 10), "{backend:?}");
+        }
+        let error = render_declarative_shadow_dom_module_with_package(
+            source,
+            "probe.wc.tsx",
+            &test_package(),
+            None,
+        )
+        .expect_err("DSD should reject conditional JSX too");
+        assert_eq!(
+            error.diagnostics("probe.wc.tsx")[0]
+                .span
+                .map(|span| span.start),
+            Some(conditional)
+        );
+    }
+
+    #[test]
+    fn nesting_guard_should_stop_on_chains_the_parser_builds_in_a_loop() {
+        // OXC parses dotted type names iteratively, so only the guard would
+        // recurse through them. It must stop at the limit, even on a small
+        // test-thread stack. (Dotted namespaces recurse in the parser itself,
+        // like parentheses; the Node binding's large stack covers those.)
+        let chain = ".B".repeat(100_000);
+        for source in [
+            format!("type T = A{chain}\nexport function C() {{\n  return <p />\n}}\n"),
+            format!(
+                "type T = import(\"m\").A{chain}\nexport function C() {{\n  return <p />\n}}\n"
+            ),
+        ] {
+            let error = transform_component_module(&source, "chain.wc.tsx")
+                .expect_err("a 100k-level chain should be rejected");
+            assert_eq!(
+                error.diagnostics("chain.wc.tsx")[0].code,
+                "NAOS_NESTING_TOO_DEEP"
+            );
+        }
+    }
+
+    #[test]
+    fn list_row_diagnostics_should_keep_their_own_code_and_span() {
+        // Errors inside a list row used to be replaced by a generic "must
+        // return a JSX element expression" error on the whole callback.
+        let source = "import { For } from \"@naos-ui/core\"\n\nexport function Probe({ items = [] as Array<{ id: string; on: boolean }> }) {\n  return (\n    <ul>\n      <For each={items}>\n        {(item) => <li key={item.id}>{item.on ? <b>Y</b> : <i>N</i>}</li>}\n      </For>\n    </ul>\n  )\n}\n";
+        let error = transform_component_module(source, "probe.wc.tsx")
+            .expect_err("conditional JSX in a row should be rejected");
+        let diagnostic = &error.diagnostics("probe.wc.tsx")[0];
+        assert_eq!(
+            diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
+            "{diagnostic:?}"
+        );
+        assert_eq!(
+            diagnostic.span.map(|span| span.start),
+            source.find("item.on ?"),
+            "{diagnostic:?}"
+        );
+
+        let not_an_element = source.replace(
+            "<li key={item.id}>{item.on ? <b>Y</b> : <i>N</i>}</li>",
+            "item.id",
+        );
+        let error = transform_component_module(&not_an_element, "probe.wc.tsx")
+            .expect_err("a row that is not an element should be rejected");
+        let diagnostic = &error.diagnostics("probe.wc.tsx")[0];
+        assert_eq!(diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER);
+        assert!(
+            diagnostic
+                .message
+                .contains("must return a JSX element expression"),
+            "{diagnostic:?}"
+        );
+    }
+
+    #[test]
+    fn jsx_expression_child_diagnostics_should_point_at_the_expression() {
+        let source = "export function Probe() {\n  return (\n    <ul>\n      {[<li>a</li>]}\n    </ul>\n  )\n}\n";
+        let error = transform_component_module(source, "probe.wc.tsx")
+            .expect_err("JSX arrays should be rejected");
+        let diagnostic = &error.diagnostics_with_source("probe.wc.tsx", Some(source))[0];
+        assert!(
+            diagnostic.message.contains("JSX expression children"),
+            "{diagnostic:?}"
+        );
+        let loc = diagnostic.loc.expect("location");
+        assert_eq!((loc.start_line, loc.start_column), (4, 8));
+    }
+
+    #[test]
+    fn parse_errors_should_report_each_error_with_its_location() {
+        // #368: OXC's spans and help text used to be joined into one message.
+        let source = "export function C() {\n  const x = ;\n  return <p>hi</p>\n}\n";
+        let error = transform_component_module(source, "broken.wc.tsx")
+            .expect_err("invalid syntax should be rejected");
+        let diagnostics = error.diagnostics_with_source("broken.wc.tsx", Some(source));
+        assert!(!diagnostics.is_empty());
+        for diagnostic in &diagnostics {
+            assert_eq!(diagnostic.code, "NAOS_PARSE_MODULE_SOURCE");
+            assert_eq!(diagnostic.filename, "broken.wc.tsx");
+            assert!(diagnostic.span.is_some(), "{diagnostic:?}");
+        }
+        let loc = diagnostics[0]
+            .loc
+            .expect("parse error should resolve a location");
+        assert_eq!((loc.start_line, loc.start_column), (2, 13));
+        assert_eq!(diagnostics[0].message, "Unexpected token");
+
+        let two_errors = "export function C() {\n  return (\n    <div>\n      <p>x</span>\n      <b>y</i>\n    </div>\n  )\n}\n";
+        let diagnostics = transform_component_module(two_errors, "broken.wc.tsx")
+            .expect_err("mismatched closing tags should be rejected")
+            .diagnostics_with_source("broken.wc.tsx", Some(two_errors));
+        let lines = diagnostics
+            .iter()
+            .filter_map(|diagnostic| diagnostic.loc.map(|loc| loc.start_line))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            lines,
+            [4, 5],
+            "each parser error should get its own diagnostic"
+        );
+        assert!(diagnostics[0].message.contains("'p'"), "{diagnostics:?}");
+
+        // OXC's help text becomes the hint.
+        let trailing_comma =
+            "function f(...rest,) {}\nexport function C() {\n  return <p>hi</p>\n}\n";
+        let diagnostic = &transform_component_module(trailing_comma, "broken.wc.tsx")
+            .expect_err("a trailing comma after a rest parameter should be rejected")
+            .diagnostics_with_source("broken.wc.tsx", Some(trailing_comma))[0];
+        assert_eq!(
+            diagnostic.hint.as_deref(),
+            Some("Remove the trailing comma here"),
+            "{diagnostic:?}"
+        );
+        assert_eq!(diagnostic.loc.map(|loc| loc.start_line), Some(1));
+    }
+
+    #[test]
+    fn diagnostics_should_link_to_their_catalog_row() {
+        let error = transform_component_module(
+            "export function C() {\n  return <>x</>\n}\n",
+            "fragment.wc.tsx",
+        )
+        .expect_err("a fragment root should be rejected");
+        let diagnostic = &error.diagnostics("fragment.wc.tsx")[0];
+        assert_eq!(
+            diagnostic.docs_url.as_deref(),
+            Some(
+                "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md#naos_unsupported_syntax"
+            )
+        );
+        let json = serde_json::to_value(diagnostic).expect("diagnostic should serialize");
+        assert!(json.get("docsUrl").is_some(), "{json}");
+    }
+
+    #[test]
+    fn fragment_roots_should_report_a_span_and_a_concrete_fix() {
+        let source = "export function C() {\n  return (\n    <>\n      <a />\n      <b />\n    </>\n  )\n}\n";
+        let error = transform_component_module(source, "fragment.wc.tsx")
+            .expect_err("a fragment root should be rejected");
+        let diagnostic = &error.diagnostics_with_source("fragment.wc.tsx", Some(source))[0];
+        assert!(
+            diagnostic
+                .hint
+                .as_deref()
+                .is_some_and(|hint| hint.contains("single root element")),
+            "{diagnostic:?}"
+        );
+        assert!(
+            !diagnostic
+                .hint
+                .as_deref()
+                .unwrap_or_default()
+                .contains("v0.1"),
+            "{diagnostic:?}"
+        );
+        let loc = diagnostic
+            .loc
+            .expect("fragment root should resolve a location");
+        assert_eq!((loc.start_line, loc.start_column), (3, 5));
+    }
+
+    #[test]
+    fn deep_nesting_should_be_rejected_with_a_diagnostic() {
+        // #330: every level recursed once in the parser, analysis, codegen,
+        // and DSD rendering, so deep input overflowed the stack and killed
+        // the Node process. Parsing still needs a big stack, as the binding
+        // gives it.
+        let outcome = std::thread::Builder::new()
+            .stack_size(256 * 1024 * 1024)
+            .spawn(|| {
+                let markup = |depth: usize| {
+                    format!(
+                        "export function C() {{\n  return {}x{}\n}}\n",
+                        "<div>".repeat(depth),
+                        "</div>".repeat(depth)
+                    )
+                };
+                let parens = format!(
+                    "export function C() {{\n  const v = {}1{}\n  return <p>{{v}}</p>\n}}\n",
+                    "(".repeat(5000),
+                    ")".repeat(5000)
+                );
+                // Destructuring recurses outside expressions and statements.
+                let destructuring = format!(
+                    "export function C() {{\n  const {}x{} = [1]\n  return <p />\n}}\n",
+                    "[".repeat(5000),
+                    "]".repeat(5000)
+                );
+                let deep_markup = markup(5000);
+                for source in [&deep_markup, &parens, &destructuring] {
+                    let error = transform_component_module(source, "deep.wc.tsx")
+                        .expect_err("deep nesting should be rejected");
+                    let diagnostic = &error.diagnostics_with_source("deep.wc.tsx", Some(source))[0];
+                    assert_eq!(diagnostic.code, "NAOS_NESTING_TOO_DEEP");
+                    assert!(diagnostic.loc.is_some(), "{diagnostic:?}");
+                    let dsd = render_declarative_shadow_dom_module_with_package(
+                        source,
+                        "deep.wc.tsx",
+                        &test_package(),
+                        None,
+                    )
+                    .expect_err("DSD should reject deep nesting too");
+                    assert_eq!(
+                        dsd.diagnostics("deep.wc.tsx")[0].code,
+                        "NAOS_NESTING_TOO_DEEP"
+                    );
+                }
+                // Realistic nesting still compiles.
+                transform_component_module(&markup(200), "shallow.wc.tsx")
+                    .expect("200 nested elements should compile");
+            })
+            .expect("test thread should start")
+            .join();
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
     }
 
     #[test]
@@ -5227,7 +5497,7 @@ export function BadMaxSize() {
                 "rejected.wc.tsx",
                 code,
                 &format!("{helper}() requires an arrow function callback"),
-                "authoring limitations",
+                "(() =>",
             );
         }
         assert_diagnostic(
@@ -5246,7 +5516,7 @@ export function BadMaxSize() {
             "rejected.wc.tsx",
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() callbacks must be synchronous",
-            "authoring limitations",
+            "(() =>",
         );
         assert_diagnostic(
             transform_component_module(
@@ -5264,7 +5534,7 @@ export function BadMaxSize() {
             "rejected.wc.tsx",
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() callbacks must not declare parameters",
-            "authoring limitations",
+            "(() =>",
         );
         assert_diagnostic(
             transform_component_module(
@@ -5284,7 +5554,7 @@ export function BadMaxSize() {
             "rejected.wc.tsx",
             DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
             "effect() callbacks must not declare parameters",
-            "authoring limitations",
+            "(() =>",
         );
     }
 
@@ -5318,7 +5588,7 @@ export function BadMaxSize() {
                 "rejected.wc.tsx",
                 code,
                 message,
-                "authoring limitations",
+                "(() =>",
             );
         }
     }

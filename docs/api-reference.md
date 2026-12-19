@@ -242,6 +242,7 @@ See [Testing](testing.md).
 | `NaosCompilerError`                                     | Preview   | Error thrown for compile failures, with structured `diagnostics[]`.                                    |
 | `isNaosCompilerError(error)`                            | Preview   | Type guard for `NaosCompilerError`.                                                                    |
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
+| `naosDiagnosticDocsUrl(code)`                           | Preview   | Docs link for a diagnostic code: its row in the diagnostic catalog.                                    |
 | `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
 | `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
@@ -377,14 +378,17 @@ const routes = defineRoutes([
 
 `scrollRestoration` is enabled by default. Push/replace navigations scroll to
 the top or hash target, traverse navigations restore the recorded position, and
-same-page hash links remain native browser fragment navigation. Apps can pass a
+same-page hash links remain native browser fragment navigation. Positions are
+kept in `sessionStorage`, so a reload or a Back from another site restores them
+too. Apps can pass a
 custom `scrollRestoration.getKey({ url, state, navigation })`, disable the
 feature with `scrollRestoration: false`, or skip it per navigation with
 `router.navigate("/path", { scroll: false })`.
 
 `focusRestoration` is also enabled by default. After a committed navigation,
 focus moves to a route `focusTarget` selector or callback, then `[autofocus]`,
-`main`, the first heading, or the outlet. Apps can disable it globally with
+`main`, the first heading, or the outlet, searching the route element's open
+shadow roots as well. Apps can disable it globally with
 `focusRestoration: false` or per navigation with `{ focus: false }`. Prefer a
 real page heading or primary landmark as the focus target so keyboard and screen
 reader users get a clear route-change point.

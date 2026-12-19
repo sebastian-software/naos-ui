@@ -4,13 +4,93 @@
 use napi_derive::napi;
 
 const DIAGNOSTIC_REASON_PREFIX: &str = "NAOS_COMPILER_DIAGNOSTICS:";
+const DIAGNOSTIC_CODE_INTERNAL_ERROR: &str = "NAOS_INTERNAL_ERROR";
+
+/// Stack for one compile. The core rejects syntax trees nested deeper than
+/// it can handle, but the parser has to build the tree first, and it recurses
+/// once per level. The JS thread's stack (often 8 MiB or less) overflows at a
+/// few thousand nested levels, which would kill the whole Node process. Thread
+/// stacks are reserved address space and only committed as they are used.
+const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
 
 fn to_napi_error(error: &naos_core::CompilerError, filename: &str, source: &str) -> napi::Error {
+    diagnostics_error(
+        &error.to_string(),
+        &error.diagnostics_with_source(filename, Some(source)),
+    )
+}
+
+fn diagnostics_error(message: &str, diagnostics: &[naos_core::CompilerDiagnostic]) -> napi::Error {
     let payload = serde_json::json!({
-        "message": error.to_string(),
-        "diagnostics": error.diagnostics_with_source(filename, Some(source)),
+        "message": message,
+        "diagnostics": diagnostics,
     });
     napi::Error::from_reason(format!("{DIAGNOSTIC_REASON_PREFIX}{payload}"))
+}
+
+/// Runs one compile on a dedicated thread with a large stack and turns a
+/// panic into a `NAOS_INTERNAL_ERROR` diagnostic. A panic that unwinds into
+/// the N-API callback, or a stack overflow on the JS thread, would otherwise
+/// abort the process that hosts the compiler, such as a Vite dev server.
+fn run_compile<T: Send>(
+    filename: &str,
+    compile: impl FnOnce() -> napi::Result<T> + Send,
+) -> napi::Result<T> {
+    run_guarded(compile).unwrap_or_else(|detail| Err(internal_error(filename, &detail)))
+}
+
+/// Runs `work` on a large-stack thread, or on the calling thread if the OS
+/// refuses that stack, and returns a panic as its message.
+fn run_guarded<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, String> {
+    // The slot lets the calling thread run the work itself when the thread
+    // cannot be spawned.
+    let slot = std::sync::Mutex::new(Some(work));
+    let take = || slot.lock().ok().and_then(|mut slot| slot.take());
+    let spawned = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("naos-compile".to_owned())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, || take().map(|work| work()))
+            .map(std::thread::ScopedJoinHandle::join)
+    });
+    let outcome = match spawned {
+        Ok(joined) => joined,
+        Err(_) => {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take().map(|work| work())))
+        }
+    };
+    match outcome {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => Err("the compile did not run".to_owned()),
+        Err(panic) => Err(panic_message(panic.as_ref())),
+    }
+}
+
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|message| (*message).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".to_owned())
+}
+
+fn internal_error(filename: &str, detail: &str) -> napi::Error {
+    let message = format!("The Naos compiler crashed while compiling {filename}: {detail}");
+    let diagnostic = naos_core::CompilerDiagnostic {
+        code: DIAGNOSTIC_CODE_INTERNAL_ERROR.to_owned(),
+        severity: naos_core::DiagnosticSeverity::Error,
+        message: message.clone(),
+        filename: filename.to_owned(),
+        span: None,
+        loc: None,
+        hint: Some(
+            "Report this as a Naos compiler bug, with the source file that triggers it.".to_owned(),
+        ),
+        docs_url: Some(naos_core::diagnostic_docs_url(
+            DIAGNOSTIC_CODE_INTERNAL_ERROR,
+        )),
+    };
+    diagnostics_error(&message, &[diagnostic])
 }
 
 /// Version metadata for the loaded native compiler.
@@ -203,6 +283,14 @@ pub struct NativeDeclarativeShadowDomResult {
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn transform_component(request: NativeTransformRequest) -> napi::Result<NativeTransformResult> {
+    let filename = request.filename.clone();
+    run_compile(&filename, move || transform_component_on_thread(request))
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn transform_component_on_thread(
+    request: NativeTransformRequest,
+) -> napi::Result<NativeTransformResult> {
     let dom_backend = naos_core::DomBackend::parse(request.dom_backend.as_deref())
         .map_err(|error| to_napi_error(&error, &request.filename, &request.source))?;
     let package = naos_core::PackageContext {
@@ -269,6 +357,16 @@ pub fn transform_component(request: NativeTransformRequest) -> napi::Result<Nati
 pub fn render_declarative_shadow_dom(
     request: NativeDeclarativeShadowDomRequest,
 ) -> napi::Result<NativeDeclarativeShadowDomResult> {
+    let filename = request.filename.clone();
+    run_compile(&filename, move || {
+        render_declarative_shadow_dom_on_thread(request)
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn render_declarative_shadow_dom_on_thread(
+    request: NativeDeclarativeShadowDomRequest,
+) -> napi::Result<NativeDeclarativeShadowDomResult> {
     let package = naos_core::PackageContext {
         name: request.package_name,
         version: request.package_version,
@@ -294,4 +392,34 @@ pub fn render_declarative_shadow_dom(
         tag_prefix: result.package.tag_prefix,
     })
     .map_err(|error| to_napi_error(&error, &request.filename, &request.source))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only napi-free helpers are tested here: the test binary is not loaded by
+    // Node, so it cannot link the N-API symbols. The JS suite in
+    // packages/compiler covers the binding end to end.
+
+    #[test]
+    fn run_guarded_should_return_a_panic_as_its_message() {
+        let result = run_guarded::<()>(|| panic!("index out of bounds"));
+        assert_eq!(result, Err("index out of bounds".to_owned()));
+        let formatted = run_guarded::<()>(|| panic!("depth {}", 3));
+        assert_eq!(formatted, Err("depth 3".to_owned()));
+    }
+
+    #[test]
+    fn run_guarded_should_give_the_work_a_large_stack() {
+        fn depth(level: usize) -> usize {
+            let frame = [level; 64];
+            if level == 0 {
+                return frame[0];
+            }
+            std::hint::black_box(depth(level - 1)) + 1
+        }
+        // About 50 MiB of frames: overflows a default 2 MiB test thread.
+        assert_eq!(run_guarded(|| depth(100_000)), Ok(100_000));
+    }
 }

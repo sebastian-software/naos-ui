@@ -1,7 +1,7 @@
 import { dirname, relative } from "node:path"
 
 import type { NaosPackageContext } from "./package-context.js"
-import { NaosCompilerError } from "./index.js"
+import { NaosCompilerError, naosDiagnosticDocsUrl } from "./index.js"
 
 /** Package identity recorded in a build manifest. */
 export type NaosManifestPackage = {
@@ -106,5 +106,7 @@ function manifestDiagnostic(
   message: string,
   hint: string,
 ): NaosCompilerError {
-  return new NaosCompilerError(message, [{ code, filename, hint, message, severity: "error" }])
+  return new NaosCompilerError(message, [
+    { code, docsUrl: naosDiagnosticDocsUrl(code), filename, hint, message, severity: "error" },
+  ])
 }

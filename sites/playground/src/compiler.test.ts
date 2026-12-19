@@ -24,7 +24,9 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
     expect(compiler.transform(counterSource, "play1").ok).toBe(true)
 
     // Sweep across naos-core's shadow-stack peak (around 1400-1600 levels)
-    // up to input the parser already rejects. No depth may overflow the
+    // up to input the parser cannot even build. naos-core rejects trees
+    // deeper than 1000 levels with a diagnostic; deeper input still exhausts
+    // the host stack while parsing and traps. No depth may overflow the
     // shadow stack ("out of bounds"): on x64 Chromium that crashes the
     // renderer instead of trapping.
     let trapped = 0
@@ -33,10 +35,12 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
         `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
         "play2",
       )
+      expect(deep.ok, `depth ${depth}`).toBe(false)
       if (!deep.ok) {
-        trapped += 1
-        expect(deep.diagnostics[0]?.code).toBe("NAOS_WASM_TRAP")
+        const code = deep.diagnostics[0]?.code
+        expect(["NAOS_NESTING_TOO_DEEP", "NAOS_WASM_TRAP"]).toContain(code)
         expect(deep.message, `depth ${depth}`).not.toContain("out of bounds")
+        if (code === "NAOS_WASM_TRAP") trapped += 1
       }
     }
     expect(trapped).toBeGreaterThan(0)
@@ -51,7 +55,8 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
         headers: { "content-type": "application/wasm" },
       }),
     )
-    const depth = 1000
+    // Just under naos-core's 1000-level nesting limit.
+    const depth = 900
     const deep = compiler.transform(
       `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
       "play4",

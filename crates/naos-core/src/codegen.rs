@@ -15,9 +15,9 @@ use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_INVALID_DOM_BACKEND,
     DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
     DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
-    DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SHOW,
-    DIAGNOSTIC_HINT_SWITCH, dsd_input, unsupported, unsupported_at, unsupported_with_code,
-    unsupported_with_code_at,
+    DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH, DIAGNOSTIC_HINT_CONDITIONAL_JSX,
+    DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SHOW, DIAGNOSTIC_HINT_SWITCH, dsd_input, unsupported,
+    unsupported_at, unsupported_with_code, unsupported_with_code_at,
 };
 use crate::model::{
     AttributeValue, ComponentModule, ComputedDefinition, DeclarativeShadowDomRenderResult,
@@ -7224,7 +7224,10 @@ fn has_spread_attribute(element: &TemplateElement) -> bool {
         .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }))
 }
 
-fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> CompilerResult<()> {
+pub(crate) fn validate_child_expression(
+    expression: &str,
+    span: Option<DiagnosticSpan>,
+) -> CompilerResult<()> {
     let shape = child_expression_jsx_shape(expression);
     if !shape.contains_jsx {
         return Ok(());
@@ -7241,7 +7244,7 @@ fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> 
         return Err(unsupported_with_code_at(
             DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
             "Conditional JSX expressions are not supported. Use explicit <Show> or <Switch>/<Match> control-flow primitives.",
-            DIAGNOSTIC_HINT_SHOW,
+            DIAGNOSTIC_HINT_CONDITIONAL_JSX,
             span,
         ));
     }
