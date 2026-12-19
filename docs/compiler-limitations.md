@@ -60,11 +60,22 @@ binary conditionals and `<Switch>/<Match>` when exactly one state view should
 win. The compiler boundary rejects arbitrary returned render functions, not
 conditional UI.
 
-Some MVP extraction remains intentionally conservative. Function prop
-destructuring and supported callback bodies preserve exact source text selected
-by OXC nodes. Component options, inline style arrays, returned JSX, list
-callbacks, removed APIs, and reactive dependencies are derived from the OXC
-AST rather than module-wide or template-wide string scans.
+Some MVP extraction remains intentionally conservative. Supported callback
+bodies and prop default expressions preserve exact source text selected by OXC
+nodes. Function props, component options, inline style arrays, returned JSX,
+list callbacks, removed APIs, and reactive dependencies are derived from the
+OXC AST rather than module-wide or template-wide string scans.
+
+Props are read from the destructured `ObjectPattern` of the single props
+parameter, so comments and JSDoc between props are ignored. Prop names must be
+ASCII identifiers (`aria-label` as a quoted key is rejected; `ariaLabel`
+reflects to the `aria-label` attribute). A prop's kind comes from its
+TypeScript annotation, resolved through inline type literals, local `type`
+aliases and `interface`s, intersections, and local `extends` clauses; then from
+a string, number, or boolean literal default. Anything else, such as an array
+or function default or a member of an imported props type, stays a rich
+property-only prop instead of being coerced to a string. A prop with neither an
+annotation nor a default is a string.
 
 `state(propName)` is supported for string, number, and boolean props. The
 compiler initializes that state once from current props after initial attributes

@@ -11,10 +11,8 @@ failures report the span of the nearest enclosing JSX element or list
 expression. Module-level diagnostics (missing component, parse failures,
 non-source inputs such as package metadata or an unknown `domBackend`) may
 still report `span: null`. A few authoring checks also report `span: null`
-today even though they point at source: rest props
-(`NAOS_UNSUPPORTED_FUNCTION_PROPS`), fragment returns
-(`NAOS_UNSUPPORTED_SYNTAX`), prop type mismatches
-(`NAOS_PROP_TYPE_MISMATCH`), and component options
+today even though they point at source: fragment returns
+(`NAOS_UNSUPPORTED_SYNTAX`) and component options
 (`NAOS_UNSUPPORTED_COMPONENT_OPTIONS`). Those render without a code frame.
 
 ## Line And Column
@@ -44,7 +42,7 @@ overlay shows a clickable location with a code frame
 | `NAOS_COMPONENT_TEMPLATE_REQUIRED` | A supported function component did not return a TSX template. | Return a parenthesized TSX template from the component. |
 | `NAOS_REMOVED_AUTHORING_API` | Removed v0.1 APIs such as `component()`, `signal()`, `prop()`, or `useHost()` were used. | Use the v0.1 function component authoring API. |
 | `NAOS_UNSUPPORTED_COMPONENT_OPTIONS` | Component options include an unsupported field or a nonliteral registration or focus option. | Use `styles` and the optional boolean literals `define` and `delegatesFocus`. |
-| `NAOS_UNSUPPORTED_FUNCTION_PROPS` | Function props used unsupported destructuring such as rest props. | Declare explicit destructured props with defaults. |
+| `NAOS_UNSUPPORTED_FUNCTION_PROPS` | Function props were not one destructured object of plain bindings: a `props` identifier, rest props, nested or computed keys, a prop name that is not an ASCII identifier, or extra parameters. | Declare explicit destructured props with defaults. |
 | `NAOS_PROP_TYPE_MISMATCH` | A prop's TypeScript annotation and its default literal disagree (for example `count: number` defaulted to a string). | Align the annotation and the default literal; string, boolean, and number reflect to attributes while other types stay property-only. |
 | `NAOS_PROP_NAME_CONFLICT` | A prop is named like an `HTMLElement` member whose DOM type doesn't accept the prop's type (a number `id`, a string `style`, a method such as `addEventListener`). | Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts. |
 | `NAOS_UNSUPPORTED_COMPUTED_CALLBACK` | `computed()` did not use the supported arrow-expression callback form. | Check the v0.1 authoring limitations. |

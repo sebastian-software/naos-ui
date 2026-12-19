@@ -31,6 +31,7 @@ use crate::model::{
     TemplateListVirtualScaled, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
+use crate::props::{AstFunctionProp, lower_function_props};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SourceSpan {
@@ -73,7 +74,7 @@ pub(crate) struct AstComponentSemantics {
 pub(crate) struct AstFunctionComponent {
     pub(crate) name: String,
     pub(crate) name_span: SourceSpan,
-    pub(crate) params: SourceSpan,
+    pub(crate) props: Vec<AstFunctionProp>,
     pub(crate) semantics: AstComponentSemantics,
 }
 
@@ -142,7 +143,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
             }
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
                 Some(Declaration::FunctionDeclaration(function)) => {
-                    push_function_component(self.source, function, facts)?;
+                    push_function_component(self.source, self.program, function, facts)?;
                 }
                 Some(Declaration::VariableDeclaration(declaration)) => {
                     capture_exported_component_options(self.source, declaration, facts)?;
@@ -153,7 +154,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
                     &export.declaration
                 {
-                    push_function_component(self.source, function, facts)?;
+                    push_function_component(self.source, self.program, function, facts)?;
                 }
             }
             _ => {}
@@ -381,6 +382,7 @@ fn module_export_name(name: &ModuleExportName<'_>) -> Option<String> {
 
 fn push_function_component(
     source: &str,
+    program: &Program<'_>,
     function: &Function<'_>,
     facts: &mut AstModuleFacts,
 ) -> CompilerResult<()> {
@@ -398,8 +400,8 @@ fn push_function_component(
     facts.function_components.push(AstFunctionComponent {
         name: name.to_owned(),
         name_span: SourceSpan::from_oxc(identifier.span),
-        params: SourceSpan::from_oxc(function.params.span),
         semantics: analyze_component_body(source, body)?,
+        props: lower_function_props(source, program, &function.params)?,
     });
     Ok(())
 }

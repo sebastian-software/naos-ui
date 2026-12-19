@@ -1,7 +1,10 @@
 //! Regression tests for authoring shapes the compiler used to mis-parse or
 //! silently drop (December 2026 audit: #312, #313, #319, #326).
 
-use naos_core::{CompilerError, PackageContext, transform_component_module};
+use naos_core::{
+    CompilerError, PackageContext, PropKind, analyze_component_module,
+    render_declarative_shadow_dom_module, transform_component_module,
+};
 
 fn test_package() -> PackageContext {
     PackageContext {
@@ -296,4 +299,236 @@ fn an_arrow_function_component_should_point_at_function_declarations() {
         hint.contains("Arrow functions and `export const`"),
         "{hint}"
     );
+}
+
+// --- #313: props lowered from the OXC binding pattern -------------------------
+
+fn prop_kinds(source: &str, filename: &str) -> Vec<(String, String, PropKind, String)> {
+    analyze_component_module(source, filename, &test_package())
+        .unwrap_or_else(|error| panic!("analysis failed: {error}"))
+        .props
+        .into_iter()
+        .map(|prop| {
+            (
+                prop.prop_name,
+                prop.attribute_name,
+                prop.kind,
+                prop.default_value,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn comments_and_jsdoc_in_destructured_props_should_not_leak_into_names() {
+    let source = r#"
+        export function Meter({
+          label = "Level", // must be > 0
+          /** The maximum, it's inclusive */ max = 10,
+          /* block */ title = "",
+        }) {
+          return <p>{label} {max} {title}</p>;
+        }
+    "#;
+    assert_eq!(
+        prop_kinds(source, "meter.wc.tsx"),
+        vec![
+            (
+                "label".to_owned(),
+                "label".to_owned(),
+                PropKind::String,
+                "\"Level\"".to_owned()
+            ),
+            (
+                "max".to_owned(),
+                "max".to_owned(),
+                PropKind::Number,
+                "10".to_owned()
+            ),
+            (
+                "title".to_owned(),
+                "title".to_owned(),
+                PropKind::String,
+                "\"\"".to_owned()
+            ),
+        ]
+    );
+    transform_ok(source, "meter.wc.tsx");
+    let rendered =
+        render_declarative_shadow_dom_module(source, "meter.wc.tsx", &test_package(), None)
+            .unwrap_or_else(|error| panic!("DSD render failed: {error}"));
+    assert!(
+        rendered
+            .html
+            .starts_with("<x-meter label=\"Level\" max=\"10\" title=\"\">"),
+        "{}",
+        rendered.html
+    );
+}
+
+#[test]
+fn an_apostrophe_in_props_interface_jsdoc_should_not_break_type_resolution() {
+    let source = r#"
+        interface CardProps {
+          /** The card's title */
+          title?: string;
+          /** Whether it's open */
+          open?: boolean;
+        }
+        export function Card({ title = "", open }: CardProps) {
+          return <p>{title} {String(open)}</p>;
+        }
+    "#;
+    let kinds = prop_kinds(source, "card.wc.tsx");
+    assert_eq!(kinds[0].2, PropKind::String);
+    assert_eq!(kinds[1].2, PropKind::Boolean);
+    transform_ok(source, "card.wc.tsx");
+}
+
+#[test]
+fn quoted_prop_keys_should_be_identifiers() {
+    let accepted = r#"
+        export function Labelled({ "label": text = "" }) {
+          return <p>{text}</p>;
+        }
+    "#;
+    let kinds = prop_kinds(accepted, "labelled.wc.tsx");
+    assert_eq!(kinds[0].0, "label");
+    transform_ok(accepted, "labelled.wc.tsx");
+
+    let rejected = r#"
+        export function Labelled({ "aria-label": ariaLabel = "" }) {
+          return <p>{ariaLabel}</p>;
+        }
+    "#;
+    let (code, message, span) = transform_err(rejected, "labelled.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS");
+    assert!(message.contains("`ariaLabel`"), "{message}");
+    assert_eq!(span.as_deref(), Some("\"aria-label\": ariaLabel = \"\""));
+}
+
+#[test]
+fn non_literal_defaults_should_be_rich_and_parenthesized() {
+    let source = r#"
+        export function Picker({
+          onPick = () => {},
+          rows = [],
+          fallback = Math.random() > 0.5 ? "a" : "b",
+          offset = -1,
+        }) {
+          return <button onClick={onPick}>{rows.length} {fallback} {offset}</button>;
+        }
+    "#;
+    let kinds = prop_kinds(source, "picker.wc.tsx");
+    assert_eq!(
+        kinds
+            .iter()
+            .map(|(name, _, kind, default)| (name.as_str(), *kind, default.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("onPick", PropKind::Rich, "(() => {})"),
+            ("rows", PropKind::Rich, "[]"),
+            (
+                "fallback",
+                PropKind::Rich,
+                "(Math.random() > 0.5 ? \"a\" : \"b\")"
+            ),
+            ("offset", PropKind::Number, "-1"),
+        ]
+    );
+    transform_ok(source, "picker.wc.tsx");
+}
+
+#[test]
+fn prop_kinds_should_resolve_intersections_and_local_extends() {
+    let source = r#"
+        import type { External } from "./external";
+        interface Base {
+          tone?: "info" | "warn";
+        }
+        interface PanelProps extends Base {
+          rows?: number[];
+          open?: boolean;
+        }
+        export function Panel({
+          rows,
+          open,
+          tone,
+          size,
+          label = "x",
+          items,
+        }: PanelProps & { size?: number } & External) {
+          return <p>{String(open)} {tone} {size} {label}</p>;
+        }
+    "#;
+    let kinds = prop_kinds(source, "panel.wc.tsx")
+        .into_iter()
+        .map(|(name, _, kind, _)| (name, kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            ("rows".to_owned(), PropKind::Rich),
+            ("open".to_owned(), PropKind::Boolean),
+            ("tone".to_owned(), PropKind::String),
+            ("size".to_owned(), PropKind::Number),
+            // Not declared locally: a literal default still decides the kind,
+            ("label".to_owned(), PropKind::String),
+            // and without one the prop stays property-only.
+            ("items".to_owned(), PropKind::Rich),
+        ]
+    );
+}
+
+#[test]
+fn props_without_destructuring_should_be_rejected_with_a_span() {
+    for (params, expected_span) in [
+        ("props: { label: string }", "props: { label: string }"),
+        ("props: FooProps", "props: FooProps"),
+        ("props", "props"),
+    ] {
+        let source = format!(
+            r#"
+            type FooProps = {{ label: string }};
+            export function Foo({params}) {{
+              return <p>{{props.label}}</p>;
+            }}
+        "#
+        );
+        let (code, message, span) = transform_err(&source, "foo.wc.tsx");
+        assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS", "{params}");
+        assert!(message.contains("must be destructured"), "{message}");
+        assert_eq!(span.as_deref(), Some(expected_span), "{params}");
+    }
+}
+
+#[test]
+fn unsupported_prop_patterns_should_be_rejected_with_a_span() {
+    for (params, expected_span, expected_message) in [
+        ("{ label = \"\" }, extra", "extra", "further parameters"),
+        ("{ label = \"\", ...rest }", "...rest", "rest props"),
+        ("...all", "...all", "rest parameters"),
+        (
+            "{ nested: { label } }",
+            "nested: { label }",
+            "nested destructuring",
+        ),
+        ("{ [key]: label }", "[key]: label", "static identifiers"),
+    ] {
+        let source = format!(
+            r#"
+            const key = "label";
+            export function Foo({params}) {{
+              return <p>x</p>;
+            }}
+        "#
+        );
+        let (code, message, span) = transform_err(&source, "foo.wc.tsx");
+        assert_eq!(
+            code, "NAOS_UNSUPPORTED_FUNCTION_PROPS",
+            "{params}: {message}"
+        );
+        assert!(message.contains(expected_message), "{params}: {message}");
+        assert_eq!(span.as_deref(), Some(expected_span), "{params}");
+    }
 }

@@ -12,6 +12,7 @@ mod error;
 mod model;
 mod naming;
 mod parse;
+mod props;
 
 pub use codegen::{
     DomBackend, render_declarative_shadow_dom_module,
