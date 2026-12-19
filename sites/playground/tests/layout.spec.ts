@@ -120,9 +120,12 @@ test.describe("phone layout (#448)", () => {
     await page.keyboard.press("Shift+Tab")
     await expect(nav).toBeHidden()
     await menu.click()
-    await page.locator("body").focus()
+    await menu.evaluate((button) => (button as HTMLButtonElement).blur())
+    await expect(nav).toBeVisible()
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
     await page.keyboard.press("Escape")
     await expect(nav).toBeHidden()
+    await expect(menu).not.toBeFocused()
   })
 
   test("keeps the output tabs and the tag name inside the output pane", async ({ page }) => {
@@ -181,6 +184,7 @@ test.describe("phone layout (#448)", () => {
     await page
       .locator(".cm-content")
       .fill("export function Phone() {\n  return <p>Typed on a phone</p>\n}\n")
+    await expect(page.locator(".cm-content")).toContainText("Typed on a phone")
     await page.getByRole("button", { name: "Run", exact: true }).click()
     await expect(previewView).toHaveAttribute("aria-pressed", "true")
     await expect(output).toBeVisible()

@@ -209,6 +209,8 @@ for (const button of viewButtons) {
 
 /** Run from the button or Mod-Enter; on a phone this shows the live preview. */
 function runExplicitly() {
+  // Like the disabled Run button: nothing runs until the compiler loaded.
+  if (!compiler) return
   if (narrowScreen.matches) {
     showView("output")
     setActiveTab("preview")
