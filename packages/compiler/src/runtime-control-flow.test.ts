@@ -95,7 +95,6 @@ export function Selection() {
   const selected = state(0)
   const isSelected = (id: number) => selected() === id
   const rows = state<Row[]>([{ id: 1, user: null }])
-  const refs: string[] = []
   return (
     <div>
       <button class="hide" onClick={() => owner.set(null)}>hide</button>
