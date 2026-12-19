@@ -164,9 +164,13 @@ function linkTabsAndPanels(host: HTMLElement, items: TabItem[], panels: NaosTabP
   // point at this tabs' own panels or tabs.
   const linked = new Set<Element>(items.map((item) => item.element))
   const panelIds = new Set(panels.map((panel) => panel.id).filter(Boolean))
-  const tabIds = new Set(items.map((item) => item.element.id).filter(Boolean))
-  for (const tab of host.querySelectorAll<HTMLElement>(tabSelector)) {
-    if (tab.closest("naos-tabs") !== host || linked.has(tab)) continue
+  const ownTabs = Array.from(host.querySelectorAll<HTMLElement>(tabSelector)).filter(
+    (tab) => tab.closest("naos-tabs") === host,
+  )
+  // Valueless tabs count too: a panel may still name one that just lost its value.
+  const tabIds = new Set(ownTabs.map((tab) => tab.id).filter(Boolean))
+  for (const tab of ownTabs) {
+    if (linked.has(tab)) continue
     if (panelIds.has(tab.getAttribute("aria-controls") ?? "")) tab.removeAttribute("aria-controls")
   }
   for (const panel of panels) {

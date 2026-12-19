@@ -8,6 +8,7 @@ import {
 } from "@naos-ui/core"
 import {
   isReopeningNativeDialog,
+  lockNativeDialogScroll,
   releaseNativeDialogScrollLock,
   restoreNativeDialogFocus,
   setNativeDialogOpen,
@@ -125,6 +126,14 @@ export function NaosDialog({
         onBeforeToggle={(event) => {
           if (isReopeningNativeDialog(dialog)) return
           const next = (event as ToggleEvent).newState === "open"
+          // Lock page scroll before the modal shows, not a task later (#300).
+          const props = host<NaosDialogProps>().props
+          if (next && (props.alert || props.modal)) {
+            const element = host().element
+            lockNativeDialogScroll(element)
+            // A canceled open fires no `toggle`: re-check once it has settled.
+            setTimeout(() => syncNativeDialogScrollLock(element, dialog), 0)
+          }
           if (next === expanded()) return
           expanded.set(next)
           closeReported.set(!next)

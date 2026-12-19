@@ -57,6 +57,15 @@ export function syncNativeDialogScrollLock(host: Element, dialog: HTMLDialogElem
     releaseNativeDialogScrollLock(host)
     return
   }
+  lockNativeDialogScroll(host)
+}
+
+/**
+ * Takes the scroll lock for `host` before its modal dialog shows: `toggle`,
+ * which runs the sync above, only fires a task after the dialog is visible.
+ * The next sync drops the lock again if the dialog didn't open as a modal.
+ */
+export function lockNativeDialogScroll(host: Element) {
   if (scrollLockHosts.has(host)) return
   if (!scrollLockSheet) {
     scrollLockSheet = new CSSStyleSheet()
