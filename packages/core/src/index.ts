@@ -176,7 +176,10 @@ export type FormControlOptions = {
   afterValidate?(internals: ElementInternals): void
   /** Restore defaults when the owning form resets. */
   reset?(): void
-  /** Exclude the control from submission and validation. */
+  /**
+   * Pass a boolean prop (usually `disabled`) to keep it `true` while an
+   * ancestor `<fieldset>` is disabled. Other expressions have no effect.
+   */
   disabled?: boolean
 }
 

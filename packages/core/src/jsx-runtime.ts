@@ -14,7 +14,8 @@ export type EventHandler<EventType extends Event = Event> = {
 
 /**
  * Value of a JSX `ref`: a variable the compiler assigns the element to, or a
- * callback that receives it and may return a cleanup.
+ * callback that receives it. A returned cleanup runs only for row refs inside
+ * `<For>` and `<Index>`.
  */
 export type ElementRef<ElementType extends Element = HTMLElement> =
   | ElementType

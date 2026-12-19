@@ -65,16 +65,16 @@ function that also works outside components.
 
 `HostHandle`, the value `host()` returns, has these members:
 
-| Member        | Purpose                                                                                                                            |
-| ------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`          | Stable instance id from the host `id` attribute or its root-local order.                                                           |
-| `element`     | The generated custom element instance.                                                                                             |
-| `root`        | The render root: the shadow root, or the host element without shadow DOM.                                                          |
-| `props`       | Current generated prop values.                                                                                                     |
-| `signal`      | `AbortSignal` aborted when the host disconnects. Each connection gets a fresh one.                                                 |
-| `update()`    | Requests a batched update and resolves to an `AbortSignal` for work tied to that pass; it aborts on the next update or disconnect. |
-| `queueTask()` | Runs a task after the next generated update pass.                                                                                  |
-| `flushSync()` | Runs pending generated updates now.                                                                                                |
+| Member            | Purpose                                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | Stable instance id from the host `id` attribute or its root-local order.                                                           |
+| `element`         | The generated custom element instance.                                                                                             |
+| `root`            | The render root: the shadow root, or the host element without shadow DOM.                                                          |
+| `props`           | Current generated prop values.                                                                                                     |
+| `signal`          | `AbortSignal` aborted when the host disconnects. Each connection gets a fresh one.                                                 |
+| `update()`        | Requests a batched update and resolves to an `AbortSignal` for work tied to that pass; it aborts on the next update or disconnect. |
+| `queueTask(task)` | Runs a task after the next generated update pass.                                                                                  |
+| `flushSync()`     | Runs pending generated updates now.                                                                                                |
 
 Generated `state.set()` and `state.update()` calls are batched into a microtask.
 Use `host().flushSync()` when a handler must observe the updated DOM
@@ -266,7 +266,7 @@ type TransformComponentResult = {
   styleImports: Array<{ localName: string; source: string }>
   tagName: string
   className: string
-  exportName?: string | null
+  exportName?: string
   shadow: boolean
   formAssociated: boolean
   formModel?: string

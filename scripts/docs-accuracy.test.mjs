@@ -202,13 +202,18 @@ function entryValueExports() {
   const checker = program.getTypeChecker()
   return entries.map(({ name, source }) => {
     const module = checker.getSymbolAtLocation(program.getSourceFile(join(rootDir, source)))
-    const values = checker
-      .getExportsOfModule(module)
-      .map((symbol) => ({
-        name: symbol.name,
-        target: symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
-      }))
-      .filter(({ name, target }) => name !== "default" && target.flags & ts.SymbolFlags.Value)
+    const exports = checker.getExportsOfModule(module).map((symbol) => ({
+      name: symbol.name,
+      target: symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
+    }))
+    // A re-export TypeScript can't resolve has no flags; it would drop out of
+    // the value filter below and hide an export from the check.
+    const unresolved = exports.filter(({ target }) => target.flags === 0).map(({ name }) => name)
+    assert.deepEqual(unresolved, [], `${source} has re-exports the check can't resolve`)
+    const values = exports.filter(
+      ({ name, target }) => name !== "default" && target.flags & ts.SymbolFlags.Value,
+    )
+    assert.ok(values.length > 0, `${source} has no value exports`)
     return { name, source, values, checker }
   })
 }
