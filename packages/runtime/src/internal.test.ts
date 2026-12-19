@@ -1464,6 +1464,8 @@ describe("shared runtime kernel", () => {
         effects: (owner, dirty) => {
           runEffect(owner, 0, dirty, ["n"], () => {
             runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
             const n = stateAccessor<number>(owner, "n")
             n.set((n() ?? 0) + 1)
           })
@@ -1554,6 +1556,8 @@ describe("shared runtime kernel", () => {
         effects: (owner, dirty) => {
           runEffect(owner, 0, dirty, ["n"], () => {
             runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
             const n = stateAccessor<number>(owner, "n")
             hostApi(owner)().queueTask(() => n.set((n() ?? 0) + 1))
           })
@@ -1584,6 +1588,8 @@ describe("shared runtime kernel", () => {
         effects: (owner, dirty) => {
           runEffect(owner, 0, dirty, ["n"], () => {
             runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
             const n = stateAccessor<number>(owner, "n")
             const value = n() ?? 0
             hostApi(owner)().flushSync()
@@ -1604,6 +1610,64 @@ describe("shared runtime kernel", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it("stops an effect loop that cancels its own pending turn with flushSync", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
+            const n = stateAccessor<number>(owner, "n")
+            const m = stateAccessor<number>(owner, "m")
+            // Another write schedules a turn, which the nested flush cancels.
+            m.set((m() ?? 0) + 1)
+            hostApi(owner)().flushSync()
+            n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 400; turn += 1) await Promise.resolve()
+        expect(reporter).toHaveBeenCalled()
+        const settledRuns = runs
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+      } finally {
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("removes the attribute when an adopted prop reflects an undefined default", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { label: undefined },
+      props: {
+        label: {
+          attribute: "label",
+          coerce: (value) => (value == null ? "" : String(value)),
+          reflect: true,
+        },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("label", "old")
+    Object.defineProperty(element, "label", { value: null, writable: true, configurable: true })
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    connect(instanceKernel)
+    expect(element.hasAttribute("label")).toBe(false)
   })
 
   it("skips effects after a mid-pass disconnect and cleans up the disconnecting effect", () => {

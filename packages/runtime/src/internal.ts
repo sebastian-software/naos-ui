@@ -842,6 +842,7 @@ export function scheduleFlush(kernel: Kernel): void {
       // An effect that writes state it reads, like `n.set(n() + 1)`, would
       // queue a flush from every flush and never yield. Stop after 100 such
       // turns in a row; dirty sources stay marked for the next update (#345).
+      // Only these turns count, so a `flushSync()` can't reset the count.
       if (!kernel.flushScheduled) kernel.effectLoops = 0
       else if (++kernel.effectLoops > 100) {
         kernel.effectLoops = 0
@@ -852,15 +853,9 @@ export function scheduleFlush(kernel: Kernel): void {
   )
 }
 
-/**
- * Flushes pending work synchronously, cancelling a scheduled turn if present.
- * Cancelling a turn ends the run of turns the effect loop limit counts.
- */
+/** Flushes pending work synchronously, cancelling a scheduled turn if present. */
 export function flushSync(kernel: Kernel): void {
-  if (kernel.flushScheduled) {
-    kernel.flushScheduled = false
-    kernel.effectLoops = 0
-  }
+  kernel.flushScheduled = false
   flush(kernel)
 }
 
@@ -2083,7 +2078,7 @@ function requiredKernel(element: KernelElement): Kernel {
 }
 
 function reflectProp(element: HTMLElement, name: string, value: unknown): void {
-  if (value === null || typeof value === "boolean") {
+  if (value == null || typeof value === "boolean") {
     if (!value) element.removeAttribute(name)
     else if (element.getAttribute(name) !== "") element.setAttribute(name, "")
     return
