@@ -580,6 +580,64 @@ describe("autoLayout", () => {
     })
   })
 
+  it("doesn't turn an interrupted enter scale into a move", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const dispose = autoLayout(container, { enter: "fade-scale" })
+      const observer = lastMutationObserver()
+
+      const added = createChild(0, 100)
+      container.children.push(added)
+      observer.trigger([{ addedNodes: [added as unknown as Node] }])
+      expect(added.animations).toHaveLength(1)
+
+      // The enter scale draws the row inset; a later append doesn't move it.
+      added.animationOffset = { left: 8, top: 0.8 }
+      const next = createChild(0, 140)
+      container.children.push(next)
+      observer.trigger([{ addedNodes: [next as unknown as Node] }])
+
+      expect(added.animations[0]?.canceled).toBe(true)
+      expect(added.animations).toHaveLength(1)
+      dispose()
+    })
+  })
+
+  it("continues an interrupted move after the container scrolled", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      let scrollTop = 0
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      Object.defineProperty(scroller, "scrollTop", { get: () => scrollTop })
+      const child = createChild(0, 0)
+      container.children.push(child)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      child.moveTo(0, 100)
+      observer.trigger([{}])
+      expect(child.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -100px)")
+
+      // Mid-move the row is drawn 50px above its slot; then the container
+      // scrolls 50px, so the row's layout is at 50 and it shows at 0.
+      child.animationOffset = { left: 0, top: -50 }
+      scrollTop = 50
+      child.moveTo(0, 50)
+      const appended = createChild(0, 90)
+      container.children.push(appended)
+      observer.trigger([{ addedNodes: [appended as unknown as Node] }])
+
+      expect(child.animations).toHaveLength(2)
+      expect(child.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, -50px)")
+      dispose()
+    })
+  })
+
   it("does not treat scrolling between mutations as movement", () => {
     withFakeMutationObserver(() => {
       const { container, createChild } = createFakeContainer()

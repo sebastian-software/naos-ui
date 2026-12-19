@@ -434,10 +434,11 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     if (disposed) return
     const previous = new Map(positions)
     const previousViewport = new Map(viewportPositions)
-    // A child still animating is on screen at its new layout position plus
-    // the running animation's offset. Read it before canceling, so an
-    // interrupted move continues from where the child is instead of jumping
-    // back to its previous layout position first (#345).
+    // A child still moving is on screen at its new layout position plus the
+    // running move's offset. Read it before canceling, so an interrupted move
+    // continues from where the child is instead of jumping back to its
+    // previous layout position first (#345). Enter animations aren't tracked
+    // here: their scale isn't an offset.
     const animated = new Map<Element, DOMRect>()
     for (const element of running.values()) {
       if (element && !animated.has(element) && element.parentElement === container) {
@@ -459,18 +460,20 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
     const firstRects = new Map<Element, NaosFlipRect>()
     for (const child of container.children) {
-      let firstRect = previous.get(child)
+      const firstRect = previous.get(child)
       if (firstRect == null) continue
-      let before = previousViewport.get(child)
+      const before = previousViewport.get(child)
       const now = viewportPositions.get(child)
       const visual = animated.get(child)
       if (visual && now) {
-        // The mutation moved the layout under the running animation, so the
-        // offset between the two is the one the child was showing.
-        const offsetX = visual.left - now.left
-        const offsetY = visual.top - now.top
-        firstRect = { left: firstRect.left + offsetX, top: firstRect.top + offsetY }
-        if (before) before = { left: before.left + offsetX, top: before.top + offsetY }
+        // The mutation moved the layout under the running move, so the offset
+        // between the two is the one the child was showing. Scrolling since
+        // the last pass makes the viewport check below meaningless for it.
+        firstRects.set(child, {
+          left: firstRect.left + visual.left - now.left,
+          top: firstRect.top + visual.top - now.top,
+        })
+        continue
       }
       if (
         before &&
@@ -501,7 +504,7 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
           duration: timing.duration,
           easing: timing.easing,
         }),
-        element,
+        null,
       )
     }
   }
