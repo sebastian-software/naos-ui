@@ -19,12 +19,20 @@ import {
 } from "@naos-ui/compiler"
 import { createFilter, type FilterPattern, type ModuleNode, type Plugin } from "vite"
 
+/** Options for the {@link naos} Vite plugin. */
 export type NaosVitePluginOptions = {
   /** DOM backend forwarded to each component transform. Defaults to `imperative`. */
   domBackend?: DomBackend
+  /** Modules to transform. Defaults to `/\.wc\.tsx$/`. */
   include?: FilterPattern
+  /** Modules to skip. Defaults to `/node_modules/`. */
   exclude?: FilterPattern
+  /**
+   * Check at build time which components prerender to Declarative Shadow DOM
+   * and record it in the manifest. Defaults to `true`; `false` skips the check.
+   */
   prerender?: boolean | NaosDeclarativeShadowDomPrerenderOptions
+  /** Build manifest file name. Defaults to `"naos-manifest.json"`; `false` skips it. */
   manifestFile?: string | false
   /**
    * Write a `<component>.wc.tsx.d.ts` declaration next to each component:
@@ -34,14 +42,30 @@ export type NaosVitePluginOptions = {
   dts?: boolean
 }
 
+/** Narrow the DSD prerender check. Both filters default to the plugin's `include` and `exclude`. */
 export type NaosDeclarativeShadowDomPrerenderOptions = {
   include?: FilterPattern
   exclude?: FilterPattern
 }
 
+/** One component entry of the build manifest. */
 export type NaosDeclarativeShadowDomManifestEntry = NaosManifestComponent
+/** The build manifest written to `manifestFile`. */
 export type NaosDeclarativeShadowDomManifest = NaosManifest
 
+/**
+ * Vite plugin that compiles `.wc.tsx` components and emits a
+ * `naos-manifest.json` build artifact. It does not write HTML; use
+ * {@link renderNaosDeclarativeShadowDom} for that.
+ *
+ * @example
+ * ```ts
+ * // vite.config.ts
+ * import { naos } from "@naos-ui/vite"
+ *
+ * export default defineConfig({ plugins: [naos()] })
+ * ```
+ */
 export function naos(options: NaosVitePluginOptions = {}): Plugin {
   const filter = createFilter(options.include ?? /\.wc\.tsx$/, options.exclude ?? /node_modules/)
   const prerenderOptions = normalizePrerenderOptions(options.prerender)
@@ -181,6 +205,7 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
   }
 }
 
+/** Format compiler diagnostics as `file:line:column severity CODE: message` lines, with hints. */
 export function formatNaosDiagnostics(
   diagnostics: readonly NaosDiagnostic[],
   fallbackFilename: string,
@@ -199,6 +224,7 @@ export function formatNaosDiagnostics(
     .join("\n")
 }
 
+/** Render a component's host HTML with a Declarative Shadow DOM template. Same as the compiler's `renderDeclarativeShadowDom()`. */
 export function renderNaosDeclarativeShadowDom(
   request: RenderDeclarativeShadowDomRequest,
 ): RenderDeclarativeShadowDomResult {

@@ -3,12 +3,14 @@ import { dirname, relative } from "node:path"
 import type { NaosPackageContext } from "./package-context.js"
 import { NaosCompilerError } from "./index.js"
 
+/** Package identity recorded in a build manifest. */
 export type NaosManifestPackage = {
   name: string
   version: string | null
   tagPrefix: string
 }
 
+/** One component entry of a build manifest. `importPath` is relative to the package root. */
 export type NaosManifestComponent = {
   tagName: string
   className: string
@@ -18,17 +20,23 @@ export type NaosManifestComponent = {
   usesDeclarativeShadowDom: boolean
 }
 
+/** Build manifest listing the components of one package. */
 export type NaosManifest = {
   schemaVersion: 1
   package: NaosManifestPackage
   components: NaosManifestComponent[]
 }
 
+/** Component input for {@link createNaosManifest}, with an absolute `filename`. */
 export type NaosManifestComponentInput = Omit<NaosManifestComponent, "importPath"> & {
   filename: string
   package: NaosPackageContext
 }
 
+/**
+ * Build a manifest for components of one package. Throws a
+ * `NaosCompilerError` when entries mix packages or repeat a tag.
+ */
 export function createNaosManifest(entries: readonly NaosManifestComponentInput[]): NaosManifest {
   const first = entries[0]
   if (!first) throw new Error("Cannot create an Naos manifest without components.")
@@ -83,6 +91,7 @@ export function createNaosManifest(entries: readonly NaosManifestComponentInput[
   }
 }
 
+/** Serialize a manifest as formatted JSON with a trailing newline. */
 export function serializeNaosManifest(manifest: NaosManifest): string {
   return `${JSON.stringify(manifest, null, 2)}\n`
 }

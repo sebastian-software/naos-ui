@@ -26,16 +26,21 @@ export {
 export { normalizePackageName, resolveNaosPackageContext } from "./package-context.js"
 export type { NaosPackageContext }
 
+/** Version and platform details of the loaded native (or WebAssembly) compiler. */
 export type NativeInfo = GeneratedNativeInfo
+/** Source map returned with transformed code. */
 export type SourceMap = NativeSourceMap
 
+/** Severity of a compiler diagnostic. */
 export type NaosDiagnosticSeverity = "info" | "warning" | "error"
 
+/** Byte offsets of a diagnostic in the source. */
 export type NaosDiagnosticSpan = {
   start: number
   end: number
 }
 
+/** 1-based line and column range of a diagnostic. */
 export type NaosDiagnosticLocation = {
   startLine: number
   startColumn: number
@@ -43,6 +48,7 @@ export type NaosDiagnosticLocation = {
   endColumn: number
 }
 
+/** A structured compiler diagnostic. `code` is listed in the diagnostics catalog. */
 export type NaosDiagnostic = {
   code: string
   severity: NaosDiagnosticSeverity
@@ -56,6 +62,7 @@ export type NaosDiagnostic = {
 /** Selects the generated DOM construction strategy for one component transform. */
 export type DomBackend = "auto" | "imperative" | "template"
 
+/** Thrown when compilation fails. `diagnostics` holds the structured reasons. */
 export class NaosCompilerError extends Error {
   readonly diagnostics: NaosDiagnostic[]
 
@@ -66,38 +73,57 @@ export class NaosCompilerError extends Error {
   }
 }
 
+/** Input of {@link transformComponent}. */
 export type TransformComponentRequest = {
+  /** The `.wc.tsx` module source. */
   source: string
+  /** Module path, used for diagnostics and to find the owning `package.json`. */
   filename: string
   /** Defaults to `imperative` while the template backend is evaluated. */
   domBackend?: DomBackend
+  /** Owning `package.json` for virtual sources without one next to `filename`. */
   packageJsonPath?: string
 }
 
+/** Component identity returned by transforms and DSD renders. */
 export type ComponentMetadata = {
+  /** Custom element tag, from the package tag prefix and the component name. */
   tagName: string
+  /** Generated element class name. */
   className: string
+  /** Export name of the generated class, when the module exports it. */
   exportName?: string | null
+  /** Whether the element renders into a shadow root. */
   shadow: boolean
+  /** The package that owns the component. */
   package: NaosPackageContext
 }
 
+/** Output of {@link transformComponent}: code, source map, style imports, props, events and component metadata. */
 export type TransformComponentResult = Omit<
   NativeTransformResult,
   "packageName" | "packageVersion" | "tagPrefix"
 > &
   ComponentMetadata
 
+/** Prop values for a DSD render, serialized as JSON. */
 export type DeclarativeShadowDomProps = Record<string, unknown>
 
+/** Input of {@link renderDeclarativeShadowDom}. */
 export type RenderDeclarativeShadowDomRequest = {
+  /** The `.wc.tsx` module source. */
   source: string
+  /** Module path, used for diagnostics and to find the owning `package.json`. */
   filename: string
+  /** Prop values to render with. */
   props?: DeclarativeShadowDomProps
+  /** CSS text for each `?inline` style import, by its local name. */
   inlineStyles?: Record<string, string>
+  /** Owning `package.json` for virtual sources without one next to `filename`. */
   packageJsonPath?: string
 }
 
+/** Output of {@link renderDeclarativeShadowDom}: the host HTML plus component metadata. */
 export type RenderDeclarativeShadowDomResult = Omit<
   NativeDeclarativeShadowDomResult,
   "packageName" | "packageVersion" | "tagPrefix"
@@ -111,10 +137,20 @@ export type {
 }
 export type { NativeEventDefinition, NativePropDefinition } from "./generated/naos-node-types.js"
 
+/** Report which compiler binding is loaded and its version and platform. */
 export function getNativeInfo(): NativeInfo {
   return loadNativeBindings().getNativeInfo()
 }
 
+/**
+ * Compile one `.wc.tsx` module into a Custom Element module.
+ *
+ * @throws {@link NaosCompilerError} with `diagnostics` when the source can't be compiled.
+ * @example
+ * ```ts
+ * const { code, map, tagName } = transformComponent({ filename, source })
+ * ```
+ */
 export function transformComponent(request: TransformComponentRequest): TransformComponentResult {
   const packageContext = resolveNaosPackageContext(request.filename, request.packageJsonPath)
   const result = withNativeDiagnostics(() =>
@@ -136,6 +172,12 @@ export function transformComponent(request: TransformComponentRequest): Transfor
   return { ...metadata, package: packageContext }
 }
 
+/**
+ * Render a component's host element with a Declarative Shadow DOM template,
+ * for prerendered HTML.
+ *
+ * @throws {@link NaosCompilerError} when the component can't be prerendered.
+ */
 export function renderDeclarativeShadowDom(
   request: RenderDeclarativeShadowDomRequest,
 ): RenderDeclarativeShadowDomResult {
@@ -161,6 +203,7 @@ export function renderDeclarativeShadowDom(
 }
 export { setNativeBindingsForTesting }
 
+/** Whether `error` is a {@link NaosCompilerError}. */
 export function isNaosCompilerError(error: unknown): error is NaosCompilerError {
   return error instanceof NaosCompilerError
 }
@@ -264,6 +307,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const CODE_FRAME_CONTEXT_LINES = 2
 
+/** Format the source lines around a diagnostic location with a `^` marker, for terminal output. */
 export function formatNaosCodeFrame(source: string, loc: NaosDiagnosticLocation): string {
   const lines = source.split("\n")
   const firstLine = Math.max(1, loc.startLine - CODE_FRAME_CONTEXT_LINES)

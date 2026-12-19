@@ -144,6 +144,11 @@ export function localNativeBindingPath(importMetaUrl = import.meta.url): string 
   return fileURLToPath(new URL("../native/naos-node.node", importMetaUrl))
 }
 
+/**
+ * Replace the native bindings with a stub, or restore them with `null`.
+ *
+ * @internal Test-only. Not part of the stable API.
+ */
 export function setNativeBindingsForTesting(bindings: NativeBindings | null): void {
   testBindings = bindings
   loadedBindings = null

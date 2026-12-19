@@ -25,12 +25,16 @@ export {
   type NaosPagedWindowState,
 } from "./paged-window.js"
 
+/** Keys that disable a resource: it stays `pending` and never fetches. */
 export type NaosDisabledResourceKey = null | undefined | false
 
+/** Keys that identify a resource: a string, or a tuple or object normalized to a stable string. */
 export type NaosEnabledResourceKey = string | readonly unknown[] | Record<string, unknown>
 
+/** Any resource key, enabled or disabled. */
 export type NaosResourceKey = NaosEnabledResourceKey | NaosDisabledResourceKey
 
+/** Result of {@link normalizeResourceKey}. */
 export type NaosNormalizedResourceKey<Key extends NaosResourceKey = NaosResourceKey> =
   | {
       readonly disabled: true
@@ -43,6 +47,10 @@ export type NaosNormalizedResourceKey<Key extends NaosResourceKey = NaosResource
       readonly key: string
     }
 
+/**
+ * Snapshot of a resource. `stale` marks data kept while revalidating;
+ * `fetching` marks a fetch in flight.
+ */
 export type NaosResourceState<Data, Error = unknown> =
   | {
       readonly status: "pending"
@@ -66,18 +74,29 @@ export type NaosResourceState<Data, Error = unknown> =
       readonly fetching?: boolean
     }
 
+/** Options for `resource.mutate()` and `cache.mutate()`. */
 export type NaosResourceMutateOptions<Data, MutationData = Data> = {
+  /** Data shown while the mutation runs. */
   optimisticData?: Data | ((current: Data | undefined) => Data)
+  /** Write the mutation result into the cache (default `true`), or map it to cache data. */
   populateCache?: boolean | ((result: MutationData, current: Data | undefined) => Data)
+  /** Refetch after the mutation. Only fetch resources can refetch. */
   revalidate?: boolean
+  /** Restore the previous data when the mutation fails. Defaults to `true`. */
   rollbackOnError?: boolean | ((error: unknown) => boolean)
 }
 
+/** A cached resource handle. Call `dispose()` when no longer needed. */
 export type NaosResource<Data, Error = unknown> = {
+  /** Normalized cache key, `undefined` for a disabled resource. */
   readonly key: string | undefined
+  /** Current state. */
   snapshot(): NaosResourceState<Data, Error>
+  /** Listen for state changes. Returns the unsubscribe function. A lazy fetch resource starts here. */
   subscribe(callback: () => void): () => void
+  /** Fetch again, even when cached data is fresh. Fetch resources only. */
   refetch?(): Promise<Data>
+  /** Change the cached data, optionally optimistically. Resolves to the mutation result. */
   mutate?<MutationData = Data>(
     next:
       | MutationData
@@ -85,13 +104,16 @@ export type NaosResource<Data, Error = unknown> = {
       | ((current: Data | undefined) => MutationData | Promise<MutationData>),
     options?: NaosResourceMutateOptions<Data, MutationData>,
   ): Promise<MutationData | undefined>
+  /** Release this handle's hold on the cache entry and its fetch or subscription. */
   dispose(): void
 }
 
+/** Second argument of a fetcher. Abort work when `signal` aborts. */
 export type NaosResourceFetchContext = {
   readonly signal: AbortSignal
 }
 
+/** Retry policy for failed fetches. */
 export type NaosResourceRetryOptions = {
   /**
    * Number of retries after the initial failed attempt. Defaults to 0.
@@ -106,13 +128,22 @@ export type NaosResourceRetryOptions = {
   delay?: number | ((attempt: number) => number)
 }
 
+/** Fetch options shared by fetch resources and `cache.startFetch()`. */
 export type NaosResourceFetchOptions<Data> = {
+  /** Data to show before the first fetch settles. */
   initialData?: Data
+  /**
+   * `false` reuses cached data without fetching again. Entries restored by
+   * `cache.hydrate()` are refetched only when this is `true`.
+   */
   revalidateIfStale?: boolean
+  /** Retry failed fetches. */
   retry?: NaosResourceRetryOptions
 }
 
+/** Options for {@link fetchResource}. */
 export type NaosFetchResourceOptions<Data> = NaosResourceFetchOptions<Data> & {
+  /** Cache to use. Defaults to {@link defaultNaosResourceCache}; pass a request cache on the server. */
   cache?: NaosResourceCache
   /**
    * Lazy resources start their first fetch on first `subscribe()` (or an
@@ -122,26 +153,31 @@ export type NaosFetchResourceOptions<Data> = NaosResourceFetchOptions<Data> & {
   lazy?: boolean
 }
 
+/** Loads the data for a key. */
 export type NaosResourceFetcher<Data, Key extends NaosEnabledResourceKey> = (
   key: Key,
   context: NaosResourceFetchContext,
 ) => Data | Promise<Data>
 
+/** Push an error, or data (or an updater) to a subscription resource. */
 export type NaosResourceSubscriptionNext<Data, Error = unknown> = (
   error: Error | null | undefined,
   data?: Data | ((current: Data | undefined) => Data),
 ) => void
 
+/** Second argument of a subscriber. */
 export type NaosResourceSubscriptionContext<Data, Error = unknown> = {
   readonly next: NaosResourceSubscriptionNext<Data, Error>
   readonly signal: AbortSignal
 }
 
+/** Starts a push subscription for a key and returns its unsubscribe function. */
 export type NaosResourceSubscriber<Data, Key extends NaosEnabledResourceKey, Error = unknown> = (
   key: Key,
   context: NaosResourceSubscriptionContext<Data, Error>,
 ) => () => void
 
+/** Options for {@link NaosResourceCache}. */
 export type NaosResourceCacheOptions = {
   /**
    * How long (in milliseconds) an idle cache entry — one with no listeners, no
@@ -191,6 +227,10 @@ type OptimisticMutation = {
   sequence: number
 }
 
+/**
+ * Holds resource state, in-flight fetches and active subscriptions by key.
+ * Use one per app, test or server request; resources share entries with equal keys.
+ */
 export class NaosResourceCache {
   readonly #entries = new Map<string, CacheEntry<unknown, unknown>>()
   readonly #restored = new Set<string>()
@@ -231,6 +271,7 @@ export class NaosResourceCache {
     }
   }
 
+  /** State of a key, `pending` when nothing is cached. */
   snapshot<Data, Error = unknown>(key: string | undefined): NaosResourceState<Data, Error> {
     if (key === undefined) {
       return { status: "pending" }
@@ -243,6 +284,7 @@ export class NaosResourceCache {
     )
   }
 
+  /** Replace the state of a key and notify its listeners. */
   set<Data, Error = unknown>(key: string, state: NaosResourceState<Data, Error>): void {
     this.#optimistic.delete(key)
     this.#restored.delete(key)
@@ -256,6 +298,7 @@ export class NaosResourceCache {
     notifyListeners(entry.listeners)
   }
 
+  /** Listen for changes to a key. Returns the unsubscribe function. */
   subscribe(key: string | undefined, callback: () => void): () => void {
     if (key === undefined) {
       return () => {}
@@ -271,6 +314,7 @@ export class NaosResourceCache {
     }
   }
 
+  /** Keep a key from being evicted until the returned release function runs. */
   retain(key: string | undefined): () => void {
     if (key === undefined) {
       return () => {}
@@ -289,6 +333,7 @@ export class NaosResourceCache {
     }
   }
 
+  /** Drop a key: abort its fetches and subscription and reset held entries to `pending`. */
   delete(key: string): void {
     this.#restored.delete(key)
     this.#optimistic.delete(key)
@@ -317,6 +362,7 @@ export class NaosResourceCache {
     notifyListeners(entry.listeners)
   }
 
+  /** {@link NaosResourceCache.delete | Delete} every key. */
   clear(): void {
     const keys = new Set([
       ...this.#entries.keys(),
@@ -329,6 +375,11 @@ export class NaosResourceCache {
     }
   }
 
+  /**
+   * Change the data of a key. `next` is a value, a promise, or a function of
+   * the current data. Optimistic data rolls back on failure unless
+   * `rollbackOnError` is `false`.
+   */
   async mutate<Data, MutationData = Data>(
     key: string,
     next:
@@ -478,6 +529,10 @@ export class NaosResourceCache {
     if (restore) this.#write(key, restore)
   }
 
+  /**
+   * Start or join the fetch for a key. Equal keys share one in-flight fetch.
+   * Call `release()` when the caller no longer needs it.
+   */
   startFetch<Data, Error, Key extends NaosEnabledResourceKey>(
     key: string,
     argument: Key,
@@ -610,6 +665,7 @@ export class NaosResourceCache {
     }
   }
 
+  /** Start or join the push subscription for a key. Returns the detach function. */
   attachSubscription<Data, Error, Key extends NaosEnabledResourceKey>(
     key: string,
     argument: Key,
@@ -875,6 +931,10 @@ export class NaosResourceCache {
   }
 }
 
+/**
+ * Process-wide cache used when a resource gets no `cache` option. Fine for
+ * browser apps; resources throw if they use it while `renderApp()` runs.
+ */
 export const defaultNaosResourceCache = new NaosResourceCache()
 
 // Set by `@naos-ui/router`'s renderApp while it renders: the default cache
@@ -917,6 +977,16 @@ function guardDefaultCache<Data, Error>(
   }
 }
 
+/**
+ * Turn a key into its stable cache key. Strings pass through; tuples and
+ * objects become `~` plus a stable JSON form with sorted object keys.
+ * `null`, `undefined` and `false` disable the resource.
+ *
+ * @example
+ * ```ts
+ * normalizeResourceKey(["profile", "ada"]).key // '~["profile","ada"]'
+ * ```
+ */
 export function normalizeResourceKey<Key extends NaosResourceKey>(
   key: Key,
 ): NaosNormalizedResourceKey<Key> {
@@ -935,6 +1005,20 @@ export function normalizeResourceKey<Key extends NaosResourceKey>(
   }
 }
 
+/**
+ * Create a cached, abortable, stale-while-revalidate resource. Equal keys
+ * share one in-flight fetch. Lazy by default: the first `subscribe()` fetches.
+ *
+ * @param key - Cache key. `null`, `undefined` or `false` disables the resource.
+ * @param fetcher - Loads the data; abort work on `context.signal`.
+ * @example
+ * ```ts
+ * const user = fetchResource(["user", id], ([, id], { signal }) =>
+ *   fetch(`/api/users/${id}`, { signal }).then((r) => r.json()),
+ * )
+ * effect(() => bindResource(user, (state) => userState.set(state)))
+ * ```
+ */
 export function fetchResource<Data, Key extends NaosResourceKey>(
   key: Key,
   fetcher: NaosResourceFetcher<
@@ -1076,6 +1160,14 @@ export function bindResource<State>(
   return () => unsubscribe()
 }
 
+/**
+ * Create a resource fed by a push source such as a WebSocket. Resources with
+ * equal keys share one upstream subscription, which ends when the last of
+ * them is disposed.
+ *
+ * @param subscriber - Starts the subscription, pushes updates through
+ *   `context.next`, and returns its unsubscribe function.
+ */
 export function subscriptionResource<Data, Key extends NaosResourceKey, Error = unknown>(
   key: Key,
   subscriber: NaosResourceSubscriber<
