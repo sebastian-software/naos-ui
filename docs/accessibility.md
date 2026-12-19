@@ -46,7 +46,8 @@ radio group, segmented control and toggle group use roving focus with the
 arrow keys, Home and End. Menu, context menu, select, combobox and listbox
 use arrow-key navigation and typeahead from `@ui-sdk/core`. Slider, number
 input and date picker use the `@ui-sdk/web` elements' keyboard handling.
-Overlays share one Escape handler, so Escape closes the topmost one.
+Escape closes overlays. The browser tests in `examples/counter/tests/` check
+it for dialog, popover, menu and the hover overlays.
 
 ## Focus
 
@@ -54,10 +55,10 @@ Overlays share one Escape handler, so Escape closes the topmost one.
   behind it is inert, focus stays inside, and Escape closes it. Focus returns
   to the trigger, also in browsers that don't restore it themselves. Page
   scrolling is locked while a modal dialog is open.
-- Popover, menu and dropdown return focus to their trigger when they close
-  with Escape. After a click outside, focus goes back to the trigger only if
-  it was still inside the overlay or fell to the page body, so the field you
-  clicked keeps focus.
+- Popover and menu return focus to their trigger when they close with
+  Escape. After a click outside, popover, menu and dropdown take focus back
+  to the trigger only if it was still inside the overlay or fell to the page
+  body, so the field you clicked keeps focus.
 - After a route change, the router moves focus to the route's `focusTarget`,
   then `[autofocus]`, `main`, the first heading, or the outlet, adding
   `tabindex="-1"` when the target isn't focusable. It updates
