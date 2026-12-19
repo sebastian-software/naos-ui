@@ -1132,6 +1132,34 @@ describe("shared runtime kernel", () => {
     expect(hostApi(second!)().id).toBe("x-kernel-2")
   })
 
+  it("keeps ids unique when a sibling is removed and others are appended or prepended", () => {
+    let present: FakeElement[] = []
+    const root = { querySelectorAll: () => present } as unknown as Node
+    const add = (where: "append" | "prepend") => {
+      const element = new FakeElement()
+      element.getRootNode = () => root
+      present = where === "append" ? [...present, element] : [element, ...present]
+      const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
+      connect(instance)
+      return { element, instance }
+    }
+    const hosts = [add("append"), add("append"), add("append")]
+    const ids = hosts.map(({ instance }) => hostApi(instance)().id)
+    expect(ids).toEqual(["x-kernel-1", "x-kernel-2", "x-kernel-3"])
+
+    // #345: removing the first host and appending one put two hosts at index 2.
+    const removed = hosts.shift()!
+    present = present.filter((element) => element !== removed.element)
+    removed.element.getRootNode = () => removed.element as unknown as Node
+    disconnect(removed.instance)
+    hosts.push(add("append"), add("prepend"))
+    const live = hosts.map(({ instance }) => hostApi(instance)().id)
+    expect(new Set(live).size).toBe(live.length)
+    expect(live).not.toContain("x-kernel-1")
+    // Ids already read stay with their instance.
+    expect(live.slice(0, 2)).toEqual(["x-kernel-2", "x-kernel-3"])
+  })
+
   it("skips an order-derived id that an element in the root carries as its id", () => {
     const hosts = Array.from({ length: 2 }, () => new FakeElement())
     const named = new FakeElement()
@@ -1336,6 +1364,69 @@ describe("shared runtime kernel", () => {
       flushSync(instanceKernel)
       expect(calls).toEqual(["A", "B", "cleanup B", "B"])
       expect(reporter).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops and reports an effect that keeps writing its own dependency", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            const n = stateAccessor<number>(owner, "n")
+            n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 200; turn += 1) await Promise.resolve()
+
+        expect(reporter).toHaveBeenCalledOnce()
+        expect(String(reporter.mock.calls[0]?.[0])).toMatch(/infinite loop/)
+        expect(instanceKernel.flushScheduled).toBe(false)
+        const settledRuns = runs
+        expect(settledRuns).toBeLessThanOrEqual(102)
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+      } finally {
+        // Without the limit the loop would keep spinning past a failed test.
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("lets an effect cascade settle and resets the limit once it does", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let target = 90
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            const n = stateAccessor<number>(owner, "n")
+            if ((n() ?? 0) < target) n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
+      expect(instanceKernel.state.n).toBe(90)
+
+      // A second cascade later gets the full budget again.
+      target = 180
+      markDirty(instanceKernel, "n")
+      flushSync(instanceKernel)
+      for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
+      expect(instanceKernel.state.n).toBe(180)
+      expect(reporter).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
     }

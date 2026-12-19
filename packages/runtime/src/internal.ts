@@ -229,6 +229,11 @@ export type Kernel = {
   /** True while every pending dirty source since the last flush is structural-only. */
   structuralOnly?: boolean
   flushScheduled: boolean
+  /**
+   * Consecutive flushes whose effects scheduled the next flush. Reset by a
+   * flush whose effects leave nothing scheduled (see `MAX_EFFECT_FLUSH_DEPTH`).
+   */
+  effectFlushDepth?: number
   /** The microtask callback of `scheduleFlush()`, created once per instance. */
   flushTask?: () => void
   /** Queued to flush once at the end of a parent's update pass (see `setChildAttr`). */
@@ -860,6 +865,8 @@ export function flush(kernel: Kernel): void {
       } finally {
         kernel.effectPass = outerPass
       }
+      if (kernel.flushScheduled) guardEffectFlushLoop(kernel)
+      else kernel.effectFlushDepth = 0
     }
   } catch (error) {
     flushError = error
@@ -870,6 +877,36 @@ export function flush(kernel: Kernel): void {
   }
 
   if (didFail) reportError(kernel, flushError)
+}
+
+/**
+ * How many flushes in a row an effect may schedule before the kernel assumes
+ * an effect writes its own dependency, like `effect(() => n.set(n() + 1))`.
+ * Each such flush queues the next one as a microtask, so without a limit the
+ * page never yields and freezes without an error.
+ */
+const MAX_EFFECT_FLUSH_DEPTH = 100
+
+/**
+ * Counts a flush whose effects scheduled the next flush. Past the limit the
+ * scheduled flush is dropped and the loop is reported. Pending dirty sources
+ * stay marked, so the next unrelated change renders them.
+ */
+function guardEffectFlushLoop(kernel: Kernel): void {
+  const depth = (kernel.effectFlushDepth ?? 0) + 1
+  if (depth <= MAX_EFFECT_FLUSH_DEPTH) {
+    kernel.effectFlushDepth = depth
+    return
+  }
+  kernel.effectFlushDepth = 0
+  kernel.flushScheduled = false
+  reportError(
+    kernel,
+    new Error(
+      `<${kernel.element.localName}>: effects scheduled ${MAX_EFFECT_FLUSH_DEPTH} updates in a row; ` +
+        "stopped a likely infinite loop. An effect probably writes state it also reads.",
+    ),
+  )
 }
 
 /** Runs the generated bindings, then flushes each child component they wrote once. */
