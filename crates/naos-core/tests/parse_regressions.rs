@@ -117,9 +117,9 @@ fn comparisons_and_strings_with_angle_brackets_should_not_count_as_jsx() {
         }
     "#;
     let code = transform_ok(source, "limit.wc.tsx");
-    assert!(code.contains("String(n()<max ? \"ok\" : \"over\")"));
-    assert!(code.contains("String(String(n()<max))"));
-    assert!(code.contains("String(\"a</b>\")"));
+    assert!(code.contains("__naosChildText(n()<max ? \"ok\" : \"over\")"));
+    assert!(code.contains("__naosChildText(String(n()<max))"));
+    assert!(code.contains("__naosChildText(\"a</b>\")"));
 }
 
 #[test]

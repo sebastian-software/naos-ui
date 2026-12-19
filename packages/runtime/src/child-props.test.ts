@@ -12,6 +12,7 @@ import {
   flushSync,
   markDirty,
   scheduleFlush,
+  childText,
   setChildAttr,
   setChildProp,
   setProp,
@@ -411,6 +412,26 @@ describe("child component props", () => {
     expect(card.kernel.props.count).toBe(5)
   })
 
+  it("leaves a prop with an attribute to the attribute write (#238)", () => {
+    const card = mounted()
+    const assigned: unknown[] = []
+    Object.defineProperty(card.element, "count", {
+      configurable: true,
+      get: () => card.kernel.props.count,
+      set: (value: unknown) => {
+        assigned.push(value)
+      },
+    })
+
+    // Outside an update pass, each write would flush on its own.
+    setChildAttr(card.element as unknown as Element, "count", 7)
+    setChildProp(card.element as unknown as Element, "count", "7", "")
+
+    expect(assigned).toEqual([])
+    expect(card.kernel.props.count).toBe(7)
+    expect(card.passes).toEqual([new Set(["count"])])
+  })
+
   it("leaves null and undefined of a Naos prop to the attribute write (#287)", () => {
     const card = mounted({ defaults: { ...childSpec.defaults, label: "fallback" } })
     card.element.label = "set"
@@ -733,5 +754,12 @@ describe("rich prop writes", () => {
     card.element.items = items
 
     expect(card.passes).toEqual([new Set(["items"])])
+  })
+})
+
+describe("child text", () => {
+  it("renders null, undefined and booleans as nothing, like JSX (#320)", () => {
+    expect([null, undefined, false, true].map(childText)).toEqual(["", "", "", ""])
+    expect([0, Number.NaN, "", "x", 12n].map(childText)).toEqual(["0", "NaN", "", "x", "12"])
   })
 })

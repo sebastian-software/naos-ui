@@ -3580,7 +3580,7 @@ mod tests {
         );
         assert_contains(
             update,
-            "const text0_value = String(describe(count())); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
+            "const text0_value = __naosChildText(describe(count())); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
         );
         // Known dependencies keep the direct write; live properties keep syncing.
         assert_contains(
@@ -3665,7 +3665,7 @@ mod tests {
         );
         assert_contains(
             update,
-            "      }\n      this.#text1.data = String(count());\n    }",
+            "      }\n      this.#text1.data = __naosChildText(count());\n    }",
         );
         // Computeds resolve to their transitive sources.
         assert_contains(update, "if (__naosDirty_count || __naosDirty_other) {");
