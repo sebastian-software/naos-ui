@@ -11,25 +11,32 @@ for v0.1 and are not published to crates.io.
 | `@naos-ui/data`        | Optional fetch and subscription resources for Custom Element data loading. |
 | `@naos-ui/data-convex` | Optional Convex adapter for `@naos-ui/data` resources.                     |
 | `@naos-ui/motion`      | Framework-free motion kernels used by generated output and primitives.     |
-| `@naos-ui/runtime`     | Tiny platform helpers for generated output.                                |
+| `@naos-ui/virtual`     | List virtualization engine used by `<For virtual>` and data-backed primitives. |
+| `@naos-ui/actions`     | Action and form-action primitives with form pending status.               |
+| `@naos-ui/primitives`  | Experimental primitive Custom Elements.                                    |
+| `@naos-ui/testing`     | Mount, flush, and inspect helpers for component tests.                     |
+| `@naos-ui/runtime`     | Shared kernel for generated output (see [Runtime boundary](runtime-boundary.md)). |
 | `@naos-ui/router`      | Optional platform router for Custom Element app shells.                    |
 | `@naos-ui/compiler`    | Node wrapper around the native compiler.                                   |
 | `@naos-ui/compiler-*`  | Platform-specific optional native compiler bindings.                       |
-| `@naos-ui/vite`        | Vite transform and prerender metadata plugin.                              |
+| `@naos-ui/compiler-wasm` | WebAssembly compiler fallback for platforms without a native package.    |
+| `@naos-ui/vite`        | Vite transform and build manifest plugin.                                  |
+| `@naos-ui/unplugin`    | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack. |
 | `@naos-ui/cli`         | `naos compile`, `naos prerender`, and `naos info`.                         |
+| `create-naos`          | Starter project scaffolder (`npm create naos@latest`).                     |
 
 ## `@naos-ui/motion`
 
-| Export                                    | Stability    | Purpose                                                                                                                                                                                                         |
-| ----------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spring(presetOrOptions)`                 | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing.                                                                                                             |
-| `springEasing(presetOrOptions)`           | Experimental | Return only the generated CSS easing string.                                                                                                                                                                    |
-| `springMotionToken(options)`              | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                    |
-| `springMotionTokenClassName(options)`     | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                      |
-| `springMotionTokenCss(options)`           | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                |
-| `flipMovedElements(firstRects, options?)` | Experimental | Play transform-only FLIP move animations for preserved keyed elements.                                                                                                                                          |
-| `autoLayout(container, options?)`         | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`. |
-| `waitForAnimations(element, options?)`    | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards.                                                                                                                         |
+| Export                                    | Stability    | Purpose                                                                                                                                                                                                                                |
+| ----------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring(presetOrOptions)`                 | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
+| `springEasing(presetOrOptions)`           | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
+| `springMotionToken(options)`              | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
+| `springMotionTokenClassName(options)`     | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
+| `springMotionTokenCss(options)`           | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
+| `flipMovedElements(firstRects, options?)` | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
+| `autoLayout(container, options?)`         | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
+| `waitForAnimations(element, options?)`    | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
 
 Motion token classes are intended for compiler or package-build CSS output. For
 example, primitives can share `--naos-presence-motion-*` variables through a
@@ -37,8 +44,10 @@ stable class without injecting inline `style` strings at render time.
 
 `autoLayout()` targets a deliberately small container and its direct children
 only. Layout moves are the primary use case: positions are snapshotted per
-mutation pass, running layout animations are canceled before each new pass,
-and reduced-motion users get the same DOM update without animation. Exit
+mutation pass relative to the container's scroll content (so scrolling the
+page or the container between mutations is not animated), running layout
+animations are canceled before each new pass, and reduced-motion users get the
+same DOM update without animation. Exit
 animations, resize tracking, and compiler-assisted integration are
 intentionally out of scope for this first iteration (#137 phase 2). Applying
 unrelated `transform` animations to the same element can conflict with the
@@ -151,9 +160,11 @@ optional hint.
 
 ## `@naos-ui/vite`
 
-`naos(options)` transforms accepted `.wc.tsx` modules and emits prerender
-metadata by default for static HTML workflows. Set `prerender: false` only for
-builds that never need Declarative Shadow DOM metadata.
+`naos(options)` transforms accepted `.wc.tsx` modules and emits a
+`naos-manifest.json` build artifact that lists compiled components and marks
+the ones that can be prerendered to Declarative Shadow DOM. It does not write
+HTML; call `renderDeclarativeShadowDom()` for that. Set `manifestFile: false`
+to skip the manifest, or `prerender: false` to skip the build-time DSD check.
 
 ## `@naos-ui/router`
 

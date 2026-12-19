@@ -12,9 +12,14 @@
   "bugs": "https://github.com/sebastian-software/naos-ui/issues",
   "exports": {
     ".": {
-      "types": "./dist/vite.d.mts",
-      "import": "./dist/vite.mjs",
-      "require": "./dist/vite.cjs"
+      "import": {
+        "types": "./dist/vite.d.mts",
+        "default": "./dist/vite.mjs"
+      },
+      "require": {
+        "types": "./dist/vite.d.cts",
+        "default": "./dist/vite.cjs"
+      }
     }
   },
   "main": "./dist/vite.cjs",

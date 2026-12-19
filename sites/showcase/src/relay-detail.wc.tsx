@@ -24,16 +24,18 @@ export function RelayDetail({ issueId = "", actionNotice = "" }: RelayDetailProp
   const commentDraft = state("")
   const notice = state(actionNotice)
   const errorText = state("")
+  const missing = state(false)
 
   const back = event("naos-relay-back")
 
   effect(() => {
     if (!issueId) return
     const resource = getRelayIssueResource(issueId)
-    return bindResource(resource, ({ data }) => {
+    return bindResource(resource, ({ data, status }) => {
       if (data) {
         issue.set(data)
       }
+      missing.set(status === "error" && !data)
     })
   })
 
@@ -53,7 +55,13 @@ export function RelayDetail({ issueId = "", actionNotice = "" }: RelayDetailProp
 
       <Show
         when={Boolean(issue())}
-        fallback={<div class="detail-card">Loading issue {issueId}…</div>}
+        fallback={
+          <Show when={missing()} fallback={<div class="detail-card">Loading issue {issueId}…</div>}>
+            <div class="detail-card" data-detail-missing role="alert">
+              Issue {issueId} was not found. Issues you create only exist in this browser tab.
+            </div>
+          </Show>
+        }
       >
         <div class="detail-grid">
           <article class="detail-card">

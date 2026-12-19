@@ -14,10 +14,10 @@ export function resolveNaosPackageContext(
   filename: string,
   packageJsonPath?: string,
 ): NaosPackageContext {
-  const resolvedPackagePath = packageJsonPath
-    ? resolve(packageJsonPath)
-    : findNearestPackageJson(resolve(filename))
-  if (!resolvedPackagePath) {
+  const resolvedPackage = packageJsonPath
+    ? readExplicitPackageJson(resolve(packageJsonPath))
+    : findNearestNamedPackageJson(resolve(filename))
+  if (!resolvedPackage) {
     throw packageDiagnostic(
       "NAOS_PACKAGE_FILE_NOT_FOUND",
       filename,
@@ -26,17 +26,7 @@ export function resolveNaosPackageContext(
     )
   }
 
-  let value: unknown
-  try {
-    value = JSON.parse(readFileSync(resolvedPackagePath, "utf8"))
-  } catch (error) {
-    throw packageDiagnostic(
-      "NAOS_PACKAGE_FILE_INVALID",
-      resolvedPackagePath,
-      `Naos could not read a valid package.json: ${error instanceof Error ? error.message : String(error)}.`,
-      "Fix the package JSON syntax and make sure the file is readable.",
-    )
-  }
+  const { path: resolvedPackagePath, value } = resolvedPackage
   if (!isRecord(value) || typeof value.name !== "string" || value.name.trim() === "") {
     throw packageDiagnostic(
       "NAOS_PACKAGE_NAME_INVALID",
@@ -99,15 +89,57 @@ export function normalizePackageName(packageName: string): string {
     .toLowerCase()
 }
 
-function findNearestPackageJson(filename: string): string | null {
+type PackageJsonFile = {
+  path: string
+  value: unknown
+}
+
+function readExplicitPackageJson(path: string): PackageJsonFile {
+  return { path, value: readPackageJson(path) }
+}
+
+/**
+ * Finds the nearest package.json that names a package. Manifests without a
+ * `name` field, such as a nested `{"type":"module"}` that only sets the module
+ * format of a subfolder, don't define a package identity and are skipped. When
+ * only name-less manifests exist, the nearest one is returned so the caller
+ * reports the missing name.
+ */
+function findNearestNamedPackageJson(filename: string): PackageJsonFile | null {
+  let nearestNameless: PackageJsonFile | null = null
   let directory = dirname(filename)
   while (true) {
     const candidate = resolve(directory, "package.json")
-    if (existsSync(candidate)) return candidate
+    if (existsSync(candidate)) {
+      const value = readPackageJson(candidate)
+      if (isRecord(value) && value.name === undefined) {
+        nearestNameless ??= { path: candidate, value }
+      } else {
+        return { path: candidate, value }
+      }
+    }
     const parent = dirname(directory)
-    if (parent === directory || directory === parse(directory).root) return null
+    if (parent === directory || directory === parse(directory).root) return nearestNameless
     directory = parent
   }
+}
+
+function readPackageJson(path: string): unknown {
+  try {
+    // Node and npm accept a package.json saved with a UTF-8 byte order mark.
+    return JSON.parse(stripByteOrderMark(readFileSync(path, "utf8")))
+  } catch (error) {
+    throw packageDiagnostic(
+      "NAOS_PACKAGE_FILE_INVALID",
+      path,
+      `Naos could not read a valid package.json: ${error instanceof Error ? error.message : String(error)}.`,
+      "Fix the package JSON syntax and make sure the file is readable.",
+    )
+  }
+}
+
+function stripByteOrderMark(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
 
 function isValidTagPrefix(prefix: string): boolean {

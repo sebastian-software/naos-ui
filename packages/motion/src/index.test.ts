@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import {
   autoLayout,
@@ -138,6 +138,17 @@ describe("@naos-ui/motion", () => {
     expect(calls).toEqual([true])
   })
 
+  it("does not wait on infinite animations", async () => {
+    const infinite = {
+      effect: { getComputedTiming: () => ({ endTime: Number.POSITIVE_INFINITY }) },
+      finished: new Promise(() => undefined),
+      playState: "running",
+    }
+    const element = { getAnimations: () => [infinite] } as unknown as Element
+
+    await expect(waitForAnimations(element, { timeout: false })).resolves.toBeUndefined()
+  })
+
   it("resolves pending animation waits when aborted", async () => {
     const controller = new AbortController()
     const element = {
@@ -200,6 +211,45 @@ describe("@naos-ui/motion", () => {
     expect(timing.easing).toMatch(/^linear\(0, /)
     expect(timing.easing.endsWith(", 1)")).toBe(true)
     expect(springEasing({ damping: 26, stiffness: 300 })).toMatch(/^linear\(/)
+  })
+
+  it("falls back to defaults for spring options that would break animate()", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    try {
+      const fallback = spring({})
+      for (const options of [
+        { mass: 0 },
+        { mass: Number.NaN },
+        { sampleCount: Number.NaN },
+        { maxDuration: -100 },
+        { stiffness: Number.POSITIVE_INFINITY },
+      ]) {
+        const timing = spring(options)
+        expect(timing).toEqual(fallback)
+        expect(timing.easing).not.toContain("NaN")
+        expect(timing.duration).toBeGreaterThan(0)
+      }
+      expect(spring("bouncy" as "smooth")).toEqual(spring("smooth"))
+      // Valid but too stiff for the fixed-step simulation: overflows to NaN.
+      expect(spring({ mass: 0.005 })).toEqual(fallback)
+      // Diverges to huge but finite values before it would reach NaN.
+      expect(spring({ mass: 0.01 })).toEqual(fallback)
+      // Real overshoot from a fast initial velocity is kept.
+      expect(spring({ damping: 10, initialVelocity: 20 })).not.toEqual(fallback)
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("invalid spring option mass: 0"))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown spring preset "bouncy"'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it("reuses preset spring timings without sharing the returned object", () => {
+    const first = spring("snappy")
+    first.duration = -1
+    const second = spring("snappy")
+
+    expect(second.duration).toBeGreaterThan(0)
+    expect(second).not.toBe(first)
   })
 
   it("generates deterministic spring motion token classes and CSS", () => {
@@ -305,6 +355,146 @@ describe("@naos-ui/motion", () => {
     ])
   })
 
+  it("reads every rect and transform before starting any FLIP animation", () => {
+    const originalGetComputedStyle = globalThis.getComputedStyle
+    const log: string[] = []
+    const createRow = (name: string, top: number) =>
+      ({
+        animate: () => {
+          log.push(`animate ${name}`)
+          return { cancel: () => undefined, playState: "running" }
+        },
+        getBoundingClientRect: () => {
+          log.push(`rect ${name}`)
+          return { left: 0, top }
+        },
+        name,
+      }) as unknown as Element
+
+    try {
+      globalThis.getComputedStyle = ((element: Element & { name: string }) => {
+        log.push(`style ${element.name}`)
+        return { transform: "none" }
+      }) as unknown as typeof getComputedStyle
+
+      const rows = [createRow("a", 0), createRow("b", 20), createRow("c", 40)]
+      const animations = flipMovedElements(
+        new Map([
+          [rows[0]!, { left: 0, top: 40 }],
+          [rows[1]!, { left: 0, top: 20 }],
+          [rows[2]!, { left: 0, top: 0 }],
+        ]),
+      )
+
+      expect(animations).toHaveLength(2)
+      expect(log).toEqual([
+        "rect a",
+        "rect b",
+        "rect c",
+        "style a",
+        "style c",
+        "animate a",
+        "animate c",
+      ])
+    } finally {
+      globalThis.getComputedStyle = originalGetComputedStyle
+    }
+  })
+
+  it("cancels a running FLIP animation before measuring the element again", () => {
+    const originalGetComputedStyle = globalThis.getComputedStyle
+    const log: string[] = []
+    let top = 0
+    let animationCount = 0
+    const element = {
+      animate: () => {
+        const id = ++animationCount
+        log.push(`animate ${id}`)
+        return {
+          cancel: () => log.push(`cancel ${id}`),
+          playState: "running",
+        }
+      },
+      getBoundingClientRect: () => {
+        log.push("rect")
+        return { left: 0, top }
+      },
+    } as unknown as Element
+
+    try {
+      globalThis.getComputedStyle = (() => {
+        log.push("style")
+        return { transform: "none" }
+      }) as unknown as typeof getComputedStyle
+
+      flipMovedElements(new Map([[element, { left: 0, top: 40 }]]))
+      top = 80
+      // Measured mid-flight: the visual position, including the running transform.
+      flipMovedElements(new Map([[element, { left: 0, top: 30 }]]))
+
+      expect(log).toEqual([
+        "rect",
+        "style",
+        "animate 1",
+        "rect",
+        "cancel 1",
+        "rect",
+        "style",
+        "animate 2",
+      ])
+    } finally {
+      globalThis.getComputedStyle = originalGetComputedStyle
+    }
+  })
+
+  it("leaves a running FLIP animation alone when the element did not move", () => {
+    const originalGetComputedStyle = globalThis.getComputedStyle
+    const log: string[] = []
+    let top = 0
+    const element = {
+      animate: () => {
+        log.push("animate")
+        return { cancel: () => log.push("cancel"), playState: "running" }
+      },
+      getBoundingClientRect: () => ({ left: 0, top }),
+    } as unknown as Element
+
+    try {
+      globalThis.getComputedStyle = (() => ({
+        transform: "none",
+      })) as unknown as typeof getComputedStyle
+
+      flipMovedElements(new Map([[element, { left: 0, top: 40 }]]))
+      // A text-only update mid-flight: the row is where its running animation put it.
+      top = 25
+      const animations = flipMovedElements(new Map([[element, { left: 0, top: 25 }]]))
+
+      expect(animations).toEqual([])
+      expect(log).toEqual(["animate"])
+    } finally {
+      globalThis.getComputedStyle = originalGetComputedStyle
+    }
+  })
+
+  it("does not cancel running animations for caller-measured last rects", () => {
+    const log: string[] = []
+    const element = {
+      animate: () => {
+        log.push("animate")
+        return { cancel: () => log.push("cancel"), playState: "running" }
+      },
+    } as unknown as Element
+
+    flipMovedElements(new Map([[element, { left: 0, top: 40 }]]), {
+      lastRects: new Map([[element, { left: 0, top: 0 }]]),
+    })
+    flipMovedElements(new Map([[element, { left: 0, top: 0 }]]), {
+      lastRects: new Map([[element, { left: 0, top: 80 }]]),
+    })
+
+    expect(log).toEqual(["animate", "animate"])
+  })
+
   it("skips FLIP when reduced motion is requested", () => {
     const element = {
       animate: () => {
@@ -344,6 +534,133 @@ describe("autoLayout", () => {
       expect(second.animations).toHaveLength(1)
       expect(first.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
       expect(second.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, 20px)")
+      dispose()
+    })
+  })
+
+  it("does not treat scrolling between mutations as movement", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      let containerTop = 100
+      const scrollable = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scrollable.getBoundingClientRect = () => ({ left: 0, top: containerTop })
+      scrollable.scrollTop = 0
+      const first = createChild(0, 100)
+      const second = createChild(0, 120)
+      container.children.push(first, second)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // The page scrolls 300px: the container and every child move up in the viewport.
+      containerTop = -200
+      first.moveTo(0, -200)
+      second.moveTo(0, -180)
+      // The container scrolls its own content by 50px as well.
+      scrollable.scrollTop = 50
+      first.moveTo(0, -250)
+      second.moveTo(0, -230)
+      // Then an item is inserted between them, so only the second row moves.
+      const added = createChild(0, -230)
+      second.moveTo(0, -210)
+      container.children.splice(1, 0, added)
+      observer.trigger([{ addedNodes: [added as unknown as Node] }])
+
+      expect(first.animations).toHaveLength(0)
+      expect(added.animations).toHaveLength(0)
+      expect(second.animations).toHaveLength(1)
+      expect(second.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
+      dispose()
+    })
+  })
+
+  it("scales the container's scroll offset when the container is transformed", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      // scale(2): 100 CSS px wide, 200 px on screen.
+      const scaled = container as unknown as {
+        getBoundingClientRect: () => { height: number; left: number; top: number; width: number }
+        offsetHeight: number
+        offsetWidth: number
+        scrollTop: number
+      }
+      scaled.getBoundingClientRect = () => ({ height: 200, left: 0, top: 0, width: 200 })
+      scaled.offsetHeight = 100
+      scaled.offsetWidth = 100
+      scaled.scrollTop = 0
+      const child = createChild(0, 40)
+      container.children.push(child)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // Scrolling 10 CSS px moves the child 20 px on screen.
+      scaled.scrollTop = 10
+      child.moveTo(0, 20)
+      observer.trigger([{}])
+
+      expect(child.animations).toHaveLength(0)
+      dispose()
+    })
+  })
+
+  it("does not animate a child that stayed put on screen while its container scrolled", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      scroller.scrollTop = 0
+      const stickyHeader = createChild(0, 0)
+      const row = createChild(0, 20)
+      container.children.push(stickyHeader, row)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // The container scrolls 300px: the row scrolls away, the sticky header stays pinned.
+      scroller.scrollTop = 300
+      row.moveTo(0, -280)
+      const added = createChild(0, -260)
+      container.children.push(added)
+      observer.trigger([{ addedNodes: [added as unknown as Node] }])
+
+      expect(stickyHeader.animations).toHaveLength(0)
+      expect(row.animations).toHaveLength(0)
+      dispose()
+    })
+  })
+
+  it("treats sub-pixel offset rounding as no scale", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      // 100.25 px tall, but offsetHeight rounds to 100.
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { height: number; left: number; top: number; width: number }
+        offsetHeight: number
+        offsetWidth: number
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ height: 100.25, left: 0, top: 0, width: 100 })
+      scroller.offsetHeight = 100
+      scroller.offsetWidth = 100
+      scroller.scrollTop = 0
+      const child = createChild(0, 0)
+      container.children.push(child)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      scroller.scrollTop = 1000
+      child.moveTo(0, -1000)
+      observer.trigger([{}])
+
+      expect(child.animations).toHaveLength(0)
       dispose()
     })
   })

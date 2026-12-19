@@ -1,7 +1,11 @@
 import { effect, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
 import "@ui-sdk/web/popover"
 import type { PopoverEvents, UiPopoverElement } from "@ui-sdk/web/popover"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import {
+  getNaosOverlayStateAttributes,
+  shouldRestoreFocusAfterOutsidePress,
+} from "./internal/behavior/overlay.js"
 import {
   createNaosPresenceSnapshot,
   getNaosPresenceAttributes,
@@ -35,8 +39,30 @@ export function NaosPopover({
   const expanded = state(open)
   const presence = state(createNaosPresenceSnapshot(open))
   const changed = event<{ open: boolean }>("naos-open-change")
+  // Set while a naos-open-change is reported. A listener's `.open` write lands
+  // before the open or close has settled, so it's applied once it has.
+  const reporting = state(false)
 
   onConnected(() => {
+    // `.open` follows the popover and opens or closes it on later writes (#301).
+    const apply = (nextOpen: boolean) => {
+      const control = host().root.querySelector<UiPopoverElement>("ui-popover")
+      if (control) control.open = nextOpen
+    }
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set(next) {
+        const nextOpen = Boolean(next)
+        if (nextOpen === expanded()) return
+        expanded.set(nextOpen)
+        if (reporting()) {
+          queueMicrotask(() => {
+            // The latest write wins.
+            if (expanded() === nextOpen) apply(nextOpen)
+          })
+        } else apply(nextOpen)
+      },
+    })
     const control = host().root.querySelector<UiPopoverElement>("ui-popover")
     if (control) control.open = expanded()
   })
@@ -74,20 +100,30 @@ export function NaosPopover({
         const nextOpen = detail.value
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)
-        changed.emit({ open: nextOpen })
+        reporting.set(true)
+        try {
+          changed.emit({ open: nextOpen })
+        } finally {
+          reporting.set(false)
+        }
         if (!nextOpen && (detail.reason === "outside-press" || detail.reason === "escape-key")) {
+          // After an outside press, only take focus back when nothing else
+          // took it: a field the user clicked keeps its focus (#298).
+          const outside = detail.reason === "outside-press"
           setTimeout(
-            (trigger: Element | null, control: UiPopoverElement | null) => {
+            (element: HTMLElement, trigger: Element | null, control: UiPopoverElement | null) => {
               if (
                 trigger instanceof HTMLElement &&
                 trigger.isConnected &&
                 control &&
-                !control.open
+                !control.open &&
+                (!outside || shouldRestoreFocusAfterOutsidePress(element))
               ) {
                 trigger.focus()
               }
             },
             0,
+            host().element,
             host().root.querySelector("[part~=trigger]"),
             host().root.querySelector<UiPopoverElement>("ui-popover"),
           )

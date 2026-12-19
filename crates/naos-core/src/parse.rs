@@ -1,10 +1,12 @@
 use crate::ast::{
     AstComponentSemantics, AstFunctionComponent, AstModuleFacts, SourceSpan, analyze_module,
 };
+use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
-    DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
-    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_FUNCTION_PROPS, DIAGNOSTIC_HINT_PROP_TYPES,
+    DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
+    DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS, DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+    DIAGNOSTIC_HINT_FUNCTION_PROPS, DIAGNOSTIC_HINT_PROP_NAME_CONFLICT, DIAGNOSTIC_HINT_PROP_TYPES,
     unsupported, unsupported_with_code,
 };
 use crate::model::{
@@ -502,6 +504,8 @@ fn parse_function_prop(
         ));
     }
 
+    check_html_element_member(prop_name_source, kind)?;
+
     Ok(PropDefinition {
         local_name: local_name.to_owned(),
         prop_name: prop_name_source.to_owned(),
@@ -514,6 +518,42 @@ fn parse_function_prop(
         },
         access: PropAccess::Value,
     })
+}
+
+/// The generated element class exposes each prop as a property, so a prop
+/// named like an `HTMLElement` member replaces that member. Only kinds the
+/// member's DOM type already accepts keep the element a valid `HTMLElement`.
+fn check_html_element_member(prop_name: &str, kind: PropKind) -> CompilerResult<()> {
+    let Some(accepted) = html_element_member_kinds(prop_name) else {
+        return Ok(());
+    };
+    let kind_bit = match kind {
+        PropKind::Boolean => dom_members::BOOLEAN,
+        PropKind::Number => dom_members::NUMBER,
+        PropKind::String => dom_members::STRING,
+        PropKind::Rich => dom_members::NONE,
+    };
+    if kind_bit != dom_members::NONE && accepted & kind_bit != 0 {
+        return Ok(());
+    }
+    let message = if accepted == dom_members::NONE {
+        format!(
+            "Prop `{prop_name}` would replace HTMLElement's own `{prop_name}` member, which a custom element must keep."
+        )
+    } else {
+        let typed_as = match kind {
+            PropKind::Rich => "a non-primitive type".to_owned(),
+            _ => format!("type {}", kind_label(kind)),
+        };
+        format!(
+            "Prop `{prop_name}` has {typed_as}, but HTMLElement's own `{prop_name}` property doesn't accept that type."
+        )
+    };
+    Err(unsupported_with_code(
+        DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+        message,
+        DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
+    ))
 }
 
 fn kind_label(kind: PropKind) -> &'static str {

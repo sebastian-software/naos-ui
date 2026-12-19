@@ -11,7 +11,9 @@ emits the helpers required by a component.
 ## Entry points
 
 - `@naos-ui/runtime` is the public, small platform-helper entry point. It
-  exports `createNaosEvent` and `scheduleNaosUpdate`.
+  exports `createNaosEvent` and `scheduleNaosUpdate`, plus
+  `configureTemplateHtmlPolicy` and `verifyTemplateHtml` for applications that
+  enforce Trusted Types (see `@naos-ui/compiler`).
 - `@naos-ui/runtime/internal` is the compiler-facing kernel contract. It
   exports individually tree-shakeable functions such as `createKernel`,
   `connect`, `listen`, `runEffect`, `reconcileKeyedNodes`, `clx`,

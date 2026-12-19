@@ -1,14 +1,20 @@
-import { readFile } from "node:fs/promises"
+import { readFile, writeFile } from "node:fs/promises"
 import { dirname, isAbsolute, resolve } from "node:path"
 
 import {
   formatNaosCodeFrame,
   isNaosCompilerError,
+  renderNaosElementDeclaration,
   transformComponent,
   type DomBackend,
   type NaosDiagnostic,
 } from "@naos-ui/compiler"
-import { createUnplugin, type UnpluginFactory, type UnpluginInstance } from "unplugin"
+import {
+  createUnplugin,
+  type UnpluginBuildContext,
+  type UnpluginFactory,
+  type UnpluginInstance,
+} from "unplugin"
 
 export type NaosUnpluginOptions = {
   /** DOM backend forwarded to each component transform. Defaults to `imperative`. */
@@ -17,9 +23,40 @@ export type NaosUnpluginOptions = {
   readonly include?: RegExp
   /** Files never transformed. Defaults to `node_modules`. */
   readonly exclude?: RegExp
+  /**
+   * Whether components are built in development mode, which decides if a
+   * hydration mismatch throws (development) or falls back to a client
+   * render (production), and if `inspect()` logs.
+   *
+   * Defaults to the bundler's own mode: webpack/Rspack `mode` (production
+   * when unset), esbuild's `process.env.NODE_ENV` define or minification
+   * (as esbuild itself decides it), and otherwise
+   * `process.env.NODE_ENV !== "production"`. Under Vite the generated code
+   * keeps reading `import.meta.env.DEV` unless this is set.
+   */
+  readonly dev?: boolean
+  /**
+   * Write a `<component>.wc.tsx.d.ts` declaration next to each component:
+   * the element class with typed properties and events, and its
+   * `HTMLElementTagNameMap` entry. Defaults to `false`.
+   */
+  readonly dts?: boolean
 }
 
 const INLINE_CSS_QUERY = ".css?inline"
+const PLUGIN_NAME = "naos:unplugin"
+
+/** The CSS file as a JS module exporting its text; `null` if there is no such file. */
+async function readInlineCssModule(path: string): Promise<string | null> {
+  try {
+    return `export default ${JSON.stringify(await readFile(path, "utf8"))};\n`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null
+    }
+    throw error
+  }
+}
 
 export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefined> = (
   options = {},
@@ -30,31 +67,82 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   // Vite understands `?inline` CSS imports natively; every other bundler gets
   // them resolved and loaded by this plugin.
   const handleInlineCss = meta.framework !== "vite"
+  // Read per transform from the build that runs it, so one plugin instance
+  // can serve several builds with different modes.
+  function resolveDev(context: UnpluginBuildContext): boolean | undefined {
+    if (options.dev !== undefined) {
+      return options.dev
+    }
+    const bundlerDev = nativeBuildDev(context)
+    if (bundlerDev !== undefined) {
+      return bundlerDev
+    }
+    // Vite defines `import.meta.env.DEV`, which the generated code reads.
+    if (meta.framework === "vite") {
+      return undefined
+    }
+    return process.env.NODE_ENV !== "production"
+  }
 
   return {
-    name: "naos:unplugin",
+    name: PLUGIN_NAME,
     enforce: "pre",
-    resolveId(id, importer) {
+    async resolveId(id, importer) {
       if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
         return null
       }
       if (isAbsolute(id) || !importer) {
         return id
       }
-      return resolve(dirname(stripQuery(importer)), id)
+      if (id.startsWith("./") || id.startsWith("../")) {
+        return resolve(dirname(stripQuery(importer)), id)
+      }
+      // Package specifiers and aliases go through the bundler's own resolver.
+      const resolved = await resolveWithBundler(this, stripQuery(id), stripQuery(importer))
+      return resolved === null ? null : `${resolved}${id.slice(stripQuery(id).length)}`
+    },
+    esbuild: {
+      // unplugin's load hook runs for every esbuild namespace and doesn't see
+      // which one, so esbuild gets namespaced loaders instead: the ids this
+      // plugin resolved, and files esbuild resolved with an `?inline` suffix.
+      // Paths in any other plugin's namespace stay with that plugin.
+      setup(build) {
+        build.onLoad({ filter: /\.css\?inline$/, namespace: PLUGIN_NAME }, async (args) => {
+          const contents = await readInlineCssModule(stripQuery(args.path))
+          return contents === null ? undefined : { contents, loader: "js" }
+        })
+        // Other resolvers may keep `?inline` in the path or split it into the
+        // suffix; both count.
+        build.onLoad({ filter: /\.css(\?inline)?$/, namespace: "file" }, async (args) => {
+          if (!args.path.endsWith(INLINE_CSS_QUERY) && args.suffix !== "?inline") return undefined
+          const contents = await readInlineCssModule(stripQuery(args.path))
+          return contents === null ? undefined : { contents, loader: "js" }
+        })
+      },
     },
     async load(id) {
-      if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
+      // Only real files: virtual ids (Rollup's `\0` prefix) belong to the
+      // plugin that made them. esbuild loads through the hooks above.
+      if (
+        !handleInlineCss ||
+        meta.framework === "esbuild" ||
+        !id.endsWith(INLINE_CSS_QUERY) ||
+        !isAbsolute(id)
+      ) {
         return null
       }
-      const css = await readFile(stripQuery(id), "utf8")
-      return { code: `export default ${JSON.stringify(css)};\n`, map: null }
+      const code = await readInlineCssModule(stripQuery(id))
+      return code === null ? null : { code, map: null }
     },
-    transform(code, id) {
+    // Filtering here rather than in transform() matters for esbuild, where a
+    // transform-only plugin otherwise claims the load and keeps later loaders
+    // (for example a ?raw loader) from running.
+    transformInclude(id) {
       const filename = stripQuery(id)
-      if (!include.test(filename) || exclude.test(filename)) {
-        return null
-      }
+      return include.test(filename) && !exclude.test(filename) && !hasAssetQuery(id)
+    },
+    async transform(code, id) {
+      const filename = stripQuery(id)
 
       try {
         const result = transformComponent({
@@ -65,7 +153,15 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
         if (!result.hasChanged) {
           return null
         }
-        return { code: result.code, map: result.map ?? null }
+        if (options.dts) {
+          await writeIfChanged(
+            `${filename}.d.ts`,
+            `${DECLARATION_HEADER}${renderNaosElementDeclaration(result)}`,
+          )
+        }
+        const dev = resolveDev(this)
+        const output = dev === undefined ? result.code : setDevelopmentMode(result.code, dev)
+        return { code: output, map: result.map ?? null }
       } catch (error) {
         if (isNaosCompilerError(error)) {
           const loc = error.diagnostics[0]?.loc
@@ -80,9 +176,136 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   }
 }
 
+/**
+ * The generated `#isDevelopment()` check. It reads `import.meta.env.DEV`,
+ * which only Vite defines, and falls back to development everywhere else.
+ * Replacing it with a constant keeps production bundles in production mode.
+ * Only the expression changes, so line numbers in the source map hold.
+ */
+const DEVELOPMENT_CHECK = /(#isDevelopment\(\) \{\s*return )import\.meta\.env\?\.DEV \?\? true;/
+
+function setDevelopmentMode(code: string, dev: boolean): string {
+  return code.replace(DEVELOPMENT_CHECK, `$1${dev};`)
+}
+
+function nativeBuildDev(context: UnpluginBuildContext): boolean | undefined {
+  const native = context.getNativeBuildContext?.()
+  if (native?.framework === "esbuild") {
+    return esbuildDev(native.build.initialOptions)
+  }
+  if (native?.framework === "webpack" || native?.framework === "rspack") {
+    return modeDev(native.compiler.options.mode)
+  }
+  return undefined
+}
+
+/** webpack and Rspack build for production when `mode` is not set. */
+function modeDev(mode: string | undefined): boolean | undefined {
+  if (mode === undefined || mode === "production") {
+    return false
+  }
+  // `none` leaves NODE_ENV alone, so the environment decides.
+  return mode === "development" ? true : undefined
+}
+
+/**
+ * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
+ * esbuild defines it for the browser platform as `production` when all
+ * minification is on and `development` when it is not.
+ */
+function esbuildDev(options: {
+  define?: Record<string, string>
+  minify?: boolean
+  minifyIdentifiers?: boolean
+  minifySyntax?: boolean
+  minifyWhitespace?: boolean
+  platform?: string
+}): boolean | undefined {
+  const nodeEnv = options.define?.["process.env.NODE_ENV"]
+  if (nodeEnv !== undefined) {
+    const literal = /^\s*(["'`])(.*)\1\s*$/.exec(nodeEnv)
+    return literal ? literal[2] !== "production" : undefined
+  }
+  // esbuild only defines NODE_ENV for the browser platform.
+  if (options.platform === "node" || options.platform === "neutral") {
+    return undefined
+  }
+  const minified =
+    options.minify ||
+    (options.minifyIdentifiers && options.minifySyntax && options.minifyWhitespace)
+  return !minified
+}
+
+type RollupResolveContext = {
+  resolve(
+    source: string,
+    importer: string,
+    options: { skipSelf: boolean },
+  ): Promise<{ id: string; external?: unknown } | null>
+}
+
+async function resolveWithBundler(
+  context: UnpluginBuildContext,
+  specifier: string,
+  importer: string,
+): Promise<string | null> {
+  const native = context.getNativeBuildContext?.()
+  if (native?.framework === "esbuild") {
+    const result = await native.build.resolve(specifier, {
+      importer,
+      kind: "import-statement",
+      // The importing component is a file; resolvers often filter on it.
+      namespace: "file",
+      resolveDir: dirname(importer),
+    })
+    // A plugin namespace means the CSS isn't a file this plugin can read.
+    if (result.errors.length > 0 || result.external || result.namespace !== "file") {
+      return null
+    }
+    return result.path
+  }
+  // Rollup and Rolldown call hooks with their own plugin context.
+  const rollupContext = context as Partial<RollupResolveContext>
+  if (typeof rollupContext.resolve === "function") {
+    const result = await rollupContext.resolve(specifier, importer, { skipSelf: true })
+    return result && !result.external ? stripQuery(result.id) : null
+  }
+  // webpack and Rspack resolve the original request, query included.
+  return null
+}
+
+const DECLARATION_HEADER =
+  "// Generated by @naos-ui/unplugin from the component next to this file. Do not edit.\n"
+
+async function writeIfChanged(path: string, content: string): Promise<void> {
+  const current = await readFile(path, "utf8").catch(() => null)
+  if (current !== content) {
+    await writeFile(path, content)
+  }
+}
+
 function stripQuery(id: string): string {
   const queryIndex = id.indexOf("?")
   return queryIndex === -1 ? id : id.slice(0, queryIndex)
+}
+
+/**
+ * Bundler queries that load a module as something other than its JavaScript,
+ * such as `?raw` text or a `?url` asset. Such modules are not component
+ * source, even when the file itself is a component.
+ */
+const ASSET_QUERY_FLAGS = new Set(["inline", "raw", "sharedworker", "url", "worker"])
+
+/** Matches bare flags only (`?raw`, `&url`), as Vite does; `?url=x` is not one. */
+function hasAssetQuery(id: string): boolean {
+  const queryIndex = id.indexOf("?")
+  if (queryIndex === -1) {
+    return false
+  }
+  return id
+    .slice(queryIndex + 1)
+    .split("&")
+    .some((part) => ASSET_QUERY_FLAGS.has(part))
 }
 
 function formatDiagnostics(diagnostics: readonly NaosDiagnostic[], filename: string): string {

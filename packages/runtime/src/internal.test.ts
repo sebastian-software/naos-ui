@@ -29,6 +29,7 @@ import {
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
+  resetSpreadWarningsForTesting,
   resolveTemplateHoles,
   runEffect,
   setAttr,
@@ -60,6 +61,10 @@ class FakeElement extends EventTarget {
     return this.attributes.get(name) ?? null
   }
 
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name)
+  }
+
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value)
   }
@@ -85,6 +90,52 @@ class FakeStyle {
 
 class FakeStyledElement extends FakeElement {
   style = new FakeStyle()
+}
+
+/** Reflects `title` and `href` like real elements; `value` and `checked` are live state. */
+class FakeFormElement extends FakeStyledElement {
+  override localName = "input"
+  value = ""
+  checked = false
+  innerHTML = ""
+
+  get title(): string {
+    return this.getAttribute("title") ?? ""
+  }
+
+  set title(value: string) {
+    this.setAttribute("title", String(value))
+  }
+
+  get href(): string {
+    return this.getAttribute("href") ?? ""
+  }
+
+  set href(value: string) {
+    this.setAttribute("href", String(value))
+  }
+}
+
+/** Reflects `value` like `<option>` and checkbox inputs do. */
+class FakeOptionElement extends FakeStyledElement {
+  override localName = "option"
+
+  get value(): string {
+    return this.getAttribute("value") ?? "Label"
+  }
+
+  set value(value: string) {
+    this.setAttribute("value", String(value))
+  }
+}
+
+function spreadCache() {
+  return {
+    names: new Set<string>(),
+    listeners: new Map<string, EventListener>(),
+    raw: false,
+    styles: new Set<string>(),
+  }
 }
 
 class FakeTemplateNode {
@@ -245,8 +296,199 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(4)
     expect(instance.getAttribute("count")).toBe("4")
 
+    instance.setAttribute("count", "6")
     attrChanged(instanceKernel, "count", "4", "6")
     expect(instanceKernel.props.count).toBe(6)
+
+    // A reaction queued before the attribute changed again is ignored.
+    attrChanged(instanceKernel, "count", "6", "9")
+    expect(instanceKernel.props.count).toBe(6)
+  })
+
+  it("adopts props assigned before the element upgraded on its first connect", () => {
+    class LazyElement extends FakeElement {}
+    const seen: unknown[] = []
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0, text: "" },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        label: { source: "text", coerce: (value) => String(value) },
+      },
+      initState: (owner) => seen.push(owner.props.count),
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    // Before the upgrade the writes land as own data properties.
+    Object.defineProperty(element, "count", {
+      value: "3",
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+    Object.defineProperty(element, "label", {
+      value: 7,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    // The upgrade's reaction for an older markup attribute does not win.
+    attrChanged(instanceKernel, "count", null, "1")
+    connect(instanceKernel)
+    expect(seen).toEqual([3])
+    expect(Object.keys(element)).not.toContain("count")
+    expect(Object.keys(element)).not.toContain("label")
+    expect(instanceKernel.props).toEqual({ count: 3, text: "7" })
+    expect(element.getAttribute("count")).toBe("3")
+
+    element.count = 5
+    element.label = "late"
+    expect(instanceKernel.props).toEqual({ count: 5, text: "late" })
+    expect(element.count).toBe(5)
+    expect(element.label).toBe("late")
+  })
+
+  it("leaves the attribute of an adopted prop whose own property the component installed", () => {
+    class LazyElement extends FakeElement {}
+    let live: unknown
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { checked: false },
+      props: {
+        checked: { attribute: "checked", coerce: (value) => Boolean(value), reflect: true },
+      },
+      // As a checkbox does: the property is live state, the attribute the default.
+      connected: (owner) => {
+        live = owner.props.checked
+        Object.defineProperty(owner.element, "checked", {
+          configurable: true,
+          get: () => live,
+          set: (value) => {
+            live = value
+          },
+        })
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("checked", "")
+    Object.defineProperty(element, "checked", {
+      value: false,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+
+    connect(createKernel(element as unknown as HTMLElement, spec))
+    expect(live).toBe(false)
+    expect(element.getAttribute("checked")).toBe("")
+  })
+
+  it("adopts only pre-upgrade data properties, not accessors a subclass installed", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0, checked: false },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        checked: { attribute: "checked", coerce: (value) => Boolean(value), reflect: true },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    // A subclass constructor installs accessors after `super()`.
+    Object.defineProperty(element, "count", { configurable: true, get: () => 5 })
+    Object.defineProperty(element, "checked", { configurable: false, get: () => true })
+
+    expect(() => connect(instanceKernel)).not.toThrow()
+    expect(element.count).toBe(5)
+    expect(element.checked).toBe(true)
+    expect(instanceKernel.props).toEqual({ count: 0, checked: false })
+    expect(element.getAttribute("count")).toBeNull()
+  })
+
+  it("does not adopt or reflect during a constructor-time prepareShadow()", () => {
+    class Root {}
+    vi.stubGlobal("ShadowRoot", Root)
+    try {
+      class LazyElement extends FakeElement {}
+      const spec: Parameters<typeof createKernel>[1] = {
+        defaults: { count: 0 },
+        props: {
+          count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+        },
+        usesDeclarativeRoot: false,
+      }
+      defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+      const element = new LazyElement() as unknown as HTMLElement & { [K]: Kernel } & FakeElement
+      Object.assign(element, { shadowRoot: new Root() })
+      element.setAttribute("count", "1")
+      Object.defineProperty(element, "count", {
+        value: "7",
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      })
+      const instanceKernel = createKernel(element, spec)
+      element[K] = instanceKernel
+
+      // Construction must not add attributes (createElement() rejects it), and
+      // a component's onConnected() may still take ownership of the property.
+      prepareShadow(element)
+      expect(element.getAttribute("count")).toBe("1")
+      expect(Object.hasOwn(element, "count")).toBe(true)
+      attrChanged(instanceKernel, "count", null, "1")
+      connect(instanceKernel)
+      expect(Object.hasOwn(element, "count")).toBe(false)
+      expect(instanceKernel.props.count).toBe(7)
+      expect(element.getAttribute("count")).toBe("7")
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("does not reflect an adopted prop over a newer attribute change", () => {
+    class LazyElement extends FakeElement {}
+    let move = true
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { count: 0 },
+      props: {
+        count: { attribute: "count", coerce: (value) => Number(value), reflect: true },
+      },
+      attrs: { count: { prop: "count", parse: (value) => Number(value ?? 0) } },
+      // A child removes the host during its first mount.
+      mount: (owner) => {
+        if (!move) return
+        move = false
+        disconnect(owner)
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("count", "1")
+    Object.defineProperty(element, "count", {
+      value: 3,
+      writable: true,
+      configurable: true,
+      enumerable: true,
+    })
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    connect(instanceKernel)
+    expect(instanceKernel.props.count).toBe(3)
+
+    // Removed while detached: the attribute is newer than the adopted value.
+    element.removeAttribute("count")
+    attrChanged(instanceKernel, "count", "1", null)
+    expect(instanceKernel.props.count).toBe(0)
+    connect(instanceKernel)
+    expect(element.getAttribute("count")).toBeNull()
+    expect(instanceKernel.props.count).toBe(0)
   })
 
   it("uses the compiler-provided declarative-root marker for mount selection", () => {
@@ -599,7 +841,10 @@ describe("shared runtime kernel", () => {
     flushSync(instanceKernel)
     disconnect(instanceKernel)
     expect(update).toHaveBeenCalledTimes(2)
-    expect(instanceKernel.lifecycleAbort).toBeNull()
+    // A disconnect without a requested signal shares one pre-aborted controller.
+    const disconnectedAbort = instanceKernel.lifecycleAbort
+    expect(disconnectedAbort?.signal.aborted).toBe(true)
+    expect(kernel().lifecycleAbort).toBeNull()
     expect(instanceKernel.updateAbort).toBeNull()
 
     connect(instanceKernel)
@@ -617,9 +862,34 @@ describe("shared runtime kernel", () => {
     disconnect(instanceKernel)
     expect(firstSignal.aborted).toBe(true)
     expect((firstSignal.reason as DOMException).name).toBe("AbortError")
+    // Read while disconnected, the signal is already aborted.
+    expect(api().signal).toBe(firstSignal)
+
+    connect(instanceKernel)
     const nextSignal = api().signal
     expect(nextSignal).not.toBe(firstSignal)
     expect(nextSignal.aborted).toBe(false)
+  })
+
+  it("returns an aborted host signal while disconnected and a live one after reconnecting", () => {
+    const first = kernel()
+    const second = kernel()
+    connect(first)
+    connect(second)
+    disconnect(first)
+    disconnect(second)
+
+    const signal = hostApi(first)().signal
+    expect(signal.aborted).toBe(true)
+    expect((signal.reason as DOMException).name).toBe("AbortError")
+    expect(hostApi(second)().signal).toBe(signal)
+
+    connect(first)
+    const live = hostApi(first)().signal
+    expect(live.aborted).toBe(false)
+    expect(hostApi(second)().signal.aborted).toBe(true)
+    disconnect(first)
+    expect(live.aborted).toBe(true)
   })
 
   it("resolves pending host updates with an aborted signal on disconnect", async () => {
@@ -644,25 +914,132 @@ describe("shared runtime kernel", () => {
 
     disconnect(instanceKernel)
     expect(observed).toEqual([true])
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(true)
+    connect(instanceKernel)
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
-  it("derives the host id on first connection unless the compiler proved it unread", () => {
-    const withId = kernel()
-    connect(withId)
-    expect(withId.hostId).toBe("x-kernel-1")
-    expect(hostApi(withId)().id).toBe("x-kernel-1")
-
+  it("derives the host id lazily on its first read", () => {
     const element = new FakeElement()
-    element.getRootNode = () => {
+    const getRootNode = vi.spyOn(element, "getRootNode")
+    const lazy = createKernel(element as unknown as HTMLElement, { shadow: false })
+    const host = hostApi(lazy)
+
+    // Before the first connection only the id attribute is known.
+    expect(host().id).toBe("")
+    connect(lazy)
+    // Connecting and reading other host fields never scan the root.
+    void host().signal
+    void host().element
+    expect(getRootNode).not.toHaveBeenCalled()
+    expect(lazy.hostId).toBe("")
+
+    expect(host().id).toBe("x-kernel-1")
+    expect(host().id).toBe("x-kernel-1")
+    expect(getRootNode).toHaveBeenCalledOnce()
+
+    // A detached host has no root order to read; the id stays open until the
+    // host is connected again.
+    disconnect(lazy)
+    const detached = createKernel(new FakeElement() as unknown as HTMLElement, { shadow: false })
+    connect(detached)
+    disconnect(detached)
+    expect(hostApi(detached)().id).toBe("")
+    expect(detached.hostId).toBe("")
+    connect(detached)
+    expect(hostApi(detached)().id).toBe("x-kernel-1")
+
+    const named = new FakeElement()
+    named.id = "own"
+    const withAttribute = createKernel(named as unknown as HTMLElement, { shadow: false })
+    expect(hostApi(withAttribute)().id).toBe("own")
+
+    const unread = new FakeElement()
+    unread.getRootNode = () => {
       throw new Error("the root-local order must not be read")
     }
-    const withoutId = createKernel(element as unknown as HTMLElement, {
+    const withoutId = createKernel(unread as unknown as HTMLElement, {
       shadow: false,
       hostId: false,
     })
     connect(withoutId)
     expect(withoutId.hostId).toBe("")
+  })
+
+  it("connects many hosts in one root without an order scan per host", () => {
+    const hosts = Array.from({ length: 50 }, () => new FakeElement())
+    let scans = 0
+    for (const host of hosts) {
+      host.getRootNode = () => {
+        scans += 1
+        return { querySelectorAll: () => hosts } as unknown as Node
+      }
+    }
+    const kernels = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of kernels) connect(instance)
+    expect(scans).toBe(0)
+    expect(hostApi(kernels[2]!)().id).toBe("x-kernel-3")
+    expect(scans).toBe(1)
+  })
+
+  it("never hands out an order-derived id that another host in the root holds", () => {
+    const hosts = Array.from({ length: 3 }, () => new FakeElement())
+    let present = [...hosts]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const [first, second, third] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    for (const instance of [first!, second!, third!]) connect(instance)
+
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+    // The first host leaves, so the third now sits at position 2.
+    present = present.filter((host) => host !== hosts[0])
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(first!)
+    expect(hostApi(third!)().id).toBe("x-kernel-3")
+    expect(hostApi(second!)().id).toBe("x-kernel-2")
+  })
+
+  it("skips an order-derived id that an element in the root carries as its id", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    const named = new FakeElement()
+    named.id = "x-kernel-2"
+    const root = {
+      querySelectorAll: () => [named, ...hosts],
+      getElementById: (id: string) => (id === named.id ? named : null),
+    } as unknown as Node
+    for (const host of hosts) host.getRootNode = () => root
+    const instance = createKernel(hosts[0] as unknown as HTMLElement, { shadow: false })
+    connect(instance)
+    expect(hostApi(instance)().id).toBe("x-kernel-3")
+  })
+
+  it("keeps a detached host's id reserved for when it reconnects", () => {
+    const hosts = Array.from({ length: 2 }, () => new FakeElement())
+    let present: FakeElement[] = [hosts[0]!]
+    const root = { querySelectorAll: () => present } as unknown as Node
+    const [leaving, arriving] = hosts.map((host) =>
+      createKernel(host as unknown as HTMLElement, { shadow: false }),
+    )
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+
+    // The first host is detached; another takes its position meanwhile.
+    present = [hosts[1]!]
+    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
+    disconnect(leaving!)
+    hosts[1]!.getRootNode = () => root
+    connect(arriving!)
+    expect(hostApi(arriving!)().id).toBe("x-kernel-2")
+
+    present = [hosts[0]!, hosts[1]!]
+    hosts[0]!.getRootNode = () => root
+    connect(leaving!)
+    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
   })
 
   it("shares the element's prop and state records with the kernel", () => {
@@ -719,6 +1096,8 @@ describe("shared runtime kernel", () => {
 
     disconnect(instanceKernel)
     expect(observed).toEqual([true])
+    expect(host().signal.aborted).toBe(true)
+    connect(instanceKernel)
     expect(host().signal.aborted).toBe(false)
   })
 
@@ -776,6 +1155,7 @@ describe("shared runtime kernel", () => {
 
   it("runs dependency-gated effects and replaces their cleanup", () => {
     const instanceKernel = kernel()
+    connect(instanceKernel)
     const calls: string[] = []
 
     runEffect(instanceKernel, 0, new Set(["count"]), ["count"], () => {
@@ -793,6 +1173,423 @@ describe("shared runtime kernel", () => {
     expect(calls).toEqual(["first", "cleanup-first", "second"])
     disconnect(instanceKernel)
     expect(calls).toEqual(["first", "cleanup-first", "second", "cleanup-second"])
+  })
+
+  it("isolates a throwing effect from the effects after it", () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      const calls: string[] = []
+      let fail = false
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            if (fail) throw new Error("boom")
+            calls.push("A")
+          })
+          runEffect(owner, 1, dirty, ["other"], () => {
+            calls.push("B")
+            return () => calls.push("cleanup B")
+          })
+        },
+      })
+      connect(instanceKernel)
+      expect(calls).toEqual(["A", "B"])
+
+      fail = true
+      markDirty(instanceKernel, "n")
+      flushSync(instanceKernel)
+      expect(reporter).toHaveBeenCalledOnce()
+      // An effect error does not force the next pass into a full update.
+      expect(instanceKernel.needsFullUpdate).toBe(false)
+
+      markDirty(instanceKernel, "other")
+      flushSync(instanceKernel)
+      expect(calls).toEqual(["A", "B", "cleanup B", "B"])
+      expect(reporter).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("skips effects after a mid-pass disconnect and cleans up the disconnecting effect", () => {
+    const calls: string[] = []
+    let remove = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push("A")
+          if (remove) disconnect(owner)
+          return () => calls.push("cleanup A")
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push("B")
+          return () => calls.push("cleanup B")
+        })
+      },
+    })
+    connect(instanceKernel)
+    expect(calls).toEqual(["A", "B"])
+
+    calls.length = 0
+    remove = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    expect(calls).toEqual(["cleanup A", "A", "cleanup B", "cleanup A"])
+    expect(instanceKernel.effectCleanups?.every((cleanup) => cleanup === undefined)).toBe(true)
+  })
+
+  it("does not rerun an effect whose previous cleanup disconnected the host", () => {
+    const calls: string[] = []
+    let remove = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push("run")
+          return () => {
+            calls.push("cleanup")
+            if (remove) disconnect(owner)
+          }
+        })
+      },
+    })
+    connect(instanceKernel)
+    remove = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    expect(calls).toEqual(["run", "cleanup"])
+    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+  })
+
+  it("keeps the newer cleanup when an effect reconnects its host", () => {
+    const calls: string[] = []
+    let runs = 0
+    let move = false
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          const run = ++runs
+          calls.push("run " + run)
+          if (move) {
+            move = false
+            disconnect(owner)
+            connect(owner)
+          }
+          return () => calls.push("cleanup " + run)
+        })
+      },
+    })
+    connect(instanceKernel)
+    move = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    disconnect(instanceKernel)
+    // Every run is cleaned up exactly once; the stale outer run right away.
+    expect(calls).toEqual(["run 1", "cleanup 1", "run 2", "run 3", "cleanup 2", "cleanup 3"])
+  })
+
+  it("stops a stale effect pass after an effect reconnects its host", () => {
+    const calls: string[] = []
+    let move = false
+    let pass = 0
+    const instanceKernel = kernel({
+      effects: (owner, dirty) => {
+        const current = ++pass
+        runEffect(owner, 0, dirty, null, () => {
+          calls.push(`A${current}`)
+          if (move) {
+            move = false
+            disconnect(owner)
+            connect(owner)
+          }
+          // The reconnect's nested run returns no cleanup.
+          if (current !== 3) return () => calls.push(`cleanup A${current}`)
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push(`B${current}`)
+          return () => calls.push(`cleanup B${current}`)
+        })
+      },
+    })
+    connect(instanceKernel)
+    calls.length = 0
+    move = true
+    markAllDirty(instanceKernel)
+    flushSync(instanceKernel)
+    // Pass 2 reconnects; pass 3 is the reconnect's. Pass 2 runs nothing after
+    // A and releases A's stale cleanup, and pass 3's B cleanup survives.
+    expect(calls).toEqual(["cleanup A1", "A2", "cleanup B1", "A3", "B3", "cleanup A2"])
+    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+
+    calls.length = 0
+    disconnect(instanceKernel)
+    expect(calls).toEqual(["cleanup B3"])
+  })
+
+  it("keeps a connection made from a disconnected callback or a cleanup", () => {
+    const calls: string[] = []
+    let reconnectFrom = ""
+    const instanceKernel: Kernel = kernel({
+      disconnected: () => {
+        if (reconnectFrom !== "callback") return
+        reconnectFrom = ""
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => () => {
+          calls.push("cleanup A")
+          if (reconnectFrom !== "cleanup") return
+          reconnectFrom = ""
+          connect(owner)
+        })
+        runEffect(owner, 1, dirty, null, () => {
+          calls.push("B")
+          return () => calls.push("cleanup B")
+        })
+      },
+    })
+    connect(instanceKernel)
+
+    // A reconnect from the callback ends the old connection's signal, skips
+    // the rest of the teardown and reruns every effect.
+    const signal = hostApi(instanceKernel)().signal
+    for (const source of ["callback", "cleanup"]) {
+      calls.length = 0
+      reconnectFrom = source
+      disconnect(instanceKernel)
+      if (source === "callback") {
+        expect(signal.aborted).toBe(true)
+        expect(calls).toEqual(["cleanup A", "cleanup B", "B"])
+      }
+      expect(instanceKernel.effectsConnected).toBe(true)
+      expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+      expect(calls.at(-1)).toBe("B")
+      expect(instanceKernel.effectCleanups?.every((cleanup) => typeof cleanup === "function")).toBe(
+        true,
+      )
+    }
+  })
+
+  it("keeps a connection made from an abort listener during teardown", () => {
+    let host!: ReturnType<typeof hostApi>
+    let reconnect = false
+    const instanceKernel: Kernel = kernel({
+      effects: (owner, dirty) => {
+        runEffect(owner, 0, dirty, null, () => {
+          host().signal.addEventListener("abort", () => {
+            if (!reconnect) return
+            reconnect = false
+            connect(instanceKernel)
+          })
+        })
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    const pending = host().update()
+    reconnect = true
+    disconnect(instanceKernel)
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(host().signal.aborted).toBe(false)
+    // The reconnect's flush resolved the update; the outer teardown left it alone.
+    return expect(pending.then((signal) => signal.aborted)).resolves.toBe(false)
+  })
+
+  it("does not start effects when mounting disconnected the host", () => {
+    const effect = vi.fn()
+    const instanceKernel: Kernel = kernel({
+      mount: () => disconnect(instanceKernel),
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    expect(instanceKernel.mounted).toBe(true)
+    expect(instanceKernel.effectsConnected).toBe(false)
+    expect(effect).not.toHaveBeenCalled()
+
+    connect(instanceKernel)
+    expect(effect).toHaveBeenCalledOnce()
+  })
+
+  it("does not keep connection-scoped listeners of a host reinserted while disconnecting", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    let reinsert = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      // A fresh listener per connection, as an authored callback would add.
+      connected: () =>
+        target.addEventListener("resize", () => handler(), { signal: host().signal }),
+      disconnected: () => {
+        if (reinsert) connect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    reinsert = true
+    disconnect(instanceKernel)
+    disconnect(instanceKernel)
+    reinsert = false
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("stays disconnected when an old abort listener removes a host reinserted while disconnecting", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    const effect = vi.fn()
+    let reinsert = false
+    let remove = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      connected: () => {
+        const signal = host().signal
+        target.addEventListener("resize", () => handler(), { signal })
+        signal.addEventListener("abort", () => {
+          if (!remove) return
+          remove = false
+          disconnect(instanceKernel)
+        })
+      },
+      disconnected: () => {
+        if (!reinsert) return
+        reinsert = false
+        remove = true
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    host = hostApi(instanceKernel)
+    connect(instanceKernel)
+    effect.mockClear()
+
+    // onDisconnected reinserts the host; the old signal's listener removes it again.
+    reinsert = true
+    disconnect(instanceKernel)
+    expect(instanceKernel.effectsConnected).toBe(false)
+    expect(host().signal.aborted).toBe(true)
+    expect(effect).not.toHaveBeenCalled()
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).not.toHaveBeenCalled()
+
+    connect(instanceKernel)
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("ends the mount-time signal when a child removes the host and onDisconnected reinserts it", () => {
+    const target = new EventTarget()
+    const handler = vi.fn()
+    let move = true
+    let reinsert = false
+    let host!: ReturnType<typeof hostApi>
+    const instanceKernel: Kernel = kernel({
+      mount: () => {
+        target.addEventListener("resize", () => handler(), { signal: host().signal })
+        if (!move) return
+        move = false
+        reinsert = true
+        disconnect(instanceKernel)
+      },
+      connected: () =>
+        target.addEventListener("resize", () => handler(), { signal: host().signal }),
+      disconnected: () => {
+        if (!reinsert) return
+        reinsert = false
+        connect(instanceKernel)
+      },
+    })
+    host = hostApi(instanceKernel)
+    const mountSignal = host().signal
+    connect(instanceKernel)
+    expect(mountSignal.aborted).toBe(true)
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(host().signal.aborted).toBe(false)
+    target.dispatchEvent(new Event("resize"))
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it("mounts once when a child moves the host during its first mount", () => {
+    const mount = vi.fn()
+    const effect = vi.fn()
+    let move = true
+    const instanceKernel: Kernel = kernel({
+      mount: () => {
+        mount()
+        if (!move) return
+        move = false
+        disconnect(instanceKernel)
+        connect(instanceKernel)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    expect(mount).toHaveBeenCalledOnce()
+    expect(effect).toHaveBeenCalledOnce()
+    expect(instanceKernel.effectsConnected).toBe(true)
+    expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
+  })
+
+  it("runs effects once when rendering moves the host", () => {
+    const effect = vi.fn()
+    let move = false
+    const instanceKernel: Kernel = kernel({
+      update: (owner) => {
+        if (!move) return
+        move = false
+        disconnect(owner)
+        connect(owner)
+      },
+      effects: (owner, dirty) => runEffect(owner, 0, dirty, null, effect),
+    })
+    connect(instanceKernel)
+    effect.mockClear()
+    move = true
+    markDirty(instanceKernel, "label")
+    flushSync(instanceKernel)
+    expect(effect).toHaveBeenCalledOnce()
+  })
+
+  it("finishes disconnecting when a lifecycle callback or an effect cleanup throws", () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      const calls: string[] = []
+      const update = vi.fn()
+      let host!: ReturnType<typeof hostApi>
+      const instanceKernel = kernel({
+        update,
+        connected: () => {
+          calls.push("connected " + host().signal.aborted)
+          throw new Error("connected")
+        },
+        disconnected: () => {
+          throw new Error("disconnected")
+        },
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, null, () => () => {
+            throw new Error("cleanup")
+          })
+          runEffect(owner, 1, dirty, null, () => () => calls.push("cleanup B"))
+        },
+      })
+      host = hostApi(instanceKernel)
+
+      connect(instanceKernel)
+      // A throwing connected callback does not skip the first render.
+      expect(update).toHaveBeenCalledOnce()
+      const signal = host().signal
+
+      disconnect(instanceKernel)
+      expect(signal.aborted).toBe(true)
+      expect(calls).toEqual(["connected false", "cleanup B"])
+      expect(reporter).toHaveBeenCalledTimes(3)
+
+      connect(instanceKernel)
+      expect(calls.at(-1)).toBe("connected false")
+      expect(host().signal.aborted).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("shares attribute and registration guards through the runtime contract", () => {
@@ -827,6 +1624,61 @@ describe("shared runtime kernel", () => {
     vi.unstubAllGlobals()
   })
 
+  it("restores a deep copy of a rich default when a spread key is removed", () => {
+    const defaults = {
+      filter: { tags: [] as string[], since: new Date(0), seen: new Set<string>() },
+      columns: [{ id: "name", visible: true }],
+    }
+    const make = () => {
+      const element = new FakeElement() as FakeElement & Record<string, unknown>
+      element.filter = undefined
+      element.columns = undefined
+      ;(element as unknown as { [K]: unknown })[K] = { spec: { defaults } }
+      const cache = {
+        names: new Set<string>(),
+        listeners: new Map<string, EventListener>(),
+        raw: false,
+        styles: new Set<string>(),
+      }
+      applySpreadAttributes(element as unknown as HTMLElement, cache, { filter: {}, columns: [] })
+      applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+      return element as unknown as typeof defaults
+    }
+    const first = make()
+    const second = make()
+    expect(first.filter).toEqual(defaults.filter)
+    first.filter.tags.push("x")
+    first.filter.seen.add("x")
+    first.filter.since.setTime(5)
+    first.columns[0]!.visible = false
+    expect(second.filter.tags).toEqual([])
+    expect(second.filter.seen.size).toBe(0)
+    expect(second.filter.since.getTime()).toBe(0)
+    expect(second.columns[0]!.visible).toBe(true)
+    expect(defaults.filter.tags).toEqual([])
+    expect(defaults.columns[0]!.visible).toBe(true)
+  })
+
+  it("keeps subclassed defaults as they are when a spread key is removed", () => {
+    class Selection extends Set<string> {
+      toggle(id: string): void {
+        if (!this.delete(id)) this.add(id)
+      }
+    }
+    const selection = new Selection()
+    const element = new FakeElement() as FakeElement & Record<string, unknown>
+    element.selection = undefined
+    ;(element as unknown as { [K]: unknown })[K] = { spec: { defaults: { selection } } }
+    const cache = {
+      names: new Set<string>(),
+      listeners: new Map<string, EventListener>(),
+      raw: false,
+      styles: new Set<string>(),
+    }
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { selection: new Selection() })
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+    expect(element.selection).toBe(selection)
+  })
   it("centralizes class, dynamic style, and spread-attribute updates", () => {
     expect(clx("card", ["active", { hidden: false, selected: true }, [0, 2]])).toBe(
       "card active selected 2",
@@ -939,6 +1791,220 @@ describe("shared runtime kernel", () => {
       element.dispatchEvent(new Event(eventName))
       expect(listener).toHaveBeenCalledOnce()
     }
+  })
+
+  it("skips spread keys that would install handlers, parse markup or replace prototypes", () => {
+    resetSpreadWarningsForTesting()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined)
+    const element = new FakeFormElement()
+    const prototype = Object.getPrototypeOf(element) as object
+    const cache = spreadCache()
+    const listener = vi.fn()
+    const untrusted = JSON.parse(
+      `{
+        "onclick": "alert(1)",
+        "ONMOUSEOVER": "alert(2)",
+        "onerror": "alert(3)",
+        "innerHTML": "<img src=x onerror=alert(4)>",
+        "outerHTML": "<img>",
+        "srcdoc": "<script>alert(5)</script>",
+        "srcDoc": "<script>alert(6)</script>",
+        "__proto__": { "polluted": true },
+        "constructor": "x",
+        "prototype": "x",
+        "title": "kept"
+      }`,
+    ) as Record<string, unknown>
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {
+      ...untrusted,
+      onClick: listener,
+    })
+
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    expect(element.innerHTML).toBe("")
+    expect(Object.getPrototypeOf(element)).toBe(prototype)
+    expect((element as unknown as { polluted?: boolean }).polluted).toBeUndefined()
+    expect([...cache.names]).toEqual(["title", "onClick"])
+    element.dispatchEvent(new Event("click"))
+    expect(listener).toHaveBeenCalledOnce()
+    // One warning per kind of key, not per key or per update.
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect(String(warn.mock.calls[0]?.[0])).toContain('"onclick"')
+    applySpreadAttributes(element as unknown as HTMLElement, cache, untrusted)
+    expect(warn).toHaveBeenCalledTimes(7)
+    expect([...element.attributes.keys()]).toEqual(["title"])
+    warn.mockRestore()
+  })
+
+  it("removes spread attributes without writing reflected properties back", () => {
+    const anchor = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {
+      title: "Tip",
+      href: "/docs",
+      id: "link",
+    })
+    expect(anchor.getAttribute("title")).toBe("Tip")
+    expect(anchor.getAttribute("href")).toBe("/docs")
+    expect(anchor.getAttribute("id")).toBe("link")
+
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, {})
+    expect(anchor.getAttribute("title")).toBeNull()
+    expect(anchor.getAttribute("href")).toBeNull()
+    expect(anchor.getAttribute("id")).toBeNull()
+    expect(anchor.id).toBe("")
+
+    // A null value removes the attribute instead of leaving an empty one.
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: "Tip" })
+    applySpreadAttributes(anchor as unknown as HTMLElement, cache, { title: null })
+    expect(anchor.getAttribute("title")).toBeNull()
+  })
+
+  it("keeps live form state in sync with spread values and resets it on removal", () => {
+    const input = new FakeFormElement()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: 42, checked: true })
+    expect(input.value).toBe("42")
+    expect(input.checked).toBe(true)
+    expect(input.getAttribute("value")).toBe("42")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: null, checked: false })
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "typed", checked: true })
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {})
+    expect(input.value).toBe("")
+    expect(input.checked).toBe(false)
+    expect(input.getAttribute("value")).toBeNull()
+  })
+
+  it("lets a reflected value fall back to its default when a spread clears it", () => {
+    const option = new FakeOptionElement()
+    const cache = spreadCache()
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    expect(option.value).toBe("custom")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, {})
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
+
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: "custom" })
+    applySpreadAttributes(option as unknown as HTMLElement, cache, { value: null })
+    expect(option.getAttribute("value")).toBeNull()
+    expect(option.value).toBe("Label")
+  })
+
+  it("passes raw values to properties a custom element's own class defines", () => {
+    class FakeMultiSelect extends FakeStyledElement {
+      override localName = "x-multi"
+      #value: unknown = "default"
+
+      get value(): unknown {
+        return this.#value
+      }
+
+      set value(value: unknown) {
+        this.#value = value ?? "default"
+      }
+    }
+    const element = new FakeMultiSelect()
+    const cache = spreadCache()
+    const selected = ["a", "b"]
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { value: selected })
+    expect(element.value).toBe(selected)
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+    expect(element.value).toBe("default")
+    expect(element.getAttribute("value")).toBeNull()
+  })
+
+  it("assigns known live media and input properties", () => {
+    class FakeVideoElement extends FakeStyledElement {
+      override localName = "video"
+      volume = 1
+      srcObject: unknown = null
+    }
+    const video = new FakeVideoElement()
+    const cache = spreadCache()
+    const stream = {}
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {
+      volume: 0.25,
+      srcObject: stream,
+    })
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBe(stream)
+
+    applySpreadAttributes(video as unknown as HTMLElement, cache, {})
+    expect(video.volume).toBe(0.25)
+    expect(video.srcObject).toBeNull()
+  })
+
+  it("does not let a removed valueAsDate clear a value set in the same spread", () => {
+    class FakeDateInput extends FakeStyledElement {
+      override localName = "input"
+      value = ""
+
+      get valueAsDate(): Date | null {
+        return this.value ? new Date(this.value) : null
+      }
+
+      set valueAsDate(date: Date | null) {
+        this.value = date ? date.toISOString().slice(0, 10) : ""
+      }
+    }
+    const input = new FakeDateInput()
+    const cache = spreadCache()
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2025-01-02"),
+    })
+    expect(input.value).toBe("2025-01-02")
+
+    applySpreadAttributes(input as unknown as HTMLElement, cache, { value: "2026-03-04" })
+    expect(input.value).toBe("2026-03-04")
+
+    // The reverse switch: removing `value` must not clear the new date.
+    applySpreadAttributes(input as unknown as HTMLElement, cache, {
+      valueAsDate: new Date("2027-05-06"),
+    })
+    expect(input.value).toBe("2027-05-06")
+  })
+
+  it("removes stale keys before applying their replacements", () => {
+    const element = new FakeStyledElement()
+    const cache = spreadCache()
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { className: "a" })
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { class: "b" })
+    expect(element.getAttribute("class")).toBe("b")
+  })
+
+  it("keeps custom element methods and treats own fields alike for every value", () => {
+    class FakeWidget extends FakeStyledElement {
+      override localName = "x-widget"
+      renderItem: unknown = null
+
+      value(): string {
+        return "method"
+      }
+    }
+    const widget = new FakeWidget()
+    const cache = spreadCache()
+    const first = () => "first"
+    const second = () => "second"
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {
+      value: "x",
+      renderItem: first,
+    })
+    expect(widget.value()).toBe("method")
+    expect(widget.renderItem).toBe(first)
+
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, { renderItem: second })
+    expect(widget.renderItem).toBe(second)
+    applySpreadAttributes(widget as unknown as HTMLElement, cache, {})
+    expect(widget.renderItem).toBeUndefined()
+    expect(widget.value()).toBe("method")
   })
 
   it("reports errors through both the component event and platform reporter", () => {

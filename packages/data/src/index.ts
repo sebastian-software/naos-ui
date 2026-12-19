@@ -1,5 +1,6 @@
 import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
 import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
+import { notifyListeners, reportListenerError } from "./notify.js"
 
 export {
   paginatedResource,
@@ -150,12 +151,24 @@ type CacheEntry<Data, Error> = {
   listeners: Set<() => void>
   retains: number
   evictionTimer?: ReturnType<typeof setTimeout>
+  /** Bumped by `delete()`, so mutations started before it never write. */
+  epoch: number
+  pendingMutations: number
+  /** Clock value of the latest commit. */
+  lastCommit: number
+  /** Start clock value of the most recently started mutation that committed. */
+  newestCommitted: number
 }
 
 type InflightFetch<Data> = {
   controller: AbortController
   promise: Promise<Data>
   references: number
+  /** Clock value when the fetch started, compared with mutation commits. */
+  startedAt: number
+  /** Still running after a newer fetch took over the key. */
+  superseded: boolean
+  settled: boolean
 }
 
 type ActiveSubscription = {
@@ -166,15 +179,21 @@ type ActiveSubscription = {
 
 type OptimisticMutation = {
   previous: NaosResourceState<unknown, unknown>
+  /** Clock value when the mutation started; a higher one started later. */
+  sequence: number
 }
 
 export class NaosResourceCache {
   readonly #entries = new Map<string, CacheEntry<unknown, unknown>>()
   readonly #restored = new Set<string>()
   readonly #fetches = new Map<string, InflightFetch<unknown>>()
+  // Replaced fetches that still run for their own holders, per key.
+  readonly #superseded = new Map<string, Set<InflightFetch<unknown>>>()
   readonly #subscriptions = new Map<string, ActiveSubscription>()
   readonly #optimistic = new Map<string, OptimisticMutation[]>()
   readonly #keepAlive: number
+  // Logical clock ordering fetch starts, mutation starts and commits.
+  #clock = 0
 
   constructor(options: NaosResourceCacheOptions = {}) {
     const keepAlive = options.keepAlive ?? defaultKeepAlive
@@ -221,9 +240,7 @@ export class NaosResourceCache {
     this.#restored.delete(key)
     const entry = this.#entry<Data, Error>(key)
     entry.state = state
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   subscribe(key: string | undefined, callback: () => void): () => void {
@@ -262,6 +279,10 @@ export class NaosResourceCache {
   delete(key: string): void {
     this.#restored.delete(key)
     this.#optimistic.delete(key)
+    // Replaced fetches still run for their own holders; deleting the key ends
+    // them too.
+    for (const older of this.#superseded.get(key) ?? []) older.controller.abort()
+    this.#superseded.delete(key)
     this.#abortFetch(key)
     this.#abortSubscription(key)
 
@@ -271,21 +292,23 @@ export class NaosResourceCache {
     }
 
     this.#cancelEviction(entry)
+    // Mutations started before the delete no longer count for this entry.
+    entry.epoch += 1
+    entry.pendingMutations = 0
     if (entry.listeners.size === 0 && entry.retains === 0) {
       this.#entries.delete(key)
       return
     }
 
     entry.state = { status: "pending" }
-    for (const listener of entry.listeners) {
-      listener()
-    }
+    notifyListeners(entry.listeners)
   }
 
   clear(): void {
     const keys = new Set([
       ...this.#entries.keys(),
       ...this.#fetches.keys(),
+      ...this.#superseded.keys(),
       ...this.#subscriptions.keys(),
     ])
     for (const key of keys) {
@@ -306,6 +329,31 @@ export class NaosResourceCache {
     const rollbackOnError = options.rollbackOnError ?? true
     let mutation: OptimisticMutation | undefined
     let mutationStarted = false
+    // Fetches overlapping this mutation can't overwrite what it writes; see
+    // startFetch(). A newer mutation or a delete() supersedes this one.
+    const existing = this.#entries.get(key)
+    // An entry a resource used or was evicting follows the eviction rules
+    // again once the mutation ends; one only the cache API ever wrote doesn't.
+    const managed =
+      existing !== undefined &&
+      (existing.evictionTimer !== undefined || existing.listeners.size > 0 || existing.retains > 0)
+    const entry = this.#entry(key)
+    const epoch = entry.epoch
+    const sequence = ++this.#clock
+    entry.pendingMutations += 1
+    let finished = false
+    // Ends this mutation's claim on the entry before anything it writes
+    // notifies listeners, so a listener that revalidates sees the commit.
+    const finish = (committed: boolean): void => {
+      if (finished) return
+      finished = true
+      if (this.#entries.get(key) !== entry || entry.epoch !== epoch) return
+      entry.pendingMutations -= 1
+      if (committed) {
+        entry.lastCommit = ++this.#clock
+        entry.newestCommitted = Math.max(entry.newestCommitted, sequence)
+      }
+    }
 
     try {
       if (options.optimisticData !== undefined) {
@@ -313,7 +361,7 @@ export class NaosResourceCache {
           typeof options.optimisticData === "function"
             ? (options.optimisticData as (current: Data | undefined) => Data)(current)
             : options.optimisticData
-        mutation = { previous }
+        mutation = { previous, sequence }
         const mutations = this.#optimistic.get(key) ?? []
         mutations.push(mutation)
         this.#optimistic.set(key, mutations)
@@ -326,19 +374,40 @@ export class NaosResourceCache {
           : next
       mutationStarted = true
       const result = await pending
-      if (mutation && this.#optimistic.get(key)?.at(-1) !== mutation) {
-        const mutations = this.#optimistic.get(key)
-        const index = mutations?.indexOf(mutation) ?? -1
-        const later = index >= 0 ? mutations?.[index + 1] : undefined
-        if (later && options.populateCache !== false) {
-          const prior = stateData(later.previous as NaosResourceState<Data>)
-          const data =
-            typeof options.populateCache === "function"
-              ? options.populateCache(result, prior)
-              : (result as unknown as Data)
-          later.previous = { data, status: "success" }
+      // Deleted or evicted meanwhile: never resurrect the entry.
+      if (this.#entries.get(key) !== entry || entry.epoch !== epoch) return result
+      // A later mutation that committed already wrote a newer result, and a
+      // later optimistic one still pending owns the shown data: this result
+      // becomes what that one rolls back to. Later mutations that rolled back
+      // don't count.
+      const newerCommitted = entry.newestCommitted > sequence
+      const later = newerCommitted
+        ? undefined
+        : this.#optimistic.get(key)?.find((other) => other.sequence > sequence)
+      if (newerCommitted || later) {
+        // Pending optimistic mutations that started earlier, and the next later
+        // one, now roll back to this result. Mutations after that one keep
+        // their rollback state: it holds the optimistic values beneath them.
+        const base =
+          later && options.populateCache !== false
+            ? {
+                data:
+                  typeof options.populateCache === "function"
+                    ? options.populateCache(
+                        result,
+                        stateData(later.previous as NaosResourceState<Data>),
+                      )
+                    : (result as unknown as Data),
+                status: "success" as const,
+              }
+            : undefined
+        finish(true)
+        if (base) {
+          for (const other of this.#optimistic.get(key) ?? []) {
+            if (other.sequence < sequence || other === later) other.previous = base
+          }
         }
-        this.#settleOptimistic(key, mutation, false)
+        if (mutation) this.#settleOptimistic(key, mutation, false)
         return result
       }
       if (options.populateCache !== false) {
@@ -347,9 +416,11 @@ export class NaosResourceCache {
           typeof options.populateCache === "function"
             ? options.populateCache(result, latest)
             : (result as unknown as Data)
+        finish(true)
         this.set(key, { data, status: "success" })
-      } else if (mutation) {
-        this.#settleOptimistic(key, mutation, false)
+      } else {
+        finish(true)
+        if (mutation) this.#settleOptimistic(key, mutation, false)
       }
       return result
     } catch (error) {
@@ -359,9 +430,22 @@ export class NaosResourceCache {
         shouldRollback =
           typeof rollbackOnError === "function" ? rollbackOnError(error) : rollbackOnError
       } finally {
+        // An optimistic value left in place counts as committed, unless a
+        // cache write already replaced it.
+        finish(
+          mutation !== undefined &&
+            !shouldRollback &&
+            this.#optimistic.get(key)?.includes(mutation) === true,
+        )
         if (mutation) this.#settleOptimistic(key, mutation, shouldRollback)
       }
       throw error
+    } finally {
+      finish(false)
+      // Writing to the key cancelled any pending eviction; put it back if the
+      // entry is idle now. A replacement entry is none of this mutation's
+      // business.
+      if (managed && this.#entries.get(key) === entry) this.#scheduleEviction(key)
     }
   }
 
@@ -395,21 +479,51 @@ export class NaosResourceCache {
     ) {
       return {
         promise: Promise.resolve(previous.data),
-        release: () => this.#scheduleEviction(key),
+        release: once(() => this.#scheduleEviction(key)),
       }
     }
 
+    // A fetch that started before a committed mutation can't answer for the
+    // key anymore: start a fresh one instead of joining it.
     const existing = this.#fetches.get(key) as InflightFetch<Data> | undefined
-    if (existing) {
+    if (existing && !this.#committedSince(key, existing.startedAt)) {
       existing.references += 1
       return {
         promise: existing.promise,
-        release: () => this.#releaseFetch(key),
+        release: once(() => this.#releaseFetch(key, existing)),
       }
     }
 
+    const controller = new AbortController()
+    let settle!: { resolve: (data: Data) => void; reject: (error: unknown) => void }
+    const promise = new Promise<Data>((resolve, reject) => {
+      settle = { resolve, reject }
+    })
+    promise.catch(() => {})
+
+    // Register the record before notifying listeners, so a listener that
+    // synchronously starts another consumer of this key joins this fetch.
+    const record: InflightFetch<Data> = {
+      controller,
+      promise,
+      references: 1,
+      settled: false,
+      startedAt: ++this.#clock,
+      superseded: false,
+    }
+    if (existing) {
+      existing.superseded = true
+      const superseded = this.#superseded.get(key) ?? new Set()
+      superseded.add(existing)
+      this.#superseded.set(key, superseded)
+    }
+    this.#fetches.set(key, record)
+
+    // Publish the fetching state before invoking the fetcher, so synchronous
+    // cache writes made by the fetcher itself are not overwritten.
+    // `null` is data too: only a missing value falls back to initialData.
     const previousData = stateData(previous)
-    const initialData = previousData ?? options.initialData
+    const initialData = previousData !== undefined ? previousData : options.initialData
     if (initialData !== undefined) {
       this.#write<Data, Error>(key, {
         data: initialData,
@@ -421,16 +535,40 @@ export class NaosResourceCache {
       this.#write<Data, Error>(key, { fetching: true, status: "pending" })
     }
 
-    const controller = new AbortController()
-    const promise = runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    // A fetch only owns the key while its record is the one registered for it:
+    // a superseded (aborted and replaced) fetch must neither write its result
+    // nor remove the newer fetch's record when it settles.
+    const owns = () => !controller.signal.aborted && this.#fetches.get(key) === record
+    // A fetch overlapping a mutation must not replace the optimistic or
+    // mutated data, unless the key has no data to show at all. While the
+    // mutation is pending, the result becomes its rollback base instead.
+    const overlapsMutation = () =>
+      (this.#entries.get(key)?.pendingMutations ?? 0) > 0 ||
+      this.#committedSince(key, record.startedAt)
+    const keepsNewerData = () =>
+      overlapsMutation() && stateData(this.snapshot<Data, Error>(key)) !== undefined
+    const run = controller.signal.aborted
+      ? Promise.reject(new DOMException("The fetch was aborted before it started.", "AbortError"))
+      : runFetchWithRetry(fetcher, argument, controller.signal, options.retry)
+    run
       .then((data) => {
-        if (!controller.signal.aborted) {
-          this.set<Data, Error>(key, { data, status: "success" })
+        if (owns()) {
+          if (keepsNewerData()) {
+            this.#settleOutdated(key, record.startedAt, () => ({ data, status: "success" }))
+          } else {
+            this.set<Data, Error>(key, { data, status: "success" })
+          }
         }
         return data
       })
       .catch((error: Error) => {
-        if (!controller.signal.aborted) {
+        if (owns() && keepsNewerData()) {
+          this.#settleOutdated(key, record.startedAt, (base) =>
+            base.data === undefined
+              ? { error, status: "error" }
+              : { data: base.data, error, status: "error" },
+          )
+        } else if (owns()) {
           const data = stateData(this.snapshot<Data, Error>(key))
           this.#write<Data, Error>(
             key,
@@ -440,14 +578,17 @@ export class NaosResourceCache {
         throw error
       })
       .finally(() => {
-        this.#fetches.delete(key)
+        record.settled = true
+        this.#forgetSuperseded(key, record)
+        if (this.#fetches.get(key) === record) {
+          this.#fetches.delete(key)
+        }
       })
+      .then(settle.resolve, settle.reject)
 
-    promise.catch(() => {})
-    this.#fetches.set(key, { controller, promise, references: 1 })
     return {
       promise,
-      release: () => this.#releaseFetch(key),
+      release: once(() => this.#releaseFetch(key, record)),
     }
   }
 
@@ -459,70 +600,143 @@ export class NaosResourceCache {
     const existing = this.#subscriptions.get(key)
     if (existing) {
       existing.references += 1
-      return () => this.#releaseSubscription(key)
+      return once(() => this.#releaseSubscription(key, existing))
     }
 
-    const controller = new AbortController()
-    const next: NaosResourceSubscriptionNext<Data, Error> = (error, data) => {
-      if (controller.signal.aborted) {
-        return
+    // Each connection attempt gets its own signal, so a failed attempt's
+    // callbacks are cut off before another attempt takes over the key.
+    const nextFor =
+      (signal: AbortSignal): NaosResourceSubscriptionNext<Data, Error> =>
+      (error, data) => {
+        if (signal.aborted) {
+          return
+        }
+
+        if (error !== null && error !== undefined) {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.#write<Data, Error>(
+            key,
+            previousData === undefined
+              ? { error, status: "error" }
+              : { data: previousData, error, status: "error" },
+          )
+          return
+        }
+
+        if (typeof data === "function") {
+          const previousData = stateData(this.snapshot<Data, Error>(key))
+          this.set<Data, Error>(key, {
+            data: (data as (current: Data | undefined) => Data)(previousData),
+            status: "success",
+          })
+          return
+        }
+
+        if (data !== undefined) {
+          this.set<Data, Error>(key, { data, status: "success" })
+        }
       }
 
-      if (error !== null && error !== undefined) {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.#write<Data, Error>(
-          key,
-          previousData === undefined
-            ? { error, status: "error" }
-            : { data: previousData, error, status: "error" },
-        )
-        return
-      }
-
-      if (typeof data === "function") {
-        const previousData = stateData(this.snapshot<Data, Error>(key))
-        this.set<Data, Error>(key, {
-          data: (data as (current: Data | undefined) => Data)(previousData),
-          status: "success",
-        })
-        return
-      }
-
-      if (data !== undefined) {
-        this.set<Data, Error>(key, { data, status: "success" })
+    // Register the record before invoking the subscriber, so a listener that
+    // opens another subscription for this key during a synchronous emit joins
+    // this one instead of starting a second upstream subscription.
+    const record: ActiveSubscription = {
+      controller: new AbortController(),
+      dispose: () => {},
+      references: 1,
+    }
+    this.#subscriptions.set(key, record)
+    const connect = (): void => {
+      const { signal } = record.controller
+      const dispose = subscriber(argument, { next: nextFor(signal), signal })
+      if (signal.aborted) {
+        // Released or deleted while the subscriber was still starting up.
+        dispose()
+      } else {
+        record.dispose = dispose
       }
     }
-
-    const dispose = subscriber(argument, { next, signal: controller.signal })
-    this.#subscriptions.set(key, { controller, dispose, references: 1 })
-    return () => this.#releaseSubscription(key)
+    try {
+      connect()
+    } catch (error) {
+      // The caller gets no handle; invalidate the failed attempt. Consumers
+      // that joined while the subscriber was starting already hold handles to
+      // this record, so connect once more on their behalf, as each would have
+      // done had it not joined.
+      record.references -= 1
+      // Unregister an unreferenced record before aborting it, so an abort
+      // handler that opens a fallback subscription for this key starts a
+      // fresh one instead of joining (and retrying) the failed attempt.
+      if (record.references === 0 && this.#subscriptions.get(key) === record) {
+        this.#subscriptions.delete(key)
+      }
+      record.controller.abort()
+      let connected = false
+      if (record.references > 0 && this.#subscriptions.get(key) === record) {
+        record.controller = new AbortController()
+        try {
+          connect()
+          connected = true
+        } catch (retryError) {
+          // The caller gets its own error below; this one belongs to the
+          // joined consumers, which have no call to throw it from.
+          reportListenerError(retryError)
+        }
+      }
+      if (!connected) {
+        if (this.#subscriptions.get(key) === record) {
+          this.#subscriptions.delete(key)
+        }
+        record.controller.abort()
+      }
+      throw error
+    }
+    return once(() => this.#releaseSubscription(key, record))
   }
 
   #entry<Data, Error = unknown>(key: string): CacheEntry<Data, Error> {
     let entry = this.#entries.get(key)
     if (!entry) {
-      entry = { listeners: new Set(), retains: 0, state: { status: "pending" } }
+      entry = {
+        epoch: 0,
+        lastCommit: 0,
+        listeners: new Set(),
+        newestCommitted: 0,
+        pendingMutations: 0,
+        retains: 0,
+        state: { status: "pending" },
+      }
       this.#entries.set(key, entry)
     }
     this.#cancelEviction(entry)
     return entry as CacheEntry<Data, Error>
   }
 
-  #releaseFetch(key: string): void {
+  // Handles release the record they joined, not whatever is registered under
+  // the key at release time: once that record settled or was replaced, a late
+  // release must not drop a newer consumer's reference.
+  #releaseFetch(key: string, record: InflightFetch<unknown>): void {
     const fetch = this.#fetches.get(key)
-    if (fetch) {
+    if (fetch === record) {
       fetch.references -= 1
       if (fetch.references > 0) {
         return
       }
       this.#abortFetch(key)
+    } else if (record.superseded && !record.settled) {
+      // Replaced while still running: abort it once its last holder leaves.
+      record.references -= 1
+      if (record.references === 0) {
+        record.controller.abort()
+        this.#forgetSuperseded(key, record)
+      }
     }
     this.#scheduleEviction(key)
   }
 
-  #releaseSubscription(key: string): void {
+  #releaseSubscription(key: string, record: ActiveSubscription): void {
     const subscription = this.#subscriptions.get(key)
-    if (subscription) {
+    if (subscription === record) {
       subscription.references -= 1
       if (subscription.references > 0) {
         return
@@ -541,12 +755,47 @@ export class NaosResourceCache {
     fetch.controller.abort()
 
     // The aborted fetch will never write a settled state, so drop the
-    // in-flight marker for listeners that outlive the fetch handle.
+    // in-flight marker for listeners that outlive the fetch handle, unless an
+    // abort handler already started a replacement fetch that owns it now.
+    if (!this.#fetches.has(key)) this.#clearFetching(key)
+  }
+
+  // Drops the in-flight marker from the shown state and from the state a
+  // pending optimistic mutation would roll back to.
+  #clearFetching(key: string): void {
+    for (const mutation of this.#optimistic.get(key) ?? []) {
+      if (mutation.previous.fetching) {
+        const { fetching: _fetching, ...rest } = mutation.previous
+        mutation.previous = rest as NaosResourceState<unknown, unknown>
+      }
+    }
     const entry = this.#entries.get(key)
     if (entry?.state.fetching) {
       const { fetching: _fetching, ...rest } = entry.state
       this.#write(key, rest as NaosResourceState<unknown, unknown>)
     }
+  }
+
+  #forgetSuperseded(key: string, record: InflightFetch<unknown>): void {
+    const superseded = this.#superseded.get(key)
+    if (superseded?.delete(record) && superseded.size === 0) this.#superseded.delete(key)
+  }
+
+  #committedSince(key: string, startedAt: number): boolean {
+    return (this.#entries.get(key)?.lastCommit ?? 0) > startedAt
+  }
+
+  // A fetch overlapping a mutation leaves the shown data alone. Unless a
+  // mutation committed since it started, its outcome becomes the base that
+  // pending optimistic mutations roll back to.
+  #settleOutdated(
+    key: string,
+    startedAt: number,
+    rebase: (base: NaosResourceState<unknown, unknown>) => NaosResourceState<unknown, unknown>,
+  ): void {
+    const oldest = this.#optimistic.get(key)?.[0]
+    if (oldest && !this.#committedSince(key, startedAt)) oldest.previous = rebase(oldest.previous)
+    this.#clearFetching(key)
   }
 
   #abortSubscription(key: string): void {
@@ -617,14 +866,14 @@ export function normalizeResourceKey<Key extends NaosResourceKey>(
     return { argument: key, disabled: true, key: undefined }
   }
 
-  if (typeof key === "string") {
-    return { argument: key as Exclude<Key, NaosDisabledResourceKey>, disabled: false, key }
-  }
-
+  // Structured keys carry a "~" prefix, so a plain string key never collides
+  // with one. A string that already is a normalized structured key (such as
+  // `resource.key` or `convexQueryKey()`) passes through and names the same
+  // entry.
   return {
     argument: key as Exclude<Key, NaosDisabledResourceKey>,
     disabled: false,
-    key: stableStringify(key),
+    key: typeof key === "string" ? key : `~${stableStringify(key, [])}`,
   }
 }
 
@@ -650,32 +899,48 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
   let started = false
   let disposed = false
 
-  function startFetch(force: boolean): { promise: Promise<Data>; release: () => void } {
-    return cache.startFetch(
+  // Swaps the held fetch reference for a new one. Starting a fetch notifies
+  // listeners synchronously, and a listener may re-enter (refetch, dispose);
+  // keep whatever reference it acquired so none is dropped unreleased.
+  function startFetch(force: boolean): Promise<Data> {
+    const previous = releaseFetch
+    releaseFetch = () => {}
+    previous()
+    // Releasing the previous fetch notifies listeners, which may dispose us.
+    if (disposed) {
+      return Promise.reject(new Error("Cannot refetch a disposed resource."))
+    }
+    started = true
+    const fetch = cache.startFetch(
       resourceKey,
       resourceArgument,
       fetcher,
       force ? { ...options, revalidateIfStale: true } : options,
     )
+    if (disposed) {
+      fetch.release()
+      return fetch.promise
+    }
+    const nested = releaseFetch
+    releaseFetch = () => {
+      nested()
+      fetch.release()
+    }
+    return fetch.promise
   }
 
   function ensureStarted(): void {
     if (started || disposed) {
       return
     }
-    started = true
-    releaseFetch = startFetch(false).release
+    void startFetch(false)
   }
 
   function refetch(): Promise<Data> {
     if (disposed) {
       return Promise.reject(new Error("Cannot refetch a disposed resource."))
     }
-    releaseFetch()
-    started = true
-    const fetch = startFetch(true)
-    releaseFetch = fetch.release
-    return fetch.promise
+    return startFetch(true)
   }
 
   if (options.lazy === false) {
@@ -767,16 +1032,28 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
     return disabledResource<Data, Error>()
   }
 
-  if (options.initialData !== undefined) {
+  // Seed only an entry without data: a running shared subscription (or a
+  // hydrated entry) already holds newer data than the seed.
+  if (
+    options.initialData !== undefined &&
+    stateData(cache.snapshot<Data, Error>(normalized.key)) === undefined
+  ) {
     cache.set<Data, Error>(normalized.key, { data: options.initialData, status: "success" })
   }
 
   const releaseEntry = cache.retain(normalized.key)
-  const releaseSubscription = cache.attachSubscription(
-    normalized.key,
-    normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
-    subscriber,
-  )
+  let releaseSubscription: () => void
+  try {
+    releaseSubscription = cache.attachSubscription(
+      normalized.key,
+      normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
+      subscriber,
+    )
+  } catch (error) {
+    // No handle is returned, so nothing else could ever release the entry.
+    releaseEntry()
+    throw error
+  }
   let disposed = false
 
   return {
@@ -811,6 +1088,17 @@ function disabledResource<Data, Error = unknown>(): NaosResource<Data, Error> {
     subscribe() {
       return () => {}
     },
+  }
+}
+
+function once(callback: () => void): () => void {
+  let called = false
+  return () => {
+    if (called) {
+      return
+    }
+    called = true
+    callback()
   }
 }
 
@@ -873,7 +1161,7 @@ function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
   }
 }
 
-function stableStringify(value: unknown): string {
+function stableStringify(value: unknown, ancestors: object[]): string {
   if (typeof value === "bigint" || typeof value === "function" || typeof value === "symbol") {
     throw new TypeError("NaosResource keys must be JSON-serializable values.")
   }
@@ -882,8 +1170,15 @@ function stableStringify(value: unknown): string {
     return "undefined"
   }
 
+  // JSON writes NaN and the infinities as null; these spellings never occur
+  // in JSON output, so they stay apart from null and from each other.
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    return String(value)
+  }
+
   if (value === null || typeof value !== "object") {
-    return JSON.stringify(value) ?? String(value)
+    // JSON drops the sign of -0, which some backends (Convex) keep apart.
+    return Object.is(value, -0) ? "-0" : JSON.stringify(value)
   }
 
   if (value instanceof Date) {
@@ -892,13 +1187,86 @@ function stableStringify(value: unknown): string {
     return `Date(${JSON.stringify(value.toISOString())})`
   }
 
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => stableStringify(item)).join(",")}]`
+  if (
+    Object.getOwnPropertySymbols(value).some((symbol) =>
+      Object.prototype.propertyIsEnumerable.call(value, symbol),
+    )
+  ) {
+    throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
   }
 
-  const record = value as Record<string, unknown>
-  return `{${Object.keys(record)
-    .sort()
-    .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`)
-    .join(",")}}`
+  // Binary data (Convex bytes, for example) keys by its type and contents.
+  // The checks use built-in internal-slot accessors, which work across realms
+  // (iframes) and can't be spoofed by a toStringTag.
+  if (isArrayBuffer(value) || ArrayBuffer.isView(value)) {
+    const bytes = isArrayBuffer(value)
+      ? new Uint8Array(value)
+      : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    return `${binaryType(value)}(${hex})`
+  }
+
+  if (!Array.isArray(value) && !isPlainObject(value)) {
+    throw new TypeError(
+      "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
+    )
+  }
+
+  if (ancestors.includes(value)) {
+    throw new TypeError("NaosResource keys must not contain cycles.")
+  }
+
+  ancestors.push(value)
+  try {
+    if (Array.isArray(value)) {
+      // Array.from visits holes as undefined, so [] and [,] stay apart.
+      return `[${Array.from(value, (item) => stableStringify(item, ancestors)).join(",")}]`
+    }
+
+    const record = value as Record<string, unknown>
+    return `{${Object.keys(record)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(record[key], ancestors)}`)
+      .join(",")}}`
+  } finally {
+    ancestors.pop()
+  }
+}
+
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype) as object,
+  Symbol.toStringTag,
+)?.get
+const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
+  ArrayBuffer.prototype,
+  "byteLength",
+)?.get
+
+// The byteLength getter throws for anything but an ArrayBuffer, from any realm.
+function isArrayBuffer(value: object): value is ArrayBuffer {
+  if (!arrayBufferByteLength) return value instanceof ArrayBuffer
+  try {
+    arrayBufferByteLength.call(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// %TypedArray%.prototype[Symbol.toStringTag] returns the concrete type for
+// typed arrays from any realm and undefined for everything else (DataView).
+function binaryType(value: ArrayBuffer | ArrayBufferView): string {
+  if (isArrayBuffer(value)) return "ArrayBuffer"
+  return (typedArrayTag?.call(value) as string | undefined) ?? "DataView"
+}
+
+// Plain objects include those from another realm, whose prototype is that
+// realm's Object.prototype.
+function isPlainObject(value: object): boolean {
+  const prototype = Object.getPrototypeOf(value) as object | null
+  return (
+    prototype === null ||
+    prototype === Object.prototype ||
+    Object.getPrototypeOf(prototype) === null
+  )
 }

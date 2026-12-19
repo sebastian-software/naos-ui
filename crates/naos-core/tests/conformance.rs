@@ -234,10 +234,10 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
     RejectedFixture {
         filename: "effect-block-callback.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/effect-block-callback.wc.tsx"),
-        code: "NAOS_UNSUPPORTED_SYNTAX",
-        message: "require an arrow function callback",
+        code: "NAOS_UNSUPPORTED_EFFECT_CALLBACK",
+        message: "effect() requires an arrow function callback",
         hint: "authoring limitations",
-        span_starts_with: None,
+        span_starts_with: Some("function tick()"),
     },
     RejectedFixture {
         filename: "unknown-component-options.wc.tsx",
@@ -253,6 +253,14 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         code: "NAOS_PROP_TYPE_MISMATCH",
         message: "declares a number type but its default literal",
         hint: "TypeScript annotation",
+        span_starts_with: None,
+    },
+    RejectedFixture {
+        filename: "prop-name-conflict.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/prop-name-conflict.wc.tsx"),
+        code: "NAOS_PROP_NAME_CONFLICT",
+        message: "HTMLElement's own `id` property doesn't accept that type",
+        hint: "Rename the prop",
         span_starts_with: None,
     },
     RejectedFixture {

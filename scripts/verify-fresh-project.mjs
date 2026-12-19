@@ -118,7 +118,15 @@ try {
   await phase("verify CLI writes into missing output directories", async () => {
     await run(
       "pnpm",
-      ["exec", "naos", "compile", "src/app-counter.wc.tsx", "-o", "cli-out/js/app-counter.js"],
+      [
+        "exec",
+        "naos",
+        "compile",
+        "src/app-counter.wc.tsx",
+        "-o",
+        "cli-out/js/app-counter.js",
+        "--dts",
+      ],
       { cwd: appDir },
     )
     await run(
@@ -142,6 +150,10 @@ try {
       smokeTagName,
     )
     await access(join(appDir, "cli-out", "js", "app-counter.js.map"))
+    assertIncludes(
+      await readFile(join(appDir, "cli-out", "js", "app-counter.d.ts"), "utf8"),
+      `${JSON.stringify(smokeTagName)}: AppCounterElement;`,
+    )
   })
 
   await phase("type-check temporary project", async () => {
@@ -149,7 +161,17 @@ try {
   })
 
   await phase("build temporary Vite project", async () => {
+    // The template ships the declaration naos({ dts: true }) writes, so a
+    // fresh checkout type-checks before its first build. The build must
+    // leave it unchanged.
+    const declarationPath = join(appDir, "src", "app-counter.wc.tsx.d.ts")
+    const shippedDeclaration = await readFile(declarationPath, "utf8")
     await run("pnpm", ["run", "build"], { cwd: appDir })
+    if ((await readFile(declarationPath, "utf8")) !== shippedDeclaration) {
+      throw new Error(
+        "vite build rewrote src/app-counter.wc.tsx.d.ts; regenerate the create-naos template's copy",
+      )
+    }
   })
 
   await phase("inspect Vite output", async () => {

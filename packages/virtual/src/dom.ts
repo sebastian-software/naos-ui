@@ -1,6 +1,13 @@
 import type { NaosVirtualScrollerTarget } from "./types.js"
 
 const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/
+// Any `contain` value other than `none`, or size containment from `container-type`.
+const CONTAINED = /^(?!none )|size/
+
+function isContained(element: Element): boolean {
+  const style = getComputedStyle(element)
+  return CONTAINED.test(`${style.contain} ${style.containerType}`)
+}
 
 function composedParent(node: Node): Node | null {
   const parent = node.parentNode
@@ -11,14 +18,11 @@ function composedParent(node: Node): Node | null {
 }
 
 /**
- * Resolves the scrollport for a list container. When `target === "parent"`,
- * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
- * to find the nearest scrolling ancestor.
- */
-/**
  * Resolves the vertical scrollport for a list container. When `target === "parent"`,
  * walks the composed tree (crossing ShadowRoot boundaries via `ShadowRoot.host`)
- * to find the nearest scrolling ancestor.
+ * to find the nearest scrolling ancestor. When no ancestor below the root scrolls
+ * (including a `<body>` whose overflow propagates to the viewport), returns the
+ * document's scrolling element so the list follows document scrolling.
  */
 export function resolveScroller(
   container: HTMLElement,
@@ -27,18 +31,32 @@ export function resolveScroller(
   if (typeof target !== "string") return target
   if (target === "self") return container
 
+  const doc = container.ownerDocument
+  const root = doc?.documentElement
   let node = composedParent(container)
-  while (node) {
-    if (node.nodeType === 1) {
-      const element = node as HTMLElement
-      if (typeof getComputedStyle === "function") {
-        if (SCROLLABLE_OVERFLOW.test(getComputedStyle(element).overflowY)) return element
-      }
+  while (node && node !== root) {
+    if (
+      node.nodeType === 1 &&
+      typeof getComputedStyle === "function" &&
+      SCROLLABLE_OVERFLOW.test(getComputedStyle(node as Element).overflowY) &&
+      // `<body>` overflow propagates to the viewport unless the root sets its own
+      // overflow on either axis or either element has containment; then
+      // `<body>` scrolls itself.
+      !(
+        node === doc?.body &&
+        getComputedStyle(root!).overflow === "visible" &&
+        !isContained(root!) &&
+        !isContained(node as Element)
+      )
+    ) {
+      return node as HTMLElement
     }
     node = composedParent(node)
   }
 
-  return container.parentElement ?? container
+  return root
+    ? ((doc.scrollingElement as HTMLElement | null) ?? root)
+    : (container.parentElement ?? container)
 }
 
 /**

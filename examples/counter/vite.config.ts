@@ -21,8 +21,8 @@ export default defineConfig({
   build: {
     rollupOptions: {
       input: {
-        dsd: resolve(__dirname, "dsd.html"),
-        main: resolve(__dirname, "index.html"),
+        dsd: resolve(import.meta.dirname, "dsd.html"),
+        main: resolve(import.meta.dirname, "index.html"),
       },
     },
   },

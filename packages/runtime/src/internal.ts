@@ -111,8 +111,9 @@ export type KernelSpec = {
   /** Whether the compiler found a declarative shadow root before construction. */
   usesDeclarativeRoot?: boolean
   /**
-   * `false` when the compiler proved that the component cannot read `host().id`,
-   * so connecting skips the root-local order lookup. Absent means "derive the id".
+   * `false` when the compiler proved that the component cannot read `host().id`.
+   * The id is derived lazily on its first read, so this is only a hint that
+   * older compiler output still emits.
    */
   hostId?: boolean
   defaults?: Record<string, unknown>
@@ -138,6 +139,8 @@ export type Kernel = {
   root: HTMLElement | ShadowRoot
   usesDeclarativeRoot: boolean
   domPrepared?: boolean
+  /** Reflected props adopted from pre-upgrade writes, reflected after `onConnected()`. */
+  adoptedReflections?: string[]
   mounted: boolean
   dirty: Set<string>
   needsFullUpdate: boolean
@@ -165,6 +168,13 @@ export type Kernel = {
   /** Controllers of listener invocations whose handler takes the invocation signal. */
   eventAbortControllers: Set<AbortController> | null
   effectsConnected: boolean
+  /**
+   * Counts connects and disconnects, so an effect pass or a teardown can tell
+   * that user code moved the host while it ran.
+   */
+  connection: number
+  /** The `connection` of the effect pass that is running. */
+  effectPass?: number
   effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
@@ -242,6 +252,7 @@ export function createKernel(
     queuedHostTasks: null,
     eventAbortControllers: null,
     effectsConnected: false,
+    connection: 0,
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
@@ -249,6 +260,8 @@ export function createKernel(
 }
 
 let sharedAbortReason: unknown
+/** Stands in for `host().signal` of a host that disconnected before requesting one. */
+let abortedLifecycle: AbortController | undefined
 
 /**
  * One `AbortError` reason for every kernel-owned abort. `abort()` without a
@@ -266,7 +279,10 @@ function abortReason(): unknown {
   return sharedAbortReason
 }
 
-/** Returns the signal aborted on the next disconnect, creating it on first request. */
+/**
+ * Returns the signal aborted on the next disconnect, creating it on first
+ * request. While the host is disconnected it returns an aborted signal.
+ */
 export function lifecycleSignal(kernel: Kernel): AbortSignal {
   return (kernel.lifecycleAbort ??= new AbortController()).signal
 }
@@ -280,7 +296,7 @@ export function defineProps(
     Object.defineProperty(elementConstructor.prototype, name, {
       configurable: true,
       get(this: KernelElement) {
-        return requiredKernel(this).props[name]
+        return requiredKernel(this).props[definition.source ?? name]
       },
       set(this: KernelElement, value: unknown) {
         setProp(requiredKernel(this), definition.source ?? name, definition, value)
@@ -304,18 +320,61 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
   }
 
   if (definition.reflect && definition.attribute) {
-    // The reflected attribute carries the value just applied; its observed
-    // callback would only re-parse it and flush a second time.
-    const previous = reflectingElement
-    reflectingElement = kernel.element
-    try {
-      reflectProp(kernel.element, definition.attribute, nextValue)
-    } finally {
-      reflectingElement = previous
-    }
+    reflectQuietly(kernel, definition.attribute, nextValue)
   }
 
   if (changed) flushPropChange(kernel)
+}
+
+/**
+ * Reflects a prop. The attribute carries the value just applied; its observed
+ * callback would only re-parse it and flush a second time.
+ */
+function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void {
+  const previous = reflectingElement
+  reflectingElement = kernel.element
+  try {
+    reflectProp(kernel.element, attribute, value)
+  } finally {
+    reflectingElement = previous
+  }
+}
+
+/**
+ * Adopts props assigned before the element upgraded. Such a write is an own
+ * data property that shadows the prototype accessor. It runs on the first
+ * connect, after the upgrade's attribute reactions, so the later property
+ * write wins, and before the component state is initialized from the props.
+ */
+function adoptUpgradeProps(kernel: Kernel): void {
+  const element = kernel.element as unknown as Record<string, unknown>
+  for (const name in kernel.spec.props) {
+    // Only a plain write is adopted, not an accessor a subclass installed.
+    const descriptor = Object.getOwnPropertyDescriptor(element, name)
+    if (!descriptor || !("value" in descriptor) || !descriptor.configurable) continue
+    const definition = kernel.spec.props[name]!
+    const value = descriptor.value
+    delete element[name]
+    kernel.props[definition.source ?? name] = definition.coerce(value)
+    if (definition.reflect && definition.attribute) {
+      ;(kernel.adoptedReflections ??= []).push(name)
+    }
+  }
+}
+
+/**
+ * Reflects adopted props after the `onConnected()` callbacks. A component
+ * that installed its own instance property for a prop there owns it, such as
+ * a checkbox whose `checked` property is live state while its attribute stays
+ * the reset default; its attribute is left alone.
+ */
+function reflectAdoptedProps(kernel: Kernel, names: string[]): void {
+  kernel.adoptedReflections = undefined
+  for (const name of names) {
+    if (Object.hasOwn(kernel.element, name)) continue
+    const definition = kernel.spec.props![name]!
+    reflectQuietly(kernel, definition.attribute!, kernel.props[definition.source ?? name])
+  }
 }
 
 /** Handles an observed-attribute change using the compiler-emitted table. */
@@ -325,11 +384,25 @@ export function attrChanged(
   oldValue: string | null,
   newValue: string | null,
 ): void {
-  if (oldValue === newValue || kernel.element === reflectingElement) return
+  // A reaction queued before the attribute changed again is stale, such as the
+  // upgrade's initial one after an adopted pre-upgrade prop reflected.
+  if (
+    oldValue === newValue ||
+    kernel.element === reflectingElement ||
+    newValue !== kernel.element.getAttribute(name)
+  ) {
+    return
+  }
 
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
+  // The attribute is newer than a pending adopted value.
+  if (kernel.adoptedReflections) {
+    kernel.adoptedReflections = kernel.adoptedReflections.filter(
+      (prop) => kernel.spec.props![prop]!.attribute !== name,
+    )
+  }
   const nextValue = definition.parse(newValue)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
@@ -393,20 +466,28 @@ export function setChildProp(element: Element, name: string, value: unknown): vo
 
 /** Materializes the compiled DOM once, without starting connection effects or form callbacks. */
 function prepareDom(kernel: Kernel): void {
-  if (kernel.domPrepared) return
-  if (!kernel.stylesAdopted) {
-    adoptStyles(kernel)
-    kernel.stylesAdopted = true
+  if (kernel.domPrepared !== undefined) return
+  // `false` while mounting, so a reentrant connect cannot mount a second copy;
+  // a failed mount is retried on the next connect.
+  let prepared: boolean | undefined
+  kernel.domPrepared = false
+  try {
+    if (!kernel.stylesAdopted) {
+      adoptStyles(kernel)
+      kernel.stylesAdopted = true
+    }
+    kernel.spec.initState?.(kernel)
+    if (kernel.usesDeclarativeRoot) {
+      kernel.spec.hydrate?.(kernel)
+    } else {
+      kernel.spec.mount?.(kernel)
+    }
+    // Hydration can remount before returning. Initialize against the final nodes.
+    kernel.spec.initFormActions?.(kernel)
+    prepared = true
+  } finally {
+    kernel.domPrepared = prepared
   }
-  kernel.spec.initState?.(kernel)
-  if (kernel.usesDeclarativeRoot) {
-    kernel.spec.hydrate?.(kernel)
-  } else {
-    kernel.spec.mount?.(kernel)
-  }
-  // Hydration can remount before returning. Initialize against the final nodes.
-  kernel.spec.initFormActions?.(kernel)
-  kernel.domPrepared = true
 }
 
 /** Lets a custom element subclass wire its compiled shadow controls during construction. */
@@ -419,13 +500,29 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 
 /** Runs the generated mount/hydration callbacks and the first render. */
 export function connect(kernel: Kernel): void {
-  if (!kernel.mounted) {
-    if (kernel.spec.hostId !== false) ensureHostId(kernel)
+  // Connects and disconnects alternate, so an odd count means connected.
+  const connection = ++kernel.connection
+  if (!kernel.mounted && kernel.domPrepared !== false) {
+    if (kernel.spec.props) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
+    // Mounting a child that removed this host left it disconnected.
+    if (kernel.connection % 2 === 0) return
   } else {
+    // A reconnect ends the previous connection, also one whose teardown is
+    // still running because user code reinserted the host during it, or one
+    // a child ended while this host mounts. An abort listener may disconnect
+    // the host again; that disconnect then owns the state.
+    if (kernel.eventAbortControllers) abortEventHandlers(kernel)
+    if (kernel.connection !== connection) return
+    kernel.lifecycleAbort?.abort(abortReason())
+    if (kernel.connection !== connection) return
+    // A child that moved this host while it mounts: the outer connect finishes.
+    if (!kernel.mounted) return
     markAllDirty(kernel)
   }
+  // The previous connection's aborted signal; this one creates its own on request.
+  if (kernel.lifecycleAbort?.signal.aborted) kernel.lifecycleAbort = null
 
   kernel.effectsConnected = true
   const enhancements = kernel.formEnhancements
@@ -438,7 +535,8 @@ export function connect(kernel: Kernel): void {
       else signal.addEventListener("abort", cleanup, { once: true })
     }
   }
-  kernel.spec.connected?.(kernel)
+  runCallback(kernel, kernel.spec.connected)
+  if (kernel.adoptedReflections) reflectAdoptedProps(kernel, kernel.adoptedReflections)
   flushSync(kernel)
 }
 
@@ -450,23 +548,36 @@ export function registerFormEnhancement(kernel: Kernel, enhance: () => () => voi
 
 /** Releases lifecycle-scoped work while preserving DOM for a later reconnect. */
 export function disconnect(kernel: Kernel): void {
+  const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
-  kernel.spec.disconnected?.(kernel)
+  // User code below (the callback, abort listeners, cleanups) may reconnect
+  // the host synchronously. That reconnect ended this connection's signals
+  // and reruns every effect, so the rest of the teardown is skipped.
+  runCallback(kernel, kernel.spec.disconnected)
+  if (kernel.connection !== connection) return
   if (kernel.eventAbortControllers) abortEventHandlers(kernel)
-  const cleanups = kernel.effectCleanups
-  // Effect cleanups observe an aborted `host().signal`, so they need the
-  // controller even when no signal was requested while connected.
-  const lifecycle = cleanups
-    ? (kernel.lifecycleAbort ??= new AbortController())
-    : kernel.lifecycleAbort
-  lifecycle?.abort(abortReason())
+  if (kernel.connection !== connection) return
+  // Effect cleanups and code running while disconnected observe an aborted
+  // `host().signal`; the next connection replaces it.
+  ;(kernel.lifecycleAbort ??= abortedLifecycle ??= new AbortController()).abort(abortReason())
+  if (kernel.connection !== connection) return
   if (kernel.updateAbort || kernel.pendingUpdateResolvers || kernel.queuedHostTasks) {
     abortHostUpdateScope(kernel)
   }
-  if (cleanups) cleanupEffects(kernel)
-  // The next connection's signal is created when it is first requested.
-  kernel.lifecycleAbort = null
+  if (kernel.effectCleanups) cleanupEffects(kernel, connection)
+}
+
+/** Runs a generated lifecycle callback, reporting instead of propagating its error. */
+export function runCallback(
+  kernel: Kernel,
+  callback: ((kernel: Kernel) => void) | undefined,
+): void {
+  try {
+    callback?.(kernel)
+  } catch (error) {
+    reportError(kernel, error)
+  }
 }
 
 /** Marks a compiler source as dirty and invalidates computed values. */
@@ -522,6 +633,7 @@ export function flush(kernel: Kernel): void {
 
   let flushError: unknown
   let didFail = false
+  const connection = kernel.connection
   if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
@@ -531,8 +643,15 @@ export function flush(kernel: Kernel): void {
     if (!structuralOnly) kernel.computed?.clear()
     runUpdatePass(kernel, dirty)
     kernel.spec.syncFormValue?.(kernel, dirty)
-    if (kernel.effectsConnected) {
-      kernel.spec.effects?.(kernel, dirty)
+    // A host moved while rendering already ran its effects in the reconnect.
+    if (kernel.effectsConnected && kernel.connection === connection) {
+      const outerPass = kernel.effectPass
+      kernel.effectPass = connection
+      try {
+        kernel.spec.effects?.(kernel, dirty)
+      } finally {
+        kernel.effectPass = outerPass
+      }
     }
   } catch (error) {
     flushError = error
@@ -631,7 +750,10 @@ export function hostApi(kernel: Kernel): () => {
   flushSync(): void
 } {
   return () => ({
-    id: kernel.hostId,
+    // Deriving the id scans the host's root, so it runs only when read.
+    get id() {
+      return hostId(kernel)
+    },
     element: kernel.element,
     root: kernel.root,
     props: kernel.props,
@@ -696,7 +818,11 @@ export function listen(
   }
 }
 
-/** Runs one generated effect with cleanup and dependency gating. */
+/**
+ * Runs one generated effect with cleanup and dependency gating. Effects of a
+ * host that disconnected earlier in the pass are skipped; a throwing effect is
+ * reported without stopping the effects after it.
+ */
 export function runEffect(
   kernel: Kernel,
   index: number,
@@ -704,12 +830,32 @@ export function runEffect(
   dependencies: readonly string[] | null,
   body: () => Cleanup,
 ): void {
-  if (!shouldUpdate(dependencies, dirty)) return
+  const pass = kernel.effectPass ?? kernel.connection
+  if (isStalePass(kernel, pass) || !shouldUpdate(dependencies, dirty)) return
   if (kernel.effectCleanups) cleanupEffect(kernel, index)
-  const cleanup = body()
-  if (typeof cleanup === "function") {
-    ;(kernel.effectCleanups ??= [])[index] = cleanup
+  // The previous cleanup may have disconnected or moved the host.
+  if (isStalePass(kernel, pass)) return
+  let cleanup: Cleanup
+  try {
+    cleanup = body()
+  } catch (error) {
+    reportError(kernel, error)
+    return
   }
+  if (typeof cleanup !== "function") return
+  const cleanups = (kernel.effectCleanups ??= [])
+  // The effect disconnected or moved its host, or a nested pass already ran
+  // it again: release this run instead of keeping or replacing a cleanup.
+  if (isStalePass(kernel, pass) || cleanups[index] !== undefined) {
+    runCallback(kernel, () => cleanup())
+  } else {
+    cleanups[index] = cleanup
+  }
+}
+
+/** True when the host disconnected or reconnected since the effect pass began. */
+function isStalePass(kernel: Kernel, pass: number): boolean {
+  return !kernel.effectsConnected || kernel.connection !== pass
 }
 
 /** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
@@ -782,22 +928,246 @@ export function setStyleProp(
   return next
 }
 
-/** Applies a dynamic JSX spread and removes values that disappeared since its last update. */
+/**
+ * Applies a dynamic JSX spread and removes values that disappeared since its last update.
+ *
+ * Spread objects often carry data from outside the component (server JSON, URL
+ * state), so keys are filtered before they reach the DOM:
+ *
+ * - `onX` keys with an uppercase letter after `on` become event listeners when
+ *   their value is a function; any other key starting with `on` is skipped, so
+ *   a string never becomes an inline event handler attribute (`onclick`).
+ * - `innerHTML`, `outerHTML` and `srcdoc`, and the prototype keys `__proto__`,
+ *   `constructor` and `prototype`, are skipped.
+ * - Every other key is written as an attribute. On native elements, only live
+ *   state that an attribute cannot reach (see `spreadLiveProperties`) is also
+ *   assigned as a property. On custom elements, properties their own class
+ *   defines also receive the raw value.
+ *
+ * A skipped key logs one console warning per kind of key.
+ */
 export function applySpreadAttributes(
   target: StyleTarget,
   cache: SpreadAttributeCache,
   values: unknown,
 ): void {
-  const next = values ?? {}
-  const seen = new Set<string>()
-  for (const [name, value] of Object.entries(next)) {
-    seen.add(name)
-    applySpreadValue(target, cache, name, value)
-  }
+  const entries = Object.entries(values ?? {}).filter(([name]) => !isBlockedSpreadKey(name))
+  const seen = new Set(entries.map(([name]) => name))
+  // Remove stale keys first, so resetting one (`value`, `className`) cannot
+  // undo a related key (`valueAsDate`, `class`) applied by this spread.
   for (const name of Array.from(cache.names)) {
     if (!seen.has(name)) removeSpreadValue(target, cache, name)
   }
+  for (const [name, value] of entries) applySpreadValue(target, cache, name, value)
   cache.names = seen
+}
+
+// Assigning these through a spread would parse markup or replace an object's
+// prototype; the attribute forms are either inert or (`srcdoc`) markup sinks.
+const blockedSpreadKeys = new Set([
+  "innerhtml",
+  "outerhtml",
+  "srcdoc",
+  "__proto__",
+  "constructor",
+  "prototype",
+])
+
+// Live state of native elements that the matching attribute stops
+// controlling after user input or playback (`value`, `checked`, `selected`,
+// `muted`) or that has no attribute at all. Every other key on a native element
+// is attribute-only: assigning reflected properties such as `title` or `href`
+// would write `false` or `""` back into the attribute. The entry is the
+// property's type. Removing a key resets a string to `""`, a boolean to
+// `false` and an object to `null`, and leaves a number or a view of `value`
+// (`valueAsDate`) as it is, so it cannot clear a `value` set in the same spread.
+type SpreadLiveProperty = "string" | "boolean" | "number" | "object" | "view"
+const spreadLiveProperties: ReadonlyMap<string, SpreadLiveProperty> = new Map<
+  string,
+  SpreadLiveProperty
+>([
+  ["value", "string"],
+  ["checked", "boolean"],
+  ["selected", "boolean"],
+  ["indeterminate", "boolean"],
+  ["muted", "boolean"],
+  ["selectedIndex", "number"],
+  ["valueAsNumber", "number"],
+  ["valueAsDate", "view"],
+  ["volume", "number"],
+  ["currentTime", "number"],
+  ["playbackRate", "number"],
+  ["defaultPlaybackRate", "number"],
+  ["srcObject", "object"],
+  ["scrollTop", "number"],
+  ["scrollLeft", "number"],
+])
+
+const spreadWarnings = new Set<string>()
+
+function isBlockedSpreadKey(name: string): boolean {
+  if (/^on[A-Z]/.test(name)) return false
+  const lower = name.toLowerCase()
+  if (lower.startsWith("on")) {
+    warnBlockedSpreadKey(
+      "handler",
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never set inline event handler attributes; pass a function as an onX key such as onClick.`,
+    )
+    return true
+  }
+  if (blockedSpreadKeys.has(lower)) {
+    warnBlockedSpreadKey(
+      lower,
+      `naos-ui: ignored "${name}" in a JSX spread. Spreads never write innerHTML, outerHTML, srcdoc, __proto__, constructor or prototype.`,
+    )
+    return true
+  }
+  return false
+}
+
+function warnBlockedSpreadKey(kind: string, message: string): void {
+  if (spreadWarnings.has(kind)) return
+  spreadWarnings.add(kind)
+  console.warn(message)
+}
+
+/** Resets module-scoped spread warning state for isolated tests. */
+export function resetSpreadWarningsForTesting(): void {
+  spreadWarnings.clear()
+}
+
+/**
+ * Whether `name` is a property the custom element itself defines, such as a
+ * Naos prop: an own field, or a member of its class chain below `HTMLElement`
+ * (which also covers a prop named like an inherited one, such as `children`).
+ * Those receive the raw spread value, as rich props need; inherited element
+ * properties (`title`, `id`, `innerHTML`) stay attribute-only.
+ */
+function isCustomElementProperty(target: StyleTarget, name: string): boolean {
+  const member = customElementMember(target, name)
+  if (!member) return false
+  // Own fields and accessors (such as Naos props) qualify; methods on the class
+  // such as `connectedCallback` never take a spread value.
+  return member.own
+    ? member.descriptor.set !== undefined || member.descriptor.writable === true
+    : member.descriptor.set !== undefined ||
+        (member.descriptor.writable === true && typeof member.descriptor.value !== "function")
+}
+
+/** Finds `name` as an own field of a custom element or in its class chain below `HTMLElement`. */
+function customElementMember(
+  target: StyleTarget,
+  name: string,
+): { descriptor: PropertyDescriptor; own: boolean } | null {
+  if (!target.localName.includes("-")) return null
+  const own = Object.getOwnPropertyDescriptor(target, name)
+  if (own) return { descriptor: own, own: true }
+  const base = typeof HTMLElement === "undefined" ? null : HTMLElement.prototype
+  for (
+    let prototype: object | null = Object.getPrototypeOf(target) as object | null;
+    prototype && prototype !== base && prototype !== Object.prototype;
+    prototype = Object.getPrototypeOf(prototype) as object | null
+  ) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, name)
+    if (descriptor) return { descriptor, own: false }
+  }
+  return null
+}
+
+/**
+ * Writes a custom element property from a spread. `null`, `undefined` and a
+ * removed key restore a Naos prop's declared default (a fresh copy of an array
+ * or plain object), or assign `undefined` on other custom elements.
+ */
+/**
+ * The kernel spec's defaults are shared by every instance, while each instance
+ * evaluates its own default expression. Deep-copy arrays, plain objects
+ * (keeping a null prototype), Maps, Sets and Dates so restoring a default never
+ * shares mutable state with another instance or with the spec itself. Other
+ * values (functions, class instances) are kept as they are.
+ */
+function freshDefault(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (value === null || typeof value !== "object") return value
+  const copied = seen.get(value)
+  if (copied !== undefined) return copied
+  // Exact built-in prototypes only: subclasses are class instances and are kept.
+  const prototype = Object.getPrototypeOf(value) as object | null
+  if (prototype === Array.prototype) {
+    const copy: unknown[] = []
+    seen.set(value, copy)
+    for (const item of value as unknown[]) copy.push(freshDefault(item, seen))
+    return copy
+  }
+  if (prototype === Date.prototype) return new Date((value as Date).getTime())
+  if (prototype === Map.prototype) {
+    const copy = new Map()
+    seen.set(value, copy)
+    // Keys stay shared: they are identities that lookups compare against.
+    for (const [key, item] of value as Map<unknown, unknown>) {
+      copy.set(key, freshDefault(item, seen))
+    }
+    return copy
+  }
+  if (prototype === Set.prototype) {
+    const copy = new Set()
+    seen.set(value, copy)
+    for (const item of value as Set<unknown>) copy.add(freshDefault(item, seen))
+    return copy
+  }
+  if (prototype !== Object.prototype && prototype !== null) return value
+  const copy = Object.create(prototype) as Record<string, unknown>
+  seen.set(value, copy)
+  for (const key of Object.keys(value)) {
+    copy[key] = freshDefault((value as Record<string, unknown>)[key], seen)
+  }
+  return copy
+}
+
+function writeCustomElementProperty(target: StyleTarget, name: string, value: unknown): void {
+  let next = value
+  if (value == null) {
+    const spec = (target as KernelElement)[K]?.spec
+    next = freshDefault(spec?.defaults?.[spec.props?.[name]?.source ?? name])
+  }
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
+}
+
+function writeSpreadLiveProperty(
+  target: StyleTarget,
+  name: string,
+  value: unknown,
+  removed: boolean,
+): void {
+  const type = spreadLiveProperties.get(name)
+  // A custom element's own member of the same name (such as a `value()`
+  // method) is not the native live property.
+  if (!type || !(name in target) || customElementMember(target, name)) return
+  const empty = removed || value == null || value === false
+  if ((type === "number" && empty) || (type === "view" && removed)) return
+  const next =
+    type === "string"
+      ? empty
+        ? ""
+        : String(value)
+      : type === "boolean"
+        ? Boolean(value)
+        : type === "number"
+          ? Number(value)
+          : empty
+            ? null
+            : value
+  const attributeName = attributeNameFromSpreadKey(name)
+  const hadAttribute = target.hasAttribute(attributeName)
+  try {
+    ;(target as unknown as Record<string, unknown>)[name] = next
+  } catch {}
+  // Some `value` properties reflect (`<option>`, checkbox and hidden inputs):
+  // clearing them must not leave `value=""` in place of their fallback value.
+  if (type === "string" && empty && !hadAttribute && target.hasAttribute(attributeName)) {
+    target.removeAttribute(attributeName)
+  }
 }
 
 function applySpreadValue(
@@ -825,6 +1195,13 @@ function applySpreadValue(
     return
   }
 
+  // A custom element's own property takes the raw value; the element reflects
+  // it under its own attribute name if it wants to.
+  if (isCustomElementProperty(target, name)) {
+    writeCustomElementProperty(target, name, value)
+    return
+  }
+
   const attributeName = attributeNameFromSpreadKey(name)
   if (value == null || (value === false && !attributeName.startsWith("aria-"))) {
     target.removeAttribute(attributeName)
@@ -836,11 +1213,7 @@ function applySpreadValue(
         : String(value)
     target.setAttribute(attributeName, attributeValue)
   }
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = value == null ? "" : value
-    } catch {}
-  }
+  writeSpreadLiveProperty(target, name, value, false)
 }
 
 function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, name: string): void {
@@ -857,13 +1230,12 @@ function removeSpreadValue(target: StyleTarget, cache: SpreadAttributeCache, nam
     return
   }
 
-  const attributeName = attributeNameFromSpreadKey(name)
-  target.removeAttribute(attributeName)
-  if (name in target && !attributeName.startsWith("aria-") && !attributeName.startsWith("data-")) {
-    try {
-      ;(target as unknown as Record<string, unknown>)[name] = false
-    } catch {}
+  if (isCustomElementProperty(target, name)) {
+    writeCustomElementProperty(target, name, undefined)
+    return
   }
+  target.removeAttribute(attributeNameFromSpreadKey(name))
+  writeSpreadLiveProperty(target, name, undefined, true)
 }
 
 function applySpreadStyles(target: StyleTarget, cache: StylePropertiesCache, styles: object): void {
@@ -1511,10 +1883,11 @@ function abortEventHandlers(kernel: Kernel): void {
   for (const controller of Array.from(controllers)) controller.abort(reason)
 }
 
-function cleanupEffects(kernel: Kernel): void {
+function cleanupEffects(kernel: Kernel, connection: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
-  for (let index = 0; index < cleanups.length; index += 1) {
+  // Stops if a cleanup reconnected the host; its new effects own the slots.
+  for (let index = 0; index < cleanups.length && kernel.connection === connection; index += 1) {
     cleanupEffect(kernel, index)
   }
 }
@@ -1523,8 +1896,8 @@ function cleanupEffect(kernel: Kernel, index: number): void {
   const cleanups = kernel.effectCleanups
   if (!cleanups) return
   const cleanup = cleanups[index]
-  if (typeof cleanup === "function") cleanup()
   cleanups[index] = undefined
+  if (typeof cleanup === "function") runCallback(kernel, () => cleanup())
 }
 
 export function reportError(kernel: Kernel, error: unknown): void {
@@ -1537,6 +1910,19 @@ export function reportError(kernel: Kernel, error: unknown): void {
   setTimeout(() => {
     throw error
   }, 0)
+}
+
+/**
+ * Returns the instance id: the host's own `id` attribute, otherwise its tag name
+ * and its position among same-tag elements in its root. The position is read
+ * on the first read while the host is connected and then kept, so
+ * server-rendered and hydrated instances agree. Until then only the `id`
+ * attribute is known.
+ */
+function hostId(kernel: Kernel): string {
+  // An odd connection count means connected; a detached host has no root order.
+  if (!kernel.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
+  return kernel.hostId || kernel.element.id
 }
 
 export function ensureHostId(kernel: Kernel): void {
@@ -1557,8 +1943,32 @@ export function ensureHostId(kernel: Kernel): void {
       }
     }
   }
-  kernel.hostId = `${element.localName}-${index < 0 ? 1 : index + 1}`
+  // Ids are read lazily, so hosts added or removed between two reads can make
+  // a position repeat. Skip ids another host still holds (one connected in
+  // this root, or a detached one that keeps its id and may come back) and ids
+  // an element in the root carries as its `id` attribute.
+  let issued = issuedHostIds.get(root)
+  if (!issued) {
+    issued = new Map()
+    issuedHostIds.set(root, issued)
+  }
+  let position = index < 0 ? 1 : index + 1
+  let id = `${element.localName}-${position}`
+  for (;;) {
+    const holder = issued.get(id)?.deref()
+    const free =
+      !holder || holder === element || (holder.isConnected && holder.getRootNode() !== root)
+    const named = (root as Partial<Pick<Document, "getElementById">>).getElementById?.(id)
+    if (free && (!named || named === element)) break
+    position += 1
+    id = `${element.localName}-${position}`
+  }
+  issued.set(id, new WeakRef(element))
+  kernel.hostId = id
 }
+
+/** Order-derived host ids handed out per root, so two hosts never share one. */
+const issuedHostIds = new WeakMap<Node, Map<string, WeakRef<HTMLElement>>>()
 
 function markKeyedSelectorsDirty(
   kernel: Kernel,

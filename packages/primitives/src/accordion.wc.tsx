@@ -13,6 +13,7 @@ import {
   syncNaosAccordionItems,
   type NaosAccordionController,
 } from "./internal/behavior/accordion.js"
+import { primitiveId } from "./internal/ui-sdk/id.js"
 import css from "./accordion.wc.css?inline"
 
 export type NaosAccordionProps = {
@@ -39,11 +40,12 @@ export function NaosAccordion({
   const selected = state(parseNaosAccordionValue(value))
   const controller = state<NaosAccordionController | null>(null)
   const changed = event<{ value: string[] }>("naos-change")
+  const instanceId = state(primitiveId("accordion"))
 
   onConnected(() => {
     controller.set(
       createNaosAccordionController({
-        id: "naos-accordion",
+        id: instanceId(),
         collapsible,
         defaultValue: selected(),
         disabled,
@@ -67,6 +69,7 @@ export function NaosAccordion({
       api: instance.api,
       disabled,
       host: host().element,
+      idPrefix: instanceId(),
       onRequestUpdate: () => host().update(),
     })
   })

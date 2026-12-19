@@ -2,7 +2,11 @@ import { describe, expect, it } from "vitest"
 
 import { nextCheckboxState } from "./checkbox.js"
 import { consumeNaosContext, createNaosContext, provideNaosContext } from "./context.js"
-import { nextDisclosureOpen, shouldCloseDisclosureForKey } from "./disclosure.js"
+import {
+  nextDisclosureOpen,
+  shouldCloseDisclosureForKey,
+  shouldIgnoreOutsidePointer,
+} from "./disclosure.js"
 import {
   createNaosOverlayLayerStack,
   getNaosOverlayGeometryStyle,
@@ -129,6 +133,19 @@ describe("primitive behavior kernels", () => {
     expect(nextDisclosureOpen(false)).toBe(true)
     expect(shouldCloseDisclosureForKey("Escape")).toBe(true)
     expect(shouldCloseDisclosureForKey("Enter")).toBe(false)
+  })
+
+  it("detects presses inside a root through retargeted shadow paths", () => {
+    const root = {} as EventTarget
+    const outerHost = {} as EventTarget
+    const pressFrom = (path: EventTarget[]) =>
+      ({ composedPath: () => path, target: outerHost }) as unknown as Event
+
+    // A document listener sees the target retargeted to the outer host.
+    expect(shouldIgnoreOutsidePointer(root, pressFrom([{} as EventTarget, root, outerHost]))).toBe(
+      true,
+    )
+    expect(shouldIgnoreOutsidePointer(root, pressFrom([{} as EventTarget, outerHost]))).toBe(false)
   })
 
   it("maps overlay state attributes for public styling hooks", () => {

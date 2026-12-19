@@ -7,6 +7,7 @@
 
 mod ast;
 mod codegen;
+mod dom_members;
 mod error;
 mod model;
 mod naming;
@@ -49,11 +50,13 @@ mod tests {
         transform_component_module as transform_component_module_with_package,
         transform_component_module_with_dom_backend as transform_component_module_with_dom_backend_with_package,
     };
+    use crate::dom_members;
     use crate::error::{
         DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED, DIAGNOSTIC_CODE_DSD_INPUT,
-        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
-        DIAGNOSTIC_CODE_REMOVED_AUTHORING_API, DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
-        DIAGNOSTIC_CODE_TEMPLATE_PARSE, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+        DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH, DIAGNOSTIC_CODE_REMOVED_AUTHORING_API,
+        DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_TEMPLATE_PARSE,
+        DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
@@ -149,7 +152,8 @@ mod tests {
         )
         .expect("template-safe component should compile with the template backend");
 
-        assert!(result.code.contains("__naosCreateTemplate("));
+        assert!(result.code.contains("__naosCreateTemplate`"));
+        assert!(!result.code.contains("__naosCreateTemplate("));
         assert!(result.code.contains("panel"));
         assert!(result.code.contains("content.cloneNode(true)"));
         assert!(result.code.contains("__naosResolveTemplateHoles(fragment"));
@@ -164,6 +168,32 @@ mod tests {
             .expect("the server renderer should stay independent from browser template creation");
         assert!(dsd.template_html.contains("data-naos-node=\"node2\""));
         assert!(dsd.template_html.contains("data-naos-text=\"text1\""));
+    }
+
+    #[test]
+    fn template_dom_backend_should_escape_static_html_for_a_tagged_template_literal() {
+        let source = r#"
+            export function Note() {
+              return <section title="a`b ${c} \d">Note</section>;
+            }
+        "#;
+
+        let result = transform_component_module_with_dom_backend(
+            source,
+            "x-note.wc.tsx",
+            DomBackend::Template,
+        )
+        .expect("template-safe component should compile with the template backend");
+
+        // The cooked literal must equal the static HTML, and `${` must not
+        // open a substitution the runtime would reject.
+        assert!(
+            result.code.contains(
+                r#"__naosCreateTemplate`<section title="a\`b \${c} \\d">Note</section>`;"#
+            ),
+            "{}",
+            result.code
+        );
     }
 
     #[test]
@@ -544,7 +574,7 @@ mod tests {
                     }
                 "#,
                 DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
-                "effect() callback body is malformed",
+                "effect() requires an arrow function callback",
                 "authoring limitations",
             ),
             (
@@ -1003,6 +1033,62 @@ mod tests {
         let diagnostics = error.diagnostics_with_source("broken.wc.tsx", Some(source));
         assert_eq!(diagnostics[0].code, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH);
         assert!(diagnostics[0].message.contains("count"));
+    }
+
+    #[test]
+    fn analyze_component_module_should_reject_props_that_change_html_element_members() {
+        for (props, name) in [
+            ("{ id = 0 }: { id?: number } = {}", "id"),
+            ("{ style = \"blue\" }: { style?: string } = {}", "style"),
+            (
+                "{ addEventListener = \"\" }: { addEventListener?: string } = {}",
+                "addEventListener",
+            ),
+            ("{ hidden = [] }: { hidden?: string[] } = {}", "hidden"),
+        ] {
+            let source =
+                format!("export function Broken({props}) {{\n  return <span>x</span>;\n}}\n");
+            let error = analyze_component_module(&source, "broken.wc.tsx")
+                .expect_err("a prop that changes an HTMLElement member should not compile");
+            let diagnostics = error.diagnostics_with_source("broken.wc.tsx", Some(&source));
+            assert_eq!(diagnostics[0].code, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT);
+            assert!(
+                diagnostics[0].message.contains(&format!("`{name}`")),
+                "{}",
+                diagnostics[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn analyze_component_module_should_keep_props_the_html_element_member_accepts() {
+        let source = r#"
+            export function Card({ title = "", hidden = false, label = "" }: {
+              title?: string; hidden?: boolean; label?: string
+            } = {}) {
+              return <span>{title}{label}</span>;
+            }
+        "#;
+
+        let module = match analyze_component_module(source, "card.wc.tsx") {
+            Ok(module) => module,
+            Err(error) => panic!("analysis failed: {error}"),
+        };
+        let names: Vec<&str> = module
+            .props
+            .iter()
+            .map(|prop| prop.prop_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["title", "hidden", "label"]);
+    }
+
+    #[test]
+    fn html_element_members_should_be_sorted_for_binary_search() {
+        assert!(
+            dom_members::HTML_ELEMENT_MEMBERS
+                .windows(2)
+                .all(|pair| matches!(pair, [left, right] if left.0 < right.0))
+        );
     }
 
     #[test]
@@ -1662,6 +1748,32 @@ mod tests {
         );
         assert!(result.code.contains("status.set(\"connected\");"));
         assert!(result.code.contains("status.set(\"disconnected\");"));
+    }
+
+    #[test]
+    fn transform_component_module_should_isolate_each_of_several_lifecycle_callbacks() {
+        let source = r#"
+            import { onConnected, onDisconnected } from "@naos-ui/core";
+
+            export function SeveralCallbacks() {
+              onConnected(() => console.log("first"));
+              onConnected(() => console.log("second"));
+              onDisconnected(() => console.log("gone"));
+
+              return <span />;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "several-callbacks.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let isolated = "__naosRunCallback(this[__naosKernel], () => (";
+
+        assert!(result.code.contains("runCallback as __naosRunCallback"));
+        // Two connected callbacks are isolated; the single disconnected one is
+        // already isolated by the runtime.
+        assert_eq!(result.code.matches(isolated).count(), 2);
     }
 
     #[test]
@@ -4592,5 +4704,389 @@ export function BadMaxSize() {
             err.to_string().contains("maxSize"),
             "unexpected error: {err}"
         );
+    }
+
+    /// Transforms a component and checks that the generated module parses.
+    fn transform_ok(source: &str, filename: &str) -> String {
+        let code = match transform_component_module(source, filename) {
+            Ok(result) => result.code,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed = oxc_parser::Parser::new(
+            &allocator,
+            &code,
+            oxc_span::SourceType::tsx().with_module(true),
+        )
+        .parse();
+        assert!(
+            parsed.errors.is_empty(),
+            "generated module should parse: {:?}\n{code}",
+            parsed.errors
+        );
+        code
+    }
+
+    #[test]
+    fn event_handlers_should_evaluate_non_literal_expressions_before_the_call() {
+        // Regression for #309: `cond ? a : b`, `a || b`, `async function`, and
+        // `as` casts used to get `(event)` appended as raw text.
+        let source = r#"
+            import { state } from "@naos-ui/core";
+
+            export function Handlers({ onPick }: { onPick?: (event: Event) => void } = {}) {
+              const busy = state(false);
+              const cancel = (event: Event) => {};
+              const save = (event: Event) => {};
+              const actions = { save };
+              return (
+                <div>
+                  <button class="ternary" onClick={busy() ? cancel : save}>Go</button>
+                  <button class="or" onClick={onPick || save}>Pick</button>
+                  <button class="async" onClick={async function () { await Promise.resolve(); }}>Async</button>
+                  <button class="cast" onClick={save as EventListener}>Cast</button>
+                  <button class="ident" onClick={save}>Save</button>
+                  <button class="member" onClick={actions.save}>Member</button>
+                  <button class="optional" onClick={actions?.save}>Optional</button>
+                  <button class="optional-computed" onClick={actions?.["save"]}>Optional computed</button>
+                  <button class="computed-member" onClick={actions["save"]}>Computed</button>
+                  <button class="bound" onClick={function () { save(); }.bind(null)}>Bound</button>
+                  <button class="instantiated" onClick={actions?.save<string>}>Instantiated</button>
+                </div>
+              );
+            }
+        "#;
+
+        let code = transform_ok(source, "handlers.wc.tsx");
+
+        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
+        assert!(!code.contains("busy() ? cancel : save(event"));
+        assert!(code.contains("(onPick || save)(event, __naosEventSignal);"));
+        assert!(code.contains("(async function () { await Promise.resolve(); })(event);"));
+        assert!(code.contains("(save as EventListener)(event, __naosEventSignal);"));
+        assert!(code.contains("  save(event, __naosEventSignal);"));
+        assert!(code.contains("  actions.save(event, __naosEventSignal);"));
+        assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
+        // Optional chains keep their short-circuit instead of throwing when
+        // `actions` is absent.
+        assert!(code.contains("  actions?.[\"save\"](event, __naosEventSignal);"));
+        assert!(code.contains("  actions[\"save\"](event, __naosEventSignal);"));
+        // A chain on a function literal must not start the statement with
+        // `function`, so the whole call is parenthesized.
+        assert!(code.contains("  (function () { save(); }.bind(null)(event, __naosEventSignal));"));
+        // A `<T>` instantiation keeps the optional chain's short-circuit.
+        assert!(code.contains("  actions?.save<string>(event, __naosEventSignal);"));
+    }
+
+    #[test]
+    fn list_row_handlers_should_evaluate_non_literal_expressions_before_the_call() {
+        // Regression for #309 on the keyed-list listener path.
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function Rows() {
+              const rows = state([{ id: 1 }]);
+              const busy = state(false);
+              const cancel = (event: Event) => {};
+              const save = (event: Event) => {};
+              return (
+                <ul>
+                  <For each={rows()}>
+                    {(row) => (
+                      <li key={row.id}>
+                        <button onClick={busy() ? cancel : save}>Go</button>
+                        <button onClick={function () { save(); }.bind(null)}>Bound</button>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+
+        let code = transform_ok(source, "rows.wc.tsx");
+
+        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
+        assert!(code.contains("(function () { save(); }.bind(null)(event, __naosEventSignal));"));
+        assert!(!code.contains("busy() ? cancel : save(event"));
+    }
+
+    #[test]
+    fn lifecycle_callbacks_should_each_run_as_their_own_function() {
+        // Regression for #310: callbacks were pasted into one method, so an
+        // expression body's `return` skipped every later callback and
+        // duplicate local declarations were a SyntaxError.
+        let source = r#"
+            import { onConnected, onDisconnected, state } from "@naos-ui/core";
+
+            export function Lifecycle() {
+              const count = state(0);
+              onConnected(() => console.log("first"));
+              onConnected(() => {
+                const el = document.body;
+                if (!el) return;
+                console.log("second", el);
+              });
+              onConnected(() => {
+                const el = document.head;
+                const count = 2;
+                console.log("third", el, count);
+              });
+              onDisconnected(() => console.log("first cleanup"));
+              onDisconnected(() => console.log("second cleanup"));
+              return <span>{count()}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "lifecycle.wc.tsx");
+
+        // Several callbacks also run isolated through `runCallback`.
+        assert!(code.contains("() => (() => console.log(\"first\"))());"));
+        assert!(code.contains("() => (() => console.log(\"first cleanup\"))());"));
+        assert!(code.contains("() => (() => console.log(\"second cleanup\"))());"));
+        assert!(!code.contains("return console.log"));
+        assert_eq!(code.matches("const el = ").count(), 2);
+        let connected = code
+            .split("#runConnectedCallbacks() {")
+            .nth(1)
+            .expect("connected method should be emitted");
+        let first = connected.find("\"first\"").expect("first callback");
+        let second = connected.find("\"second\"").expect("second callback");
+        let third = connected.find("\"third\"").expect("third callback");
+        assert!(first < second && second < third);
+    }
+
+    #[test]
+    fn effect_and_lifecycle_callbacks_should_keep_async_and_nested_arrows() {
+        // Regression for #311: bodies were cut at the first `=>`.
+        let source = r#"
+            import { computed, effect, onConnected, state } from "@naos-ui/core";
+
+            export function Callbacks() {
+              const items = state([1, 2]);
+              const a = state(1);
+              const total = computed(() => (a()) + (a()));
+              const mapped = computed(() => items().map((x) => x * 2));
+              effect(() => (a()) + (a()));
+              effect(() => {
+                items().forEach((x) => console.log(x));
+              });
+              onConnected(async () => {
+                await Promise.resolve();
+              });
+              return <span>{total()}{mapped().length}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "callbacks.wc.tsx");
+
+        assert!(code.contains("() => ((a()) + (a())))"));
+        assert!(code.contains("() => (items().map((x) => x * 2)))"));
+        assert!(
+            code.contains(
+                "__naosRunEffect(this[__naosKernel], 0, null, null, () => (a()) + (a()));"
+            )
+        );
+        assert!(code.contains("items().forEach((x) => console.log(x));"));
+        assert!(code.contains("(async () => {"));
+        assert!(code.contains("await Promise.resolve();"));
+    }
+
+    #[test]
+    fn effect_dependencies_should_be_read_from_the_callback_body() {
+        // Analyzing the whole arrow put its locals in a function scope, which
+        // hid reads through local aliases and leaked loop bindings past the
+        // loop. Both effects must rerun when `n` changes.
+        let source = r#"
+            import { effect, state } from "@naos-ui/core";
+
+            export function Deps() {
+              const n = state(0);
+              const rows = state([1]);
+              effect(() => {
+                const read = n;
+                console.log(read());
+              });
+              effect(() => {
+                for (const n of rows()) {
+                  void n;
+                }
+                console.log(n());
+              });
+              return <span>{n()}</span>;
+            }
+        "#;
+
+        let code = transform_ok(source, "deps.wc.tsx");
+
+        assert!(
+            code.contains("    __naosRunEffect(this[__naosKernel], 0, null, null, () => {"),
+            "an effect reading through a local alias must rerun conservatively:\n{code}"
+        );
+        assert!(
+            code.contains(
+                "    if (__naosDirty_n || __naosDirty_rows) __naosRunEffect(this[__naosKernel], 1, null, null, () => {"
+            ),
+            "the second effect must track `n` after the loop:\n{code}"
+        );
+    }
+
+    #[test]
+    fn callback_helpers_should_reject_non_arrow_callbacks() {
+        // Regression for #311: function callbacks whose body contains a nested
+        // arrow used to slip through and emit a broken module.
+        for (helper, code) in [
+            ("effect", DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK),
+            ("onConnected", DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX),
+            ("onDisconnected", DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX),
+        ] {
+            let source = format!(
+                r#"
+                    import {{ {helper}, state }} from "@naos-ui/core";
+
+                    export function Rejected() {{
+                      const items = state([1]);
+                      {helper}(function tick() {{ items().forEach((x) => console.log(x)); }});
+                      return <span>{{items().length}}</span>;
+                    }}
+                "#
+            );
+            assert_diagnostic(
+                transform_component_module(&source, "rejected.wc.tsx"),
+                "rejected.wc.tsx",
+                code,
+                &format!("{helper}() requires an arrow function callback"),
+                "authoring limitations",
+            );
+        }
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { computed, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const a = state(1);
+                      const later = computed(async () => a());
+                      return <span>{String(later())}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must be synchronous",
+            "authoring limitations",
+        );
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { computed, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const n = state(1);
+                      const doubled = computed((value = n()) => value * 2);
+                      return <span>{doubled()}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+            "computed() callbacks must not declare parameters",
+            "authoring limitations",
+        );
+        assert_diagnostic(
+            transform_component_module(
+                r#"
+                    import { effect, state } from "@naos-ui/core";
+
+                    export function Rejected() {
+                      const n = state(1);
+                      effect((value = n()) => {
+                        console.log(value);
+                      });
+                      return <span>{n()}</span>;
+                    }
+                "#,
+                "rejected.wc.tsx",
+            ),
+            "rejected.wc.tsx",
+            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+            "effect() callbacks must not declare parameters",
+            "authoring limitations",
+        );
+    }
+
+    #[test]
+    fn callback_helpers_should_reject_a_missing_callback() {
+        for (statement, code, message) in [
+            (
+                "effect();",
+                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+                "effect() requires an arrow function callback",
+            ),
+            (
+                "const later = computed();",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+                "computed() requires an arrow function callback",
+            ),
+        ] {
+            let source = format!(
+                r#"
+                    import {{ computed, effect, state }} from "@naos-ui/core";
+
+                    export function Rejected() {{
+                      const n = state(1);
+                      {statement}
+                      return <span>{{n()}}</span>;
+                    }}
+                "#
+            );
+            assert_diagnostic(
+                transform_component_module(&source, "rejected.wc.tsx"),
+                "rejected.wc.tsx",
+                code,
+                message,
+                "authoring limitations",
+            );
+        }
+    }
+
+    #[test]
+    fn callback_bodies_should_keep_multi_line_template_literals_verbatim() {
+        // Regression for #325: bodies were re-emitted line by line with every
+        // line trimmed, which rewrote template literal contents.
+        let source = "import { effect, onConnected, state } from \"@naos-ui/core\";\n\
+            \n\
+            export function Verbatim() {\n\
+            \x20 const out = state(\"\");\n\
+            \x20 effect(() => {\n\
+            \x20   out.set(`effect1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 });\n\
+            \x20 onConnected(() => {\n\
+            \x20   out.set(`connected1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 });\n\
+            \x20 return <button onClick={() => {\n\
+            \x20   out.set(`click1\n\
+            \x20   indented\n\
+            \n\
+            end`);\n\
+            \x20 }}>{out()}</button>;\n\
+            }\n";
+
+        let code = transform_ok(source, "verbatim.wc.tsx");
+
+        for label in ["effect1", "connected1", "click1"] {
+            assert!(
+                code.contains(&format!("`{label}\n    indented\n\nend`")),
+                "{label} template literal should be copied verbatim:\n{code}"
+            );
+        }
     }
 }

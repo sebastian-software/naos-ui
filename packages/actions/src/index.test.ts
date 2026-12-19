@@ -253,6 +253,92 @@ describe("formAction", () => {
     },
   )
 
+  it("leaves formmethod=dialog submitters to the browser", async () => {
+    const form = setupForm(`
+      <input name="note" value="x">
+      <button value="save">Save</button>
+      <button formmethod="dialog" value="cancel">Cancel</button>
+    `)
+    const [save, cancel] = form.querySelectorAll("button")
+    if (!save || !cancel) throw new Error("Missing test submitters.")
+    const reducer = vi.fn((previous: number) => previous + 1)
+    const submit = formAction(reducer, 0)
+    const cleanup = submit.enhance(form)
+
+    const dispatchWith = (submitter: HTMLButtonElement) =>
+      form.dispatchEvent(new SubmitEvent("submit", { submitter, bubbles: true, cancelable: true }))
+    expect(dispatchWith(cancel)).toBe(true)
+    expect(reducer).not.toHaveBeenCalled()
+
+    expect(dispatchWith(save)).toBe(false)
+    await vi.waitFor(() => expect(submit.state()).toBe(1))
+    cleanup()
+  })
+
+  it.each(["dialog", "DIALOG"])(
+    'leaves <form method="%s"> submissions to the browser',
+    async (method) => {
+      const form = setupForm(`
+        <input name="note" value="x">
+        <button value="close">Close</button>
+        <button formmethod="post" value="save">Save</button>
+      `)
+      form.setAttribute("method", method)
+      const [close, save] = form.querySelectorAll("button")
+      if (!close || !save) throw new Error("Missing test submitters.")
+      const reducer = vi.fn((previous: number) => previous + 1)
+      const submit = formAction(reducer, 0)
+      const cleanup = submit.enhance(form)
+
+      const plain = new Event("submit", { bubbles: true, cancelable: true })
+      expect(form.dispatchEvent(plain)).toBe(true)
+      expect(
+        form.dispatchEvent(
+          new SubmitEvent("submit", { submitter: close, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(true)
+      expect(reducer).not.toHaveBeenCalled()
+
+      // A submitter that overrides the method with a non-dialog one is enhanced.
+      expect(
+        form.dispatchEvent(
+          new SubmitEvent("submit", { submitter: save, bubbles: true, cancelable: true }),
+        ),
+      ).toBe(false)
+      await vi.waitFor(() => expect(submit.state()).toBe(1))
+      cleanup()
+    },
+  )
+
+  it.each([
+    ["post", false],
+    ["dialog", true],
+  ] as const)(
+    "reads method=%s even when a control is named getAttribute",
+    async (method, leftToBrowser) => {
+      const form = setupForm(`<input name="getAttribute" value="x"><button>Send</button>`)
+      form.setAttribute("method", method)
+      // Browsers expose a control named "getAttribute" as a form property that
+      // shadows the method. happy-dom does not, and calls getAttribute itself,
+      // so stand in for the shadowed method only where the listener reads it.
+      Object.defineProperty(form, "getAttribute", {
+        value(this: HTMLFormElement, name: string) {
+          if (name === "method") throw new TypeError("form.getAttribute is not a function")
+          return Element.prototype.getAttribute.call(this, name)
+        },
+      })
+      const reducer = vi.fn((previous: number) => previous + 1)
+      const submit = formAction(reducer, 0)
+      const cleanup = submit.enhance(form)
+
+      const event = new Event("submit", { bubbles: true, cancelable: true })
+      expect(form.dispatchEvent(event)).toBe(leftToBrowser)
+      if (leftToBrowser) expect(reducer).not.toHaveBeenCalled()
+      else await vi.waitFor(() => expect(submit.state()).toBe(1))
+      cleanup()
+    },
+  )
+
   it("is brand-detectable without importing the package", () => {
     const save = formAction((previous: number) => previous, 0)
     expect(isNaosFormAction(save)).toBe(true)

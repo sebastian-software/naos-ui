@@ -40,6 +40,9 @@ Event options are split by purpose:
 
 * `event(name, customEventOptions)` controls dispatch.
 * `on(type, handler, listenerOptions)` controls listener installation.
+  Superseded by ADR 0021: the JSX attribute owns the event name, and the
+  current form is `on(handler, listenerOptions?)`. The three-argument form now
+  fails with `NAOS_UNSUPPORTED_EVENT_HANDLER`.
 
 ## Alternatives
 

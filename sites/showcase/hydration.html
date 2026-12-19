@@ -16,7 +16,7 @@
     <div class="showcase-shell">
       <header class="showcase-header">
         <div class="showcase-brand-group">
-          <a class="showcase-brand" rel="external" href="./">
+          <a class="showcase-brand" rel="external" href="%BASE_URL%">
             <img class="showcase-brand-mark" data-naos-mark alt="" width="28" height="28" />
             <span class="showcase-brand-name">Naos</span>
             <span class="showcase-brand-sep" aria-hidden="true">/</span>
@@ -25,27 +25,27 @@
         </div>
 
         <nav class="showcase-app-nav" aria-label="Showcase applications">
-          <a class="app-nav-link" rel="external" href="./">
+          <a class="app-nav-link" rel="external" href="%BASE_URL%">
             <span class="app-nav-title">Relay</span>
             <span class="app-nav-meta">Router · Data · 10k</span>
           </a>
-          <a class="app-nav-link" rel="external" href="./?app=launchpad">
+          <a class="app-nav-link" rel="external" href="%BASE_URL%?app=launchpad">
             <span class="app-nav-title">Launchpad</span>
             <span class="app-nav-meta">Native Forms · Tokens</span>
           </a>
-          <a class="app-nav-link" rel="external" href="./?app=pulse">
+          <a class="app-nav-link" rel="external" href="%BASE_URL%?app=pulse">
             <span class="app-nav-title">Pulse</span>
             <span class="app-nav-meta">Streams · 100k Logs</span>
           </a>
-          <a class="app-nav-link" rel="external" href="./hydration.html" aria-current="page">
+          <a class="app-nav-link" rel="external" href="%BASE_URL%hydration.html" aria-current="page">
             <span class="app-nav-title">Hydration</span>
             <span class="app-nav-meta">DSD · Code Splitting</span>
           </a>
         </nav>
 
         <div class="showcase-actions">
-          <a class="header-ext-link" rel="external" href="../playground/">Playground</a>
-          <a class="header-ext-link" rel="external" href="../">Docs</a>
+          <a class="header-ext-link" rel="external" href="%NAOS_SITE_ROOT%playground/">Playground</a>
+          <a class="header-ext-link" rel="external" href="%NAOS_SITE_ROOT%">Docs</a>
         </div>
       </header>
 
@@ -266,7 +266,7 @@
                     data-hydration-route="overview"
                     data-locked="true"
                     aria-current="page"
-                    href="./hydration.html"
+                    href="%BASE_URL%hydration.html"
                   >
                     <span>Overview (DSD)</span>
                     <span class="hyd-chunk-pill" data-chunk-pill="overview">unloaded</span>
@@ -276,7 +276,7 @@
                     data-hydration-route="metrics"
                     data-naos-prefetch="hover"
                     data-locked="true"
-                    href="./hydration/metrics"
+                    href="%BASE_URL%hydration/metrics"
                   >
                     <span>Edge Metrics</span>
                     <span class="hyd-chunk-pill" data-chunk-pill="metrics">unloaded</span>
@@ -286,7 +286,7 @@
                     data-hydration-route="changelog"
                     data-naos-prefetch="hover"
                     data-locked="true"
-                    href="./hydration/checklist"
+                    href="%BASE_URL%hydration/checklist"
                   >
                     <span>Rollout Checklist</span>
                     <span class="hyd-chunk-pill" data-chunk-pill="changelog">unloaded</span>

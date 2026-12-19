@@ -16,6 +16,10 @@ import "./virtual-chat-demo.wc.tsx"
 import "./virtual-combobox-demo.wc.tsx"
 import "./virtual-list-demo.wc.tsx"
 import "./virtual-paged-demo.wc.tsx"
+import { restorePagesRedirect } from "./pages-redirect.ts"
+
+// Before the router reads the URL: restore a deep link from the Pages 404 fallback.
+restorePagesRedirect(import.meta.env.BASE_URL)
 
 const counterEvent = document.querySelector("#counter-event")
 const disclosureEvent = document.querySelector("#disclosure-event")
@@ -63,7 +67,7 @@ class RouterProductView extends HTMLElement {
       <article class="router-view" data-view="product">
         <p class="case-kicker">Route params, loader, action</p>
         <h3>${escapeHtml(data?.label ?? `Product ${this.productId}`)}</h3>
-        <p>Search tab: ${route?.search.get("tab") ?? "none"}</p>
+        <p>Search tab: ${escapeHtml(route?.search.get("tab") ?? "none")}</p>
         <p>Loader data: ${escapeHtml(data?.inventory ?? "not loaded")}</p>
         <form class="router-form" data-naos-action method="post">
           <label>

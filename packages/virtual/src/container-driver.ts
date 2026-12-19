@@ -48,6 +48,14 @@ export function containerDriver(
   if (scroller.style) {
     scroller.style.overflowAnchor = "none"
   }
+  // The document's scrolling element scrolls the viewport: its scroll events
+  // reach the window, which also reports viewport resizes. On an element the
+  // extra `resize` listener never fires.
+  const doc = scroller.ownerDocument
+  const events: EventTarget = (scroller === doc?.scrollingElement && doc.defaultView) || scroller
+  // On the document, content after the list scrolls too: corrections clamp to
+  // the DOM, while the "end" for `anchor: "end"` is the end of the list.
+  const isRoot = events !== scroller
 
   let start = 0
   let end = 0
@@ -85,8 +93,8 @@ export function containerDriver(
       return
     }
     const containerRect = container.getBoundingClientRect()
-    const scrollerRect = scroller.getBoundingClientRect()
-    containerOffset = containerRect.top - scrollerRect.top + (scroller.scrollTop || 0)
+    const scrollerTop = isRoot ? 0 : scroller.getBoundingClientRect().top
+    containerOffset = containerRect.top - scrollerTop + (scroller.scrollTop || 0)
   }
 
   function computeRange(): readonly [number, number] {
@@ -134,13 +142,19 @@ export function containerDriver(
       : Math.max(0, layoutMax)
   }
 
+  /** Within the pin threshold of the list end (on the document, from either side). */
+  function isAtEnd(top: number): boolean {
+    const end = maxScroll(!isRoot)
+    return top >= end - PIN_END_THRESHOLD_PX && (!isRoot || top <= end + PIN_END_THRESHOLD_PX)
+  }
+
   function applyPendingScroll(): void {
     const target = pendingScrollTop
     pendingScrollTop = null
     scrollOverride = null
     if (destroyed || target === null) return
-    const limit = maxScroll(true)
-    const clamped = target === Infinity ? limit : Math.max(0, Math.min(limit, target))
+    const clamped =
+      target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     scroller.scrollTop = clamped
     lastScrollTop = scroller.scrollTop || clamped
   }
@@ -168,18 +182,20 @@ export function containerDriver(
     else if (itemEnd > currentTop + viewportSize) target = itemEnd - viewportSize
     else return null
 
-    return Math.max(0, Math.min(maxScroll(), target))
+    return Math.max(0, Math.min(maxScroll(isRoot), target))
   }
 
-  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(scroller, {
-    getScrollOffset: () => Math.max(0, (scroller.scrollTop || 0) - containerOffset),
+  const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
+    // Negative while the viewport top is above the list, so the measurer can
+    // tell scrolls there apart.
+    getScrollOffset: () => (scroller.scrollTop || 0) - containerOffset,
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
         scrollOverride = maxScroll()
         schedulePostRenderScroll(Infinity, true)
         return
       }
-      const nextTop = Math.max(0, Math.min(maxScroll(), px + containerOffset))
+      const nextTop = Math.max(0, Math.min(maxScroll(isRoot), px + containerOffset))
       scroller.scrollTop = nextTop
       if (Math.abs((scroller.scrollTop || 0) - nextTop) > 1) {
         scrollOverride = nextTop
@@ -193,9 +209,13 @@ export function containerDriver(
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
       const top = targetOffsetForIndex(index, align)
-      return top === null ? null : Math.max(0, top - containerOffset)
+      return top === null ? null : top - containerOffset
     },
-    onLayoutChanged: () => syncRange(true, true),
+    // Moves outside the window can change spacers without moving the window.
+    onLayoutChanged: () => {
+      lastLeading = NaN
+      syncRange(true, true)
+    },
   })
 
   function handleScroll(): void {
@@ -207,7 +227,7 @@ export function containerDriver(
       lastScrollTop = currentTop
     }
     if (anchor === "end" && viewportSize > 0 && pendingScrollTop !== Infinity) {
-      pinnedToEnd = currentTop >= maxScroll(true) - PIN_END_THRESHOLD_PX
+      pinnedToEnd = isAtEnd(currentTop)
     }
     measurer?.onScroll()
     syncRange(true)
@@ -220,7 +240,8 @@ export function containerDriver(
     destroyed = true
     pendingScrollTop = null
     scrollOverride = null
-    scroller.removeEventListener("scroll", handleScroll)
+    events.removeEventListener("scroll", handleScroll)
+    events.removeEventListener("resize", handleResize)
     resizeObserver?.disconnect()
     resizeObserver = undefined
     measurer?.destroy()
@@ -230,14 +251,17 @@ export function containerDriver(
   measureGeometry()
   syncRange(false)
 
+  function handleResize(): void {
+    if (destroyed) return
+    measureGeometry()
+    syncRange(true, Boolean(measurer))
+  }
+
   if (!destroyed) {
-    scroller.addEventListener("scroll", handleScroll, { passive: true })
+    events.addEventListener("scroll", handleScroll, { passive: true })
+    events.addEventListener("resize", handleResize, { passive: true })
     if (typeof ResizeObserver === "function") {
-      resizeObserver = new ResizeObserver(() => {
-        if (destroyed) return
-        measureGeometry()
-        syncRange(true, Boolean(measurer))
-      })
+      resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
     }
     signal?.addEventListener("abort", destroy, { once: true })
@@ -245,7 +269,9 @@ export function containerDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0) {
+    // Prepends push the reader's content down only once the list starts at or
+    // above the viewport top.
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && scroller.scrollTop >= containerOffset) {
       const nextTop = Math.max(0, (scroller.scrollTop || 0) + shiftDelta)
       scrollOverride = nextTop
       schedulePostRenderScroll(nextTop)
@@ -268,18 +294,17 @@ export function containerDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
-
     if (typeof scroller.scrollTo === "function") {
       scroller.scrollTo({ top: nextTop, behavior })
     } else {
       scroller.scrollTop = nextTop
     }
+    measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
     if (behavior !== "smooth") {
       lastScrollTop = scroller.scrollTop || nextTop
       if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = lastScrollTop >= maxScroll(true) - PIN_END_THRESHOLD_PX
+        pinnedToEnd = isAtEnd(lastScrollTop)
       }
       syncRange(true)
     }
@@ -302,11 +327,7 @@ export function containerDriver(
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
     unobserveRow: (element: Element) => measurer?.unobserve(element),
     scrollToIndex,
-    measure() {
-      if (destroyed) return
-      measureGeometry()
-      syncRange(true, Boolean(measurer))
-    },
+    measure: handleResize,
     destroy,
   }
 }

@@ -126,8 +126,12 @@ naos({
 })
 ```
 
-Set `manifestFile: false` to disable the artifact. `prerender: false` disables
-only static HTML generation; normal component metadata remains available.
+The plugin does not write prerendered HTML. With `prerender` enabled (the
+default), it checks during the build whether each component can be serialized
+to Declarative Shadow DOM and records the result in the manifest. Set
+`manifestFile: false` to disable the artifact. `prerender: false` skips that
+check and lists every component without DSD; normal component metadata remains
+available.
 
 For direct prerendering, call the Node wrapper with source text and initial
 props. If the source uses `?inline` CSS imports outside the Vite plugin, pass
@@ -151,8 +155,11 @@ console.log(rendered.html)
 The generated client module reuses an existing declarative shadow root before
 falling back to `attachShadow()`. Hydration markers are emitted only in DSD
 HTML and are internal generated markup, not semver-protected selectors.
-Development builds throw clear mismatch diagnostics; production builds remount
-imperatively if the prerendered structure is stale.
+Development builds throw a plain `Naos hydration mismatch` `Error` (not a
+structured compiler diagnostic); production builds remount imperatively if the
+prerendered structure is stale. "Production" means `import.meta.env.DEV` is
+`false`, as Vite sets it; when nothing defines it, the code assumes
+development.
 
 See [Generated output contract](generated-output-contract.md) for the first
 batch of semver-facing generated behavior and the internal details that tests
@@ -230,11 +237,12 @@ export const options = {
 
 * `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag.
 * `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
-* `styles`: string expressions injected into a generated `<style>` element at
-  the start of the shadow root. Public v0.1 CSS should come from Vite
+* `styles`: string expressions compiled into one shared constructable
+  `CSSStyleSheet` per component module. Every client-mounted instance adopts
+  it through `adoptedStyleSheets`. Public v0.1 CSS should come from Vite
   `?inline` text imports, for example `import css from "./x.css?inline"`.
-  Declarative Shadow DOM prerender serializes resolved inline CSS text into the
-  declarative shadow template.
+  Declarative Shadow DOM prerender serializes resolved inline CSS text as a
+  `<style>` element in the declarative shadow template.
 
 CSS stays flat in v0.1: no Naos CSS graph, CSS Modules contract, Sass
 contract, or CSS helper. Use CSS custom properties for theming across component
@@ -282,6 +290,13 @@ conversion. A default literal that contradicts the annotation (for example
 `count: number` defaulted to `"many"`) fails compilation with
 `NAOS_PROP_TYPE_MISMATCH`.
 
+Each prop becomes a property of the element, so a prop named like one of
+`HTMLElement`'s own members replaces that member. That only works when the
+member's DOM type accepts the prop's type: a string `title` or a boolean
+`hidden` is fine, but a number `id`, a string `style`, or any prop named like
+a method (`addEventListener`, `focus`) fails with `NAOS_PROP_NAME_CONFLICT`.
+Rename the prop (`itemId` instead of `id`).
+
 The compiler generates property getters/setters and observed attribute
 handling for the primitive kinds. String and number props synchronize as
 string attributes. Boolean props synchronize through attribute presence.
@@ -293,6 +308,15 @@ that leaves the value unchanged still reflects the attribute but does not
 schedule an update pass or rerun effects. Rich props update the element on
 every assignment, so assigning a mutated array or object again still renders
 it. A changed prop updates the element synchronously, in one pass.
+
+A prop assigned before the component's module defines the element (for
+example by a framework or a code-split route that sets properties first) is
+adopted when the element first connects. It wins over the markup attribute,
+is converted, and is visible to the component's state initializers and its
+first render. A reflected prop is reflected after the `onConnected()`
+callbacks, unless one of them installed its own instance property of that name
+(as the checkbox primitive does for its live `checked` property); that
+component then owns the property and its attribute stays as authored.
 
 A parent component passes the props of a PascalCase child component as
 attributes. The parent skips attributes whose value did not change, and a
@@ -442,11 +466,17 @@ effect(() => {
 `host()` returns a typed lifecycle handle:
 
 * `id`: a stable instance id derived from a host `id` attribute or the
-  element's root-local order on first connection.
+  element's root-local order. The order is read on the first `id` read while
+  the host is connected and kept from then on, so components that never read
+  `id` skip the lookup. An order-derived id that another host already holds,
+  or that an element in the same root carries as its `id` attribute, moves to
+  the next free number.
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
 * `props`: the current generated prop values.
-* `signal`: an `AbortSignal` aborted during `disconnectedCallback()`.
+* `signal`: an `AbortSignal` aborted during `disconnectedCallback()`. Read
+  while the host is disconnected, it is already aborted; the next connection
+  gets a fresh signal.
 * `update()`: schedules the generated update pass and resolves to an
   update-scoped `AbortSignal` after that pass completes. The signal aborts on
   the next generated update or disconnect.
@@ -456,7 +486,11 @@ effect(() => {
 
 Moving a live host with DOM APIs or a keyed-list reconciliation may produce a
 disconnect/reconnect pair. The same connection-scoped rules apply: cleanup
-runs before the move completes and setup runs after reconnection. Keyed lists
+runs before the move completes and setup runs after reconnection. A host that
+user code reinserts synchronously during its own teardown (from
+`onDisconnected()`, an abort listener or an effect cleanup) stays connected:
+the reconnection aborts the previous connection's `host().signal`, reruns every
+effect after its cleanup, and the rest of the teardown is skipped. Keyed lists
 move rows with `Element.moveBefore()` where the browser supports it. A
 component without connection-scoped work (no effects, lifecycle callbacks,
 `host()` helpers, form controls, row refs, or handlers that read their abort
@@ -489,7 +523,13 @@ update pass never runs — the same `Object.is` bail-out that gates DOM updates.
 
 Generated render and effect errors do not leave an update scope open. Pending
 `host().update()` promises still resolve, queued host tasks are isolated from
-one another, and the next state change performs a full recovery update. The
+one another, and after a render error the next state change performs a full
+recovery update. Each effect and effect cleanup is isolated: one that throws is
+reported, and the other effects and cleanups still run. A throwing
+`onConnected()` or `onDisconnected()` callback is reported without skipping
+the first render or the disconnect teardown (aborting `host().signal`, event
+signals and pending updates, and running effect cleanups). Effects stop running
+as soon as their host disconnects, also in the middle of an update pass. The
 host dispatches a bubbling, composed `naos-error` event whose detail is
 `{ error }`, then forwards the same value to the platform `reportError()`
 channel. The event is observational and is not cancelable.

@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs"
 import { createRequire } from "node:module"
+import { isAbsolute, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import type { NativeBindings } from "./generated/naos-node-types.js"
@@ -86,11 +87,13 @@ type NativeProcessReport = {
   readonly header?: {
     readonly glibcVersionRuntime?: string
   }
+  readonly sharedObjects?: readonly string[]
 }
 
 type NativeLoaderContext = {
   readonly arch?: string
   readonly bindingExists?: (path: string) => boolean
+  readonly cwd?: string
   readonly env?: Partial<Record<string, string | undefined>>
   readonly importMetaUrl?: string
   readonly platform?: string
@@ -101,14 +104,23 @@ type NativeLoaderContext = {
 let loadedBindings: NativeBindings | null = null
 let testBindings: NativeBindings | null = null
 
-export function detectLinuxLibc(report?: NativeProcessReport): LinuxLibc {
+/**
+ * Detects the Linux C library from a Node process report. Returns `undefined`
+ * when the report shows neither a glibc runtime version nor a musl loader, so
+ * callers can try both builds instead of guessing.
+ */
+export function detectLinuxLibc(report?: NativeProcessReport): LinuxLibc | undefined {
   const glibcVersion = report?.header?.glibcVersionRuntime
 
   if (typeof glibcVersion === "string" && glibcVersion.length > 0) {
     return "gnu"
   }
 
-  return "musl"
+  if (report?.sharedObjects?.some((path) => /(?:^|\/)(?:ld-musl-|libc\.musl-)/.test(path))) {
+    return "musl"
+  }
+
+  return undefined
 }
 
 export function resolveNativeTarget(options: {
@@ -153,21 +165,29 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
   const env = context.env ?? process.env
   const platform = context.platform ?? process.platform
   const arch = context.arch ?? process.arch
-  const report =
-    context.report ?? (process.report?.getReport?.() as NativeProcessReport | undefined)
   const requireBinding =
     context.requireBinding ?? createRequire(context.importMetaUrl ?? import.meta.url)
   const bindingExists = context.bindingExists ?? existsSync
   const explicitBindingPath = env[NATIVE_BINDING_ENV]
 
   if (explicitBindingPath && explicitBindingPath.length > 0) {
-    return requireBinding(explicitBindingPath)
+    // A relative path is relative to where the command runs, not to this module.
+    return requireBinding(
+      isAbsolute(explicitBindingPath)
+        ? explicitBindingPath
+        : resolve(context.cwd ?? process.cwd(), explicitBindingPath),
+    )
   }
 
+  // The process report is only needed to tell glibc from musl, and building it
+  // costs noticeable startup time, so skip it on other platforms.
+  const report = platform === "linux" ? (context.report ?? readProcessReport()) : undefined
   const libc = platform === "linux" ? detectLinuxLibc(report) : undefined
-  const target = resolveNativeTarget({ arch, libc, platform })
+  const targets = (
+    platform === "linux" && libc === undefined ? (["gnu", "musl"] as const) : [libc]
+  ).flatMap((candidateLibc) => resolveNativeTarget({ arch, libc: candidateLibc, platform }) ?? [])
 
-  if (!target) {
+  if (targets.length === 0) {
     let wasmError: unknown
     try {
       return requireBinding(WASM_FALLBACK_PACKAGE)
@@ -188,11 +208,13 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
     )
   }
 
-  let packageError: unknown
-  try {
-    return requireBinding(target.packageName)
-  } catch (error) {
-    packageError = error
+  const packageErrors: unknown[] = []
+  for (const target of targets) {
+    try {
+      return requireBinding(target.packageName)
+    } catch (error) {
+      packageErrors.push(error)
+    }
   }
 
   const localBindingPath = localNativeBindingPath(context.importMetaUrl)
@@ -209,16 +231,26 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
 
   throw new Error(
     [
-      `Failed to load Naos native compiler binding for ${target.rustTarget}.`,
-      `Attempted optional package: ${target.packageName}.`,
+      `Failed to load Naos native compiler binding for ${targets
+        .map((target) => target.rustTarget)
+        .join(" or ")}.`,
+      `Attempted optional ${targets.length === 1 ? "package" : "packages"}: ${targets
+        .map((target) => target.packageName)
+        .join(", ")}.`,
       `Attempted workspace binding: ${localBindingPath}.`,
       `Attempted WebAssembly fallback: ${WASM_FALLBACK_PACKAGE}.`,
       `Supported native packages: ${supportedPackageList()}.`,
-      `Original package load error: ${formatUnknownError(packageError)}.`,
+      `Original package load ${packageErrors.length === 1 ? "error" : "errors"}: ${packageErrors
+        .map(formatUnknownError)
+        .join("; ")}.`,
       wasmFallbackGuidance(wasmError),
       sourceBuildGuidance(),
     ].join(" "),
   )
+}
+
+function readProcessReport(): NativeProcessReport | undefined {
+  return process.report?.getReport?.() as NativeProcessReport | undefined
 }
 
 function formatRuntimeTarget(options: {
