@@ -560,8 +560,10 @@ describe("shared runtime kernel", () => {
     ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
     connect(instanceKernel)
     expect(instanceKernel.props).toEqual({ delay: 300, size: "md" })
-    expect(element.hasAttribute("delay")).toBe(false)
-    expect(element.hasAttribute("size")).toBe(false)
+    // Reflected after `onConnected()` like any adopted write, so a component
+    // that owns the property there keeps the authored attribute.
+    expect(element.getAttribute("delay")).toBe("300")
+    expect(element.getAttribute("size")).toBe("md")
   })
 
   it("leaves the attribute of an adopted prop whose own property the component installed", () => {
@@ -1565,6 +1567,37 @@ describe("shared runtime kernel", () => {
         for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
         expect(runs).toBe(settledRuns)
         expect(instanceKernel.flushScheduled).toBe(false)
+      } finally {
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops an effect loop that flushes synchronously before writing", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            const n = stateAccessor<number>(owner, "n")
+            const value = n() ?? 0
+            hostApi(owner)().flushSync()
+            n.set(value + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 300; turn += 1) await Promise.resolve()
+        expect(reporter).toHaveBeenCalled()
+        const settledRuns = runs
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
       } finally {
         disconnect(instanceKernel)
       }

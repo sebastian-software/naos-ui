@@ -467,11 +467,13 @@ function adoptUpgradeProps(kernel: Kernel): void {
     const value = descriptor.value
     delete element[name]
     const source = definition.source ?? name
-    // `null` and `undefined` restore the default and remove the attribute, like `setProp()`.
-    const restore = value == null && definition.reflect
-    kernel.props[source] = restore ? kernel.spec.defaults?.[source] : definition.coerce(value)
-    if (restore) reflectQuietly(kernel, definition.attribute!, null)
-    else if (definition.reflect && definition.attribute) {
+    // `null` and `undefined` restore the default, like `setProp()`. The
+    // attribute then reflects the default after `onConnected()`, as usual.
+    kernel.props[source] =
+      value == null && definition.reflect
+        ? kernel.spec.defaults?.[source]
+        : definition.coerce(value)
+    if (definition.reflect && definition.attribute) {
       ;(kernel.adoptedReflections ??= []).push(name)
     }
   }
@@ -771,6 +773,7 @@ export function disconnect(kernel: Kernel): void {
   const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
+  kernel.effectLoops = 0
   // User code below (the callback, abort listeners, cleanups) may reconnect
   // the host synchronously. That reconnect ended this connection's signals
   // and reruns every effect, so the rest of the teardown is skipped.
@@ -836,17 +839,28 @@ export function scheduleFlush(kernel: Kernel): void {
       if (!kernel.flushScheduled) return
       kernel.flushScheduled = false
       flush(kernel)
+      // An effect that writes state it reads, like `n.set(n() + 1)`, would
+      // queue a flush from every flush and never yield. Stop after 100 such
+      // turns in a row; dirty sources stay marked for the next update (#345).
+      if (!kernel.flushScheduled) kernel.effectLoops = 0
+      else if (++kernel.effectLoops > 100) {
+        kernel.effectLoops = 0
+        kernel.flushScheduled = false
+        reportError(kernel, new Error("Naos: effect update loop stopped"))
+      }
     }),
   )
 }
 
 /**
  * Flushes pending work synchronously, cancelling a scheduled turn if present.
- * A synchronous flush (a prop write, say) starts a new effect loop count.
+ * Cancelling a turn ends the run of turns the effect loop limit counts.
  */
 export function flushSync(kernel: Kernel): void {
-  kernel.flushScheduled = false
-  kernel.effectLoops = 0
+  if (kernel.flushScheduled) {
+    kernel.flushScheduled = false
+    kernel.effectLoops = 0
+  }
   flush(kernel)
 }
 
@@ -885,15 +899,6 @@ export function flush(kernel: Kernel): void {
     if (kernel.pendingUpdateResolvers || kernel.queuedHostTasks) finishHostUpdateScope(kernel)
   }
 
-  // An effect that writes state it reads, like `n.set(n() + 1)`, would queue
-  // a flush from every flush and never yield. Stop after 100 in a row, after
-  // queued host tasks ran; dirty sources stay marked for the next update (#345).
-  if (!kernel.flushScheduled) kernel.effectLoops = 0
-  else if (++kernel.effectLoops > 100) {
-    kernel.effectLoops = 0
-    kernel.flushScheduled = false
-    reportError(kernel, new Error("Naos: effect update loop stopped"))
-  }
   if (didFail) reportError(kernel, flushError)
 }
 

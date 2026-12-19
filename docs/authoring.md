@@ -324,8 +324,9 @@ the prop's default.
 
 Property writes follow the same rule: `el.size = undefined` or
 `el.enabled = null` restores the declared default and removes the attribute,
-so the element looks like one whose markup leaves the prop out. This also
-holds for writes made before the element upgraded. Other values convert as
+so the element looks like one whose markup leaves the prop out. A write made
+before the element upgraded restores the default too, and the attribute then
+reflects the default like any other adopted write. Other values convert as
 before: a boolean property takes `Boolean(value)`, so `false`, `0` or `""`
 turn it off, and a non-finite number gives the number prop's default.
 

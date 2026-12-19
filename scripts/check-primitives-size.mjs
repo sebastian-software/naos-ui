@@ -18,7 +18,7 @@ export const primitiveSizeChecks = Object.freeze([
   // The hydration helpers moved into the runtime (#453): one small element
   // pays for them once, every further element saves its own copy.
   // 4.7 kB since #345: the runtime stops effect update loops and restores
-  // defaults for null prop writes (about 110 B).
+  // defaults for null prop writes (about 60 B).
   { label: "button", modules: ["button"], budgetBytes: 4.7 * 1024 },
   { label: "select + select-item", modules: ["select", "select-item"], budgetBytes: 30 * 1024 },
   {
