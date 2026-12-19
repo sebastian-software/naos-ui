@@ -8,6 +8,7 @@ import {
   fetchResource,
   normalizeResourceKey,
   subscriptionResource,
+  type NaosResource,
 } from "./index.js"
 
 describe("resource keys", () => {
@@ -1300,6 +1301,39 @@ describe("fetchResource", () => {
     expect(todos.snapshot().data).toHaveLength(3)
     todos.dispose()
   })
+
+  it("keeps literal and tuple types of mutations that are cache data", async () => {
+    type Filter = "all" | "active" | "done"
+    type Item = { id: string; status: "open" | "done" }
+    type View = { status: "idle" } | { status: "ready"; count: number }
+    const cache = new NaosResourceCache()
+    const filter = fetchResource<Filter, string>("filter", async (): Promise<Filter> => "all", {
+      cache,
+    })
+    const items = fetchResource<Item[], string>("items", async () => [], { cache })
+    const view = fetchResource<View, string>("view", async () => ({ status: "idle" }), { cache })
+    const pair = fetchResource<[string, number], string>("pair", async () => ["a", 0], { cache })
+
+    await filter.mutate?.("active")
+    await filter.mutate?.("done", { revalidate: false })
+    await items.mutate?.([{ id: "1", status: "open" }])
+    await items.mutate?.((current) => [...(current ?? []), { id: "2", status: "done" }])
+    await view.mutate?.({ status: "ready", count: 1 })
+    await pair.mutate?.(["b", 1])
+    // @ts-expect-error "paused" isn't a Filter.
+    await filter.mutate?.("paused").catch(() => {})
+
+    function update<Data, Next extends Data>(resource: NaosResource<Data>, next: Next) {
+      return resource.mutate?.(next)
+    }
+    await update(filter, "all")
+
+    expect(filter.snapshot()).toEqual({ data: "all", status: "success" })
+    expect(items.snapshot().data).toHaveLength(2)
+    expect(view.snapshot()).toEqual({ data: { count: 1, status: "ready" }, status: "success" })
+    expect(pair.snapshot()).toEqual({ data: ["b", 1], status: "success" })
+    for (const resource of [filter, items, view, pair]) resource.dispose()
+  })
 })
 
 describe("lazy start", () => {
@@ -1477,6 +1511,68 @@ describe("fetching flag and retry", () => {
       await waitForSnapshot(resource, { error, status: "error" })
       expect(fetcher).toHaveBeenCalledTimes(1)
       resource.dispose()
+    }
+  })
+
+  it("treats non-numeric retry attempts and delays as none", async () => {
+    vi.useFakeTimers()
+    try {
+      const error = new Error("failing")
+      const fetcher = vi.fn(async () => {
+        throw error
+      })
+      const resource = fetchResource("non-numeric-attempts", fetcher, {
+        cache: new NaosResourceCache(),
+        lazy: false,
+        retry: { attempts: "3" as unknown as number },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(resource.snapshot()).toEqual({ error, status: "error" })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+
+      const delayed = vi.fn(async () => {
+        if (delayed.mock.calls.length === 1) throw error
+        return "recovered"
+      })
+      const retried = fetchResource("non-numeric-delay", delayed, {
+        cache: new NaosResourceCache(),
+        lazy: false,
+        retry: { attempts: 1, delay: () => "100ms" as unknown as number },
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(retried.snapshot()).toEqual({ data: "recovered", status: "success" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("stops retrying when the delay function releases the resource", async () => {
+    vi.useFakeTimers()
+    try {
+      const error = new Error("failing")
+      const fetcher = vi.fn(async () => {
+        throw error
+      })
+      const resource: NaosResource<string> = fetchResource<string, string>(
+        "dispose-in-delay",
+        fetcher,
+        {
+          cache: new NaosResourceCache(),
+          retry: {
+            attempts: 3,
+            delay: () => {
+              resource.dispose()
+              return 60_000
+            },
+          },
+        },
+      )
+      const refetched = resource.refetch!()
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(refetched).rejects.toMatchObject({ name: "AbortError" })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
     }
   })
 

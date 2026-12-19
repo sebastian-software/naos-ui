@@ -38,7 +38,7 @@ export async function runWithRetry<Result>(
 }
 
 function retryAttempts(attempts: number | undefined): number {
-  if (attempts === undefined || Number.isNaN(attempts) || attempts <= 0) return 0
+  if (typeof attempts !== "number" || Number.isNaN(attempts) || attempts <= 0) return 0
   return Math.floor(attempts)
 }
 
@@ -52,11 +52,13 @@ function retryDelayMs(
       ? delay(attempt)
       : (delay ?? (unbounded ? Math.min(maxBackoff, 1000 * 2 ** (attempt - 1)) : 0))
   // setTimeout fires at once for delays past its 32-bit limit.
-  return Number.isNaN(ms) ? 0 : Math.min(maxTimeout, Math.max(0, ms))
+  return typeof ms !== "number" || Number.isNaN(ms) ? 0 : Math.min(maxTimeout, Math.max(0, ms))
 }
 
 function waitWithAbort(ms: number, signal: AbortSignal, yieldAlways: boolean): Promise<void> {
-  if (ms === 0 && !yieldAlways) return Promise.resolve()
+  // A delay function may have aborted the signal already: its abort event
+  // won't fire again.
+  if (signal.aborted || (ms === 0 && !yieldAlways)) return Promise.resolve()
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       signal.removeEventListener("abort", onAbort)
