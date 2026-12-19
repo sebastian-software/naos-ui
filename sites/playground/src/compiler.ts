@@ -159,24 +159,3 @@ function parseResponse(responseText: string): PlaygroundTransform {
     diagnostics: response.diagnostics ?? [],
   }
 }
-
-/**
- * Loads a generated module from a blob URL and mounts its custom element.
- * When `isCurrent` reports false after the module import resolved, the mount
- * is skipped so a superseded run cannot overwrite a newer preview.
- */
-export async function mountPlaygroundModule(
-  code: string,
-  tagName: string,
-  container: HTMLElement,
-  isCurrent: () => boolean = () => true,
-): Promise<void> {
-  const moduleUrl = URL.createObjectURL(new Blob([code], { type: "text/javascript" }))
-  try {
-    await import(/* @vite-ignore */ moduleUrl)
-  } finally {
-    URL.revokeObjectURL(moduleUrl)
-  }
-  if (!isCurrent()) return
-  container.replaceChildren(document.createElement(tagName))
-}

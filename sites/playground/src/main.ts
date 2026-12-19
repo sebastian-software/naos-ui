@@ -9,12 +9,9 @@ import {
   type PlaygroundExample,
 } from "./examples"
 import { highlightGeneratedModule } from "./highlight"
-import {
-  PlaygroundCompiler,
-  type PlaygroundDiagnostic,
-  type PlaygroundTransform,
-  mountPlaygroundModule,
-} from "./compiler"
+import { PlaygroundCompiler, type PlaygroundDiagnostic, type PlaygroundTransform } from "./compiler"
+import { type MountResult, PreviewHost } from "./preview"
+import type { FormSnapshot, PreviewTheme, PreviewViewport } from "./preview-protocol"
 import { buildShareUrl, loadDraft, readSharedSource, saveDraft, withoutSharedSource } from "./share"
 
 // Attach the official Naos brand mark from Kerameikos. The favicon links are static in index.html.
@@ -71,22 +68,6 @@ const tabPanels: Record<string, HTMLElement> = {
 const themeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-theme]"))
 const viewportButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-viewport]"))
 
-const OBSERVED_EVENTS = [
-  "change",
-  "announce",
-  "naos-change",
-  "naos-input",
-  "naos-select",
-  "naos-press",
-  "naos-open-change",
-  "naos-load-more",
-  "naos-submit",
-  "naos-cancel",
-  "naos-complete",
-  "naos-invalid",
-  "naos-create",
-]
-
 let compiler: PlaygroundCompiler | null = null
 let nextInstanceId = 1
 let debounceTimer: number | undefined
@@ -142,6 +123,27 @@ for (const button of tabButtons) {
   })
 }
 
+function stageAppearance(): { theme: PreviewTheme; viewport: PreviewViewport } {
+  const theme = stage.dataset.theme
+  return {
+    theme: theme === "dark" || theme === "indigo" ? theme : "light",
+    viewport: stage.dataset.viewport === "mobile" ? "mobile" : "desktop",
+  }
+}
+
+// User code runs in a sandboxed frame with an opaque origin (#384); this page
+// only compiles it and shows what the frame reports.
+const previewHost = new PreviewHost(preview, assetUrl("preview.html"), stageAppearance(), {
+  onEvent(type, detail, forms) {
+    appendCapturedEvent(type, detail)
+    if (activeTab === "inspector") renderFormData(forms)
+  },
+  onForms: renderFormData,
+  onRuntimeError(message) {
+    showPreviewError(`Preview error: ${message}`)
+  },
+})
+
 for (const button of themeButtons) {
   button.addEventListener("click", () => {
     const theme = button.dataset.theme ?? "light"
@@ -149,6 +151,7 @@ for (const button of themeButtons) {
     for (const candidate of themeButtons) {
       candidate.setAttribute("aria-pressed", String(candidate === button))
     }
+    previewHost.setAppearance(stageAppearance())
   })
 }
 
@@ -159,6 +162,7 @@ for (const button of viewportButtons) {
     for (const candidate of viewportButtons) {
       candidate.setAttribute("aria-pressed", String(candidate === button))
     }
+    previewHost.setAppearance(stageAppearance())
   })
 }
 
@@ -227,8 +231,8 @@ syncExampleUI(initialExample)
 let sharedSource: string | null = null
 // Bumped by Reset and example switches, which replace the buffer wholesale.
 let sourceEpoch = 0
-// Shared code is someone else's code and runs in this page, so it waits for
-// an explicit Run instead of compiling and mounting on load.
+// Shared code is someone else's code. It runs only in the sandboxed preview,
+// but it still waits for an explicit Run instead of mounting on load.
 let sharedRunPending = false
 
 const editor = createEditor({
@@ -410,7 +414,7 @@ function clearCapturedEvents() {
     '<li class="event-empty">Interact with the preview to capture bubbling native events.</li>'
 }
 
-function appendCapturedEvent(event: Event) {
+function appendCapturedEvent(eventType: string, eventDetail: string) {
   if (capturedEventCount === 0) {
     eventLog.replaceChildren()
   }
@@ -422,19 +426,11 @@ function appendCapturedEvent(event: Event) {
   item.className = "event-item"
   const type = document.createElement("span")
   type.className = "event-type"
-  type.textContent = event.type
+  type.textContent = eventType
 
   const detail = document.createElement("span")
   detail.className = "event-detail"
-  if (event instanceof CustomEvent) {
-    try {
-      detail.textContent = JSON.stringify(event.detail)
-    } catch {
-      detail.textContent = String(event.detail)
-    }
-  } else {
-    detail.textContent = "(native Event)"
-  }
+  detail.textContent = eventDetail
 
   const time = document.createElement("span")
   time.className = "event-time"
@@ -451,48 +447,18 @@ function appendCapturedEvent(event: Event) {
   }
 }
 
-function findPreviewForms(): HTMLFormElement[] {
-  const forms: HTMLFormElement[] = []
-  const hostEl = preview.firstElementChild
-  const root = hostEl?.shadowRoot
-  if (root) {
-    forms.push(...Array.from(root.querySelectorAll("form")))
-  }
-  forms.push(...Array.from(preview.querySelectorAll("form")))
-  return forms
+const noFormsText = "No <form> found in the current preview."
+
+function renderFormData(forms: FormSnapshot[]) {
+  formDataOutput.textContent =
+    forms.length === 0
+      ? noFormsText
+      : JSON.stringify(forms.length === 1 ? forms[0] : forms, null, 2)
 }
 
+/** Asks the preview frame for its forms; the reply arrives through onForms. */
 function refreshFormDataSnapshot() {
-  const forms = findPreviewForms()
-  if (forms.length === 0) {
-    formDataOutput.textContent = "No <form> found in the current preview."
-    return
-  }
-  const snapshots = forms.map((form) => {
-    const record: Record<string, string | string[]> = {}
-    for (const [key, value] of new FormData(form).entries()) {
-      const formatted = typeof value === "string" ? value : `[File: ${value.name}]`
-      const prev = record[key]
-      if (prev === undefined) record[key] = formatted
-      else if (Array.isArray(prev)) prev.push(formatted)
-      else record[key] = [prev, formatted]
-    }
-    return record
-  })
-  formDataOutput.textContent = JSON.stringify(
-    snapshots.length === 1 ? snapshots[0] : snapshots,
-    null,
-    2,
-  )
-}
-
-for (const eventName of OBSERVED_EVENTS) {
-  preview.addEventListener(eventName, (event) => {
-    appendCapturedEvent(event)
-    if (activeTab === "inspector") {
-      refreshFormDataSnapshot()
-    }
-  })
+  if (!previewHost.readForms()) renderFormData([])
 }
 
 clearEventsButton.addEventListener("click", clearCapturedEvents)
@@ -574,10 +540,15 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
   diagnosticsPanel.hidden = false
 }
 
+function showPreviewError(message: string) {
+  previewError.textContent = message
+  previewError.hidden = false
+}
+
 // After a failed build or mount the preview still runs the last working
 // version; say so.
 function setPreviewStale(stale: boolean) {
-  const showsComponent = preview.childElementCount > 0
+  const showsComponent = previewHost.hasComponent
   if (stale && showsComponent) preview.dataset.stale = "true"
   else delete preview.dataset.stale
   staleNote.hidden = !(stale && showsComponent)
@@ -628,22 +599,23 @@ async function run({ explicit = false }: { explicit?: boolean } = {}) {
   tagChip.hidden = false
   coreChip.textContent = result.coreVersion ? `naos-core ${result.coreVersion}` : ""
 
+  let mounted: MountResult | null = null
   let mountError: unknown = null
   try {
-    await mountPlaygroundModule(result.code, result.tagName, preview, () => token === runToken)
+    mounted = await previewHost.mount(result.code, result.tagName)
   } catch (error) {
     mountError = error
   }
-  if (token !== runToken) return
-  if (mountError) {
-    previewError.textContent = `Preview failed: ${
-      mountError instanceof Error ? mountError.message : String(mountError)
-    }`
-    previewError.hidden = false
-    setPreviewStale(true)
-  } else {
+  if (token !== runToken || mounted?.status === "superseded") return
+  if (mounted?.status === "mounted") {
     previewError.hidden = true
     setPreviewStale(false)
+    for (const message of mounted.runtimeErrors) showPreviewError(`Preview error: ${message}`)
+  } else {
+    showPreviewError(
+      `Preview failed: ${mountError instanceof Error ? mountError.message : String(mountError)}`,
+    )
+    setPreviewStale(true)
   }
 
   latestGeneratedCode = result.code
