@@ -315,11 +315,14 @@ for (const mode of mountModes) {
       await expect(item("design")).toBeHidden()
       // The first label that starts with the query is highlighted.
       await expect(item("ops")).toHaveAttribute("data-highlighted", "")
-      await input.press("ArrowUp")
+      // Focus stays in the input while the listbox is open.
+      await expect(input).toBeFocused()
+      await page.keyboard.press("ArrowUp")
       await expect(item("docs")).toHaveAttribute("data-highlighted", "")
-      await input.press("ArrowDown")
+      await page.keyboard.press("ArrowDown")
       await expect(item("ops")).toHaveAttribute("data-highlighted", "")
-      await input.press("Enter")
+      await expect(input).toBeFocused()
+      await page.keyboard.press("Enter")
       await expect(input).toHaveAttribute("aria-expanded", "false")
       await expect(input).toHaveValue("Operations")
       await expect.poll(() => formData(form, "team")).toEqual(["ops"])
