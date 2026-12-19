@@ -108,14 +108,22 @@ The owned template IR supports:
 * Text interpolation with `{expression}` chunks.
 * Explicit `<Show when={...} fallback={...}>...</Show>` control flow.
 * Explicit `<Switch>` / `<Match when={...}>` multi-way control flow with one
-  optional trailing default `<Match>`.
+  optional trailing default `<Match>`. `<Match>` conditions are checked in
+  order and stop at the first match.
+* Bindings inside a `<Show>` or `<Match>` branch are evaluated only while that
+  branch is active, so `<Show when={user()}>{user().name}</Show>` is safe when
+  `user()` is `null`. Both branches stay mounted.
+* `<Show>` and `<Switch>` inside list rows and inside inline SVG. Inside SVG,
+  branch and list containers are `<g>` elements (`<tspan>` inside `<text>`)
+  instead of `display: contents` spans.
 * Item-keyed `<For each={...}>...</For>` list control flow, with optional
   `motion="flip"` move animation for preserved keyed rows or optional
   `virtual={{ size: ... }}` list virtualization.
 * Position-keyed `<Index each={...}>...</Index>` list control flow.
 * Keyed `.map()` list control flow shorthand, for example
   `{items().map((item, index) => <span key={item.id} />)}`.
-* PascalCase child components imported from direct `.wc` modules.
+* PascalCase child components imported from direct `.wc` modules. Any other
+  PascalCase tag is a compile error.
 * Default and named slots.
 * `part`, `class`, `data-*`, `aria-*`, and common DOM attributes.
 * Spread attributes such as `<a {...attrs()} />` on native elements. See

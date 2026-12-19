@@ -269,3 +269,89 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     expect(() => renderProbe(markup, "<option>x</option>")).toThrow()
   })
 })
+
+describe("control flow inside SVG", () => {
+  const svgSource = `
+import { Match, Show, Switch, state } from "@naos-ui/core"
+
+export function Plot({ on = false, label = "" }: { on?: boolean; label?: string } = {}) {
+  const pts = state([{ id: 1, x: 2 }, { id: 2, x: 5 }])
+  return (
+    <div>
+      <svg viewBox="0 0 10 10">
+        <Show when={on} fallback={<circle r="2" />}><rect width="1" height="1" /></Show>
+        {pts().map((p) => <line key={p.id} x1={p.x} y1="0" x2="1" y2="1" />)}
+        <Switch><Match when={on}><circle r="1" /></Match><Match><g /></Match></Switch>
+        <text x="1" y="5">A<Show when={on}>{label}</Show></text>
+        <style>{label}</style>
+      </svg>
+      <p>{label}</p>
+    </div>
+  )
+}
+`
+  const filename = join(sourceDirectory, "plot.wc.tsx")
+  const renderPlot = (props: Record<string, unknown>) =>
+    renderDeclarativeShadowDom({ filename, packageJsonPath, props, source: svgSource }).html
+
+  it("keeps placeholders and bound values inside the SVG as SVG content", () => {
+    const label = "</style></svg><b>x</b><option>y</option>"
+    const { content } = shadowContent(renderPlot({ on: false, label }))
+    const all = elements(content)
+    const tags = all.map((element) => element.tagName)
+    expect(tags).not.toContain("b")
+    expect(tags).not.toContain("option")
+    const [svg] = all.filter((element) => element.tagName === "svg")
+    const inSvg = elements(svg!)
+    expect(inSvg.every((element) => element.namespaceURI === SVG_NAMESPACE)).toBe(true)
+    const controls = inSvg.filter((element) =>
+      element.attrs.some((attribute) => attribute.name === "data-naos-control"),
+    )
+    expect(controls.map((element) => element.tagName)).toEqual(["g", "g", "g", "tspan"])
+    // The <p> after the SVG is HTML again and holds the value as text.
+    const [p] = all.filter((element) => element.tagName === "p")
+    expect(p!.namespaceURI).toBe("http://www.w3.org/1999/xhtml")
+    expect(textOf(p!)).toBe(label)
+    const [style] = inSvg.filter((element) => element.tagName === "style")
+    expect(textOf(style!)).toBe(label)
+  })
+
+  it("hydrates the parsed SVG placeholders without remounting", async () => {
+    const result = transformComponent({ filename, packageJsonPath, source: svgSource })
+    writeFileSync(
+      join(directory, "plot.gen.js"),
+      result.code.replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry))),
+    )
+    const { host: parsedHost, content } = shadowContent(renderPlot({ on: false, label: "Hi" }))
+    const host = document.createElement(result.tagName)
+    for (const attribute of parsedHost.attrs) host.setAttribute(attribute.name, attribute.value)
+    const root = host.attachShadow({ mode: "open" })
+    for (const child of content.childNodes) root.append(materialize(child))
+    document.body.append(host)
+    const rect = root.querySelector("rect")!
+
+    const errors: unknown[] = []
+    const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message)
+    window.addEventListener("error", onError)
+    await import(/* @vite-ignore */ fileUrl(join(directory, "plot.gen.js")))
+    await tick()
+    window.removeEventListener("error", onError)
+    expect(errors).toEqual([])
+
+    expect(root.querySelector("rect")).toBe(rect)
+    const branch = rect.parentElement as unknown as SVGElement
+    expect(branch.namespaceURI).toBe(SVG_NAMESPACE)
+    expect(branch.style.display).toBe("none")
+    const lines = [...root.querySelectorAll("line")]
+    expect(lines.map((line) => line.getAttribute("x1"))).toEqual(["2", "5"])
+    expect(lines.every((line) => line.namespaceURI === SVG_NAMESPACE)).toBe(true)
+
+    host.setAttribute("on", "")
+    await tick()
+    expect(branch.style.display).toBe("")
+    host.setAttribute("label", "Bye")
+    await tick()
+    expect(root.querySelector("text")!.textContent).toBe("ABye")
+    expect(root.querySelector("rect")).toBe(rect)
+  })
+})
