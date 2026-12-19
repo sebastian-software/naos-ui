@@ -104,9 +104,6 @@ class ActionRuntime<State, Payload> {
       return Promise.reject(new Error("Cannot submit to a disposed action."))
     }
     const generation = this.#resetGeneration
-    this.#pendingCount += 1
-    this.#notify()
-
     const run = this.#queue.then(async () => {
       if (this.#disposed || generation !== this.#resetGeneration) {
         throw new DOMException("The action submission was aborted.", "AbortError")
@@ -137,9 +134,6 @@ class ActionRuntime<State, Payload> {
         if (this.#abortController === controller) {
           this.#abortController = null
         }
-        const onSettled = this.#options.onSettled
-        const result = settled
-        if (onSettled && result) callIsolated(() => onSettled(result))
         // reset() and dispose() already zeroed the pending count for stale
         // generations; decrementing again would underflow and re-notify
         // spuriously.
@@ -147,10 +141,19 @@ class ActionRuntime<State, Payload> {
           this.#pendingCount -= 1
           this.#notify()
         }
+        // After the pending notification, so onSettled sees pending() of the
+        // remaining work and a submit it starts notifies in order.
+        const onSettled = this.#options.onSettled
+        const result = settled
+        if (onSettled && result) callIsolated(() => onSettled(result))
       }
     })
     // Sequential execution: the queue advances regardless of the outcome.
+    // Queue the submission before notifying, so a submit from a listener
+    // queues behind this one.
     this.#queue = run.catch(() => {})
+    this.#pendingCount += 1
+    this.#notify()
     return run
   }
 

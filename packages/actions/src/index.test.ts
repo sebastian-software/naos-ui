@@ -223,6 +223,50 @@ describe("action", () => {
     }
   })
 
+  it("queues a submit started by a subscriber behind the one that notified it", async () => {
+    const order: string[] = []
+    const queued = action(async (previous: string, payload: string) => {
+      order.push(payload)
+      return `${previous}>${payload}`
+    }, "start")
+    let second: Promise<string> | undefined
+    let started = false
+    const unsubscribe = queued.subscribe(() => {
+      if (started || !queued.pending()) return
+      started = true
+      second = queued.submit("second")
+    })
+
+    const first = queued.submit("first")
+    unsubscribe()
+
+    await expect(first).resolves.toBe("start>first")
+    await expect(second).resolves.toBe("start>first>second")
+    expect(order).toEqual(["first", "second"])
+  })
+
+  it("reports onSettled after the pending state settled", async () => {
+    const seen: boolean[] = []
+    const snapshots: boolean[] = []
+    const observed: ReturnType<typeof action<number, number>> = action(
+      (previous: number, step: number) => previous + step,
+      0,
+      {
+        onSettled: ({ state }) => {
+          seen.push(observed.pending())
+          if (state === 1) void observed.submit(2)
+        },
+      },
+    )
+    bindAction(observed, ({ pending }) => snapshots.push(pending))
+
+    await observed.submit(1)
+    await vi.waitFor(() => expect(observed.state()).toBe(3))
+
+    expect(seen).toEqual([false, false])
+    expect(snapshots).toEqual([false, true, false, true, false])
+  })
+
   it("clears pending() when disposed during a submission", async () => {
     const slow = action(async (_previous: number, _payload: void, { signal }) => {
       await new Promise<void>((_resolve, reject) => {
