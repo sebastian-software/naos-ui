@@ -60,9 +60,51 @@ fn namespaced_attribute_names_should_compile_to_valid_javascript() {
         let code = transform(NAMESPACED, backend);
         assert_valid_module(&code);
         assert!(code.contains("\"xlink:href\""), "{code}");
-        assert!(code.contains("_xlink_u3a_href_value"), "{code}");
-        assert!(code.contains("_xml_u3a_lang_value"), "{code}");
+        assert!(code.contains("_xlink$u3a$href_value"), "{code}");
+        assert!(code.contains("_xml$u3a$lang_value"), "{code}");
     }
+}
+
+#[test]
+fn identifiers_from_distinct_attribute_names_should_stay_distinct() {
+    // Rows with a spread write every attribute in one block, so two names
+    // that mapped to the same identifier would declare the same `const`.
+    let source = r##"
+        import { state } from "@naos-ui/core";
+
+        export function Icons() {
+          const rows = state([{ id: 1, extra: {}, a: "#a", b: "#b" }]);
+          return (
+            <svg>
+              {rows().map((row) => (
+                <use key={row.id} {...row.extra} xlink:href={row.a} xlink_u3a_href={row.b} data-a_b={row.a} data-a-b={row.b} />
+              ))}
+            </svg>
+          );
+        }
+    "##;
+    let code = transform(source, DomBackend::Imperative);
+    assert_valid_module(&code);
+    // Each row write declares its own name; a shared name would be a
+    // duplicate `const`, which the parser alone does not report.
+    let mut declared: Vec<&str> = code
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("const for1Node0_"))
+        .filter_map(|rest| rest.split_once(" = ").map(|(name, _)| name))
+        .collect();
+    assert_eq!(declared.len(), 8, "{code}");
+    declared.sort_unstable();
+    declared.dedup();
+    assert_eq!(
+        declared,
+        [
+            "data_a$_b_value",
+            "data_a_b_value",
+            "xlink$_u3a$_href_value",
+            "xlink$u3a$href_value"
+        ],
+        "{code}"
+    );
 }
 
 const ENUMERATED: &str = r#"
@@ -217,6 +259,11 @@ fn style_object_values_should_never_add_declarations_in_prerendered_html() {
         "red\nbackground: blue",
         r#"[red"#,
         r#"}{ background: blue"#,
+        // Quotes inside an unquoted url() make a bad URL that reads past `)`.
+        r#"url(a'b)c')"#,
+        r#"URL(a"b)c")"#,
+        r#"url(a b)"#,
+        r#"url(a(b)"#,
     ] {
         let props = serde_json::json!({ "tone": tone }).to_string();
         let html = render(STYLES, Some(&props));
@@ -225,4 +272,43 @@ fn style_object_values_should_never_add_declarations_in_prerendered_html() {
             "{tone}: {html}"
         );
     }
+}
+
+#[test]
+fn style_object_urls_should_prerender_when_they_stay_one_token() {
+    for (tone, expected) in [
+        (
+            "url(https://example.com/a.png)",
+            "url(https://example.com/a.png)",
+        ),
+        ("url( a.png )", "url( a.png )"),
+        (r#"url("a b.png")"#, "url(&quot;a b.png&quot;)"),
+        ("u(a'b')", "u(a'b')"),
+    ] {
+        let props = serde_json::json!({ "tone": tone }).to_string();
+        let html = render(STYLES, Some(&props));
+        assert!(
+            html.contains(&format!(
+                r#"class="a" style="margin-top: 10px; margin: 0; --gap: 10px; color: {expected}""#
+            )),
+            "{tone}: {html}"
+        );
+    }
+}
+
+#[test]
+fn style_objects_from_props_should_keep_their_key_order() {
+    let source = r#"
+        export function Box({ box = {} }: { box?: Record<string, string> } = {}) {
+          return <p style={box}></p>;
+        }
+    "#;
+    let html = render(
+        source,
+        Some(r#"{"box":{"marginTop":"10px","margin":"0","paddingLeft":"1px","padding":"2px"}}"#),
+    );
+    assert!(
+        html.contains(r#"style="margin-top: 10px; margin: 0; padding-left: 1px; padding: 2px""#),
+        "{html}"
+    );
 }

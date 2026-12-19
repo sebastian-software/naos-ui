@@ -5823,15 +5823,12 @@ fn parse_prerender_props(
     let Some(props_json) = props_json.filter(|value| !value.trim().is_empty()) else {
         return Ok(BTreeMap::new());
     };
-    let value: JsonValue = serde_json::from_str(props_json)
+    let value: StaticValue = serde_json::from_str(props_json)
         .map_err(|source| dsd_input(format!("DSD prerender props must be valid JSON: {source}")))?;
-    let JsonValue::Object(props) = value else {
+    let StaticValue::Object(props) = value else {
         return Err(dsd_input("DSD prerender props must be a JSON object."));
     };
-    Ok(props
-        .into_iter()
-        .map(|(key, value)| (key, StaticValue::from_json(value)))
-        .collect())
+    Ok(props.into_iter().collect())
 }
 
 fn parse_inline_styles(
@@ -6041,32 +6038,92 @@ fn css_property_name(key: &str) -> Option<String> {
 /// each property separately, so its value can never add declarations. In
 /// attribute text, a `;`, a block, a comment, `!important`, an escape, or an
 /// unclosed string, function or bracket could, so such values are left to
-/// the client.
+/// the client. An unquoted `url(` follows its own token rules: a quote or `(`
+/// inside it, or anything but `)` after whitespace, makes a bad URL that the
+/// CSS parser reads past its `)`, so those are left to the client too.
 fn is_inert_css_value(value: &str) -> bool {
     if value.trim().is_empty() || value.contains("/*") {
         return false;
     }
+    let chars: Vec<char> = value.chars().collect();
+    let forbidden = |ch: char| ch.is_control() || matches!(ch, ';' | '{' | '}' | '\\' | '!');
     let mut quote: Option<char> = None;
     let mut closers: Vec<char> = Vec::new();
-    for ch in value.chars() {
-        if ch.is_control() || matches!(ch, ';' | '{' | '}' | '\\' | '!') {
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if forbidden(ch) {
             return false;
         }
         if let Some(open) = quote {
             if ch == open {
                 quote = None;
             }
+            index += 1;
             continue;
         }
         match ch {
             '"' | '\'' => quote = Some(ch),
+            '(' if follows_url_name(&chars[..index]) => {
+                let mut next = index + 1;
+                while chars.get(next).is_some_and(|ch| ch.is_whitespace()) {
+                    next += 1;
+                }
+                if chars.get(next).is_some_and(|ch| matches!(ch, '"' | '\'')) {
+                    // `url("...")` is a function with a string argument.
+                    closers.push(')');
+                } else {
+                    let Some(close) = unquoted_url_end(&chars, next, forbidden) else {
+                        return false;
+                    };
+                    index = close + 1;
+                    continue;
+                }
+            }
             '(' => closers.push(')'),
             '[' => closers.push(']'),
             ')' | ']' if closers.pop() != Some(ch) => return false,
             _ => {}
         }
+        index += 1;
     }
     quote.is_none() && closers.is_empty()
+}
+
+/// Whether the identifier right before a `(` is `url` (ASCII case-insensitive),
+/// which makes the CSS tokenizer read an unquoted URL instead of a function.
+fn follows_url_name(before: &[char]) -> bool {
+    let is_name_char =
+        |ch: &char| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') || !ch.is_ascii();
+    let start = before
+        .iter()
+        .rposition(|ch| !is_name_char(ch))
+        .map_or(0, |position| position + 1);
+    let name: String = before[start..].iter().collect();
+    name.eq_ignore_ascii_case("url")
+}
+
+/// The index of the `)` that ends an unquoted URL starting at `start`, or
+/// `None` when the URL would be a bad URL token or is not closed.
+fn unquoted_url_end(
+    chars: &[char],
+    start: usize,
+    forbidden: impl Fn(char) -> bool,
+) -> Option<usize> {
+    let mut index = start;
+    while let Some(&ch) = chars.get(index) {
+        if ch == ')' || ch.is_whitespace() {
+            break;
+        }
+        if forbidden(ch) || matches!(ch, '"' | '\'' | '(') {
+            return None;
+        }
+        index += 1;
+    }
+    while chars.get(index).is_some_and(|ch| ch.is_whitespace()) {
+        index += 1;
+    }
+    (chars.get(index) == Some(&')')).then_some(index)
 }
 
 fn hidden_attribute(hidden: bool) -> &'static str {
@@ -7088,18 +7145,22 @@ fn default_value_for_prop(prop: &PropDefinition) -> String {
     }
 }
 
-/// `name` as part of a JavaScript identifier. `-` becomes `_` as before;
-/// any other character an identifier can't hold (the `:` of `xlink:href` or
-/// `xml:lang`) is written as its code point, so distinct names stay distinct.
+/// `name` as part of a JavaScript identifier. `-` becomes `_` as before.
+/// `$` starts an escape for everything else an identifier can't hold, so
+/// distinct names stay distinct: `_` is `$_`, `$` is `$$`, and any other
+/// character (the `:` of `xlink:href` or `xml:lang`) is `$u` plus its code
+/// point in hex, closed by `$`.
 fn identifier_fragment(name: &str) -> String {
     let mut fragment = String::with_capacity(name.len());
     for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$') {
-            fragment.push(ch);
-        } else if ch == '-' {
-            fragment.push('_');
-        } else {
-            write!(fragment, "_u{:x}_", u32::from(ch)).expect("writing to a String cannot fail");
+        match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' => fragment.push(ch),
+            '-' => fragment.push('_'),
+            '_' => fragment.push_str("$_"),
+            '$' => fragment.push_str("$$"),
+            _ => {
+                write!(fragment, "$u{:x}$", u32::from(ch)).expect("writing to a String cannot fail")
+            }
         }
     }
     fragment

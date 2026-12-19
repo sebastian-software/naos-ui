@@ -8,7 +8,7 @@
 //! evaluated with JavaScript semantics. Anything else evaluates to `None`, and
 //! the prerenderer leaves the value out; hydration writes it on the client.
 
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
@@ -17,7 +17,7 @@ use oxc_ast::ast::{
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
-use serde_json::Value as JsonValue;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::StaticEvaluationContext;
 
@@ -35,24 +35,6 @@ pub(super) enum StaticValue {
 }
 
 impl StaticValue {
-    pub(super) fn from_json(value: JsonValue) -> Self {
-        match value {
-            JsonValue::Null => Self::Null,
-            JsonValue::Bool(value) => Self::Bool(value),
-            JsonValue::Number(value) => Self::Number(value.as_f64().unwrap_or(f64::NAN)),
-            JsonValue::String(value) => Self::String(value),
-            JsonValue::Array(values) => {
-                Self::Array(values.into_iter().map(Self::from_json).collect())
-            }
-            JsonValue::Object(values) => Self::Object(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, Self::from_json(value)))
-                    .collect(),
-            ),
-        }
-    }
-
     pub(super) fn as_bool(&self) -> Option<bool> {
         match self {
             Self::Bool(value) => Some(*value),
@@ -105,6 +87,80 @@ impl StaticValue {
             // conversion has its own grammar. Neither is needed here.
             Self::Null | Self::String(_) | Self::Array(_) | Self::Object(_) => None,
         }
+    }
+}
+
+/// Prerender props arrive as JSON. Objects keep the order of their keys, as
+/// `JSON.parse()` does, so a style object such as
+/// `{ "marginTop": "8px", "margin": 0 }` applies in the client's order;
+/// `serde_json::Value` would sort the keys. A repeated key keeps its first
+/// position and takes the last value.
+impl<'de> Deserialize<'de> for StaticValue {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(StaticValueVisitor)
+    }
+}
+
+struct StaticValueVisitor;
+
+impl<'de> Visitor<'de> for StaticValueVisitor {
+    type Value = StaticValue;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a JSON value")
+    }
+
+    fn visit_bool<E>(self, value: bool) -> Result<StaticValue, E> {
+        Ok(StaticValue::Bool(value))
+    }
+
+    #[allow(clippy::cast_precision_loss)] // JSON.parse() rounds the same way.
+    fn visit_i64<E>(self, value: i64) -> Result<StaticValue, E> {
+        Ok(StaticValue::Number(value as f64))
+    }
+
+    #[allow(clippy::cast_precision_loss)] // JSON.parse() rounds the same way.
+    fn visit_u64<E>(self, value: u64) -> Result<StaticValue, E> {
+        Ok(StaticValue::Number(value as f64))
+    }
+
+    fn visit_f64<E>(self, value: f64) -> Result<StaticValue, E> {
+        Ok(StaticValue::Number(value))
+    }
+
+    fn visit_str<E>(self, value: &str) -> Result<StaticValue, E> {
+        Ok(StaticValue::String(value.to_owned()))
+    }
+
+    fn visit_string<E>(self, value: String) -> Result<StaticValue, E> {
+        Ok(StaticValue::String(value))
+    }
+
+    fn visit_unit<E>(self) -> Result<StaticValue, E> {
+        Ok(StaticValue::Null)
+    }
+
+    fn visit_none<E>(self) -> Result<StaticValue, E> {
+        Ok(StaticValue::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<StaticValue, A::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element()? {
+            values.push(value);
+        }
+        Ok(StaticValue::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<StaticValue, A::Error> {
+        let mut values: Vec<(String, StaticValue)> = Vec::new();
+        while let Some((key, value)) = map.next_entry::<String, StaticValue>()? {
+            match values.iter_mut().find(|(existing, _)| *existing == key) {
+                Some((_, existing)) => *existing = value,
+                None => values.push((key, value)),
+            }
+        }
+        Ok(StaticValue::Object(values))
     }
 }
 
@@ -438,6 +494,32 @@ mod tests {
                 ),
                 ("margin".to_owned(), StaticValue::Number(0.0)),
             ]))
+        );
+    }
+
+    #[test]
+    fn json_objects_keep_their_key_order() {
+        let value: StaticValue = serde_json::from_str(
+            r#"{"marginTop":"8px","margin":0,"list":[1,null,true],"marginTop":"4px"}"#,
+        )
+        .expect("valid JSON");
+        assert_eq!(
+            value,
+            StaticValue::Object(vec![
+                (
+                    "marginTop".to_owned(),
+                    StaticValue::String("4px".to_owned())
+                ),
+                ("margin".to_owned(), StaticValue::Number(0.0)),
+                (
+                    "list".to_owned(),
+                    StaticValue::Array(vec![
+                        StaticValue::Number(1.0),
+                        StaticValue::Null,
+                        StaticValue::Bool(true)
+                    ])
+                ),
+            ])
         );
     }
 
