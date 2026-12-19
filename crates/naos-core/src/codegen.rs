@@ -3,12 +3,11 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, BlockStatement, CallExpression, ChainElement, Expression,
-    FormalParameters, Function, IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
-    VariableDeclarator,
+    ArrowFunctionExpression, CallExpression, ChainElement, Expression, Function,
+    IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_parser::{ParseOptions, Parser};
+use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
@@ -35,6 +34,14 @@ use crate::naming::{
 use crate::parse::analyze_component_module;
 use crate::source_map::source_map_for_transform;
 use serde_json::Value as JsonValue;
+
+mod dependencies;
+
+#[cfg(test)]
+use dependencies::identifier_uses;
+use dependencies::{
+    DependencyCache, expression_dependencies, expression_dependencies_without_keyed_selectors,
+};
 
 /// Transforms a TSX module into a native Custom Element JavaScript module.
 ///
@@ -275,6 +282,7 @@ struct CodeGenerator<'a> {
     virtual_lists: Vec<VirtualListSpec>,
     element_ancestors: Vec<ElementAncestor>,
     virtual_thead_row_index: Option<u32>,
+    dependency_cache: DependencyCache,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -320,6 +328,7 @@ impl<'a> CodeGenerator<'a> {
             virtual_lists: Vec::new(),
             element_ancestors: Vec::new(),
             virtual_thead_row_index: None,
+            dependency_cache: DependencyCache::default(),
         }
     }
 
@@ -693,7 +702,7 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn dependencies_for_expression(&self, expression: &str) -> ReactiveDependencies {
-        expression_dependencies(expression, self.module)
+        expression_dependencies(expression, self.module, &self.dependency_cache)
     }
 
     fn binding_names(&self) -> Vec<String> {
@@ -755,7 +764,11 @@ impl<'a> CodeGenerator<'a> {
         &self,
         expression: &str,
     ) -> ReactiveDependencies {
-        expression_dependencies_without_keyed_selectors(expression, self.module)
+        expression_dependencies_without_keyed_selectors(
+            expression,
+            self.module,
+            &self.dependency_cache,
+        )
     }
 
     fn dependencies_for_list_renderer(
@@ -4727,164 +4740,6 @@ fn collect_keyed_selector_uses(
     }
 }
 
-fn expression_dependencies(expression: &str, module: &ComponentModule) -> ReactiveDependencies {
-    DependencyContext {
-        module,
-        visiting_computed: BTreeSet::new(),
-        keyed_selector_mode: KeyedSelectorDependencyMode::IncludeSources,
-    }
-    .dependencies_for_expression(expression)
-}
-
-fn expression_dependencies_without_keyed_selectors(
-    expression: &str,
-    module: &ComponentModule,
-) -> ReactiveDependencies {
-    DependencyContext {
-        module,
-        visiting_computed: BTreeSet::new(),
-        keyed_selector_mode: KeyedSelectorDependencyMode::IgnoreSources,
-    }
-    .dependencies_for_expression(expression)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyedSelectorDependencyMode {
-    IncludeSources,
-    IgnoreSources,
-}
-
-struct DependencyContext<'a> {
-    module: &'a ComponentModule,
-    visiting_computed: BTreeSet<String>,
-    keyed_selector_mode: KeyedSelectorDependencyMode,
-}
-
-impl<'a> DependencyContext<'a> {
-    fn dependencies_for_expression(&mut self, expression: &str) -> ReactiveDependencies {
-        let mut sources = BTreeSet::new();
-        let mut unknown = false;
-
-        let Some(identifier_uses) = identifier_uses(expression) else {
-            return ReactiveDependencies::Unknown;
-        };
-        for identifier in identifier_uses {
-            if self
-                .module
-                .props
-                .iter()
-                .any(|prop| prop.local_name == identifier.name)
-            {
-                sources.insert(identifier.name);
-                continue;
-            }
-            if identifier.is_call
-                && self
-                    .module
-                    .states
-                    .iter()
-                    .any(|state| state.local_name == identifier.name)
-            {
-                sources.insert(identifier.name);
-                continue;
-            }
-            if identifier.is_call
-                && self
-                    .module
-                    .computed
-                    .iter()
-                    .any(|computed| computed.local_name == identifier.name)
-            {
-                match self.dependencies_for_computed(&identifier.name) {
-                    ReactiveDependencies::Known(computed_sources) => {
-                        sources.extend(computed_sources);
-                    }
-                    ReactiveDependencies::Unknown => unknown = true,
-                }
-                continue;
-            }
-            if identifier.is_call
-                && let Some(selector) = self
-                    .module
-                    .keyed_selectors
-                    .iter()
-                    .find(|selector| selector.local_name == identifier.name)
-            {
-                if self.keyed_selector_mode == KeyedSelectorDependencyMode::IncludeSources {
-                    sources.insert(selector.source_name.clone());
-                }
-                continue;
-            }
-            // `clx()` from @naos-ui/core is pure: it reads only its arguments,
-            // whose own reads are collected by the same walk.
-            if identifier.is_call
-                && self.module.clx_local.as_deref() == Some(identifier.name.as_str())
-            {
-                continue;
-            }
-            if identifier.is_call && !is_allowed_dependency_call(&identifier.name) {
-                unknown = true;
-            }
-        }
-
-        if unknown {
-            ReactiveDependencies::Unknown
-        } else {
-            ReactiveDependencies::Known(sources)
-        }
-    }
-
-    fn dependencies_for_computed(&mut self, name: &str) -> ReactiveDependencies {
-        if !self.visiting_computed.insert(name.to_owned()) {
-            return ReactiveDependencies::Unknown;
-        }
-        let Some(computed) = self
-            .module
-            .computed
-            .iter()
-            .find(|computed| computed.local_name == name)
-        else {
-            self.visiting_computed.remove(name);
-            return ReactiveDependencies::Unknown;
-        };
-        let dependencies = self.dependencies_for_expression(&computed.expression);
-        self.visiting_computed.remove(name);
-        dependencies
-    }
-}
-
-struct IdentifierUse {
-    name: String,
-    is_call: bool,
-}
-
-fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
-    let allocator = Allocator::default();
-    let mut visitor = DependencyVisitor::default();
-    if let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression() {
-        // `parse_expression` stops after the first expression. Statement
-        // sources such as effect bodies (`a(); b = c();`) must be read whole,
-        // so anything that is not one complete expression parses as a body.
-        if source[expression.span().end as usize..].trim().is_empty() {
-            visitor.visit_expression(&expression);
-            return Some(visitor.identifiers);
-        }
-    }
-
-    // Effect bodies are function bodies: they may `return` a cleanup.
-    let parsed = Parser::new(&allocator, source, SourceType::tsx())
-        .with_options(ParseOptions {
-            allow_return_outside_function: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    if !parsed.errors.is_empty() {
-        return None;
-    }
-    visitor.visit_program(&parsed.program);
-    Some(visitor.identifiers)
-}
-
 /// Whether a list key expression reads only the row's item and index: property
 /// access, literals and operators over those two names. Calls (including methods on
 /// the item), `new`, tagged templates, `this`, `super`, `import.meta`, functions and
@@ -4970,98 +4825,6 @@ impl<'a> Visit<'a> for RowLocalKeyVisitor<'_> {
     }
 }
 
-#[derive(Default)]
-struct DependencyVisitor {
-    identifiers: Vec<IdentifierUse>,
-    scopes: Vec<BTreeSet<String>>,
-}
-
-impl DependencyVisitor {
-    fn is_shadowed(&self, name: &str) -> bool {
-        self.scopes.iter().rev().any(|scope| scope.contains(name))
-    }
-
-    fn push_bindings<I>(&mut self, bindings: I)
-    where
-        I: IntoIterator<Item = String>,
-    {
-        self.scopes.push(bindings.into_iter().collect());
-    }
-
-    fn record(&mut self, name: &str, is_call: bool) {
-        if !self.is_shadowed(name) {
-            self.identifiers.push(IdentifierUse {
-                name: name.to_owned(),
-                is_call,
-            });
-        }
-    }
-}
-
-impl<'a> Visit<'a> for DependencyVisitor {
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        self.record(identifier.name.as_str(), false);
-    }
-
-    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Some(identifier) = call.callee.get_identifier_reference() {
-            self.record(identifier.name.as_str(), true);
-        }
-        walk::walk_call_expression(self, call);
-    }
-
-    fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
-        self.push_bindings(parameter_bindings(&function.params));
-        walk::walk_arrow_function_expression(self, function);
-        self.scopes.pop();
-    }
-
-    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
-        let mut bindings = parameter_bindings(&function.params);
-        if let Some(identifier) = &function.id {
-            bindings.push(identifier.name.to_string());
-        }
-        self.push_bindings(bindings);
-        walk::walk_function(self, function, flags);
-        self.scopes.pop();
-    }
-
-    fn visit_block_statement(&mut self, statement: &BlockStatement<'a>) {
-        self.push_bindings(std::iter::empty());
-        walk::walk_block_statement(self, statement);
-        self.scopes.pop();
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.extend(
-                declarator
-                    .id
-                    .get_binding_identifiers()
-                    .into_iter()
-                    .map(|identifier| identifier.name.to_string()),
-            );
-        }
-        walk::walk_variable_declarator(self, declarator);
-    }
-}
-
-fn parameter_bindings(parameters: &FormalParameters<'_>) -> Vec<String> {
-    parameters
-        .items
-        .iter()
-        .flat_map(|parameter| parameter.pattern.get_binding_identifiers())
-        .map(|identifier| identifier.name.to_string())
-        .chain(
-            parameters
-                .rest
-                .iter()
-                .flat_map(|rest| rest.rest.argument.get_binding_identifiers())
-                .map(|identifier| identifier.name.to_string()),
-        )
-        .collect()
-}
-
 fn is_dependency_identifier_char(ch: char) -> bool {
     ch == '_' || ch == '$' || ch.is_ascii_alphanumeric()
 }
@@ -5079,35 +4842,6 @@ fn mentions_identifier(source: &str, name: &str) -> bool {
 
 fn previous_non_whitespace(source: &str, index: usize) -> Option<char> {
     source[..index].chars().rev().find(|ch| !ch.is_whitespace())
-}
-
-fn is_allowed_dependency_call(name: &str) -> bool {
-    matches!(
-        name,
-        "String"
-            | "Number"
-            | "Boolean"
-            | "BigInt"
-            | "Symbol"
-            | "Array"
-            | "Object"
-            | "Date"
-            | "RegExp"
-            | "Set"
-            | "Map"
-            | "WeakSet"
-            | "WeakMap"
-            | "Promise"
-            | "encodeURI"
-            | "encodeURIComponent"
-            | "decodeURI"
-            | "decodeURIComponent"
-            | "isFinite"
-            | "isNaN"
-            | "parseFloat"
-            | "parseInt"
-            | "host"
-    )
 }
 
 struct DeclarativeShadowDomRenderer<'a> {
@@ -7651,10 +7385,8 @@ fn normalize_jsx_text(value: &str) -> String {
 /// Returns the body of an authored callback arrow for dependency analysis:
 /// the returned expression, or the statements inside the braces.
 ///
-/// The body is analyzed as top-level statements, not inside the arrow's own
-/// scope: the dependency visitor treats function-scope locals as shadowing,
-/// which would hide reads through local aliases (`const read = n; read()`) or
-/// leak loop bindings past their loop. Falls back to the whole callback.
+/// The body is analyzed as top-level statements, which the dependency visitor
+/// scopes like a block. Falls back to the whole callback.
 fn callback_body_source(callback: &str) -> &str {
     let allocator = Allocator::default();
     let Ok(parsed) = Parser::new(&allocator, callback, SourceType::tsx()).parse_expression() else {
