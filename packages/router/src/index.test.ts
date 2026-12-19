@@ -5225,7 +5225,7 @@ describe("scroll positions across documents (#417)", () => {
     }
   }
 
-  function setupScrollRouter(platform: TestPlatform) {
+  function setupScrollRouter(platform: TestPlatform, bLoader?: () => unknown) {
     document.body.innerHTML = `<main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
     if (!outlet) throw new Error("Missing test outlet.")
@@ -5233,7 +5233,7 @@ describe("scroll positions across documents (#417)", () => {
       outlet,
       routes: defineRoutes([
         { path: "/a", tag: "app-persist-a" },
-        { path: "/b", tag: "app-persist-b" },
+        { path: "/b", tag: "app-persist-b", ...(bLoader ? { loader: bLoader } : {}) },
         { path: "/c", tag: "app-persist-c" },
       ] as const),
       ...({ platform: platform.routerPlatform } as { platform: unknown }),
@@ -5268,6 +5268,74 @@ describe("scroll positions across documents (#417)", () => {
     await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/a"))
     expect(platform.entries()).toEqual({ index: 0, paths: ["/a", "/b", "/a"] })
     expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 128 })
+    second.stop()
+  })
+
+  it("keeps the stored position when the reloaded page is left before it committed", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const first = setupScrollRouter(platform)
+    first.start()
+    await waitForRouterWork()
+    await first.navigate("/b")
+    platform.setScroll({ x: 0, y: 2000 })
+    platform.dispatchPageHide()
+    first.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    let release = () => {}
+    let hold = true
+    const second = setupScrollRouter(platform, () =>
+      hold ? new Promise<void>((resolve) => (release = resolve)) : undefined,
+    )
+    second.start()
+    await waitForRouterWork()
+    // The user leaves before /b's loader finished, then comes back.
+    await second.navigate("/c")
+    hold = false
+    release()
+    platform.history.back()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/b"))
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+    second.stop()
+  })
+
+  it("keeps the current position across stop() and start()", async () => {
+    const platform = setupPlatform("https://naos.test/a")
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 200 })
+    await router.navigate("/b")
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+    platform.setScroll({ x: 0, y: 900 })
+
+    router.stop()
+    router.start()
+    await waitForRouterWork()
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 900 })
+    router.stop()
+  })
+
+  it("restores an entry a native fragment link created after a reload", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const first = setupScrollRouter(platform)
+    first.start()
+    await waitForRouterWork()
+    // A fragment link the router leaves to the browser: no router state.
+    platform.history.pushState(null, "", "/a#details")
+    platform.setScroll({ x: 0, y: 1500 })
+    platform.dispatchPageHide()
+    first.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    const second = setupScrollRouter(platform)
+    second.start()
+    await vi.waitFor(() => expect(second.currentMatch).not.toBeNull())
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 1500 })
     second.stop()
   })
 

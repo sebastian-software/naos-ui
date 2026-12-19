@@ -541,6 +541,8 @@ export class NaosRouter<
     this.#domObserver?.disconnect()
     this.#domObserver = null
     this.#observedShadowRoots = new WeakSet()
+    // A later start() restores this position like after a reload.
+    this.#saveCurrentScrollPosition()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -1167,9 +1169,7 @@ export class NaosRouter<
         return this.#leaveApp(url, options.history === "replace")
       }
     }
-    // The initial load has no view to leave yet, and saving here would
-    // replace the position a reload is about to restore.
-    if (options.type !== "load") this.#saveCurrentScrollPosition()
+    this.#saveCurrentScrollPosition()
     // Set before any event, so a navigation a listener starts sees it too.
     if (options.type === "traverse") this.#traversalPending = true
     if (this.#activeController && this.#activeNavigation) {
@@ -2415,8 +2415,10 @@ export class NaosRouter<
   }
 
   #saveCurrentScrollPosition(): void {
-    if (this.#scrollRestoration === false) return
-    const url = this.#currentMatch?.url ?? this.#currentUrl()
+    // Before the first commit there is no view to leave yet, and saving
+    // would replace the position a reload is about to restore.
+    if (this.#scrollRestoration === false || !this.#currentMatch) return
+    const url = this.#currentMatch.url
     const key = this.#currentScrollKey ?? this.#resolveScrollKey(url, this.#activeNavigation)
     this.#currentScrollKey = key
     // Re-inserted, so the map stays ordered by when each entry was saved.
@@ -2431,8 +2433,12 @@ export class NaosRouter<
 
   /** The document is about to unload (reload, or a visit elsewhere). */
   #onPageHide = (): void => {
-    // Before the first commit the stored position wasn't restored yet.
-    if (this.#currentMatch) this.#saveCurrentScrollPosition()
+    if (this.#scrollRestoration === false || !this.#currentMatch) return
+    // An entry a native fragment link created has no key yet; it needs one
+    // the reloaded document finds. While back/forward is still loading, the
+    // current entry isn't the mounted view's, so its key stays as it is.
+    if (!this.#traversalPending) this.#currentScrollKey = this.#ensureCurrentHistoryScrollKey()
+    this.#saveCurrentScrollPosition()
   }
 
   #persistScrollPositions(): void {
