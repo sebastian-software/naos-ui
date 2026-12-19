@@ -28,15 +28,25 @@ control-flow/list components remain wholly imperative for now. The default is
 `"imperative"` while the backend is rolled out.
 
 When an application enforces Trusted Types, configure its own policy before
-connecting any template-backend component:
+connecting any template-backend component, with `verifyTemplateHtml` as its
+`createHTML`:
 
 ```ts
-import { configureTemplateHtmlPolicy } from "@naos-ui/runtime"
+import { configureTemplateHtmlPolicy, verifyTemplateHtml } from "@naos-ui/runtime"
 
-configureTemplateHtmlPolicy(trustedTypes.createPolicy("app-naos", { createHTML: (html) => html }))
+configureTemplateHtmlPolicy(
+  trustedTypes.createPolicy("app-naos", { createHTML: verifyTemplateHtml }),
+)
 ```
 
-Naos never creates a Trusted Types policy itself.
+Naos never creates a Trusted Types policy itself. `verifyTemplateHtml` accepts
+only the HTML that Naos is initializing for a compiled template at that moment
+and throws for any other call, so the policy is not a general string-to-HTML
+conversion even if other code gets hold of it. Generated code passes its
+static HTML to the runtime as a tagged template literal without substitutions,
+and the runtime rejects plain strings, so runtime data cannot reach the
+template parser. Template-backend output from an older compiler passes a plain
+string and must be recompiled.
 
 See the [API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md)
 and [native distribution notes](https://github.com/sebastian-software/naos-ui/blob/main/docs/native-distribution.md).

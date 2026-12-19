@@ -312,6 +312,8 @@ try {
     import "./chat.mjs"
     import "./window.mjs"
     import "./doc.mjs"
+    import * as NaosVirtual from ${JSON.stringify(virtualPath)}
+    globalThis.__naosVirtual = NaosVirtual
     `,
   )
 
@@ -865,6 +867,270 @@ try {
       `#346: rows must fill the viewport after a sort (${audit.sortedFillBottom} < ${audit.sortedViewportBottom})`,
     )
     console.log("AUDIT REGRESSIONS PASSED:", audit)
+
+    // P2 regressions from the December 2026 audit (#369, #371, #373, #375, #377),
+    // driving the drivers directly with a minimal renderer.
+    const page3 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page3Errors = []
+    page3.on("pageerror", (err) => page3Errors.push(String(err)))
+    await page3.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page3.addScriptTag({ type: "module", content: bundleCode })
+    const p2 = await page3.evaluate(async () => {
+      const V = globalThis.__naosVirtual
+      const waitFrames = async (n = 3) => {
+        for (let i = 0; i < n; i += 1) {
+          await new Promise((r) => requestAnimationFrame(r))
+        }
+      }
+      const settle = async () => {
+        await waitFrames(4)
+        await new Promise((r) => setTimeout(r, 200))
+        await waitFrames(2)
+      }
+      /** Mounts a driver whose rows are plain divs sized by `rowSize(i)`. */
+      const mount = ({ create, layout, list, horizontal = false, rowSize, options }) => {
+        let driver
+        const render = () => {
+          for (const old of Array.from(list.children)) driver.unobserveRow(old)
+          // One atomic swap: emptying the scroller first would reset its scroll position.
+          const nodes = []
+          for (const seg of driver.segments()) {
+            if (seg.kind === "spacer") {
+              nodes.push(
+                horizontal
+                  ? V.syncHorizontalSpacer(list, undefined, seg.size)
+                  : V.syncSpacer(list, undefined, seg.size),
+              )
+              continue
+            }
+            for (let i = seg.start; i < seg.end; i += 1) {
+              const row = document.createElement("div")
+              row.dataset.i = String(i)
+              row.style.cssText = horizontal
+                ? `flex:0 0 ${rowSize(i)}px;height:24px;box-sizing:border-box`
+                : `height:${rowSize(i)}px;box-sizing:border-box`
+              nodes.push(row)
+            }
+          }
+          list.replaceChildren(...nodes)
+          for (const node of nodes) {
+            if (node.dataset.i !== undefined) driver.observeRow(node, Number(node.dataset.i))
+          }
+        }
+        driver = create(list, { layout, onRange: render, ...options })
+        driver.setLength(layout.length())
+        render()
+        return { driver, render }
+      }
+      const rowEdge = (list, i, edge) => {
+        const row = list.querySelector(`[data-i="${i}"]`)
+        return row ? row.getBoundingClientRect()[edge] : null
+      }
+      const result = {}
+
+      // #369: a header above the list grows to 3,000px, then the reader scrolls.
+      for (const kind of ["fixed", "measured"]) {
+        const scroller = document.createElement("div")
+        scroller.style.cssText = "height:400px;overflow-y:auto"
+        const header = document.createElement("div")
+        const list = document.createElement("div")
+        scroller.append(header, list)
+        document.body.append(scroller)
+        const layout = kind === "fixed" ? V.fixedLayout(36) : V.measuredLayout(36)
+        layout.setLength(10_000)
+        const { driver } = mount({
+          create: V.containerDriver,
+          layout,
+          list,
+          rowSize: () => 36,
+          options: { scroller },
+        })
+        await waitFrames(2)
+        header.style.height = "3000px"
+        await waitFrames(2)
+        scroller.scrollTop = 3000 + 1000
+        await settle()
+        const top = scroller.getBoundingClientRect().top
+        const visible = Array.from(list.querySelectorAll("[data-i]")).filter((row) => {
+          const rect = row.getBoundingClientRect()
+          return rect.bottom > top && rect.top < top + 400
+        })
+        result[`header_${kind}_first`] = visible[0]?.dataset.i ?? null
+        result[`header_${kind}_count`] = visible.length
+        driver.destroy()
+        scroller.remove()
+      }
+
+      // #371: RTL horizontal scroller (scrollLeft runs from 0 to negative values).
+      for (const kind of ["fixed", "measured"]) {
+        const list = document.createElement("div")
+        list.dir = "rtl"
+        list.style.cssText = "width:400px;overflow-x:auto;display:flex"
+        document.body.append(list)
+        const layout = kind === "fixed" ? V.fixedLayout(100) : V.measuredLayout(100)
+        layout.setLength(200)
+        const { driver } = mount({
+          create: V.horizontalContainerDriver,
+          layout,
+          list,
+          horizontal: true,
+          rowSize: () => 100,
+          options: { scroller: "self", overscan: 2 },
+        })
+        await waitFrames(2)
+        const right = list.getBoundingClientRect().right
+        list.scrollLeft = -5000
+        await settle()
+        result[`rtl_${kind}_col50`] = right - rowEdge(list, 50, "right")
+        driver.scrollToIndex(120, { align: "start" })
+        await settle()
+        result[`rtl_${kind}_scrollLeft`] = list.scrollLeft
+        result[`rtl_${kind}_col120`] = right - rowEdge(list, 120, "right")
+        driver.destroy()
+        list.remove()
+      }
+
+      // #373: measured column widths with the horizontal driver.
+      {
+        const list = document.createElement("div")
+        list.style.cssText = "width:400px;overflow-x:auto;display:flex"
+        document.body.append(list)
+        const layout = V.measuredLayout(100)
+        layout.setLength(50)
+        const { driver } = mount({
+          create: V.horizontalContainerDriver,
+          layout,
+          list,
+          horizontal: true,
+          rowSize: () => 180,
+          options: { scroller: "self" },
+        })
+        await settle()
+        result.columnSize = layout.size(0)
+        driver.destroy()
+        list.remove()
+      }
+
+      // #375 and #377: scaled lists (10M rows of 36px, about 36x the DOM range).
+      {
+        const list = document.createElement("div")
+        list.style.cssText = "height:400px;overflow-y:auto"
+        document.body.append(list)
+        const layout = V.fixedLayout(36)
+        layout.setLength(10_000_000)
+        const { driver, render } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          rowSize: () => 36,
+          options: { scroller: "self" },
+        })
+        const top = list.getBoundingClientRect().top
+        const misses = []
+        for (const target of [3_141_593, 5_000_123, 7_777_777]) {
+          driver.scrollToIndex(target, { align: "start" })
+          await settle()
+          const offset = rowEdge(list, target, "top")
+          if (offset === null || Math.abs(offset - top) > 0.5) misses.push([target, offset - top])
+        }
+        result.scaledJumpMisses = misses
+
+        // Probe the row near the viewport bottom so it stays mounted after each step.
+        const rowAt = (y) =>
+          Array.from(list.querySelectorAll("[data-i]")).find((row) => {
+            const rect = row.getBoundingClientRect()
+            return rect.top <= y && rect.bottom > y
+          })?.dataset.i
+        const steps = []
+        for (const step of [40, 100, 350]) {
+          const probe = rowAt(top + 380)
+          const before = rowEdge(list, probe, "top")
+          list.scrollBy({ top: step, behavior: "instant" })
+          await settle()
+          steps.push(Math.round(before - rowEdge(list, probe, "top")))
+        }
+        result.scaledSteps = steps
+
+        // An append while scrolled keeps the rows under the viewport.
+        const probe = rowAt(top + 200)
+        const before = rowEdge(list, probe, "top")
+        driver.setLength(10_000_100)
+        render()
+        await settle()
+        driver.setLength(11_000_000)
+        render()
+        await settle()
+        result.scaledAppendShift = Math.round(rowEdge(list, probe, "top") - before)
+        driver.destroy()
+        list.remove()
+      }
+      // Under CSS scroll-behavior: smooth, the driver's own corrections stay instant.
+      {
+        const list = document.createElement("div")
+        list.style.cssText = "height:400px;overflow-y:auto;scroll-behavior:smooth"
+        document.body.append(list)
+        const layout = V.fixedLayout(36)
+        layout.setLength(10_000_000)
+        const { driver, render } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          rowSize: () => 36,
+          options: { scroller: "self" },
+        })
+        list.scrollTo({ top: 5_000_000, behavior: "instant" })
+        await settle()
+        const top = list.getBoundingClientRect().top
+        const probe = Array.from(list.querySelectorAll("[data-i]")).find(
+          (row) => row.getBoundingClientRect().bottom > top + 200,
+        ).dataset.i
+        const before = rowEdge(list, probe, "top")
+        driver.setLength(11_000_000)
+        render()
+        await new Promise((r) => setTimeout(r, 100))
+        await waitFrames(2)
+        const after = rowEdge(list, probe, "top")
+        result.smoothCssAppendShift = after === null ? null : Math.round(after - before)
+
+        // An "auto" scrollToIndex animates under CSS smooth and still lands exactly.
+        driver.scrollToIndex(8_000_000, { align: "start" })
+        await new Promise((r) => {
+          list.addEventListener("scrollend", r, { once: true })
+          setTimeout(r, 3000)
+        })
+        await settle()
+        const landed = rowEdge(list, 8_000_000, "top")
+        result.smoothCssJumpMiss = landed === null ? null : Math.round(landed - top)
+        driver.destroy()
+        list.remove()
+      }
+      return result
+    })
+    await page3.close()
+
+    assert.deepEqual(page3Errors, [], `unexpected page errors: ${page3Errors.join("; ")}`)
+    for (const kind of ["fixed", "measured"]) {
+      assert.equal(p2[`header_${kind}_first`], "27", `#369 (${kind}): row 27 tops the viewport`)
+      assert.ok(p2[`header_${kind}_count`] >= 11, `#369 (${kind}): rows fill the viewport`)
+      assert.equal(p2[`rtl_${kind}_col50`], 0, `#371 (${kind}): column 50 at the RTL start edge`)
+      assert.equal(p2[`rtl_${kind}_scrollLeft`], -12_000, `#371 (${kind}): RTL scrollToIndex`)
+      assert.equal(p2[`rtl_${kind}_col120`], 0, `#371 (${kind}): column 120 at the start edge`)
+    }
+    assert.equal(p2.columnSize, 180, "#373: horizontal measuredLayout records widths")
+    assert.deepEqual(p2.scaledJumpMisses, [], "#377: scaled scrollToIndex lands exactly")
+    assert.deepEqual(p2.scaledSteps, [40, 100, 350], "#377: small scaled steps move 1:1")
+    assert.equal(p2.scaledAppendShift, 0, "#375: appending to a scaled list keeps the viewport")
+    assert.equal(
+      p2.smoothCssAppendShift,
+      0,
+      "#375: corrections stay instant under CSS scroll-behavior: smooth",
+    )
+    assert.equal(
+      p2.smoothCssJumpMiss,
+      0,
+      "#377: an auto scrollToIndex under CSS scroll-behavior: smooth lands exactly",
+    )
+    console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
   } finally {
     await browser.close()
   }

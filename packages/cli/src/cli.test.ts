@@ -437,6 +437,45 @@ describe("@naos-ui/cli", () => {
     }
   })
 
+  it("writes element declarations next to the output with --dts", async () => {
+    const root = await createProjectRoot()
+    try {
+      await writeFile(join(root, "counter.wc.tsx"), "source")
+      mockNativeBindings(() => ({
+        events: [{ detailType: "number", eventName: "change", localName: "change" }],
+        props: [
+          { attributeName: "label", defaultValue: '"Count"', kind: "string", propName: "label" },
+        ],
+      }))
+
+      const io = createIo(root)
+      await expect(
+        runCli(["compile", "counter.wc.tsx", "-o", "out/counter.js", "--dts", "--json"], io),
+      ).resolves.toBe(0)
+      const declaration = await readFile(join(root, "out", "counter.d.ts"), "utf8")
+      expect(declaration).toContain("declare class CounterElement extends HTMLElement {")
+      expect(declaration).toContain("  label: string;")
+      expect(declaration).toContain('"change": CustomEvent<number>;')
+      expect(declaration).toContain('"example-counter-counter": CounterElement;')
+      expect(JSON.parse(io.stdoutText())).toMatchObject({ dts: join(root, "out", "counter.d.ts") })
+
+      await expect(
+        runCli(["compile", "counter.wc.tsx", "-o", "out/counter.mjs", "--dts"], createIo(root)),
+      ).resolves.toBe(0)
+      expect(existsSync(join(root, "out", "counter.d.mts"))).toBe(true)
+
+      const withoutOutput = createIo(root)
+      await expect(runCli(["compile", "counter.wc.tsx", "--dts"], withoutOutput)).resolves.toBe(1)
+      expect(withoutOutput.stderrText()).toMatch(/^naos compile --dts requires -o or --output\n/)
+
+      const prerender = createIo(root)
+      await expect(runCli(["prerender", "counter.wc.tsx", "--dts"], prerender)).resolves.toBe(1)
+      expect(prerender.stderrText()).toMatch(/^Unsupported option: --dts\n/)
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
   it("rejects JSON summaries when stdout carries generated output", async () => {
     const root = await createProjectRoot()
     try {

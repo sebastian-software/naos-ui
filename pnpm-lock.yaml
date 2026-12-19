@@ -240,6 +240,9 @@ importers:
       happy-dom:
         specifier: ^20.14.6
         version: 20.14.6
+      parse5:
+        specifier: ^7.3.0
+        version: 7.3.0
       tsdown:
         specifier: 0.22.3
         version: 0.22.3(typescript@6.0.3)
@@ -578,6 +581,9 @@ importers:
       '@codemirror/language':
         specifier: ^6.11.3
         version: 6.13.1
+      '@codemirror/lint':
+        specifier: ^6.9.7
+        version: 6.9.7
       '@codemirror/state':
         specifier: ^6.5.2
         version: 6.7.6
@@ -5928,8 +5934,7 @@ snapshots:
 
   empathic@2.0.1: {}
 
-  entities@6.0.1:
-    optional: true
+  entities@6.0.1: {}
 
   entities@7.0.1: {}
 
@@ -6425,7 +6430,6 @@ snapshots:
   parse5@7.3.0:
     dependencies:
       entities: 6.0.1
-    optional: true
 
   path-exists@4.0.0: {}
 

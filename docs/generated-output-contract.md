@@ -23,6 +23,10 @@ The following generated behavior is user-facing for v0.1:
   round-trips through the property without stringification;
 - a prop whose annotation and default literal disagree fails compilation
   with `NAOS_PROP_TYPE_MISMATCH`;
+- a prop named like an `HTMLElement` member whose DOM type doesn't accept the
+  prop's type (a number `id`, a string `style`, a method name) fails
+  compilation with `NAOS_PROP_NAME_CONFLICT`, so the element stays a valid
+  `HTMLElement`;
 - generated elements render into open Shadow DOM by default;
 - `styles` entries become one shared constructable stylesheet adopted by
   every client-mounted instance, with inline `<style>` text as the
@@ -54,16 +58,28 @@ The following generated behavior is user-facing for v0.1:
   clones a detached `HTMLTemplateElement` per component instance, and retains
   direct handles only for dynamic element and text holes; the default backend
   remains imperative while rollout measurements are collected;
+- the template backend passes its static HTML to the runtime as a tagged
+  template literal without substitutions; the runtime rejects plain strings;
 - applications enforcing Trusted Types must configure an application-owned
   policy through `configureTemplateHtmlPolicy()` before connecting a template
-  backend component; Naos never creates a policy itself;
+  backend component, using `verifyTemplateHtml` as its `createHTML` so the
+  policy accepts only the HTML Naos is initializing; Naos never creates a
+  policy itself;
 - compiled components carry their form association, prop and event metadata in the transform
   result, and `renderNaosElementDeclaration()` turns it into a standalone
   `.d.ts` module: the element class with typed properties (rich props surface
-  as `unknown`), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
+  as `unknown`, and so do event detail types that name the module's own or
+  imported types), the native form API for form-associated fields, typed `addEventListener`/`removeEventListener` overloads for
   `event()` declarations, and a global `HTMLElementTagNameMap` entry so
   `document.createElement`/`querySelector` return the typed element.
   `@naos-ui/primitives` ships these generated typings for every primitive.
+  For your own components, the `dts` option of `@naos-ui/vite` and
+  `@naos-ui/unplugin` writes them next to each `.wc.tsx` file, and
+  `naos compile --dts` writes them next to the compiled output;
+- the compiled module's default export and named export are the element
+  class. The setup function in the source is not exported at runtime. The
+  generated declaration exports the class's own name (such as
+  `CounterElement`) as a type only, because the JavaScript doesn't export it.
 
 ## Internal Details
 
