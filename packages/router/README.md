@@ -183,15 +183,16 @@ These are known gaps. Each links to its tracking issue where there is one.
 
 ## Server Rendering
 
-`renderApp({ request, Cache, routes, render, expiresAt, actionData? })` renders
-one GET request and returns `{ html, snapshot, serializedSnapshot }`. Pass the
-serialized snapshot back to `createRouter({ snapshot, snapshotCache,
-onSnapshotMismatch })` on the client to reuse the server-rendered route
-instead of loading it again. `renderApp` supports one flat, tagged route per
-request: nested routes, redirects, error routes and streaming aren't
-supported, a `canEnter` that doesn't return `true` throws, and it has no
-`basePath` option, so route paths are matched against the full request path.
-See [App rendering](../../docs/app-rendering.md) for the full flow and the
+`renderApp({ request, Cache, routes, render, expiresAt, actionData?,
+basePath?, dehydrate? })` renders one GET request and returns `{ html,
+snapshot, serializedSnapshot }`. Pass the serialized snapshot back to
+`createRouter({ snapshot, snapshotCache, onSnapshotMismatch })` on the client
+to reuse the server-rendered route instead of loading it again. Only cached
+resources that `dehydrate(key, data)` accepts go into the snapshot. Requests it
+can't render throw a `NaosRenderError` with an HTTP `status` (404, 403, 302
+with `location`, or 405). `renderApp` supports one flat, tagged route per
+request: nested routes, error routes and streaming aren't supported. See
+[App rendering](../../docs/app-rendering.md) for the full flow and the
 snapshot checks.
 
 ## Prefetch

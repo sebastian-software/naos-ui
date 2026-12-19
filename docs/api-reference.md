@@ -212,10 +212,11 @@ intercepted, `notFound` and `error` name fallback routes, and `prefetchTtl`
 by `renderApp()`. The [router README](../packages/router/README.md#router-options)
 covers each option and the current interception limits.
 
-`renderApp({ request, Cache, routes, render, expiresAt, actionData? })` renders
-one GET request for a flat, tagged route with a fresh resource cache and
-returns `{ html, snapshot, serializedSnapshot }`. See
-[App rendering](app-rendering.md).
+`renderApp({ request, Cache, routes, render, expiresAt, actionData?,
+basePath?, dehydrate? })` renders one GET request for a flat, tagged route
+with a fresh resource cache and returns `{ html, snapshot,
+serializedSnapshot }`. Requests it can't render throw a `NaosRenderError` with
+an HTTP `status`. See [App rendering](app-rendering.md).
 
 The router emits `naos:navigationstart`, `naos:navigationcommit`,
 `naos:navigationabort`, `naos:navigationerror`, `naos:routechange`,
