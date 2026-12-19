@@ -81,10 +81,11 @@ export function bindHover({
   trigger.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   trigger.addEventListener("focus", () => schedule(true), { signal: abort.signal })
   trigger.addEventListener("blur", () => schedule(false), { signal: abort.signal })
-  if (kind === "hover-card") {
-    content.addEventListener("pointerenter", openPointer, { signal: abort.signal })
-    content.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
-  }
+  // Content shown on hover stays open while the pointer is over it, for
+  // tooltips too (WCAG 2.2 SC 1.4.13, #306). The close delay lets the pointer
+  // cross the gap between the trigger and the content.
+  content.addEventListener("pointerenter", openPointer, { signal: abort.signal })
+  content.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   if (initialOpen) setOpen(true, false)
   return {
     syncDisabled(blocked: boolean) {

@@ -35,8 +35,10 @@ export const options = {
   styles: [css],
 } satisfies ComponentOptions
 
+// `closeDelay` defaults to 150 ms, long enough for the pointer to move from the
+// trigger onto the tooltip without closing it (#306).
 export function NaosTooltip({
-  closeDelay = 0,
+  closeDelay = 150,
   disabled = false,
   label = "Help",
   open = false,

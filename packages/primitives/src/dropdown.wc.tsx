@@ -73,7 +73,10 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
           expanded.set(false)
           changed.emit({ open: expanded() })
         }}
-        onClick={() => {
+        onClick={(event) => {
+          // Safari doesn't focus a button on click; focus it so Escape closes
+          // the panel after a mouse open (#308).
+          ;(event.currentTarget as HTMLElement).focus({ preventScroll: true })
           expanded.set(nextDisclosureOpen(expanded()))
           changed.emit({ open: expanded() })
         }}
