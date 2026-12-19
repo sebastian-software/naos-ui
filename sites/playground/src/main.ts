@@ -534,6 +534,14 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
         hint.textContent = ` ${diagnostic.hint}`
         item.append(hint)
       }
+      if (diagnostic.docsUrl) {
+        const docs = document.createElement("a")
+        docs.href = diagnostic.docsUrl
+        docs.target = "_blank"
+        docs.rel = "noopener noreferrer"
+        docs.textContent = "Docs"
+        item.append(" ", docs)
+      }
     }
     diagnosticsList.append(item)
   }

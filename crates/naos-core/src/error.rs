@@ -3,7 +3,18 @@ use thiserror::Error;
 use crate::model::{CompilerDiagnostic, DiagnosticLocation, DiagnosticSeverity, DiagnosticSpan};
 
 pub(crate) const DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS: &str =
-    "Check the v0.1 authoring limitations for supported TSX.";
+    "Rewrite this with one of the TSX patterns listed in docs/compiler-limitations.md.";
+pub(crate) const DIAGNOSTIC_HINT_COMPUTED_CALLBACK: &str = "Pass a synchronous arrow with no parameters and an expression body, for example `computed(() => count() * 2)`.";
+pub(crate) const DIAGNOSTIC_HINT_EFFECT_CALLBACK: &str =
+    "Pass an arrow function with no parameters, for example `effect(() => { ... })`.";
+pub(crate) const DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK: &str =
+    "Pass an arrow function, for example `onConnected(() => { ... })`.";
+pub(crate) const DIAGNOSTIC_HINT_FACTORY_RESULT: &str =
+    "Wrap the call in state(), for example `const value = state(createValue())`.";
+pub(crate) const DIAGNOSTIC_HINT_SINGLE_ROOT: &str =
+    "Wrap the returned markup in a single root element, for example `return (<div>...</div>)`.";
+pub(crate) const DIAGNOSTIC_HINT_NESTING_DEPTH: &str =
+    "Split deeply nested markup or expressions into smaller components or helper values.";
 pub(crate) const DIAGNOSTIC_HINT_COMPONENT_OPTIONS: &str =
     "Use `export const options = { styles: [...] } satisfies ComponentOptions`.";
 pub(crate) const DIAGNOSTIC_HINT_DSD_INPUTS: &str =
@@ -18,10 +29,10 @@ pub(crate) const DIAGNOSTIC_HINT_LISTS: &str =
     "Use a keyed .map() expression or <For> child that returns one JSX element.";
 pub(crate) const DIAGNOSTIC_HINT_EVENT_HANDLER: &str =
     "Use a bare handler or `on(handler, options?)`; the JSX attribute supplies the event name.";
-pub(crate) const DIAGNOSTIC_HINT_REMOVED_API: &str =
-    "Use the v0.1 function component authoring API instead.";
+pub(crate) const DIAGNOSTIC_HINT_REMOVED_API: &str = "Export a PascalCase function component and use state(), computed(), and event() from @naos-ui/core instead.";
 pub(crate) const DIAGNOSTIC_HINT_SHOW: &str =
     "Use explicit <Show when={...} fallback={...}> or <Switch>/<Match> control flow.";
+pub(crate) const DIAGNOSTIC_HINT_CONDITIONAL_JSX: &str = "For example, replace `{open() ? <Panel /> : <Empty />}` with `<Show when={open()} fallback={<Empty />}><Panel /></Show>`.";
 pub(crate) const DIAGNOSTIC_HINT_SWITCH: &str = "Use static <Switch> children with <Match when={...}> arms and one optional trailing <Match> default.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_NAME_CONFLICT: &str = "Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts.";
 pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed().";
@@ -58,6 +69,29 @@ pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT: &str =
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX: &str = "NAOS_UNSUPPORTED_SYNTAX";
 pub(crate) const DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH: &str = "NAOS_PROP_TYPE_MISMATCH";
 pub(crate) const DIAGNOSTIC_CODE_PROP_NAME_CONFLICT: &str = "NAOS_PROP_NAME_CONFLICT";
+pub(crate) const DIAGNOSTIC_CODE_NESTING_TOO_DEEP: &str = "NAOS_NESTING_TOO_DEEP";
+
+/// Base URL of the diagnostic catalog. Every catalog row carries an anchor
+/// named after its lowercased code.
+const DIAGNOSTIC_DOCS_BASE_URL: &str =
+    "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md";
+
+/// Returns the stable documentation URL for a diagnostic code.
+#[must_use]
+pub fn diagnostic_docs_url(code: &str) -> String {
+    format!("{DIAGNOSTIC_DOCS_BASE_URL}#{}", code.to_ascii_lowercase())
+}
+
+/// One error reported by the TypeScript/TSX parser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseErrorDetail {
+    /// Parser message.
+    pub message: String,
+    /// Parser help text, when it offers one.
+    pub hint: Option<String>,
+    /// UTF-8 span of the parser's primary label, when it has one.
+    pub span: Option<DiagnosticSpan>,
+}
 
 /// Shared result type for compiler operations.
 pub type CompilerResult<T> = Result<T, CompilerError>;
@@ -72,6 +106,8 @@ pub enum CompilerError {
         filename: String,
         /// Joined parser diagnostics.
         messages: String,
+        /// Individual parser errors, each with its own location.
+        errors: Vec<ParseErrorDetail>,
     },
     /// No supported component declaration could be found.
     #[error("No Naos component declaration was found in {filename}.")]
@@ -118,8 +154,9 @@ impl CompilerError {
         source: Option<&str>,
     ) -> Vec<CompilerDiagnostic> {
         let mut diagnostics = self.base_diagnostics(fallback_filename);
-        if let Some(source) = source {
-            for diagnostic in &mut diagnostics {
+        for diagnostic in &mut diagnostics {
+            diagnostic.docs_url = Some(diagnostic_docs_url(&diagnostic.code));
+            if let Some(source) = source {
                 diagnostic.loc = diagnostic
                     .span
                     .and_then(|span| location_for_span(source, span));
@@ -129,16 +166,12 @@ impl CompilerError {
     }
 
     fn base_diagnostics(&self, fallback_filename: &str) -> Vec<CompilerDiagnostic> {
-        vec![match self {
-            Self::ParseModuleSource { filename, messages } => CompilerDiagnostic {
-                code: "NAOS_PARSE_MODULE_SOURCE".to_owned(),
-                filename: filename.clone(),
-                hint: Some("Fix the TypeScript/TSX syntax before Naos analysis runs.".to_owned()),
-                message: messages.clone(),
-                loc: None,
-                severity: DiagnosticSeverity::Error,
-                span: None,
-            },
+        let diagnostic = match self {
+            Self::ParseModuleSource {
+                filename,
+                messages,
+                errors,
+            } => return parse_diagnostics(filename, messages, errors),
             Self::ComponentNotFound { filename } => CompilerDiagnostic {
                 code: "NAOS_COMPONENT_NOT_FOUND".to_owned(),
                 filename: filename.clone(),
@@ -149,6 +182,7 @@ impl CompilerError {
                 loc: None,
                 severity: DiagnosticSeverity::Error,
                 span: None,
+                docs_url: None,
             },
             Self::InternalPattern { .. } => CompilerDiagnostic {
                 code: "NAOS_INTERNAL_PATTERN".to_owned(),
@@ -158,6 +192,7 @@ impl CompilerError {
                 loc: None,
                 severity: DiagnosticSeverity::Error,
                 span: None,
+                docs_url: None,
             },
             Self::Unsupported {
                 code,
@@ -172,9 +207,40 @@ impl CompilerError {
                 loc: None,
                 severity: DiagnosticSeverity::Error,
                 span: *span,
+                docs_url: None,
             },
-        }]
+        };
+        vec![diagnostic]
     }
+}
+
+/// One diagnostic per parser error, each with the parser's own location and
+/// help text, so editors and the Vite overlay can show a code frame.
+fn parse_diagnostics(
+    filename: &str,
+    messages: &str,
+    errors: &[ParseErrorDetail],
+) -> Vec<CompilerDiagnostic> {
+    let diagnostic = |message: &str, hint: Option<&str>, span| CompilerDiagnostic {
+        code: "NAOS_PARSE_MODULE_SOURCE".to_owned(),
+        filename: filename.to_owned(),
+        hint: Some(hint.map_or_else(
+            || "Fix the TypeScript/TSX syntax before Naos analysis runs.".to_owned(),
+            ToOwned::to_owned,
+        )),
+        message: message.to_owned(),
+        loc: None,
+        severity: DiagnosticSeverity::Error,
+        span,
+        docs_url: None,
+    };
+    if errors.is_empty() {
+        return vec![diagnostic(messages, None, None)];
+    }
+    errors
+        .iter()
+        .map(|error| diagnostic(&error.message, error.hint.as_deref(), error.span))
+        .collect()
 }
 
 pub(crate) fn dsd_input(message: impl Into<String>) -> CompilerError {

@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, parse, resolve } from "node:path"
 
-import { NaosCompilerError, type NaosDiagnostic } from "./index.js"
+import { NaosCompilerError, naosDiagnosticDocsUrl, type NaosDiagnostic } from "./index.js"
 
 /** The package that owns a component: name, version, tag prefix and `package.json` path. */
 export type NaosPackageContext = {
@@ -160,6 +160,7 @@ function packageDiagnostic(
 ): NaosCompilerError {
   const diagnostic: NaosDiagnostic = {
     code,
+    docsUrl: naosDiagnosticDocsUrl(code),
     filename,
     hint,
     message,

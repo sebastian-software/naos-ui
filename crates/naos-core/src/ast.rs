@@ -1,4 +1,5 @@
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, BinaryExpression, BindingPattern, CallExpression,
     Declaration, ExportDefaultDeclarationKind, Expression, Function, FunctionBody,
@@ -10,16 +11,20 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
+use crate::codegen::validate_child_expression;
 use crate::error::{
-    CompilerError, CompilerResult, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
-    DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
-    DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER, DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER,
-    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
-    DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX, DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
-    DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_EVENT_HANDLER,
-    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LISTS,
-    DIAGNOSTIC_HINT_SETUP_STATEMENT, removed_authoring_api_with_span, unsupported,
-    unsupported_with_code, unsupported_with_code_and_span,
+    CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP,
+    DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS, DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
+    DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
+    DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+    DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+    DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
+    DIAGNOSTIC_HINT_EFFECT_CALLBACK, DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_FACTORY_RESULT,
+    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP,
+    DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_NESTING_DEPTH,
+    DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail,
+    removed_authoring_api_with_span, unsupported, unsupported_with_code,
+    unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
@@ -99,15 +104,158 @@ pub(crate) fn analyze_module(source: &str, filename: &str) -> CompilerResult<Ast
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ");
+        let errors = parsed
+            .errors
+            .iter()
+            .map(|error| {
+                let label = error.labels.as_ref().and_then(|labels| {
+                    labels
+                        .iter()
+                        .find(|label| label.primary())
+                        .or_else(|| labels.first())
+                });
+                ParseErrorDetail {
+                    message: error.message.to_string(),
+                    // Label text mostly repeats the message, so only
+                    // OXC's help text becomes the hint.
+                    hint: error.help.as_ref().map(ToString::to_string),
+                    span: label.map(|label| DiagnosticSpan {
+                        start: label.offset(),
+                        end: label.offset() + label.len(),
+                    }),
+                }
+            })
+            .collect();
 
         return Err(CompilerError::ParseModuleSource {
             filename: filename.to_owned(),
             messages,
+            errors,
         });
     }
 
+    reject_excessive_nesting(&parsed.program)?;
     reject_removed_apis_in_program(&parsed.program)?;
     AstAnalyzer::new(source, &parsed.program).analyze()
+}
+
+/// Deepest syntax-tree nesting the compiler accepts. Analysis, code
+/// generation, and DSD rendering recurse once per level, so unbounded input
+/// would overflow the native or WASM stack and take the host process down.
+const MAX_AST_DEPTH: usize = 1000;
+
+fn reject_excessive_nesting(program: &Program<'_>) -> CompilerResult<()> {
+    let mut guard = NestingDepthGuard::default();
+    guard.visit_program(program);
+    match guard.exceeded_at {
+        Some(span) => Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_NESTING_TOO_DEEP,
+            format!("Markup or expressions are nested more than {MAX_AST_DEPTH} levels deep."),
+            DIAGNOSTIC_HINT_NESTING_DEPTH,
+            SourceSpan::from_oxc(span).to_diagnostic(),
+        )),
+        None => Ok(()),
+    }
+}
+
+#[derive(Default)]
+struct NestingDepthGuard {
+    depth: usize,
+    exceeded_at: Option<Span>,
+}
+
+impl<'a> Visit<'a> for NestingDepthGuard {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        self.depth += 1;
+        if self.depth > MAX_AST_DEPTH && self.exceeded_at.is_none() {
+            self.exceeded_at = Some(kind.span());
+        }
+    }
+
+    fn leave_node(&mut self, _kind: AstKind<'a>) {
+        self.depth = self.depth.saturating_sub(1);
+    }
+
+    // Stop descending once the limit is hit, so the guard itself stays
+    // within the stack the parser already used.
+    fn visit_expression(&mut self, expression: &Expression<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_expression(self, expression);
+        }
+    }
+
+    fn visit_statement(&mut self, statement: &Statement<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_statement(self, statement);
+        }
+    }
+
+    fn visit_jsx_child(&mut self, child: &JSXChild<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_jsx_child(self, child);
+        }
+    }
+
+    fn visit_ts_type(&mut self, ts_type: &oxc_ast::ast::TSType<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_type(self, ts_type);
+        }
+    }
+
+    fn visit_binding_pattern(&mut self, pattern: &BindingPattern<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_binding_pattern(self, pattern);
+        }
+    }
+
+    fn visit_assignment_target(&mut self, target: &oxc_ast::ast::AssignmentTarget<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_assignment_target(self, target);
+        }
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        if self.exceeded_at.is_none() {
+            walk::walk_simple_assignment_target(self, target);
+        }
+    }
+
+    fn visit_jsx_member_expression(&mut self, expression: &oxc_ast::ast::JSXMemberExpression<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_jsx_member_expression(self, expression);
+        }
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_jsx_element(self, element);
+        }
+    }
+
+    // Dotted type names and namespaces parse in a loop but nest in the tree.
+    fn visit_ts_type_name(&mut self, name: &oxc_ast::ast::TSTypeName<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_type_name(self, name);
+        }
+    }
+
+    fn visit_ts_import_type_qualifier(
+        &mut self,
+        qualifier: &oxc_ast::ast::TSImportTypeQualifier<'a>,
+    ) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_import_type_qualifier(self, qualifier);
+        }
+    }
+
+    fn visit_ts_module_declaration(&mut self, declaration: &oxc_ast::ast::TSModuleDeclaration<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_module_declaration(self, declaration);
+        }
+    }
 }
 
 struct AstAnalyzer<'a, 'program> {
@@ -566,7 +714,7 @@ fn capture_body_statement(
                         return Err(unsupported_with_code_and_span(
                             DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
                             "effect() requires an arrow function callback.",
-                            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                            DIAGNOSTIC_HINT_EFFECT_CALLBACK,
                             SourceSpan::from_oxc(call.span).to_diagnostic(),
                         ));
                     };
@@ -729,8 +877,17 @@ fn lower_return_template(
         Expression::ParenthesizedExpression(parenthesized) => {
             lower_return_template(source, &parenthesized.expression)
         }
-        _ => Err(unsupported(
+        Expression::JSXFragment(fragment) => Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+            "Function components must return a single root element; a JSX fragment (`<>...</>`) cannot be the component root.",
+            DIAGNOSTIC_HINT_SINGLE_ROOT,
+            SourceSpan::from_oxc(fragment.span).to_diagnostic(),
+        )),
+        _ => Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
             "Function components must return a TSX element.",
+            DIAGNOSTIC_HINT_SINGLE_ROOT,
+            SourceSpan::from_oxc(expression.span()).to_diagnostic(),
         )),
     }
 }
@@ -928,8 +1085,17 @@ fn lower_jsx_child(source: &str, child: &JSXChild<'_>) -> CompilerResult<Option<
         JSXChild::ExpressionContainer(container) => {
             lower_jsx_expression_child(source, &container.expression)
         }
-        JSXChild::Fragment(_) | JSXChild::Spread(_) => Err(unsupported(
-            "JSX fragments and spread children are not supported in this milestone.",
+        JSXChild::Fragment(fragment) => Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+            "JSX fragments are not supported as children.",
+            "Move the fragment's children into the parent element, or wrap them in an element.",
+            SourceSpan::from_oxc(fragment.span).to_diagnostic(),
+        )),
+        JSXChild::Spread(spread) => Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+            "JSX spread children (`{...items}`) are not supported.",
+            "Render collections with a keyed `.map()` or a <For> list.",
+            SourceSpan::from_oxc(spread.span).to_diagnostic(),
         )),
     }
 }
@@ -946,9 +1112,14 @@ fn lower_jsx_expression_child(
     {
         return Ok(Some(TemplateChild::List(list)));
     }
-    expression_source(source, expression)
-        .map(TemplateChild::Expression)
-        .map(Some)
+    let expression_text = expression_source(source, expression)?;
+    // Reject JSX inside the expression here, where its own span is known;
+    // code generation only sees the parent element's span.
+    validate_child_expression(
+        expression_text.trim(),
+        Some(SourceSpan::from_oxc(expression.span()).to_diagnostic()),
+    )?;
+    Ok(Some(TemplateChild::Expression(expression_text)))
 }
 
 fn lower_map_list(source: &str, call: &CallExpression<'_>) -> CompilerResult<Option<TemplateList>> {
@@ -1120,12 +1291,15 @@ fn lower_list_callback(
             callback_span,
         ));
     }
-    let template = lower_return_template(source, &statement.expression).map_err(|_| {
-        unsupported_list_at(
+    // Only a non-element body is a list-shape error; errors inside the row
+    // element keep their own code, span, and hint.
+    let Expression::JSXElement(row) = statement.expression.without_parentheses() else {
+        return Err(unsupported_list_at(
             format!("{label} must return a JSX element expression."),
             callback_span,
-        )
-    })?;
+        ));
+    };
+    let template = lower_jsx_element(source, row)?;
     let kind = match kind {
         ListControlKind::ItemKeyed => TemplateListKind::ItemKeyed {
             key: required_list_key(&template)?,
@@ -1650,7 +1824,7 @@ fn capture_authoring_const(
                 return Err(unsupported_with_code_and_span(
                     DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
                     "computed() requires an arrow function callback.",
-                    DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                    DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
                     SourceSpan::from_oxc(call.span).to_diagnostic(),
                 ));
             };
@@ -1699,7 +1873,7 @@ fn capture_authoring_const(
                 format!(
                     "Component-local factory result `{local_name}` is not preserved by the compiler. Store the result in state() to give it an instance lifetime."
                 ),
-                DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                DIAGNOSTIC_HINT_FACTORY_RESULT,
                 SourceSpan::from_oxc(call.span).to_diagnostic(),
             ));
         }
@@ -1989,25 +2163,25 @@ fn reject_removed_call(call: &CallExpression<'_>) -> CompilerResult<()> {
 fn removed_authoring_api_for_call(call: &CallExpression<'_>) -> Option<CompilerError> {
     if call_name(call) == Some("component") {
         return Some(removed_authoring_api_with_span(
-            "component() was removed from the v0.1 authoring API. Export a PascalCase function component instead.",
+            "component() was removed from the Naos authoring API. Export a PascalCase function component instead.",
             SourceSpan::from_oxc(call.span).to_diagnostic(),
         ));
     }
     if call_name(call) == Some("signal") {
         return Some(removed_authoring_api_with_span(
-            "signal() was removed from the v0.1 authoring API. Use state() for local component state.",
+            "signal() was removed from the Naos authoring API. Use state() for local component state.",
             SourceSpan::from_oxc(call.span).to_diagnostic(),
         ));
     }
     if call_name(call) == Some("useHost") {
         return Some(removed_authoring_api_with_span(
-            "useHost() was removed from the v0.1 authoring API. Use host() instead.",
+            "useHost() was removed from the Naos authoring API. Use host() instead.",
             SourceSpan::from_oxc(call.span).to_diagnostic(),
         ));
     }
     if is_prop_call(call) {
         return Some(removed_authoring_api_with_span(
-            "prop.*() and prop() were removed from the v0.1 authoring API. Declare props with typed function parameters instead.",
+            "prop.*() and prop() were removed from the Naos authoring API. Declare props with typed function parameters instead.",
             SourceSpan::from_oxc(call.span).to_diagnostic(),
         ));
     }
@@ -2072,7 +2246,7 @@ fn capture_computed_expression_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() requires an arrow function callback.",
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
             callback_span,
         ));
     };
@@ -2080,7 +2254,7 @@ fn capture_computed_expression_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() callbacks must be synchronous; an async callback would cache a Promise.",
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
             callback_span,
         ));
     }
@@ -2090,7 +2264,7 @@ fn capture_computed_expression_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() callbacks must not declare parameters.",
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
             callback_span,
         ));
     }
@@ -2098,7 +2272,7 @@ fn capture_computed_expression_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
             "computed() must use an expression body in the current compiler milestone.",
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
             callback_span,
         ));
     };
@@ -2119,15 +2293,21 @@ fn capture_callback_arrow_source(
     argument: &Argument<'_>,
 ) -> CompilerResult<String> {
     let Some(arrow) = callback_arrow(argument) else {
-        let code = if helper == "effect" {
-            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK
+        let (code, hint) = if helper == "effect" {
+            (
+                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+                DIAGNOSTIC_HINT_EFFECT_CALLBACK,
+            )
         } else {
-            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX
+            (
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK,
+            )
         };
         return Err(unsupported_with_code_and_span(
             code,
             format!("{helper}() requires an arrow function callback."),
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            hint,
             SourceSpan::from_oxc(argument.span()).to_diagnostic(),
         ));
     };
@@ -2137,7 +2317,7 @@ fn capture_callback_arrow_source(
         return Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
             "effect() callbacks must not declare parameters.",
-            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+            DIAGNOSTIC_HINT_EFFECT_CALLBACK,
             SourceSpan::from_oxc(argument.span()).to_diagnostic(),
         ));
     }

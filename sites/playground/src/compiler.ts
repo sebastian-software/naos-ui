@@ -15,6 +15,7 @@ export type PlaygroundDiagnostic = {
   severity: string
   message: string
   hint?: string | null
+  docsUrl?: string | null
   loc?: PlaygroundDiagnosticLocation | null
 }
 
@@ -115,7 +116,15 @@ export class PlaygroundCompiler {
       return {
         ok: false,
         message,
-        diagnostics: [{ code: "NAOS_WASM_TRAP", severity: "error", message }],
+        diagnostics: [
+          {
+            code: "NAOS_WASM_TRAP",
+            docsUrl:
+              "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md#naos_wasm_trap",
+            severity: "error",
+            message,
+          },
+        ],
       }
     }
     return parseResponse(responseText)
