@@ -264,6 +264,11 @@ fn style_object_values_should_never_add_declarations_in_prerendered_html() {
         r#"URL(a"b)c")"#,
         r#"url(a b)"#,
         r#"url(a(b)"#,
+        // U+00A0 and other Unicode spaces are not CSS whitespace, so the
+        // quote starts inside an unquoted URL.
+        "url(\u{a0}'a)b')",
+        "url(\u{3000}\"a)b\")",
+        "url(a \u{a0})",
     ] {
         let props = serde_json::json!({ "tone": tone }).to_string();
         let html = render(STYLES, Some(&props));

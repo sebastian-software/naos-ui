@@ -6066,7 +6066,7 @@ fn is_inert_css_value(value: &str) -> bool {
             '"' | '\'' => quote = Some(ch),
             '(' if follows_url_name(&chars[..index]) => {
                 let mut next = index + 1;
-                while chars.get(next).is_some_and(|ch| ch.is_whitespace()) {
+                while chars.get(next).is_some_and(|ch| is_css_space(*ch)) {
                     next += 1;
                 }
                 if chars.get(next).is_some_and(|ch| matches!(ch, '"' | '\'')) {
@@ -6088,6 +6088,14 @@ fn is_inert_css_value(value: &str) -> bool {
         index += 1;
     }
     quote.is_none() && closers.is_empty()
+}
+
+/// CSS whitespace (CSS Syntax 3, section 4.2) that can reach this check: tab,
+/// newline, form feed and carriage return are rejected as control characters
+/// first. Other Unicode spaces such as U+00A0 are not CSS whitespace; inside an
+/// unquoted URL they are part of the URL.
+fn is_css_space(ch: char) -> bool {
+    ch == ' '
 }
 
 /// Whether the identifier right before a `(` is `url` (ASCII case-insensitive),
@@ -6112,7 +6120,7 @@ fn unquoted_url_end(
 ) -> Option<usize> {
     let mut index = start;
     while let Some(&ch) = chars.get(index) {
-        if ch == ')' || ch.is_whitespace() {
+        if ch == ')' || is_css_space(ch) {
             break;
         }
         if forbidden(ch) || matches!(ch, '"' | '\'' | '(') {
@@ -6120,7 +6128,7 @@ fn unquoted_url_end(
         }
         index += 1;
     }
-    while chars.get(index).is_some_and(|ch| ch.is_whitespace()) {
+    while chars.get(index).is_some_and(|ch| is_css_space(*ch)) {
         index += 1;
     }
     (chars.get(index) == Some(&')')).then_some(index)
