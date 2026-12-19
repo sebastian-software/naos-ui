@@ -481,6 +481,37 @@ describe("child component props", () => {
       expect(upgraded.value).toBe("")
     })
 
+    it("uses the element's own registry", () => {
+      vi.stubGlobal("customElements", { get: () => undefined })
+      const own = new Map([["x-child", Defined as unknown as CustomElementConstructor]])
+      const upgraded = new Defined() as Defined & {
+        value?: unknown
+        customElementRegistry?: unknown
+      }
+      upgraded.customElementRegistry = { get: (name: string) => own.get(name) }
+
+      write(upgraded, null)
+
+      expect(upgraded.value).toBe("")
+    })
+
+    it("drops a pre-upgrade write on an upgraded child that has not connected yet", () => {
+      const card = child({ defaults: { ...childSpec.defaults, label: "fallback" } })
+      const element = card.element as unknown as Element
+      Object.defineProperty(card.element, "label", {
+        configurable: true,
+        enumerable: true,
+        value: "stale",
+        writable: true,
+      })
+
+      flushSync(parent(() => setChildProp(element, "label", null, "")))
+      connect(card.kernel)
+
+      expect(Object.hasOwn(card.element, "label")).toBe(false)
+      expect(card.kernel.props.label).toBe("fallback")
+    })
+
     it("assigns the empty value without a custom element registry", () => {
       vi.stubGlobal("customElements", undefined)
       const element = new FakeElement() as FakeElement & { value?: unknown }

@@ -512,9 +512,22 @@ export function setChildAttr(
   }
 }
 
+/** Drops an earlier pre-upgrade write that the upgrade would otherwise adopt. */
+function deleteOwnDataProperty(element: Element, name: string): void {
+  const descriptor = Object.getOwnPropertyDescriptor(element, name)
+  if (descriptor && "value" in descriptor && descriptor.configurable) {
+    delete (element as unknown as Record<string, unknown>)[name]
+  }
+}
+
 /** A custom element that has not upgraded yet, registered or not. */
 function isPendingCustomElement(element: Element): boolean {
-  const registry = globalThis.customElements
+  // The element's own registry: a scoped one, or its window's in an iframe.
+  const registry =
+    (element as Element & { customElementRegistry?: CustomElementRegistry | null })
+      .customElementRegistry ??
+    element.ownerDocument?.defaultView?.customElements ??
+    globalThis.customElements
   if (!registry || !element.localName.includes("-")) return false
   const definition = registry.get(element.localName)
   return definition === undefined || !(element instanceof definition)
@@ -546,13 +559,13 @@ export function setChildProp(
   if (value == null) {
     const kernel = (element as KernelElement)[K]
     if (kernel) {
-      if (kernel.spec.attrs?.[name] !== undefined) return
-    } else if (isPendingCustomElement(element)) {
-      // Drop an earlier write the upgrade would otherwise adopt.
-      const descriptor = Object.getOwnPropertyDescriptor(element, name)
-      if (descriptor && "value" in descriptor && descriptor.configurable) {
-        delete (element as unknown as Record<string, unknown>)[name]
+      if (kernel.spec.attrs?.[name] !== undefined) {
+        // The first connect adopts a pre-upgrade write over the default.
+        if (!kernel.mounted) deleteOwnDataProperty(element, name)
+        return
       }
+    } else if (isPendingCustomElement(element)) {
+      deleteOwnDataProperty(element, name)
       return
     }
     value = emptyValue
