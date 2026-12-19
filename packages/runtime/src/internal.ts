@@ -466,8 +466,12 @@ function adoptUpgradeProps(kernel: Kernel): void {
     const definition = kernel.spec.props[name]!
     const value = descriptor.value
     delete element[name]
-    kernel.props[definition.source ?? name] = definition.coerce(value)
-    if (definition.reflect && definition.attribute) {
+    const source = definition.source ?? name
+    // `null` and `undefined` restore the default and remove the attribute, like `setProp()`.
+    const restore = value == null && definition.reflect
+    kernel.props[source] = restore ? kernel.spec.defaults?.[source] : definition.coerce(value)
+    if (restore) reflectQuietly(kernel, definition.attribute!, null)
+    else if (definition.reflect && definition.attribute) {
       ;(kernel.adoptedReflections ??= []).push(name)
     }
   }
@@ -836,9 +840,13 @@ export function scheduleFlush(kernel: Kernel): void {
   )
 }
 
-/** Flushes pending work synchronously, cancelling a scheduled turn if present. */
+/**
+ * Flushes pending work synchronously, cancelling a scheduled turn if present.
+ * A synchronous flush (a prop write, say) starts a new effect loop count.
+ */
 export function flushSync(kernel: Kernel): void {
   kernel.flushScheduled = false
+  kernel.effectLoops = 0
   flush(kernel)
 }
 
@@ -868,15 +876,6 @@ export function flush(kernel: Kernel): void {
       } finally {
         kernel.effectPass = outerPass
       }
-      // An effect that writes state it reads, like `n.set(n() + 1)`, would
-      // queue a flush from every flush and never yield. Stop after 100 in a
-      // row; dirty sources stay marked for the next unrelated update (#345).
-      if (!kernel.flushScheduled) kernel.effectLoops = 0
-      else if (++kernel.effectLoops > 100) {
-        kernel.effectLoops = 0
-        kernel.flushScheduled = false
-        reportError(kernel, new Error("Naos: effect update loop stopped"))
-      }
     }
   } catch (error) {
     flushError = error
@@ -886,6 +885,15 @@ export function flush(kernel: Kernel): void {
     if (kernel.pendingUpdateResolvers || kernel.queuedHostTasks) finishHostUpdateScope(kernel)
   }
 
+  // An effect that writes state it reads, like `n.set(n() + 1)`, would queue
+  // a flush from every flush and never yield. Stop after 100 in a row, after
+  // queued host tasks ran; dirty sources stay marked for the next update (#345).
+  if (!kernel.flushScheduled) kernel.effectLoops = 0
+  else if (++kernel.effectLoops > 100) {
+    kernel.effectLoops = 0
+    kernel.flushScheduled = false
+    reportError(kernel, new Error("Naos: effect update loop stopped"))
+  }
   if (didFail) reportError(kernel, flushError)
 }
 
