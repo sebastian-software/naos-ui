@@ -1824,8 +1824,18 @@ export class NaosRouter<
         options.updateHistory?.()
         this.#initialTitle ??= this.#platform.document.title
         // Reused layouts' setters and connected callbacks run while mounting;
-        // one that starts a newer navigation rolls the mount back.
-        if (!this.#mount(levels, () => !match.navigation.signal.aborted)) {
+        // one that starts a newer navigation rolls the mount back. The old
+        // view is already gone by then, so a navigation or stop() started
+        // there saves nothing over the previous entry's position.
+        const wasSettling = this.#scrollSettling
+        this.#scrollSettling = true
+        let mounted = false
+        try {
+          mounted = this.#mount(levels, () => !match.navigation.signal.aborted)
+        } finally {
+          if (!mounted) this.#scrollSettling = wasSettling
+        }
+        if (!mounted) {
           options.revertHistory?.()
           return
         }
@@ -1911,7 +1921,6 @@ export class NaosRouter<
           return false
         }
         this.#restoreAfterCommit(match, route, options, committed)
-        this.#settleScroll()
         await transition.finished?.catch(() => {})
       } finally {
         // A later transition may have started meanwhile; it owns the state.
@@ -1924,14 +1933,14 @@ export class NaosRouter<
     commit()
     if (failed) throw failure
     this.#restoreAfterCommit(match, route, options, committed)
-    if (committed) this.#settleScroll()
     return committed
   }
 
   /**
-   * Runs once a committed view had its scroll restored (or skipped). Until
-   * then, commit listeners that navigate or stop the router save nothing
-   * over the position the initial load is about to restore.
+   * Runs once per commit, when its view had its scroll restored (or skipped).
+   * Until then, commit listeners that navigate or stop the router save
+   * nothing over the previous entry's position, or over the position the
+   * initial load is about to restore.
    */
   #settleScroll(): void {
     this.#scrollSettling = false
@@ -1947,14 +1956,23 @@ export class NaosRouter<
     // A newer navigation (or a fragment navigation, which replaces the current
     // match) may have superseded this one while its view transition ran; it
     // owns scroll and focus now.
-    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) return
-    try {
-      this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
-      if (options.scroll) this.#restoreScroll(match)
-      else if (match.navigation.type === "load") this.#restoreInitialScroll()
-      // The scroll key and position belong to this view now, so a focus
-      // target or focus listener that navigates or stops saves them.
+    if (!committed) return
+    if (match.navigation.signal.aborted || this.#currentMatch !== match) {
       this.#settleScroll()
+      return
+    }
+    try {
+      try {
+        this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
+        if (options.scroll) this.#restoreScroll(match)
+        else if (match.navigation.type === "load") this.#restoreInitialScroll()
+      } finally {
+        // Before focus: the scroll key and position belong to this view now,
+        // so a focus target or listener that navigates or stops saves them.
+        // Not after it either: a stop() and start() there pauses saves for
+        // the new start's load, which this commit mustn't unpause.
+        this.#settleScroll()
+      }
       if (options.focus) this.#restoreFocus(match, route)
     } catch (error) {
       // The navigation already committed, so it doesn't turn into a failure;

@@ -5554,6 +5554,97 @@ describe("scroll positions across documents (#417)", () => {
     router.stop()
   })
 
+  it("keeps the previous entry's position when the new view's connectedCallback navigates (#501)", async () => {
+    let onConnect = () => {}
+    if (!customElements.get("app-persist-connect")) {
+      customElements.define(
+        "app-persist-connect",
+        class extends HTMLElement {
+          connectedCallback() {
+            onConnect()
+          }
+        },
+      )
+    }
+    const platform = setupPlatform("https://naos.test/a")
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-persist-a" },
+        { path: "/b", tag: "app-persist-connect" },
+        { path: "/c", tag: "app-persist-c" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 2000 })
+    onConnect = () => {
+      onConnect = () => {}
+      // The old view is gone and the scroll position clamped.
+      platform.setScroll({ x: 0, y: 0 })
+      void router.navigate("/c")
+    }
+
+    await router.navigate("/b")
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/c"))
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+    router.stop()
+  })
+
+  it("keeps saves paused for a restart that a focus target started (#501)", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/a")
+    let restartOnFocus = false
+    let holdLoader = false
+    let release = () => {}
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-persist-a" },
+        {
+          path: "/b",
+          tag: "app-persist-b",
+          loader: () =>
+            holdLoader ? new Promise<void>((resolve) => (release = resolve)) : undefined,
+          focusTarget: () => {
+            if (restartOnFocus) {
+              restartOnFocus = false
+              holdLoader = true
+              router.stop()
+              router.start()
+            }
+            return null
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 1200 })
+    restartOnFocus = true
+
+    await router.navigate("/b", { scroll: false })
+    // The restarted router still loads /b; the page jumps and unloads meanwhile.
+    platform.setScroll({ x: 0, y: 0 })
+    platform.dispatchPageHide()
+    holdLoader = false
+    release()
+    await waitForRouterWork()
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 1200 })
+    router.stop()
+  })
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)
