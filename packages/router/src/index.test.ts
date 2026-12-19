@@ -4339,3 +4339,256 @@ describe("review follow-ups, round 4", () => {
     expect(aborts).toEqual([{ id: 1, reason: "superseded" }])
   })
 })
+
+describe("review follow-ups, round 5", () => {
+  function setupOutlet() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  async function startAt(router: { start(): void; currentMatch: unknown }) {
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+  }
+
+  // No child outlet: a mount of /layout/leaf fails after history advanced.
+  const brokenLayout = {
+    path: "/layout",
+    createElement: () => document.createElement("section"),
+    children: [{ path: "leaf", tag: "app-r5-leaf" }],
+  } as const
+
+  it("takes the failed mount's history entry back when the error route gets superseded", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let navigateAway: () => void = () => {}
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r5-home" },
+        { path: "/denied", tag: "app-r5-denied", canEnter: () => false },
+        brokenLayout,
+      ] as const),
+      error: {
+        tag: "app-r5-error",
+        title: () => {
+          navigateAway()
+          return "Error"
+        },
+      },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+    navigateAway = () => {
+      navigateAway = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/layout/leaf")).resolves.toBeNull()
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("puts the URL back when the error route itself fails after a failed mount", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-r5-home" }, brokenLayout] as const),
+      error: {
+        tag: "app-r5-error",
+        props() {
+          throw new Error("error view failed")
+        },
+      },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+
+    await expect(router.navigate("/layout/leaf")).rejects.toThrow("error view failed")
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("does not take back a history entry that something else rewrote with the same URL", async () => {
+    let connectHook: () => void = () => {}
+    class AppR5Connecting extends HTMLElement {
+      connectedCallback() {
+        connectHook()
+      }
+    }
+    if (!customElements.get("app-r5-connecting"))
+      customElements.define("app-r5-connecting", AppR5Connecting)
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/b")
+    let slowB = false
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-r5-connecting" },
+        {
+          path: "/b",
+          tag: "app-r5-b",
+          loader: () => (slowB ? new Promise(() => {}) : null),
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    await router.navigate("/a")
+    const mountedA = outlet.firstElementChild
+    slowB = true
+
+    // Back to /b stays pending, so the address bar shows /b over the /a view.
+    platform.history.back()
+    await vi.waitFor(() => expect(platform.location.href).toBe("https://naos.test/b"))
+    connectHook = () => {
+      connectHook = () => {}
+      // Ends synchronously and writes /a (the mounted view) back into history.
+      void router.navigate("/nowhere")
+    }
+    await expect(router.navigate("/a")).resolves.toBeNull()
+
+    expect(outlet.firstElementChild).toBe(mountedA)
+    expect(platform.location.href).toBe("https://naos.test/a")
+    router.stop()
+  })
+
+  it("reports an action redirect to an unparsable URL only as an action error", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/save", tag: "app-r5-save", action: () => redirect("http://[") },
+      ] as const),
+    })
+    const commits = vi.fn()
+    const actionErrors = vi.fn()
+    router.addEventListener("naos:actioncommit", commits)
+    router.addEventListener("naos:actionerror", actionErrors)
+
+    await expect(router.submit("/save", { formData: {}, method: "post" })).rejects.toThrow(
+      TypeError,
+    )
+
+    expect(commits).not.toHaveBeenCalled()
+    expect(actionErrors).toHaveBeenCalledTimes(1)
+  })
+
+  it("stops mounting deeper levels once a reused layout's setter starts a newer navigation", async () => {
+    let sectionHook: () => void = () => {}
+    class AppR5Layout extends HTMLElement {
+      connectedCallback() {
+        if (!this.querySelector("[data-naos-router-outlet]")) {
+          this.innerHTML = `<div data-naos-router-outlet></div>`
+        }
+      }
+      set section(_value: unknown) {
+        sectionHook()
+      }
+    }
+    if (!customElements.get("app-r5-layout")) customElements.define("app-r5-layout", AppR5Layout)
+    const connected = vi.fn()
+    class AppR5LeafB extends HTMLElement {
+      connectedCallback() {
+        connected()
+      }
+    }
+    if (!customElements.get("app-r5-leaf-b")) customElements.define("app-r5-leaf-b", AppR5LeafB)
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/denied", tag: "app-r5-denied", canEnter: () => false },
+        {
+          path: "/layout",
+          tag: "app-r5-layout",
+          props: () => ({ section: "layout" }),
+          children: [
+            { path: "a", tag: "app-r5-leaf-a" },
+            { path: "b", tag: "app-r5-leaf-b" },
+          ],
+        },
+      ] as const),
+    })
+    await router.navigate("/layout/a")
+    const leafA = outlet.querySelector("app-r5-leaf-a")
+    sectionHook = () => {
+      sectionHook = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/layout/b")).resolves.toBeNull()
+
+    expect(connected).not.toHaveBeenCalled()
+    expect(outlet.querySelector("app-r5-leaf-a")).toBe(leafA)
+  })
+
+  it("leaves prefetches and guards to a navigation that a navigationstart listener started", async () => {
+    const outlet = setupOutlet()
+    let finishTarget: (value: unknown) => void = () => {}
+    const targetLoader = vi.fn(() => new Promise((resolve) => (finishTarget = resolve)))
+    const startGuard = vi.fn(() => true)
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/start", tag: "app-r5-start", canEnter: startGuard },
+        { path: "/target", tag: "app-r5-target", loader: targetLoader },
+      ] as const),
+    })
+    const prefetch = router.prefetch("/target")
+    let redirectOnce = true
+    router.addEventListener("naos:navigationstart", () => {
+      if (!redirectOnce) return
+      redirectOnce = false
+      void router.navigate("/target")
+    })
+
+    await expect(router.navigate("/start")).resolves.toBeNull()
+    finishTarget({ ready: true })
+    await prefetch
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/target"))
+
+    expect(startGuard).not.toHaveBeenCalled()
+    expect(targetLoader).toHaveBeenCalledTimes(1)
+    expect(router.currentMatch?.data).toEqual({ ready: true })
+  })
+
+  it("sends no navigationerror when an actionerror listener already navigated away", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-r5-home" },
+        {
+          path: "/save",
+          tag: "app-r5-save",
+          action() {
+            throw new Error("action failed")
+          },
+        },
+      ] as const),
+    })
+    const navigationErrors = vi.fn()
+    router.addEventListener("naos:navigationerror", navigationErrors)
+    let recover = true
+    router.addEventListener("naos:actionerror", () => {
+      if (!recover) return
+      recover = false
+      void router.navigate("/home")
+    })
+
+    await expect(router.submit("/save", { formData: {}, method: "post" })).resolves.toBeNull()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/home"))
+
+    expect(navigationErrors).not.toHaveBeenCalled()
+  })
+})

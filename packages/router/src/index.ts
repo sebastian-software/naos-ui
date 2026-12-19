@@ -435,6 +435,11 @@ export class NaosRouter<
    * mounted view's URL back, whichever navigation (or redirect) it is.
    */
   #traversalPending = false
+  /**
+   * Counts history changes, by the router or by back/forward. A navigation
+   * takes its own write back only if nothing changed history since.
+   */
+  #historyWrites = 0
   /** Prefetches still checking guards or loading modules, by URL. */
   #pendingPrefetches = new Map<AbortController, string>()
   #prefetchObserver: IntersectionObserver | null = null
@@ -1021,6 +1026,7 @@ export class NaosRouter<
   }
 
   #onPopState = (): void => {
+    this.#historyWrites += 1
     const url = this.#currentUrl()
     const current = this.#currentMatch
     // A native fragment navigation (or a traversal between entries that only
@@ -1116,12 +1122,16 @@ export class NaosRouter<
     this.#activeController = controller
     this.#activeNavigation = navigation
     this.#dispatchRouterEvent("naos:navigationstart", { navigation })
+    // A navigationstart listener may have replaced this navigation already;
+    // the replacement owns prefetches, guards and history from here.
+    if (!this.#isCurrent(navigation)) return null
     this.#abortPrefetches(url)
 
     // Moves history to the new URL once: a mount that fails after this ran
     // must not push the URL a second time for the error route.
     let historyAdvanced = false
     let previousEntry: { readonly state: unknown; readonly url: URL } | null = null
+    let writtenAt = 0
     const advanceHistory = (): void => {
       if (historyAdvanced) return
       const previous = { state: this.#platform.history.state, url: this.#currentUrl() }
@@ -1135,13 +1145,16 @@ export class NaosRouter<
         )
       }
       // Recorded once written: a failed pushState left nothing to take back.
-      if (options.history !== "none") previousEntry = previous
+      if (options.history !== "none") {
+        previousEntry = previous
+        writtenAt = ++this.#historyWrites
+      }
       historyAdvanced = true
     }
     // Takes back this navigation's own history write, unless something has
     // written history since.
     const revertOwnHistory = (): void => {
-      if (!previousEntry || this.#currentUrl().href !== url.href) return
+      if (!previousEntry || this.#historyWrites !== writtenAt) return
       this.#revertHistory(previousEntry)
       previousEntry = null
     }
@@ -1262,13 +1275,22 @@ export class NaosRouter<
         // bar, reload, and back/forward reflect the URL whose load failed. It
         // advances with the error view's mount, so an error route whose own
         // callbacks start a newer navigation leaves no entry behind.
-        const committed = await this.#commit(match, this.#error, {
-          focus: options.focus,
-          scroll: options.scroll,
-          viewTransition: false,
-          updateHistory: advanceHistory,
-          revertHistory: revertOwnHistory,
-        })
+        let committed: boolean
+        try {
+          committed = await this.#commit(match, this.#error, {
+            focus: options.focus,
+            scroll: options.scroll,
+            viewTransition: false,
+            updateHistory: advanceHistory,
+            revertHistory: revertOwnHistory,
+          })
+        } catch (errorRouteFailure) {
+          // Not even the error view mounted: the old view stays, and so
+          // does its URL.
+          if (this.#traversalPending) this.#restoreTraversedUrl()
+          else revertOwnHistory()
+          throw errorRouteFailure
+        }
         return committed ? match : null
       }
       // The old view stays, so the address bar goes back to its URL: a failed
@@ -1318,6 +1340,7 @@ export class NaosRouter<
     this.#activeController = controller
     this.#activeNavigation = navigation
     this.#dispatchRouterEvent("naos:navigationstart", { navigation })
+    if (!this.#isCurrent(navigation)) return null
     // Dispatched once the guards let the submission in, so every actionstart
     // ends with an actioncommit or actionerror.
     let actionStarted = false
@@ -1325,6 +1348,7 @@ export class NaosRouter<
     // See #navigateToUrl: history advances at most once per submission.
     let historyAdvanced = false
     let previousEntry: { readonly state: unknown; readonly url: URL } | null = null
+    let writtenAt = 0
     const advanceHistory = (): void => {
       if (historyAdvanced) return
       const previous = { state: this.#platform.history.state, url: this.#currentUrl() }
@@ -1335,14 +1359,16 @@ export class NaosRouter<
           url,
         )
         previousEntry = previous
+        writtenAt = ++this.#historyWrites
       } else if (this.#currentUrl().href !== url.href) {
         this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
         previousEntry = previous
+        writtenAt = ++this.#historyWrites
       }
       historyAdvanced = true
     }
     const revertOwnHistory = (): void => {
-      if (!previousEntry || this.#currentUrl().href !== url.href) return
+      if (!previousEntry || this.#historyWrites !== writtenAt) return
       this.#revertHistory(previousEntry)
       previousEntry = null
     }
@@ -1405,6 +1431,8 @@ export class NaosRouter<
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {
+        // Resolved before actioncommit: an unparsable target is an actionerror.
+        const target = this.#resolveUrl(actionData.to)
         this.#dispatchRouterEvent("naos:actioncommit", {
           data: actionData,
           match: matchWithoutData,
@@ -1413,7 +1441,6 @@ export class NaosRouter<
         })
         // An actioncommit listener may have navigated already.
         if (!this.#isCurrent(navigation)) return null
-        const target = this.#resolveUrl(actionData.to)
         if (!this.#endForRedirect(navigation, controller)) return null
         const replace = actionData.replace ?? options.replace
         return this.#navigateToUrl(target, {
@@ -1465,6 +1492,12 @@ export class NaosRouter<
       }
       if (actionStarted) {
         this.#dispatchRouterEvent("naos:actionerror", { error, navigation, submission })
+        // An actionerror listener may have navigated away: no second
+        // terminal event for this navigation.
+        if (!this.#isCurrent(navigation)) {
+          revertOwnHistory()
+          return null
+        }
       }
       this.#dispatchRouterEvent("naos:navigationerror", { error, navigation })
       // Error listeners may start a new navigation synchronously; the errored
@@ -1484,13 +1517,22 @@ export class NaosRouter<
         } satisfies NaosRouteMatch<Routes[number]>
         // Failed actions advance the URL with the same push/replace rules as
         // successful ones so the error view is reload- and deep-link-stable.
-        const committed = await this.#commit(match, this.#error, {
-          focus: options.focus,
-          scroll: options.scroll,
-          viewTransition: false,
-          updateHistory: advanceHistory,
-          revertHistory: revertOwnHistory,
-        })
+        let committed: boolean
+        try {
+          committed = await this.#commit(match, this.#error, {
+            focus: options.focus,
+            scroll: options.scroll,
+            viewTransition: false,
+            updateHistory: advanceHistory,
+            revertHistory: revertOwnHistory,
+          })
+        } catch (errorRouteFailure) {
+          // Not even the error view mounted: the old view stays, and so
+          // does its URL.
+          if (this.#traversalPending) this.#restoreTraversedUrl()
+          else revertOwnHistory()
+          throw errorRouteFailure
+        }
         return committed ? match : null
       }
       // The old view stays: a failed mount must not leave its URL behind.
@@ -1528,8 +1570,12 @@ export class NaosRouter<
     let failure: unknown
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
-      // the meantime must not mount over its successor.
-      if (match.navigation.signal.aborted) return
+      // the meantime must not mount over its successor. Whatever history its
+      // navigation wrote (an error route's failed first mount) goes back.
+      if (match.navigation.signal.aborted) {
+        options.revertHistory?.()
+        return
+      }
       let head: ResolvedHead
       try {
         // Every route callback runs before history or the DOM change, so a
@@ -1542,7 +1588,10 @@ export class NaosRouter<
           if (!level.inPlace) configureRouteElement(level)
         }
         // Any of those callbacks may have started a newer navigation.
-        if (match.navigation.signal.aborted) return
+        if (match.navigation.signal.aborted) {
+          options.revertHistory?.()
+          return
+        }
         options.updateHistory?.()
         this.#initialTitle ??= this.#platform.document.title
         // Reused layouts' setters and connected callbacks run while mounting;
@@ -1723,6 +1772,9 @@ export class NaosRouter<
         }
         nextLevels.push({ element, paramsKey: level.paramsKey, route: level.route })
 
+        // Stop at the first level whose setters or connected callback
+        // started a newer navigation; the check below rolls it back.
+        if (!isWanted()) break
         if (index < levels.length - 1) {
           container = this.#resolveChildOutlet(element, level.route, level.match)
         }
@@ -2103,6 +2155,7 @@ export class NaosRouter<
    */
   #revertHistory(previous: { readonly state: unknown; readonly url: URL }): void {
     this.#platform.history.replaceState(previous.state, "", previous.url)
+    this.#historyWrites += 1
   }
 
   #restoreTraversedUrl(): void {
@@ -2115,6 +2168,7 @@ export class NaosRouter<
         ? addScrollKeyToState(null, key)
         : null
     this.#platform.history.replaceState(state, "", current.url)
+    this.#historyWrites += 1
   }
 
   #historyStateFor(url: URL, navigation: NaosNavigation, mode: "push" | "replace"): unknown {
