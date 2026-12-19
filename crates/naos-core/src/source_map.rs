@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use aho_corasick::AhoCorasick;
 use oxc_allocator::Allocator;
-use oxc_ast::ast::JSXExpressionContainer;
+use oxc_ast::ast::{JSXExpression, JSXExpressionContainer};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -84,15 +84,18 @@ fn expression_anchors<'a>(source: &'a str, filename: &str) -> Vec<SourceMapAncho
         .spans
         .into_iter()
         .filter_map(|(start, end)| {
-            let text = source.get(start..end)?.trim();
+            let raw = source.get(start..end)?;
+            let text = raw.trim();
+            // Locate the trimmed text, not the span: a span can start with a
+            // line break.
+            let start = start + (raw.len() - raw.trim_start().len());
             let line = line_starts.partition_point(|&line_start| line_start <= start) - 1;
             let line_start = line_starts[line];
             let line_text = source[line_start..].lines().next().unwrap_or_default();
             if text.len() < 4 || text.contains('\n') || text == line_text.trim() {
                 return None;
             }
-            let byte_column = start - line_start
-                + (source[start..end].len() - source[start..end].trim_start().len());
+            let byte_column = start - line_start;
             Some(SourceMapAnchor {
                 column: utf16_column(line_text, byte_column),
                 line,
@@ -111,7 +114,10 @@ struct ExpressionSpans {
 impl<'a> Visit<'a> for ExpressionSpans {
     fn visit_jsx_expression_container(&mut self, container: &JSXExpressionContainer<'a>) {
         let span = container.expression.span();
-        if span.start < span.end {
+        // `{/* comment */}` holds no code.
+        if !matches!(container.expression, JSXExpression::EmptyExpression(_))
+            && span.start < span.end
+        {
             self.spans.push((span.start as usize, span.end as usize));
         }
         walk::walk_jsx_expression_container(self, container);
@@ -525,6 +531,28 @@ mod tests {
             elapsed < Duration::from_secs(10),
             "source map took {elapsed:?} for {lines} authored lines"
         );
+    }
+
+    /// Review finding on #506: a span that starts with a line break, such as
+    /// a JSX comment container, put the column past the end of its line.
+    #[test]
+    fn source_map_mappings_should_skip_comments_and_expressions_after_line_breaks() {
+        let source = "export function Probe() {
+  return (
+    <div title={
+      label()
+    }>{
+      /* a long comment */
+    }{
+      count() + 1
+    }</div>
+  )
+}";
+        let code = "a(label());\nb(count() + 1);\n/* a long comment */";
+        let lines = decoded(&mappings(source, code));
+        assert_eq!(lines[0], (3, 6));
+        assert_eq!(lines[1], (7, 6));
+        assert_eq!(lines[2], (5, 6));
     }
 
     #[test]

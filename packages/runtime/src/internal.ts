@@ -561,8 +561,9 @@ export function setChildProp(
 ): void {
   const kernel = (element as KernelElement)[K]
   if (kernel?.spec.attrs?.[name] !== undefined) {
-    // The first connect adopts a pre-upgrade write over the default.
-    if (value == null && !kernel.mounted) deleteOwnDataProperty(element, name)
+    // The first connect adopts a pre-upgrade write over the attribute, so an
+    // older one must not survive this write.
+    if (!kernel.mounted) deleteOwnDataProperty(element, name)
     return
   }
   if (value == null) {

@@ -2288,11 +2288,20 @@ impl<'a> CodeGenerator<'a> {
             }
             MathChildren::AnnotationXml if lower_tag_name == "svg" => ElementNamespace::Svg,
             MathChildren::Inside | MathChildren::AnnotationXml => ElementNamespace::MathMl,
-            MathChildren::Outside if self.svg_children || is_svg_root(tag_name) => {
+            MathChildren::TokenElement
+                if matches!(lower_tag_name.as_str(), "mglyph" | "malignmark") =>
+            {
+                ElementNamespace::MathMl
+            }
+            MathChildren::Outside | MathChildren::TokenElement
+                if self.svg_children || is_svg_root(tag_name) =>
+            {
                 ElementNamespace::Svg
             }
-            MathChildren::Outside if lower_tag_name == "math" => ElementNamespace::MathMl,
-            MathChildren::Outside => ElementNamespace::Html,
+            MathChildren::Outside | MathChildren::TokenElement if lower_tag_name == "math" => {
+                ElementNamespace::MathMl
+            }
+            MathChildren::Outside | MathChildren::TokenElement => ElementNamespace::Html,
         }
     }
 
@@ -2385,7 +2394,7 @@ impl<'a> CodeGenerator<'a> {
         self.element_has_spread = has_spread_attribute(element);
         let is_select = !is_component_element && tag_name.eq_ignore_ascii_case("select");
         let mut select_value_steps = Vec::new();
-        for attribute in &element.attributes {
+        for (attribute_index, attribute) in element.attributes.iter().enumerate() {
             let steps_before = self.update_steps.len();
             self.emit_attribute(
                 &variable,
@@ -2397,8 +2406,13 @@ impl<'a> CodeGenerator<'a> {
                 follows_spread,
                 element.span,
             )?;
+            // A later spread must still win over `value`, so the value step
+            // stays in attribute order then.
             if is_select
                 && matches!(attribute, TemplateAttribute::Named { name, .. } if name == "value")
+                && !element.attributes[attribute_index + 1..]
+                    .iter()
+                    .any(|later| matches!(later, TemplateAttribute::Spread { .. }))
             {
                 select_value_steps.extend(self.update_steps.drain(steps_before..));
             }
@@ -2454,7 +2468,7 @@ impl<'a> CodeGenerator<'a> {
         let parent_namespaces = self.enter_element_children(&tag_name, element, namespace);
         self.svg_text = self.svg_children
             && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
-        let parent = if !parent_svg && tag_name == "template" {
+        let parent = if namespace == ElementNamespace::Html && tag_name == "template" {
             format!("{variable}.content")
         } else {
             variable.clone()
@@ -4019,12 +4033,11 @@ impl<'a> CodeGenerator<'a> {
             }
         }
 
-        let parent_svg = self.svg_children;
         let parent_svg_text = self.svg_text;
         let parent_namespaces = self.enter_element_children(&tag_name, element, namespace);
         self.svg_text = self.svg_children
             && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
-        let parent = if !parent_svg && tag_name == "template" {
+        let parent = if namespace == ElementNamespace::Html && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
         } else {
@@ -7693,6 +7706,9 @@ enum MathChildren {
     Inside,
     /// Children of `<annotation-xml>`, where `<svg>` starts SVG content.
     AnnotationXml,
+    /// Children of a token element (`<mi>`, `<mtext>`, ...): HTML, except
+    /// `<mglyph>` and `<malignmark>`.
+    TokenElement,
 }
 
 /// How the children of the MathML element `tag_name` are parsed. Token
@@ -7700,7 +7716,7 @@ enum MathChildren {
 /// encoding are integration points whose children are HTML.
 fn math_children_of(tag_name: &str, element: &TemplateElement) -> MathChildren {
     match tag_name.to_ascii_lowercase().as_str() {
-        "mi" | "mo" | "mn" | "ms" | "mtext" => MathChildren::Outside,
+        "mi" | "mo" | "mn" | "ms" | "mtext" => MathChildren::TokenElement,
         "annotation-xml" => {
             let html_encoding =
                 static_string_attribute(element, "encoding").is_some_and(|encoding| {

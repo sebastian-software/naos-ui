@@ -432,6 +432,22 @@ describe("child component props", () => {
     expect(card.passes).toEqual([new Set(["count"])])
   })
 
+  it("drops an older pre-upgrade property when a parent writes before the first connect", () => {
+    const card = child()
+    Object.defineProperty(card.element, "count", {
+      configurable: true,
+      enumerable: true,
+      value: 3,
+      writable: true,
+    })
+
+    setChildAttr(card.element as unknown as Element, "count", 7)
+    setChildProp(card.element as unknown as Element, "count", "7", "")
+    connect(card.kernel)
+
+    expect(card.kernel.props.count).toBe(7)
+  })
+
   it("leaves null and undefined of a Naos prop to the attribute write (#287)", () => {
     const card = mounted({ defaults: { ...childSpec.defaults, label: "fallback" } })
     card.element.label = "set"

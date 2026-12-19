@@ -247,3 +247,59 @@ fn invalid_derived_tag_names_should_be_reported_at_the_component_name() {
     let span = diagnostic.span.unwrap_or_else(|| panic!("{diagnostic:?}"));
     assert_eq!(&source[span.start..span.end], "Foo$Bar");
 }
+
+/// Review finding on #506: a spread after `value` must still win.
+#[test]
+fn select_value_should_keep_attribute_order_before_a_spread() {
+    let code = transform(
+        r#"
+            import { state } from "@naos-ui/core";
+            export function Probe() {
+              const options = state(["a", "b"]);
+              const fallback = state("a");
+              const extra = state({ value: "b" });
+              return (
+                <select value={fallback()} {...extra()}>
+                  {options().map((option) => <option key={option} value={option}>{option}</option>)}
+                </select>
+              );
+            }
+        "#,
+    );
+    let value = code
+        .find("const node0_value_value = fallback();")
+        .unwrap_or_else(|| panic!("select value missing\n{code}"));
+    let spread = code
+        .find("__naosApplySpreadAttributes(")
+        .unwrap_or_else(|| panic!("spread missing\n{code}"));
+    assert!(value < spread, "{code}");
+}
+
+/// Review findings on #506: a MathML `<template>` has no `content`, and
+/// `<mglyph>`/`<malignmark>` stay MathML inside token elements.
+#[test]
+fn mathml_should_handle_template_and_token_element_exceptions() {
+    let code = transform(
+        r#"
+            export function Probe() {
+              return (
+                <math>
+                  <template><mi>x</mi></template>
+                  <mi><mglyph alt="a" /></mi>
+                  <mtext><malignmark /><b>bold</b></mtext>
+                </math>
+              );
+            }
+        "#,
+    );
+    assert!(!code.contains(".content.append("), "{code}");
+    for tag in ["template", "mglyph", "malignmark"] {
+        assert!(
+            code.contains(&format!(
+                r#"document.createElementNS("http://www.w3.org/1998/Math/MathML", "{tag}");"#
+            )),
+            "{tag}\n{code}"
+        );
+    }
+    assert!(code.contains(r#"document.createElement("b");"#), "{code}");
+}
