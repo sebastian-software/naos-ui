@@ -223,10 +223,14 @@ Combine `paginatedResource()` with `<naos-combobox filter={false}>` to drive
 server-filtered, cursor-paged autocomplete without coupling the primitive to
 `@naos-ui/data`:
 
-The primitive's `virtual.size` works like `<For virtual>`'s `size`: options must
-render at exactly that height. Set `--naos-combobox-option-height` to match,
-for example `naos-combobox { --naos-combobox-option-height: 40px; }` for the
-`size: 40` used below.
+The primitive's `virtual.size` works like `<For virtual>`'s `size`: every
+option has to render at exactly that height. `--naos-combobox-option-height`
+only sets a minimum, and an option with a `description` renders a second line,
+so options with descriptions can grow past a fixed `size`. The example below
+uses `estimate: 40` instead, which measures each option. Use `size` only when
+options cannot grow, and set `--naos-combobox-option-height` to the same value
+(for example `naos-combobox { --naos-combobox-option-height: 40px; }` with
+`size: 40`).
 
 As in the feed example, the resource cache lives in a separate `.ts` module.
 `@naos-ui/primitives` doesn't export a type for option items, so the module
@@ -305,7 +309,7 @@ export function CitySearch() {
     if (!box) return
     box.label = "City"
     box.items = items()
-    box.virtual = { size: 40, overscan: 6 }
+    box.virtual = { estimate: 40, overscan: 6 }
     box.filter = false
     box.loading = loading()
     box.hasMore = hasMore()

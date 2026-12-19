@@ -9,7 +9,7 @@ import {
   foundationPackageNames,
   outwardPackageNames,
 } from "./dependency-layers.mjs"
-import { javaScriptPackages } from "./release-set.mjs"
+import { javaScriptPackages, nativeTargets } from "./release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
@@ -115,6 +115,13 @@ test("README package list and layer diagram match the release set", () => {
       `README lists ${name} under the wrong layer`,
     )
   }
+  // Native compiler bindings appear either as the `@naos-ui/compiler-*`
+  // wildcard row or as one row per native target.
+  assert.ok(
+    listedLayers.has("@naos-ui/compiler-*") ||
+      nativeTargets.every(({ name }) => listedLayers.has(name)),
+    "README Packages section is missing the native compiler bindings (`@naos-ui/compiler-*`)",
+  )
 
   const diagram = packages.slice(packages.indexOf("Applications and examples"))
   const diagramLine = (label) => {
@@ -135,10 +142,26 @@ test("README package list and layer diagram match the release set", () => {
 test("docs site package reference lists every published JavaScript package", () => {
   const reference = read("sites/docs/app/routes/reference/packages.mdx")
 
-  // Only the JavaScript Packages table counts; cells may be padded for alignment.
-  const table = sectionBetween(reference, "## JavaScript Packages", "## Stability Tiers")
+  // Only rows of the first table after the JavaScript Packages heading count:
+  // the table ends at the first line that is not a table row. Cells may be
+  // padded for alignment.
+  const lines = reference.split("\n")
+  const heading = lines.indexOf("## JavaScript Packages")
+  assert.notEqual(heading, -1, "packages.mdx is missing the JavaScript Packages heading")
+  let start = heading + 1
+  while (start < lines.length && !lines[start].startsWith("|")) {
+    assert.ok(!lines[start].startsWith("#"), "the JavaScript Packages section has no table")
+    start += 1
+  }
+  let end = start
+  while (end < lines.length && lines[end].startsWith("|")) {
+    end += 1
+  }
   const firstCells = new Set(
-    [...table.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map(([, packageName]) => packageName),
+    lines
+      .slice(start + 2, end)
+      .map((line) => line.match(/^\|\s*`([^`]+)`\s*\|/)?.[1])
+      .filter(Boolean),
   )
   for (const { name } of javaScriptPackages) {
     assert.ok(firstCells.has(name), `packages.mdx is missing a row for ${name}`)
