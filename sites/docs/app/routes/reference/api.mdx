@@ -64,58 +64,76 @@ for package distribution.
 All primitives remain experimental. The package exposes Naos elements only;
 The package uses native elements and Vercel UI SDK behaviors behind the Naos custom elements.
 
+Each table lists every attribute an element observes and every event it
+dispatches. `packages/primitives/src/api-reference.test.ts` compares the
+tables with the props and events the compiler reads from each component, so
+a renamed attribute or a new event fails the primitives tests until this page
+is updated. Properties that take rich values (arrays, functions) have no
+attribute and are named in the notes.
+
 ### Actions And Structure
 
-| Element | Key attributes | Events | Notes |
+| Element | Attributes | Events | Notes |
 | --- | --- | --- | --- |
 | `<naos-button>` | `variant`, `disabled`, `label` | `naos-press` | Native button action primitive with slots, parts, and CSS custom properties. |
-| `<naos-button-group>` | `orientation`, `label` | None | Structural grouping for related actions. |
-| `<naos-field>` | `label`, `hint`, `status`, `invalid` | None | Label, hint, status, and layout shell. |
+| `<naos-button-group>` | `orientation`, `disabled`, `label` | None | Structural grouping for related actions. |
+| `<naos-field>` | `label`, `invalid`, `disabled` | None | Layout shell with `label`, default (control), `hint` and `error` slots. Put hint and error text in `slot="hint"` and `slot="error"` children. |
 
 ### Forms And Inputs
 
-| Element | Key attributes | Events | Form behavior |
+| Element | Attributes | Events | Form behavior |
 | --- | --- | --- | --- |
 | `<naos-checkbox>` | `name`, `value`, `checked`, `indeterminate`, `disabled`, `label` | `naos-change` | Form-associated; supports submit, reset, `FormData`, and disabled fieldset propagation. |
 | `<naos-toggle>` | `name`, `value`, `pressed`, `disabled`, `label` | `naos-change` | The live `pressed` property updates the form value. The attribute supplies the reset default. |
 | `<naos-switch>` | `name`, `value`, `checked`, `disabled`, `label` | `naos-change` | The live `checked` property updates the form value. The attribute supplies the reset default. |
 | `<naos-number-input>` | `name`, `value`, `min`, `max`, `step`, `disabled`, `label` | `naos-change` | Spinbutton behavior with form integration. |
 | `<naos-slider>` | `name`, `value`, `min`, `max`, `step`, `disabled`, `label` | `naos-change` | Single-value slider with pointer and keyboard behavior. |
-| `<naos-pin-input>` | `name`, `value`, `count`, `otp`, `disabled`, `label` | `naos-change`, `naos-complete`, `naos-invalid` | Multi-field code input with paste and keyboard behavior. |
-| `<naos-tags-input>` | `name`, `value`, `delimiter`, `max`, `allow-duplicates`, `disabled`, `label` | `naos-change`, `naos-input`, `naos-highlight-change`, `naos-invalid` | Token input with delimiter entry, paste handling, and delete controls. |
+| `<naos-pin-input>` | `name`, `value`, `count`, `otp`, `mask`, `placeholder`, `disabled`, `label` | `naos-change`, `naos-complete`, `naos-invalid` | Multi-field code input with paste and keyboard behavior. The `type` property selects `numeric` (default), `alphabetic` or `alphanumeric` input. |
+| `<naos-tags-input>` | `name`, `value`, `delimiter`, `max`, `allow-duplicates`, `placeholder`, `disabled`, `label` | `naos-change`, `naos-input`, `naos-highlight-change`, `naos-invalid` | Token input with delimiter entry, paste handling, and delete controls. |
 | `<naos-file-upload>` | `name`, `accept`, `multiple`, `max-files`, `disabled`, `label` | `naos-change`, `naos-invalid` | File input with dropzone, picker trigger, list, delete, clear, and `FormData` support. |
-| `<naos-rating-group>` | `name`, `value`, `count`, `disabled`, `label` | `naos-change`, `naos-hover-change` | Rating control with pointer and keyboard selection. |
+| `<naos-rating-group>` | `name`, `value`, `count`, `allow-half`, `disabled`, `read-only`, `required`, `label` | `naos-change`, `naos-hover-change` | Rating control with pointer and keyboard selection. |
 | `<naos-date-picker>` | `name`, `value`, `locale`, `placeholder`, `disabled`, `read-only`, `required`, `label` | `naos-change`, `naos-focus-change`, `naos-open-change` | Single-date picker; public value and `FormData` value use ISO `YYYY-MM-DD`. |
 | `<naos-editable>` | `name`, `value`, `placeholder`, `max-length`, `submit-mode`, `disabled`, `read-only`, `required`, `label` | `naos-change`, `naos-edit-change`, `naos-submit`, `naos-cancel` | Inline editable text with preview/edit modes and form integration. |
 
 ### Collections
 
-| Element | Subcomponents | Events | Notes |
+| Element | Attributes | Events | Notes |
 | --- | --- | --- | --- |
-| `<naos-tabs>` | `<naos-tab>`, `<naos-tab-panel>` | `naos-change` | Tab collection with roving focus and selected panel mapping. |
-| `<naos-radio-group>` | `<naos-radio>` | `naos-change` | Form-associated radio collection with roving focus. |
-| `<naos-segmented-control>` | `<naos-segmented-item>` | `naos-change` | Single-selection segmented control. |
-| `<naos-toggle-group>` | `<naos-toggle-item>` | `naos-change` | Single or multiple toggle collection. |
-| `<naos-select>` | `<naos-select-item>` | `naos-change`, `naos-open-change`, `naos-load-more` | Single-selection popup with typeahead, form integration, and opt-in virtual `items` / `renderItem` mode. |
-| `<naos-combobox>` | `<naos-combobox-item>` | `naos-change`, `naos-input`, `naos-open-change`, `naos-load-more` | Autocomplete combobox with form integration, client/server `filter`, and opt-in virtual `items` / `renderItem` mode. |
-| `<naos-listbox>` | `<naos-listbox-item>` | `naos-change`, `naos-highlight-change`, `naos-load-more` | Selection listbox with typeahead, disabled items, form integration, and opt-in virtual `items` / `renderItem` mode. |
+| `<naos-tabs>` | `value`, `orientation`, `first-label`, `second-label`, `third-label` | `naos-change` | Tab collection with roving focus and selected panel mapping. The `*-label` attributes drive the legacy three-panel fallback. |
+| `<naos-tab>` | `value`, `disabled`, `label` | None | Tab of a `<naos-tabs>`. |
+| `<naos-tab-panel>` | `value` | None | Panel shown while the tab with the same `value` is selected. |
+| `<naos-radio-group>` | `name`, `value`, `orientation`, `disabled`, `label` | `naos-change` | Form-associated radio collection with roving focus. |
+| `<naos-radio>` | `value`, `disabled`, `label` | None | Option of a `<naos-radio-group>`. |
+| `<naos-segmented-control>` | `name`, `value`, `orientation`, `disabled`, `label` | `naos-change` | Single-selection segmented control. |
+| `<naos-segmented-item>` | `value`, `disabled`, `label` | None | Option of a `<naos-segmented-control>`. |
+| `<naos-toggle-group>` | `name`, `value`, `multiple`, `orientation`, `disabled`, `label` | `naos-change` | Single or multiple toggle collection. |
+| `<naos-toggle-item>` | `value`, `disabled`, `label` | None | Item of a `<naos-toggle-group>`. |
+| `<naos-select>` | `name`, `value`, `placeholder`, `selected-label`, `has-more`, `loading`, `disabled`, `label` | `naos-change`, `naos-open-change`, `naos-load-more` | Single-selection popup with typeahead, form integration, and opt-in virtual mode through the `items`, `renderItem` and `virtual` properties. |
+| `<naos-select-item>` | `value`, `disabled`, `label` | None | Option of a `<naos-select>`. |
+| `<naos-combobox>` | `name`, `value`, `placeholder`, `selected-label`, `free-text`, `has-more`, `loading`, `disabled`, `label` | `naos-change`, `naos-input`, `naos-open-change`, `naos-load-more` | Autocomplete combobox with form integration, a client or server `filter` property, and opt-in virtual mode through `items`, `renderItem` and `virtual`. |
+| `<naos-combobox-item>` | `value`, `disabled`, `label` | None | Option of a `<naos-combobox>`. |
+| `<naos-listbox>` | `name`, `value`, `multiple`, `orientation`, `has-more`, `loading`, `disabled`, `label` | `naos-change`, `naos-load-more` | Selection listbox with typeahead, disabled items, form integration, and opt-in virtual mode through `items`, `renderItem` and `virtual`. |
+| `<naos-listbox-item>` | `value`, `disabled`, `label` | None | Option of a `<naos-listbox>`. |
 
 ### Overlays And Disclosure
 
-| Element | Subcomponents | Events | Notes |
+| Element | Attributes | Events | Notes |
 | --- | --- | --- | --- |
-| `<naos-menu>` | `<naos-menu-item>` | `naos-select`, `naos-open-change` | Flat action menu with dismiss behavior and focus return. |
-| `<naos-context-menu>` | `<naos-menu-item>` | `naos-select`, `naos-open-change` | Context-triggered menu region. |
-| `<naos-dialog>` | None | `naos-open-change` | Modal dialog with backdrop, focus trap, scroll lock, dismiss, and focus return. |
-| `<naos-popover>` | None | `naos-open-change` | Positioned popover with Escape/outside dismiss and close trigger. |
-| `<naos-tooltip>` | None | `naos-open-change` | Hover/focus tooltip with Escape close. |
-| `<naos-hover-card>` | None | `naos-open-change` | Hover/focus preview card with positioned content. |
-| `<naos-accordion>` | `<naos-accordion-item>` | `naos-change` | Accordion collection with roving trigger focus and disabled item handling. |
-| `<naos-collapsible>` | None | `naos-open-change` | Disclosure primitive with trigger/content ARIA. |
+| `<naos-menu>` | `open`, `disabled`, `label` | `naos-select`, `naos-open-change` | Flat action menu of `<naos-menu-item>` children with dismiss behavior and focus return. |
+| `<naos-context-menu>` | `open`, `disabled`, `label` | `naos-select`, `naos-open-change` | Context-triggered menu region of `<naos-menu-item>` children. |
+| `<naos-menu-item>` | `value`, `type`, `checked`, `name`, `disabled`, `label` | `naos-checked-change` | Item of a menu. `type` is `action` (default), `checkbox` or `radio`; checkable items emit `naos-checked-change`. |
+| `<naos-dropdown>` | `open`, `label` | `naos-open-change` | Button-triggered disclosure panel with Escape and outside-press dismiss. |
+| `<naos-dialog>` | `open`, `modal`, `alert`, `title`, `description`, `label` | `naos-open-change` | Modal dialog with backdrop, focus trap, scroll lock, dismiss, and focus return. |
+| `<naos-popover>` | `open`, `modal`, `title`, `label` | `naos-open-change` | Positioned popover with Escape/outside dismiss and close trigger. |
+| `<naos-tooltip>` | `open`, `text`, `open-delay`, `close-delay`, `disabled`, `label` | `naos-open-change` | Hover/focus tooltip with Escape close. |
+| `<naos-hover-card>` | `open`, `title`, `text`, `open-delay`, `close-delay`, `disabled`, `label` | `naos-open-change` | Hover/focus preview card with positioned content. |
+| `<naos-accordion>` | `value`, `multiple`, `collapsible`, `orientation`, `disabled`, `label` | `naos-change` | Accordion of `<naos-accordion-item>` children with roving trigger focus and disabled item handling. |
+| `<naos-accordion-item>` | `value`, `disabled`, `label` | None | Item of a `<naos-accordion>`. |
+| `<naos-collapsible>` | `open`, `disabled`, `label` | `naos-open-change` | Disclosure primitive with trigger/content ARIA. |
 
 ### Feedback
 
-| Element | Key attributes | Events | Notes |
+| Element | Attributes | Events | Notes |
 | --- | --- | --- | --- |
 | `<naos-progress>` | `value`, `min`, `max`, `indeterminate`, `orientation`, `label`, `locale` | `naos-change` | ARIA progressbar with `part="track range value"` and CSS custom properties. |
 | `<naos-avatar>` | `src`, `alt`, `fallback` | `naos-status-change` | Image loading state with fallback content. |
@@ -135,6 +153,7 @@ Optional backend-neutral data resource layer for Custom Element applications.
 | --- | --- | --- |
 | `fetchResource()` | Experimental | Pull-based resource with cache, deduplication, retry, `AbortSignal`, `refetch()`, and `mutate()`. |
 | `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `refetch()`, `dispose()`, plus `dedupeBy`, `debounce`, `retry`, and `lazy` options). |
+| `pagedWindowResource()` | Experimental | Sparse offset paging for a known `totalCount`: `setRange()` fetches the visible window's pages, `rowAt()` and `slice()` return rows or placeholders. |
 | `subscriptionResource()` | Experimental | Push-based resource for WebSockets and live backend adapters. |
 | `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource` or `NaosPaginatedResource` with automatic cleanup. |
 
@@ -148,6 +167,13 @@ Tree-shakeable windowing engine backing `<For virtual>` and data-backed collecti
 | `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and `shiftNext()`. |
 | `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
+| `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. |
+| `horizontalContainerDriver()` | Experimental | Inline-axis driver for horizontal strips and grid columns. |
+
+The package also exports the DOM helpers the drivers use (`resolveScroller()`,
+`syncSpacer()`, `computeVirtualSegments()` and others). The
+[API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md#naos-uivirtual)
+lists them.
 
 ## `@naos-ui/compiler`
 
