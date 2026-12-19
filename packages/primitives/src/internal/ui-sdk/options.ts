@@ -202,9 +202,14 @@ export function bindOptions({
     return item ? label(item) : externalSelectedLabel
   }
 
+  // A combobox item the author hid isn't shown, so it isn't offered either. It
+  // stays bound, so a selected one still provides its label.
+  const authorHidden = (item: HTMLElement) =>
+    kind === "combobox" && item.hidden && !item.hasAttribute(FILTERED)
   // Light-DOM options the combobox query leaves out (#305). The SDK listbox
   // already skips them in keyboard navigation; they are hidden here too.
   const filteredOut = (item: HTMLElement) => {
+    if (authorHidden(item)) return true
     const binding = bindings.get(item)
     return binding !== undefined && !navigation.api.shows(binding.option)
   }
@@ -309,11 +314,7 @@ export function bindOptions({
     if (dataItems !== undefined) return
     const itemTag = `naos-${kind}-item`
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
-      (item) =>
-        item.closest(`naos-${kind}`) === element &&
-        key(item) !== "" &&
-        // A combobox item the author hid isn't shown, so it isn't an option.
-        !(kind === "combobox" && item.hidden && !item.hasAttribute(FILTERED)),
+      (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
     )
     for (const [item, binding] of bindings) {
       if (items.includes(item) && binding.option.key === key(item)) continue
@@ -331,7 +332,10 @@ export function bindOptions({
       const props = {
         value: key(item),
         label: label(item),
-        disabled: item.hasAttribute("disabled"),
+        // Read live, so keyboard navigation skips an item the author hides later.
+        get disabled() {
+          return item.hasAttribute("disabled") || authorHidden(item)
+        },
       }
       const existing = bindings.get(item)
       if (existing) {
@@ -357,7 +361,7 @@ export function bindOptions({
     if (active) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: ["value", "disabled", "label", "hidden"],
+        attributeFilter: ["value", "disabled", "label"],
         childList: true,
         characterData: true,
         subtree: true,

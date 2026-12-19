@@ -139,6 +139,44 @@ test.describe("naos-combobox light-DOM filtering edge cases (#305)", () => {
     expect(await activeDescendant(input)).toBeNull()
   })
 
+  test("keeps the label of a selected item the author hides", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-hidden-selected",
+      `<form><naos-combobox name="fruit" value="cherry">
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+        <naos-combobox-item value="cherry">Cherry</naos-combobox-item>
+      </naos-combobox></form>`,
+    )
+    const input = area.locator("[part~='input']")
+    await expect(input).toHaveValue("Cherry")
+    await area
+      .locator("naos-combobox-item[value='cherry']")
+      .evaluate((el: HTMLElement) => (el.hidden = true))
+    await area.locator("naos-combobox-item[value='apple']").evaluate((el) => el.append(""))
+    await expect(input).toHaveValue("Cherry")
+    expect(await formValue(page, "combobox-hidden-selected", "fruit")).toBe("cherry")
+  })
+
+  test("keeps typed text while filtering after a pointer choice", async ({ page }) => {
+    const area = await mount(
+      page,
+      "combobox-typed",
+      `<naos-combobox value="apple">
+        <naos-combobox-item value="apple">Apple</naos-combobox-item>
+        <naos-combobox-item value="cherry">Cherry</naos-combobox-item>
+      </naos-combobox>`,
+    )
+    const input = area.locator("[part~='input']")
+    await input.click()
+    await area.locator("naos-combobox-item[value='cherry']").click()
+    await expect(input).toHaveValue("Cherry")
+    await input.fill("Apple")
+    await expect(area.locator("naos-combobox-item[value='cherry']")).toBeHidden()
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)))
+    await expect(input).toHaveValue("Apple")
+  })
+
   test("doesn't highlight an unrelated option when filtering is off", async ({ page }) => {
     const area = await mount(
       page,
