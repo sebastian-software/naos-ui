@@ -4974,6 +4974,7 @@ describe("href() with optional and wildcard params", () => {
     expect(router.href("/docs/:slug?", { slug: "a b/c" })).toBe("/docs/a%20b%2Fc")
     expect(router.href("/files/:path*", { path: "a/b c" })).toBe("/files/a/b%20c")
     expect(router.href("/files/:path*", {})).toBe("/files")
+    expect(router.href("/files/:path*", { path: "../admin" })).toBe("/files/..%2Fadmin")
     // A required param is still required.
     expect(() => router.href("/items/:id", {} as { id: string })).toThrow(
       'Missing route param "id"',

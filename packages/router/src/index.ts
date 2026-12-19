@@ -2940,9 +2940,12 @@ function interpolatePath(
         throw new Error(`Missing route param "${name}" for path "${path}".`)
       }
       const text = String(value)
+      const segments = text.split("/")
+      // Dot segments would be resolved away by URL parsing ("a/../b" is "b"),
+      // so such a value stays one encoded segment.
       const encoded =
-        modifier === "*"
-          ? text.split("/").map(encodeURIComponent).join("/")
+        modifier === "*" && !segments.some((segment) => segment === "." || segment === "..")
+          ? segments.map(encodeURIComponent).join("/")
           : encodeURIComponent(text)
       return `${slash}${encoded}`
     },
