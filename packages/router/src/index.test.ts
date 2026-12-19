@@ -5034,6 +5034,7 @@ describe("href() with optional and wildcard params", () => {
       expect(() => router.href("/files/:path*", { path })).toThrow("can't be")
     }
     expect(() => router.href("/items/:id", { id: ".." })).toThrow("can't be")
+    expect(() => router.href("/items/:id", { id: "" })).toThrow('Missing route param "id"')
     // A required param is still required.
     expect(() => router.href("/items/:id", {} as { id: string })).toThrow(
       'Missing route param "id"',

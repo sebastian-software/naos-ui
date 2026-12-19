@@ -2952,7 +2952,9 @@ function interpolatePath(
     /(\/?):([A-Za-z0-9_]+)([?*]?)/gu,
     (_segment, slash: string, name: string, modifier: string) => {
       const value = Object.hasOwn(params, name) ? params[name] : undefined
-      if (value === undefined || value === null || (modifier && value === "")) {
+      // An empty required value would leave "//" (a protocol-relative URL)
+      // or point at the parent path, so it counts as missing.
+      if (value === undefined || value === null || value === "") {
         if (modifier) return ""
         throw new Error(`Missing route param "${name}" for path "${path}".`)
       }
