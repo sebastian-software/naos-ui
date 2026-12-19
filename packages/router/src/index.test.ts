@@ -4763,7 +4763,7 @@ describe("URLs outside the app", () => {
     const base = options.basePath ?? ""
     const platform = setupPlatform(`https://naos.test${base}/`)
     const canEnter = vi.fn(() => true)
-    const loader = vi.fn(() => ({ item: true }))
+    const loader = vi.fn((): unknown => ({ item: true }))
     let loginGuard: () => boolean | string = () => true
     const errors = vi.fn()
     const router = createRouter({
