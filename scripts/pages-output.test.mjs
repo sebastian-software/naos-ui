@@ -72,6 +72,8 @@ test("checkPagesOutput accepts a complete artifact", (t) => {
     "showcase/assets/mark.svg": "<svg/>",
     "404.html": "<html><head></head><body><main></main><main></main></body></html>",
     "old/index.html": '<html><head><meta http-equiv="refresh" content="0;url=/"></head></html>',
+    "playground/preview.html":
+      '<html><head><meta name="robots" content="noindex" /></head><body></body></html>',
     "sitemap.xml": addSitemapUrls(SITEMAP, [`${SITE}guide/start/`]),
   })
   t.after(() => rmSync(dir, { recursive: true }))

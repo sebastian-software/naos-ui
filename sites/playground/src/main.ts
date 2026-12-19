@@ -564,6 +564,8 @@ async function run({ explicit = false }: { explicit?: boolean } = {}) {
   if (!compiler) return
   window.clearTimeout(debounceTimer)
   const token = (runToken += 1)
+  // A newer run, even one that fails to compile, retires a mount in flight.
+  previewHost.cancelPending()
   if (sharedRunPending) {
     // Run is the consent for shared code; it becomes the draft from here on.
     clearSharedRunGate()

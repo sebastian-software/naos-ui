@@ -312,6 +312,7 @@ test("captures events and form data from the sandboxed preview", async ({ page }
   return (
     <form>
       <input name="release" value="v2" />
+      <input name="toString" value="not a method" />
       <button
         type="button"
         onClick={(event) =>
@@ -333,4 +334,33 @@ test("captures events and form data from the sandboxed preview", async ({ page }
   await expect(page.locator("#event-log .event-type")).toHaveText(["naos-press"])
   await expect(page.locator("#event-log .event-detail")).toHaveText(['{"step":2}'])
   await expect(page.locator("#formdata-output")).toContainText('"release": "v2"')
+  await expect(page.locator("#formdata-output")).toContainText('"toString": "not a method"')
+  await expect(page.locator("#preview-error")).toBeHidden()
+})
+
+test("the preview page runs nothing unless it is sandboxed", async ({ page }) => {
+  await page.goto("/playground/?example=counter")
+  await expect(page.frameLocator(ACTIVE_FRAME).getByRole("button", { name: /Count/ })).toBeVisible()
+
+  // Anyone can frame the public preview.html. Framed without the sandbox it
+  // would share the playground's origin, so it must not run posted code.
+  const outcome = await page.evaluate(async () => {
+    const replies: unknown[] = []
+    window.addEventListener("message", (event) => {
+      if (event.source === frame.contentWindow) replies.push(event.data)
+    })
+    const frame = document.createElement("iframe")
+    frame.src = "preview.html"
+    document.body.append(frame)
+    await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }))
+    const code = 'localStorage.setItem("naos-playground:pwned", "yes")'
+    frame.contentWindow?.postMessage(
+      { type: "run", code, tagName: "x-pwned", theme: "light", viewport: "desktop" },
+      "*",
+    )
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    frame.remove()
+    return { replies, pwned: localStorage.getItem("naos-playground:pwned") }
+  })
+  expect(outcome).toEqual({ replies: [], pwned: null })
 })

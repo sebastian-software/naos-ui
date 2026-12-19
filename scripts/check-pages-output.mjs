@@ -107,6 +107,9 @@ export function checkPagesOutput(dir, siteUrl) {
     if (path === "404.html") continue
     const html = readFileSync(file, "utf8")
     if (/http-equiv="refresh"/iu.test(html)) continue
+    // Pages kept out of search, such as the playground's sandboxed preview
+    // frame, need no description, social card, or canonical URL.
+    if (/<meta\s+name="robots"\s+content="[^"]*noindex/iu.test(html)) continue
     const pagePath = path === "index.html" ? "" : path.replace(/\/index\.html$/u, "/")
     const pageUrl = new URL(pagePath, siteUrl)
     for (const problem of checkPage({ dir, siteUrl, pageUrl, html })) {

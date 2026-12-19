@@ -25,12 +25,19 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
     "naos-create",
   ]
 
+  // preview.html is a public page, so anyone can frame it. Run code only
+  // inside a sandboxed frame (opaque origin) whose parent is the playground
+  // itself: framed without the sandbox, the code would run with the
+  // playground's origin; framed by another site, that site could drive it.
+  // location.origin is the URL's origin, which the sandbox doesn't change.
+  const playgroundOrigin = location.origin
+  if (self.origin !== "null" || window.parent === window || playgroundOrigin === "null") return
   const root = document.getElementById("root")
   if (!root) return
   let started = false
 
   function send(message: FrameToHost) {
-    window.parent.postMessage(message, "*")
+    window.parent.postMessage(message, playgroundOrigin)
   }
 
   function clip(text: string): string {
@@ -52,7 +59,8 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
     if (shadow) forms.push(...Array.from(shadow.querySelectorAll("form")))
     if (root) forms.push(...Array.from(root.querySelectorAll("form")))
     return forms.slice(0, 50).map((form) => {
-      const record: FormSnapshot = {}
+      // No prototype: a field named "toString" must not find a function.
+      const record: FormSnapshot = Object.create(null)
       for (const [rawKey, value] of new FormData(form).entries()) {
         const key = clip(rawKey)
         const formatted = clip(typeof value === "string" ? value : `[File: ${value.name}]`)
@@ -88,11 +96,15 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
 
   // Errors the user's code throws after its module loaded: in constructors,
   // lifecycle callbacks, event handlers, and timers.
+  // WebKit hides the details of errors thrown by the blob module in an
+  // opaque origin ("Script error." with no error object).
+  const hiddenError = "Script error. The browser hid the details; check its console."
   window.addEventListener("error", (event) => {
-    send({
-      type: "runtime-error",
-      message: event.error === undefined ? clip(event.message) : describe(event.error),
-    })
+    let message: string
+    if (event.error != null) message = describe(event.error)
+    else if (!event.message || event.message === "Script error.") message = hiddenError
+    else message = clip(event.message)
+    send({ type: "runtime-error", message })
   })
   window.addEventListener("unhandledrejection", (event) => {
     send({ type: "runtime-error", message: describe(event.reason) })
@@ -114,12 +126,12 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
 
   window.addEventListener("message", (event: MessageEvent<HostToFrame>) => {
     // Only the playground page drives the frame.
-    if (event.source !== window.parent) return
+    if (event.source !== window.parent || event.origin !== playgroundOrigin) return
     const message = event.data
     if (typeof message !== "object" || message === null) return
     if (message.type === "run") {
       // One run per frame: the page loads a fresh frame for the next one.
-      if (started) return
+      if (started || typeof message.code !== "string" || typeof message.tagName !== "string") return
       started = true
       applyAppearance(message.theme, message.viewport)
       void run(message.code, message.tagName)

@@ -78,7 +78,8 @@ class SandboxFrame {
 
   post(message: HostToFrame) {
     // An opaque origin has no name to target; the message carries nothing
-    // the frame's code may not see.
+    // the frame's code may not see. The frame itself only accepts messages
+    // from the playground's origin.
     this.iframe.contentWindow?.postMessage(message, "*")
   }
 
@@ -170,6 +171,12 @@ export class PreviewHost {
     return true
   }
 
+  /** Drops a mount still in flight; its mount() resolves as superseded. */
+  cancelPending() {
+    this.#pending?.dispose()
+    this.#pending = null
+  }
+
   /**
    * Loads `code` in a fresh frame and mounts `tagName`. Resolves once the
    * component mounted (the frame then replaces the previous one), or as
@@ -177,7 +184,7 @@ export class PreviewHost {
    * error when it failed to load; the previous frame stays.
    */
   async mount(code: string, tagName: string): Promise<MountResult> {
-    this.#pending?.dispose()
+    this.cancelPending()
     const frame = new SandboxFrame(this.#container, this.#frameUrl)
     this.#pending = frame
     try {
