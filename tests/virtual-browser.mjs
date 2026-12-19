@@ -1091,6 +1091,16 @@ try {
         await waitFrames(2)
         const after = rowEdge(list, probe, "top")
         result.smoothCssAppendShift = after === null ? null : Math.round(after - before)
+
+        // An "auto" scrollToIndex animates under CSS smooth and still lands exactly.
+        driver.scrollToIndex(8_000_000, { align: "start" })
+        await new Promise((r) => {
+          list.addEventListener("scrollend", r, { once: true })
+          setTimeout(r, 3000)
+        })
+        await settle()
+        const landed = rowEdge(list, 8_000_000, "top")
+        result.smoothCssJumpMiss = landed === null ? null : Math.round(landed - top)
         driver.destroy()
         list.remove()
       }
@@ -1114,6 +1124,11 @@ try {
       p2.smoothCssAppendShift,
       0,
       "#375: corrections stay instant under CSS scroll-behavior: smooth",
+    )
+    assert.equal(
+      p2.smoothCssJumpMiss,
+      0,
+      "#377: an auto scrollToIndex under CSS scroll-behavior: smooth lands exactly",
     )
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
   } finally {

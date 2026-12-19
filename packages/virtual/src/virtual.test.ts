@@ -2387,4 +2387,113 @@ describe("December 2026 audit, P2 regressions", () => {
     expect(scroller.scrollTop).toBe(0)
     driver.destroy()
   })
+
+  it("queues a replaced post-render scroll after the render the new one follows", async () => {
+    const layout = fixedLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // The browser clamps scrollTop to what is rendered.
+    let rendered = 0
+    let top = 0
+    Object.defineProperty(scroller, "scrollHeight", { get: () => rendered })
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(Math.max(0, rendered - 400), next))
+      },
+    })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      anchor: "end",
+      onRange() {},
+    })
+    rendered = 100 * 40
+    driver.setLength(100)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(top).toBe(100 * 40 - 400)
+
+    driver.setLength(200)
+    // A render queued after the first correction, for the change below.
+    queueMicrotask(() => {
+      rendered = 300 * 40
+    })
+    driver.setLength(300)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    expect(top).toBe(300 * 40 - 400)
+    driver.destroy()
+  })
+
+  it("follows a scaled auto jump that CSS scroll-behavior: smooth animates", () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    globalThis.getComputedStyle = (() => ({
+      direction: "ltr",
+      overflowY: "auto",
+      scrollBehavior: "smooth",
+    })) as unknown as typeof getComputedStyle
+    try {
+      const layout = fixedLayout(36)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange() {},
+      })
+      driver.setLength(10_000_000)
+      // "auto" animates under CSS smooth: nothing moves until the frames come.
+      const writes: Array<ScrollBehavior | undefined> = []
+      let to = 0
+      scroller.scrollTo = ({ top, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+        writes.push(behavior)
+        if (behavior === "instant") scroller.scrollTop = top ?? 0
+        else to = top ?? to
+      }
+      driver.scrollToIndex(5_000_000, { align: "start" })
+      expect(writes).toEqual(["auto"])
+      // Eased frames: small steps at both ends, large ones in between.
+      for (let frame = 1; frame <= 600; frame += 1) {
+        scroller.scrollTop = (to * (1 - Math.cos((Math.PI * frame) / 600))) / 2
+        scroller.dispatch("scroll")
+      }
+      scroller.dispatch("scrollend")
+      expect(writes).toEqual(["auto"])
+      expect(domOffsetOf(driver, layout, 5_000_000)).toBeCloseTo(scroller.scrollTop, 6)
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it("jumps instantly for a reduced-motion smooth scaled scrollToIndex", () => {
+    const prevGetComputedStyle = globalThis.getComputedStyle
+    const prevMatchMedia = globalThis.matchMedia
+    globalThis.getComputedStyle = (() => ({
+      direction: "ltr",
+      overflowY: "auto",
+      scrollBehavior: "smooth",
+    })) as unknown as typeof getComputedStyle
+    globalThis.matchMedia = (() => ({ matches: true }) as MediaQueryList) as typeof matchMedia
+    try {
+      const layout = fixedLayout(36)
+      const scroller = createFakeElement("ul", { clientHeight: 400 })
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange() {},
+      })
+      driver.setLength(10_000_000)
+      const writes: Array<ScrollBehavior | undefined> = []
+      scroller.scrollTo = ({ top, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+        writes.push(behavior)
+        if (behavior === "instant") scroller.scrollTop = top ?? 0
+      }
+      driver.scrollToIndex(5_000_000, { align: "start", behavior: "smooth" })
+      expect(writes).toEqual(["instant"])
+      scroller.dispatch("scroll")
+      expect(domOffsetOf(driver, layout, 5_000_000)).toBeCloseTo(scroller.scrollTop, 6)
+      driver.destroy()
+    } finally {
+      globalThis.getComputedStyle = prevGetComputedStyle
+      globalThis.matchMedia = prevMatchMedia
+    }
+  })
 })

@@ -95,6 +95,7 @@ export function scaledContainerDriver(
   let pendingScroll: number | null = null
   let pendingBehavior: ScrollBehavior = "instant"
   let scrollTask = 0
+  let pendingFlush = false
   let scrollOverride: number | null = null
   // Scaled mode keeps its own logical position instead of deriving it from the
   // DOM ratio on every read: small scroll steps move it 1:1, large jumps move
@@ -436,16 +437,18 @@ export function scaledContainerDriver(
     behavior: ScrollBehavior = "instant",
   ): void {
     const next = targetPos === Infinity ? Infinity : Math.max(0, targetPos)
-    const hadPending = pendingScroll !== null
+    // A replaced scroll still needed its own render flush.
+    const flush = afterFlush || (pendingScroll !== null && pendingFlush)
     pendingScroll = next
     pendingBehavior = behavior
-    if (hadPending) return
-    // A dropped scroll's task must not apply a later one before its render.
+    pendingFlush = flush
+    // Each call queues its own task after whatever render it follows; an
+    // earlier or dropped scroll's task must not apply this one before then.
     const task = ++scrollTask
     const run = (): void => {
       if (task === scrollTask) applyPendingScroll()
     }
-    queueMicrotask(afterFlush ? () => queueMicrotask(run) : run)
+    queueMicrotask(flush ? () => queueMicrotask(run) : run)
   }
 
   /** Cancels a scroll still waiting for the render, including its queued task. */
@@ -638,9 +641,17 @@ export function scaledContainerDriver(
     const next = targetScroll(targetLogical)
 
     const requested = scrollOptions?.behavior ?? "auto"
+    // Reduced motion jumps: "auto" would still animate under CSS
+    // `scroll-behavior: smooth`.
     const behavior: ScrollBehavior =
-      requested === "smooth" && prefersReducedMotion() ? "auto" : requested
-    const smooth = behavior === "smooth" && Math.abs(next - getScroll()) > 1
+      requested === "smooth" && prefersReducedMotion() ? "instant" : requested
+    // Under CSS `scroll-behavior: smooth`, "auto" animates like "smooth".
+    const animated =
+      behavior === "smooth" ||
+      (behavior === "auto" &&
+        typeof getComputedStyle === "function" &&
+        getComputedStyle(scroller).scrollBehavior === "smooth")
+    const smooth = animated && Math.abs(next - getScroll()) > 1
 
     if (isScaled()) {
       // Land on the exact logical target, not on the rounded DOM position
