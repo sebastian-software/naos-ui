@@ -5415,6 +5415,46 @@ describe("scroll positions across documents (#417)", () => {
     router.stop()
   })
 
+  it("keeps the stored position when a commit listener of the reload navigates", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const first = setupScrollRouter(platform)
+    first.start()
+    await waitForRouterWork()
+    await first.navigate("/b")
+    platform.setScroll({ x: 0, y: 2000 })
+    platform.dispatchPageHide()
+    first.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    const second = setupScrollRouter(platform)
+    second.addEventListener("naos:navigationcommit", () => void second.navigate("/c"), {
+      once: true,
+    })
+    second.start()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/c"))
+    platform.history.back()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/b"))
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+    second.stop()
+  })
+
+  it("doesn't save the old page's position for the new entry when a commit listener stops", async () => {
+    const platform = setupPlatform("https://naos.test/a")
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 100 })
+    await router.navigate("/b")
+    platform.setScroll({ x: 0, y: 600 })
+    router.addEventListener("naos:navigationcommit", () => router.stop(), { once: true })
+
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 100 })
+  })
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)

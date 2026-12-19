@@ -474,6 +474,11 @@ export class NaosRouter<
    * not show the entry the scroll key belongs to yet.
    */
   #scrollSavesPaused = true
+  /**
+   * A view committed but its scroll isn't restored yet: `#currentScrollKey`
+   * still names the previous entry, so the address bar's entry isn't adopted.
+   */
+  #scrollSettling = false
   /** Scroll position per history entry, least recently saved first. */
   #scrollPositions = new Map<string, NaosScrollPosition>()
   #scrollRestoration: NaosScrollRestorationOptions | false
@@ -1715,7 +1720,7 @@ export class NaosRouter<
       // navigation is done: a navigation started by a commit listener (or
       // during the rest of a view transition) replaces it without aborting it.
       committed = true
-      this.#scrollSavesPaused = false
+      this.#scrollSettling = true
       this.#traversalPending = false
       // A commit owns the address bar now (even without writing history):
       // an older navigation must not take its own write back over it.
@@ -1786,6 +1791,7 @@ export class NaosRouter<
           return false
         }
         this.#restoreAfterCommit(match, route, options, committed)
+        this.#settleScroll()
         await transition.finished?.catch(() => {})
       } finally {
         // A later transition may have started meanwhile; it owns the state.
@@ -1798,7 +1804,18 @@ export class NaosRouter<
     commit()
     if (failed) throw failure
     this.#restoreAfterCommit(match, route, options, committed)
+    if (committed) this.#settleScroll()
     return committed
+  }
+
+  /**
+   * Runs once a committed view had its scroll restored (or skipped). Until
+   * then, commit listeners that navigate or stop the router save nothing
+   * over the position the initial load is about to restore.
+   */
+  #settleScroll(): void {
+    this.#scrollSettling = false
+    this.#scrollSavesPaused = false
   }
 
   #restoreAfterCommit(
@@ -2459,6 +2476,7 @@ export class NaosRouter<
     const url = this.#currentUrl()
     if (
       !this.#traversalPending &&
+      !this.#scrollSettling &&
       url.origin === current.url.origin &&
       url.pathname === current.url.pathname &&
       url.search === current.url.search
