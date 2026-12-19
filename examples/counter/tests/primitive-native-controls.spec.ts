@@ -296,3 +296,52 @@ test("dynamic options keep an accurate active descendant and emit a value reset"
     JSON.parse(log ?? "[]").filter(({ type }: { type: string }) => type === "naos-change"),
   ).toMatchObject([{ detail: { value: "latam" } }, { detail: { value: "eu" } }])
 })
+
+test("required editable, rating and date picker block submit until filled (#302)", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.evaluate(() => {
+    const form = document.createElement("form")
+    form.id = "required-form"
+    form.innerHTML = `
+      <naos-editable name="ed" required label="Nickname"></naos-editable>
+      <naos-rating-group name="rt" required></naos-rating-group>
+      <naos-date-picker name="dp" required></naos-date-picker>`
+    document.body.prepend(form)
+  })
+  const form = page.locator("#required-form")
+  const validity = () =>
+    form.evaluate((element: HTMLFormElement) => ({
+      form: element.checkValidity(),
+      fields: Array.from(element.elements, (field) => ({
+        name: (field as HTMLInputElement).name,
+        valueMissing: (field as HTMLInputElement).validity.valueMissing,
+      })),
+    }))
+  expect(await validity()).toEqual({
+    form: false,
+    fields: [
+      { name: "ed", valueMissing: true },
+      { name: "rt", valueMissing: true },
+      { name: "dp", valueMissing: true },
+    ],
+  })
+
+  await form.locator("naos-editable [part~='edit']").click()
+  await form.locator("naos-editable [part~='input']").fill("Ada")
+  await page.keyboard.press("Enter")
+  await form.locator("naos-rating-group [part~='item']").nth(3).click()
+  const date = form.locator("naos-date-picker [part~='input']")
+  await date.fill("01/15/2026")
+  await date.press("Enter")
+
+  await expect.poll(validity).toEqual({
+    form: true,
+    fields: [
+      { name: "ed", valueMissing: false },
+      { name: "rt", valueMissing: false },
+      { name: "dp", valueMissing: false },
+    ],
+  })
+})

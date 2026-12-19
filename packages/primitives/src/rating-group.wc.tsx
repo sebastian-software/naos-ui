@@ -9,6 +9,8 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { rating } from "@ui-sdk/core/rating"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import { ratingItems, ratingKeyboardValue } from "./internal/ui-sdk/rating.js"
 import css from "./rating-group.wc.css?inline"
 
@@ -40,17 +42,50 @@ export function NaosRatingGroup({
   const controller = state<ReturnType<typeof rating> | null>(null)
   const changed = event<{ value: number }>("naos-change")
   const hoverChanged = event<{ hoveredValue: number }>("naos-hover-change")
+  // Set while `.value` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
   const form = formControl({
     value: () => (current() > 0 ? String(current()) : null),
     reset: () => {
       current.set(value)
       controller()?.api.setValue(value > 0 ? value : null)
     },
+    validate: (internals: ElementInternals) =>
+      syncRequiredValidity(
+        internals,
+        required && !readOnly && current() <= 0,
+        "Please select a rating.",
+        host().root.querySelector("[part~='item'][tabindex='0']"),
+      ),
     disabled,
   })
   void form
   void name
   onConnected(() => {
+    // `.value` follows the rating and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const parsed = Number(next)
+        const max = host<NaosRatingGroupProps>().props.count ?? 5
+        const nextValue = Number.isFinite(parsed) && parsed > 0 ? Math.min(parsed, max) : 0
+        if (nextValue === current()) {
+          // A listener may write the value it was just told about, then submit.
+          host().flushSync()
+          return
+        }
+        current.set(nextValue)
+        scripted.set(true)
+        try {
+          controller()?.api.setValue(nextValue > 0 ? nextValue : null)
+        } finally {
+          scripted.set(false)
+        }
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
+      },
+    })
     controller.set(
       rating({
         id: "naos-rating-group",
@@ -59,7 +94,7 @@ export function NaosRatingGroup({
         step: allowHalf ? 0.5 : 1,
         onValueChange(next) {
           current.set(next ?? 0)
-          changed.emit({ value: next ?? 0 })
+          if (!scripted()) changed.emit({ value: next ?? 0 })
         },
       }),
     )

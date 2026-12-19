@@ -170,6 +170,177 @@ test("modal dialog keeps the page behind it from scrolling", async ({ page }) =>
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
 })
 
+test("modal dialogs inside a shadow root lock page scroll until the last closes (#300)", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const shell = document.createElement("div")
+    shell.id = "dialog-shell"
+    document.body.prepend(shell)
+    document.body.style.minHeight = "5000px"
+    shell.attachShadow({ mode: "open" }).innerHTML =
+      `<naos-dialog id="shadow-dialog"></naos-dialog><naos-dialog id="other-dialog"></naos-dialog>`
+  })
+  const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
+  const dialog = page.locator("#shadow-dialog")
+  const other = page.locator("#other-dialog")
+  await dialog.locator("[part~='trigger']").click()
+  await expect(dialog.locator("[part~='content']")).toBeVisible()
+  expect(await overflow()).toBe("hidden")
+  await page.mouse.move(8, 8)
+  await page.mouse.wheel(0, 600)
+  await page.waitForTimeout(200)
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+
+  // A second open dialog holds the lock after the first one is removed.
+  await other.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = true
+  })
+  await expect(other.locator("[part~='content']")).toBeVisible()
+  await dialog.evaluate((element) => element.remove())
+  expect(await overflow()).toBe("hidden")
+  await page.keyboard.press("Escape")
+  await expect(other.locator("[part~='content']")).toBeHidden()
+  await expect.poll(overflow).not.toBe("hidden")
+  await page.mouse.move(12, 12)
+  await page.mouse.wheel(0, 600)
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0)
+})
+
+test("dialog .open follows the dialog and opens or closes it on writes (#301)", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog")
+    dialog.id = "property-dialog"
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#property-dialog")
+  const content = dialog.locator("[part~='content']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = true
+  })
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .toBe("hidden")
+  await page.keyboard.press("Escape")
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await dialog.locator("[part~='trigger']").click()
+  await expect(content).toBeVisible()
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { open: boolean }).open = false
+  })
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .not.toBe("hidden")
+
+  // A prop change after connecting applies to the next .open write.
+  await dialog.evaluate((element) => {
+    const host = element as HTMLElement & { modal: boolean; open: boolean }
+    host.modal = false
+    host.open = true
+  })
+  await expect(content).toBeVisible()
+  expect(await dialog.locator("dialog").evaluate((native) => native.matches(":modal"))).toBe(false)
+})
+
+test("dialog applies an .open veto from its own open-change listener (#301)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog") as unknown as HTMLElement & {
+      open: boolean
+      veto: boolean
+    }
+    dialog.id = "veto-dialog"
+    dialog.veto = true
+    dialog.addEventListener("naos-open-change", (event) => {
+      if (dialog.veto && (event as CustomEvent<{ open: boolean }>).detail.open) dialog.open = false
+    })
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#veto-dialog")
+  const content = dialog.locator("[part~='content']")
+  const trigger = dialog.locator("[part~='trigger']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  await trigger.click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect
+    .poll(() => page.evaluate(() => getComputedStyle(document.documentElement).overflow))
+    .not.toBe("hidden")
+
+  await dialog.evaluate((element) => {
+    ;(element as HTMLElement & { veto: boolean }).veto = false
+  })
+  await trigger.click()
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+})
+
+test("dialog settles .open writes made while it opens or closes (#301)", async ({ page }) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog") as unknown as HTMLElement & {
+      open: boolean
+      mode: "microtask-veto" | "keep-open" | "none"
+    }
+    dialog.id = "settle-dialog"
+    dialog.mode = "microtask-veto"
+    dialog.addEventListener("naos-open-change", (event) => {
+      const open = (event as CustomEvent<{ open: boolean }>).detail.open
+      if (dialog.mode === "microtask-veto" && open) queueMicrotask(() => (dialog.open = false))
+      if (dialog.mode === "keep-open" && !open) {
+        dialog.mode = "none"
+        dialog.open = true
+      }
+    })
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#settle-dialog")
+  const content = dialog.locator("[part~='content']")
+  const trigger = dialog.locator("[part~='trigger']")
+  const isOpen = () =>
+    dialog.evaluate((element) => (element as HTMLElement & { open: boolean }).open)
+  const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
+
+  // A listener's microtask vetoes the open after the event has returned.
+  await trigger.click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect.poll(overflow).not.toBe("hidden")
+
+  // A listener keeps the dialog open while it is closing.
+  await dialog.evaluate((element) => {
+    ;(element as unknown as { mode: string }).mode = "keep-open"
+  })
+  await trigger.click()
+  await expect(content).toBeVisible()
+  await dialog.locator("[part~='close']").click()
+  await page.waitForTimeout(200)
+  await expect(content).toBeVisible()
+  expect(await isOpen()).toBe(true)
+
+  // With no listener left, it closes normally.
+  await dialog.locator("[part~='close']").click()
+  await expect(content).toBeHidden()
+  expect(await isOpen()).toBe(false)
+  await expect.poll(overflow).not.toBe("hidden")
+})
+
 test("dialog reports an open and close in the same task, but not a reconnect", async ({ page }) => {
   await page.goto("/")
   const changes = await page.evaluate(async () => {
