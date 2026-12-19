@@ -1,0 +1,128 @@
+/* Stage styles for the sandboxed preview frame (preview.html). The Vite
+   config inlines this file into the frame document. The playground page sets
+   the theme and viewport through html[data-theme] and html[data-viewport]. */
+
+html {
+  height: 100%;
+  color-scheme: light;
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+body {
+  display: grid;
+  place-items: safe center;
+  box-sizing: border-box;
+  min-height: 100%;
+  margin: 0;
+  padding: 1.75rem;
+  font:
+    0.94rem/1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  transition:
+    background 180ms ease,
+    color 180ms ease;
+  --stage-fg: #0e2a4d;
+  --stage-muted: #3f5471;
+  --stage-card: #faf9f4;
+  --stage-subtle: #f3efe3;
+  --stage-border: #ddd6c6;
+  --naos-focus-ring: #866026;
+  --naos-button-primary-bg: #866026;
+  --naos-button-primary-fg: #ffffff;
+  --naos-switch-checked-bg: #866026;
+  --naos-slider-range-bg: #866026;
+  --naos-progress-range-bg: #866026;
+  --naos-select-option-highlight-bg: #f4ecda;
+  --naos-select-option-highlight-fg: #0e2a4d;
+  --naos-select-option-checked-accent: #866026;
+  --naos-combobox-option-highlight-bg: #f4ecda;
+  --naos-combobox-option-highlight-fg: #0e2a4d;
+  --naos-combobox-option-checked-accent: #866026;
+  background:
+    radial-gradient(circle at 1px 1px, #d8d0be 1px, transparent 0) 0 0 / 20px 20px,
+    #f6f3eb;
+  color: var(--stage-fg);
+}
+
+html[data-theme="dark"] body {
+  --stage-fg: #ece6d6;
+  --stage-muted: #bcc4cf;
+  --stage-card: #111e2e;
+  --stage-subtle: #15263a;
+  --stage-border: #2a3d55;
+  --naos-focus-ring: #d2a660;
+  --naos-button-primary-bg: #d2a660;
+  --naos-button-primary-fg: #0c1724;
+  --naos-select-bg: #111e2e;
+  --naos-select-content-bg: #111e2e;
+  --naos-select-fg: #ece6d6;
+  --naos-select-label-fg: #ece6d6;
+  --naos-select-border: #2a3d55;
+  --naos-combobox-bg: #111e2e;
+  --naos-combobox-content-bg: #111e2e;
+  --naos-combobox-fg: #ece6d6;
+  --naos-combobox-label-fg: #ece6d6;
+  --naos-combobox-border: #2a3d55;
+  --naos-listbox-bg: #111e2e;
+  --naos-listbox-fg: #ece6d6;
+  --naos-listbox-label-fg: #ece6d6;
+  --naos-listbox-border: #2a3d55;
+  --naos-switch-fg: #ece6d6;
+  --naos-switch-checked-bg: #d2a660;
+  --naos-checkbox-fg: #ece6d6;
+  --naos-slider-fg: #ece6d6;
+  --naos-slider-range-bg: #d2a660;
+  --naos-progress-fg: #ece6d6;
+  --naos-progress-range-bg: #d2a660;
+  --naos-editable-fg: #ece6d6;
+  --naos-tags-input-fg: #ece6d6;
+  --naos-date-picker-fg: #ece6d6;
+  background:
+    radial-gradient(circle at 1px 1px, #21344a 1px, transparent 0) 0 0 / 20px 20px,
+    #0c1724;
+}
+
+html[data-theme="indigo"] body {
+  --stage-fg: #1e1b4b;
+  --stage-muted: #5b5485;
+  --stage-card: #ffffff;
+  --stage-subtle: #f5f3ff;
+  --stage-border: #ddd6fe;
+  --naos-focus-ring: #6d28d9;
+  --naos-button-primary-bg: #6d28d9;
+  --naos-switch-checked-bg: #6d28d9;
+  --naos-slider-range-bg: #6d28d9;
+  --naos-progress-range-bg: #6d28d9;
+  --naos-select-option-highlight-bg: #ede9fe;
+  --naos-select-option-highlight-fg: #4c1d95;
+  --naos-select-option-checked-accent: #6d28d9;
+  --naos-combobox-option-highlight-bg: #ede9fe;
+  --naos-combobox-option-highlight-fg: #4c1d95;
+  --naos-combobox-option-checked-accent: #6d28d9;
+  background:
+    radial-gradient(circle at 1px 1px, #ddd6fe 1px, transparent 0) 0 0 / 20px 20px,
+    linear-gradient(180deg, #fcfbff, #f5f3ff);
+}
+
+#root {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-width: 0;
+  transition: max-width 180ms ease;
+}
+
+html[data-viewport="mobile"] #root {
+  box-sizing: border-box;
+  max-width: 390px;
+  padding: 1rem;
+  border: 1px solid var(--stage-border);
+  border-radius: 1.1rem;
+  background: var(--stage-card);
+  box-shadow: 0 12px 32px rgb(15 23 42 / 0.12);
+}
