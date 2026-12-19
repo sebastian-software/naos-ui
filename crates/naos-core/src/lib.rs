@@ -13,6 +13,7 @@ mod model;
 mod naming;
 mod parse;
 mod props;
+mod source_map;
 mod strip_types;
 
 pub use codegen::{
@@ -1168,7 +1169,7 @@ mod tests {
         assert!(!result.code.contains("setAttribute(\"items\""));
         assert_contains(
             &result.code,
-            "\"dense\": { prop: \"dense\", parse: (value) => value !== null }",
+            "\"dense\": { prop: \"dense\", parse: (value) => value !== null && value !== \"false\" }",
         );
 
         let props: Vec<(&str, PropKind)> = result
@@ -2074,7 +2075,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "\"step\": { prop: \"step\", parse: (value) => Number.isFinite(Number(value)) ? Number(value) : 1 },",
+            "\"step\": { prop: \"step\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 1 },",
         );
 
         assert_contains(&result.code, "const label = this.#props.label;");
@@ -3321,21 +3322,29 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null || node1_value_value === false ? \"\" : String(node1_value_value));",
+            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"disabled\", Boolean(node1_disabled_value)); __naosSetChildProp(this.#node1, \"disabled\", Boolean(node1_disabled_value));",
+            "const node1_disabled_value = node1_disabled_valueRaw == null ? node1_disabled_valueRaw : Boolean(node1_disabled_valueRaw); __naosSetChildAttr(this.#node1, \"disabled\", node1_disabled_value); __naosSetChildProp(this.#node1, \"disabled\", node1_disabled_value, false);",
         );
         assert_contains(
             &result.code,
             "__naosSetChildAttr(this.#node1, \"aria-label\", node1_aria_label_value, false);",
         );
         // List rows cache the normalized value and hand only changes to the
-        // child, created rows included.
+        // child. A created row writes even a removed value, so a boolean prop
+        // that defaults to `true` gets `false` (#287).
         assert_contains(
             &result.code,
-            "if (for3Value0 !== null) __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);",
+            "node3Record.for3Value0 = for3Value0;\n          __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n        } else {",
+        );
+        assert_not_contains(&result.code, "if (for3Value0 !== null) __naosSetChildAttr(");
+        // The row cache keeps `false` apart from `null`/`undefined`, which
+        // restore the child's default.
+        assert_contains(
+            &result.code,
+            "const for3Value0 = for3Value0Raw == null ? null : for3Value0Raw === false ? false : String(for3Value0Raw);",
         );
         assert_contains(
             &result.code,
@@ -3917,6 +3926,114 @@ mod tests {
         assert!(result.template_html.contains("data-naos-text=\"text0\""));
         assert!(result.template_html.contains("Clicks: 0"));
         assert!(!result.template_html.contains("onClick"));
+    }
+
+    #[test]
+    fn boolean_props_that_default_to_true_should_round_trip_false() {
+        let source = r#"
+            export function Kid({
+              enabled = true,
+              open = false,
+              dense,
+            }: { enabled?: boolean; open?: boolean; dense?: boolean } = {}) {
+              return <button disabled={!enabled}>{String(enabled && open && dense)}</button>;
+            }
+        "#;
+
+        let transformed = match transform_component_module(source, "kid.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        // HTML turns the prop off with `enabled="false"` (#287).
+        assert_contains(
+            &transformed.code,
+            "\"enabled\": { prop: \"enabled\", parse: (value) => value !== null && value !== \"false\" }",
+        );
+
+        let render = |props: &str| match render_declarative_shadow_dom_module(
+            source,
+            "kid.wc.tsx",
+            Some(props),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        // A false prop that defaults to true needs `="false"` to hydrate as
+        // false; one that defaults to false stays absent.
+        assert!(
+            render(r#"{"enabled":false,"open":false,"dense":false}"#)
+                .starts_with("<x-kid enabled=\"false\">")
+        );
+        assert!(render("{}").starts_with("<x-kid enabled=\"true\">"));
+        // `null` keeps the default, as it does for a Naos parent.
+        assert!(render(r#"{"enabled":null,"open":null}"#).starts_with("<x-kid enabled=\"true\">"));
+        assert!(
+            render(r#"{"enabled":true,"open":true}"#)
+                .starts_with("<x-kid enabled=\"true\" open=\"true\">")
+        );
+
+        // The client reads a default in module scope, so a state of the same
+        // name must not make it look false.
+        let shadowed = r#"
+            const open = true;
+            export function Panel({ modal = open }: { modal?: boolean } = {}) {
+              const open = state(false);
+              return <div>{String(modal && open())}</div>;
+            }
+        "#;
+        let html = match render_declarative_shadow_dom_module(
+            shadowed,
+            "panel.wc.tsx",
+            Some(r#"{"modal":false}"#),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        assert!(html.starts_with("<x-panel modal=\"false\">"), "{html}");
+
+        // A type-only wrapper around a literal default is erased on the
+        // client, so DSD reads the literal.
+        let wrapped = r#"
+            export function Chip({
+              enabled = true as const,
+              count = 3!,
+            }: { enabled?: boolean; count?: number } = {}) {
+              return <b>{String(enabled)}:{count}</b>;
+            }
+        "#;
+        let render_wrapped = |props: &str| match render_declarative_shadow_dom_module(
+            wrapped,
+            "chip.wc.tsx",
+            Some(props),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        let html = render_wrapped("{}");
+        assert!(
+            html.starts_with("<x-chip enabled=\"true\" count=\"3\">") && html.contains(">3</span>"),
+            "{html}"
+        );
+        assert!(render_wrapped(r#"{"enabled":false}"#).starts_with("<x-chip enabled=\"false\""));
+    }
+
+    #[test]
+    fn number_props_should_parse_missing_and_blank_attributes_as_the_default() {
+        let source = r#"
+            export function Delay({ delay = 300 }: { delay?: number } = {}) {
+              return <span>{delay}</span>;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "delay.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        assert_contains(
+            &result.code,
+            "\"delay\": { prop: \"delay\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 300 },",
+        );
     }
 
     #[test]
