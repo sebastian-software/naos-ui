@@ -113,6 +113,9 @@ class ActionRuntime<State, Payload> {
       }
       const controller = new AbortController()
       this.#abortController = controller
+      // Reported after the submission settled, outside its try: a throwing
+      // onSettled must neither reject a committed submission nor run twice.
+      let settled: { readonly error?: unknown; readonly state: State } | undefined
       try {
         const nextState = await this.#reducer(this.#data, payload, {
           signal: controller.signal,
@@ -122,20 +125,24 @@ class ActionRuntime<State, Payload> {
         }
         this.#data = nextState
         this.#error = undefined
-        this.#options.onSettled?.({ state: nextState })
+        settled = { state: nextState }
         return nextState
       } catch (error) {
         if (!this.#disposed && generation === this.#resetGeneration) {
           this.#error = error
-          this.#options.onSettled?.({ error, state: this.#data })
+          settled = { error, state: this.#data }
         }
         throw error
       } finally {
         if (this.#abortController === controller) {
           this.#abortController = null
         }
-        // reset() already zeroed the pending count for stale generations;
-        // decrementing again would underflow and re-notify spuriously.
+        const onSettled = this.#options.onSettled
+        const result = settled
+        if (onSettled && result) callIsolated(() => onSettled(result))
+        // reset() and dispose() already zeroed the pending count for stale
+        // generations; decrementing again would underflow and re-notify
+        // spuriously.
         if (generation === this.#resetGeneration && !this.#disposed) {
           this.#pendingCount -= 1
           this.#notify()
@@ -174,14 +181,41 @@ class ActionRuntime<State, Payload> {
     this.#disposed = true
     this.#abortController?.abort()
     this.#abortController = null
+    // Queued and running submissions are aborted and never settle as
+    // pending work again.
+    this.#pendingCount = 0
     this.#listeners.clear()
   }
 
+  // A listener's error belongs to that listener, not to the submission that
+  // triggered it: it must not leave pending() stuck or reject a committed
+  // submission, nor skip the remaining listeners.
   #notify(): void {
     for (const listener of this.#listeners) {
-      listener()
+      callIsolated(listener)
     }
   }
+}
+
+function callIsolated(callback: () => void): void {
+  try {
+    callback()
+  } catch (error) {
+    reportCallbackError(error)
+  }
+}
+
+// Deferred, so neither the error nor a misbehaving reporter can interrupt the
+// caller.
+function reportCallbackError(error: unknown): void {
+  queueMicrotask(() => {
+    const report = (globalThis as { reportError?: (error: unknown) => void }).reportError
+    if (typeof report === "function") {
+      report(error)
+      return
+    }
+    throw error
+  })
 }
 
 export function action<State, Payload = void>(

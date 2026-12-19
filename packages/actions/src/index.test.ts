@@ -172,6 +172,108 @@ describe("action", () => {
 
     expect(settlements).toEqual([{ state: 2 }, { error: failure, state: 2 }])
   })
+
+  it("keeps a committed submission when onSettled throws and reports the error once", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const failure = new Error("onSettled boom")
+      const onSettled = vi.fn(() => {
+        throw failure
+      })
+      const observed = action((previous: number, step: number) => previous + step, 0, {
+        onSettled,
+      })
+
+      await expect(observed.submit(2)).resolves.toBe(2)
+      expect(observed.state()).toBe(2)
+      expect(observed.error()).toBeUndefined()
+      expect(observed.pending()).toBe(false)
+      expect(onSettled).toHaveBeenCalledTimes(1)
+      expect(onSettled).toHaveBeenCalledWith({ state: 2 })
+      await Promise.resolve()
+      expect(reportError).toHaveBeenCalledWith(failure)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("calls onSettled once for a failed submission even when it throws", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const failure = new Error("reducer failed")
+      const onSettled = vi.fn(() => {
+        throw new Error("onSettled boom")
+      })
+      const observed = action(
+        (): number => {
+          throw failure
+        },
+        0,
+        { onSettled },
+      )
+
+      await expect(observed.submit()).rejects.toBe(failure)
+      expect(onSettled).toHaveBeenCalledTimes(1)
+      expect(onSettled).toHaveBeenCalledWith({ error: failure, state: 0 })
+      expect(observed.pending()).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("clears pending() when disposed during a submission", async () => {
+    const slow = action(async (_previous: number, _payload: void, { signal }) => {
+      await new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), {
+          once: true,
+        })
+      })
+      return 1
+    }, 0)
+
+    const first = slow.submit().catch(() => "aborted")
+    const queued = slow.submit().catch(() => "aborted")
+    await Promise.resolve()
+    expect(slow.pending()).toBe(true)
+
+    slow.dispose()
+
+    expect(slow.pending()).toBe(false)
+    await expect(first).resolves.toBe("aborted")
+    await expect(queued).resolves.toBe("aborted")
+    expect(slow.pending()).toBe(false)
+  })
+
+  it("isolates throwing subscribers from submissions", async () => {
+    const reportError = vi.fn()
+    vi.stubGlobal("reportError", reportError)
+    try {
+      const counter = action((previous: number) => previous + 1, 0)
+      const failure = new Error("listener boom")
+      const later = vi.fn()
+      counter.subscribe(() => {
+        throw failure
+      })
+      counter.subscribe(later)
+
+      const first = counter.submit()
+      expect(counter.pending()).toBe(true)
+      await expect(first).resolves.toBe(1)
+      expect(counter.pending()).toBe(false)
+      await expect(counter.submit()).resolves.toBe(2)
+      expect(counter.pending()).toBe(false)
+      expect(counter.state()).toBe(2)
+      // Every notification reached the later subscriber.
+      expect(later).toHaveBeenCalledTimes(4)
+      await Promise.resolve()
+      expect(reportError).toHaveBeenCalledTimes(4)
+      expect(reportError).toHaveBeenCalledWith(failure)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
 
 describe("formAction", () => {
