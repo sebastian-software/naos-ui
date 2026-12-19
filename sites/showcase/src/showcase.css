@@ -178,6 +178,7 @@ body {
   display: flex;
   align-items: center;
   gap: 0.45rem;
+  min-width: 0;
 }
 
 .xray-toggle-btn {
@@ -193,6 +194,7 @@ body {
   font-family: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition:
     background-color 140ms ease,
@@ -233,6 +235,7 @@ body {
   text-decoration: none;
   font-size: 0.8125rem;
   font-weight: 500;
+  white-space: nowrap;
 }
 
 .header-ext-link:hover {
@@ -275,5 +278,32 @@ body {
 
   .showcase-stage {
     padding: 0.85rem;
+  }
+}
+
+/* Phones: the brand and the actions share a row while they fit, and the
+   actions move to their own row when they don't. The header stops sticking
+   so its extra rows don't cover the app. */
+@media (max-width: 640px) {
+  .showcase-header {
+    position: static;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 0.75rem;
+    padding: 0.6rem 0.75rem;
+  }
+
+  .showcase-actions {
+    flex-wrap: wrap;
+    gap: 0.35rem;
+  }
+
+  .showcase-app-nav {
+    flex-basis: 100%;
+  }
+
+  .showcase-stage {
+    padding: 0.6rem;
   }
 }

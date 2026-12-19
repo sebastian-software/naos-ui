@@ -51,8 +51,10 @@
 
 .relay-kpi-strip {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 0.9rem;
+  gap: 0.2rem 0.9rem;
+  max-width: 100%;
   padding: 0.4rem 0.75rem;
   border-radius: 8px;
   background: var(--sc-surface-muted, #f8fafc);
@@ -520,5 +522,12 @@
 @media (max-width: 640px) {
   .pinned-grid {
     grid-template-columns: 1fr;
+  }
+
+  .backlog-header,
+  .backlog-row {
+    grid-template-columns: 76px minmax(0, 1fr) 96px 64px;
+    gap: 0.5rem;
+    padding: 0 0.75rem;
   }
 }
