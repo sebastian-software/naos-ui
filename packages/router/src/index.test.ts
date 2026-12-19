@@ -5645,6 +5645,41 @@ describe("scroll positions across documents (#417)", () => {
     router.stop()
   })
 
+  it("keeps saves paused for a restart that a commit listener started (#501)", async () => {
+    let holdLoader = false
+    let release = () => {}
+    const platform = setupPlatform("https://naos.test/a")
+    const router = setupScrollRouter(platform, () =>
+      holdLoader ? new Promise<void>((resolve) => (release = resolve)) : undefined,
+    )
+    router.start()
+    await waitForRouterWork()
+    await router.navigate("/b")
+    platform.setScroll({ x: 0, y: 1200 })
+    await router.navigate("/c")
+    router.addEventListener(
+      "naos:navigationcommit",
+      () => {
+        holdLoader = true
+        router.stop()
+        router.start()
+      },
+      { once: true },
+    )
+
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/b"))
+    // The restarted router still loads /b; the page jumps and unloads meanwhile.
+    platform.setScroll({ x: 0, y: 0 })
+    platform.dispatchPageHide()
+    holdLoader = false
+    release()
+    await waitForRouterWork()
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 1200 })
+    router.stop()
+  })
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)
