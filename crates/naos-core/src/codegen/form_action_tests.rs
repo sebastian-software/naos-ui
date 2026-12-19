@@ -138,11 +138,11 @@ fn a_spread_keeps_the_guard_but_leaves_the_method_alone() {
 }
 
 #[test]
-fn a_string_action_the_prerender_can_see_is_written_escaped() {
+fn a_string_literal_action_is_written_escaped() {
     let source = r#"
-        export function SearchForm({ url = "/search" }: { url?: string } = {}) {
+        export function SearchForm() {
           return (
-            <form action={url}>
+            <form action={`/find?a="b"&c=<d>`}>
               <input name="q" />
             </form>
           );
@@ -150,17 +150,45 @@ fn a_string_action_the_prerender_can_see_is_written_escaped() {
     "#;
     let html = render(source, None);
     let form = form_start_tag(&html);
-    assert!(form.contains(" action=\"/search\""), "{form}");
-    assert!(!form.contains("javascript:"), "{form}");
-    // A string URL keeps native semantics: no method is added.
-    assert!(!form.contains("method="), "{form}");
-
-    let html = render(source, Some(r#"{"url":"/find?a=\"b\"&c=<d>"}"#));
-    let form = form_start_tag(&html);
     assert!(
         form.contains(" action=\"/find?a=&quot;b&quot;&amp;c=&lt;d&gt;\""),
         "{form}"
     );
+    assert!(!form.contains("javascript:"), "{form}");
+    // A string URL keeps native semantics: no method is added.
+    assert!(!form.contains("method="), "{form}");
+}
+
+#[test]
+fn props_and_state_do_not_decide_the_prerendered_action() {
+    // `#initializeFormActions()` reads the value in module scope, so the
+    // client enhances with the imported `submit` even though a string prop
+    // has the same name. The prerender must not write that prop as a URL.
+    let source = r#"
+        import { state } from "@naos-ui/core";
+        import { submit, next } from "./login-actions.js";
+
+        export function LoginForm({ submit = "/login" }: { submit?: string } = {}) {
+          const next = state("/next");
+          return (
+            <section>
+              <form action={submit}>
+                <input name="password" type="password" />
+              </form>
+              <form action={next}>
+                <input name="password" type="password" />
+              </form>
+            </section>
+          );
+        }
+    "#;
+    for props in [None, Some(r#"{"submit":"/elsewhere"}"#)] {
+        let html = render(source, props);
+        assert_eq!(html.matches(&guard_attribute()).count(), 2, "{html}");
+        assert_eq!(html.matches(" method=\"post\"").count(), 2, "{html}");
+        assert!(!html.contains("/login"), "{html}");
+        assert!(!html.contains("/elsewhere"), "{html}");
+    }
 }
 
 #[test]

@@ -96,14 +96,24 @@ test("a prerendered form action submits nothing before upgrade (#403)", async ({
   await expect(form).toHaveAttribute("method", "post")
 
   const requests: string[] = []
-  page.on("request", (request) => requests.push(request.url()))
+  page.on("request", (request) => {
+    // A native submission is a navigation; with `method="post"` the fields
+    // travel in the body, not the URL.
+    if (
+      request.isNavigationRequest() ||
+      request.url().includes("leaked-note") ||
+      request.postData()?.includes("leaked-note")
+    ) {
+      requests.push(`${request.method()} ${request.url()}`)
+    }
+  })
   const input = form.getByRole("textbox", { name: "Note" })
   await input.fill("leaked-note")
   await form.getByRole("button", { name: "Save note" }).click()
   // Give a native submission time to start navigating.
   await page.waitForTimeout(500)
   expect(page.url()).toBe(pageUrl)
-  expect(requests.filter((url) => url.includes("leaked-note"))).toEqual([])
+  expect(requests).toEqual([])
   expect(await prerendered.evaluate((element) => element.isConnected)).toBe(true)
 
   await page.evaluate(() =>

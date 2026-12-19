@@ -97,13 +97,12 @@ and `method` would then submit natively as a `GET` to the current page, with
 every field, passwords included, in the query string. To prevent that, the
 prerender writes a braced `action` like this:
 
-- When the prerender can read the value as a string (a literal, a constant,
-  or a prop passed to the prerender), it writes that URL as the `action`
-  attribute, escaped, just like a static `action="..."`. Submitting before the
-  upgrade behaves like the plain HTML form. Set `method="post"` yourself if the
-  form carries sensitive fields.
-- Anything else, such as a form action object or a URL that is only known at
-  runtime, gets a guard action that throws instead of navigating:
+- When the value is a string literal (`action={"/search"}`), the prerender
+  writes it as the `action` attribute, escaped, just like a static
+  `action="..."`. Submitting before the upgrade behaves like the plain HTML
+  form. Set `method="post"` yourself if the form carries sensitive fields.
+- Anything else, such as a form action object or an imported URL, gets a
+  guard action that throws instead of navigating:
   `action="javascript:throw new Error(...)"`. If you did not write a `method`
   (and the form has no spread attributes), it also gets `method="post"`. A
   browser sends no form data to a `javascript:` URL, so a submit before the

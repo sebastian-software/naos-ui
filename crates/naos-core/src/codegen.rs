@@ -5958,8 +5958,13 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     /// the current page (#403). `method="post"` backs the guard up where the
     /// author left the method to the compiler, for HTML that loses the
     /// `javascript:` URL on the way (sanitizers strip them).
+    ///
+    /// The value is evaluated without props or state: `#initializeFormActions()`
+    /// reads it in module scope, so a prop or state of the same name must not
+    /// decide the prerendered action.
     fn render_form_action(&self, output: &mut String, element: &TemplateElement, expression: &str) {
-        if let Some(value @ StaticValue::String(_)) = evaluate_expression(expression, &self.context)
+        if let Some(value @ StaticValue::String(_)) =
+            evaluate_expression(expression, &StaticEvaluationContext::default())
         {
             push_native_element_attribute(output, "action", &value);
             return;
