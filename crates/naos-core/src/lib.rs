@@ -149,7 +149,8 @@ mod tests {
         )
         .expect("template-safe component should compile with the template backend");
 
-        assert!(result.code.contains("__naosCreateTemplate("));
+        assert!(result.code.contains("__naosCreateTemplate`"));
+        assert!(!result.code.contains("__naosCreateTemplate("));
         assert!(result.code.contains("panel"));
         assert!(result.code.contains("content.cloneNode(true)"));
         assert!(result.code.contains("__naosResolveTemplateHoles(fragment"));
@@ -164,6 +165,32 @@ mod tests {
             .expect("the server renderer should stay independent from browser template creation");
         assert!(dsd.template_html.contains("data-naos-node=\"node2\""));
         assert!(dsd.template_html.contains("data-naos-text=\"text1\""));
+    }
+
+    #[test]
+    fn template_dom_backend_should_escape_static_html_for_a_tagged_template_literal() {
+        let source = r#"
+            export function Note() {
+              return <section title="a`b ${c} \d">Note</section>;
+            }
+        "#;
+
+        let result = transform_component_module_with_dom_backend(
+            source,
+            "x-note.wc.tsx",
+            DomBackend::Template,
+        )
+        .expect("template-safe component should compile with the template backend");
+
+        // The cooked literal must equal the static HTML, and `${` must not
+        // open a substitution the runtime would reject.
+        assert!(
+            result.code.contains(
+                r#"__naosCreateTemplate`<section title="a\`b \${c} \\d">Note</section>`;"#
+            ),
+            "{}",
+            result.code
+        );
     }
 
     #[test]
