@@ -1,4 +1,4 @@
-import { effect, Show, state, type ComponentOptions } from "@naos-ui/core"
+import { host, onConnected, Show, state, type ComponentOptions } from "@naos-ui/core"
 import {
   getXraySnapshot,
   measureShowcaseDom,
@@ -16,7 +16,9 @@ export const options = {
 export function XrayHud() {
   const snapshot = state<XraySnapshot>(getXraySnapshot())
 
-  effect(() => {
+  // Once per connection: `subscribeXray()` is an imported helper, so as an
+  // effect it would resubscribe and restart the interval on every pass (#441).
+  onConnected(() => {
     const unsubscribe = subscribeXray((next) => {
       snapshot.set(next)
     })
@@ -26,10 +28,10 @@ export function XrayHud() {
       }
     }, 650)
 
-    return () => {
+    host().signal.addEventListener("abort", () => {
       unsubscribe()
       window.clearInterval(timer)
-    }
+    })
   })
 
   return (
