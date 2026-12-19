@@ -6,6 +6,18 @@ import { componentExamples } from "../../shared/component-examples"
 // (data-pending) behind the current one until the component mounted.
 const ACTIVE_FRAME = "#preview iframe:not([data-pending])"
 
+/** Retries a read inside the preview when a run swaps the frame out mid-read. */
+async function readFrame<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await read()
+    } catch (error) {
+      if (attempt >= 20 || !/detached|destroyed|closed/i.test(String(error))) throw error
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  }
+}
+
 test("every example compiles and mounts its registered elements from the production build", async ({
   page,
 }) => {
@@ -17,7 +29,7 @@ test("every example compiles and mounts its registered elements from the product
 
   for (const example of examples) {
     await test.step(example.label, async () => {
-      const previous = await root.evaluate((el) => el.firstElementChild?.localName)
+      const previous = await readFrame(() => root.evaluate((el) => el.firstElementChild?.localName))
       const sidebarItem = page.locator(`[data-example-id="${example.id}"]`)
       if (await sidebarItem.isVisible()) {
         if ((await sidebarItem.getAttribute("aria-current")) !== "true") {
@@ -33,10 +45,12 @@ test("every example compiles and mounts its registered elements from the product
 
       await expect
         .poll(() =>
-          root.evaluate((el, prev) => {
-            const host = el.firstElementChild
-            return !!host?.shadowRoot?.childElementCount && host.localName !== prev
-          }, previous),
+          readFrame(() =>
+            root.evaluate((el, prev) => {
+              const host = el.firstElementChild
+              return !!host?.shadowRoot?.childElementCount && host.localName !== prev
+            }, previous),
+          ),
         )
         .toBe(true)
       await expect(page.locator("#preview-error")).toBeHidden()
