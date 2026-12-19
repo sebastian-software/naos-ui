@@ -65,8 +65,12 @@ const tabPanels: Record<string, HTMLElement> = {
   inspector: element<HTMLDivElement>("panel-inspector"),
   compiled: element<HTMLDivElement>("panel-compiled"),
 }
-const themeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-theme]"))
-const viewportButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-viewport]"))
+const themeButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-theme]"),
+)
+const viewportButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-viewport]"),
+)
 
 let compiler: PlaygroundCompiler | null = null
 let nextInstanceId = 1
@@ -106,6 +110,8 @@ function setActiveTab(next: string) {
   for (const button of tabButtons) {
     const selected = button.dataset.tab === next
     button.setAttribute("aria-selected", String(selected))
+    // Roving tabindex: Tab reaches the selected tab only, arrows move between tabs.
+    button.tabIndex = selected ? 0 : -1
   }
   for (const [key, panel] of Object.entries(tabPanels)) {
     panel.hidden = key !== next
@@ -121,6 +127,95 @@ for (const button of tabButtons) {
   button.addEventListener("click", () => {
     if (button.dataset.tab) setActiveTab(button.dataset.tab)
   })
+  // WAI-ARIA tabs pattern with automatic activation.
+  button.addEventListener("keydown", (event) => {
+    // Leave modified keys (Alt+Left is Back) to the browser.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const index = tabButtons.indexOf(button)
+    let target: number
+    if (event.key === "ArrowRight") target = (index + 1) % tabButtons.length
+    else if (event.key === "ArrowLeft") target = (index - 1 + tabButtons.length) % tabButtons.length
+    else if (event.key === "Home") target = 0
+    else if (event.key === "End") target = tabButtons.length - 1
+    else return
+    event.preventDefault()
+    const next = tabButtons[target]!
+    if (next.dataset.tab) setActiveTab(next.dataset.tab)
+    next.focus()
+  })
+}
+
+// --- Narrow screens: site menu (below 1080px), editor or preview (below 820px)
+
+const navToggle = element<HTMLButtonElement>("nav-toggle")
+const siteNav = element<HTMLElement>("site-nav")
+
+function setNavOpen(open: boolean) {
+  navToggle.setAttribute("aria-expanded", String(open))
+  if (open) siteNav.dataset.open = "true"
+  else delete siteNav.dataset.open
+}
+
+function insideMenu(node: unknown): boolean {
+  return node instanceof Node && (siteNav.contains(node) || navToggle.contains(node))
+}
+
+navToggle.addEventListener("click", () => {
+  setNavOpen(navToggle.getAttribute("aria-expanded") !== "true")
+})
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !siteNav.dataset.open) return
+  const hadFocus = insideMenu(document.activeElement)
+  setNavOpen(false)
+  if (hadFocus) navToggle.focus()
+})
+document.addEventListener("pointerdown", (event) => {
+  if (siteNav.dataset.open && !insideMenu(event.target)) setNavOpen(false)
+})
+// Focus leaving the button and the menu (Tab, Shift+Tab) closes it.
+for (const part of [navToggle, siteNav]) {
+  part.addEventListener("focusout", (event) => {
+    if (event.relatedTarget && !insideMenu(event.relatedTarget)) setNavOpen(false)
+  })
+}
+// A tap into the preview iframe never reaches this document; the window
+// losing focus to the frame is the only sign of it.
+window.addEventListener("blur", () => {
+  if (siteNav.dataset.open) setNavOpen(false)
+})
+// Above 1080px the links are inline again; drop the menu state.
+window.matchMedia("(max-width: 1080px)").addEventListener("change", (event) => {
+  if (!event.matches) setNavOpen(false)
+})
+
+// Below 820px the editor and the output share the screen as two views.
+const narrowScreen = window.matchMedia("(max-width: 820px)")
+const viewButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".view-switch [data-view]"),
+)
+
+function showView(view: "editor" | "output") {
+  workspace.dataset.view = view
+  for (const button of viewButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view))
+  }
+}
+
+for (const button of viewButtons) {
+  button.addEventListener("click", () => {
+    showView(button.dataset.view === "output" ? "output" : "editor")
+  })
+}
+
+/** Run from the button or Mod-Enter; on a phone this shows the live preview. */
+function runExplicitly() {
+  // Like the disabled Run button: nothing runs until the compiler loaded.
+  if (!compiler) return
+  if (narrowScreen.matches) {
+    showView("output")
+    setActiveTab("preview")
+  }
+  void run({ explicit: true })
 }
 
 function stageAppearance(): { theme: PreviewTheme; viewport: PreviewViewport } {
@@ -239,7 +334,7 @@ const editor = createEditor({
   parent: editorHost,
   doc: loadDraft(initialExample.id) ?? initialExample.source,
   onChange: handleEdit,
-  onSubmit: () => void run({ explicit: true }),
+  onSubmit: runExplicitly,
 })
 
 function dropSharedSource() {
@@ -340,9 +435,7 @@ exampleSelect.addEventListener("change", () => {
   selectExample(exampleSelect.value)
 })
 
-runButton.addEventListener("click", () => {
-  void run({ explicit: true })
-})
+runButton.addEventListener("click", runExplicitly)
 
 resetButton.addEventListener("click", () => {
   const source = editor.getValue()
@@ -468,10 +561,18 @@ refreshFormDataButton.addEventListener("click", refreshFormDataSnapshot)
 
 let splitPercent = 46
 
+const minSplit = 24
+const maxSplit = 72
+
 function applySplit(next: number) {
-  splitPercent = Math.max(24, Math.min(72, next))
+  splitPercent = Math.max(minSplit, Math.min(maxSplit, next))
   workspace.style.setProperty("--split", `${splitPercent}%`)
+  const now = Math.round(splitPercent)
+  splitter.setAttribute("aria-valuenow", String(now))
+  splitter.setAttribute("aria-valuetext", `Editor ${now}% wide`)
 }
+
+applySplit(splitPercent)
 
 splitter.addEventListener("pointerdown", (event) => {
   event.preventDefault()
@@ -496,12 +597,20 @@ splitter.addEventListener("pointerdown", (event) => {
 })
 
 splitter.addEventListener("keydown", (event) => {
+  // Leave modified keys (Alt+Left is Back) to the browser.
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if (event.key === "ArrowLeft") {
     event.preventDefault()
     applySplit(splitPercent - 3)
   } else if (event.key === "ArrowRight") {
     event.preventDefault()
     applySplit(splitPercent + 3)
+  } else if (event.key === "Home") {
+    event.preventDefault()
+    applySplit(minSplit)
+  } else if (event.key === "End") {
+    event.preventDefault()
+    applySplit(maxSplit)
   }
 })
 
@@ -525,7 +634,10 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
         jump.type = "button"
         jump.className = "diagnostic-location"
         jump.textContent = `line ${loc.startLine}, column ${loc.startColumn}`
-        jump.addEventListener("click", () => editor.revealLocation(loc.startLine, loc.startColumn))
+        jump.addEventListener("click", () => {
+          showView("editor")
+          editor.revealLocation(loc.startLine, loc.startColumn)
+        })
         item.append(" (", jump, ")")
       }
       item.append(`: ${diagnostic.message}`)
