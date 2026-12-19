@@ -36,11 +36,13 @@ pub(crate) const DIAGNOSTIC_HINT_CONDITIONAL_JSX: &str = "For example, replace `
 pub(crate) const DIAGNOSTIC_HINT_SWITCH: &str = "Use static <Switch> children with <Match when={...}> arms and one optional trailing <Match> default.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_NAME_CONFLICT: &str = "Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts.";
 pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed().";
+pub(crate) const DIAGNOSTIC_HINT_COMPONENT_NAME: &str = "Name the component with ASCII letters and digits, for example `FooBar`; the tag name is derived from it.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number reflect to attributes while other types stay property-only.";
 
 pub(crate) const DIAGNOSTIC_CODE_DSD_INPUT: &str = "NAOS_DSD_INPUT";
 pub(crate) const DIAGNOSTIC_CODE_INVALID_DOM_BACKEND: &str = "NAOS_INVALID_DOM_BACKEND";
 pub(crate) const DIAGNOSTIC_CODE_INVALID_PACKAGE_CONTEXT: &str = "NAOS_INVALID_PACKAGE_CONTEXT";
+pub(crate) const DIAGNOSTIC_CODE_INVALID_COMPONENT_NAME: &str = "NAOS_INVALID_COMPONENT_NAME";
 pub(crate) const DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED: &str =
     "NAOS_COMPONENT_TEMPLATE_REQUIRED";
 pub(crate) const DIAGNOSTIC_CODE_REMOVED_AUTHORING_API: &str = "NAOS_REMOVED_AUTHORING_API";
@@ -139,6 +141,17 @@ pub enum CompilerError {
 }
 
 impl CompilerError {
+    /// Points an unsupported-syntax error without a location at `span`.
+    #[must_use]
+    pub(crate) fn with_default_span(mut self, default_span: DiagnosticSpan) -> Self {
+        if let Self::Unsupported { span, .. } = &mut self
+            && span.is_none()
+        {
+            *span = Some(default_span);
+        }
+        self
+    }
+
     /// Converts this compiler error into structured diagnostics.
     #[must_use]
     pub fn diagnostics(&self, fallback_filename: &str) -> Vec<CompilerDiagnostic> {

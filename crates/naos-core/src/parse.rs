@@ -7,8 +7,8 @@ use crate::error::{
     DIAGNOSTIC_HINT_PROP_TYPES, unsupported, unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
-    ComponentImport, ComponentModule, ComponentOptions, PackageContext, PropAccess, PropDefinition,
-    PropKind, RuntimeImport, StyleImport,
+    ComponentImport, ComponentModule, ComponentOptions, DiagnosticSpan, PackageContext, PropAccess,
+    PropDefinition, PropKind, RuntimeImport, StyleImport,
 };
 use crate::naming::{custom_element_tag_for_component, kebab_case_identifier};
 use crate::props::{AstFunctionProp, PropAnnotation};
@@ -50,6 +50,7 @@ pub fn analyze_component_module(
 
 struct FunctionComponent {
     name: String,
+    name_span: DiagnosticSpan,
     props: Vec<AstFunctionProp>,
     semantics: AstComponentSemantics,
 }
@@ -64,7 +65,8 @@ fn analyze_function_component(
     clx_local: Option<String>,
     package: &PackageContext,
 ) -> CompilerResult<ComponentModule> {
-    let tag_name = custom_element_tag_for_component(&function_component.name, package)?;
+    let tag_name = custom_element_tag_for_component(&function_component.name, package)
+        .map_err(|error| error.with_default_span(function_component.name_span))?;
     let class_name = format!("{}Element", function_component.name);
     let props = function_component
         .props
@@ -131,6 +133,7 @@ fn capture_function_component(
     if let Some(component) = ast_facts.function_components.first() {
         return Ok(Some(FunctionComponent {
             name: component.name.clone(),
+            name_span: component.name_span,
             props: component.props.clone(),
             semantics: component.semantics.clone(),
         }));

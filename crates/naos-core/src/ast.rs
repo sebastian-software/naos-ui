@@ -78,6 +78,7 @@ pub(crate) struct AstComponentSemantics {
 #[derive(Debug, Clone)]
 pub(crate) struct AstFunctionComponent {
     pub(crate) name: String,
+    pub(crate) name_span: DiagnosticSpan,
     pub(crate) props: Vec<AstFunctionProp>,
     pub(crate) semantics: AstComponentSemantics,
 }
@@ -558,6 +559,7 @@ fn push_function_component(
 
     facts.function_components.push(AstFunctionComponent {
         name: name.to_owned(),
+        name_span: SourceSpan::from_oxc(identifier.span).to_diagnostic(),
         semantics: analyze_component_body(source, body)?,
         props: lower_function_props(source, program, &function.params)?,
     });
