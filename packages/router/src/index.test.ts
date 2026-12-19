@@ -5513,6 +5513,47 @@ describe("scroll positions across documents (#417)", () => {
     },
   )
 
+  it("saves the new view's position when its focus target navigates (#501)", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/a")
+    let leaveOnFocus = false
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-persist-a" },
+        {
+          path: "/b",
+          tag: "app-persist-b",
+          focusTarget: () => {
+            if (leaveOnFocus) {
+              leaveOnFocus = false
+              void router.navigate("/c")
+            }
+            return null
+          },
+        },
+        { path: "/c", tag: "app-persist-c" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 1200 })
+    leaveOnFocus = true
+
+    // No scroll reset: /b keeps 1200, and its focus target leaves for /c.
+    await router.navigate("/b", { scroll: false })
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/c"))
+    platform.setScroll({ x: 0, y: 0 })
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/b"))
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 1200 })
+    router.stop()
+  })
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)

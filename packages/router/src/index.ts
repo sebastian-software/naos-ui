@@ -1952,6 +1952,9 @@ export class NaosRouter<
       this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
       if (options.scroll) this.#restoreScroll(match)
       else if (match.navigation.type === "load") this.#restoreInitialScroll()
+      // The scroll key and position belong to this view now, so a focus
+      // target or focus listener that navigates or stops saves them.
+      this.#settleScroll()
       if (options.focus) this.#restoreFocus(match, route)
     } catch (error) {
       // The navigation already committed, so it doesn't turn into a failure;
