@@ -394,6 +394,11 @@ export function attrChanged(
     return
   }
 
+  applyAttr(kernel, name, newValue)
+}
+
+/** Writes the prop behind an observed attribute from its attribute value. */
+function applyAttr(kernel: Kernel, name: string, value: string | null): void {
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
@@ -403,7 +408,7 @@ export function attrChanged(
       (prop) => kernel.spec.props![prop]!.attribute !== name,
     )
   }
-  const nextValue = definition.parse(newValue)
+  const nextValue = definition.parse(value)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
   markDirty(kernel, definition.prop)
@@ -430,6 +435,10 @@ function flushPropChange(kernel: Kernel): void {
  * `setAttr()` semantics. An upgraded Naos child skips an unchanged value;
  * inside an update pass the child flushes once after the pass instead of once
  * per written attribute. Other elements get a plain attribute write.
+ *
+ * Removing an attribute a Naos child never had fires no reaction, so the
+ * child's prop is set to what the absent attribute parses to instead. That is
+ * how `false` reaches a boolean prop that defaults to `true` (#287).
  */
 export function setChildAttr(
   element: Element,
@@ -438,13 +447,15 @@ export function setChildAttr(
   removeFalse = true,
 ): void {
   const next = value == null || (removeFalse && value === false) ? null : String(value)
-  const isKernelElement = (element as KernelElement)[K] !== undefined
+  const kernel = (element as KernelElement)[K]
   // An observed attribute write with an unchanged value is a no-op for a Naos child.
-  if (isKernelElement && element.getAttribute(name) === next) return
+  const unchanged = kernel !== undefined && element.getAttribute(name) === next
+  if (unchanged && next !== null) return
   const previous = deferredFlushElement
-  if (isKernelElement && updatePassDepth > 0) deferredFlushElement = element
+  if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
-    if (next === null) element.removeAttribute(name)
+    if (unchanged) applyAttr(kernel, name, null)
+    else if (next === null) element.removeAttribute(name)
     else element.setAttribute(name, next)
   } finally {
     deferredFlushElement = previous

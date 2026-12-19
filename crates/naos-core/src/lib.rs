@@ -1163,7 +1163,7 @@ mod tests {
         assert!(!result.code.contains("setAttribute(\"items\""));
         assert_contains(
             &result.code,
-            "\"dense\": { prop: \"dense\", parse: (value) => value !== null }",
+            "\"dense\": { prop: \"dense\", parse: (value) => value !== null && value !== \"false\" }",
         );
 
         let props: Vec<(&str, PropKind)> = result
@@ -2068,7 +2068,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "\"step\": { prop: \"step\", parse: (value) => Number.isFinite(Number(value)) ? Number(value) : 1 },",
+            "\"step\": { prop: \"step\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 1 },",
         );
 
         assert_contains(&result.code, "const label = this.#props.label;");
@@ -3901,6 +3901,68 @@ mod tests {
         assert!(result.template_html.contains("data-naos-text=\"text0\""));
         assert!(result.template_html.contains("Clicks: 0"));
         assert!(!result.template_html.contains("onClick"));
+    }
+
+    #[test]
+    fn boolean_props_that_default_to_true_should_round_trip_false() {
+        let source = r#"
+            export function Kid({
+              enabled = true,
+              open = false,
+              dense,
+            }: { enabled?: boolean; open?: boolean; dense?: boolean } = {}) {
+              return <button disabled={!enabled}>{String(enabled && open && dense)}</button>;
+            }
+        "#;
+
+        let transformed = match transform_component_module(source, "kid.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        // HTML turns the prop off with `enabled="false"` (#287).
+        assert_contains(
+            &transformed.code,
+            "\"enabled\": { prop: \"enabled\", parse: (value) => value !== null && value !== \"false\" }",
+        );
+
+        let render = |props: &str| match render_declarative_shadow_dom_module(
+            source,
+            "kid.wc.tsx",
+            Some(props),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        // A false prop that defaults to true needs `="false"` to hydrate as
+        // false; one that defaults to false stays absent.
+        assert!(
+            render(r#"{"enabled":false,"open":false,"dense":false}"#)
+                .starts_with("<x-kid enabled=\"false\">")
+        );
+        assert!(render("{}").starts_with("<x-kid enabled=\"true\">"));
+        assert!(
+            render(r#"{"enabled":true,"open":true}"#)
+                .starts_with("<x-kid enabled=\"true\" open=\"true\">")
+        );
+    }
+
+    #[test]
+    fn number_props_should_parse_missing_and_blank_attributes_as_the_default() {
+        let source = r#"
+            export function Delay({ delay = 300 }: { delay?: number } = {}) {
+              return <span>{delay}</span>;
+            }
+        "#;
+
+        let result = match transform_component_module(source, "delay.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        assert_contains(
+            &result.code,
+            "\"delay\": { prop: \"delay\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 300 },",
+        );
     }
 
     #[test]

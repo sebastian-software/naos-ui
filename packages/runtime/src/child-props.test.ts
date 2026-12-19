@@ -77,6 +77,20 @@ const childSpec = {
   },
 } satisfies KernelSpec
 
+/** A boolean prop that defaults to `true`, parsed like the generated attribute table. */
+const trueDefaultSpec = {
+  defaults: { enabled: true },
+  props: {
+    enabled: { attribute: "enabled", coerce: (value: unknown) => Boolean(value), reflect: true },
+  },
+  attrs: {
+    enabled: {
+      prop: "enabled",
+      parse: (value: string | null) => value !== null && value !== "false",
+    },
+  },
+} satisfies Partial<KernelSpec>
+
 class ChildElement extends FakeElement {}
 defineProps(ChildElement as unknown as CustomElementConstructor, childSpec)
 
@@ -184,6 +198,52 @@ describe("child component props", () => {
     expect(card.element.getAttribute("active")).toBeNull()
     expect(card.element.getAttribute("aria-pressed")).toBe("false")
     expect(card.kernel.props).toMatchObject({ label: "", active: false })
+  })
+
+  it("passes false to a boolean prop that defaults to true (#287)", () => {
+    const toggle = mounted(trueDefaultSpec)
+    const element = toggle.element as unknown as Element
+    let enabled: boolean | undefined = false
+    const host = parent(() => setChildAttr(element, "enabled", enabled))
+
+    flushSync(host)
+
+    expect(toggle.kernel.props.enabled).toBe(false)
+    expect(toggle.passes).toEqual([new Set(["enabled"])])
+    expect(toggle.element.writes).toEqual([])
+
+    enabled = true
+    flushSync(host)
+    expect(toggle.kernel.props.enabled).toBe(true)
+
+    enabled = undefined
+    flushSync(host)
+    expect(toggle.kernel.props.enabled).toBe(false)
+    expect(toggle.element.getAttribute("enabled")).toBeNull()
+  })
+
+  it("passes false to an unmounted child before its first render (#287)", () => {
+    const toggle = child(trueDefaultSpec)
+    const host = parent(() => setChildAttr(toggle.element as unknown as Element, "enabled", false))
+
+    flushSync(host)
+    connect(toggle.kernel)
+
+    expect(toggle.passes).toEqual([null])
+    expect(toggle.kernel.props.enabled).toBe(false)
+  })
+
+  it("leaves other props at their default when an absent attribute is removed again", () => {
+    const card = mounted()
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", null)
+      setChildAttr(card.element as unknown as Element, "count", undefined)
+    })
+
+    flushSync(host)
+
+    expect(card.passes).toEqual([])
+    expect(card.kernel.props).toMatchObject({ label: "", count: 0 })
   })
 
   it("writes plain attributes to elements without a Naos kernel", () => {

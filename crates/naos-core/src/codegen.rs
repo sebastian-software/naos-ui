@@ -5091,6 +5091,20 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             let Some(value) = self.context.values.get(&prop.local_name) else {
                 continue;
             };
+            // An absent attribute leaves a boolean prop at its default, so a
+            // false prop with a default that is not `false` is written as
+            // `="false"` to hydrate as false (#287).
+            if prop.kind == PropKind::Boolean && !value.is_truthy() {
+                let defaults_to_false = prop.default_value.trim().is_empty()
+                    || evaluate_expression(&prop.default_value, &self.context)
+                        .is_some_and(|default_value| !default_value.is_truthy());
+                if !defaults_to_false {
+                    attributes.push(' ');
+                    attributes.push_str(&prop.attribute_name);
+                    attributes.push_str("=\"false\"");
+                }
+                continue;
+            }
             push_serialized_dynamic_attribute(&mut attributes, &prop.attribute_name, value, false);
         }
         attributes
@@ -6124,10 +6138,16 @@ fn attr_parse_expression(prop: &PropDefinition) -> String {
         PropKind::String => {
             format!("newValue ?? {}", default_value_for_prop(prop))
         }
-        PropKind::Boolean => "newValue !== null".to_owned(),
+        // Presence means true, but `"false"` means false, so HTML can turn
+        // off a boolean prop that defaults to `true` (#287).
+        PropKind::Boolean => "newValue !== null && newValue !== \"false\"".to_owned(),
+        // A missing or blank attribute falls back to the default instead of
+        // `Number(null)` and `Number("")`, which are both 0.
         PropKind::Number => {
             let default_value = default_value_for_prop(prop);
-            format!("Number.isFinite(Number(newValue)) ? Number(newValue) : {default_value}")
+            format!(
+                "newValue !== null && newValue.trim() !== \"\" && Number.isFinite(Number(newValue)) ? Number(newValue) : {default_value}"
+            )
         }
         // Rich props are property-only and never observe attributes.
         PropKind::Rich => "newValue".to_owned(),

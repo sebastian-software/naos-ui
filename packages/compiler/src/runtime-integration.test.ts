@@ -155,6 +155,34 @@ end\`)
 }
 `
 
+// A boolean prop that defaults to true and a number prop with a default,
+// switched off and cleared from a Naos parent and from HTML (#287).
+const lampSource = `
+export type LampProps = { lit?: boolean; delay?: number }
+
+export function Lamp({ lit = true, delay = 300 }: LampProps = {}) {
+  return <span class="lamp">{String(lit)}:{delay}</span>
+}
+`
+
+const lampPanelSource = `
+import { state } from "@naos-ui/core"
+import { Lamp } from "./lamp.wc.tsx"
+
+export function LampPanel() {
+  const lit = state(false)
+
+  return (
+    <section>
+      <Lamp lit={false} />
+      <Lamp lit={lit()} />
+      <Lamp />
+      <button class="toggle" onClick={() => lit.set(!lit())}>toggle</button>
+    </section>
+  )
+}
+`
+
 type LogModule = { log: string[]; signals: AbortSignal[] }
 
 let directory = ""
@@ -162,6 +190,8 @@ let boardCode = ""
 let boardTag = ""
 let cardTag = ""
 let callbacksTag = ""
+let lampTag = ""
+let lampPanelTag = ""
 let logs: LogModule
 
 const fileUrl = (path: string) => pathToFileURL(path).href
@@ -175,6 +205,7 @@ function compile(name: string, source: string): { code: string; tagName: string 
   const code = result.code
     .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
     .replaceAll('"./card.wc.tsx"', JSON.stringify(fileUrl(join(directory, "card.gen.js"))))
+    .replaceAll('"./lamp.wc.tsx"', JSON.stringify(fileUrl(join(directory, "lamp.gen.js"))))
     .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
   writeFileSync(join(directory, `${name}.gen.js`), code)
   return { code: result.code, tagName: result.tagName }
@@ -194,10 +225,14 @@ beforeAll(async () => {
   boardCode = board.code
   boardTag = board.tagName
   callbacksTag = compile("callbacks", callbacksSource).tagName
+  lampTag = compile("lamp", lampSource).tagName
+  lampPanelTag = compile("lamp-panel", lampPanelSource).tagName
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "card.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "callbacks.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "lamp.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "lamp-panel.gen.js")))
 })
 
 afterAll(() => {
@@ -362,5 +397,56 @@ describe("compiled callbacks and handlers", () => {
     element.remove()
     await tick()
     expect(logs.log).toEqual(["disconnected first", "disconnected second"])
+  })
+})
+
+describe("compiled primitive props", () => {
+  const lampText = (lamp: Element) => lamp.shadowRoot!.textContent
+
+  it("passes false from a Naos parent to a boolean prop that defaults to true", async () => {
+    const panel = document.createElement(lampPanelTag)
+    document.body.append(panel)
+    await tick()
+    const root = panel.shadowRoot!
+    const lamps = () => [...root.querySelectorAll(lampTag)].map(lampText)
+
+    expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+
+    root.querySelector<HTMLElement>(".toggle")!.click()
+    await tick()
+    expect(lamps()).toEqual(["false:300", "true:300", "true:300"])
+
+    root.querySelector<HTMLElement>(".toggle")!.click()
+    await tick()
+    expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+  })
+
+  it('turns a boolean prop that defaults to true off with ="false" in HTML', async () => {
+    document.body.innerHTML = `<${lampTag} lit="false"></${lampTag}><${lampTag} lit></${lampTag}>`
+    await tick()
+    const [off, on] = [...document.body.querySelectorAll(lampTag)]
+
+    expect(lampText(off!)).toBe("false:300")
+    expect(lampText(on!)).toBe("true:300")
+
+    on!.setAttribute("lit", "false")
+    await tick()
+    expect(lampText(on!)).toBe("false:300")
+  })
+
+  it("parses a removed or blank number attribute as the default", async () => {
+    document.body.innerHTML = `<${lampTag} delay="50"></${lampTag}>`
+    await tick()
+    const lamp = document.body.querySelector(lampTag)!
+    expect(lampText(lamp)).toBe("true:50")
+
+    lamp.setAttribute("delay", " ")
+    await tick()
+    expect(lampText(lamp)).toBe("true:300")
+
+    lamp.setAttribute("delay", "70")
+    lamp.removeAttribute("delay")
+    await tick()
+    expect(lampText(lamp)).toBe("true:300")
   })
 })
