@@ -18,6 +18,13 @@ describe("@naos-ui/primitives build output", () => {
     expect(button).not.toContain("?inline")
   })
 
+  it("loads @naos-ui/virtual on demand instead of bundling it with option lists (#455)", () => {
+    const dataOptions = readFileSync(join(distRoot, "internal/ui-sdk/data-options.js"), "utf8")
+
+    expect(dataOptions).not.toMatch(/^\s*import\b[^;]*from\s*["']@naos-ui\/virtual["']/m)
+    expect(dataOptions).toContain('import("@naos-ui/virtual")')
+  })
+
   it("ships a package-stable component manifest", () => {
     const manifest = JSON.parse(readFileSync(join(distRoot, "naos-manifest.json"), "utf8")) as {
       schemaVersion: number

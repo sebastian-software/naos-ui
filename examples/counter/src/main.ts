@@ -1,4 +1,7 @@
 import "./demo.css"
+// This demo page renders every primitive, so it uses the package entry, which
+// registers all of them. Apps should import elements by subpath instead, e.g.
+// `import "@naos-ui/primitives/button"` (#455).
 import "@naos-ui/primitives"
 import { autoLayout } from "@naos-ui/motion"
 import { createRouter, defineRoutes, type NaosRouteMatch } from "@naos-ui/router"

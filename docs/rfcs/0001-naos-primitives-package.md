@@ -104,13 +104,16 @@ tags are stable and clearly owned by Naos:
 | `NaosTooltip` | `<naos-tooltip>` | Later candidate |
 | `NaosDialog` | `<naos-dialog>` | Later candidate |
 
-The package should allow top-level imports for convenience and per-component
-subpath imports when the package build supports them:
+The package should allow per-component subpath imports, which are the
+recommended form, and a top-level import for convenience:
 
 ```ts
 import "@naos-ui/primitives/button"
-import { NaosButton } from "@naos-ui/primitives"
+import { NaosButton } from "@naos-ui/primitives/button"
 ```
+
+The top-level entry re-exports, and so registers, every element. Documentation
+should show it only with that size cost spelled out (#455).
 
 The implementation should keep each primitive in its own `.wc.tsx` module with
 adjacent `?inline` CSS. Shared TypeScript-only types are allowed for common

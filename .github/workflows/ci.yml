@@ -55,6 +55,9 @@ jobs:
       - name: Check virtual bundle size budget
         run: pnpm check-virtual-size
 
+      - name: Check primitives bundle size budget
+        run: pnpm check-primitives-size
+
       - name: Check docs types
         run: pnpm check:docs
 
