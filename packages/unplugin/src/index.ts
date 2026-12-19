@@ -111,9 +111,11 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
           const contents = await readInlineCssModule(stripQuery(args.path))
           return contents === null ? undefined : { contents, loader: "js" }
         })
-        build.onLoad({ filter: /\.css$/, namespace: "file" }, async (args) => {
-          if (args.suffix !== "?inline") return undefined
-          const contents = await readInlineCssModule(args.path)
+        // Other resolvers may keep `?inline` in the path or split it into the
+        // suffix; both count.
+        build.onLoad({ filter: /\.css(\?inline)?$/, namespace: "file" }, async (args) => {
+          if (!args.path.endsWith(INLINE_CSS_QUERY) && args.suffix !== "?inline") return undefined
+          const contents = await readInlineCssModule(stripQuery(args.path))
           return contents === null ? undefined : { contents, loader: "js" }
         })
       },

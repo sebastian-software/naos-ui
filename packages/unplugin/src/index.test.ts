@@ -527,6 +527,44 @@ export function Themed() {
       expect(output).not.toContain("--from-disk")
     })
 
+    it.each([
+      ["keeps ?inline in the path", (path: string) => ({ path: `${path}?inline` })],
+      ["splits ?inline into the suffix", (path: string) => ({ path, suffix: "?inline" })],
+    ])(
+      "loads CSS an earlier esbuild resolver puts in the file namespace (%s)",
+      async (_label, result) => {
+        outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-file-load-"))
+        const root = outDir
+        await writeFiles(root, {
+          "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+          "src/styles/theme.css": ":host { --from-earlier-resolver: 1; }\n",
+          "src/themed.wc.tsx": themedComponent("@/styles/theme.css?inline"),
+        })
+        const outfile = join(root, "out.js")
+
+        await esbuildBuild({
+          bundle: true,
+          entryPoints: [join(root, "src", "themed.wc.tsx")],
+          external: ["@naos-ui/*"],
+          format: "esm",
+          outfile,
+          plugins: [
+            {
+              name: "at-alias",
+              setup(build) {
+                build.onResolve({ filter: /^@\/.*\.css\?inline$/ }, (args) =>
+                  result(join(root, "src", args.path.slice(2, -"?inline".length))),
+                )
+              },
+            },
+            naosPlugin.esbuild(),
+          ],
+        })
+
+        expect(await readFile(outfile, "utf8")).toContain("--from-earlier-resolver: 1")
+      },
+    )
+
     it("resolves through esbuild resolvers that only handle file importers", async () => {
       outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-file-ns-"))
       const root = outDir
