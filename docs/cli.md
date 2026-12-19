@@ -19,7 +19,8 @@ compiler wrapper, and the native compiler. When a command is called with a
 missing input, an unknown option, or conflicting options, the CLI prints the
 error followed by that command's usage and exits with status `1`.
 
-`compile` transforms one `.wc.tsx` module and writes JavaScript. With `-o`, the
+`compile` transforms one `.wc.tsx` module and writes a plain JavaScript ES
+module (see [Ship to a plain HTML page](#ship-to-a-plain-html-page)). With `-o`, the
 CLI also writes a sibling `.map` file when the compiler returns a source map.
 The map's `file` and `sources` are relative to the output file, so committed or
 deployed maps don't contain the build machine's absolute paths.
@@ -56,6 +57,51 @@ HTML to a file.
 `info` prints Node platform metadata and native compiler version metadata as
 JSON. It defaults to pretty-printed JSON; pass `--json` without `--pretty` for
 compact JSON.
+
+## Ship to a plain HTML page
+
+`compile` writes a plain JavaScript ES module. The compiler erases the
+TypeScript in copied handler, effect, and callback bodies (casts, generics,
+non-null assertions) in place, so line numbers and the source map still match
+the `.wc.tsx` file. It drops type-only imports the way TypeScript does.
+TypeScript that needs code generation, such as `enum` or constructor parameter
+properties, fails with `NAOS_UNSUPPORTED_SYNTAX`.
+
+The module still imports packages by name, and a browser can't resolve a bare
+specifier on its own. Generated code always imports
+`@naos-ui/runtime/internal`, adds `@naos-ui/virtual` for `<For virtual>` and
+`@naos-ui/motion` for `motion="flip"`, and keeps the component's own imports
+(`@naos-ui/data`, primitives, local modules) as written. To load it in a page,
+either:
+
+- bundle it: a Vite library build with `@naos-ui/vite`, or any bundler with
+  `@naos-ui/unplugin`, produces files a page can load directly; or
+- map the names with an import map. Serve the runtime from the version that
+  matches the compiler, because `@naos-ui/runtime/internal` is not a stable
+  API across versions.
+
+```html
+<script type="importmap">
+  {
+    "imports": {
+      "@naos-ui/runtime/internal": "/vendor/naos-runtime/internal.mjs"
+    }
+  }
+</script>
+<script type="module" src="/counter.js"></script>
+
+<demo-counter label="Clicks"></demo-counter>
+```
+
+Here `/vendor/naos-runtime/` is a copy of `node_modules/@naos-ui/runtime/dist/`;
+`internal.mjs` loads a sibling chunk by relative path. Map every other package
+the module imports the same way. Local imports such as `./format.ts` stay as
+written, so they need a bundler or a compiled `.js` file at that URL.
+
+Standalone output also runs in development mode: nothing defines
+`import.meta.env.DEV`, so a hydration mismatch throws instead of falling back
+to a client render. Bundle with `@naos-ui/vite` or `@naos-ui/unplugin` for
+production mode.
 
 ## Examples
 

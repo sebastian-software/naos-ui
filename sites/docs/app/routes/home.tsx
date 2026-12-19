@@ -104,6 +104,7 @@ const hostCode: CodeToken[][] = [
     ["t", "app-counter"],
     [null, ">"],
   ],
+  [["c", "<!-- bundled, or via an import map -->"]],
   [
     [null, "<"],
     ["t", "script"],

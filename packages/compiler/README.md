@@ -17,8 +17,14 @@ const result = transformComponent({
   filename: "counter.wc.tsx",
   source,
 })
-result.code // compiled Custom Element module
+result.code // compiled Custom Element module: plain JavaScript (ESM)
 ```
+
+`result.code` is JavaScript: TypeScript copied from handler, effect, and
+callback bodies is erased in place, so `result.map` still lines up. It imports
+`@naos-ui/runtime/internal` (plus `@naos-ui/virtual` and `@naos-ui/motion` when
+the component uses them) by bare specifier, so a browser loads it through a
+bundler or an import map.
 
 `domBackend: "template"` serializes an eligible complete component into a
 lazy per-module `HTMLTemplateElement`, clones it for each instance, and keeps
