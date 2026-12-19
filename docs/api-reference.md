@@ -43,7 +43,7 @@ come from the TSDoc on each export.
 | `onConnected(callback)`         | Preview      | Run a callback each time the host connects.                                                                                                   |
 | `onDisconnected(callback)`      | Preview      | Run a callback each time the host disconnects.                                                                                                |
 | `inspect(...values)`            | Experimental | Dev-only reactive tracing: logs the values on mount and whenever one of their sources changes; skipped when `import.meta.env.DEV` is `false`. |
-| `event<Detail>(name, options?)` | Preview      | Typed `CustomEvent` dispatcher. Events bubble and are composed; `options` isn't applied yet.                                                  |
+| `event<Detail>(name, options?)` | Preview      | Typed `CustomEvent` dispatcher. Events bubble and are composed unless the static `options` literal says otherwise.                            |
 | `on(handler, options?)`         | Preview      | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
 | `host()`                        | Preview      | Current element, root, props, lifecycle signal, and update/task handle (`HostHandle`, below).                                                 |
 | `clx(...inputs)`                | Preview      | Join class names from strings, numbers, arrays and `{ name: active }` objects. Components use the runtime's copy.                             |

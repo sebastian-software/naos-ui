@@ -331,3 +331,108 @@ fn style_objects_from_props_should_keep_their_key_order() {
         "{html}"
     );
 }
+
+#[test]
+fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
+    // #508: the HTML parser puts these in the XLink and XML namespaces on SVG
+    // and MathML elements, so the client writes them with `setAttributeNS()`.
+    let source = r##"
+        import { state } from "@naos-ui/core";
+
+        export function Icon({ lang = "en" }: { lang?: string } = {}) {
+          const href = state("#a");
+          const rows = state([{ id: 1, href: "#b", extra: {} }]);
+          return (
+            <div xml:lang="en">
+              <svg>
+                <use xlink:href="#static" xml:space="preserve" />
+                <use xlink:href={href()} xml:lang={lang} />
+                <g>{rows().map((row) => <use key={row.id} xlink:href={row.href} xml:lang="fr" />)}</g>
+                <g>{rows().map((row) => <use key={row.id} xlink:href="#s" xml:space={row.href} />)}</g>
+                <g>{rows().map((row) => <use key={row.id} {...row.extra} xlink:title={row.href} />)}</g>
+              </svg>
+            </div>
+          );
+        }
+    "##;
+    const XLINK: &str = "\"http://www.w3.org/1999/xlink\"";
+    const XML: &str = "\"http://www.w3.org/XML/1998/namespace\"";
+    for backend in [DomBackend::Imperative, DomBackend::Auto] {
+        let code = transform(source, backend);
+        assert_valid_module(&code);
+        for expected in [
+            format!("node2.setAttributeNS({XLINK}, \"xlink:href\", \"#static\");"),
+            format!("node2.setAttributeNS({XML}, \"xml:space\", \"preserve\");"),
+            format!(
+                "__naosSetAttrNS(this.#node3, {XLINK}, \"xlink:href\", node3_xlink$u3a$href_value);"
+            ),
+            format!("__naosSetAttrNS(this.#node3, {XML}, \"xml:lang\", node3_xml$u3a$lang_value);"),
+            format!("for5Node0.setAttributeNS({XML}, \"xml:lang\", \"fr\");"),
+            format!(
+                "if (for5Value0 !== null) node5Record.for5Node0.setAttributeNS({XLINK}, \"xlink:href\", for5Value0);"
+            ),
+            format!(
+                "if (for5Value0 === null) node5Record.for5Node0.removeAttributeNS({XLINK}, \"href\"); else node5Record.for5Node0.setAttributeNS({XLINK}, \"xlink:href\", for5Value0);"
+            ),
+            format!("for7Node0.setAttributeNS({XLINK}, \"xlink:href\", \"#s\");"),
+            format!(
+                "if (for7Value0 === null) node7Record.for7Node0.removeAttributeNS({XML}, \"space\"); else node7Record.for7Node0.setAttributeNS({XML}, \"xml:space\", for7Value0);"
+            ),
+            format!(
+                "__naosSetAttrNS(node9Record.for9Node0, {XLINK}, \"xlink:title\", for9Node0_xlink$u3a$title_value);"
+            ),
+        ] {
+            assert!(code.contains(&expected), "missing {expected}\n{code}");
+        }
+        assert!(code.contains("setAttrNS as __naosSetAttrNS"), "{code}");
+        // An HTML element keeps the plain attribute, as the parser does.
+        assert!(
+            code.contains("node0.setAttribute(\"xml:lang\", \"en\");"),
+            "{code}"
+        );
+        for plain in [
+            ".setAttribute(\"xlink:",
+            ".setAttribute(\"xml:space",
+            ".removeAttribute(\"xml:",
+        ] {
+            assert!(!code.contains(plain), "{plain}\n{code}");
+        }
+    }
+}
+
+#[test]
+fn diffed_namespaced_attributes_should_read_by_namespace() {
+    // A binding with unknown dependencies compares with the live attribute
+    // before writing; a namespaced one must read the namespaced attribute.
+    let source = r##"
+        import { state } from "@naos-ui/core";
+        import { pick } from "./pick";
+
+        export function Icon() {
+          const n = state(0);
+          return <svg><use xlink:href={pick(n)} /></svg>;
+        }
+    "##;
+    let code = transform(source, DomBackend::Imperative);
+    assert_valid_module(&code);
+    assert!(
+        code.contains(
+            "if (this.#node1.getAttributeNS(\"http://www.w3.org/1999/xlink\", \"href\") !== ("
+        ),
+        "{code}"
+    );
+    assert!(
+        code.contains("__naosSetAttrNS(this.#node1, \"http://www.w3.org/1999/xlink\", \"xlink:href\", node1_xlink$u3a$href_value);"),
+        "{code}"
+    );
+    assert!(!code.contains("getAttribute(\"xlink:href\")"), "{code}");
+    // Only namespaced bound attributes: `setAttr()` isn't imported.
+    assert!(!code.contains("setAttr as __naosSetAttr"), "{code}");
+}
+
+#[test]
+fn components_without_namespaced_attributes_should_not_import_set_attr_ns() {
+    let code = transform(ENUMERATED, DomBackend::Imperative);
+    assert!(code.contains("setAttr as __naosSetAttr"), "{code}");
+    assert!(!code.contains("setAttrNS"), "{code}");
+}

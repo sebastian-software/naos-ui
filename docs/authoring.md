@@ -574,7 +574,17 @@ change.emit(count())
 ```
 
 The generated emitter dispatches a `CustomEvent` with `bubbles: true`,
-`composed: true`, and `cancelable: false` in the current MVP.
+`composed: true`, and `cancelable: false` by default. Pass dispatch flags as a
+second argument to change them; the compiler reads them at build time, so they
+must be boolean literals in an object literal:
+
+```ts
+const local = event("local-change", { bubbles: false, composed: false })
+```
+
+Anything else, such as a variable or spread, fails with
+`NAOS_UNSUPPORTED_SETUP_STATEMENT`. `change.eventName` holds the DOM event
+name.
 
 The JSX attribute owns the DOM event name: `onClick` compiles to `click`,
 `onKeyDown` to `keydown`, and `onDataReady` to the custom event name

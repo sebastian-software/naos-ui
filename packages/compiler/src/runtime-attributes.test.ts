@@ -10,7 +10,7 @@ import { renderDeclarativeShadowDom, transformComponent } from "./index.js"
 // Compiles a real component and runs it against the runtime source: bound
 // enumerated attributes (#324), namespaced attribute names (#234), and
 // prerendered style objects and string concatenation (#235, #327) that must
-// match what the client writes.
+// match what the client writes, and namespaced SVG attributes (#508).
 
 type ParsedNode = DefaultTreeAdapterMap["childNode"]
 type ParsedElement = DefaultTreeAdapterMap["element"]
@@ -25,7 +25,7 @@ import { state } from "@naos-ui/core"
 
 export function Attrs({ label = "Ada" }: { label?: string } = {}) {
   const on = state(false)
-  const href = state("#a")
+  const href = state<string | null>("#a")
   const width = state("10px")
   const rows = state([{ id: 1, check: false }])
   const extra = state<Record<string, unknown>>({ spellcheck: false, translate: false, title: false })
@@ -47,10 +47,11 @@ export function Attrs({ label = "Ada" }: { label?: string } = {}) {
         data-tag={'a' + 'b'}
         style={{ width: width(), marginTop: width(), "--gap": width(), color: label }}
       >{"Total: " + label + " items"}</p>
-      <svg><use class="use" xlink:href={href()} xml:lang={label} /></svg>
+      <svg><use class="use" xlink:href={href()} xml:lang={label} xlink:title="icon" /></svg>
       <ul>{rows().map((row) => <li key={row.id} spellcheck={row.check}>{row.id}</li>)}</ul>
       <span class="spread" {...extra()}></span>
       <button class="toggle" onClick={() => on.set(!on())}>toggle</button>
+      <button class="relink" onClick={() => href.set(href() === "#a" ? "#b" : null)}>relink</button>
     </div>
   )
 }
@@ -229,6 +230,15 @@ describe("prerendered attribute values", () => {
     expect(concat.style.width).toBe("10px")
     expect(concat.style.marginTop).toBe("10px")
     expect(concat.textContent).toBe("Total: Ada items")
+
+    // The hydrated SVG node keeps its parsed namespaced attribute, and an
+    // update replaces that attribute instead of adding a second one (#508).
+    const use = root.querySelector(".use")!
+    expect(use.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe("#a")
+    root.querySelector<HTMLButtonElement>(".relink")!.click()
+    await tick()
+    expect(use.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe("#b")
+    expect([...use.attributes].filter((entry) => entry.localName === "href")).toHaveLength(1)
   })
 })
 
@@ -259,5 +269,37 @@ describe("bound attributes on the client", () => {
 
     expect(root.querySelector(".use")!.getAttribute("xlink:href")).toBe("#a")
     expect(root.querySelector(".use")!.getAttribute("xml:lang")).toBe("Ada")
+  })
+})
+
+describe("namespaced attributes on client-built SVG", () => {
+  const XLINK = "http://www.w3.org/1999/xlink"
+  const XML = "http://www.w3.org/XML/1998/namespace"
+
+  it("writes xlink:* and xml:* in their namespaces on first render and updates", async () => {
+    await import(/* @vite-ignore */ fileUrl(join(directory, "attrs.gen.js")))
+    const host = document.createElement(tagName)
+    document.body.append(host)
+    await tick()
+    const root = host.shadowRoot!
+    const use = root.querySelector(".use")!
+
+    // The HTML parser gives these attributes their namespaces, so the client
+    // must too (#508).
+    expect(use.getAttributeNS(XLINK, "href")).toBe("#a")
+    expect(use.getAttributeNS(XLINK, "title")).toBe("icon")
+    expect(use.getAttributeNS(XML, "lang")).toBe("Ada")
+    expect(use.getAttributeNode("xlink:href")!.namespaceURI).toBe(XLINK)
+    expect(use.getAttributeNode("xlink:href")!.prefix).toBe("xlink")
+
+    root.querySelector<HTMLButtonElement>(".relink")!.click()
+    await tick()
+    expect(use.getAttributeNS(XLINK, "href")).toBe("#b")
+    expect([...use.attributes].filter((entry) => entry.localName === "href")).toHaveLength(1)
+
+    root.querySelector<HTMLButtonElement>(".relink")!.click()
+    await tick()
+    expect(use.hasAttributeNS(XLINK, "href")).toBe(false)
+    expect(use.hasAttribute("xlink:href")).toBe(false)
   })
 })

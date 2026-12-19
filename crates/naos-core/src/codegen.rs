@@ -304,8 +304,14 @@ struct CodeGenerator<'a> {
     uses_style_props: bool,
     /// Whether the element whose attributes are being emitted has a spread.
     element_has_spread: bool,
+    /// Whether the element whose attributes are being emitted is an SVG or
+    /// MathML element, where the HTML parser puts `xlink:*` and `xml:*`
+    /// attributes in their namespaces (#508).
+    foreign_attribute_owner: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
+    /// Whether a bound namespaced attribute writes through `setAttrNS()`.
+    uses_set_attr_ns: bool,
     uses_set_child_attr: bool,
     uses_set_child_prop: bool,
     /// Whether a child expression renders through `childText()` (#320).
@@ -363,8 +369,10 @@ impl<'a> CodeGenerator<'a> {
             uses_style_objects: false,
             uses_style_props: false,
             element_has_spread: false,
+            foreign_attribute_owner: false,
             uses_motion_flip: false,
             uses_set_attr: false,
+            uses_set_attr_ns: false,
             uses_set_child_attr: false,
             uses_set_child_prop: false,
             uses_child_text: false,
@@ -655,6 +663,8 @@ impl<'a> CodeGenerator<'a> {
             let field_reference = format!("this.#{field}");
             let mut follows_spread = false;
             self.element_has_spread = has_spread_attribute(element);
+            // The template backend only takes HTML elements.
+            self.foreign_attribute_owner = false;
             for attribute in &element.attributes {
                 if template_attribute_requires_hole(attribute)
                     || (follows_spread && !template_attribute_is_key(attribute))
@@ -1052,6 +1062,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_set_attr {
             kernel_helpers.push("setAttr as __naosSetAttr");
+        }
+        if self.uses_set_attr_ns {
+            kernel_helpers.push("setAttrNS as __naosSetAttrNS");
         }
         if self.uses_set_child_attr {
             kernel_helpers.push("setChildAttr as __naosSetChildAttr");
@@ -2200,10 +2213,24 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_event_binding(&self, code: &mut String, event: &EventDefinition) -> CompilerResult<()> {
+        let flags = [
+            ("bubbles", event.options.bubbles),
+            ("cancelable", event.options.cancelable),
+            ("composed", event.options.composed),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| value.map(|value| format!("{name}: {value}")))
+        .collect::<Vec<_>>();
+        let options = if flags.is_empty() {
+            String::new()
+        } else {
+            format!(", {{ {} }}", flags.join(", "))
+        };
         writeln!(
             code,
-            "      {}: __naosEmitter(this[__naosKernel], \"{}\"),",
-            event.local_name, event.event_name
+            "      {}: __naosEmitter(this[__naosKernel], \"{}\"{options}),",
+            event.local_name,
+            escape_js_string(&event.event_name)
         )
         .map_err(format_error)?;
         Ok(())
@@ -2479,6 +2506,7 @@ impl<'a> CodeGenerator<'a> {
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
         self.element_has_spread = has_spread_attribute(element);
+        self.foreign_attribute_owner = namespace != ElementNamespace::Html;
         let is_select = !is_component_element && tag_name.eq_ignore_ascii_case("select");
         let mut select_value_steps = Vec::new();
         for (attribute_index, attribute) in element.attributes.iter().enumerate() {
@@ -3549,13 +3577,43 @@ impl<'a> CodeGenerator<'a> {
             update_lines.push(format!("this.#{bindings_field} = {{ {names} }};"));
         }
         if uses_flip {
-            update_lines.push(format!("const {flip_rects_variable} = new Map();"));
+            // Rows only move when the key order or the set of keys changes, so
+            // compare the new keys with the previous order first and measure
+            // every row only then (#454). An update that just patches rows
+            // (a text change, say) reads no layout and starts no animation.
+            // Index keys never reorder: only a length change moves rows.
+            let flip_keys_variable = format!("{field}FlipKeys");
+            update_lines.push(format!("let {flip_rects_variable};"));
             update_lines.push(format!(
-                "for (const {flip_record_variable} of this.#{records_field}.values()) {{"
+                "let {flip_keys_variable} = {items_variable}.length !== this.#{records_field}.size ? undefined : this.#{records_field}.keys();"
+            ));
+            if let TemplateListKind::ItemKeyed { key } = &renderer.kind {
+                let key_expression = list_key_expression(key);
+                update_lines.push(format!(
+                    "for (let {loop_index_variable} = 0; {flip_keys_variable} !== undefined && {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+                ));
+                update_lines.push(format!(
+                    "  const {} = {loop_index_variable};",
+                    renderer.index_name
+                ));
+                update_lines.push(format!(
+                    "  const {} = {items_variable}[{loop_index_variable}];",
+                    renderer.item_name
+                ));
+                update_lines.push(format!(
+                    "  if (({key_expression}) !== {flip_keys_variable}.next().value) {flip_keys_variable} = undefined;"
+                ));
+                update_lines.push("}".to_owned());
+            }
+            update_lines.push(format!("if ({flip_keys_variable} === undefined) {{"));
+            update_lines.push(format!("  {flip_rects_variable} = new Map();"));
+            update_lines.push(format!(
+                "  for (const {flip_record_variable} of this.#{records_field}.values()) {{"
             ));
             update_lines.push(format!(
-                "  {flip_rects_variable}.set({flip_record_variable}.node, {flip_record_variable}.node.getBoundingClientRect());"
+                "    {flip_rects_variable}.set({flip_record_variable}.node, {flip_record_variable}.node.getBoundingClientRect());"
             ));
+            update_lines.push("  }".to_owned());
             update_lines.push("}".to_owned());
         }
         update_lines.extend([
@@ -3777,7 +3835,9 @@ impl<'a> CodeGenerator<'a> {
             update_lines.push("}".to_owned());
         }
         if uses_flip {
-            update_lines.push(format!("__naosFlipMovedElements({flip_rects_variable});"));
+            update_lines.push(format!(
+                "if ({flip_rects_variable} !== undefined) __naosFlipMovedElements({flip_rects_variable});"
+            ));
         }
         self.push_update_lines(
             update_lines,
@@ -4106,6 +4166,7 @@ impl<'a> CodeGenerator<'a> {
         });
 
         let mut follows_spread = false;
+        self.foreign_attribute_owner = namespace != ElementNamespace::Html;
         for attribute in &element.attributes {
             self.emit_list_row_attribute(
                 node,
@@ -4491,37 +4552,27 @@ impl<'a> CodeGenerator<'a> {
         }
 
         let attribute_name = attribute_name_for_element(name, is_component_element);
+        let namespace = self.attribute_namespace(&attribute_name);
         match value {
-            AttributeValue::Boolean => {
-                build.prototype_lines.push(format!(
-                    "{variable}.setAttribute(\"{}\", \"\");",
-                    attribute_name
+            AttributeValue::Boolean | AttributeValue::Static(_) => {
+                let value = match value {
+                    AttributeValue::Static(value) => format!("\"{}\"", escape_js_string(value)),
+                    _ => "\"\"".to_owned(),
+                };
+                build.prototype_lines.push(set_attribute_statement(
+                    &variable,
+                    &attribute_name,
+                    &value,
+                    namespace,
                 ));
                 if follows_spread {
                     list_row_target(build, node);
                     build.push_binding(
-                        ListRowWrite::Statement(format!(
-                            "{record}.{variable}.setAttribute(\"{}\", \"\");",
-                            attribute_name
-                        )),
-                        String::new(),
-                        None,
-                    );
-                }
-            }
-            AttributeValue::Static(value) => {
-                build.prototype_lines.push(format!(
-                    "{variable}.setAttribute(\"{}\", \"{}\");",
-                    attribute_name,
-                    escape_js_string(value)
-                ));
-                if follows_spread {
-                    list_row_target(build, node);
-                    build.push_binding(
-                        ListRowWrite::Statement(format!(
-                            "{record}.{variable}.setAttribute(\"{}\", \"{}\");",
-                            attribute_name,
-                            escape_js_string(value)
+                        ListRowWrite::Statement(set_attribute_statement(
+                            &format!("{record}.{variable}"),
+                            &attribute_name,
+                            &value,
+                            namespace,
                         )),
                         String::new(),
                         None,
@@ -4550,8 +4601,18 @@ impl<'a> CodeGenerator<'a> {
                             expression,
                         )
                     } else {
-                        self.uses_set_attr = true;
-                        dynamic_attribute_update(&target, &variable, &attribute_name, expression)
+                        if namespace.is_some() {
+                            self.uses_set_attr_ns = true;
+                        } else {
+                            self.uses_set_attr = true;
+                        }
+                        dynamic_attribute_update(
+                            &target,
+                            &variable,
+                            &attribute_name,
+                            expression,
+                            namespace,
+                        )
                     })
                 } else {
                     let initially_present = element_has_static_attribute(
@@ -4572,6 +4633,7 @@ impl<'a> CodeGenerator<'a> {
                         remove_false: !attribute_name.starts_with("aria-"),
                         initially_present,
                         child_component: is_component_element,
+                        namespace,
                     }
                 };
                 self.push_list_row_binding(build, expression, write);
@@ -4590,6 +4652,14 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Namespace of attribute `name` on the element whose attributes are
+    /// being emitted, when it is one the HTML parser namespaces (#508).
+    fn attribute_namespace(&self, name: &str) -> Option<&'static str> {
+        self.foreign_attribute_owner
+            .then(|| foreign_attribute_namespace(name))
+            .flatten()
     }
 
     fn emit_ref_binding(
@@ -4792,34 +4862,26 @@ impl<'a> CodeGenerator<'a> {
         }
 
         let attribute_name = attribute_name_for_element(name, is_component_element);
+        let namespace = self.attribute_namespace(&attribute_name);
         match value {
-            AttributeValue::Boolean => {
-                self.mount_lines.push(format!(
-                    "{variable}.setAttribute(\"{}\", \"\");",
-                    attribute_name
+            AttributeValue::Boolean | AttributeValue::Static(_) => {
+                let value = match value {
+                    AttributeValue::Static(value) => format!("\"{}\"", escape_js_string(value)),
+                    _ => "\"\"".to_owned(),
+                };
+                self.mount_lines.push(set_attribute_statement(
+                    variable,
+                    &attribute_name,
+                    &value,
+                    namespace,
                 ));
                 if follows_spread {
                     self.push_update_line(
-                        format!(
-                            "{field_reference}.setAttribute(\"{}\", \"\");",
-                            attribute_name
-                        ),
-                        ReactiveDependencies::Unknown,
-                    );
-                }
-            }
-            AttributeValue::Static(value) => {
-                self.mount_lines.push(format!(
-                    "{variable}.setAttribute(\"{}\", \"{}\");",
-                    attribute_name,
-                    escape_js_string(value)
-                ));
-                if follows_spread {
-                    self.push_update_line(
-                        format!(
-                            "{field_reference}.setAttribute(\"{}\", \"{}\");",
-                            attribute_name,
-                            escape_js_string(value)
+                        set_attribute_statement(
+                            field_reference,
+                            &attribute_name,
+                            &value,
+                            namespace,
                         ),
                         ReactiveDependencies::Unknown,
                     );
@@ -4846,7 +4908,11 @@ impl<'a> CodeGenerator<'a> {
                         expression,
                     )
                 } else {
-                    self.uses_set_attr = true;
+                    if namespace.is_some() {
+                        self.uses_set_attr_ns = true;
+                    } else {
+                        self.uses_set_attr = true;
+                    }
                     let diffed = (dependencies == ReactiveDependencies::Unknown
                         && !self.element_has_spread)
                         .then(|| {
@@ -4855,6 +4921,7 @@ impl<'a> CodeGenerator<'a> {
                                 field_name,
                                 &attribute_name,
                                 expression,
+                                namespace,
                             )
                         })
                         .flatten();
@@ -4864,6 +4931,7 @@ impl<'a> CodeGenerator<'a> {
                             field_name,
                             &attribute_name,
                             expression,
+                            namespace,
                         )
                     })
                 };
@@ -6892,6 +6960,9 @@ enum ListRowWrite {
         initially_present: bool,
         /// A compiler-known child component, written through `setChildAttr()`.
         child_component: bool,
+        /// Namespace of an `xlink:*` or `xml:*` attribute on an SVG or
+        /// MathML element, written with `setAttributeNS()`.
+        namespace: Option<&'static str>,
     },
     /// Re-applied on every row update (live properties, styles, spreads).
     Statement(String),
@@ -6951,6 +7022,7 @@ impl ListRowBinding {
                 remove_false,
                 initially_present,
                 child_component,
+                namespace,
             } => {
                 let mut lines = list_row_attribute_value_lines(
                     cache,
@@ -6959,23 +7031,22 @@ impl ListRowBinding {
                     *remove_false,
                     *child_component,
                 );
-                let name = escape_js_string(name);
+                let element = format!("{record}.{target}");
+                let set = set_attribute_statement(&element, name, cache, *namespace);
                 lines.push(format!("{record}.{cache} = {cache};"));
                 if *child_component {
                     // Written even when absent: `false` still sets the prop of
                     // a Naos child that never had the attribute, which is how
                     // a boolean prop that defaults to `true` gets `false` (#287).
                     lines.push(format!(
-                        "__naosSetChildAttr({record}.{target}, \"{name}\", {cache});"
+                        "__naosSetChildAttr({element}, \"{}\", {cache});",
+                        escape_js_string(name)
                     ));
                 } else if *initially_present {
-                    lines.push(format!(
-                        "if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"
-                    ));
+                    let remove = remove_attribute_statement(&element, name, *namespace);
+                    lines.push(format!("if ({cache} === null) {remove} else {set}"));
                 } else {
-                    lines.push(format!(
-                        "if ({cache} !== null) {record}.{target}.setAttribute(\"{name}\", {cache});"
-                    ));
+                    lines.push(format!("if ({cache} !== null) {set}"));
                 }
                 lines
             }
@@ -6999,6 +7070,7 @@ impl ListRowBinding {
                 expression,
                 remove_false,
                 child_component,
+                namespace,
                 ..
             } => {
                 let mut lines = list_row_attribute_value_lines(
@@ -7008,12 +7080,17 @@ impl ListRowBinding {
                     *remove_false,
                     *child_component,
                 );
-                let name = escape_js_string(name);
+                let element = format!("{record}.{target}");
                 let write = if *child_component {
-                    format!("  __naosSetChildAttr({record}.{target}, \"{name}\", {cache});")
+                    format!(
+                        "  __naosSetChildAttr({element}, \"{}\", {cache});",
+                        escape_js_string(name)
+                    )
                 } else {
                     format!(
-                        "  if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"
+                        "  if ({cache} === null) {} else {}",
+                        remove_attribute_statement(&element, name, *namespace),
+                        set_attribute_statement(&element, name, cache, *namespace)
                     )
                 };
                 lines.extend([
@@ -7437,11 +7514,76 @@ fn identifier_fragment(name: &str) -> String {
     fragment
 }
 
+const XLINK_NAMESPACE: &str = "http://www.w3.org/1999/xlink";
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
+
+/// The namespace the HTML parser puts `name` in on an SVG or MathML element
+/// ("adjust foreign attributes"). Client-built elements write these with
+/// `setAttributeNS()` so they match prerendered, parsed ones (#508).
+fn foreign_attribute_namespace(name: &str) -> Option<&'static str> {
+    match name {
+        "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show"
+        | "xlink:title" | "xlink:type" => Some(XLINK_NAMESPACE),
+        "xml:lang" | "xml:space" => Some(XML_NAMESPACE),
+        _ => None,
+    }
+}
+
+/// `target.setAttribute(name, value);`, or `setAttributeNS()` with the
+/// qualified name when `namespace` is given. `value` is JavaScript source.
+fn set_attribute_statement(
+    target: &str,
+    name: &str,
+    value: &str,
+    namespace: Option<&str>,
+) -> String {
+    let name = escape_js_string(name);
+    match namespace {
+        Some(namespace) => {
+            format!("{target}.setAttributeNS(\"{namespace}\", \"{name}\", {value});")
+        }
+        None => format!("{target}.setAttribute(\"{name}\", {value});"),
+    }
+}
+
+/// `target.removeAttribute(name);`, or `removeAttributeNS()` with the local
+/// name when `namespace` is given.
+fn remove_attribute_statement(target: &str, name: &str, namespace: Option<&str>) -> String {
+    match namespace {
+        Some(namespace) => {
+            let local_name = name.split_once(':').map_or(name, |(_, local)| local);
+            format!(
+                "{target}.removeAttributeNS(\"{namespace}\", \"{}\");",
+                escape_js_string(local_name)
+            )
+        }
+        None => format!("{target}.removeAttribute(\"{}\");", escape_js_string(name)),
+    }
+}
+
+/// The `setAttr()` call for a bound attribute, or `setAttrNS()` when the
+/// attribute is namespaced. `remove_false` is the optional trailing argument.
+fn set_attr_call(
+    target: &str,
+    name: &str,
+    value: &str,
+    remove_false: &str,
+    namespace: Option<&str>,
+) -> String {
+    match namespace {
+        Some(namespace) => {
+            format!("__naosSetAttrNS({target}, \"{namespace}\", \"{name}\", {value});")
+        }
+        None => format!("__naosSetAttr({target}, \"{name}\", {value}{remove_false});"),
+    }
+}
+
 fn dynamic_attribute_update(
     target: &str,
     target_key: &str,
     name: &str,
     expression: &str,
+    namespace: Option<&str>,
 ) -> String {
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     if name == "disabled" {
@@ -7460,8 +7602,9 @@ fn dynamic_attribute_update(
         );
     }
     format!(
-        "{} __naosSetAttr({target}, \"{name}\", {value_variable});",
-        attribute_value_declaration(&value_variable, name, expression)
+        "{} {}",
+        attribute_value_declaration(&value_variable, name, expression),
+        set_attr_call(target, name, &value_variable, "", namespace)
     )
 }
 
@@ -7486,6 +7629,7 @@ fn diffed_attribute_update(
     target_key: &str,
     name: &str,
     expression: &str,
+    namespace: Option<&str>,
 ) -> Option<String> {
     if matches!(
         name,
@@ -7502,9 +7646,19 @@ fn diffed_attribute_update(
             "",
         )
     };
+    // A namespaced attribute is read by namespace and local name, so an
+    // un-namespaced attribute with the same qualified name doesn't match.
+    let current = match namespace {
+        Some(namespace) => format!(
+            "{target}.getAttributeNS(\"{namespace}\", \"{}\")",
+            name.split_once(':').map_or(name, |(_, local)| local)
+        ),
+        None => format!("{target}.getAttribute(\"{name}\")"),
+    };
     Some(format!(
-        "{} if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});",
-        attribute_value_declaration(&value_variable, name, expression)
+        "{} if ({current} !== ({removed} ? null : String({value_variable}))) {}",
+        attribute_value_declaration(&value_variable, name, expression),
+        set_attr_call(target, name, &value_variable, remove_false, namespace)
     ))
 }
 

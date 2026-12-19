@@ -1,4 +1,4 @@
-import { createNaosEvent, scheduleNaosUpdate } from "./runtime.js"
+import { createNaosEvent, type EventInitOptions, scheduleNaosUpdate } from "./runtime.js"
 
 export { createTemplate } from "./template.js"
 
@@ -937,11 +937,19 @@ export function computedAccessor<Value>(
   }
 }
 
-/** Creates a compiler-declared Custom Event emitter. */
-export function emitter<Detail>(kernel: Kernel, name: string): { emit(detail: Detail): void } {
+/**
+ * Creates a compiler-declared Custom Event emitter. `options` holds the static
+ * dispatch flags the compiler read from `event(name, options)`.
+ */
+export function emitter<Detail>(
+  kernel: Kernel,
+  name: string,
+  options?: Readonly<EventInitOptions>,
+): { readonly eventName: string; emit(detail: Detail): void } {
   return {
+    eventName: name,
     emit(detail) {
-      kernel.element.dispatchEvent(createNaosEvent(name, detail))
+      kernel.element.dispatchEvent(createNaosEvent(name, detail, options))
     },
   }
 }
@@ -1081,6 +1089,19 @@ export function setAttr(element: Element, name: string, value: unknown, removeFa
     return
   }
   element.setAttribute(name, String(value))
+}
+
+/**
+ * `setAttr()` for an attribute in `namespace`, such as `xlink:href` on an SVG
+ * element. `name` is the qualified name. Kept apart from `setAttr()` so
+ * components without namespaced attributes don't ship it.
+ */
+export function setAttrNS(element: Element, namespace: string, name: string, value: unknown): void {
+  if (value == null || value === false) {
+    element.removeAttributeNS(namespace, name.slice(name.indexOf(":") + 1))
+  } else {
+    element.setAttributeNS(namespace, name, String(value))
+  }
 }
 
 /** Joins JSX class values while preserving the authoring `clx()` semantics. */

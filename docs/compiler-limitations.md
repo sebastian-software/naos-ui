@@ -394,7 +394,8 @@ Currently unsupported:
   wrap per-instance values in `state()` so generated callbacks can access them.
 * Factory render functions such as `return () => <button />`.
 * Callback expression bodies such as `() => <button />`.
-* Event option code generation from `event(name, options)`.
+* Non-literal `event(name, options)` options; the flags must be boolean
+  literals in an object literal.
 * `closed` declarative shadow roots and `shadowrootserializable`.
 * A core Declarative Shadow DOM polyfill.
 
