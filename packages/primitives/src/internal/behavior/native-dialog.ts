@@ -19,6 +19,16 @@ export function showNativeDialog(dialog: HTMLDialogElement | null, modal: boolea
 
 const reopening = new WeakSet<HTMLDialogElement>()
 
+/** Opens or closes `dialog` to match `open`; does nothing when it already does. */
+export function setNativeDialogOpen(
+  dialog: HTMLDialogElement | null,
+  open: boolean,
+  modal: boolean,
+) {
+  if (open) showNativeDialog(dialog, modal)
+  else if (dialog?.open) dialog.close()
+}
+
 /**
  * Whether a `beforetoggle` event belongs to a re-open after a reconnect. The
  * dialog stays open from the user's point of view, so it isn't a state change.
@@ -29,31 +39,55 @@ export function isReopeningNativeDialog(dialog: HTMLDialogElement | null) {
 
 const SCROLL_LOCK = "data-naos-scroll-lock"
 let scrollLockSheet: CSSStyleSheet | undefined
+/** Hosts of the modal Naos dialogs that are open right now. */
+const scrollLockHosts = new Set<Element>()
 
 /**
  * A modal dialog doesn't stop the page behind it from scrolling, and the
- * dialog's shadow styles can't reach the document root. So the host carries an
- * attribute and one document-level rule hides the root overflow while any modal
- * Naos dialog is open. The scrollbar gutter is kept only when the page actually
+ * dialog's shadow styles can't reach the document root. A document `:has()`
+ * rule can't see into shadow roots either (#300), so the root element carries
+ * the attribute itself while any modal Naos dialog is open (counted per host),
+ * and one document-level rule hides its overflow. The host keeps the attribute
+ * too, for styling. The scrollbar gutter is kept only when the page actually
  * had a scrollbar, so the layout doesn't shift either way.
  */
 export function syncNativeDialogScrollLock(host: Element, dialog: HTMLDialogElement | null) {
   const locked = !!dialog?.isConnected && dialog.open && dialog.matches(":modal")
   if (!locked) {
-    host.removeAttribute(SCROLL_LOCK)
+    releaseNativeDialogScrollLock(host)
     return
   }
-  if (host.hasAttribute(SCROLL_LOCK)) return
+  lockNativeDialogScroll(host)
+}
+
+/**
+ * Takes the scroll lock for `host` before its modal dialog shows: `toggle`,
+ * which runs the sync above, only fires a task after the dialog is visible.
+ * The next sync drops the lock again if the dialog didn't open as a modal.
+ */
+export function lockNativeDialogScroll(host: Element) {
+  if (scrollLockHosts.has(host)) return
   if (!scrollLockSheet) {
     scrollLockSheet = new CSSStyleSheet()
     scrollLockSheet.replaceSync(
-      `:root:has([${SCROLL_LOCK}]) { overflow: hidden; }\n` +
-        `:root:has([${SCROLL_LOCK}="gutter"]) { scrollbar-gutter: stable; }`,
+      `:root[${SCROLL_LOCK}] { overflow: hidden; }\n` +
+        `:root[${SCROLL_LOCK}="gutter"] { scrollbar-gutter: stable; }`,
     )
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, scrollLockSheet]
   }
   const root = document.documentElement
-  host.setAttribute(SCROLL_LOCK, root.scrollHeight > root.clientHeight ? "gutter" : "")
+  if (scrollLockHosts.size === 0) {
+    root.setAttribute(SCROLL_LOCK, root.scrollHeight > root.clientHeight ? "gutter" : "")
+  }
+  scrollLockHosts.add(host)
+  host.setAttribute(SCROLL_LOCK, root.getAttribute(SCROLL_LOCK) ?? "")
+}
+
+/** Drops the scroll lock `host` holds; the page scrolls again once none is left. */
+export function releaseNativeDialogScrollLock(host: Element) {
+  host.removeAttribute(SCROLL_LOCK)
+  if (!scrollLockHosts.delete(host)) return
+  if (scrollLockHosts.size === 0) document.documentElement.removeAttribute(SCROLL_LOCK)
 }
 
 /** The focused element, following open shadow roots down to the innermost one. */

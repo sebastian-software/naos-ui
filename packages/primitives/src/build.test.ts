@@ -287,7 +287,8 @@ describe("@naos-ui/primitives build output", () => {
   it("ships element declarations with typed props, events, and tag names", () => {
     const toggle = readFileSync(join(distRoot, "toggle.d.mts"), "utf8")
 
-    expect(toggle).toContain("export declare class NaosToggleElement extends HTMLElement {")
+    expect(toggle).toContain("declare class NaosToggleElement extends HTMLElement {")
+    expect(toggle).toContain("export type { NaosToggleElement };")
     expect(toggle).toContain("pressed: boolean;")
     expect(toggle).toContain("label: string;")
     expect(toggle).toContain('"naos-change": CustomEvent<{ pressed: boolean }>;')

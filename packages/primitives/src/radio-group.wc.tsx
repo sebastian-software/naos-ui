@@ -12,6 +12,7 @@ import {
 } from "@naos-ui/core"
 import { createNaosRadioGroupContextController } from "./internal/ui-sdk/radio-group.js"
 import type { NaosRadioGroupContextController } from "./internal/ui-sdk/radio-group.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { primitiveId } from "./internal/ui-sdk/id.js"
 import css from "./radio-group.wc.css?inline"
 
@@ -39,6 +40,9 @@ export function NaosRadioGroup({
   const radioService = state<ReturnType<typeof radioGroup> | null>(null)
   const radioApi = computed(() => radioService()?.api)
   const changed = event<{ value: string }>("naos-change")
+  // Set while `.value` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
   const form = formControl({
     value: () => selected() || null,
     reset: () => {
@@ -52,13 +56,34 @@ export function NaosRadioGroup({
   void name
 
   onConnected(() => {
+    // `.value` follows the checked radio and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => selected(),
+      set(next) {
+        const nextValue = next == null ? "" : String(next)
+        if (nextValue === selected()) {
+          // A listener may write the value it was just told about, then submit.
+          host().flushSync()
+          return
+        }
+        selected.set(nextValue)
+        scripted.set(true)
+        try {
+          radioApi()?.setValue(nextValue || null)
+        } finally {
+          scripted.set(false)
+        }
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
+      },
+    })
     radioService.set(
       radioGroup({
         id: primitiveId("radio-group"),
         name,
         onValueChange(nextValue) {
           selected.set(nextValue ?? "")
-          changed.emit({ value: nextValue ?? "" })
+          if (!scripted()) changed.emit({ value: nextValue ?? "" })
         },
         defaultValue: selected(),
       }),

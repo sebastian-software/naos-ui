@@ -1,4 +1,5 @@
 import { tabs } from "@ui-sdk/core/tabs"
+import { primitiveId } from "../ui-sdk/id.js"
 
 export type NaosTabsController = ReturnType<typeof tabs>
 
@@ -39,18 +40,18 @@ export function syncNaosTabsItems({
 }: SyncNaosTabsItemsOptions) {
   const cleanups: VoidFunction[] = []
   const items = tabItemsFor(host)
-  const panels = tabPanelsFor(host)
+  const panels = tabPanelsFor(host).filter((panel) => panel.closest("naos-tabs") === host)
 
+  linkTabsAndPanels(host, items, panels)
   for (const item of items) {
     cleanups.push(syncTabItem({ api, item, items, onRequestUpdate, orientation }))
   }
-  for (const panel of panels) {
-    if (panel.closest("naos-tabs") === host) syncTabPanel({ api, panel })
-  }
+  for (const panel of panels) syncTabPanel({ api, panel })
 
   const observer = new MutationObserver(() => onRequestUpdate())
   observer.observe(host, {
-    attributeFilter: ["disabled", "value"],
+    // `id` too: an author id set later must update the IDREFs (#303).
+    attributeFilter: ["disabled", "id", "value"],
     attributes: true,
     childList: true,
     subtree: true,
@@ -124,7 +125,7 @@ function syncTabPanel({
   api: NaosTabsController["api"]
   panel: NaosTabPanelElement
 }) {
-  const value = panel.value ?? panel.getAttribute("value") ?? ""
+  const value = panelValue(panel)
   if (!value) return
   const isSelected = api.getValue() === value
 
@@ -133,6 +134,62 @@ function syncTabPanel({
   setStringAttribute(panel, "data-state", isSelected ? "selected" : "unselected")
   setStringAttribute(panel, "data-value", value)
   setStringAttribute(panel, "hidden", isSelected ? null : "")
+}
+
+/**
+ * Tabs and panels are light-DOM siblings, so plain IDREFs connect them: each
+ * tab controls the panel with its value, and that panel is labelled by the tab
+ * (#303). Author ids are kept; the generated ones are unique per page.
+ */
+function linkTabsAndPanels(host: HTMLElement, items: TabItem[], panels: NaosTabPanelElement[]) {
+  const panelsByValue = new Map<string, NaosTabPanelElement>()
+  for (const panel of panels) {
+    const value = panelValue(panel)
+    if (value && !panelsByValue.has(value)) panelsByValue.set(value, panel)
+  }
+  const tabsByValue = new Map<string, NaosTabElement>()
+  for (const { element, value } of items) {
+    if (!tabsByValue.has(value)) tabsByValue.set(value, element)
+  }
+  for (const { element, value } of items) {
+    const panel = panelsByValue.get(value)
+    if (!element.id) element.id = uniqueId(element, "tab")
+    if (panel && !panel.id) panel.id = uniqueId(panel, "tab-panel")
+    setStringAttribute(element, "aria-controls", panel?.id ?? null)
+  }
+  for (const [value, panel] of panelsByValue) {
+    setStringAttribute(panel, "aria-labelledby", tabsByValue.get(value)?.id ?? null)
+  }
+  // A tab or panel without a value is no longer linked: drop links that still
+  // point at this tabs' own panels or tabs.
+  const linked = new Set<Element>(items.map((item) => item.element))
+  const panelIds = new Set(panels.map((panel) => panel.id).filter(Boolean))
+  const ownTabs = Array.from(host.querySelectorAll<HTMLElement>(tabSelector)).filter(
+    (tab) => tab.closest("naos-tabs") === host,
+  )
+  // Valueless tabs count too: a panel may still name one that just lost its value.
+  const tabIds = new Set(ownTabs.map((tab) => tab.id).filter(Boolean))
+  for (const tab of ownTabs) {
+    if (linked.has(tab)) continue
+    if (panelIds.has(tab.getAttribute("aria-controls") ?? "")) tab.removeAttribute("aria-controls")
+  }
+  for (const panel of panels) {
+    if (panelsByValue.get(panelValue(panel)) === panel) continue
+    if (tabIds.has(panel.getAttribute("aria-labelledby") ?? ""))
+      panel.removeAttribute("aria-labelledby")
+  }
+}
+
+/** A generated id that no element in `element`'s tree already uses. */
+function uniqueId(element: HTMLElement, name: string) {
+  const scope = element.getRootNode() as Document | ShadowRoot
+  let id = primitiveId(name)
+  while (scope.getElementById?.(id)) id = primitiveId(name)
+  return id
+}
+
+function panelValue(panel: NaosTabPanelElement) {
+  return panel.value ?? panel.getAttribute("value") ?? ""
 }
 
 function tabItemsFor(host: HTMLElement): TabItem[] {

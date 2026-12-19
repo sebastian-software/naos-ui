@@ -4,6 +4,8 @@ import {
   shouldCloseDisclosureForKey,
   shouldIgnoreOutsidePointer,
 } from "./internal/behavior/disclosure.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { shouldRestoreFocusAfterOutsidePress } from "./internal/behavior/overlay.js"
 import css from "./dropdown.wc.css?inline"
 
 export type NaosDropdownProps = {
@@ -23,6 +25,11 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
   // an effect it would re-run and add another listener on every change (#441).
   onConnected(() => {
     const { element, signal } = host()
+    // `.open` follows the panel and opens or closes it on later writes (#301).
+    installLiveProperty(element, "open", {
+      get: () => expanded(),
+      set: (next) => expanded.set(Boolean(next)),
+    })
     // A document listener can't see the dropdown in the composed path when it
     // sits inside a closed shadow root, so mark presses that pass through it.
     let insidePress: Event | null = null
@@ -40,12 +47,13 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
         if (event === insidePress || shouldIgnoreOutsidePointer(element, event)) return
         expanded.set(false)
         changed.emit({ open: expanded() })
-        const focusTrigger = () => {
+        // Wait for the press to move focus, then take it back only when
+        // nothing else took it: a field the user clicked keeps it (#298).
+        setTimeout(() => {
+          if (expanded() || !shouldRestoreFocusAfterOutsidePress(element)) return
           const trigger = element.shadowRoot?.querySelector("[part~='trigger']")
           if (trigger instanceof HTMLElement) trigger.focus()
-        }
-        focusTrigger()
-        setTimeout(focusTrigger, 0)
+        }, 0)
       },
       { signal },
     )

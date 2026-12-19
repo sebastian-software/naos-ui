@@ -44,5 +44,23 @@ and `renderDeclarativeShadowDom(...)` from `@naos-ui/compiler` are the
 stable, supported integration points — pure functions this plugin itself is
 built on.
 
-The factory options also accept `domBackend: "imperative" | "template" |
-"auto"`; `imperative` is the default.
+## Options
+
+- `domBackend: "imperative" | "template" | "auto"`; `imperative` is the
+  default.
+- `dev`: build components in development mode, where a hydration mismatch
+  throws instead of falling back to a client render and `inspect()` logs.
+  It defaults to the bundler's mode: webpack and Rspack `mode` (production
+  when unset), esbuild's `process.env.NODE_ENV` define or, like esbuild
+  itself, production only when all minification is on, and otherwise
+  `process.env.NODE_ENV !== "production"`. It's read per build, so one
+  plugin instance can serve several builds. Under `naosPlugin.vite()` the
+  generated code reads `import.meta.env.DEV` unless `dev` is set.
+- `dts: true` writes a `<component>.wc.tsx.d.ts` declaration next to each
+  component, with the element class, its typed properties and events, and
+  its `HTMLElementTagNameMap` entry.
+- `include` / `exclude`: regular expressions for the component files.
+
+`?inline` CSS imports with a package specifier or an alias
+(`some-pkg/theme.css?inline`, `@/theme.css?inline`) go through the bundler's
+resolver, so they resolve like any other import.

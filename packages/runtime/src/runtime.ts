@@ -5,7 +5,11 @@
  * Application code should normally not need either entry point directly.
  */
 
-export { configureTemplateHtmlPolicy, type TemplateHtmlPolicy } from "./template.js"
+export {
+  configureTemplateHtmlPolicy,
+  type TemplateHtmlPolicy,
+  verifyTemplateHtml,
+} from "./template.js"
 
 export type EventInitOptions = {
   bubbles?: boolean

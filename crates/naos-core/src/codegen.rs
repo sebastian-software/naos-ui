@@ -421,10 +421,12 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "let __naosTemplate;").map_err(format_error)?;
         writeln!(code, "function __naosGetTemplate() {{").map_err(format_error)?;
         writeln!(code, "  if (__naosTemplate) return __naosTemplate;").map_err(format_error)?;
+        // A tagged literal without substitutions: the runtime rejects plain
+        // strings, so only compiler-written HTML reaches the template parser.
         writeln!(
             code,
-            "  const template = __naosCreateTemplate(\"{}\");",
-            escape_js_string(&plan.html)
+            "  const template = __naosCreateTemplate`{}`;",
+            escape_js_template_literal(&plan.html)
         )
         .map_err(format_error)?;
         writeln!(code, "  __naosTemplate = template;").map_err(format_error)?;
@@ -7280,6 +7282,16 @@ fn escape_js_string(value: &str) -> String {
     value
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+}
+
+/// Escapes `value` for a one-line template literal whose cooked string equals it.
+fn escape_js_template_literal(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace("${", "\\${")
         .replace('\n', "\\n")
         .replace('\r', "\\r")
 }
