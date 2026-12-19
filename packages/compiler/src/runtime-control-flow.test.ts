@@ -85,6 +85,41 @@ export function Chart() {
 }
 `
 
+const selectionSource = `
+import { For, Show, state } from "@naos-ui/core"
+
+type Row = { id: number; user: { name: string } | null }
+
+export function Selection() {
+  const owner = state<{ on: string; items: { id: number }[] } | null>({ on: "on", items: [{ id: 1 }] })
+  const selected = state(0)
+  const isSelected = (id: number) => selected() === id
+  const rows = state<Row[]>([{ id: 1, user: null }])
+  const refs: string[] = []
+  return (
+    <div>
+      <button class="hide" onClick={() => owner.set(null)}>hide</button>
+      <button class="select" onClick={() => selected.set(1)}>select</button>
+      <button class="name" onClick={() => rows.set([{ id: 1, user: { name: "n" } }])}>name</button>
+      <Show when={owner()}>
+        <ul>
+          <For each={owner().items}>{(item) => (
+            <li key={item.id} class={isSelected(item.id) ? owner().on : ""}>{item.id}</li>
+          )}</For>
+        </ul>
+      </Show>
+      <ol>
+        <For each={rows()}>{(row) => (
+          <li key={row.id}>
+            <Show when={row.user}><span ref={(element) => { element.dataset.ref = row.user.name }}>x</span></Show>
+          </li>
+        )}</For>
+      </ol>
+    </div>
+  )
+}
+`
+
 let directory = ""
 const tags: Record<string, string> = {}
 
@@ -111,7 +146,8 @@ beforeAll(async () => {
   compile("guard", guardSource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
-  for (const name of ["guard", "rows", "chart"]) {
+  compile("selection", selectionSource)
+  for (const name of ["guard", "rows", "chart", "selection"]) {
     await import(/* @vite-ignore */ fileUrl(join(directory, `${name}.gen.js`)))
   }
 })
@@ -130,6 +166,10 @@ async function mount(name: string) {
   const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message)
   window.addEventListener("error", onError)
   const element = document.createElement(tags[name]!)
+  // Update errors are reported through `naos-error` and `reportError()`.
+  element.addEventListener("naos-error", (event) =>
+    errors.push((event as CustomEvent<{ error: unknown }>).detail?.error ?? event),
+  )
   document.body.append(element)
   await tick()
   const root = element.shadowRoot!
@@ -164,6 +204,23 @@ describe("Show and Switch branches", () => {
     await view.click(".logout")
     expect(view.errors).toEqual([])
     expect(visibleText(view.root.querySelector("p")!)).toBe("anon")
+    view.done()
+  })
+})
+
+describe("bindings behind a hidden branch outside #update", () => {
+  it("skip keyed row bindings and row refs while their branch is inactive", async () => {
+    const view = await mount("selection")
+    expect(view.errors).toEqual([])
+    expect(view.root.querySelector("[data-ref]")).toBeNull()
+
+    await view.click(".hide")
+    await view.click(".select")
+    expect(view.errors).toEqual([])
+
+    await view.click(".name")
+    expect(view.errors).toEqual([])
+    expect(view.root.querySelector<HTMLElement>("[data-ref]")!.dataset.ref).toBe("n")
     view.done()
   })
 })

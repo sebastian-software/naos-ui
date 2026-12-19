@@ -2822,6 +2822,15 @@ impl<'a> CodeGenerator<'a> {
                     .unwrap_or("undefined")
             ));
         }
+        // A keyed binding runs outside `#update`, so it checks the branches
+        // around the list itself: a hidden list keeps its rows registered.
+        let outer_guard = (!self.branch_guards.is_empty()).then(|| {
+            self.branch_guards
+                .iter()
+                .map(|(guard, _)| guard.as_str())
+                .collect::<Vec<_>>()
+                .join(" && ")
+        });
         for binding in &row_template.bindings {
             let Some(keyed) = &binding.keyed else {
                 continue;
@@ -2830,6 +2839,9 @@ impl<'a> CodeGenerator<'a> {
                 "  {record_variable}.{} = () => {{",
                 keyed.function_property
             ));
+            if let Some(guard) = &outer_guard {
+                method.push(format!("    if (!({guard})) return;"));
+            }
             if let Some(line) = &bindings_line {
                 method.push(format!("    {line}"));
             }
@@ -3222,7 +3234,8 @@ impl<'a> CodeGenerator<'a> {
                 for binding in &row_template.refs {
                     virtual_update_lines.push(format!(
                         "    {record_variable}.{}({});",
-                        binding.property, binding.expression
+                        binding.property,
+                        binding.argument()
                     ));
                 }
                 virtual_update_lines.push("  }".to_owned());
@@ -3537,7 +3550,8 @@ impl<'a> CodeGenerator<'a> {
             for binding in &row_template.refs {
                 update_lines.push(format!(
                     "  {record_variable}.{}({});",
-                    binding.property, binding.expression
+                    binding.property,
+                    binding.argument()
                 ));
             }
             update_lines.push("}".to_owned());
@@ -4208,6 +4222,7 @@ impl<'a> CodeGenerator<'a> {
             build.refs.push(RowRefBinding {
                 property,
                 expression: expression.clone(),
+                guard: build.guard(),
             });
             return Ok(());
         }
@@ -6674,6 +6689,18 @@ struct ListRowNode {
 struct RowRefBinding {
     property: String,
     expression: String,
+    /// The enclosing row branch condition; while it is false the ref is
+    /// released instead of evaluated.
+    guard: Option<String>,
+}
+
+impl RowRefBinding {
+    fn argument(&self) -> String {
+        match &self.guard {
+            Some(guard) => format!("({guard}) ? ({}) : null", self.expression),
+            None => self.expression.clone(),
+        }
+    }
 }
 
 struct ListRowListener {

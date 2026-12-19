@@ -420,3 +420,61 @@ fn row_show_conditions_with_keyed_selectors_should_patch_the_list() {
     // written once its branch becomes active.
     assert!(update.contains("__naosDirty_selected"), "{update}");
 }
+
+#[test]
+fn keyed_row_bindings_should_check_the_branches_around_their_list() {
+    let source = r#"
+        import { For, Show, state } from "@naos-ui/core";
+        export function Doc() {
+          const user = state<{ on: string; items: { id: number }[] } | null>(null);
+          const selected = state(0);
+          const isSelected = (id: number) => selected() === id;
+          return (
+            <div>
+              <Show when={user()}>
+                <ul>
+                  <For each={user().items}>{(item) => (
+                    <li key={item.id} class={isSelected(item.id) ? user().on : ""}>{item.id}</li>
+                  )}</For>
+                </ul>
+              </Show>
+            </div>
+          );
+        }
+    "#;
+    let code = transform(source);
+    let binding = code
+        .find("Binding0 = () => {")
+        .unwrap_or_else(|| panic!("{code}"));
+    let guard = code[binding..]
+        .find("if (!(this.#node1Active)) return;")
+        .unwrap_or_else(|| panic!("{code}"));
+    let read = code[binding..]
+        .find("user().on")
+        .unwrap_or_else(|| panic!("{code}"));
+    assert!(guard < read, "{code}");
+}
+
+#[test]
+fn row_refs_inside_a_branch_should_be_released_while_it_is_inactive() {
+    let source = r#"
+        import { For, Show, state } from "@naos-ui/core";
+        export function Doc() {
+          const rows = state([{ id: 1, user: null as { bind: (element: Element) => void } | null }]);
+          return (
+            <ul>
+              <For each={rows()}>{(row) => (
+                <li key={row.id}>
+                  <Show when={row.user}><span ref={row.user.bind}>x</span></Show>
+                </li>
+              )}</For>
+            </ul>
+          );
+        }
+    "#;
+    let code = transform(source);
+    assert!(
+        code.contains("Ref((node1Record.for1Node1Active) ? (row.user.bind) : null);"),
+        "{code}"
+    );
+}
