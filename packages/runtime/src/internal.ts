@@ -1081,16 +1081,42 @@ function customElementMember(
  */
 /**
  * The kernel spec's defaults are shared by every instance, while each instance
- * starts with its own `[]` or `{}`. Copy array and plain-object defaults so
- * restoring one never shares it with another instance.
+ * evaluates its own default expression. Deep-copy arrays, plain objects
+ * (keeping a null prototype), Maps, Sets and Dates so restoring a default never
+ * shares mutable state with another instance or with the spec itself. Other
+ * values (functions, class instances) are kept as they are.
  */
-function freshDefault(value: unknown): unknown {
-  if (Array.isArray(value)) return [...(value as unknown[])]
-  if (value !== null && typeof value === "object") {
-    const prototype = Object.getPrototypeOf(value) as unknown
-    if (prototype === Object.prototype || prototype === null) return { ...value }
+function freshDefault(value: unknown, seen = new Map<object, unknown>()): unknown {
+  if (value === null || typeof value !== "object") return value
+  const copied = seen.get(value)
+  if (copied !== undefined) return copied
+  if (Array.isArray(value)) {
+    const copy: unknown[] = []
+    seen.set(value, copy)
+    for (const item of value) copy.push(freshDefault(item, seen))
+    return copy
   }
-  return value
+  if (value instanceof Date) return new Date(value.getTime())
+  if (value instanceof Map) {
+    const copy = new Map()
+    seen.set(value, copy)
+    for (const [key, item] of value) copy.set(key, freshDefault(item, seen))
+    return copy
+  }
+  if (value instanceof Set) {
+    const copy = new Set()
+    seen.set(value, copy)
+    for (const item of value) copy.add(freshDefault(item, seen))
+    return copy
+  }
+  const prototype = Object.getPrototypeOf(value) as object | null
+  if (prototype !== Object.prototype && prototype !== null) return value
+  const copy = Object.create(prototype) as Record<string, unknown>
+  seen.set(value, copy)
+  for (const key of Object.keys(value)) {
+    copy[key] = freshDefault((value as Record<string, unknown>)[key], seen)
+  }
+  return copy
 }
 
 function writeCustomElementProperty(target: StyleTarget, name: string, value: unknown): void {

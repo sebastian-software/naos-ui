@@ -1624,6 +1624,40 @@ describe("shared runtime kernel", () => {
     vi.unstubAllGlobals()
   })
 
+  it("restores a deep copy of a rich default when a spread key is removed", () => {
+    const defaults = {
+      filter: { tags: [] as string[], since: new Date(0), seen: new Set<string>() },
+      columns: [{ id: "name", visible: true }],
+    }
+    const make = () => {
+      const element = new FakeElement() as FakeElement & Record<string, unknown>
+      element.filter = undefined
+      element.columns = undefined
+      ;(element as unknown as { [K]: unknown })[K] = { spec: { defaults } }
+      const cache = {
+        names: new Set<string>(),
+        listeners: new Map<string, EventListener>(),
+        raw: false,
+        styles: new Set<string>(),
+      }
+      applySpreadAttributes(element as unknown as HTMLElement, cache, { filter: {}, columns: [] })
+      applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+      return element as unknown as typeof defaults
+    }
+    const first = make()
+    const second = make()
+    expect(first.filter).toEqual(defaults.filter)
+    first.filter.tags.push("x")
+    first.filter.seen.add("x")
+    first.filter.since.setTime(5)
+    first.columns[0]!.visible = false
+    expect(second.filter.tags).toEqual([])
+    expect(second.filter.seen.size).toBe(0)
+    expect(second.filter.since.getTime()).toBe(0)
+    expect(second.columns[0]!.visible).toBe(true)
+    expect(defaults.filter.tags).toEqual([])
+    expect(defaults.columns[0]!.visible).toBe(true)
+  })
   it("centralizes class, dynamic style, and spread-attribute updates", () => {
     expect(clx("card", ["active", { hidden: false, selected: true }, [0, 2]])).toBe(
       "card active selected 2",
