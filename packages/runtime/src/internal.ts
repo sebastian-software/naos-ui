@@ -1320,7 +1320,13 @@ function applySpreadValue(
   }
 
   const attributeName = attributeNameFromSpreadKey(name)
-  if (value == null || (value === false && !attributeName.startsWith("aria-"))) {
+  const keywords =
+    typeof value === "boolean"
+      ? enumeratedBooleanKeywords.get(attributeName.toLowerCase())
+      : undefined
+  if (keywords) {
+    target.setAttribute(attributeName, value ? keywords[0] : keywords[1])
+  } else if (value == null || (value === false && !attributeName.startsWith("aria-"))) {
     target.removeAttribute(attributeName)
   } else {
     const attributeValue = attributeName.startsWith("aria-")
@@ -1376,6 +1382,22 @@ function setStyleProperty(target: StyleTarget, property: string, value: string |
   }
   ;(target.style as unknown as Record<string, string>)[property] = value ?? ""
 }
+
+// Enumerated attributes where `false` is a value, not an absent boolean:
+// removing the attribute would restore the element's default (spellchecking,
+// dragging links). Keep in sync with the compiler's
+// `enumerated_boolean_keywords()`.
+const enumeratedBooleanKeywords: ReadonlyMap<string, readonly [string, string]> = new Map<
+  string,
+  readonly [string, string]
+>([
+  ["spellcheck", ["true", "false"]],
+  ["draggable", ["true", "false"]],
+  ["contenteditable", ["true", "false"]],
+  ["writingsuggestions", ["true", "false"]],
+  ["translate", ["yes", "no"]],
+  ["autocorrect", ["on", "off"]],
+])
 
 function attributeNameFromSpreadKey(name: string): string {
   if (name === "className") return "class"

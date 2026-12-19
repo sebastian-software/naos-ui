@@ -41,6 +41,11 @@ The following generated behavior is user-facing for v0.1:
 - `part`, `slot`, `data-*`, `aria-*`, and common DOM attributes are emitted as
   platform attributes;
 - dynamic `aria-*` values preserve `false` as `"false"`;
+- dynamic enumerated attributes write their keyword for a boolean instead of
+  removing the attribute: `spellcheck`, `draggable`, `contenteditable` and
+  `writingsuggestions` get `"true"`/`"false"`, `translate` gets `"yes"`/`"no"`
+  and `autocorrect` gets `"on"`/`"off"` (native elements, including spreads
+  and Declarative Shadow DOM output);
 - `event()` dispatches native `CustomEvent` instances with Naos's v0.1
   defaults: bubbling, composed, and not cancelable;
 - keyed list updates move preserved rows with `Element.moveBefore()` where the
