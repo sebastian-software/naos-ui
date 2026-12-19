@@ -60,8 +60,9 @@ mod tests {
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
-        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
-        DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+        DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH,
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
     };
 
     fn test_package() -> PackageContext {
@@ -381,6 +382,10 @@ mod tests {
                 "NAOS_UNSUPPORTED_LIST_RENDERER",
             ),
             (
+                DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+                "NAOS_UNSUPPORTED_SETUP_STATEMENT",
+            ),
+            (
                 DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
                 "NAOS_UNSUPPORTED_SHOW_FALLBACK",
             ),
@@ -502,11 +507,11 @@ mod tests {
             (
                 "missing-template.wc.tsx",
                 r#"
-                    import { state } from "@naos-ui/core";
+                    import { effect, state } from "@naos-ui/core";
 
                     export function MissingTemplate() {
                       const count = state(0);
-                      count.set(1);
+                      effect(() => count.set(1));
                     }
                 "#,
                 DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
@@ -1269,13 +1274,14 @@ mod tests {
     #[test]
     fn analyze_component_module_should_ignore_removed_api_names_in_comments_and_strings() {
         let source = r#"
-            import { state } from "@naos-ui/core";
+            import { effect, state } from "@naos-ui/core";
 
-            export function Counter() {
+            export function Counter({ message = "component() signal() useHost() prop.value() export const options" }) {
               const count = state(0);
-              const message = "component() signal() useHost() prop.value() export const options";
-              const myprop = { value: () => "safe" };
-              myprop.value();
+              effect(() => {
+                const myprop = { value: () => "safe" };
+                myprop.value();
+              });
               // component(); signal(); useHost(); prop.value(); export const options = { styles: [] };
               return <button title={message}>{count()}</button>;
             }
@@ -2375,11 +2381,9 @@ mod tests {
     fn transform_component_module_should_lower_event_handlers_and_options_from_ast() {
         let source = r#"
             import { on } from "@naos-ui/core";
+            import { handleInput } from "./handlers";
 
             export function EventOptions() {
-              const handleInput = async (event, signal) => {
-                if (!signal.aborted) event.preventDefault();
-              };
               return (
                 <section>
                   <button onClick={(event) => event.preventDefault()}>Bare</button>
@@ -4580,13 +4584,13 @@ import { For, event, state } from "@naos-ui/core"
 export function PagedList() {
   const rows = state<Array<{ id: number; title: string }>>([])
   const rangeChanged = event<{ start: number; end: number; count: number }>("range-change")
-  const onRangeChange = (range: { start: number; end: number; count: number }) => {
-    rangeChanged.emit(range)
-  }
 
   return (
     <ul role="list">
-      <For each={rows()} virtual={{ size: 36, scroller: "self", onRangeChange }}>
+      <For
+        each={rows()}
+        virtual={{ size: 36, scroller: "self", onRangeChange: (range) => rangeChanged.emit(range) }}
+      >
         {(row) => <li key={row.id}>{row.title}</li>}
       </For>
     </ul>
@@ -4603,7 +4607,10 @@ export function PagedList() {
         assert_contains(&result.code, "RangeEnd = -1;");
         assert_contains(&result.code, "RangeCount = -1;");
         assert_contains(&result.code, "range: () => ({ start: this.#");
-        assert_contains(&result.code, "OnRangeChange = (onRangeChange);");
+        assert_contains(
+            &result.code,
+            "OnRangeChange = ((range) => rangeChanged.emit(range));",
+        );
         assert_contains(&result.code, "queueMicrotask(() => {");
         assert_contains(&result.code, "OnRangeChange({ start:");
     }
@@ -4745,12 +4752,10 @@ export function BadMaxSize() {
         // `as` casts used to get `(event)` appended as raw text.
         let source = r#"
             import { state } from "@naos-ui/core";
+            import { actions, cancel, save } from "./actions";
 
             export function Handlers({ onPick }: { onPick?: (event: Event) => void } = {}) {
               const busy = state(false);
-              const cancel = (event: Event) => {};
-              const save = (event: Event) => {};
-              const actions = { save };
               return (
                 <div>
                   <button class="ternary" onClick={busy() ? cancel : save}>Go</button>
@@ -4799,12 +4804,11 @@ export function BadMaxSize() {
         // Regression for #309 on the keyed-list listener path.
         let source = r#"
             import { For, state } from "@naos-ui/core";
+            import { cancel, save } from "./actions";
 
             export function Rows() {
               const rows = state([{ id: 1 }]);
               const busy = state(false);
-              const cancel = (event: Event) => {};
-              const save = (event: Event) => {};
               return (
                 <ul>
                   <For each={rows()}>

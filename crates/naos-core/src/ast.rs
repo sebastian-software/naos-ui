@@ -14,9 +14,10 @@ use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
     DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
     DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER, DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER,
-    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
-    DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS, DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
-    DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LISTS,
+    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+    DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX, DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+    DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_EVENT_HANDLER,
+    DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SETUP_STATEMENT,
     removed_authoring_api_with_span, unsupported, unsupported_with_code,
     unsupported_with_code_and_span,
 };
@@ -45,7 +46,7 @@ impl SourceSpan {
         }
     }
 
-    const fn to_diagnostic(self) -> DiagnosticSpan {
+    pub(crate) const fn to_diagnostic(self) -> DiagnosticSpan {
         DiagnosticSpan {
             start: self.start,
             end: self.end,
@@ -71,6 +72,7 @@ pub(crate) struct AstComponentSemantics {
 #[derive(Debug, Clone)]
 pub(crate) struct AstFunctionComponent {
     pub(crate) name: String,
+    pub(crate) name_span: SourceSpan,
     pub(crate) params: SourceSpan,
     pub(crate) semantics: AstComponentSemantics,
 }
@@ -395,6 +397,7 @@ fn push_function_component(
 
     facts.function_components.push(AstFunctionComponent {
         name: name.to_owned(),
+        name_span: SourceSpan::from_oxc(identifier.span),
         params: SourceSpan::from_oxc(function.params.span),
         semantics: analyze_component_body(source, body)?,
     });
@@ -410,106 +413,217 @@ fn analyze_component_body(
         ..AstComponentSemantics::default()
     };
 
+    let mut ref_variables = Vec::new();
     for statement in &body.statements {
-        capture_body_statement(source, statement, &mut semantics)?;
+        capture_body_statement(source, statement, &mut semantics, &mut ref_variables)?;
+    }
+    if !ref_variables.is_empty() {
+        let mut refs = RefIdentifierVisitor::default();
+        refs.visit_function_body(body);
+        if let Some((name, span)) = ref_variables
+            .iter()
+            .find(|(name, _)| !refs.names.contains(name))
+        {
+            return Err(unsupported_setup_statement(
+                format!(
+                    "`let {name}` is not preserved by the compiler. A setup `let` is only supported as an element ref, `ref={{{name}}}`."
+                ),
+                *span,
+            ));
+        }
     }
 
     Ok(semantics)
+}
+
+/// Collects `name` from every `ref={name}` JSX attribute.
+#[derive(Default)]
+struct RefIdentifierVisitor {
+    names: Vec<String>,
+}
+
+impl<'a> Visit<'a> for RefIdentifierVisitor {
+    fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
+        if let oxc_ast::ast::JSXAttributeName::Identifier(name) = &attribute.name
+            && name.name == "ref"
+            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+            && let Some(Expression::Identifier(identifier)) = container.expression.as_expression()
+        {
+            self.names.push(identifier.name.as_str().to_owned());
+        }
+        walk::walk_jsx_attribute(self, attribute);
+    }
+}
+
+/// `let el = null`, `let el: T | null = null`, `let el = null as T | null`,
+/// and `let el` declare an element ref variable for `ref={el}`.
+fn is_element_ref_initializer(init: Option<&Expression<'_>>) -> bool {
+    match init {
+        None => true,
+        Some(expression) => matches!(
+            expression.get_inner_expression(),
+            Expression::NullLiteral(_)
+        ),
+    }
 }
 
 fn capture_body_statement(
     source: &str,
     statement: &Statement<'_>,
     semantics: &mut AstComponentSemantics,
+    ref_variables: &mut Vec<(String, Span)>,
 ) -> CompilerResult<()> {
     match statement {
+        Statement::VariableDeclaration(declaration)
+            if declaration.kind == VariableDeclarationKind::Let =>
+        {
+            for declarator in &declaration.declarations {
+                match binding_identifier_name(&declarator.id) {
+                    Some(name) if is_element_ref_initializer(declarator.init.as_ref()) => {
+                        ref_variables.push((name.to_owned(), declarator.span));
+                    }
+                    _ => {
+                        return Err(unsupported_setup_statement(
+                            "`let` declarations in component setup are not preserved by the compiler. A setup `let` is only supported as an element ref, `let el = null as HTMLElement | null` with `ref={el}`.",
+                            declarator.span,
+                        ));
+                    }
+                }
+            }
+        }
         Statement::VariableDeclaration(declaration) => {
             if declaration.kind != VariableDeclarationKind::Const {
-                return Ok(());
+                return Err(unsupported_setup_statement(
+                    format!(
+                        "`{}` declarations in component setup are not preserved by the compiler.",
+                        declaration.kind.as_str()
+                    ),
+                    declaration.span,
+                ));
             }
             for declarator in &declaration.declarations {
                 let Some(local_name) = binding_identifier_name(&declarator.id) else {
-                    continue;
+                    if let Some(Expression::CallExpression(call)) = &declarator.init
+                        && let Some(hook) = call_name(call).filter(|name| is_react_hook_name(name))
+                    {
+                        return Err(react_hook_error(hook, call.span));
+                    }
+                    return Err(unsupported_setup_statement(
+                        "Destructuring declarations in component setup are not preserved by the compiler.",
+                        declarator.span,
+                    ));
                 };
                 match &declarator.init {
                     Some(Expression::CallExpression(call)) => {
                         capture_authoring_const(source, local_name, call, semantics)?;
                     }
                     Some(Expression::ArrowFunctionExpression(arrow)) => {
-                        if let Some(selector) = capture_keyed_selector(local_name, arrow, semantics)
-                        {
-                            semantics.keyed_selectors.push(selector);
-                        }
+                        let Some(selector) = capture_keyed_selector(local_name, arrow, semantics)
+                        else {
+                            return Err(unsupported_setup_statement(
+                                format!(
+                                    "Setup function `{local_name}` is not preserved by the compiler, so the template and handlers cannot call it."
+                                ),
+                                declarator.span,
+                            ));
+                        };
+                        semantics.keyed_selectors.push(selector);
                     }
-                    _ => {}
+                    _ => {
+                        return Err(unsupported_setup_statement(
+                            format!(
+                                "Setup constant `{local_name}` is not preserved by the compiler. Only state(), computed(), event(), formControl(), and keyed selector arrows are kept."
+                            ),
+                            declarator.span,
+                        ));
+                    }
                 }
             }
         }
+        // `void name` marks a binding as intentionally unused; it has no effect.
+        Statement::ExpressionStatement(statement) if is_void_identifier(&statement.expression) => {}
         Statement::ExpressionStatement(statement) => {
-            if let Expression::CallExpression(call) = &statement.expression {
-                match call_name(call) {
-                    Some("effect") => {
-                        let Some(callback) = call.arguments.first() else {
-                            return Err(unsupported_with_code_and_span(
-                                DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
-                                "effect() requires an arrow function callback.",
-                                DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
-                                SourceSpan::from_oxc(call.span).to_diagnostic(),
-                            ));
-                        };
-                        semantics.effects.push(EffectDefinition {
-                            callback: capture_callback_arrow_source(source, "effect", callback)?,
+            let Expression::CallExpression(call) = &statement.expression else {
+                return Err(unsupported_setup_statement(
+                    "Expression statements in component setup are not preserved by the compiler.",
+                    statement.span,
+                ));
+            };
+            match call_name(call) {
+                Some("effect") => {
+                    let Some(callback) = call.arguments.first() else {
+                        return Err(unsupported_with_code_and_span(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK,
+                            "effect() requires an arrow function callback.",
+                            DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
+                            SourceSpan::from_oxc(call.span).to_diagnostic(),
+                        ));
+                    };
+                    semantics.effects.push(EffectDefinition {
+                        callback: capture_callback_arrow_source(source, "effect", callback)?,
+                    });
+                }
+                Some("inspect") => {
+                    let (Some(first), Some(last)) = (call.arguments.first(), call.arguments.last())
+                    else {
+                        return Err(unsupported(
+                            "inspect() requires at least one value expression.",
+                        ));
+                    };
+                    let span = SourceSpan {
+                        start: first.span().start as usize,
+                        end: last.span().end as usize,
+                    };
+                    semantics.inspects.push(InspectDefinition {
+                        arguments: source_span(source, span)?.to_owned(),
+                    });
+                }
+                Some("onConnected") => {
+                    let Some(callback) = call.arguments.first() else {
+                        return Err(unsupported("onConnected() requires a callback."));
+                    };
+                    semantics
+                        .connected_callbacks
+                        .push(LifecycleCallbackDefinition {
+                            callback: capture_callback_arrow_source(
+                                source,
+                                "onConnected",
+                                callback,
+                            )?,
                         });
-                    }
-                    Some("inspect") => {
-                        let (Some(first), Some(last)) =
-                            (call.arguments.first(), call.arguments.last())
-                        else {
-                            return Err(unsupported(
-                                "inspect() requires at least one value expression.",
-                            ));
-                        };
-                        let span = SourceSpan {
-                            start: first.span().start as usize,
-                            end: last.span().end as usize,
-                        };
-                        semantics.inspects.push(InspectDefinition {
-                            arguments: source_span(source, span)?.to_owned(),
+                }
+                Some("onDisconnected") => {
+                    let Some(callback) = call.arguments.first() else {
+                        return Err(unsupported("onDisconnected() requires a callback."));
+                    };
+                    semantics
+                        .disconnected_callbacks
+                        .push(LifecycleCallbackDefinition {
+                            callback: capture_callback_arrow_source(
+                                source,
+                                "onDisconnected",
+                                callback,
+                            )?,
                         });
-                    }
-                    Some("onConnected") => {
-                        let Some(callback) = call.arguments.first() else {
-                            return Err(unsupported("onConnected() requires a callback."));
-                        };
-                        semantics
-                            .connected_callbacks
-                            .push(LifecycleCallbackDefinition {
-                                callback: capture_callback_arrow_source(
-                                    source,
-                                    "onConnected",
-                                    callback,
-                                )?,
-                            });
-                    }
-                    Some("onDisconnected") => {
-                        let Some(callback) = call.arguments.first() else {
-                            return Err(unsupported("onDisconnected() requires a callback."));
-                        };
-                        semantics
-                            .disconnected_callbacks
-                            .push(LifecycleCallbackDefinition {
-                                callback: capture_callback_arrow_source(
-                                    source,
-                                    "onDisconnected",
-                                    callback,
-                                )?,
-                            });
-                    }
-                    _ => {}
+                }
+                Some(hook) if is_react_hook_name(hook) => {
+                    return Err(react_hook_error(hook, call.span));
+                }
+                _ => {
+                    return Err(unsupported_setup_statement(
+                        "Only effect(), inspect(), onConnected(), and onDisconnected() calls are kept as component setup statements.",
+                        statement.span,
+                    ));
                 }
             }
         }
         Statement::ReturnStatement(statement) => {
+            if semantics.template.is_some() {
+                return Err(unsupported_setup_statement(
+                    "Component setup may return only one JSX template.",
+                    statement.span,
+                ));
+            }
             if let Some(argument) = &statement.argument {
                 if is_returned_jsx_callback(argument) {
                     return Err(unsupported_with_code_and_span(
@@ -522,9 +636,71 @@ fn capture_body_statement(
                 semantics.template = Some(lower_return_template(source, argument)?);
             }
         }
-        _ => {}
+        // Type-only declarations are erased and need no runtime scope.
+        Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_)
+        | Statement::EmptyStatement(_) => {}
+        Statement::FunctionDeclaration(function) => {
+            let name = function
+                .id
+                .as_ref()
+                .map_or("anonymous", |identifier| identifier.name.as_str());
+            return Err(unsupported_setup_statement(
+                format!(
+                    "Setup function `{name}` is not preserved by the compiler, so the template and handlers cannot call it."
+                ),
+                function.span,
+            ));
+        }
+        Statement::IfStatement(statement) => {
+            return Err(unsupported_setup_statement(
+                "`if` statements in component setup are not supported; an early `return` would be dropped. Use <Show> or <Switch>/<Match> in the template.",
+                statement.span,
+            ));
+        }
+        other => {
+            return Err(unsupported_setup_statement(
+                "This statement in component setup is not preserved by the compiler.",
+                other.span(),
+            ));
+        }
     }
     Ok(())
+}
+
+fn is_void_identifier(expression: &Expression<'_>) -> bool {
+    matches!(
+        expression,
+        Expression::UnaryExpression(unary)
+            if unary.operator == oxc_syntax::operator::UnaryOperator::Void
+                && matches!(unary.argument.get_inner_expression(), Expression::Identifier(_))
+    )
+}
+
+fn unsupported_setup_statement(message: impl Into<String>, span: Span) -> CompilerError {
+    unsupported_with_code_and_span(
+        DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+        message,
+        DIAGNOSTIC_HINT_SETUP_STATEMENT,
+        SourceSpan::from_oxc(span).to_diagnostic(),
+    )
+}
+
+/// `useState`, `useEffect`, and other `use` + uppercase names follow the React
+/// hook naming convention.
+fn is_react_hook_name(name: &str) -> bool {
+    name.strip_prefix("use")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|first| first.is_ascii_uppercase())
+}
+
+fn react_hook_error(hook: &str, span: Span) -> CompilerError {
+    unsupported_setup_statement(
+        format!(
+            "React hooks such as `{hook}()` are not supported in Naos components. Use state(), computed(), or effect() from @naos-ui/core."
+        ),
+        span,
+    )
 }
 
 fn lower_return_template(
@@ -1437,14 +1613,18 @@ fn capture_authoring_const(
     reject_removed_call(call)?;
     match call_name(call) {
         Some("state") => {
-            let Some(initial_value) = call.arguments.first() else {
-                return Ok(());
+            let initial_value = match call.arguments.first() {
+                Some(initial_value) => {
+                    source_span(source, SourceSpan::from_oxc(initial_value.span()))?
+                        .trim()
+                        .to_owned()
+                }
+                // `state()` starts as `undefined`, like an omitted argument.
+                None => "undefined".to_owned(),
             };
             semantics.states.push(StateDefinition {
                 local_name: local_name.to_owned(),
-                initial_value: source_span(source, SourceSpan::from_oxc(initial_value.span()))?
-                    .trim()
-                    .to_owned(),
+                initial_value,
                 kind: StateKind::State,
             });
         }
@@ -1464,7 +1644,10 @@ fn capture_authoring_const(
         }
         Some("event") => {
             let Some(event_name) = call.arguments.first().and_then(argument_string_literal) else {
-                return Ok(());
+                return Err(unsupported_setup_statement(
+                    format!("event() for `{local_name}` requires a string literal event name."),
+                    call.span,
+                ));
             };
             semantics.events.push(EventDefinition {
                 local_name: local_name.to_owned(),
@@ -1489,6 +1672,9 @@ fn capture_authoring_const(
                 .push(capture_form_control_definition(
                     source, local_name, options,
                 )?);
+        }
+        Some(hook) if is_react_hook_name(hook) => {
+            return Err(react_hook_error(hook, call.span));
         }
         _ => {
             return Err(unsupported_with_code_and_span(

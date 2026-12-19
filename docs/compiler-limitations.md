@@ -323,6 +323,14 @@ Currently unsupported:
   `<button {...attrs}>` compile.
 * Component composition that requires module graph analysis beyond direct `.wc`
   imports.
+* Setup statements the compiler does not keep: helper functions or arrows
+  (other than keyed selectors), plain `const` values, `let` variables that are
+  not `ref={el}` element refs, destructuring, React hooks, bare expressions,
+  `if` statements or early returns, and a second `return`. Each one fails with
+  `NAOS_UNSUPPORTED_SETUP_STATEMENT` and a span. Inline handlers in JSX
+  attributes and derive values with `computed()`.
+* More than one exported component per `.wc.tsx` module, and arrow-function or
+  `export const` components.
 * React hooks, Solid runtime signals, or framework lifecycle compatibility.
 * Runtime virtual DOM reconciliation.
 * Imported CSS object access such as `styles.button`.

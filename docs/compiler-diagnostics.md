@@ -40,7 +40,7 @@ overlay shows a clickable location with a code frame
 | Code | Meaning | Hint direction |
 | --- | --- | --- |
 | `NAOS_PARSE_MODULE_SOURCE` | OXC could not parse the module as TypeScript or TSX. | Fix TypeScript/TSX syntax before Naos analysis runs. |
-| `NAOS_COMPONENT_NOT_FOUND` | The module did not export a supported PascalCase function component. | Export a supported function component from a `.wc.tsx` module. |
+| `NAOS_COMPONENT_NOT_FOUND` | The module did not export a supported PascalCase function component. | Export a PascalCase function component declaration; arrow functions and `export const` components are not supported. |
 | `NAOS_COMPONENT_TEMPLATE_REQUIRED` | A supported function component did not return a TSX template. | Return a parenthesized TSX template from the component. |
 | `NAOS_REMOVED_AUTHORING_API` | Removed v0.1 APIs such as `component()`, `signal()`, `prop()`, or `useHost()` were used. | Use the v0.1 function component authoring API. |
 | `NAOS_UNSUPPORTED_COMPONENT_OPTIONS` | Component options include an unsupported field or a nonliteral registration or focus option. | Use `styles` and the optional boolean literals `define` and `delegatesFocus`. |
@@ -49,6 +49,7 @@ overlay shows a clickable location with a code frame
 | `NAOS_PROP_NAME_CONFLICT` | A prop is named like an `HTMLElement` member whose DOM type doesn't accept the prop's type (a number `id`, a string `style`, a method such as `addEventListener`). | Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts. |
 | `NAOS_UNSUPPORTED_COMPUTED_CALLBACK` | `computed()` did not use the supported arrow-expression callback form. | Check the v0.1 authoring limitations. |
 | `NAOS_UNSUPPORTED_EFFECT_CALLBACK` | `effect()` did not use the supported arrow callback shape. | Check the v0.1 authoring limitations. |
+| `NAOS_UNSUPPORTED_SETUP_STATEMENT` | A component setup statement would not be kept in the generated element: a helper function or arrow, a plain `const`, a `let` that is not an element ref, destructuring, React hooks, a bare expression, an `if`/early return, or a second `return`. | Keep `state()`, `computed()`, `event()`, `formControl()`, `effect()`, `inspect()`, lifecycle callbacks, `let el = null` element refs, and one JSX return; inline handlers in JSX attributes. |
 | `NAOS_UNSUPPORTED_FACTORY_RENDER` | A component returned a JSX-producing render callback such as `return () => <button />`. | Return a single JSX template from the component setup function. |
 | `NAOS_UNSUPPORTED_LIST_RENDERER` | A list expression did not match the supported `<For>`, `<Index>`, or keyed `.map()` shape. | Return one JSX element from a simple arrow callback, and include a root `key` for item-keyed lists. |
 | `NAOS_UNSUPPORTED_CONDITIONAL_JSX` | Conditional JSX was authored outside the explicit control-flow primitive. | Use `<Show when={...} fallback={...}>` or `<Switch>/<Match>`. |

@@ -192,6 +192,14 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         span_starts_with: None,
     },
     RejectedFixture {
+        filename: "setup-helper.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/setup-helper.wc.tsx"),
+        code: "NAOS_UNSUPPORTED_SETUP_STATEMENT",
+        message: "Setup function `increment` is not preserved",
+        hint: "Inline handlers in JSX attributes",
+        span_starts_with: Some("increment = () =>"),
+    },
+    RejectedFixture {
         filename: "factory-render.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/factory-render.wc.tsx"),
         code: "NAOS_UNSUPPORTED_FACTORY_RENDER",

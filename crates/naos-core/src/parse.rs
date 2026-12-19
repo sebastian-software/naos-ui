@@ -5,9 +5,10 @@ use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
     DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
-    DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS, DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
-    DIAGNOSTIC_HINT_FUNCTION_PROPS, DIAGNOSTIC_HINT_PROP_NAME_CONFLICT, DIAGNOSTIC_HINT_PROP_TYPES,
-    unsupported, unsupported_with_code,
+    DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_FUNCTION_PROPS,
+    DIAGNOSTIC_HINT_PROP_NAME_CONFLICT, DIAGNOSTIC_HINT_PROP_TYPES, unsupported,
+    unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
     ComponentImport, ComponentModule, ComponentOptions, PackageContext, PropAccess, PropDefinition,
@@ -129,6 +130,17 @@ fn capture_function_component<'a>(
     source: &'a str,
     ast_facts: &AstModuleFacts,
 ) -> CompilerResult<Option<FunctionComponent<'a>>> {
+    if let Some(extra) = ast_facts.function_components.get(1) {
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+            format!(
+                "A .wc.tsx module compiles one exported component, so `{}` would be dropped. Move it into its own module.",
+                extra.name
+            ),
+            DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+            extra.name_span.to_diagnostic(),
+        ));
+    }
     if let Some(component) = ast_facts.function_components.first() {
         return Ok(Some(FunctionComponent {
             name: component.name.clone(),
