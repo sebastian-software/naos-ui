@@ -12,7 +12,35 @@
   --studio-brand: var(--kr-accent, #866026);
   --studio-brand-strong: var(--kr-accent-2, #6f4f1e);
   --studio-brand-soft: var(--kr-accent-wash, #f4ecda);
+  --studio-on-brand: var(--kr-on-accent, #ffffff);
+  --studio-divider: var(--kr-hair-2, #e8e2d3);
+  --studio-hover: var(--kr-mist, #e8edf2);
+  --studio-handle: #857b67;
+  --studio-danger: #b91c1c;
+  --studio-danger-soft: #fee2e2;
+  --studio-error-fg: #991b1b;
+  --studio-error-bg: #fef2f2;
+  --studio-error-border: #fecaca;
+  --studio-warn-fg: #9a3412;
+  --studio-warn-bg: #fff7ed;
+  --studio-warn-border: #f4c7ab;
   --studio-mono: var(--kr-font-mono, ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace);
+}
+
+/* Dark values for the colors Kerameikos has no token for. Same selectors as
+   kerameikos/tokens.css: follow the system unless the page pins light. */
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not([data-theme="light"]) {
+    --studio-handle: #5b7393;
+    --studio-danger: #fca5a5;
+    --studio-danger-soft: #3b1518;
+    --studio-error-fg: #fca5a5;
+    --studio-error-bg: #2a1214;
+    --studio-error-border: #7f1d1d;
+    --studio-warn-fg: #fdba74;
+    --studio-warn-bg: #2a1a0e;
+    --studio-warn-border: #7c3f1d;
+  }
 }
 
 html,
@@ -185,13 +213,13 @@ body {
 }
 
 .status-chip[data-state="loading"] {
-  background: #e2e8f0;
-  color: #475569;
+  background: var(--studio-hover);
+  color: var(--studio-muted);
 }
 
 .status-chip[data-state="unavailable"] {
-  background: #fee2e2;
-  color: #b91c1c;
+  background: var(--studio-danger-soft);
+  color: var(--studio-danger);
 }
 
 /* --- Main 3-column Studio shell ----------------------------------------- */
@@ -218,7 +246,7 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 0.75rem 0.9rem 0.55rem;
-  border-bottom: 1px solid #eef2f6;
+  border-bottom: 1px solid var(--studio-divider);
 }
 
 .gallery-title {
@@ -335,7 +363,7 @@ body {
   position: absolute;
   inset: 38% 1px;
   border-radius: 999px;
-  background: #cbd5e1;
+  background: var(--studio-handle);
   transition: background 120ms ease;
 }
 
@@ -351,7 +379,7 @@ body {
   justify-content: space-between;
   gap: 0.75rem;
   min-height: 3.1rem;
-  border-bottom: 1px solid #e7edf4;
+  border-bottom: 1px solid var(--studio-divider);
   padding: 0.45rem 0.9rem;
   background: var(--studio-subtle);
   flex: none;
@@ -404,7 +432,7 @@ body {
   border-radius: 0.42rem;
   padding: 0.32rem 0.95rem;
   background: var(--studio-brand);
-  color: #ffffff;
+  color: var(--studio-on-brand);
   font: 700 0.82rem/1.2 inherit;
   cursor: pointer;
   transition: background 120ms ease;
@@ -457,7 +485,7 @@ body {
 
 .tab-btn:hover {
   color: var(--studio-ink);
-  background: #edf2f7;
+  background: var(--studio-hover);
 }
 
 .tab-btn[aria-selected="true"] {
@@ -502,7 +530,7 @@ body {
   flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.45rem 0.9rem;
-  border-bottom: 1px solid #eef2f6;
+  border-bottom: 1px solid var(--studio-divider);
   background: var(--studio-panel);
   flex: none;
 }
@@ -632,6 +660,22 @@ body {
   transition: max-width 180ms ease;
 }
 
+.preview-frame[data-stale="true"] {
+  opacity: 0.45;
+  filter: grayscale(0.6);
+}
+
+.stale-note {
+  margin: 0.75rem 0.75rem 0;
+  border: 1px solid var(--studio-warn-border);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.85rem;
+  background: var(--studio-warn-bg);
+  color: var(--studio-warn-fg);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
 .stage[data-viewport="mobile"] .preview-frame {
   max-width: 390px;
   padding: 1rem;
@@ -714,7 +758,7 @@ body {
   align-items: baseline;
   gap: 0.55rem;
   padding: 0.42rem 0.55rem;
-  border: 1px solid #eef2f6;
+  border: 1px solid var(--studio-divider);
   border-radius: 0.4rem;
   background: var(--studio-subtle);
   font-size: 0.78rem;
@@ -791,11 +835,11 @@ body {
 
 .notice {
   margin: 0.75rem;
-  border: 1px solid #f4c7ab;
+  border: 1px solid var(--studio-warn-border);
   border-radius: 0.5rem;
   padding: 0.75rem 1rem;
-  background: #fff7ed;
-  color: #9a3412;
+  background: var(--studio-warn-bg);
+  color: var(--studio-warn-fg);
   font-size: 0.84rem;
 }
 
@@ -805,12 +849,23 @@ body {
 
 .diagnostics {
   margin: 0.75rem;
-  border: 1px solid #fecaca;
+  border: 1px solid var(--studio-error-border);
   border-radius: 0.5rem;
   padding: 0.75rem 1rem;
-  background: #fef2f2;
-  color: #991b1b;
+  background: var(--studio-error-bg);
+  color: var(--studio-error-fg);
   font-size: 0.84rem;
+}
+
+.diagnostic-location {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 
 .diagnostics h3 {

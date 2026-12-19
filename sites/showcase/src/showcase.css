@@ -5,6 +5,8 @@
 }
 
 :root {
+  /* Pinned to light: the showcase pages set class="light" so the Kerameikos tokens
+     stay light too. The demo apps have no dark palette yet. */
   color-scheme: light;
   --sc-bg: var(--kr-parchment, #f3efe3);
   --sc-surface: var(--kr-paper, #faf9f4);

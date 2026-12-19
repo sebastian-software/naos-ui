@@ -11,6 +11,8 @@ export type NaosVirtualMeasuredOptions = NaosVirtualFixedOptions
 
 /** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
 export type NaosVirtualMeasureHooks = {
+  /** Measure rows along the inline axis (widths) for horizontal drivers. */
+  horizontal?: boolean
   getScrollOffset(): number
   setScrollOffset(px: number): void
   getViewportSize(): number

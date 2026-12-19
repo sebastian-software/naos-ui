@@ -69,11 +69,11 @@ const cardSource = `
 export type SpreadCardProps = {
   items?: readonly string[]
   displayName?: string
-  children?: readonly string[]
+  tags?: readonly string[]
 }
 
-export function SpreadCard({ items = [], displayName = "Guest", children = [] }: SpreadCardProps = {}) {
-  return <span>{displayName}:{items.length}:{children.length}</span>
+export function SpreadCard({ items = [], displayName = "Guest", tags = [] }: SpreadCardProps = {}) {
+  return <span>{displayName}:{items.length}:{tags.length}</span>
 }
 `
 
@@ -267,13 +267,13 @@ describe("dynamic spreads onto a compiled Naos element", () => {
       await tick()
     }
 
-    await apply({ items: ["a"], displayName: "Ada", children: ["one", "two"] })
+    await apply({ items: ["a"], displayName: "Ada", tags: ["one", "two"] })
     expect(text()).toBe("Ada:1:2")
     expect(card.getAttribute("display-name")).toBe("Ada")
     expect(card.hasAttribute("displayname")).toBe(false)
 
     // `null` and removal both restore the declared defaults.
-    await apply({ items: ["a"], displayName: null, children: ["one", "two"] })
+    await apply({ items: ["a"], displayName: null, tags: ["one", "two"] })
     expect(text()).toBe("Guest:1:2")
     await apply({})
     expect(text()).toBe("Guest:0:0")

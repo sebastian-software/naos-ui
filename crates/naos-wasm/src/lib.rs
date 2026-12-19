@@ -99,16 +99,20 @@ pub unsafe extern "C" fn naos_free(ptr: *mut u8, len: usize) {
 /// # Safety
 ///
 /// `ptr` and `len` must describe a live, initialized buffer produced by
-/// [`naos_alloc`] containing valid UTF-8, and `out_len` must point to a
-/// writable `usize` slot (4 bytes on `wasm32`).
+/// [`naos_alloc`] containing valid UTF-8, or `len` must be zero. `out_len`
+/// must point to a writable `usize` slot (4 bytes on `wasm32`); when it is
+/// null, nothing is produced and a null pointer is returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn naos_transform(
     ptr: *const u8,
     len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    let request_bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-    write_response(transform_response(request_bytes), out_len)
+    if out_len.is_null() {
+        return std::ptr::null_mut();
+    }
+    let request_bytes = unsafe { request_slice(ptr, len) };
+    unsafe { write_response(transform_response(request_bytes), out_len) }
 }
 
 /// Prerenders a component module as Declarative Shadow DOM host HTML.
@@ -118,33 +122,55 @@ pub unsafe extern "C" fn naos_transform(
 ///
 /// # Safety
 ///
-/// `ptr` and `len` must describe a live, initialized buffer produced by
-/// [`naos_alloc`] containing valid UTF-8, and `out_len` must point to a
-/// writable `usize` slot (4 bytes on `wasm32`).
+/// Same as [`naos_transform`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn naos_render_dsd(
     ptr: *const u8,
     len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    let request_bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-    write_response(render_dsd_response(request_bytes), out_len)
+    if out_len.is_null() {
+        return std::ptr::null_mut();
+    }
+    let request_bytes = unsafe { request_slice(ptr, len) };
+    unsafe { write_response(render_dsd_response(request_bytes), out_len) }
 }
 
 /// Returns the compiler core version as a UTF-8 buffer.
 ///
 /// # Safety
 ///
-/// `out_len` must point to a writable `usize` slot (4 bytes on `wasm32`).
-/// The returned buffer must be released with [`naos_free`].
+/// `out_len` must point to a writable `usize` slot (4 bytes on `wasm32`);
+/// when it is null, a null pointer is returned. The returned buffer must be
+/// released with [`naos_free`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn naos_core_version(out_len: *mut usize) -> *mut u8 {
-    write_response(naos_core::core_version().to_owned(), out_len)
+    if out_len.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { write_response(naos_core::core_version().to_owned(), out_len) }
 }
 
-fn write_response(response: String, out_len: *mut usize) -> *mut u8 {
+/// Borrows the request buffer. `naos_alloc(0)` returns null, so a null
+/// pointer or a zero length is an empty request (reported as malformed),
+/// never a slice built from a null pointer.
+///
+/// # Safety
+///
+/// Unless `ptr` is null or `len` is zero, `ptr` and `len` must describe a
+/// live, initialized buffer.
+unsafe fn request_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
+    if ptr.is_null() || len == 0 {
+        return &[];
+    }
+    unsafe { std::slice::from_raw_parts(ptr, len) }
+}
+
+/// # Safety
+///
+/// `out_len` must be non-null and point to a writable `usize` slot.
+unsafe fn write_response(response: String, out_len: *mut usize) -> *mut u8 {
     let response = response.into_bytes().into_boxed_slice();
-    // SAFETY: callers guarantee `out_len` points to a writable usize slot.
     unsafe { out_len.write(response.len()) };
     Box::into_raw(response).cast::<u8>()
 }
@@ -353,6 +379,40 @@ mod tests {
                 .as_str()
                 .is_some_and(|message| message.contains("Malformed transform request"))
         );
+    }
+
+    #[test]
+    fn empty_and_null_requests_fail_without_trapping() {
+        for entry in [naos_transform as WasmEntry, naos_render_dsd] {
+            let mut response_len = 0usize;
+            let response_ptr = unsafe { entry(std::ptr::null(), 0, &raw mut response_len) };
+            let response: serde_json::Value = serde_json::from_slice(unsafe {
+                std::slice::from_raw_parts(response_ptr, response_len)
+            })
+            .expect("response should be valid JSON");
+            unsafe { naos_free(response_ptr, response_len) };
+
+            assert_eq!(response["ok"], false);
+            assert!(
+                response["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with("Malformed"))
+            );
+        }
+    }
+
+    #[test]
+    fn null_out_len_returns_null() {
+        let request = b"{}";
+        let transform =
+            unsafe { naos_transform(request.as_ptr(), request.len(), std::ptr::null_mut()) };
+        let render =
+            unsafe { naos_render_dsd(request.as_ptr(), request.len(), std::ptr::null_mut()) };
+        let version = unsafe { naos_core_version(std::ptr::null_mut()) };
+
+        assert!(transform.is_null());
+        assert!(render.is_null());
+        assert!(version.is_null());
     }
 
     #[test]
