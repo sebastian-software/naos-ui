@@ -30,7 +30,7 @@ const result = await renderApp({
 // the text of <script type="application/json" id="naos-snapshot">.
 ```
 
-Use the client router's `basePath` as the `basePath` option: `renderApp` resolves the request URL the same way, so a trailing slash or the base path itself still matches. Requests it can't render throw a `NaosRenderError` with the HTTP `status` to answer with: `404` when no route matches (or the URL is outside `basePath`), `403` when a `canEnter` guard returns `false`, `302` when a guard redirects (the absolute target is in `location`) and `405` for anything but GET. Other errors, such as a nested or untagged route or a failing loader, are plain errors.
+Use the client router's `basePath` as the `basePath` option: `renderApp` resolves the request URL the same way, so a trailing slash or the base path itself still matches. Requests it can't render throw a `NaosRenderError` with the HTTP `status` to answer with: `404` when no route matches (or the URL is outside `basePath`), `403` when a `canEnter` guard returns `false`, `302` when a guard redirects (the absolute target is in `location`; a root-relative target is inside `basePath`) and `405` for any method but GET, checked before the URL. Other errors, such as a nested or untagged route or a failing loader, are plain errors.
 
 ```ts
 try {
@@ -39,7 +39,8 @@ try {
 } catch (error) {
   if (!(error instanceof NaosRenderError)) throw error
   if (error.location) return Response.redirect(error.location, error.status)
-  return new Response(notFoundOrDeniedPage(error.status), { status: error.status })
+  const headers = error.status === 405 ? { allow: "GET" } : undefined
+  return new Response(errorPage(error.status), { status: error.status, headers })
 }
 ```
 
@@ -61,4 +62,4 @@ router.start()
 
 The router checks the version, JSON shape, expiry, URL, route path, outlet host and cache availability before restoring. The URL check compares the origin, the route path inside `basePath` and the query string: the hash and a trailing slash don't matter, because the server never sees the hash and route matching ignores trailing slashes. A different query (such as a tracking parameter on a statically rendered page) is a mismatch, since loaders may read it. A rejected snapshot calls `onSnapshotMismatch` with `invalid`, `stale`, `url`, `route`, `shell` or `cache` and takes the normal loader and mount path. Accepted snapshots reuse the host and its declarative shadow root, restore route and action data, and seed resources before loading the route module. Restored resources do not fetch on subscription; `refetch()` or `revalidateIfStale: true` fetches explicitly. Unused restored entries expire after the cache's `keepAlive` window; `keepAlive: 0` evicts them immediately. Define route modules through `load` so they register elements after restoration, and avoid eagerly creating resources before router startup.
 
-For **static rendering**, run the same render at build time for each known URL, choose an expiry matching the deployment's freshness policy and serve the resulting document as a static asset. Expired assets fall back to client loading. For **dynamic rendering**, call `renderApp` for each incoming request and create routes from its fresh cache. Do not share the cache across requests, and pass it as `{ cache }` to every resource a loader, guard or server-rendered component creates. While `renderApp` runs, creating a resource without `{ cache }` throws: the default cache lives as long as the server process, so concurrent requests would share its fetches and one user's data would end up in another user's page. Apply appropriate HTTP caching and privacy controls to the complete response, which includes the snapshot. Neither path requires a framework runtime or a streaming transport.
+For **static rendering**, run the same render at build time for each known URL, choose an expiry matching the deployment's freshness policy and serve the resulting document as a static asset. Expired assets fall back to client loading. For **dynamic rendering**, call `renderApp` for each incoming request and create routes from its fresh cache. Do not share the cache across requests, and pass it as `{ cache }` to every resource a loader, guard or server-rendered component creates. While any `renderApp` call runs, creating or using a resource on the default cache throws, including one created earlier at module level: the default cache lives as long as the server process, so concurrent requests would share its fetches and one user's data would end up in another user's page. Apply appropriate HTTP caching and privacy controls to the complete response, which includes the snapshot. Neither path requires a framework runtime or a streaming transport.

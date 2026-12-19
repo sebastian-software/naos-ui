@@ -2909,6 +2909,8 @@ export async function renderApp<Cache extends NaosSnapshotCache>(
 async function renderAppRequest<Cache extends NaosSnapshotCache>(
   options: NaosRenderAppOptions<Cache>,
 ): Promise<NaosRenderAppResult> {
+  if (options.request.method !== "GET")
+    throw new NaosRenderError(405, "App rendering requires a GET request.")
   const cache = new options.Cache()
   const url = new URL(options.request.url)
   const basePath = normalizeBasePath(options.basePath ?? "/")
@@ -2924,8 +2926,6 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
     throw new Error("App rendering requires one matching flat route.")
   const route = matched.matcher.route
   if (!route.tag) throw new Error("App rendering requires a tagged route.")
-  if (options.request.method !== "GET")
-    throw new NaosRenderError(405, "App rendering requires a GET request.")
   const navigation: NaosNavigation = {
     id: 0,
     url,
@@ -2945,11 +2945,11 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
   if (guard === false)
     throw new NaosRenderError(403, "App rendering route guard did not allow the request.")
   if (typeof guard === "string" || guard instanceof URL) {
-    const location =
-      guard instanceof URL
-        ? guard.href
-        : new URL(guard.startsWith("/") ? joinBasePath(basePath, guard) : guard, url).href
-    throw new NaosRenderError(302, "App rendering route guard redirected the request.", location)
+    throw new NaosRenderError(
+      302,
+      "App rendering route guard redirected the request.",
+      resolveRenderRedirect(guard, basePath, url),
+    )
   }
   await route.load?.(navigation)
   const data = await route.loader?.({ ...match, request: options.request })
@@ -2969,6 +2969,17 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
     throw new Error("App snapshot contains non-JSON data or an invalid expiry.")
   const serializedSnapshot = JSON.stringify(snapshot).replace(/</gu, "\\u003c")
   return { html, snapshot, serializedSnapshot }
+}
+
+/**
+ * Resolves a guard redirect like the client router: a root-relative path is
+ * inside `basePath`. The query and hash stay as written, and a
+ * protocol-relative URL keeps its host.
+ */
+function resolveRenderRedirect(to: string | URL, basePath: string, url: URL): string {
+  if (to instanceof URL) return to.href
+  const rootRelative = to.startsWith("/") && !to.startsWith("//")
+  return new URL(rootRelative && basePath !== "/" ? `${basePath}${to}` : to, url).href
 }
 
 function isJson(value: unknown, seen = new Set<object>()): boolean {

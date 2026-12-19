@@ -3,6 +3,7 @@ import {
   fetchResource,
   NaosResourceCache,
   normalizeResourceKey,
+  subscriptionResource,
 } from "../packages/data/src/index.js"
 import { createRouter, NaosRenderError, renderApp } from "../packages/router/src/index.js"
 
@@ -193,6 +194,9 @@ describe("app rendering snapshots", () => {
       { path: "/profile/:id", tag: "app-profile", loader: () => "Ada" },
       { path: "/private", tag: "app-private", canEnter: () => false },
       { path: "/account", tag: "app-account", canEnter: () => "/login" },
+      { path: "/return", tag: "app-return", canEnter: () => "/login?next=/docs/#top/" },
+      { path: "/sso", tag: "app-sso", canEnter: () => "//id.test/login" },
+      { path: "/nested", tag: "app-nested", children: [{ path: "/child", tag: "app-child" }] },
       { path: "/external", tag: "app-external", canEnter: () => new URL("https://id.test/") },
     ]
     const render = (path: string, init?: RequestInit & { basePath?: string }) =>
@@ -229,7 +233,23 @@ describe("app rendering snapshots", () => {
         "https://naos.test/app/login",
       ],
       ["a guard redirects to a URL", "/external", {}, 302, "https://id.test/"],
+      [
+        "a guard redirects with a query",
+        "/app/return",
+        { basePath: "/app" },
+        302,
+        "https://naos.test/app/login?next=/docs/#top/",
+      ],
+      [
+        "a guard redirects to another host",
+        "/app/sso",
+        { basePath: "/app" },
+        302,
+        "https://id.test/login",
+      ],
       ["the request is a POST", "/profile/ada", { method: "POST" }, 405, undefined],
+      ["a POST matches no route", "/missing", { method: "POST" }, 405, undefined],
+      ["a POST matches a nested route", "/nested/child", { method: "POST" }, 405, undefined],
     ] as const)("throws a NaosRenderError when %s", async (_name, path, init, status, location) => {
       const error = await failure(render(path, init))
       expect(error).toBeInstanceOf(NaosRenderError)
@@ -308,12 +328,75 @@ describe("app rendering snapshots", () => {
     release()
     for (const result of await results) {
       expect(result.status).toBe("rejected")
-      expect((result as PromiseRejectedResult).reason.message).toMatch(/without \{ cache \}/u)
+      expect((result as PromiseRejectedResult).reason.message).toMatch(
+        /default cache while renderApp/u,
+      )
     }
     expect(fetcher).not.toHaveBeenCalled()
     // Outside a render (in the browser) the default cache works as before.
     const resource = fetchResource("after-render", () => "ok")
     expect(await resource.refetch!()).toBe("ok")
     resource.dispose()
+  })
+
+  it("keeps refusing the default cache until every overlapping render ends", async () => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    const render = (path: string) =>
+      renderApp({
+        request: new Request(`https://naos.test${path}`),
+        Cache: NaosResourceCache,
+        routes: () => [
+          { path: "/fast", tag: "app-fast", loader: () => "fast" },
+          {
+            path: "/slow",
+            tag: "app-slow",
+            async loader() {
+              await gate
+              const late = fetchResource("late", () => "shared")
+              try {
+                return await late.refetch!()
+              } finally {
+                late.dispose()
+              }
+            },
+          },
+        ],
+        render: () => "<app-page></app-page>",
+        expiresAt: Date.now() + 60_000,
+      })
+    const slow = render("/slow").then(
+      () => null,
+      (error: Error) => error,
+    )
+    await expect(render("/fast")).resolves.toMatchObject({ snapshot: { data: "fast" } })
+    release()
+    expect((await slow)?.message).toMatch(/default cache while renderApp/u)
+  })
+
+  it("refuses resources created on the default cache before the render", async () => {
+    // A module-level resource, created when the server imported the module.
+    const account = fetchResource("module-account", () => ({ email: "alice@example.com" }))
+    const subscription = subscriptionResource("module-feed", () => () => {})
+    const result = renderApp({
+      request: new Request("https://naos.test/account"),
+      Cache: NaosResourceCache,
+      routes: () => [
+        {
+          path: "/account",
+          tag: "app-account",
+          loader: async () => {
+            expect(() => subscription.snapshot()).toThrow(/default cache while renderApp/u)
+            return account.refetch!()
+          },
+        },
+      ],
+      render: () => "<app-account></app-account>",
+      expiresAt: Date.now() + 60_000,
+    })
+    await expect(result).rejects.toThrow(/default cache while renderApp/u)
+    expect(account.snapshot()).toEqual({ status: "pending" })
+    account.dispose()
+    subscription.dispose()
   })
 })
