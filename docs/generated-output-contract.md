@@ -8,6 +8,13 @@ host pages can use generated elements without a framework adapter.
 
 The following generated behavior is user-facing for v0.1:
 
+- the generated module is plain JavaScript (ESM): TypeScript copied from
+  handler, effect, and callback bodies is erased in place, type-only imports
+  are dropped, and TypeScript that needs code generation (`enum`, parameter
+  properties) fails with `NAOS_UNSUPPORTED_SYNTAX`. It imports
+  `@naos-ui/runtime/internal` by bare specifier, plus `@naos-ui/virtual` for
+  `<For virtual>` and `@naos-ui/motion` for `motion="flip"`, so pages load it
+  through a bundler or an import map;
 - exported PascalCase components infer stable custom-element tag names;
 - destructured props become JavaScript properties, with prop kinds derived
   from the TypeScript annotation first (`boolean`, `number`, `string`, and

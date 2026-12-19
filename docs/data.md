@@ -93,7 +93,10 @@ Fetch resources:
 * dedupe equivalent in-flight keys;
 * keep cached data as `stale` while revalidating and expose `fetching`;
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
-  `delay` is milliseconds or a function of the 1-based attempt);
+  `delay` is milliseconds or a function of the 1-based attempt). `attempts`
+  that isn't a non-negative number means no retries; `Infinity` retries until
+  the resource is released, backing off from one second to 30 seconds unless
+  a `delay` is given, and never retries without yielding to the event loop;
 * expose `refetch()`;
 * expose `mutate()` for cache updates and optimistic rollback. A fetch that
   overlaps a mutation never overwrites the optimistic or mutated data: while
@@ -134,6 +137,12 @@ feeds (such as search results, activity timelines, or chat history prepends).
 It follows the same key normalization, disabled-key, lazy-by-default, retry,
 `AbortSignal`, and `bindResource()` conventions as `fetchResource()`.
 
+Unlike `fetchResource()`, `paginatedResource()` and `pagedWindowResource()`
+keep their pages in their own state, not in `NaosResourceCache`. Their keys
+only identify the resource (and disable it when falsy): two resources with the
+same key fetch independently, don't share pages, and can't be hydrated from a
+cache. They take no `cache` option.
+
 ```ts
 import { bindResource, paginatedResource } from "@naos-ui/data"
 
@@ -156,9 +165,13 @@ const feed = paginatedResource(
 ```
 
 Pair `paginatedResource()` with `<For virtual={{ size: 38, onRangeChange }}>` so
-scrolling near the end triggers `feed.loadMore()` explicitly (or
-`virtual.shiftNext()` + `feed.loadPrevious()` when prepending older history),
-keeping fetching logic completely outside `@naos-ui/virtual`.
+scrolling near the end triggers `feed.loadMore()` explicitly, keeping fetching
+logic completely outside `@naos-ui/virtual`. `feed.loadPrevious()` prepends
+older history. Keeping the scroll position steady across a prepend has no
+public API yet: the chat demo uses `shiftNext()` on the compiler's internal
+virtual handle, which the
+[generated output contract](generated-output-contract.md#internal-details)
+excludes from semver. Don't call it from app code.
 
 ## Sparse Windowed Paging
 
@@ -179,13 +192,29 @@ const table = pagedWindowResource(
 )
 ```
 
-Pass `{ start, end }` from `<For virtual={{ onRangeChange }}>` or
-`<naos-data-grid>` into `table.setRange({ start, end })`. In-flight pages
+Pass the visible `{ start, end }` into `table.setRange({ start, end })`, for
+example from `<For virtual={{ onRangeChange }}>`. (`<naos-data-grid>` from
+RFC 0013 slice 4.3 is planned, not shipped.) In-flight pages
 outside the active window + prefetch band are aborted immediately via
 `AbortSignal`, memory stays bounded by an LRU page cache that protects the
 active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
-resolve items or `{ kind: "placeholder", index }` without allocating a dense
-`totalCount`-length array.
+resolve items or `{ kind: "placeholder", index }` without the resource
+allocating a dense `totalCount`-length array.
+
+Two things to keep in mind about the snapshot views:
+
+* `rowAt()` returns a new row object on each call and `slice()` builds a new
+  array, so cache what you render rather than calling them on every read.
+* A snapshot is not frozen. `rowAt()` and `slice()` read the resource's live
+  page map, so an older snapshot shows pages that loaded or were evicted
+  after it was taken. Read `status`, `range`, `fetchingPages`, and
+  `failedPages` from the latest snapshot.
+
+`<For virtual>` iterates an `each` array, so it can't read rows by index yet.
+Rendering a `pagedWindowResource()` through `<For virtual>` currently means
+building a `totalCount`-length array from `rowAt()` on each change, which
+gives up the memory benefit for very large counts. There is no shipped demo of
+this pairing yet.
 
 A page result's `totalCount` updates the count. When it grows, pages that were
 cut short by the old count are fetched again and the range widens back to what
@@ -255,6 +284,11 @@ const cache = new NaosResourceCache({ keepAlive: 60_000 })
   subscribed, the key resets to `pending` and they are notified; the entry is
   evicted once the last listener unsubscribes.
 * `cache.clear()` applies the same semantics to every key.
+* `delete()` and `clear()` are meant for data no live resource uses, such as
+  on sign-out after the views unmounted. They don't restart anything: a live
+  `fetchResource()` stays `pending` until you call its `refetch()`, and a live
+  `subscriptionResource()` receives no more pushes until you dispose it and
+  create a new one.
 
 ## Convex Adapter
 
@@ -298,6 +332,13 @@ const createTask = convexMutation(convex, api.tasks.create, {
 
 Without `optimistic`, `convexMutation` stays a plain passthrough to
 `client.mutation(...)`.
+
+Query keys name the function and its arguments, not the client, and
+`convexConnectionResource()` uses the fixed key `"convex:connection"`. An app
+with more than one `ConvexClient` gives each client its own
+`NaosResourceCache` (the `cache` option of the resources and of
+`optimistic`); otherwise resources of the second client share the first
+client's entries and show its data.
 
 ## DSD and Hydration
 

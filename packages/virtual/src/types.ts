@@ -1,5 +1,7 @@
+/** Content padding before the first and after the last item, in pixels. */
 export type NaosVirtualPadding = readonly [start: number, end: number]
 
+/** Options for `fixedLayout()`. */
 export type NaosVirtualFixedOptions = {
   /** Spacing between adjacent items in pixels. Defaults to `0`. */
   gap?: number
@@ -7,6 +9,7 @@ export type NaosVirtualFixedOptions = {
   padding?: NaosVirtualPadding
 }
 
+/** Options for `measuredLayout()`. */
 export type NaosVirtualMeasuredOptions = NaosVirtualFixedOptions
 
 /** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
@@ -22,6 +25,7 @@ export type NaosVirtualMeasureHooks = {
   onLayoutChanged(): void
 }
 
+/** Row measurement attached by a measured layout. Drivers call it; apps don't. */
 export type NaosVirtualRowMeasurer = {
   observe(element: Element, index: number): void
   unobserve(element: Element): void
@@ -31,6 +35,7 @@ export type NaosVirtualRowMeasurer = {
   destroy(): void
 }
 
+/** Item geometry engine shared by the drivers: from `fixedLayout()` or `measuredLayout()`. */
 export type NaosVirtualLayout = {
   /** Whether item sizes are measured dynamically instead of fixed. */
   readonly measured: boolean
@@ -60,23 +65,30 @@ export type NaosVirtualLayout = {
   bindMeasurer?(target: EventTarget, hooks: NaosVirtualMeasureHooks): NaosVirtualRowMeasurer
 }
 
+/** One part of the rendered window: a spacer, or a contiguous run of items `[start, end)`. */
 export type NaosVirtualSegment =
   | { readonly kind: "spacer"; readonly size: number }
   | { readonly kind: "items"; readonly start: number; readonly end: number }
 
+/** Scroll axis of a driver. */
 export type NaosVirtualAxis = "vertical" | "horizontal"
 
+/** Where a driver finds its scrollport: the host's parent, the host itself, or a given element. */
 export type NaosVirtualScrollerTarget = "parent" | "self" | HTMLElement
 
+/** Edge the list stays pinned to: `"start"`, or `"end"` for chat and log feeds. */
 export type NaosVirtualAnchor = "start" | "end"
 
+/** Where `scrollToIndex()` places the item in the viewport. */
 export type NaosVirtualScrollAlign = "start" | "center" | "end" | "nearest"
 
+/** Options for `driver.scrollToIndex()`. */
 export type NaosVirtualScrollToOptions = {
   align?: NaosVirtualScrollAlign
   behavior?: ScrollBehavior
 }
 
+/** Options for the container drivers. */
 export type NaosVirtualDriverOptions = {
   layout: NaosVirtualLayout
   /** Scroller resolution mode or explicit scrollport element. Defaults to `"parent"`. */
@@ -91,6 +103,7 @@ export type NaosVirtualDriverOptions = {
   onRange: () => void
 }
 
+/** Options for `scaledContainerDriver()`. */
 export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
   /**
    * Scroll axis. Defaults to `"vertical"`. `containerDriver()` and `windowDriver()`
@@ -101,8 +114,10 @@ export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
   maxScrollSize?: number
 }
 
+/** Options for `windowDriver()`. The document viewport is the scroller. */
 export type NaosVirtualWindowDriverOptions = Omit<NaosVirtualDriverOptions, "scroller">
 
+/** Connects a layout to a scrollport and tracks the visible window. */
 export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElement> = {
   /** Current inclusive window start index. */
   readonly start: number

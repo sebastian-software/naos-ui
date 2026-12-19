@@ -1,6 +1,9 @@
 # RFC 0007: Overlay Portal Kernel
 
-Status: Draft
+Status: Partially implemented. The first slice, the package-private `overlay`
+helper with in-shadow rendering and the shared state hooks, shipped in
+`@naos-ui/primitives` 1.0.0. The compiler-level `<Portal>` lowering has not
+been built.
 Date: 2026-06-29
 
 ## Summary

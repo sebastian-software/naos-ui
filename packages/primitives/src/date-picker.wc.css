@@ -5,6 +5,9 @@
 
 [part~="root"] {
   display: grid;
+  /* An auto column would stay as wide as the input's intrinsic width and push
+     the Pick and Clear buttons out of narrow containers (#450). */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--naos-date-picker-gap, 0.4rem);
   width: min(var(--naos-date-picker-width, 18rem), 100%);
   color: var(--naos-date-picker-fg, #17201b);
@@ -18,13 +21,16 @@
 
 [part~="control"] {
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 0.35rem;
 }
 
+/* The input takes the room the buttons leave. Below about 5rem the buttons
+   wrap onto their own line instead of overflowing. */
 [part~="input"] {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 1 1 5rem;
   min-height: 2.25rem;
   border: 1px solid var(--naos-date-picker-border, #65736d);
   border-radius: 6px;

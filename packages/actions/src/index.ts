@@ -2,21 +2,25 @@ import { registerFormStatus } from "./form-status.js"
 
 export { bindFormStatus, getFormStatus, type NaosFormStatus } from "./form-status.js"
 
+/** Third reducer argument. `signal` aborts on `reset()` or `dispose()`. */
 export type NaosActionContext = {
   readonly signal: AbortSignal
 }
 
+/** Computes the next state from the previous state and a submitted payload. */
 export type NaosActionReducer<State, Payload> = (
   previousState: State,
   payload: Payload,
   context: NaosActionContext,
 ) => State | Promise<State>
 
+/** Options for {@link action} and {@link formAction}. */
 export type NaosActionOptions<State> = {
   /** Called after every settled submission with the resulting state or error. */
   onSettled?(result: { readonly error?: unknown; readonly state: State }): void
 }
 
+/** Action state delivered to {@link bindAction} listeners. */
 export type NaosActionSnapshot<State> = {
   readonly data: State
   readonly error: unknown
@@ -24,6 +28,7 @@ export type NaosActionSnapshot<State> = {
   readonly state: State
 }
 
+/** Handle returned by {@link action}. */
 export type NaosAction<State, Payload = void> = {
   /** Latest committed state (initial state until a submission succeeds). */
   state(): State
@@ -48,6 +53,7 @@ export type NaosAction<State, Payload = void> = {
   dispose(): void
 }
 
+/** Handle returned by {@link formAction}: an action that takes `FormData` and can enhance a form. */
 export type NaosFormAction<State> = NaosAction<State, FormData> & {
   /**
    * Enhances a native form: submissions that pass native constraint
@@ -104,15 +110,15 @@ class ActionRuntime<State, Payload> {
       return Promise.reject(new Error("Cannot submit to a disposed action."))
     }
     const generation = this.#resetGeneration
-    this.#pendingCount += 1
-    this.#notify()
-
     const run = this.#queue.then(async () => {
       if (this.#disposed || generation !== this.#resetGeneration) {
         throw new DOMException("The action submission was aborted.", "AbortError")
       }
       const controller = new AbortController()
       this.#abortController = controller
+      // Reported after the submission settled, outside its try: a throwing
+      // onSettled must neither reject a committed submission nor run twice.
+      let settled: { readonly error?: unknown; readonly state: State } | undefined
       try {
         const nextState = await this.#reducer(this.#data, payload, {
           signal: controller.signal,
@@ -122,28 +128,38 @@ class ActionRuntime<State, Payload> {
         }
         this.#data = nextState
         this.#error = undefined
-        this.#options.onSettled?.({ state: nextState })
+        settled = { state: nextState }
         return nextState
       } catch (error) {
         if (!this.#disposed && generation === this.#resetGeneration) {
           this.#error = error
-          this.#options.onSettled?.({ error, state: this.#data })
+          settled = { error, state: this.#data }
         }
         throw error
       } finally {
         if (this.#abortController === controller) {
           this.#abortController = null
         }
-        // reset() already zeroed the pending count for stale generations;
-        // decrementing again would underflow and re-notify spuriously.
+        // reset() and dispose() already zeroed the pending count for stale
+        // generations; decrementing again would underflow and re-notify
+        // spuriously.
         if (generation === this.#resetGeneration && !this.#disposed) {
           this.#pendingCount -= 1
           this.#notify()
         }
+        // After the pending notification, so onSettled sees pending() of the
+        // remaining work and a submit it starts notifies in order.
+        const onSettled = this.#options.onSettled
+        const result = settled
+        if (onSettled && result) callIsolated(() => onSettled(result))
       }
     })
     // Sequential execution: the queue advances regardless of the outcome.
+    // Queue the submission before notifying, so a submit from a listener
+    // queues behind this one.
     this.#queue = run.catch(() => {})
+    this.#pendingCount += 1
+    this.#notify()
     return run
   }
 
@@ -174,16 +190,54 @@ class ActionRuntime<State, Payload> {
     this.#disposed = true
     this.#abortController?.abort()
     this.#abortController = null
+    // Queued and running submissions are aborted and never settle as
+    // pending work again.
+    this.#pendingCount = 0
     this.#listeners.clear()
   }
 
+  // A listener's error belongs to that listener, not to the submission that
+  // triggered it: it must not leave pending() stuck or reject a committed
+  // submission, nor skip the remaining listeners.
   #notify(): void {
     for (const listener of this.#listeners) {
-      listener()
+      callIsolated(listener)
     }
   }
 }
 
+function callIsolated(callback: () => void): void {
+  try {
+    callback()
+  } catch (error) {
+    reportCallbackError(error)
+  }
+}
+
+// Deferred, so neither the error nor a misbehaving reporter can interrupt the
+// caller.
+function reportCallbackError(error: unknown): void {
+  queueMicrotask(() => {
+    const report = (globalThis as { reportError?: (error: unknown) => void }).reportError
+    if (typeof report === "function") {
+      report(error)
+      return
+    }
+    throw error
+  })
+}
+
+/**
+ * Create an action: a reducer that runs submissions one at a time, with
+ * pending and error state and abort on reset.
+ *
+ * @example
+ * ```ts
+ * const counter = action(async (count: number, step: number) => count + step, 0)
+ * await counter.submit(2)
+ * counter.state() // 2
+ * ```
+ */
 export function action<State, Payload = void>(
   reducer: NaosActionReducer<State, Payload>,
   initialState: State,
@@ -202,6 +256,17 @@ export function action<State, Payload = void>(
   }
 }
 
+/**
+ * Create an action whose payload is `FormData`. `enhance(form)` routes the
+ * form's valid submissions through it and exposes its pending status to
+ * {@link getFormStatus} and {@link bindFormStatus}.
+ *
+ * @example
+ * ```ts
+ * const save = formAction(async (_state, formData: FormData) => saveProfile(formData), null)
+ * const cleanup = save.enhance(form)
+ * ```
+ */
 export function formAction<State>(
   reducer: NaosActionReducer<State, FormData>,
   initialState: State,
@@ -294,6 +359,7 @@ export function isNaosFormAction(value: unknown): value is NaosFormAction<unknow
   )
 }
 
+/** Listener passed to {@link bindAction}. */
 export type NaosActionBinding<State> = (snapshot: NaosActionSnapshot<State>) => void
 
 /**

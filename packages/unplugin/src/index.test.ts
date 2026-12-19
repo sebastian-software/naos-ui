@@ -102,6 +102,33 @@ describe("naosPlugin", () => {
     }
   })
 
+  it("emits plain JavaScript for TypeScript in handler and effect bodies", async () => {
+    outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-typescript-"))
+    await writeFiles(outDir, {
+      "package.json": '{"name":"app","naos":{"tagPrefix":"app"}}\n',
+      "src/field.wc.tsx": `import { effect, host, state } from "@naos-ui/core"
+
+export function Field() {
+  const value = state("")
+  effect(() => {
+    host().root.querySelector<HTMLInputElement>("input")!.focus()
+  })
+  return (
+    <input
+      onInput={(event) => value.set((event.currentTarget as HTMLInputElement).value)}
+    />
+  )
+}
+`,
+    })
+
+    // Rollup parses plain JavaScript only; no TypeScript plugin runs here.
+    const code = await rollupCode(join(outDir, "src", "field.wc.tsx"))
+    expect(code).not.toContain("HTMLInputElement")
+    // Types are erased in place, so the spacing they leave behind stays.
+    expect(code).toMatch(/querySelector\s*\("input"\)\s*\.focus\(\)/)
+  })
+
   it("surfaces compiler diagnostics with code frames", async () => {
     await expect(
       rollup({

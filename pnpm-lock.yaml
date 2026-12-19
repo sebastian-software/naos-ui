@@ -145,6 +145,9 @@ importers:
       '@playwright/test':
         specifier: ^1.60.0
         version: 1.65.1
+      kerameikos:
+        specifier: github:sebastian-software/kerameikos
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/3be339ea993ab6406137b4d05d085e9c1b16d6e6(ardo@6.9.1(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@6.0.3))(react@19.3.1)
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -566,6 +569,9 @@ importers:
         specifier: ^1.14.0
         version: 1.77.0(@types/react@19.3.0)(react@19.3.1)
     devDependencies:
+      '@resvg/resvg-js':
+        specifier: ^2.6.2
+        version: 2.6.2
       oxc-parser:
         specifier: ^0.158.0
         version: 0.158.0

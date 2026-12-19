@@ -1,5 +1,11 @@
 # Primitive migration matrix: Zag to UI SDK
 
+> **Planning snapshot.** This matrix guided the migration from Zag to Vercel UI
+> SDK, which landed on `main` in #205
+> ([RFC 0010](rfcs/0010-ui-sdk-primitives-migration.md)). It describes the
+> planned work, not current component behavior; see the
+> [primitives README](../packages/primitives/README.md).
+
 Planning snapshot: Naos 1.1.0 and `@ui-sdk/core` / `@ui-sdk/web` 0.1.0-beta.14, as inspected in `experiments/ui-sdk` and SDK source. The target is UI SDK, with Zag retiring after its last consumer migrates; plain native controls can remain. The lab’s recommendation to retain Zag is historical assessment, not the current direction. Migrate incrementally, using existing implementations as the behavioral oracle until each family passes its gates.
 
 ## Contract and integration rules

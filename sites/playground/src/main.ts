@@ -1,6 +1,5 @@
 import "kerameikos/tokens.css"
 import "kerameikos/font.css"
-import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
 import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
 import { createEditor } from "./editor"
 import {
@@ -18,16 +17,11 @@ import {
 } from "./compiler"
 import { buildShareUrl, loadDraft, readSharedSource, saveDraft, withoutSharedSource } from "./share"
 
-// Attach official Naos brand mark & favicon from Kerameikos.
+// Attach the official Naos brand mark from Kerameikos. The favicon links are static in index.html.
 const brandMark = document.getElementById("brand-mark")
 if (brandMark instanceof HTMLImageElement) {
   brandMark.src = markSmallUrl
 }
-const favicon = document.createElement("link")
-favicon.rel = "icon"
-favicon.type = "image/svg+xml"
-favicon.href = markSmallOnDarkUrl
-document.head.append(favicon)
 
 function assetUrl(path: string): string {
   return new URL(`${import.meta.env.BASE_URL}${path}`, window.location.origin).href

@@ -1,5 +1,10 @@
 # Async Lifecycle Audit
 
+> **Historical document.** This audit records the async cleanup pass made for
+> v0.1. For current behavior, see
+> [Effects and host lifecycle](authoring.md#effects-and-host-lifecycle) and
+> [Runtime errors](authoring.md#runtime-errors) in Authoring.
+
 This audit records the v0.1 async cleanup pass for generated JSX event
 handlers, manual DOM listeners in primitives, and the `host()` lifecycle
 handle.

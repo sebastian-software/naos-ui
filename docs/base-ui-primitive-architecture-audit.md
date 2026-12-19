@@ -1,5 +1,11 @@
 # Base UI Primitive Architecture Audit
 
+> **Historical document.** This audit (June 2026) predates the move of the
+> primitives from Zag to Vercel UI SDK
+> ([RFC 0010](rfcs/0010-ui-sdk-primitives-migration.md)). Its recommendations
+> fed [RFC 0007](rfcs/0007-overlay-portal-kernel.md) and
+> [RFC 0008](rfcs/0008-presence-transition-lifecycle.md).
+
 Date: 2026-06-29
 Status: Accepted audit for issue #77
 

@@ -15,7 +15,6 @@ import {
   ArdoSocialLink,
 } from "ardo/ui"
 import { KERAMEIKOS_ARDO_THEME } from "kerameikos/ardo"
-import markSmallOnDarkUrl from "kerameikos/marks/naos/mark-small-on-dark.svg"
 import markSmallUrl from "kerameikos/marks/naos/mark-small.svg"
 import config from "virtual:ardo/config"
 
@@ -26,26 +25,25 @@ function withBase(path: string): string {
   return `${base}${path.replace(/^\//, "")}`
 }
 
+// favicon.ico, icon.svg and apple-touch-icon.png come from public/, which
+// scripts/brand-assets.mjs fills from the Kerameikos Naos mark before each build.
 export function Layout({ children }: { children: ReactNode }) {
   return (
-    <ArdoRootLayout
-      colorScheme="auto"
-      icon={markSmallOnDarkUrl}
-      appleTouchIcon={markSmallOnDarkUrl}
-      iconBasePath={false}
-    >
+    <ArdoRootLayout colorScheme="auto" iconBasePath={config.base}>
       {children}
     </ArdoRootLayout>
   )
 }
 
+// One mark file for both schemes: .naos-mark paints the paper disc in dark mode,
+// so the header doesn't download a second, hidden variant.
+const headerLogo = (
+  <img src={markSmallUrl} alt="" width={32} height={32} className="naos-header-logo naos-mark" />
+)
+
 export default function Root() {
   return (
-    <ArdoRoot
-      theme={KERAMEIKOS_ARDO_THEME}
-      icon={markSmallOnDarkUrl}
-      logo={{ light: markSmallUrl, dark: markSmallOnDarkUrl }}
-    >
+    <ArdoRoot theme={KERAMEIKOS_ARDO_THEME} logo={headerLogo}>
       <ArdoHeader title="Naos" themeToggle={true}>
         <ArdoNav>
           <ArdoNavLink to="/guide/getting-started">Guide</ArdoNavLink>

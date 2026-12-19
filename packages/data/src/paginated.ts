@@ -6,9 +6,12 @@ import type {
 } from "./index.js"
 import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
+import { runWithRetry } from "./retry.js"
 
+/** Which page a paginated fetch loads. */
 export type NaosPageDirection = "initial" | "next" | "previous"
 
+/** One page returned by a page fetcher. A `null` or missing cursor ends that direction. */
 export type NaosPageResult<Item, Cursor = string> = {
   readonly items: readonly Item[]
   readonly nextCursor?: Cursor | null
@@ -16,17 +19,20 @@ export type NaosPageResult<Item, Cursor = string> = {
   readonly totalCount?: number
 }
 
+/** Second argument of a page fetcher. */
 export type NaosPageFetchContext<Cursor = string> = {
   readonly signal: AbortSignal
   readonly cursor: Cursor | undefined
   readonly direction: NaosPageDirection
 }
 
+/** Loads one page for a key and cursor. */
 export type NaosPageFetcher<Item, Key extends NaosEnabledResourceKey, Cursor = string> = (
   key: Key,
   context: NaosPageFetchContext<Cursor>,
 ) => NaosPageResult<Item, Cursor> | Promise<NaosPageResult<Item, Cursor>>
 
+/** Options for {@link paginatedResource}. */
 export type NaosPaginatedResourceOptions<Item> = {
   /**
    * Lazy resources start their initial fetch on first `subscribe()` (or an
@@ -42,6 +48,7 @@ export type NaosPaginatedResourceOptions<Item> = {
   dedupeBy?: (item: Item) => unknown
 }
 
+/** Snapshot of a paginated resource: the loaded items plus paging flags. */
 export type NaosPaginatedState<Item, Error = unknown> = {
   readonly status: "pending" | "success" | "error"
   readonly items: readonly Item[]
@@ -54,6 +61,7 @@ export type NaosPaginatedState<Item, Error = unknown> = {
   readonly error?: Error
 }
 
+/** Handle returned by {@link paginatedResource}. */
 export type NaosPaginatedResource<Item, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosPaginatedState<Item, Error>
@@ -118,50 +126,18 @@ function mergePageItems<Item>(
   return direction === "next" ? [...existing, ...uniqueIncoming] : [...uniqueIncoming, ...existing]
 }
 
-function retryDelayMs(delay: NaosResourceRetryOptions["delay"], attempt: number): number {
-  if (typeof delay === "function") return Math.max(0, delay(attempt))
-  return Math.max(0, delay ?? 0)
-}
-
-function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    const candidate = timer as unknown as { unref?: () => void }
-    if (typeof candidate.unref === "function") candidate.unref()
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
-async function runPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey, Cursor>(
+function runPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey, Cursor>(
   fetcher: NaosPageFetcher<Item, Key, Cursor>,
   argument: Key,
   context: NaosPageFetchContext<Cursor>,
   retry: NaosResourceRetryOptions | undefined,
 ): Promise<NaosPageResult<Item, Cursor>> {
-  const attempts = Math.max(0, retry?.attempts ?? 0)
-  let attempt = 0
-  for (;;) {
-    try {
-      return await fetcher(argument, context)
-    } catch (error) {
-      if (context.signal.aborted || attempt >= attempts) {
-        throw error
-      }
-      attempt += 1
-      await waitWithAbort(retryDelayMs(retry?.delay, attempt), context.signal)
-      if (context.signal.aborted) {
-        throw new DOMException("The page fetch was aborted during a retry delay.", "AbortError")
-      }
-    }
-  }
+  return runWithRetry(
+    () => fetcher(argument, context),
+    context.signal,
+    retry,
+    "The page fetch was aborted during a retry delay.",
+  )
 }
 
 function disabledPaginatedResource<Item, Error = unknown>(): NaosPaginatedResource<Item, Error> {

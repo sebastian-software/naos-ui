@@ -15,12 +15,14 @@ import type {
   OptionalRestArgs,
 } from "convex/server"
 
+/** Unsubscribe handle returned by `ConvexClient.onUpdate()`. */
 export type NaosConvexUnsubscribe<Data> = {
   (): void
   unsubscribe(): void
   getCurrentValue(): Data | undefined
 }
 
+/** The part of `ConvexClient` that {@link convexResource} uses. */
 export type NaosConvexQueryClient = {
   onUpdate<Query extends FunctionReference<"query">>(
     query: Query,
@@ -30,6 +32,7 @@ export type NaosConvexQueryClient = {
   ): NaosConvexUnsubscribe<FunctionReturnType<Query>>
 }
 
+/** The part of `ConvexClient` that {@link convexMutation} uses. */
 export type NaosConvexMutationClient = {
   mutation<Mutation extends FunctionReference<"mutation">>(
     mutation: Mutation,
@@ -38,6 +41,7 @@ export type NaosConvexMutationClient = {
   ): Promise<Awaited<FunctionReturnType<Mutation>>>
 }
 
+/** The part of `ConvexClient` that {@link convexAction} uses. */
 export type NaosConvexActionClient = {
   action<Action extends FunctionReference<"action">>(
     action: Action,
@@ -45,17 +49,26 @@ export type NaosConvexActionClient = {
   ): Promise<Awaited<FunctionReturnType<Action>>>
 }
 
+/** The part of `ConvexClient` that {@link convexConnectionResource} uses. */
 export type NaosConvexConnectionClient = {
   connectionState(): ConnectionState
   subscribeToConnectionState(callback: (connectionState: ConnectionState) => void): () => void
 }
 
+/** Options for {@link convexResource}. `key` overrides {@link convexQueryKey}. */
 export type NaosConvexResourceOptions<Data> = {
+  /**
+   * Cache holding the query result. Defaults to the shared cache. Keys don't
+   * include the client, so give each `ConvexClient` its own cache when an
+   * app uses more than one.
+   */
   cache?: NaosResourceCache
   initialData?: Data
+  /** Cache key. Defaults to `convexQueryKey(query, args)`. */
   key?: NaosResourceKey
 }
 
+/** Optimistic update of a query resource while a mutation runs. */
 export type NaosConvexOptimisticUpdate<Data, Args> = {
   /** Cache of the query resource to update. Defaults to the shared cache. */
   cache?: NaosResourceCache
@@ -67,6 +80,7 @@ export type NaosConvexOptimisticUpdate<Data, Args> = {
   rollbackOnError?: boolean
 }
 
+/** Options for {@link convexMutation}. */
 export type NaosConvexMutationOptions<Data, Args> = {
   /** Convex MutationOptions forwarded to the client. */
   clientOptions?: MutationOptions
@@ -78,12 +92,29 @@ export type NaosConvexMutationOptions<Data, Args> = {
   optimistic?: NaosConvexOptimisticUpdate<Data, Args>
 }
 
+/** Options for {@link convexConnectionResource}. The key defaults to `"convex:connection"`. */
 export type NaosConvexConnectionResourceOptions = {
+  /**
+   * Cache holding the connection state. Defaults to the shared cache. The
+   * default key is the same for every client, so give each `ConvexClient` its
+   * own cache (or key) when an app uses more than one.
+   */
   cache?: NaosResourceCache
   initialData?: ConnectionState
+  /** Cache key. Defaults to `"convex:connection"`. */
   key?: NaosResourceKey
 }
 
+/**
+ * Create a resource from a live Convex query subscription. Pass `"skip"` as
+ * `args` for a disabled resource.
+ *
+ * @example
+ * ```ts
+ * const messages = convexResource(client, api.messages.list, { channel })
+ * effect(() => bindResource(messages, (state) => messageState.set(state)))
+ * ```
+ */
 export function convexResource<Query extends FunctionReference<"query">>(
   client: NaosConvexQueryClient,
   query: Query,
@@ -105,9 +136,17 @@ export function convexResource<Query extends FunctionReference<"query">>(
         (error) => next(error),
       )
 
-      const current = unsubscribe.getCurrentValue()
-      if (current !== undefined) {
-        next(null, current)
+      // Convex throws the error of a failed cached result from
+      // getCurrentValue(). Report it as the resource's error state: a throw
+      // here would leave the upstream subscription open with no handle to
+      // close it.
+      try {
+        const current = unsubscribe.getCurrentValue()
+        if (current !== undefined) {
+          next(null, current)
+        }
+      } catch (error) {
+        next(normalizeError(error))
       }
 
       return () => unsubscribeConvex(unsubscribe)
@@ -119,6 +158,11 @@ export function convexResource<Query extends FunctionReference<"query">>(
   )
 }
 
+/**
+ * The cache key `convexResource()` uses by default: the same as the key
+ * `["convex", getFunctionName(query), args]`. Every Convex value keys
+ * distinctly, `v.int64()` bigints and `v.bytes()` ArrayBuffers included.
+ */
 export function convexQueryKey<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query>,
@@ -130,6 +174,11 @@ export function convexQueryKey<Query extends FunctionReference<"query">>(
   return normalized.key
 }
 
+/**
+ * Create a typed caller for a Convex mutation. With `optimistic`, the
+ * mutation runs through `cache.mutate()` so the query resource shows the
+ * optimistic value until the live query delivers the real one.
+ */
 export function convexMutation<Mutation extends FunctionReference<"mutation">, Data = unknown>(
   client: NaosConvexMutationClient,
   mutation: Mutation,
@@ -162,6 +211,7 @@ export function convexMutation<Mutation extends FunctionReference<"mutation">, D
   }
 }
 
+/** Create a typed caller for a Convex action. */
 export function convexAction<Action extends FunctionReference<"action">>(
   client: NaosConvexActionClient,
   action: Action,
@@ -169,6 +219,7 @@ export function convexAction<Action extends FunctionReference<"action">>(
   return (...args) => client.action(action, (args[0] ?? {}) as FunctionArgs<Action>)
 }
 
+/** Create a resource that follows the Convex client's connection state. */
 export function convexConnectionResource(
   client: NaosConvexConnectionClient,
   options: NaosConvexConnectionResourceOptions = {},

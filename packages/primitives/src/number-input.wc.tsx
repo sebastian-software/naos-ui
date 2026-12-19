@@ -1,5 +1,6 @@
 import "@ui-sdk/web/number-input"
 import { event, formControl, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
+import { clampNumberInputValue } from "./internal/behavior/number-range.js"
 import css from "./number-input.wc.css?inline"
 
 export type NaosNumberInputProps = {
@@ -17,20 +18,22 @@ export const options = { styles: [css] } satisfies ComponentOptions
 export function NaosNumberInput({
   disabled = false,
   label = "Number",
-  max = 100,
-  min = 0,
+  max = Infinity,
+  min = -Infinity,
   name = "",
   step = 1,
   value = "",
 }: NaosNumberInputProps = {}) {
-  const current = state(value)
+  // No range unless the author sets one; an initial value outside it is clamped (#304).
+  const current = state(clampNumberInputValue(value, min, max))
   const changed = event<{ value: string; valueAsNumber: number }>("naos-change")
   const form = formControl({
     value: () => current(),
     reset: () => {
-      current.set(value)
+      const initial = clampNumberInputValue(value, min, max)
+      current.set(initial)
       const control = host().root.querySelector("ui-number-input")
-      if (control) control.value = value === "" ? null : Number(value)
+      if (control) control.value = initial === "" ? null : Number(initial)
     },
     disabled,
   })
@@ -45,9 +48,9 @@ export function NaosNumberInput({
   return (
     <ui-number-input
       part="root"
-      default-value={value === "" ? undefined : Number(value)}
-      min={min}
-      max={max}
+      default-value={value === "" ? undefined : Number(clampNumberInputValue(value, min, max))}
+      min={Number.isFinite(min) ? min : undefined}
+      max={Number.isFinite(max) ? max : undefined}
       step={step}
       disabled={disabled}
       data-state={current() === "" ? "empty" : "filled"}
@@ -75,8 +78,8 @@ export function NaosNumberInput({
             id="number-input-control"
             part="input"
             role="spinbutton"
-            aria-valuemin={min}
-            aria-valuemax={max}
+            aria-valuemin={Number.isFinite(min) ? min : undefined}
+            aria-valuemax={Number.isFinite(max) ? max : undefined}
             aria-valuenow={current() === "" ? undefined : Number(current())}
             disabled={disabled}
           />

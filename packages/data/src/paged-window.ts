@@ -6,22 +6,27 @@ import type {
 } from "./index.js"
 import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
+import { runWithRetry } from "./retry.js"
 
+/** Half-open row range: `start` inclusive, `end` exclusive. */
 export type NaosPagedWindowRange = {
   readonly start: number
   readonly end: number
 }
 
+/** A loaded row, or a placeholder for a row whose page isn't loaded yet. */
 export type NaosPagedWindowRow<Item> =
   | { readonly kind: "item"; readonly index: number; readonly item: Item }
   | { readonly kind: "placeholder"; readonly index: number }
 
+/** One page returned by a paged-window fetcher. */
 export type NaosPagedWindowPageResult<Item> = {
   readonly items: readonly Item[]
   /** Optional updated total row count returned by the backend. */
   readonly totalCount?: number
 }
 
+/** Second argument of a paged-window fetcher. */
 export type NaosPagedWindowFetchContext = {
   readonly pageIndex: number
   readonly offset: number
@@ -29,11 +34,13 @@ export type NaosPagedWindowFetchContext = {
   readonly signal: AbortSignal
 }
 
+/** Loads one offset page for a key. */
 export type NaosPagedWindowFetcher<Item, Key extends NaosEnabledResourceKey> = (
   key: Key,
   context: NaosPagedWindowFetchContext,
 ) => NaosPagedWindowPageResult<Item> | Promise<NaosPagedWindowPageResult<Item>>
 
+/** Options for {@link pagedWindowResource}. */
 export type NaosPagedWindowResourceOptions = {
   /**
    * Known total item count on the server (non-negative integer). Pass `0` when
@@ -63,6 +70,7 @@ export type NaosPagedWindowResourceOptions = {
   readonly initialRange?: NaosPagedWindowRange
 }
 
+/** Snapshot of a paged window. `rowAt()` and `slice()` return rows or placeholders. */
 export type NaosPagedWindowState<Item, Error = unknown> = {
   readonly status: "pending" | "success" | "error"
   readonly totalCount: number
@@ -78,6 +86,7 @@ export type NaosPagedWindowState<Item, Error = unknown> = {
   slice(start: number, end: number): readonly NaosPagedWindowRow<Item>[]
 }
 
+/** Handle returned by {@link pagedWindowResource}. */
 export type NaosPagedWindowResource<Item, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosPagedWindowState<Item, Error>
@@ -104,53 +113,18 @@ function clampRange(range: NaosPagedWindowRange, totalCount: number): NaosPagedW
   return { start, end }
 }
 
-function retryDelayMs(delay: NaosResourceRetryOptions["delay"], attempt: number): number {
-  if (typeof delay === "function") return Math.max(0, delay(attempt))
-  return Math.max(0, delay ?? 0)
-}
-
-function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    const candidate = timer as unknown as { unref?: () => void }
-    if (typeof candidate.unref === "function") candidate.unref()
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
-async function runWindowPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey>(
+function runWindowPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey>(
   fetcher: NaosPagedWindowFetcher<Item, Key>,
   argument: Key,
   context: NaosPagedWindowFetchContext,
   retry: NaosResourceRetryOptions | undefined,
 ): Promise<NaosPagedWindowPageResult<Item>> {
-  const attempts = Math.max(0, retry?.attempts ?? 0)
-  let attempt = 0
-  for (;;) {
-    try {
-      return await fetcher(argument, context)
-    } catch (error) {
-      if (context.signal.aborted || attempt >= attempts) {
-        throw error
-      }
-      attempt += 1
-      await waitWithAbort(retryDelayMs(retry?.delay, attempt), context.signal)
-      if (context.signal.aborted) {
-        throw new DOMException(
-          "The paged window fetch was aborted during a retry delay.",
-          "AbortError",
-        )
-      }
-    }
-  }
+  return runWithRetry(
+    () => fetcher(argument, context),
+    context.signal,
+    retry,
+    "The paged window fetch was aborted during a retry delay.",
+  )
 }
 
 function disabledPagedWindowResource<Item, Error = unknown>(
@@ -189,7 +163,7 @@ function disabledPagedWindowResource<Item, Error = unknown>(
 /**
  * Creates a sparse offset-paged window resource for server-backed tables and
  * grids with a known `totalCount`. Consumes `{ start, end }` from
- * `<For virtual={{ onRangeChange }}>` or `<naos-data-grid>`, aborts skipped
+ * `<For virtual={{ onRangeChange }}>`, aborts skipped
  * in-flight page fetches during rapid scrollbar flings, bounds memory with an
  * LRU page cache, and exposes zero-allocation `rowAt(index)` / `slice()` views.
  */

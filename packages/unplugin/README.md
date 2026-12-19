@@ -17,7 +17,10 @@ await build({ plugins: [naosPlugin.esbuild()] })
 config.plugins.push(naosPlugin.webpack())
 ```
 
-The plugin compiles `*.wc.tsx` modules to native Custom Elements, reports
+The plugin compiles `*.wc.tsx` modules to native Custom Elements as plain
+JavaScript, so Rollup needs no TypeScript plugin for them. The output imports
+`@naos-ui/runtime/internal` by name; resolve it like any other dependency (for
+example with `@rollup/plugin-node-resolve`) or mark it external. It also reports
 compiler diagnostics with code frames, and resolves `*.css?inline` imports
 as inlined strings on bundlers without Vite's native `?inline` support.
 
