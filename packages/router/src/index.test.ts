@@ -4592,3 +4592,154 @@ describe("review follow-ups, round 5", () => {
     expect(navigationErrors).not.toHaveBeenCalled()
   })
 })
+
+describe("review follow-ups, round 6", () => {
+  function setupOutlet() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  function layoutElement() {
+    const element = document.createElement("section")
+    element.innerHTML = `<div data-naos-router-outlet></div>`
+    return element
+  }
+
+  it("does not let a failed view-transition mount take back history after a newer commit", async () => {
+    const transitionDocument = document as unknown as Omit<Document, "startViewTransition"> & {
+      startViewTransition?: (callback: () => void) => { finished?: Promise<unknown> }
+    }
+    let finish: () => void = () => {}
+    // No updateCallbackDone: the animation's `finished` is all there is.
+    transitionDocument.startViewTransition = (callback) => {
+      void Promise.resolve().then(callback)
+      return { finished: new Promise((resolve) => (finish = () => resolve(undefined))) }
+    }
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/home")
+    let outletCalls = 0
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-r6-home" },
+        {
+          path: "/layout",
+          createElement: layoutElement,
+          outlet(element) {
+            outletCalls += 1
+            if (outletCalls === 1) throw new Error("outlet failed")
+            return element.querySelector("[data-naos-router-outlet]")
+          },
+          children: [{ path: "leaf", tag: "app-r6-leaf", action: () => ({ saved: true }) }],
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    try {
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+      const failing = router.navigate("/layout/leaf", { viewTransition: true }).catch(() => null)
+      await vi.waitFor(() => expect(outletCalls).toBe(1))
+      const match = await router.submit("/layout/leaf", { formData: {}, method: "post" })
+      finish()
+      await failing
+
+      expect(match?.actionData).toEqual({ saved: true })
+      expect(outlet.querySelector("app-r6-leaf")).not.toBeNull()
+      expect(platform.location.href).toBe("https://naos.test/layout/leaf")
+    } finally {
+      delete transitionDocument.startViewTransition
+      router.stop()
+    }
+  })
+
+  it("does not load route modules for a submission an actionstart listener replaced", async () => {
+    const outlet = setupOutlet()
+    const load = vi.fn()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/other", tag: "app-r6-other" },
+        { path: "/save", tag: "app-r6-save", load, action: () => ({ saved: true }) },
+      ] as const),
+    })
+    let replace = true
+    router.addEventListener("naos:actionstart", () => {
+      if (!replace) return
+      replace = false
+      void router.navigate("/other")
+    })
+
+    await expect(router.submit("/save", { formData: {}, method: "post" })).resolves.toBeNull()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/other"))
+
+    expect(load).not.toHaveBeenCalled()
+  })
+
+  it("stops mounting when an outlet() resolver starts a newer navigation", async () => {
+    const connected = vi.fn()
+    class AppR6LeafB extends HTMLElement {
+      connectedCallback() {
+        connected()
+      }
+    }
+    if (!customElements.get("app-r6-leaf-b")) customElements.define("app-r6-leaf-b", AppR6LeafB)
+    const outlet = setupOutlet()
+    let outletHook: () => void = () => {}
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/denied", tag: "app-r6-denied", canEnter: () => false },
+        {
+          path: "/layout",
+          createElement: layoutElement,
+          outlet(element) {
+            outletHook()
+            return element.querySelector("[data-naos-router-outlet]")
+          },
+          children: [
+            { path: "a", tag: "app-r6-leaf-a" },
+            { path: "b", tag: "app-r6-leaf-b" },
+          ],
+        },
+      ] as const),
+    })
+    await router.navigate("/layout/a")
+    const leafA = outlet.querySelector("app-r6-leaf-a")
+    outletHook = () => {
+      outletHook = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/layout/b")).resolves.toBeNull()
+
+    expect(connected).not.toHaveBeenCalled()
+    expect(outlet.querySelector("app-r6-leaf-a")).toBe(leafA)
+  })
+
+  it("does not follow a redirect after an abort listener stopped the router", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-r6-home" },
+        { path: "/login", tag: "app-r6-login" },
+        { path: "/guarded", tag: "app-r6-guarded", canEnter: () => "/login" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    router.addEventListener("naos:navigationabort", () => router.stop())
+
+    await expect(router.navigate("/guarded")).resolves.toBeNull()
+    await waitForRouterWork()
+
+    expect(outlet.querySelector("app-r6-login")).toBeNull()
+    expect(platform.location.href).toBe("https://naos.test/home")
+  })
+})

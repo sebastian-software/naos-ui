@@ -530,6 +530,9 @@ export class NaosRouter<
     this.#activeController = null
     this.#activeNavigation = null
     this.#traversalPending = false
+    // Counts as a newer navigation for work still in flight: a redirect
+    // whose abort listener stopped the router doesn't start.
+    this.#navigationId += 1
   }
 
   href<Path extends RoutePath<Routes>>(
@@ -1412,6 +1415,7 @@ export class NaosRouter<
 
       actionStarted = true
       this.#dispatchRouterEvent("naos:actionstart", { navigation, submission })
+      if (!this.#isCurrent(navigation)) return null
       await this.#loadRoutes(matched.chain, navigation)
       if (!this.#isCurrent(navigation)) return null
 
@@ -1612,6 +1616,9 @@ export class NaosRouter<
       // during the rest of a view transition) replaces it without aborting it.
       committed = true
       this.#traversalPending = false
+      // A commit owns the address bar now (even without writing history):
+      // an older navigation must not take its own write back over it.
+      this.#historyWrites += 1
       this.#clearActiveNavigation(match.navigation)
       this.#currentMatch = match
       try {
@@ -1641,12 +1648,25 @@ export class NaosRouter<
       const state: NaosViewTransitionState = { navigation: match.navigation, url: match.url }
       this.#activeViewTransition = state
       this.#dispatchRouterEvent("naos:viewtransitionstart", state)
+      // Settles as soon as the update callback ran, so a failed mount's
+      // history write isn't held open while the animation runs.
+      let callbackRan: () => void = () => {}
+      const ran = new Promise<void>((resolve) => (callbackRan = resolve))
       try {
-        const transition = documentWithTransitions.startViewTransition(commit)
+        const transition = documentWithTransitions.startViewTransition(() => {
+          try {
+            commit()
+          } finally {
+            callbackRan()
+          }
+        })
         // The DOM update settles the navigation: its errors take the normal
         // error path, and scroll and focus land in the transition's new state
         // instead of jumping once the animation is over.
-        await (transition.updateCallbackDone ?? transition.finished)?.catch(() => {})
+        await Promise.race([
+          ran,
+          (transition.updateCallbackDone ?? transition.finished)?.catch(() => {}),
+        ])
         if (failed) {
           transition.skipTransition?.()
           throw failure
@@ -1777,6 +1797,8 @@ export class NaosRouter<
         if (!isWanted()) break
         if (index < levels.length - 1) {
           container = this.#resolveChildOutlet(element, level.route, level.match)
+          // An outlet() resolver is a route callback too.
+          if (!isWanted()) break
         }
       }
     } catch (error) {
