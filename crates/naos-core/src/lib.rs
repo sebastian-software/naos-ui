@@ -7,6 +7,7 @@
 
 mod ast;
 mod codegen;
+mod dom_members;
 mod error;
 mod model;
 mod naming;
@@ -49,11 +50,13 @@ mod tests {
         transform_component_module as transform_component_module_with_package,
         transform_component_module_with_dom_backend as transform_component_module_with_dom_backend_with_package,
     };
+    use crate::dom_members;
     use crate::error::{
         DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED, DIAGNOSTIC_CODE_DSD_INPUT,
-        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
-        DIAGNOSTIC_CODE_REMOVED_AUTHORING_API, DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
-        DIAGNOSTIC_CODE_TEMPLATE_PARSE, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+        DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH, DIAGNOSTIC_CODE_REMOVED_AUTHORING_API,
+        DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_TEMPLATE_PARSE,
+        DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
@@ -1030,6 +1033,62 @@ mod tests {
         let diagnostics = error.diagnostics_with_source("broken.wc.tsx", Some(source));
         assert_eq!(diagnostics[0].code, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH);
         assert!(diagnostics[0].message.contains("count"));
+    }
+
+    #[test]
+    fn analyze_component_module_should_reject_props_that_change_html_element_members() {
+        for (props, name) in [
+            ("{ id = 0 }: { id?: number } = {}", "id"),
+            ("{ style = \"blue\" }: { style?: string } = {}", "style"),
+            (
+                "{ addEventListener = \"\" }: { addEventListener?: string } = {}",
+                "addEventListener",
+            ),
+            ("{ hidden = [] }: { hidden?: string[] } = {}", "hidden"),
+        ] {
+            let source =
+                format!("export function Broken({props}) {{\n  return <span>x</span>;\n}}\n");
+            let error = analyze_component_module(&source, "broken.wc.tsx")
+                .expect_err("a prop that changes an HTMLElement member should not compile");
+            let diagnostics = error.diagnostics_with_source("broken.wc.tsx", Some(&source));
+            assert_eq!(diagnostics[0].code, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT);
+            assert!(
+                diagnostics[0].message.contains(&format!("`{name}`")),
+                "{}",
+                diagnostics[0].message
+            );
+        }
+    }
+
+    #[test]
+    fn analyze_component_module_should_keep_props_the_html_element_member_accepts() {
+        let source = r#"
+            export function Card({ title = "", hidden = false, label = "" }: {
+              title?: string; hidden?: boolean; label?: string
+            } = {}) {
+              return <span>{title}{label}</span>;
+            }
+        "#;
+
+        let module = match analyze_component_module(source, "card.wc.tsx") {
+            Ok(module) => module,
+            Err(error) => panic!("analysis failed: {error}"),
+        };
+        let names: Vec<&str> = module
+            .props
+            .iter()
+            .map(|prop| prop.prop_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["title", "hidden", "label"]);
+    }
+
+    #[test]
+    fn html_element_members_should_be_sorted_for_binary_search() {
+        assert!(
+            dom_members::HTML_ELEMENT_MEMBERS
+                .windows(2)
+                .all(|pair| matches!(pair, [left, right] if left.0 < right.0))
+        );
     }
 
     #[test]

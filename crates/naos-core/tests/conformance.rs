@@ -256,6 +256,14 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         span_starts_with: None,
     },
     RejectedFixture {
+        filename: "prop-name-conflict.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/prop-name-conflict.wc.tsx"),
+        code: "NAOS_PROP_NAME_CONFLICT",
+        message: "HTMLElement's own `id` property doesn't accept that type",
+        hint: "Rename the prop",
+        span_starts_with: None,
+    },
+    RejectedFixture {
         filename: "virtual-dynamic-options.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/virtual-dynamic-options.wc.tsx"),
         code: "NAOS_UNSUPPORTED_LIST_RENDERER",

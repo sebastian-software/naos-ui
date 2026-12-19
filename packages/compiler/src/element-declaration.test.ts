@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import { renderNaosElementDeclaration } from "./element-declaration.js"
+import { HTML_ELEMENT_MEMBER_PRIMITIVES } from "./html-element-members.js"
 
 describe("renderNaosElementDeclaration", () => {
   it("renders typed props, event overloads, and the global tag map", () => {
@@ -17,7 +18,9 @@ describe("renderNaosElementDeclaration", () => {
       events: [{ eventName: "card-change", detailType: "{ open: boolean }" }],
     })
 
-    expect(declaration).toContain("export declare class AcmeCardElement extends HTMLElement {")
+    expect(declaration).toContain("declare class AcmeCardElement extends HTMLElement {")
+    // The generated JavaScript exports the class only as AcmeCard and default.
+    expect(declaration).toContain("export type { AcmeCardElement };")
     expect(declaration).toContain("  title: string;")
     expect(declaration).toContain("  count: number;")
     expect(declaration).toContain("  open: boolean;")
@@ -25,7 +28,7 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain("addEventListener<Type extends keyof AcmeCardElementEventMap>")
     expect(declaration).toContain("removeEventListener<Type extends keyof AcmeCardElementEventMap>")
     expect(declaration).toContain(
-      "export interface AcmeCardElementEventMap extends HTMLElementEventMap {",
+      'export interface AcmeCardElementEventMap extends Omit<HTMLElementEventMap, "card-change"> {',
     )
     expect(declaration).toContain('"card-change": CustomEvent<{ open: boolean }>;')
     expect(declaration).toContain("export { AcmeCardElement as AcmeCard };")
@@ -58,7 +61,7 @@ describe("renderNaosElementDeclaration", () => {
       events: [],
     })
 
-    expect(declaration).toContain("export declare class AcmePlainElement extends HTMLElement {\n}")
+    expect(declaration).toContain("declare class AcmePlainElement extends HTMLElement {\n}")
     expect(declaration).not.toContain("addEventListener")
     expect(declaration).not.toContain("EventMap")
   })
@@ -72,5 +75,233 @@ describe("renderNaosElementDeclaration", () => {
 
     expect(declaration).toContain('"ping": CustomEvent<unknown>;')
     expect(declaration).not.toContain("export {  as")
+  })
+
+  it.each([
+    ["{ value: string; items?: string[] }", true],
+    ['{ status: "error" | "loaded"; at: Date | null }', true],
+    ["Record<string, number>", true],
+    ["{ [key: string]: readonly number[] }", true],
+    ["Payload", false],
+    ["{ item: Item }", false],
+    ['import("./types").Payload', false],
+    ["T extends string ? A : B", false],
+    ["`id-${Suffix}`", false],
+    ["数据", false],
+    ["{ 值: string }", true],
+  ])("keeps the detail type %s only when it is self-contained", (detailType, kept) => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmePingElement",
+      tagName: "acme-ping",
+      events: [{ eventName: "ping", detailType }],
+    })
+
+    expect(declaration).toContain(`"ping": CustomEvent<${kept ? detailType : "unknown"}>;`)
+  })
+
+  it("keeps a declared DOM event name from clashing with the DOM's own type", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeTapElement",
+      tagName: "acme-tap",
+      events: [
+        { eventName: "click", detailType: "number" },
+        { eventName: "tap", detailType: "number" },
+      ],
+    })
+
+    expect(declaration).toContain(
+      'export interface AcmeTapElementEventMap extends Omit<HTMLElementEventMap, "click" | "tap"> {',
+    )
+  })
+
+  it("merges repeated event names into one entry", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeTwiceElement",
+      tagName: "acme-twice",
+      events: [
+        { eventName: "change", detailType: "number" },
+        { eventName: "change", detailType: "string" },
+        { eventName: "done", detailType: "number" },
+        { eventName: "done", detailType: "number" },
+      ],
+    })
+
+    expect(declaration).toContain('"change": CustomEvent<(number) | (string)>;')
+    expect(declaration).toContain('"done": CustomEvent<number>;')
+    expect(declaration.match(/"change": CustomEvent/g)).toHaveLength(1)
+    expect(declaration).toContain('Omit<HTMLElementEventMap, "change" | "done">')
+  })
+
+  it("types props that conflict with HTMLElement members as never", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeIdElement",
+      tagName: "acme-id",
+      props: [
+        { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
+        { propName: "style", attributeName: "style", kind: "string", defaultValue: '""' },
+        { propName: "title", attributeName: "title", kind: "string", defaultValue: '""' },
+        { propName: "hidden", attributeName: "hidden", kind: "boolean", defaultValue: "false" },
+      ],
+    })
+
+    expect(declaration).toContain("  id: never;")
+    expect(declaration).toContain("  style: never;")
+    expect(declaration).toContain("  title: string;")
+    expect(declaration).toContain("  hidden: boolean;")
+  })
+
+  it("lists HTMLElement's members as the installed lib.dom declares them", async () => {
+    const ts = (await import("typescript")).default
+    const options = { lib: ["lib.es2023.d.ts", "lib.dom.d.ts"], noEmit: true, types: [] }
+    const host = ts.createCompilerHost(options)
+    const probe = "/probe.ts"
+    const { fileExists, getSourceFile, readFile } = host
+    host.fileExists = (name) => name === probe || fileExists.call(host, name)
+    host.readFile = (name) => (name === probe ? "export {}\n" : readFile.call(host, name))
+    host.getSourceFile = (name, languageVersion, ...rest) =>
+      name === probe
+        ? ts.createSourceFile(name, "export {}\n", languageVersion)
+        : getSourceFile.call(host, name, languageVersion, ...rest)
+    const checker = ts.createProgram([probe], options, host).getTypeChecker()
+    const symbol = checker.resolveName("HTMLElement", undefined, ts.SymbolFlags.Type, false)
+    if (!symbol) throw new Error("lib.dom has no HTMLElement")
+    const members = Object.fromEntries(
+      checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)).map((member) => {
+        const type =
+          member.flags & ts.SymbolFlags.Method
+            ? []
+            : checker.typeToString(checker.getTypeOfSymbol(member)).split(" | ")
+        const kinds = ["boolean", "number", "string"].filter((kind) => type.includes(kind))
+        return [member.name, kinds.join(" ")]
+      }),
+    )
+
+    expect(HTML_ELEMENT_MEMBER_PRIMITIVES).toEqual(members)
+  }, 60_000)
+
+  it("matches the compiler's own HTMLElement member table", async () => {
+    const { readFile } = await import("node:fs/promises")
+    const rust = await readFile(
+      new URL("../../../crates/naos-core/src/dom_members.rs", import.meta.url),
+      "utf8",
+    )
+    const flags: Record<string, string> = { BOOLEAN: "boolean", NUMBER: "number", STRING: "string" }
+    const rustMembers = Object.fromEntries(
+      [...rust.matchAll(/^ {4}\("([^"]+)", ([A-Z |]+)\),$/gm)].map(([, name, kinds]) => [
+        name,
+        (kinds ?? "")
+          .split(" | ")
+          .flatMap((kind) => flags[kind] ?? [])
+          .join(" "),
+      ]),
+    )
+
+    expect(rustMembers).toEqual(HTML_ELEMENT_MEMBER_PRIMITIVES)
+  })
+
+  it("exports the class by name when the export name matches it", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeSameElement",
+      exportName: "AcmeSameElement",
+      tagName: "acme-same",
+    })
+
+    expect(declaration).toContain("export { AcmeSameElement };")
+    expect(declaration).not.toContain("export type { AcmeSameElement };")
+  })
+})
+
+describe("renderNaosElementDeclaration output", () => {
+  // Checking against lib.dom takes a few seconds on a busy machine.
+  it("type-checks against its consumers", async () => {
+    const ts = (await import("typescript")).default
+    const files = new Map<string, string>([
+      [
+        "/project/card.d.ts",
+        renderNaosElementDeclaration({
+          className: "AcmeCardElement",
+          exportName: "AcmeCard",
+          tagName: "acme-card",
+          props: [
+            { propName: "label", attributeName: "label", kind: "string", defaultValue: '""' },
+            { propName: "id", attributeName: "id", kind: "number", defaultValue: "0" },
+            { propName: "style", attributeName: "style", kind: "string", defaultValue: '""' },
+          ],
+          events: [
+            { eventName: "click", detailType: "number" },
+            { eventName: "click", detailType: "string" },
+            { eventName: "named", detailType: "数据" },
+            { eventName: "pick", detailType: "Payload" },
+            { eventName: "move", detailType: "{ x: number; y: number }" },
+          ],
+        }),
+      ],
+      [
+        "/project/consumer.ts",
+        [
+          'import type { AcmeCardElement } from "./card.js"',
+          'import { AcmeCard } from "./card.js"',
+          'const card: AcmeCardElement = document.createElement("acme-card")',
+          "const label: string = card.label",
+          "// @ts-expect-error the numeric id prop conflicts with HTMLElement.id",
+          "card.id.toUpperCase()",
+          'card.addEventListener("click", (event) => { const detail: number | string = event.detail })',
+          'card.addEventListener("move", (event) => { const x: number = event.detail.x })',
+          "const created = new AcmeCard()",
+          "export { created, label }",
+        ].join("\n"),
+      ],
+    ])
+    const options = {
+      lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      noEmit: true,
+      skipLibCheck: false,
+      strict: true,
+      types: [],
+    }
+    const host = ts.createCompilerHost(options)
+    const { directoryExists, fileExists, getSourceFile, readFile } = host
+    host.directoryExists = (name) =>
+      name === "/project" || (directoryExists?.call(host, name) ?? false)
+    host.fileExists = (name) => files.has(name) || fileExists.call(host, name)
+    host.readFile = (name) => files.get(name) ?? readFile.call(host, name)
+    host.getSourceFile = (name, languageVersion, ...rest) => {
+      const text = files.get(name)
+      return text === undefined
+        ? getSourceFile.call(host, name, languageVersion, ...rest)
+        : ts.createSourceFile(name, text, languageVersion)
+    }
+    const program = ts.createProgram(["/project/consumer.ts"], options, host)
+    const messages = ts
+      .getPreEmitDiagnostics(program)
+      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+
+    expect(messages).toEqual([])
+  }, 60_000)
+
+  it("does not offer the class name as a runtime export", async () => {
+    const ts = (await import("typescript")).default
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeCardElement",
+      exportName: "AcmeCard",
+      tagName: "acme-card",
+    })
+    const source = ts.createSourceFile("card.d.ts", declaration, ts.ScriptTarget.Latest)
+    const valueExports = source.statements.flatMap((statement) => {
+      if (ts.isClassDeclaration(statement)) {
+        const exported = ts
+          .getModifiers(statement)
+          ?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
+        return exported && statement.name ? [statement.name.text] : []
+      }
+      if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) return []
+      return statement.exportClause && ts.isNamedExports(statement.exportClause)
+        ? statement.exportClause.elements.map((element) => element.name.text)
+        : []
+    })
+
+    expect(valueExports).toEqual(["AcmeCard"])
   })
 })
