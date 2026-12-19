@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
-    BlockStatement, CallExpression, CatchClause, ComputedMemberExpression, Expression,
-    ForInStatement, ForOfStatement, ForStatement, FormalParameters, Function, IdentifierReference,
-    NewExpression, PrivateFieldExpression, Program, ReturnStatement, StaticMemberExpression,
+    Argument, ArrowFunctionExpression, BlockStatement, CallExpression, CatchClause,
+    ComputedMemberExpression, Expression, ForInStatement, ForOfStatement, ForStatement,
+    FormalParameters, Function, IdentifierReference, NewExpression, PrivateFieldExpression,
+    Program, ReturnStatement, StaticBlock, StaticMemberExpression, SwitchStatement,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -79,6 +79,15 @@ impl<'a> DependencyContext<'a> {
             return ReactiveDependencies::Unknown;
         };
         for identifier in identifier_uses {
+            if identifier.is_local_call {
+                // A local bound to some other value may alias any function.
+                unknown |= !identifier.is_deferred;
+                continue;
+            }
+            if identifier.is_deferred {
+                self.add_deferred_dependencies(&identifier, &mut sources, &mut unknown);
+                continue;
+            }
             // A call reads the accessor now. An uncalled reference such as
             // `helper(count)` or `[count].map(...)` hands the accessor to code
             // that may call it, so it reads it too (#321). Only member access
@@ -155,6 +164,44 @@ impl<'a> DependencyContext<'a> {
         }
     }
 
+    /// Code that runs later reads state through live accessors, but sees the
+    /// prop values (and computed closures over them) of the effect run that
+    /// created it. Only those props make the enclosing code re-run.
+    fn add_deferred_dependencies(
+        &mut self,
+        identifier: &IdentifierUse,
+        sources: &mut BTreeSet<String>,
+        unknown: &mut bool,
+    ) {
+        if self.is_prop(&identifier.name) {
+            sources.insert(identifier.name.clone());
+            return;
+        }
+        let reads = identifier.is_call || !identifier.is_member_object;
+        if reads
+            && self
+                .module
+                .computed
+                .iter()
+                .any(|computed| computed.local_name == identifier.name)
+        {
+            match self.dependencies_for_computed(&identifier.name) {
+                ReactiveDependencies::Known(computed_sources) => {
+                    for source in computed_sources {
+                        if self.is_prop(&source) {
+                            sources.insert(source);
+                        }
+                    }
+                }
+                ReactiveDependencies::Unknown => *unknown = true,
+            }
+        }
+    }
+
+    fn is_prop(&self, name: &str) -> bool {
+        self.module.props.iter().any(|prop| prop.local_name == name)
+    }
+
     fn dependencies_for_computed(&mut self, name: &str) -> ReactiveDependencies {
         let key = (name.to_owned(), self.keyed_selector_mode);
         if let Some(dependencies) = self.cache.computed.borrow().get(&key) {
@@ -190,6 +237,11 @@ pub(super) struct IdentifierUse {
     pub(super) is_call: bool,
     /// `name.member` or `name[member]`: the reference is the object.
     pub(super) is_member_object: bool,
+    /// The reference sits in code that only runs later.
+    pub(super) is_deferred: bool,
+    /// A call to a local binding that holds something other than a function
+    /// defined in the source, such as an alias of an imported helper.
+    pub(super) is_local_call: bool,
 }
 
 enum ParsedSource<'a> {
@@ -234,13 +286,13 @@ fn parse_dependency_source<'a>(
 
 /// Collects the identifiers an expression or effect body reads while it runs.
 ///
-/// Code that only runs later is skipped: callbacks handed to event listeners,
-/// timers, promise reactions, subscriptions and observers, `onX` handler
-/// properties, and the cleanup an effect returns. Reads there are not
-/// dependencies of the effect, and treating them as such re-ran effects that
-/// register listeners on every change (#441). A local function is skipped the
-/// same way when every reference to it outside such code hands it to one of
-/// those APIs (`const onKey = ...; el.addEventListener("keydown", onKey)`).
+/// Code that only runs later is marked deferred: callbacks handed to event
+/// listeners, timers, promise reactions, subscriptions and observers, and the
+/// cleanup an effect returns. State reads there are not dependencies of the
+/// effect, and treating them as such re-ran effects that register listeners on
+/// every change (#441). A local function is deferred the same way when every
+/// reference to it outside such code hands it to one of those APIs
+/// (`const onKey = ...; el.addEventListener("keydown", onKey)`).
 pub(super) fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     let allocator = Allocator::default();
     let parsed = parse_dependency_source(&allocator, source)?;
@@ -262,7 +314,8 @@ pub(super) fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
 }
 
 /// Methods whose function arguments run later, if at all: listeners, promise
-/// reactions, subscriptions, `host().queueTask()` and timers on `window`.
+/// reactions, subscriptions and timers on `window`. `host().queueTask()` is
+/// not one: its task runs at the end of the same update pass.
 fn is_deferring_method(name: &str) -> bool {
     is_scheduling_function(name)
         || matches!(
@@ -275,7 +328,6 @@ fn is_deferring_method(name: &str) -> bool {
                 | "catch"
                 | "finally"
                 | "subscribe"
-                | "queueTask"
         )
 }
 
@@ -313,53 +365,92 @@ fn is_function_expression(expression: &Expression<'_>) -> bool {
 struct DependencyVisitor {
     identifiers: Vec<IdentifierUse>,
     /// Lexical bindings; the first scope holds the source's top-level ones.
-    scopes: Vec<BTreeSet<String>>,
+    scopes: Vec<BTreeMap<String, Binding>>,
     /// Nesting depth of functions entered; a `return` at depth 0 hands the
     /// effect's cleanup back.
     function_depth: usize,
+    /// Nesting depth of code that only runs later.
+    deferred_depth: usize,
     /// Local functions whose bodies only run later (from the first pass).
     deferred_functions: BTreeSet<String>,
     /// Names handed to a deferring API (first pass).
     deferred_references: BTreeSet<String>,
-    /// Names referenced anywhere else (first pass).
+    /// Names referenced anywhere else outside deferred code (first pass).
     other_references: BTreeSet<String>,
 }
 
+/// What a local binding holds, as far as calling it is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    /// A parameter, catch parameter or function defined in the source:
+    /// calling it runs code the walk sees or code the caller passed in.
+    Known,
+    /// Any other value, which may alias an imported helper.
+    Opaque,
+}
+
 impl DependencyVisitor {
-    fn is_shadowed(&self, name: &str) -> bool {
-        self.scopes.iter().rev().any(|scope| scope.contains(name))
+    fn binding(&self, name: &str) -> Option<Binding> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
     }
 
     fn push_bindings<I>(&mut self, bindings: I)
     where
         I: IntoIterator<Item = String>,
     {
-        self.scopes.push(bindings.into_iter().collect());
+        self.scopes.push(
+            bindings
+                .into_iter()
+                .map(|name| (name, Binding::Known))
+                .collect(),
+        );
     }
 
-    fn bind(&mut self, name: &str) {
+    fn bind(&mut self, name: &str, binding: Binding) {
         if self.scopes.is_empty() {
-            self.scopes.push(BTreeSet::new());
+            self.scopes.push(BTreeMap::new());
         }
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_owned());
+            scope.insert(name.to_owned(), binding);
+        }
+    }
+
+    fn note_reference(&mut self, name: &str) {
+        if self.deferred_depth == 0 {
+            self.other_references.insert(name.to_owned());
         }
     }
 
     fn record(&mut self, name: &str, is_call: bool, is_member_object: bool) {
-        if !self.is_shadowed(name) {
-            self.identifiers.push(IdentifierUse {
-                name: name.to_owned(),
-                is_call,
-                is_member_object,
-            });
-        }
+        let is_local_call = match self.binding(name) {
+            None => false,
+            Some(Binding::Opaque) if is_call => true,
+            Some(_) => return,
+        };
+        self.identifiers.push(IdentifierUse {
+            name: name.to_owned(),
+            is_call,
+            is_member_object,
+            is_deferred: self.deferred_depth > 0,
+            is_local_call,
+        });
+    }
+
+    fn deferred<F: FnOnce(&mut Self)>(&mut self, visit: F) {
+        self.deferred_depth += 1;
+        visit(self);
+        self.deferred_depth -= 1;
     }
 
     /// Visits a value handed to code that calls it later: an inline function
-    /// is skipped, and a named one counts as a deferred reference.
+    /// is walked as deferred code, and a named one counts as a deferred
+    /// reference.
     fn visit_deferred_value<'a>(&mut self, expression: &Expression<'a>) {
         if is_function_expression(expression) {
+            self.deferred(|visitor| visitor.visit_expression(expression));
             return;
         }
         if let Expression::Identifier(identifier) = expression.without_parentheses() {
@@ -383,32 +474,48 @@ impl DependencyVisitor {
     /// Records the object of a member expression without walking it as a
     /// plain reference. `count.call(...)`, `.apply` and `.bind` still read.
     fn visit_member_object<'a>(&mut self, object: &Expression<'a>, property: Option<&str>) {
-        if let Expression::Identifier(identifier) = object {
+        if let Expression::Identifier(identifier) = object.without_parentheses() {
             let invokes = matches!(property, Some("call" | "apply" | "bind"));
-            self.other_references.insert(identifier.name.to_string());
+            self.note_reference(identifier.name.as_str());
             self.record(identifier.name.as_str(), false, !invokes);
         } else {
             self.visit_expression(object);
         }
+    }
+
+    fn visit_scoped<F: FnOnce(&mut Self)>(&mut self, visit: F) {
+        self.push_bindings(std::iter::empty());
+        visit(self);
+        self.scopes.pop();
+    }
+
+    fn walk_function_scope<'a>(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        let mut bindings = parameter_bindings(&function.params);
+        if let Some(identifier) = &function.id {
+            bindings.push(identifier.name.to_string());
+        }
+        self.push_bindings(bindings);
+        self.function_depth += 1;
+        walk::walk_function(self, function, flags);
+        self.function_depth -= 1;
+        self.scopes.pop();
     }
 }
 
 impl<'a> Visit<'a> for DependencyVisitor {
     fn visit_program(&mut self, program: &Program<'a>) {
         // Top-level declarations of an effect body are its locals.
-        self.push_bindings(std::iter::empty());
-        walk::walk_program(self, program);
-        self.scopes.pop();
+        self.visit_scoped(|visitor| walk::walk_program(visitor, program));
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        self.other_references.insert(identifier.name.to_string());
+        self.note_reference(identifier.name.as_str());
         self.record(identifier.name.as_str(), false, false);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(identifier) = call.callee.get_identifier_reference() {
-            self.other_references.insert(identifier.name.to_string());
+            self.note_reference(identifier.name.as_str());
             self.record(identifier.name.as_str(), true, false);
         } else {
             self.visit_expression(&call.callee);
@@ -432,19 +539,6 @@ impl<'a> Visit<'a> for DependencyVisitor {
         }
     }
 
-    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
-        // `element.onclick = () => ...` installs a handler without calling it.
-        if assignment.operator == AssignmentOperator::Assign
-            && let AssignmentTarget::StaticMemberExpression(member) = &assignment.left
-            && member.property.name.starts_with("on")
-        {
-            self.visit_static_member_expression(member);
-            self.visit_deferred_value(&assignment.right);
-            return;
-        }
-        walk::walk_assignment_expression(self, assignment);
-    }
-
     fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
         match &statement.argument {
             // The cleanup an effect body returns runs on the next pass.
@@ -458,7 +552,8 @@ impl<'a> Visit<'a> for DependencyVisitor {
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        self.visit_member_object(&member.object, None);
+        let property = member.static_property_name();
+        self.visit_member_object(&member.object, property.as_deref());
         self.visit_expression(&member.expression);
     }
 
@@ -478,45 +573,40 @@ impl<'a> Visit<'a> for DependencyVisitor {
         if function.is_declaration()
             && let Some(identifier) = &function.id
         {
-            self.bind(identifier.name.as_str());
+            self.bind(identifier.name.as_str(), Binding::Known);
+            // A local handler that only reaches deferring APIs runs later.
             if self.deferred_functions.contains(identifier.name.as_str()) {
+                self.deferred(|visitor| visitor.walk_function_scope(function, flags));
                 return;
             }
         }
-        let mut bindings = parameter_bindings(&function.params);
-        if let Some(identifier) = &function.id {
-            bindings.push(identifier.name.to_string());
-        }
-        self.push_bindings(bindings);
-        self.function_depth += 1;
-        walk::walk_function(self, function, flags);
-        self.function_depth -= 1;
-        self.scopes.pop();
+        self.walk_function_scope(function, flags);
     }
 
     fn visit_block_statement(&mut self, statement: &BlockStatement<'a>) {
-        self.push_bindings(std::iter::empty());
-        walk::walk_block_statement(self, statement);
-        self.scopes.pop();
+        self.visit_scoped(|visitor| walk::walk_block_statement(visitor, statement));
     }
 
-    // Loop heads and catch parameters scope their bindings to the statement.
+    // Loop heads, `switch` cases, static blocks and catch parameters scope
+    // their bindings to the statement.
     fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
-        self.push_bindings(std::iter::empty());
-        walk::walk_for_statement(self, statement);
-        self.scopes.pop();
+        self.visit_scoped(|visitor| walk::walk_for_statement(visitor, statement));
     }
 
     fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
-        self.push_bindings(std::iter::empty());
-        walk::walk_for_in_statement(self, statement);
-        self.scopes.pop();
+        self.visit_scoped(|visitor| walk::walk_for_in_statement(visitor, statement));
     }
 
     fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
-        self.push_bindings(std::iter::empty());
-        walk::walk_for_of_statement(self, statement);
-        self.scopes.pop();
+        self.visit_scoped(|visitor| walk::walk_for_of_statement(visitor, statement));
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.visit_scoped(|visitor| walk::walk_switch_statement(visitor, statement));
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.visit_scoped(|visitor| walk::walk_static_block(visitor, block));
     }
 
     fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
@@ -532,20 +622,20 @@ impl<'a> Visit<'a> for DependencyVisitor {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.extend(
-                declarator
-                    .id
-                    .get_binding_identifiers()
-                    .into_iter()
-                    .map(|identifier| identifier.name.to_string()),
-            );
+        let defines_function = declarator.init.as_ref().is_some_and(is_function_expression);
+        let binding = match declarator.id.get_binding_identifier() {
+            Some(_) if defines_function => Binding::Known,
+            _ => Binding::Opaque,
+        };
+        for identifier in declarator.id.get_binding_identifiers() {
+            self.bind(identifier.name.as_str(), binding);
         }
         // A local handler that only reaches deferring APIs runs later.
-        if let Some(identifier) = declarator.id.get_binding_identifier()
+        if defines_function
+            && let Some(identifier) = declarator.id.get_binding_identifier()
             && self.deferred_functions.contains(identifier.name.as_str())
-            && declarator.init.as_ref().is_some_and(is_function_expression)
         {
+            self.deferred(|visitor| walk::walk_variable_declarator(visitor, declarator));
             return;
         }
         walk::walk_variable_declarator(self, declarator);
@@ -609,7 +699,9 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use super::{DependencyCache, expression_dependencies};
+    use super::{
+        DependencyCache, expression_dependencies, expression_dependencies_without_keyed_selectors,
+    };
     use crate::codegen::ReactiveDependencies;
     use crate::model::{ComponentModule, PackageContext};
     use crate::parse::analyze_component_module;
@@ -631,7 +723,8 @@ mod tests {
               const open = state(false);
               const count = state(0);
               const doubled = computed(() => count() * 2);
-              return <p>{label}{open()}{doubled()}</p>;
+              const shout = computed(() => label.toUpperCase());
+              return <p>{label}{open()}{doubled()}{shout()}</p>;
             }
         "#;
         analyze_component_module(source, "probe.wc.tsx", &package()).expect("probe should analyze")
@@ -721,7 +814,6 @@ mod tests {
             "queueMicrotask(() => open())",
             "fetchThing().then((value) => count.set(value + count()))",
             "const observer = new ResizeObserver(() => resize(open()))",
-            "host().element.onclick = () => open.set(!open())",
             "const stop = store.subscribe((value) => count.set(value))",
         ] {
             let body = body.replace("fetchThing()", "Promise.resolve(1)");
@@ -835,5 +927,116 @@ mod tests {
         assert_eq!(dependencies("count.set(1)"), known(&[]));
         assert_eq!(dependencies("open.update((value) => !value)"), known(&[]));
         assert_eq!(dependencies("label.length"), known(&["label"]));
+    }
+    #[test]
+    fn deferred_code_should_still_depend_on_the_props_it_captures() {
+        // Props are captured by value when the effect runs, so a listener
+        // that reads one must be re-registered when it changes.
+        for body in [
+            r#"document.addEventListener("x", () => console.log(label))"#,
+            r#"document.addEventListener("x", () => console.log(shout()))"#,
+            r#"const onX = () => console.log(label, open()); document.addEventListener("x", onX)"#,
+            "return () => console.log(label)",
+        ] {
+            assert_eq!(dependencies(body), known(&["label"]), "{body}");
+        }
+        // A computed over state is read live through its accessor.
+        assert_eq!(
+            dependencies(r#"document.addEventListener("x", () => console.log(doubled()))"#),
+            known(&[])
+        );
+    }
+
+    #[test]
+    fn queued_host_tasks_should_count_as_synchronous() {
+        // `host().queueTask()` runs at the end of the same update pass.
+        assert_eq!(
+            dependencies("host().queueTask(() => { if (open()) host().element.focus() })"),
+            known(&["open"])
+        );
+    }
+
+    #[test]
+    fn returned_named_cleanups_should_be_deferred() {
+        assert_eq!(
+            dependencies("const cleanup = () => helper(open());\nreturn cleanup;"),
+            known(&[])
+        );
+    }
+
+    #[test]
+    fn switch_cases_should_scope_their_bindings() {
+        assert_eq!(
+            dependencies(
+                "switch (1) { case 1: const count = 1; void count; break }\nconsole.log(count())"
+            ),
+            known(&["count"])
+        );
+    }
+
+    #[test]
+    fn calls_through_local_aliases_should_stay_unknown() {
+        assert_eq!(
+            dependencies("const read = readExternal;\nhost().element.dataset.x = read()"),
+            ReactiveDependencies::Unknown
+        );
+        assert_eq!(
+            dependencies("const read = readExternal;\nsetTimeout(() => read(), 0)"),
+            known(&[])
+        );
+    }
+
+    #[test]
+    fn member_access_forms_should_classify_like_dot_access() {
+        assert_eq!(dependencies(r#"count["call"](null)"#), known(&["count"]));
+        assert_eq!(dependencies("(count).set(1)"), known(&[]));
+    }
+
+    #[test]
+    fn computed_cache_should_separate_keyed_selector_modes() {
+        let source = r#"
+            import { computed, state } from "@naos-ui/core";
+
+            export function Rows() {
+              const selected = state("a");
+              const rows = state(["a", "b"]);
+              const isSelected = (id: string) => selected() === id;
+              const firstSelected = computed(() => isSelected("a"));
+              return (
+                <ul>
+                  {rows().map((row) => (
+                    <li key={row} aria-selected={isSelected(row)}>{String(firstSelected())}</li>
+                  ))}
+                </ul>
+              );
+            }
+        "#;
+        let module = analyze_component_module(source, "rows.wc.tsx", &package())
+            .expect("rows should analyze");
+        assert_eq!(
+            module.keyed_selectors.len(),
+            1,
+            "{:?}",
+            module.keyed_selectors
+        );
+        let cache = DependencyCache::default();
+
+        assert_eq!(
+            expression_dependencies_without_keyed_selectors("firstSelected()", &module, &cache),
+            known(&[])
+        );
+        assert_eq!(
+            expression_dependencies("firstSelected()", &module, &cache),
+            known(&["selected"])
+        );
+        // Handed on uncalled, a selector reads its source in either mode.
+        assert_eq!(
+            expression_dependencies_without_keyed_selectors(
+                "fmt.show(isSelected)",
+                &module,
+                &cache
+            ),
+            known(&["selected"])
+        );
     }
 }

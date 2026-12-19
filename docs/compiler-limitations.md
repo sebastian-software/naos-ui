@@ -247,15 +247,22 @@ uncalled, as in `format(count)`, `[a, b].map((read) => read())` or
 `{ count }`: the code it reaches may call it. Member access on an accessor,
 such as `count.set(1)`, is not a read.
 
-Reads inside code that runs later are not dependencies of the expression or
-effect that defines it: functions passed to `addEventListener`, timers
-(`setTimeout`, `requestAnimationFrame`, ...), promise `then`/`catch`/`finally`,
-`subscribe`, `host().queueTask()` and observer constructors, functions assigned
-to `on*` handler properties, and the cleanup an effect returns. A local
-function counts as such a callback when every other reference to it also hands
-it to one of these APIs; calling it directly makes its reads count again.
-Other callbacks, such as array `map` or `forEach`, run synchronously and
-contribute their reads.
+State reads inside code that runs later are not dependencies of the
+expression or effect that defines it: functions passed to `addEventListener`,
+timers (`setTimeout`, `requestAnimationFrame`, ...), promise
+`then`/`catch`/`finally`, `subscribe` and observer constructors, and the
+cleanup an effect returns. A local function counts as such a callback when
+every other reference to it also hands it to one of these APIs; calling it
+directly makes its reads count again. Props read there still count, because
+the callback keeps the prop values of the run that created it. Other
+callbacks, such as array `map` or `forEach` or `host().queueTask()`, run
+within the pass and contribute their reads. A `subscribe` callback that a
+store also calls once on registration is still treated as later code, so read
+any state that should re-run the subscription in the effect body itself.
+
+Calling a local variable that holds anything other than a function defined in
+the same body, such as `const read = importedHelper`, falls back like an
+unknown call.
 
 Expressions that cannot be parsed or whose direct calls cannot be classified,
 such as imported helpers, fall back to broad reruns. That fallback is
