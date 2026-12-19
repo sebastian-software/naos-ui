@@ -54,9 +54,12 @@ export function NaosPinInput({
   // Set while a naos-change is reported. The controller stores the typed code
   // after reporting it, so a listener's `.value` write is applied once it has.
   const reporting = state(false)
+  // The write waiting for that; a later write or a reset replaces it.
+  const queued = state<string | null>(null)
   const form = formControl({
     value: () => current(),
     reset: () => {
+      queued.set(null)
       current.set(value)
       controller()?.api.setValue(value)
     },
@@ -82,7 +85,8 @@ export function NaosPinInput({
           }
         },
         onValueCommit(next) {
-          if (!scripted()) completed.emit({ value: next })
+          // A listener that rewrote the completing code cancels the report.
+          if (!scripted() && queued() === null) completed.emit({ value: next })
         },
       }),
     )
@@ -107,8 +111,17 @@ export function NaosPinInput({
           }
           host().flushSync()
         }
-        if (reporting()) queueMicrotask(apply)
-        else apply()
+        if (!reporting()) {
+          queued.set(null)
+          return apply()
+        }
+        queued.set(value)
+        queueMicrotask(() => {
+          // The latest write wins.
+          if (queued() !== value) return
+          queued.set(null)
+          apply()
+        })
       },
     })
   })

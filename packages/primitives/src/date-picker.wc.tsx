@@ -78,9 +78,8 @@ export function NaosDatePicker({
         // control's script write.
         const before = picker.value
         picker.value = value || null
-        // A disabled or read-only picker refuses the write; keep the current
-        // value then.
-        if (picker.value === before) return
+        // A disabled picker refuses the write; keep the current value then.
+        if (picker.value === before && picker.value !== (value || null)) return
         current.set(picker.value ?? "")
         if (current()) picker.month = current().slice(0, 7)
         host().flushSync()

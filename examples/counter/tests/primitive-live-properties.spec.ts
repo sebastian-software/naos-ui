@@ -280,3 +280,86 @@ test("disabled controls keep their value when they refuse a write (#301)", async
   await expect(form.locator("#count [part~='input']")).toHaveValue("")
   expect(await log()).toEqual([])
 })
+
+test("a deferred pin input write yields to later writes and cancels the completion (#301)", async ({
+  page,
+}) => {
+  const { form, log } = await mountForm(
+    page,
+    `<naos-pin-input id="pin" name="pin" value="123" label="Code"></naos-pin-input>`,
+  )
+  await page.evaluate(() => {
+    const pin = document.getElementById("pin") as Live
+    // Runs first and queues its write before the rewrite below is deferred, so
+    // the deferred rewrite is the stale one by the time it would apply.
+    pin.addEventListener("naos-change", (event) => {
+      if ((event as CustomEvent<{ value: string }>).detail.value === "1235")
+        queueMicrotask(() => (pin.value = "56"))
+    })
+    pin.addEventListener("naos-change", (event) => {
+      const { value } = (event as CustomEvent<{ value: string }>).detail
+      // A veto of the completing digit, and a rewrite a later write overrides.
+      if (value === "1234") pin.value = "123"
+      if (value === "1235") pin.value = "99"
+    })
+  })
+  const inputs = form.locator("#pin [part~='input']")
+  await inputs.nth(3).fill("4")
+  await expect.poll(() => read(page, "pin", "value")).toBe("123")
+  expect(await log()).toEqual(['pin:naos-change:{"complete":true,"value":"1234"}'])
+
+  await inputs.nth(3).fill("5")
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
+  expect(await read(page, "pin", "value")).toBe("56")
+})
+
+test("free-text combobox shows a custom value its change listener writes (#301)", async ({
+  page,
+}) => {
+  const { form, log } = await mountForm(
+    page,
+    `<naos-combobox id="fruit" name="fruit" value="a" free-text label="Fruit">
+      <naos-combobox-item value="a" label="Apple"></naos-combobox-item>
+      <naos-combobox-item value="b" label="Banana"></naos-combobox-item>
+    </naos-combobox>`,
+  )
+  await page.evaluate(() => {
+    const fruit = document.getElementById("fruit") as Live
+    fruit.addEventListener("naos-change", (event) => {
+      if ((event as CustomEvent<{ value: string }>).detail.value === "b") fruit.value = "Mango"
+    })
+  })
+  const combobox = form.locator("#fruit")
+  await combobox.locator("[part~='trigger']").click()
+  await log()
+  await combobox.locator("naos-combobox-item[value='b']").click()
+  expect(await read(page, "fruit", "value")).toBe("Mango")
+  await expect(combobox.locator("[part~='input']")).toHaveValue("Mango")
+  expect((await log()).filter((entry) => entry.includes("naos-input"))).toEqual([])
+})
+
+test("slider and date picker apply writes after their state drifted from the control (#301)", async ({
+  page,
+}) => {
+  const { form } = await mountForm(
+    page,
+    `<naos-slider id="volume" name="volume" value="50" label="Volume"></naos-slider>
+    <naos-date-picker id="day" name="day" value="2026-06-18" label="Day"></naos-date-picker>`,
+  )
+  // Move the inner controls without telling the hosts, as a refused restore
+  // after reconnecting a disabled control would.
+  await page.evaluate(() => {
+    const inner = (id: string, tag: string) =>
+      document.getElementById(id)!.shadowRoot!.querySelector(tag) as unknown as {
+        value: unknown
+      }
+    inner("volume", "ui-slider").value = 0
+    inner("day", "ui-date-picker").value = null
+  })
+  // Writing the value the control already holds still updates the host.
+  await write(page, "volume", "value", 0)
+  expect(await read(page, "volume", "value")).toBe(0)
+  await write(page, "day", "value", "")
+  expect(await read(page, "day", "value")).toBe("")
+  await expect(form.locator("#day [part~='root']")).toHaveAttribute("data-value", "")
+})

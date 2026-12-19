@@ -64,7 +64,8 @@ export function NaosSlider({
         control.value = value
         const kept = control.value
         // A disabled control refuses the write; keep the current value then.
-        if (kept !== before) current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
+        if (kept !== before || kept === value)
+          current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
         host().flushSync()
       },
     })
