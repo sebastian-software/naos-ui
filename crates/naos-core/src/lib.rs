@@ -4277,6 +4277,43 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
     }
 
     #[test]
+    fn transform_component_module_should_rescan_persisted_keys_that_read_props() {
+        let source = r#"
+import { For } from "@naos-ui/core"
+
+export function GroupedList({
+  group = "a",
+  items = [],
+}: { group?: string; items?: Array<{ id: string }> } = {}) {
+  return (
+    <ul>
+      <For each={items} virtual={{ size: 32, scroller: "self" }}>
+        {(item) => <li key={`${group}-${item.id}`}>{item.id}</li>}
+      </For>
+    </ul>
+  )
+}
+"#;
+        let transformed =
+            transform_component_module_with_package(source, "grouped-list.wc.tsx", &test_package())
+                .expect("virtual list with a prop-dependent key should transform");
+        let js = &transformed.code;
+
+        // The key changes with `group` while `items` keeps its reference, so the
+        // persisted indices can't be cached per items array (#386).
+        let scan = js
+            .find("if (this.#node1Persisted.size > 0) {")
+            .expect("persisted scan");
+        assert!(
+            js[scan..]
+                .trim_start_matches("if (this.#node1Persisted.size > 0) {")
+                .trim_start()
+                .starts_with("if (true) {")
+        );
+        assert!(!js.contains("this.#node1PersistedSource !== "));
+    }
+
+    #[test]
     fn transform_component_module_should_generate_table_aria_rowcount_and_header_rowindex() {
         let source = r#"
 import { For } from "@naos-ui/core"

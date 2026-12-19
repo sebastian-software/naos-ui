@@ -2902,10 +2902,24 @@ impl<'a> CodeGenerator<'a> {
             // Persisted keys resolve to indices once per items array and after each
             // persist()/unpersist(), which clear the cached array. Scroll flushes reuse them
             // (#386). Non-array iterables get a fresh array per flush and rescan as before.
+            // A key that reads props or state can change with the same array, so it rescans
+            // on every update.
+            let key_reads_reactive_state = match &renderer.kind {
+                TemplateListKind::ItemKeyed {
+                    key: TemplateListKey::Expression(key),
+                } => !matches!(
+                    self.dependencies_for_expression(key),
+                    ReactiveDependencies::Known(ref sources) if sources.is_empty()
+                ),
+                _ => false,
+            };
+            let rescan_condition = if key_reads_reactive_state {
+                "true".to_owned()
+            } else {
+                format!("this.#{field}PersistedSource !== {items_variable}")
+            };
             virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
-            virtual_update_lines.push(format!(
-                "    if (this.#{field}PersistedSource !== {items_variable}) {{"
-            ));
+            virtual_update_lines.push(format!("    if ({rescan_condition}) {{"));
             virtual_update_lines.push(format!(
                 "      this.#{field}PersistedSource = {items_variable};"
             ));
