@@ -83,3 +83,34 @@ test("a prerendered note form keeps its DOM and enhances on hydration", async ({
   await expect(form.locator("[data-note-count]")).toHaveText("1")
   await expect(status).toHaveAttribute("data-status", "idle")
 })
+
+test("a prerendered form action submits nothing before upgrade (#403)", async ({ page }) => {
+  await page.goto("/dsd.html?delayUpgrade=1")
+  const pageUrl = page.url()
+  const host = page.locator("#dsd-note-form-case demo-note-form")
+  const status = page.locator("#dsd-note-status")
+  const form = host.locator("form")
+  const prerendered = await form.elementHandle()
+  if (!prerendered) throw new Error("Missing prerendered form")
+  await expect(form).toHaveAttribute("action", /^javascript:/)
+  await expect(form).toHaveAttribute("method", "post")
+
+  const requests: string[] = []
+  page.on("request", (request) => requests.push(request.url()))
+  const input = form.getByRole("textbox", { name: "Note" })
+  await input.fill("leaked-note")
+  await form.getByRole("button", { name: "Save note" }).click()
+  // Give a native submission time to start navigating.
+  await page.waitForTimeout(500)
+  expect(page.url()).toBe(pageUrl)
+  expect(requests.filter((url) => url.includes("leaked-note"))).toEqual([])
+  expect(await prerendered.evaluate((element) => element.isConnected)).toBe(true)
+
+  await page.evaluate(() =>
+    (window as unknown as Window & { __naosUpgrade(): Promise<unknown> }).__naosUpgrade(),
+  )
+  await expect(status).toHaveAttribute("data-status", "idle")
+  await form.getByRole("button", { name: "Save note" }).click()
+  await expect(form.locator("[data-note-count]")).toHaveText("1")
+  expect(page.url()).toBe(pageUrl)
+})

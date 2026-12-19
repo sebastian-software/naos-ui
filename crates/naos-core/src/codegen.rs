@@ -304,6 +304,9 @@ struct CodeGenerator<'a> {
     uses_style_props: bool,
     /// Whether the element whose attributes are being emitted has a spread.
     element_has_spread: bool,
+    /// Whether that element is a `<form>` whose `method` the compiler owns
+    /// (see [`form_method_is_implicit`]).
+    element_form_method_implicit: bool,
     /// Whether the element whose attributes are being emitted is an SVG or
     /// MathML element, where the HTML parser puts `xlink:*` and `xml:*`
     /// attributes in their namespaces (#508).
@@ -369,6 +372,7 @@ impl<'a> CodeGenerator<'a> {
             uses_style_objects: false,
             uses_style_props: false,
             element_has_spread: false,
+            element_form_method_implicit: false,
             foreign_attribute_owner: false,
             uses_motion_flip: false,
             uses_set_attr: false,
@@ -663,6 +667,7 @@ impl<'a> CodeGenerator<'a> {
             let field_reference = format!("this.#{field}");
             let mut follows_spread = false;
             self.element_has_spread = has_spread_attribute(element);
+            self.element_form_method_implicit = form_method_is_implicit(element);
             // The template backend only takes HTML elements.
             self.foreign_attribute_owner = false;
             for attribute in &element.attributes {
@@ -2506,6 +2511,7 @@ impl<'a> CodeGenerator<'a> {
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
         self.element_has_spread = has_spread_attribute(element);
+        self.element_form_method_implicit = form_method_is_implicit(element);
         self.foreign_attribute_owner = namespace != ElementNamespace::Html;
         let is_select = !is_component_element && tag_name.eq_ignore_ascii_case("select");
         let mut select_value_steps = Vec::new();
@@ -4795,14 +4801,31 @@ impl<'a> CodeGenerator<'a> {
             // native browser submission, Naos form actions (brand-checked via
             // Symbol.for so generated code needs no package import) enhance
             // the form, and anything else fails fast.
+            //
+            // The prerender writes a guard action (plus `method="post"` when
+            // the author set no method) unless it can see a string value, so
+            // a submit before upgrade sends no fields (#403). A string value
+            // replaces the guard and drops that method again; a form action
+            // keeps the guard, which blocks native submission whenever the
+            // enhancement is not listening. Client-rendered forms get the
+            // same attributes, so both paths end with the same DOM.
             let action_variable = format!("{field_name}FormAction");
+            let guard = escape_js_string(FORM_ACTION_GUARD);
+            let (drop_method, set_method) = if self.element_form_method_implicit {
+                (
+                    format!(" {field_reference}.removeAttribute(\"method\");"),
+                    format!(" {field_reference}.setAttribute(\"method\", \"post\");"),
+                )
+            } else {
+                (String::new(), String::new())
+            };
             self.form_enhancement_lines
                 .push(format!("const {action_variable} = ({expression});"));
             self.form_enhancement_lines.push(format!(
-                "if (typeof {action_variable} === \"string\") {{ {field_reference}.setAttribute(\"action\", {action_variable}); }}"
+                "if (typeof {action_variable} === \"string\") {{ {field_reference}.setAttribute(\"action\", {action_variable});{drop_method} }}"
             ));
             self.form_enhancement_lines.push(format!(
-                "else if ({action_variable} != null && {action_variable}[Symbol.for(\"naos.form.action\")] === true) {{ __naosRegisterFormEnhancement(this[__naosKernel], () => {action_variable}.enhance({field_reference})); }}"
+                "else if ({action_variable} != null && {action_variable}[Symbol.for(\"naos.form.action\")] === true) {{ {field_reference}.setAttribute(\"action\", \"{guard}\");{set_method} __naosRegisterFormEnhancement(this[__naosKernel], () => {action_variable}.enhance({field_reference})); }}"
             ));
             self.form_enhancement_lines.push(
                 "else { throw new Error(\"<form action={...}> requires a string URL or a Naos form action object.\"); }".to_owned(),
@@ -5658,6 +5681,10 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             output.push_str(" data-naos-root=\"\"");
         }
         for attribute in &element.attributes {
+            if let Some(expression) = braced_form_action(element, attribute) {
+                self.render_form_action(&mut output, element, expression);
+                continue;
+            }
             self.render_attribute(&mut output, attribute, is_component_element, element.span)?;
         }
         output.push('>');
@@ -5922,6 +5949,30 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             AttributeValue::EventHandler(_) => return Ok(()),
         }
         Ok(())
+    }
+
+    /// Writes `<form action={...}>`. Only a string is a URL the browser may
+    /// submit to; anything else (a Naos form action, a value known only at
+    /// runtime) gets the guard action, so a submit before the client upgrades
+    /// the form sends nothing instead of a GET with every field in the URL of
+    /// the current page (#403). `method="post"` backs the guard up where the
+    /// author left the method to the compiler, for HTML that loses the
+    /// `javascript:` URL on the way (sanitizers strip them).
+    fn render_form_action(&self, output: &mut String, element: &TemplateElement, expression: &str) {
+        if let Some(value @ StaticValue::String(_)) = evaluate_expression(expression, &self.context)
+        {
+            push_native_element_attribute(output, "action", &value);
+            return;
+        }
+        write!(
+            output,
+            " action=\"{}\"",
+            escape_html_attribute(FORM_ACTION_GUARD)
+        )
+        .expect("writing to a String cannot fail");
+        if form_method_is_implicit(element) {
+            output.push_str(" method=\"post\"");
+        }
     }
 
     fn render_text(&mut self, text: &str) -> String {
@@ -7881,6 +7932,8 @@ mod attribute_tests;
 #[cfg(test)]
 mod control_flow_tests;
 #[cfg(test)]
+mod form_action_tests;
+#[cfg(test)]
 mod html_text_tests;
 #[cfg(test)]
 mod hydration_marker_tests;
@@ -8135,6 +8188,39 @@ fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>
         .filter(|(property, _)| !property.starts_with("--"))
         .count();
     (!entries.is_empty() && standard_properties <= 1).then_some(entries)
+}
+
+/// The action a `<form action={...}>` holds until the client sets the real
+/// one. Submitting to a `javascript:` URL sends no form data with either
+/// method, and the throw keeps the page as it is (#403).
+const FORM_ACTION_GUARD: &str =
+    "javascript:throw new Error('Naos form submitted before its action was ready')";
+
+/// The expression of a braced `action` on a native `<form>`, which the client
+/// dispatches at runtime (string URL or Naos form action).
+fn braced_form_action<'a>(
+    element: &TemplateElement,
+    attribute: &'a TemplateAttribute,
+) -> Option<&'a str> {
+    if element.tag_name != "form" {
+        return None;
+    }
+    match attribute {
+        TemplateAttribute::Named {
+            name,
+            value: AttributeValue::Expression(expression),
+        } if name == "action" => Some(expression),
+        _ => None,
+    }
+}
+
+/// Whether the compiler may set a `<form>`'s `method`: the author wrote none
+/// and no spread can supply one.
+fn form_method_is_implicit(element: &TemplateElement) -> bool {
+    !has_spread_attribute(element)
+        && !element.attributes.iter().any(|attribute| {
+            matches!(attribute, TemplateAttribute::Named { name, .. } if name.eq_ignore_ascii_case("method"))
+        })
 }
 
 fn has_spread_attribute(element: &TemplateElement) -> bool {
