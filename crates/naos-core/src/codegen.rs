@@ -206,13 +206,6 @@ struct UpdateStep {
 }
 
 impl UpdateStep {
-    fn new(line: String, dependencies: ReactiveDependencies) -> Self {
-        Self {
-            lines: vec![line],
-            dependencies,
-        }
-    }
-
     fn lines(lines: Vec<String>, dependencies: ReactiveDependencies) -> Self {
         Self {
             lines,
@@ -238,6 +231,15 @@ struct CodeGenerator<'a> {
     module: &'a ComponentModule,
     template_backend: bool,
     svg_children: bool,
+    /// Whether children are SVG text content (inside `<text>`).
+    svg_text: bool,
+    /// Conditions of the enclosing `<Show>`/`<Switch>` branches, with their
+    /// dependencies. Update steps emitted inside a branch run only while it
+    /// is active, and again when it becomes active.
+    branch_guards: Vec<(String, ReactiveDependencies)>,
+    /// Fields holding the active branch of a `<Show>` or `<Switch>`, with
+    /// their initial values.
+    control_state_fields: Vec<(String, &'static str)>,
     template_plan: Option<TemplatePlan>,
     next_node_index: usize,
     next_text_index: usize,
@@ -291,6 +293,9 @@ impl<'a> CodeGenerator<'a> {
             module,
             template_backend: false,
             svg_children: false,
+            svg_text: false,
+            branch_guards: Vec::new(),
+            control_state_fields: Vec::new(),
             template_plan: None,
             next_node_index: 0,
             next_text_index: 0,
@@ -508,7 +513,7 @@ impl<'a> CodeGenerator<'a> {
         let index = self.next_node_index;
         self.next_node_index += 1;
         let field = format!("node{index}");
-        let tag_name = self.element_tag_name(&element.tag_name)?;
+        let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let needs_hole = element
             .attributes
@@ -693,12 +698,48 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn push_update_line(&mut self, line: String, dependencies: ReactiveDependencies) {
-        self.update_steps.push(UpdateStep::new(line, dependencies));
+        self.push_update_lines(vec![line], dependencies);
     }
 
     fn push_update_lines(&mut self, lines: Vec<String>, dependencies: ReactiveDependencies) {
-        self.update_steps
-            .push(UpdateStep::lines(lines, dependencies));
+        let step = self.guarded_update_step(lines, dependencies);
+        self.update_steps.push(step);
+    }
+
+    /// Wraps a step emitted inside a `<Show>`/`<Switch>` branch so it only
+    /// runs while the branch is active: bindings such as `user().name` under
+    /// `when={user()}` must not be evaluated while the guard is falsy. The
+    /// step also depends on the guards, so it catches up when the branch
+    /// becomes active.
+    fn guarded_update_step(
+        &self,
+        lines: Vec<String>,
+        dependencies: ReactiveDependencies,
+    ) -> UpdateStep {
+        if self.branch_guards.is_empty() {
+            return UpdateStep::lines(lines, dependencies);
+        }
+        let condition = self
+            .branch_guards
+            .iter()
+            .map(|(guard, _)| guard.as_str())
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let mut wrapped = Vec::with_capacity(lines.len() + 2);
+        wrapped.push(format!("if ({condition}) {{"));
+        wrapped.extend(lines.into_iter().map(|line| format!("  {line}")));
+        wrapped.push("}".to_owned());
+        let dependencies = self
+            .branch_guards
+            .iter()
+            .fold(dependencies, |merged, (_, guard_dependencies)| {
+                merge_dependencies(merged, guard_dependencies)
+            });
+        UpdateStep::lines(wrapped, dependencies)
+    }
+
+    fn control_container(&self) -> ControlContainer {
+        ControlContainer::new(self.svg_children, self.svg_text)
     }
 
     fn dependencies_for_expression(&self, expression: &str) -> ReactiveDependencies {
@@ -788,12 +829,21 @@ impl<'a> CodeGenerator<'a> {
         let mut dependencies = BTreeSet::new();
         // Attributes have individual keyed-selector bindings. Refs run in the
         // post-reconciliation pass, so a selector used by a ref also gates the list.
+        // So does a `<Show>`/`<Match>` condition: the bindings its branch
+        // guards are only evaluated by a full row patch.
+        let mut conditions = Vec::new();
+        collect_control_flow_conditions(&renderer.template, &mut conditions);
         let sources = expressions
             .into_iter()
             .map(|expression| self.dependencies_for_expression_without_keyed_selectors(expression))
             .chain(
                 refs.iter()
                     .map(|binding| self.dependencies_for_expression(&binding.expression)),
+            )
+            .chain(
+                conditions
+                    .into_iter()
+                    .map(|condition| self.dependencies_for_expression(condition)),
             );
         for source in sources {
             match source {
@@ -1221,6 +1271,9 @@ impl<'a> CodeGenerator<'a> {
         }
         for field in &self.text_fields {
             writeln!(code, "  #{field};").map_err(format_error)?;
+        }
+        for (field, initial) in &self.control_state_fields {
+            writeln!(code, "  #{field} = {initial};").map_err(format_error)?;
         }
         Ok(())
     }
@@ -2233,7 +2286,7 @@ impl<'a> CodeGenerator<'a> {
         self.next_node_index += 1;
         let variable = format!("node{index}");
         let field = format!("node{index}");
-        let tag_name = self.element_tag_name(&element.tag_name)?;
+        let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         self.node_fields.push(field.clone());
         self.mount_lines
@@ -2301,9 +2354,12 @@ impl<'a> CodeGenerator<'a> {
         });
 
         let parent_svg = self.svg_children;
+        let parent_svg_text = self.svg_text;
         let is_svg_element = parent_svg || is_svg_root(&tag_name);
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.svg_text = self.svg_children
+            && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
         let parent = if !parent_svg && tag_name == "template" {
             format!("{variable}.content")
         } else {
@@ -2328,6 +2384,7 @@ impl<'a> CodeGenerator<'a> {
         self.element_ancestors.pop();
         self.virtual_thead_row_index = previous_thead_row_index;
         self.svg_children = parent_svg;
+        self.svg_text = parent_svg_text;
         Ok(variable)
     }
 
@@ -2368,54 +2425,66 @@ impl<'a> CodeGenerator<'a> {
         let content_field = format!("{field}Content");
         let fallback_variable = format!("{variable}Fallback");
         let fallback_field = format!("{field}Fallback");
+        let active_field = format!("{field}Active");
+        let container = self.control_container();
 
         self.node_fields.push(field.clone());
         self.node_fields.push(content_field.clone());
         self.node_fields.push(fallback_field.clone());
-        self.mount_lines.push(format!(
-            "const {variable} = document.createElement(\"span\");"
-        ));
+        self.control_state_fields
+            .push((active_field.clone(), "false"));
         self.mount_lines
-            .push(format!("{variable}.style.display = \"contents\";"));
-        self.mount_lines.push(format!(
-            "{variable}.setAttribute(\"data-naos-control\", \"show\");"
-        ));
+            .extend(container.create_lines(&variable, Some("show")));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
-        self.mount_lines.push(format!(
-            "const {content_variable} = document.createElement(\"span\");"
-        ));
         self.mount_lines
-            .push(format!("{content_variable}.style.display = \"contents\";"));
+            .extend(container.create_lines(&content_variable, None));
         self.mount_lines
             .push(format!("this.#{content_field} = {content_variable};"));
-        self.mount_lines.push(format!(
-            "const {fallback_variable} = document.createElement(\"span\");"
-        ));
         self.mount_lines
-            .push(format!("{fallback_variable}.style.display = \"contents\";"));
+            .extend(container.create_lines(&fallback_variable, None));
         self.mount_lines
             .push(format!("this.#{fallback_field} = {fallback_variable};"));
         self.mount_lines.push(format!(
             "{variable}.append({content_variable}, {fallback_variable});"
         ));
 
-        for child in &element.children {
-            self.emit_child(&content_variable, child, element.span)?;
-        }
-        if let Some(fallback) = optional_attribute(element, "fallback") {
-            self.emit_show_fallback(&fallback_variable, fallback, element.span)?;
-        }
-
-        let condition_variable = format!("{field}When");
+        // The condition is evaluated before the branches' own steps, which
+        // run only while their branch is active.
+        let when_dependencies = self.dependencies_for_expression(&when);
+        let active = format!("this.#{active_field}");
         self.push_update_lines(
             vec![
-                format!("const {condition_variable} = Boolean({when});"),
-                control_flow_visibility_update(&content_field, &format!("!{condition_variable}")),
-                control_flow_visibility_update(&fallback_field, &condition_variable),
+                format!("{active} = Boolean({when});"),
+                control_flow_visibility_update(
+                    &format!("this.#{content_field}"),
+                    &format!("!{active}"),
+                    container,
+                ),
+                control_flow_visibility_update(
+                    &format!("this.#{fallback_field}"),
+                    &active,
+                    container,
+                ),
             ],
-            self.dependencies_for_expression(&when),
+            when_dependencies.clone(),
         );
+
+        self.branch_guards
+            .push((active.clone(), when_dependencies.clone()));
+        let content = element
+            .children
+            .iter()
+            .try_for_each(|child| self.emit_child(&content_variable, child, element.span));
+        self.branch_guards.pop();
+        content?;
+        if let Some(fallback) = optional_attribute(element, "fallback") {
+            self.branch_guards
+                .push((format!("!{active}"), when_dependencies));
+            let fallback = self.emit_show_fallback(&fallback_variable, fallback, element.span);
+            self.branch_guards.pop();
+            fallback?;
+        }
 
         Ok(variable)
     }
@@ -2469,78 +2538,76 @@ impl<'a> CodeGenerator<'a> {
         self.next_node_index += 1;
         let variable = format!("node{index}");
         let field = format!("node{index}");
+        let selected_field = format!("{field}Selected");
+        let container = self.control_container();
 
         self.node_fields.push(field.clone());
-        self.mount_lines.push(format!(
-            "const {variable} = document.createElement(\"span\");"
-        ));
+        self.control_state_fields
+            .push((selected_field.clone(), "-1"));
         self.mount_lines
-            .push(format!("{variable}.style.display = \"contents\";"));
-        self.mount_lines.push(format!(
-            "{variable}.setAttribute(\"data-naos-control\", \"switch\");"
-        ));
+            .extend(container.create_lines(&variable, Some("switch")));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
 
         let mut branch_fields = Vec::new();
-        for (match_index, switch_match) in matches.iter().enumerate() {
+        for match_index in 0..matches.len() {
             let branch_variable = format!("{variable}Match{match_index}");
             let branch_field = format!("{field}Match{match_index}");
             self.node_fields.push(branch_field.clone());
-            self.mount_lines.push(format!(
-                "const {branch_variable} = document.createElement(\"span\");"
-            ));
             self.mount_lines
-                .push(format!("{branch_variable}.style.display = \"contents\";"));
+                .extend(container.create_lines(&branch_variable, None));
             self.mount_lines
                 .push(format!("this.#{branch_field} = {branch_variable};"));
             self.mount_lines
                 .push(format!("{variable}.append({branch_variable});"));
-            for child in &switch_match.children {
-                self.emit_child(&branch_variable, child, element.span)?;
-            }
             branch_fields.push(branch_field);
         }
 
-        let matched_variable = format!("{field}Matched");
-        let mut update_lines = vec![format!("let {matched_variable} = false;")];
-        let mut dependencies = BTreeSet::new();
-        let mut has_unknown_dependencies = false;
+        // Conditions are evaluated in order and stop at the first match, so
+        // a later `when` is not evaluated once an earlier branch is chosen.
+        let selected = format!("this.#{selected_field}");
+        let selected_variable = format!("{field}Selected");
+        let mut update_lines = vec![format!("let {selected_variable} = -1;")];
+        let mut dependencies = ReactiveDependencies::Known(BTreeSet::new());
         for (match_index, switch_match) in matches.iter().enumerate() {
-            let branch_field = &branch_fields[match_index];
-            if let Some(when) = &switch_match.when {
-                let condition_variable = format!("{field}Match{match_index}When");
-                update_lines.push(format!("const {condition_variable} = Boolean({when});"));
-                update_lines.push(control_flow_visibility_update(
-                    branch_field,
-                    &format!("{matched_variable} || !{condition_variable}"),
-                ));
-                update_lines.push(format!(
-                    "{matched_variable} = {matched_variable} || {condition_variable};"
-                ));
-                match self.dependencies_for_expression(when) {
-                    ReactiveDependencies::Known(sources) => {
-                        dependencies.extend(sources);
-                    }
-                    ReactiveDependencies::Unknown => {
-                        has_unknown_dependencies = true;
-                    }
+            let prefix = if match_index == 0 { "" } else { "else " };
+            match &switch_match.when {
+                Some(when) => {
+                    update_lines.push(format!(
+                        "{prefix}if (Boolean({when})) {selected_variable} = {match_index};"
+                    ));
+                    dependencies =
+                        merge_dependencies(dependencies, &self.dependencies_for_expression(when));
                 }
-            } else {
-                update_lines.push(control_flow_visibility_update(
-                    branch_field,
-                    &matched_variable,
-                ));
-                update_lines.push(format!("{matched_variable} = true;"));
+                None => {
+                    update_lines.push(format!("{prefix}{selected_variable} = {match_index};"));
+                    break;
+                }
             }
         }
+        update_lines.push(format!("{selected} = {selected_variable};"));
+        for (match_index, branch_field) in branch_fields.iter().enumerate() {
+            update_lines.push(control_flow_visibility_update(
+                &format!("this.#{branch_field}"),
+                &format!("{selected} !== {match_index}"),
+                container,
+            ));
+        }
+        self.push_update_lines(update_lines, dependencies.clone());
 
-        let dependencies = if has_unknown_dependencies {
-            ReactiveDependencies::Unknown
-        } else {
-            ReactiveDependencies::Known(dependencies)
-        };
-        self.push_update_lines(update_lines, dependencies);
+        for (match_index, switch_match) in matches.iter().enumerate() {
+            let branch_variable = format!("{variable}Match{match_index}");
+            self.branch_guards.push((
+                format!("{selected} === {match_index}"),
+                dependencies.clone(),
+            ));
+            let branch = switch_match
+                .children
+                .iter()
+                .try_for_each(|child| self.emit_child(&branch_variable, child, element.span));
+            self.branch_guards.pop();
+            branch?;
+        }
 
         Ok(variable)
     }
@@ -2635,14 +2702,9 @@ impl<'a> CodeGenerator<'a> {
             self.node_aliases
                 .push((field.clone(), container.field.clone()));
         } else {
-            self.mount_lines.push(format!(
-                "const {variable} = document.createElement(\"span\");"
-            ));
+            let container = self.control_container();
             self.mount_lines
-                .push(format!("{variable}.style.display = \"contents\";"));
-            self.mount_lines.push(format!(
-                "{variable}.setAttribute(\"data-naos-control\", \"for\");"
-            ));
+                .extend(container.create_lines(&variable, Some("for")));
             self.mount_lines
                 .push(format!("this.#{field} = {variable};"));
         }
@@ -2760,6 +2822,15 @@ impl<'a> CodeGenerator<'a> {
                     .unwrap_or("undefined")
             ));
         }
+        // A keyed binding runs outside `#update`, so it checks the branches
+        // around the list itself: a hidden list keeps its rows registered.
+        let outer_guard = (!self.branch_guards.is_empty()).then(|| {
+            self.branch_guards
+                .iter()
+                .map(|(guard, _)| guard.as_str())
+                .collect::<Vec<_>>()
+                .join(" && ")
+        });
         for binding in &row_template.bindings {
             let Some(keyed) = &binding.keyed else {
                 continue;
@@ -2768,6 +2839,9 @@ impl<'a> CodeGenerator<'a> {
                 "  {record_variable}.{} = () => {{",
                 keyed.function_property
             ));
+            if let Some(guard) = &outer_guard {
+                method.push(format!("    if (!({guard})) return;"));
+            }
             if let Some(line) = &bindings_line {
                 method.push(format!("    {line}"));
             }
@@ -3160,7 +3234,8 @@ impl<'a> CodeGenerator<'a> {
                 for binding in &row_template.refs {
                     virtual_update_lines.push(format!(
                         "    {record_variable}.{}({});",
-                        binding.property, binding.expression
+                        binding.property,
+                        binding.argument()
                     ));
                 }
                 virtual_update_lines.push("  }".to_owned());
@@ -3475,7 +3550,8 @@ impl<'a> CodeGenerator<'a> {
             for binding in &row_template.refs {
                 update_lines.push(format!(
                     "  {record_variable}.{}({});",
-                    binding.property, binding.expression
+                    binding.property,
+                    binding.argument()
                 ));
             }
             update_lines.push("}".to_owned());
@@ -3697,7 +3773,22 @@ impl<'a> CodeGenerator<'a> {
             bindings: Vec::new(),
             listeners: Vec::new(),
             refs: Vec::new(),
+            guards: Vec::new(),
         };
+        if matches!(
+            element.tag_name.as_str(),
+            "Show" | "Switch" | "Match" | "For" | "Index"
+        ) {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                format!(
+                    "A list row must be one element; wrap <{}> in an element that carries the key.",
+                    element.tag_name
+                ),
+                DIAGNOSTIC_HINT_LISTS,
+                element.span,
+            ));
+        }
         let root = self.emit_list_row_element(element, &mut build)?;
         build.nodes[root].needed = true;
         let mut walk_lines = Vec::new();
@@ -3754,18 +3845,22 @@ impl<'a> CodeGenerator<'a> {
                 build
                     .record_properties
                     .push(format!("{function_property}Key: undefined"));
+                // Inside an inactive branch the key is not evaluated either.
+                let key_expression = match build.guard() {
+                    Some(guard) => format!(
+                        "({guard}) ? ({}) : undefined",
+                        keyed_selector.key_expression
+                    ),
+                    None => keyed_selector.key_expression,
+                };
                 ListRowKeyedBinding {
                     selector_name: keyed_selector.selector_name,
-                    key_expression: keyed_selector.key_expression,
+                    key_expression,
                     key_property: format!("{function_property}Key"),
                     function_property,
                 }
             });
-        build.bindings.push(ListRowBinding {
-            write,
-            cache_property,
-            keyed,
-        });
+        build.push_binding(write, cache_property, keyed);
     }
 
     fn emit_list_row_element(
@@ -3776,7 +3871,7 @@ impl<'a> CodeGenerator<'a> {
         let index = build.next_index;
         build.next_index += 1;
         let variable = format!("{}Node{index}", build.prefix);
-        let tag_name = self.element_tag_name(&element.tag_name)?;
+        let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         build
             .prototype_lines
@@ -3805,59 +3900,264 @@ impl<'a> CodeGenerator<'a> {
         }
 
         let parent_svg = self.svg_children;
+        let parent_svg_text = self.svg_text;
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.svg_text = self.svg_children
+            && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
         let parent = if !parent_svg && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
         } else {
             variable
         };
-        for child in &element.children {
-            match child {
-                TemplateChild::Element(child_element) => {
+        let children = element.children.iter().try_for_each(|child| {
+            self.emit_list_row_child(node, &parent, child, element.span, build)
+        });
+        self.svg_children = parent_svg;
+        self.svg_text = parent_svg_text;
+        children?;
+        Ok(node)
+    }
+
+    /// Emits one child of a row node, dispatching control flow the way
+    /// `emit_child` does outside lists.
+    fn emit_list_row_child(
+        &mut self,
+        node: usize,
+        parent: &str,
+        child: &TemplateChild,
+        span: Option<DiagnosticSpan>,
+        build: &mut ListRowBuild,
+    ) -> CompilerResult<()> {
+        match child {
+            TemplateChild::Element(child_element) => match child_element.tag_name.as_str() {
+                "Show" => self.emit_list_row_show(node, parent, child_element, build),
+                "Switch" => self.emit_list_row_switch(node, parent, child_element, build),
+                "Match" => Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH,
+                    "<Match> can only be used as a direct child of <Switch>.",
+                    DIAGNOSTIC_HINT_SWITCH,
+                    child_element.span,
+                )),
+                "For" | "Index" => Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                    "Nested dynamic lists are not supported in list row templates.",
+                    DIAGNOSTIC_HINT_LISTS,
+                    child_element.span,
+                )),
+                _ => {
                     let child_node = self.emit_list_row_element(child_element, build)?;
                     build.prototype_lines.push(format!(
                         "{parent}.append({});",
                         build.nodes[child_node].variable
                     ));
                     build.nodes[node].children.push(child_node);
+                    Ok(())
                 }
-                TemplateChild::List(_) => {
-                    return Err(unsupported_with_code_at(
-                        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                        "Nested dynamic lists are not supported in list row templates.",
-                        DIAGNOSTIC_HINT_LISTS,
-                        element.span,
-                    ));
+            },
+            TemplateChild::List(_) => Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "Nested dynamic lists are not supported in list row templates.",
+                DIAGNOSTIC_HINT_LISTS,
+                span,
+            )),
+            TemplateChild::Expression(expression) => {
+                self.emit_list_row_expression(node, parent, expression, span, build)
+            }
+            TemplateChild::Text(text) => {
+                if let Some(value) = jsx_text_literal(text) {
+                    list_row_text_node(build, node, parent, &value);
                 }
-                TemplateChild::Expression(expression) => {
-                    let trimmed = expression.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let text_node = list_row_text_node(build, node, &parent, "");
-                    let target = build.nodes[text_node].variable.clone();
-                    list_row_target(build, text_node);
-                    self.push_list_row_binding(
-                        build,
-                        expression,
-                        ListRowWrite::Text {
-                            target,
-                            value: format!("String({trimmed})"),
-                        },
-                    );
+                Ok(())
+            }
+        }
+    }
+
+    fn emit_list_row_expression(
+        &mut self,
+        node: usize,
+        parent: &str,
+        expression: &str,
+        span: Option<DiagnosticSpan>,
+        build: &mut ListRowBuild,
+    ) -> CompilerResult<()> {
+        let trimmed = expression.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        validate_child_expression(trimmed, span)?;
+        let text_node = list_row_text_node(build, node, parent, "");
+        let target = build.nodes[text_node].variable.clone();
+        list_row_target(build, text_node);
+        self.push_list_row_binding(
+            build,
+            expression,
+            ListRowWrite::Text {
+                target,
+                value: format!("String({trimmed})"),
+            },
+        );
+        Ok(())
+    }
+
+    /// `<Show>` inside a row: both branches are in the row prototype, and the
+    /// bindings of each branch are evaluated only while it is active.
+    fn emit_list_row_show(
+        &mut self,
+        parent_node: usize,
+        parent: &str,
+        element: &TemplateElement,
+        build: &mut ListRowBuild,
+    ) -> CompilerResult<()> {
+        let when = required_expression_attribute(element, "when")?.to_owned();
+        let container = self.control_container();
+        let show = list_row_control_node(build, parent_node, parent, container, Some("show"));
+        let show_variable = build.nodes[show].variable.clone();
+        let content = list_row_control_node(build, show, &show_variable, container, None);
+        let fallback = list_row_control_node(build, show, &show_variable, container, None);
+        list_row_target(build, content);
+        list_row_target(build, fallback);
+        let content_variable = build.nodes[content].variable.clone();
+        let fallback_variable = build.nodes[fallback].variable.clone();
+        let record = build.record_variable.clone();
+        let active_property = format!("{show_variable}Active");
+        build
+            .record_properties
+            .push(format!("{active_property}: false"));
+        let active = format!("{record}.{active_property}");
+        build.push_binding(
+            ListRowWrite::Statement(format!(
+                "{active} = Boolean({when}); {} {}",
+                control_flow_visibility_update(
+                    &format!("{record}.{content_variable}"),
+                    &format!("!{active}"),
+                    container,
+                ),
+                control_flow_visibility_update(
+                    &format!("{record}.{fallback_variable}"),
+                    &active,
+                    container,
+                ),
+            )),
+            String::new(),
+            None,
+        );
+
+        build.guards.push(active.clone());
+        let content_result = element.children.iter().try_for_each(|child| {
+            self.emit_list_row_child(content, &content_variable, child, element.span, build)
+        });
+        build.guards.pop();
+        content_result?;
+
+        let Some(attribute) = optional_attribute(element, "fallback") else {
+            return Ok(());
+        };
+        let TemplateAttribute::Named { value, .. } = attribute else {
+            return Err(unsupported_at(
+                "Show fallback does not support JSX spread attributes.",
+                element.span,
+            ));
+        };
+        build.guards.push(format!("!{active}"));
+        let fallback_result = match value {
+            AttributeValue::Expression(expression) => self.emit_list_row_expression(
+                fallback,
+                &fallback_variable,
+                expression,
+                element.span,
+                build,
+            ),
+            AttributeValue::Element(fallback_element) => self.emit_list_row_child(
+                fallback,
+                &fallback_variable,
+                &TemplateChild::Element(fallback_element.clone()),
+                element.span,
+                build,
+            ),
+            AttributeValue::Static(value) => {
+                if let Some(value) = jsx_text_literal(value) {
+                    list_row_text_node(build, fallback, &fallback_variable, &value);
                 }
-                TemplateChild::Text(text) => {
-                    if let Some(value) = jsx_text_literal(text) {
-                        list_row_text_node(build, node, &parent, &value);
-                    }
+                Ok(())
+            }
+            AttributeValue::Boolean => Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
+                "Show fallback must have a value.",
+                DIAGNOSTIC_HINT_SHOW,
+                element.span,
+            )),
+            AttributeValue::EventHandler(_) => Err(unsupported_at(
+                "Show fallback cannot be an event handler.",
+                element.span,
+            )),
+        };
+        build.guards.pop();
+        fallback_result
+    }
+
+    /// `<Switch>` inside a row: the first matching branch is shown, and only
+    /// its bindings are evaluated.
+    fn emit_list_row_switch(
+        &mut self,
+        parent_node: usize,
+        parent: &str,
+        element: &TemplateElement,
+        build: &mut ListRowBuild,
+    ) -> CompilerResult<()> {
+        let matches = parse_switch_matches(element)?;
+        let container = self.control_container();
+        let switch = list_row_control_node(build, parent_node, parent, container, Some("switch"));
+        let switch_variable = build.nodes[switch].variable.clone();
+        let branches = (0..matches.len())
+            .map(|_| {
+                let branch =
+                    list_row_control_node(build, switch, &switch_variable, container, None);
+                list_row_target(build, branch);
+                branch
+            })
+            .collect::<Vec<_>>();
+        let record = build.record_variable.clone();
+        let selected_property = format!("{switch_variable}Selected");
+        build
+            .record_properties
+            .push(format!("{selected_property}: -1"));
+        let selected = format!("{record}.{selected_property}");
+        let mut statement = format!("{selected} = -1;");
+        for (match_index, switch_match) in matches.iter().enumerate() {
+            let prefix = if match_index == 0 { " " } else { " else " };
+            match &switch_match.when {
+                Some(when) => statement.push_str(&format!(
+                    "{prefix}if (Boolean({when})) {selected} = {match_index};"
+                )),
+                None => {
+                    statement.push_str(&format!("{prefix}{selected} = {match_index};"));
+                    break;
                 }
             }
         }
+        for (match_index, &branch) in branches.iter().enumerate() {
+            statement.push(' ');
+            statement.push_str(&control_flow_visibility_update(
+                &format!("{record}.{}", build.nodes[branch].variable),
+                &format!("{selected} !== {match_index}"),
+                container,
+            ));
+        }
+        build.push_binding(ListRowWrite::Statement(statement), String::new(), None);
 
-        self.svg_children = parent_svg;
-        Ok(node)
+        for (match_index, switch_match) in matches.iter().enumerate() {
+            let branch = branches[match_index];
+            let branch_variable = build.nodes[branch].variable.clone();
+            build.guards.push(format!("{selected} === {match_index}"));
+            let result = switch_match.children.iter().try_for_each(|child| {
+                self.emit_list_row_child(branch, &branch_variable, child, element.span, build)
+            });
+            build.guards.pop();
+            result?;
+        }
+        Ok(())
     }
 
     fn emit_list_row_attribute(
@@ -3887,13 +4187,13 @@ impl<'a> CodeGenerator<'a> {
                     "{spread_cache}: {{ names: new Set(), listeners: new Map(), styles: new Set(), raw: false }}"
                 ));
                 list_row_target(build, node);
-                build.bindings.push(ListRowBinding {
-                    write: ListRowWrite::Statement(format!(
+                build.push_binding(
+                    ListRowWrite::Statement(format!(
                         "__naosApplySpreadAttributes({record}.{variable}, {record}.{spread_cache}, {expression});"
                     )),
-                    cache_property: String::new(),
-                    keyed: None,
-                });
+                    String::new(),
+                    None,
+                );
                 return Ok(());
             }
         };
@@ -3922,6 +4222,7 @@ impl<'a> CodeGenerator<'a> {
             build.refs.push(RowRefBinding {
                 property,
                 expression: expression.clone(),
+                guard: build.guard(),
             });
             return Ok(());
         }
@@ -3983,14 +4284,14 @@ impl<'a> CodeGenerator<'a> {
                 ));
                 if follows_spread {
                     list_row_target(build, node);
-                    build.bindings.push(ListRowBinding {
-                        write: ListRowWrite::Statement(format!(
+                    build.push_binding(
+                        ListRowWrite::Statement(format!(
                             "{record}.{variable}.setAttribute(\"{}\", \"\");",
                             attribute_name
                         )),
-                        cache_property: String::new(),
-                        keyed: None,
-                    });
+                        String::new(),
+                        None,
+                    );
                 }
             }
             AttributeValue::Static(value) => {
@@ -4001,15 +4302,15 @@ impl<'a> CodeGenerator<'a> {
                 ));
                 if follows_spread {
                     list_row_target(build, node);
-                    build.bindings.push(ListRowBinding {
-                        write: ListRowWrite::Statement(format!(
+                    build.push_binding(
+                        ListRowWrite::Statement(format!(
                             "{record}.{variable}.setAttribute(\"{}\", \"{}\");",
                             attribute_name,
                             escape_js_string(value)
                         )),
-                        cache_property: String::new(),
-                        keyed: None,
-                    });
+                        String::new(),
+                        None,
+                    );
                 }
             }
             AttributeValue::Expression(expression) => {
@@ -4109,18 +4410,8 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn element_tag_name(&self, tag_name: &str) -> CompilerResult<String> {
-        if !is_pascal_case_identifier(tag_name) {
-            return Ok(tag_name.to_owned());
-        }
-        let component_name = self
-            .module
-            .component_imports
-            .iter()
-            .find(|component_import| component_import.local_name == tag_name)
-            .map(|component_import| component_import.imported_name.as_str())
-            .unwrap_or(tag_name);
-        custom_element_tag_for_component(component_name, &self.module.package)
+    fn element_tag_name(&self, element: &TemplateElement) -> CompilerResult<String> {
+        component_element_tag_name(self.module, element)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4580,6 +4871,19 @@ fn emit_dirty_flags(
     Ok(())
 }
 
+fn merge_dependencies(
+    left: ReactiveDependencies,
+    right: &ReactiveDependencies,
+) -> ReactiveDependencies {
+    match (left, right) {
+        (ReactiveDependencies::Known(mut sources), ReactiveDependencies::Known(more)) => {
+            sources.extend(more.iter().cloned());
+            ReactiveDependencies::Known(sources)
+        }
+        _ => ReactiveDependencies::Unknown,
+    }
+}
+
 fn step_declares_locals(step: &UpdateStep) -> bool {
     step.lines.iter().any(|line| {
         let line = line.trim_start();
@@ -4651,6 +4955,39 @@ fn collect_template_expressions<'a>(element: &'a TemplateElement, expressions: &
             }
             TemplateChild::Expression(expression) => expressions.push(expression),
             TemplateChild::Text(_) => {}
+        }
+    }
+}
+
+/// The `when` expressions of `<Show>` and `<Match>` elements in a template.
+fn collect_control_flow_conditions<'a>(
+    element: &'a TemplateElement,
+    conditions: &mut Vec<&'a str>,
+) {
+    if matches!(element.tag_name.as_str(), "Show" | "Match") {
+        for attribute in &element.attributes {
+            if let TemplateAttribute::Named {
+                name,
+                value: AttributeValue::Expression(expression),
+            } = attribute
+                && name == "when"
+            {
+                conditions.push(expression);
+            }
+        }
+    }
+    for attribute in &element.attributes {
+        if let TemplateAttribute::Named {
+            value: AttributeValue::Element(child),
+            ..
+        } = attribute
+        {
+            collect_control_flow_conditions(child, conditions);
+        }
+    }
+    for child in &element.children {
+        if let TemplateChild::Element(child) = child {
+            collect_control_flow_conditions(child, conditions);
         }
     }
 }
@@ -4852,6 +5189,8 @@ struct DeclarativeShadowDomRenderer<'a> {
     /// Whether children are parsed as SVG foreign content, where an HTML
     /// `<span>` marker would break out of the `<svg>`.
     svg_children: bool,
+    /// Whether children are SVG text content (inside `<text>`).
+    svg_text: bool,
     /// Whether an ancestor is `<math>`. The client builds no MathML, but the
     /// parser does, and which parts of the subtree it reads as MathML depends
     /// on integration points, ignored start tags and implicitly closed
@@ -4876,6 +5215,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             next_node_index: 0,
             next_text_index: 0,
             svg_children: false,
+            svg_text: false,
             in_math: false,
             in_select: false,
         })
@@ -4965,23 +5305,6 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         element: &TemplateElement,
         is_root: bool,
     ) -> CompilerResult<String> {
-        if self.svg_children
-            && matches!(
-                element.tag_name.as_str(),
-                "Show" | "Switch" | "Match" | "For" | "Index"
-            )
-        {
-            // Control flow renders <span> placeholders, which the HTML parser
-            // moves out of the SVG, so the rest of the SVG would be parsed as
-            // HTML while it is rendered as SVG here.
-            return Err(unsupported_at(
-                format!(
-                    "<{}> cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG.",
-                    element.tag_name
-                ),
-                element.span,
-            ));
-        }
         if element.tag_name == "Show" {
             return self.render_show_control(element);
         }
@@ -5004,7 +5327,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
 
         let field = self.next_node_field();
-        let tag_name = self.element_tag_name(&element.tag_name)?;
+        let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let mut output = String::new();
         write!(output, "<{tag_name}").map_err(format_error)?;
@@ -5091,10 +5414,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         let parent_math = self.in_math;
         let parent_select = self.in_select;
+        let parent_svg_text = self.svg_text;
         // The parser matches these names case-insensitively, so the
         // namespace tracking does too.
         self.svg_children =
             is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        self.svg_text = self.svg_children && is_svg_text_content(&lower_tag_name, parent_svg_text);
         self.in_math = parent_math || lower_tag_name == "math";
         // A nested <template> (always HTML here, see above) has its own
         // parsing context, so the <select> restrictions do not reach into
@@ -5108,6 +5433,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         };
         let rendered = self.render_element_children(element, &tag_name, is_svg_element);
         self.svg_children = parent_svg;
+        self.svg_text = parent_svg_text;
         self.in_math = parent_math;
         self.in_select = parent_select;
         output.push_str(&rendered?);
@@ -5214,10 +5540,6 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     ) -> CompilerResult<String> {
         match child {
             TemplateChild::Element(element) => self.render_element(element, false),
-            TemplateChild::List(_) if self.svg_children => Err(unsupported_at(
-                "A list next to other content cannot be prerendered directly inside <svg>; the HTML parser moves its placeholder out of the SVG. Wrap it in its own <g>.",
-                parent_span,
-            )),
             TemplateChild::List(_) => self.render_list_control(),
             TemplateChild::Expression(expression) => {
                 self.render_expression_text(expression, parent_span)
@@ -5311,37 +5633,19 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let fallback_field = format!("{container_field}Fallback");
         let content_hidden = is_visible == Some(false);
         let fallback_hidden = is_visible == Some(true);
-        let mut output = String::new();
-        write!(
-            output,
-            "<span style=\"display: contents\" data-naos-control=\"show\" data-naos-node=\"{}\">",
-            escape_html_attribute(&container_field)
-        )
-        .map_err(format_error)?;
-        write!(
-            output,
-            "<span style=\"display: {}\" data-naos-node=\"{}\"{}>",
-            control_flow_display(content_hidden),
-            escape_html_attribute(&content_field),
-            hidden_attribute(content_hidden)
-        )
-        .map_err(format_error)?;
+        let container = self.control_container();
+        let mut output = container.dsd_container_start("show", &container_field);
+        output.push_str(&container.dsd_branch_start(&content_field, content_hidden));
         for child in &element.children {
             output.push_str(&self.render_child(child, element.span)?);
         }
-        output.push_str("</span>");
-        write!(
-            output,
-            "<span style=\"display: {}\" data-naos-node=\"{}\"{}>",
-            control_flow_display(fallback_hidden),
-            escape_html_attribute(&fallback_field),
-            hidden_attribute(fallback_hidden)
-        )
-        .map_err(format_error)?;
+        output.push_str(&container.dsd_end());
+        output.push_str(&container.dsd_branch_start(&fallback_field, fallback_hidden));
         if let Some(fallback) = optional_attribute(element, "fallback") {
             output.push_str(&self.render_show_fallback(fallback, element.span)?);
         }
-        output.push_str("</span></span>");
+        output.push_str(&container.dsd_end());
+        output.push_str(&container.dsd_end());
         Ok(output)
     }
 
@@ -5380,13 +5684,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     fn render_switch_control(&mut self, element: &TemplateElement) -> CompilerResult<String> {
         let matches = parse_switch_matches(element)?;
         let container_field = self.next_node_field();
-        let mut output = String::new();
-        write!(
-            output,
-            "<span style=\"display: contents\" data-naos-control=\"switch\" data-naos-node=\"{}\">",
-            escape_html_attribute(&container_field)
-        )
-        .map_err(format_error)?;
+        let container = self.control_container();
+        let mut output = container.dsd_container_start("switch", &container_field);
 
         let mut matched = false;
         for (match_index, switch_match) in matches.iter().enumerate() {
@@ -5406,21 +5705,14 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 matched = true;
                 true
             };
-            write!(
-                output,
-                "<span style=\"display: {}\" data-naos-node=\"{}\"{}>",
-                control_flow_display(!is_visible),
-                escape_html_attribute(&branch_field),
-                hidden_attribute(!is_visible)
-            )
-            .map_err(format_error)?;
+            output.push_str(&container.dsd_branch_start(&branch_field, !is_visible));
             for child in &switch_match.children {
                 output.push_str(&self.render_child(child, element.span)?);
             }
-            output.push_str("</span>");
+            output.push_str(&container.dsd_end());
         }
 
-        output.push_str("</span>");
+        output.push_str(&container.dsd_end());
         Ok(output)
     }
 
@@ -5434,10 +5726,16 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
 
     fn render_list_control(&mut self) -> CompilerResult<String> {
         let field = self.next_node_field();
+        let container = self.control_container();
         Ok(format!(
-            "<span style=\"display: contents\" data-naos-control=\"for\" data-naos-node=\"{}\"></span>",
-            escape_html_attribute(&field)
+            "{}{}",
+            container.dsd_container_start("for", &field),
+            container.dsd_end()
         ))
+    }
+
+    fn control_container(&self) -> ControlContainer {
+        ControlContainer::new(self.svg_children, self.svg_text)
     }
 
     fn text_marker(&mut self, value: &str) -> String {
@@ -5470,18 +5768,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         format!("text{index}")
     }
 
-    fn element_tag_name(&self, tag_name: &str) -> CompilerResult<String> {
-        if !is_pascal_case_identifier(tag_name) {
-            return Ok(tag_name.to_owned());
-        }
-        let component_name = self
-            .module
-            .component_imports
-            .iter()
-            .find(|component_import| component_import.local_name == tag_name)
-            .map(|component_import| component_import.imported_name.as_str())
-            .unwrap_or(tag_name);
-        custom_element_tag_for_component(component_name, &self.module.package)
+    fn element_tag_name(&self, element: &TemplateElement) -> CompilerResult<String> {
+        component_element_tag_name(self.module, element)
     }
 }
 
@@ -5815,6 +6103,32 @@ fn push_serialized_dynamic_attribute(
     output.push('"');
 }
 
+/// The tag of a template element: a PascalCase name must be a Naos component
+/// imported from a `.wc` module. Anything else would become an undefined
+/// custom element that renders nothing.
+fn component_element_tag_name(
+    module: &ComponentModule,
+    element: &TemplateElement,
+) -> CompilerResult<String> {
+    let tag_name = element.tag_name.as_str();
+    if !is_pascal_case_identifier(tag_name) {
+        return Ok(tag_name.to_owned());
+    }
+    let Some(component_import) = module
+        .component_imports
+        .iter()
+        .find(|component_import| component_import.local_name == tag_name)
+    else {
+        return Err(unsupported_at(
+            format!(
+                "<{tag_name}> is not an imported Naos component. Import it from its `.wc` module, or use a lowercase custom element tag."
+            ),
+            element.span,
+        ));
+    };
+    custom_element_tag_for_component(&component_import.imported_name, &module.package)
+}
+
 fn hidden_attribute(hidden: bool) -> &'static str {
     if hidden { " hidden" } else { "" }
 }
@@ -5823,13 +6137,124 @@ fn control_flow_display(hidden: bool) -> &'static str {
     if hidden { "none" } else { "contents" }
 }
 
-fn control_flow_visibility_update(field: &str, hidden_expression: &str) -> String {
+fn control_flow_visibility_update(
+    target: &str,
+    hidden_expression: &str,
+    container: ControlContainer,
+) -> String {
+    if container.is_svg() {
+        // SVG elements have no `hidden` attribute; `display: none` alone
+        // hides a `<g>` or `<tspan>` and everything inside it.
+        return format!(
+            "if (({target}.style.display === \"none\") !== ({hidden_expression})) {target}.style.display = ({hidden_expression}) ? \"none\" : \"\";"
+        );
+    }
     // An inline `display: contents` overrides the browser's default `[hidden]`
     // rule, so keep the semantic state and the effective display in sync.
     // Branches whose visibility did not change are not written again.
     format!(
-        "if (this.#{field}.hidden !== ({hidden_expression})) {{ this.#{field}.hidden = {hidden_expression}; this.#{field}.style.display = this.#{field}.hidden ? \"none\" : \"contents\"; }}"
+        "if ({target}.hidden !== ({hidden_expression})) {{ {target}.hidden = {hidden_expression}; {target}.style.display = {target}.hidden ? \"none\" : \"contents\"; }}"
     )
+}
+
+/// The element that holds a control-flow branch or a list's rows. HTML uses a
+/// `display: contents` span. Inside SVG a span would be an HTML element that
+/// SVG does not render (and that the HTML parser moves out of the `<svg>`),
+/// so SVG uses a `<g>`, or a `<tspan>` inside text content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ControlContainer {
+    Html,
+    SvgGroup,
+    SvgText,
+}
+
+impl ControlContainer {
+    fn new(svg_children: bool, svg_text: bool) -> Self {
+        match (svg_children, svg_text) {
+            (false, _) => Self::Html,
+            (true, false) => Self::SvgGroup,
+            (true, true) => Self::SvgText,
+        }
+    }
+
+    fn tag_name(self) -> &'static str {
+        match self {
+            Self::Html => "span",
+            Self::SvgGroup => "g",
+            Self::SvgText => "tspan",
+        }
+    }
+
+    fn is_svg(self) -> bool {
+        self != Self::Html
+    }
+
+    /// Client statements that create the container as `variable`, marked
+    /// with `data-naos-control` when `control` is given.
+    fn create_lines(self, variable: &str, control: Option<&str>) -> Vec<String> {
+        let tag = self.tag_name();
+        let mut lines = if self.is_svg() {
+            vec![format!(
+                "const {variable} = document.createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\");"
+            )]
+        } else {
+            vec![
+                format!("const {variable} = document.createElement(\"{tag}\");"),
+                format!("{variable}.style.display = \"contents\";"),
+            ]
+        };
+        if let Some(control) = control {
+            lines.push(format!(
+                "{variable}.setAttribute(\"data-naos-control\", \"{control}\");"
+            ));
+        }
+        lines
+    }
+
+    /// Prerendered start tag of a control-flow or list container.
+    fn dsd_container_start(self, control: &str, field: &str) -> String {
+        let field = escape_html_attribute(field);
+        if self.is_svg() {
+            format!(
+                "<{} data-naos-control=\"{control}\" data-naos-node=\"{field}\">",
+                self.tag_name()
+            )
+        } else {
+            format!(
+                "<span style=\"display: contents\" data-naos-control=\"{control}\" data-naos-node=\"{field}\">"
+            )
+        }
+    }
+
+    /// Prerendered start tag of a branch, hidden the way the client hides it.
+    fn dsd_branch_start(self, field: &str, hidden: bool) -> String {
+        let field = escape_html_attribute(field);
+        if self.is_svg() {
+            let style = if hidden {
+                " style=\"display: none\""
+            } else {
+                ""
+            };
+            format!("<{} data-naos-node=\"{field}\"{style}>", self.tag_name())
+        } else {
+            format!(
+                "<span style=\"display: {}\" data-naos-node=\"{field}\"{}>",
+                control_flow_display(hidden),
+                hidden_attribute(hidden)
+            )
+        }
+    }
+
+    fn dsd_end(self) -> String {
+        format!("</{}>", self.tag_name())
+    }
+}
+
+/// Whether children of this SVG element are text content, where a `<g>` does
+/// not render but a `<tspan>` does.
+fn is_svg_text_content(lower_tag_name: &str, parent_is_text_content: bool) -> bool {
+    matches!(lower_tag_name, "text" | "tspan" | "textpath")
+        || (parent_is_text_content && lower_tag_name == "a")
 }
 
 fn is_number_literal(source: &str) -> bool {
@@ -6225,6 +6650,30 @@ struct ListRowBuild {
     bindings: Vec<ListRowBinding>,
     listeners: Vec<ListRowListener>,
     refs: Vec<RowRefBinding>,
+    /// Conditions of the enclosing `<Show>`/`<Switch>` branches in the row.
+    guards: Vec<String>,
+}
+
+impl ListRowBuild {
+    fn guard(&self) -> Option<String> {
+        (!self.guards.is_empty()).then(|| self.guards.join(" && "))
+    }
+
+    /// Adds a binding that runs only while its enclosing branches are active.
+    fn push_binding(
+        &mut self,
+        write: ListRowWrite,
+        cache_property: String,
+        keyed: Option<ListRowKeyedBinding>,
+    ) {
+        let guard = self.guard();
+        self.bindings.push(ListRowBinding {
+            write,
+            cache_property,
+            keyed,
+            guard,
+        });
+    }
 }
 
 /// One node of a list row prototype, in document order.
@@ -6240,6 +6689,18 @@ struct ListRowNode {
 struct RowRefBinding {
     property: String,
     expression: String,
+    /// The enclosing row branch condition; while it is false the ref is
+    /// released instead of evaluated.
+    guard: Option<String>,
+}
+
+impl RowRefBinding {
+    fn argument(&self) -> String {
+        match &self.guard {
+            Some(guard) => format!("({guard}) ? ({}) : null", self.expression),
+            None => self.expression.clone(),
+        }
+    }
 }
 
 struct ListRowListener {
@@ -6278,11 +6739,35 @@ struct ListRowBinding {
     write: ListRowWrite,
     cache_property: String,
     keyed: Option<ListRowKeyedBinding>,
+    /// Inside a `<Show>`/`<Switch>` branch, the condition under which the
+    /// binding is evaluated. While it is false the value stays uncached, so
+    /// the first update after the branch becomes active writes it.
+    guard: Option<String>,
 }
 
 impl ListRowBinding {
     /// Writes a new row's value; its prototype holds no dynamic attribute or text.
     fn create_lines(&self, record: &str) -> Vec<String> {
+        self.guarded(self.unguarded_create_lines(record))
+    }
+
+    /// Re-evaluates a retained row's value and writes it only when it changed.
+    fn update_lines(&self, record: &str) -> Vec<String> {
+        self.guarded(self.unguarded_update_lines(record))
+    }
+
+    fn guarded(&self, lines: Vec<String>) -> Vec<String> {
+        let Some(guard) = &self.guard else {
+            return lines;
+        };
+        let mut wrapped = Vec::with_capacity(lines.len() + 2);
+        wrapped.push(format!("if ({guard}) {{"));
+        wrapped.extend(lines.into_iter().map(|line| format!("  {line}")));
+        wrapped.push("}".to_owned());
+        wrapped
+    }
+
+    fn unguarded_create_lines(&self, record: &str) -> Vec<String> {
         let cache = &self.cache_property;
         match &self.write {
             ListRowWrite::Text { target, value } => vec![
@@ -6328,8 +6813,7 @@ impl ListRowBinding {
         }
     }
 
-    /// Re-evaluates a retained row's value and writes it only when it changed.
-    fn update_lines(&self, record: &str) -> Vec<String> {
+    fn unguarded_update_lines(&self, record: &str) -> Vec<String> {
         let cache = &self.cache_property;
         match &self.write {
             ListRowWrite::Text { target, value } => vec![
@@ -6409,6 +6893,33 @@ fn list_row_text_node(
         "const {variable} = document.createTextNode(\"{}\");",
         escape_js_string(value)
     ));
+    build
+        .prototype_lines
+        .push(format!("{parent_expression}.append({variable});"));
+    let node = build.nodes.len();
+    build.nodes.push(ListRowNode {
+        variable,
+        children: Vec::new(),
+        content: false,
+        needed: false,
+    });
+    build.nodes[parent].children.push(node);
+    node
+}
+
+/// Adds a control-flow container (see [`ControlContainer`]) to a row prototype.
+fn list_row_control_node(
+    build: &mut ListRowBuild,
+    parent: usize,
+    parent_expression: &str,
+    container: ControlContainer,
+    control: Option<&str>,
+) -> usize {
+    let variable = format!("{}Node{}", build.prefix, build.next_index);
+    build.next_index += 1;
+    build
+        .prototype_lines
+        .extend(container.create_lines(&variable, control));
     build
         .prototype_lines
         .push(format!("{parent_expression}.append({variable});"));
@@ -7009,6 +7520,8 @@ fn is_void_html_element(tag_name: &str) -> bool {
     )
 }
 
+#[cfg(test)]
+mod control_flow_tests;
 #[cfg(test)]
 mod html_text_tests;
 

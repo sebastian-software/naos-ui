@@ -709,6 +709,7 @@ fn template_content_after_a_column_should_be_rejected() {
 
     // A <Col> component is a custom element, not a column.
     let source = r#"
+        import { Col } from "./col.wc";
         export function A() {
           return (
             <div>
@@ -773,11 +774,13 @@ fn html_breakout_tags_inside_svg_should_be_rejected() {
 }
 
 #[test]
-fn control_flow_directly_inside_svg_should_be_rejected() {
-    // Control flow renders <span> placeholders, which leave the SVG.
+fn control_flow_directly_inside_svg_should_render_svg_placeholders() {
+    // Control flow inside <svg> renders <g> placeholders, which the HTML
+    // parser keeps inside the SVG.
     for markup in [
-        "<svg><Show when={true}><g /></Show><select><desc><style>{label}</style></desc></select></svg>",
-        "<svg><Switch><Match when={true}><g /></Match></Switch></svg>",
+        "<svg><Show when={true}><g /></Show><style>{label}</style></svg>",
+        "<svg><Switch><Match when={true}><g /></Match></Switch><style>{label}</style></svg>",
+        "<svg><rect /><For each={[1]}>{(item) => <g key={item} />}</For><style>{label}</style></svg>",
     ] {
         let source = format!(
             r#"
@@ -787,39 +790,25 @@ fn control_flow_directly_inside_svg_should_be_rejected() {
             }}
         "#
         );
-        let error = render_declarative_shadow_dom_module(&source, "a.wc.tsx", &package(), None)
-            .err()
-            .map(|error| error.to_string())
-            .unwrap_or_default();
+        let html = render(&source, Some(r#"{"label":"<b>x</b>"}"#)).template_html;
+        assert!(!html.contains("<span"), "{markup}: {html}");
+        assert!(html.contains("<g data-naos-control="), "{markup}: {html}");
         assert!(
-            error.contains("moves its placeholder out of the SVG"),
-            "{markup}: {error}"
+            html.contains("&lt;b&gt;x&lt;/b&gt;</style></svg>"),
+            "{markup}: {html}"
         );
     }
 
-    // A list that is the only child needs no placeholder and still renders;
-    // next to other content it needs one and is rejected.
+    // A list that is the only child still renders into the <svg> itself.
     let sole = r#"
         import { For } from "@naos-ui/core";
         export function A() {
           return <svg><For each={[1]}>{(item) => <g key={item} />}</For></svg>;
         }
     "#;
-    assert!(render(sole, None).template_html.contains("<svg"));
-    let mixed = r#"
-        import { For } from "@naos-ui/core";
-        export function A() {
-          return <svg><rect /><For each={[1]}>{(item) => <g key={item} />}</For></svg>;
-        }
-    "#;
-    let error = render_declarative_shadow_dom_module(mixed, "a.wc.tsx", &package(), None)
-        .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
-    assert!(
-        error.contains("moves its placeholder out of the SVG"),
-        "{error}"
-    );
+    let html = render(sole, None).template_html;
+    assert!(html.contains("<svg"), "{html}");
+    assert!(!html.contains("data-naos-control"), "{html}");
 }
 
 #[test]

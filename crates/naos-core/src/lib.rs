@@ -2610,26 +2610,20 @@ mod tests {
         };
 
         assert!(result.code.contains("data-naos-control\", \"switch"));
-        assert!(result.code.contains("let node1Matched = false;"));
+        assert!(result.code.contains("#node1Selected = -1;"));
+        // Conditions stop at the first match.
+        assert!(result.code.contains(
+            "let node1Selected = -1;\n      if (Boolean(status() === \"loading\")) node1Selected = 0;\n      else if (Boolean(status() === \"error\")) node1Selected = 1;\n      else if (Boolean(status() === \"empty\")) node1Selected = 2;\n      else node1Selected = 3;\n      this.#node1Selected = node1Selected;"
+        ), "{}", result.code);
         assert!(
             result
                 .code
-                .contains("const node1Match0When = Boolean(status() === \"loading\");")
+                .contains("if (this.#node1Match0.hidden !== (this.#node1Selected !== 0)) { this.#node1Match0.hidden = this.#node1Selected !== 0; this.#node1Match0.style.display = this.#node1Match0.hidden ? \"none\" : \"contents\"; }")
         );
         assert!(
             result
                 .code
-                .contains("this.#node1Match0.hidden = node1Matched || !node1Match0When; this.#node1Match0.style.display = this.#node1Match0.hidden ? \"none\" : \"contents\";")
-        );
-        assert!(
-            result
-                .code
-                .contains("node1Matched = node1Matched || node1Match1When;")
-        );
-        assert!(
-            result
-                .code
-                .contains("this.#node1Match3.hidden = node1Matched; this.#node1Match3.style.display = this.#node1Match3.hidden ? \"none\" : \"contents\";")
+                .contains("this.#node1Match3.hidden = this.#node1Selected !== 3;")
         );
         assert!(result.code.contains("if (__naosDirty_status)"));
     }
@@ -3594,7 +3588,7 @@ mod tests {
         // Show branches are written only when their visibility flips.
         assert_contains(
             update,
-            "if (this.#node2Content.hidden !== (!node2When)) { this.#node2Content.hidden = !node2When; this.#node2Content.style.display = this.#node2Content.hidden ? \"none\" : \"contents\"; }",
+            "if (this.#node2Content.hidden !== (!this.#node2Active)) { this.#node2Content.hidden = !this.#node2Active; this.#node2Content.style.display = this.#node2Content.hidden ? \"none\" : \"contents\"; }",
         );
     }
 
