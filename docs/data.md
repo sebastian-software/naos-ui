@@ -105,10 +105,6 @@ Fetch resources:
   is dropped. A mutation result is dropped when a later mutation already
   committed or the key was deleted in the meantime; while a later optimistic
   mutation is still pending, the result becomes what that one rolls back to.
-  A mutation whose result isn't the resource's data type (a created item for
-  a list, say) must pass `populateCache: false` or a `populateCache` function
-  that merges the result into the data; TypeScript rejects the call
-  otherwise, because the result would be written to the cache as-is.
 
 ## Component Lifecycle Binding
 

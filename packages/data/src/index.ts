@@ -73,57 +73,17 @@ export type NaosResourceMutateOptions<Data, MutationData = Data> = {
   rollbackOnError?: boolean | ((error: unknown) => boolean)
 }
 
-/** What `mutate()` writes: a value, a promise, or a function of the current data. */
-export type NaosResourceMutation<Data, MutationData = Data> =
-  | MutationData
-  | Promise<MutationData>
-  // NoInfer<Data> keeps the updater's literals from widening (its return
-  // type is fixed on the first overload tried) without inferring from Data.
-  | ((
-      current: Data | undefined,
-    ) => MutationData | NoInfer<Data> | Promise<MutationData | NoInfer<Data>>)
-
-/**
- * Options for a mutation whose result isn't cache data (a created item for a
- * list resource, say). The result can't be written to the cache as-is, so
- * `populateCache` must skip the write (`false`) or turn the result into cache
- * data.
- */
-export type NaosResourceForeignMutateOptions<Data, MutationData> = NaosResourceMutateOptions<
-  Data,
-  MutationData
-> & {
-  populateCache: false | ((result: MutationData, current: Data | undefined) => Data)
-}
-
-/**
- * The options argument of `mutate()`: optional for a result that is cache
- * data, required with `NaosResourceForeignMutateOptions` for any other.
- */
-export type NaosResourceMutateArgs<Data, MutationData> = [MutationData] extends [Data]
-  ? [options?: NaosResourceMutateOptions<Data, MutationData>]
-  : [options: NaosResourceForeignMutateOptions<Data, MutationData>]
-
 export type NaosResource<Data, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosResourceState<Data, Error>
   subscribe(callback: () => void): () => void
   refetch?(): Promise<Data>
-  // A result that is cache data needs no options. Any other result needs
-  // options that keep it out of the cache as-is. The second overload types
-  // `next` against Data, for literals and generic callers the first can't
-  // check.
   mutate?<MutationData = Data>(
-    next: NaosResourceMutation<Data, MutationData>,
-    ...options: NaosResourceMutateArgs<Data, MutationData>
-  ): Promise<MutationData | undefined>
-  mutate?(
-    next: NaosResourceMutation<Data>,
-    options?: NaosResourceMutateOptions<Data>,
-  ): Promise<Data | undefined>
-  mutate?<MutationData>(
-    next: NaosResourceMutation<Data, MutationData>,
-    options: NaosResourceForeignMutateOptions<Data, MutationData>,
+    next:
+      | MutationData
+      | Promise<MutationData>
+      | ((current: Data | undefined) => MutationData | Promise<MutationData>),
+    options?: NaosResourceMutateOptions<Data, MutationData>,
   ): Promise<MutationData | undefined>
   dispose(): void
 }
@@ -369,24 +329,12 @@ export class NaosResourceCache {
     }
   }
 
-  mutate<Data, MutationData = Data>(
-    key: string,
-    next: NaosResourceMutation<Data, MutationData>,
-    ...options: NaosResourceMutateArgs<Data, MutationData>
-  ): Promise<MutationData | undefined>
-  mutate<Data>(
-    key: string,
-    next: NaosResourceMutation<Data>,
-    options?: NaosResourceMutateOptions<Data>,
-  ): Promise<Data | undefined>
-  mutate<Data, MutationData>(
-    key: string,
-    next: NaosResourceMutation<Data, MutationData>,
-    options: NaosResourceForeignMutateOptions<Data, MutationData>,
-  ): Promise<MutationData | undefined>
   async mutate<Data, MutationData = Data>(
     key: string,
-    next: NaosResourceMutation<Data, MutationData>,
+    next:
+      | MutationData
+      | Promise<MutationData>
+      | ((current: Data | undefined) => MutationData | Promise<MutationData>),
     options: NaosResourceMutateOptions<Data, MutationData> = {},
   ): Promise<MutationData | undefined> {
     const previous = this.snapshot<Data>(key)
@@ -1068,11 +1016,14 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
       releaseFetch()
       releaseEntry()
     },
-    mutate: mutateWith<Data>(cache, resourceKey, async (options) => {
-      if (options?.revalidate) {
-        await refetch()
-      }
-    }),
+    mutate(next, mutateOptions) {
+      return cache.mutate(resourceKey, next, mutateOptions).then(async (result) => {
+        if (mutateOptions?.revalidate) {
+          await refetch()
+        }
+        return result
+      })
+    },
     refetch,
     snapshot() {
       return cache.snapshot<Data>(resourceKey)
@@ -1175,7 +1126,9 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
       releaseSubscription()
       releaseEntry()
     },
-    mutate: mutateWith<Data>(cache, normalized.key),
+    mutate(next, mutateOptions) {
+      return cache.mutate(normalized.key, next, mutateOptions)
+    },
     snapshot() {
       return cache.snapshot<Data, Error>(normalized.key)
     },
@@ -1183,29 +1136,6 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
       return cache.subscribe(normalized.key, callback)
     },
   })
-}
-
-// The overloads check what callers pass; a resource forwards it unchanged.
-function mutateWith<Data>(
-  cache: NaosResourceCache,
-  key: string,
-  after?: (options: NaosResourceMutateOptions<Data, unknown> | undefined) => Promise<void>,
-): NonNullable<NaosResource<Data>["mutate"]> {
-  const mutate = cache.mutate.bind(cache) as (
-    key: string,
-    next: NaosResourceMutation<Data, unknown>,
-    options?: NaosResourceMutateOptions<Data, unknown>,
-  ) => Promise<unknown>
-  return ((
-    next: NaosResourceMutation<Data, unknown>,
-    options?: NaosResourceMutateOptions<Data, unknown>,
-  ) =>
-    after
-      ? mutate(key, next, options).then(async (result) => {
-          await after(options)
-          return result
-        })
-      : mutate(key, next, options)) as NonNullable<NaosResource<Data>["mutate"]>
 }
 
 function disabledResource<Data, Error = unknown>(): NaosResource<Data, Error> {

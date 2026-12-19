@@ -1261,7 +1261,7 @@ describe("fetchResource", () => {
 
   it("can revalidate after a cache mutation", async () => {
     const cache = new NaosResourceCache()
-    const fetcher = vi.fn(async (): Promise<number> => (fetcher.mock.calls.length === 1 ? 1 : 3))
+    const fetcher = vi.fn(async () => (fetcher.mock.calls.length === 1 ? 1 : 3))
     const resource = fetchResource("count", fetcher, { cache, lazy: false })
     await waitForSnapshot(resource, { data: 1, status: "success" })
 
@@ -1270,108 +1270,6 @@ describe("fetchResource", () => {
     expect(resource.snapshot()).toEqual({ data: 3, status: "success" })
   })
 
-  it("requires populateCache: false or a function for results that aren't cache data", async () => {
-    type Todo = { id: string; title: string }
-    const cache = new NaosResourceCache()
-    const todos = fetchResource<Todo[], string>("todos", async () => [], { cache, lazy: false })
-    await waitForSnapshot(todos, { data: [], status: "success" })
-    const created: Todo = { id: "1", title: "x" }
-
-    // @ts-expect-error A Todo isn't Todo[], so it can't be written as-is.
-    await todos.mutate?.(Promise.resolve(created)).catch(() => {})
-    // @ts-expect-error populateCache: true would write the Todo as-is too.
-    await todos.mutate?.(Promise.resolve(created), { populateCache: true }).catch(() => {})
-    // @ts-expect-error Leaving populateCache out writes it as-is as well.
-    await todos.mutate?.(Promise.resolve(created), { revalidate: false }).catch(() => {})
-    // @ts-expect-error The cache API checks the result the same way.
-    await cache.mutate<Todo[], Todo>("todos", Promise.resolve(created)).catch(() => {})
-
-    cache.set<Todo[]>("todos", { data: [], status: "success" })
-    await expect(
-      todos.mutate?.(Promise.resolve(created), { populateCache: false }),
-    ).resolves.toEqual(created)
-    expect(todos.snapshot()).toEqual({ data: [], status: "success" })
-    await todos.mutate?.(Promise.resolve(created), {
-      populateCache: (todo, current) => [...(current ?? []), todo],
-    })
-    expect(todos.snapshot()).toEqual({ data: [created], status: "success" })
-    // Results that are cache data need no options.
-    await todos.mutate?.([created, created])
-    await todos.mutate?.((current) => [...(current ?? []), created])
-    expect(todos.snapshot().data).toHaveLength(3)
-    todos.dispose()
-  })
-
-  it("types populateCache and the result by the mutation, not the data", async () => {
-    type User = { id: string; name: string }
-    type CreatedUser = User & { token: string }
-    const cache = new NaosResourceCache()
-    const user = fetchResource<User | null, string>("user", async () => null, { cache })
-    const anything = fetchResource<unknown, string>("anything", async () => 0, { cache })
-    const created: CreatedUser = { id: "1", name: "Ada", token: "t" }
-
-    const tokens: string[] = []
-    const result = await user.mutate?.(Promise.resolve(created), {
-      populateCache: (createdUser) => {
-        tokens.push(createdUser.token)
-        return { id: createdUser.id, name: createdUser.name }
-      },
-    })
-    const kept = await user.mutate?.(Promise.resolve(created), { populateCache: false })
-    const explicit = await cache.mutate<User | null, CreatedUser>(
-      "user",
-      Promise.resolve(created),
-      {
-        revalidate: false,
-      },
-    )
-    const number = await anything.mutate?.(Promise.resolve({ id: 123 }), {
-      populateCache: (value) => value.id,
-    })
-
-    expect([result?.token, kept?.token, explicit?.token, number?.id]).toEqual(["t", "t", "t", 123])
-    expect(tokens).toEqual(["t"])
-    user.dispose()
-    anything.dispose()
-  })
-
-  it("keeps literal and tuple types of mutations that are cache data", async () => {
-    type Filter = "all" | "active" | "done"
-    type Item = { id: string; status: "open" | "done" }
-    type View = { status: "idle" } | { status: "ready"; count: number }
-    const cache = new NaosResourceCache()
-    const filter = fetchResource<Filter, string>("filter", async (): Promise<Filter> => "all", {
-      cache,
-    })
-    const items = fetchResource<Item[], string>("items", async () => [], { cache })
-    const view = fetchResource<View, string>("view", async () => ({ status: "idle" }), { cache })
-    const pair = fetchResource<[string, number], string>("pair", async () => ["a", 0], { cache })
-
-    await filter.mutate?.("active")
-    await filter.mutate?.("done", { revalidate: false })
-    await items.mutate?.([{ id: "1", status: "open" }])
-    await items.mutate?.((current) => [...(current ?? []), { id: "2", status: "done" }])
-    await view.mutate?.({ status: "ready", count: 1 })
-    await pair.mutate?.(["b", 1])
-    // @ts-expect-error "paused" isn't a Filter.
-    await filter.mutate?.("paused").catch(() => {})
-
-    // Explicit type arguments for cache data need no options either.
-    await items.mutate?.<Item[]>((current) => current ?? [])
-    await items.mutate?.<Item[]>((current) => current ?? [], { revalidate: false })
-    await cache.mutate<Item[], Item[]>("items", (current) => current ?? [])
-
-    function update<Data, Next extends Data>(resource: NaosResource<Data>, next: Next) {
-      return resource.mutate?.(next)
-    }
-    await update(filter, "all")
-
-    expect(filter.snapshot()).toEqual({ data: "all", status: "success" })
-    expect(items.snapshot().data).toHaveLength(2)
-    expect(view.snapshot()).toEqual({ data: { count: 1, status: "ready" }, status: "success" })
-    expect(pair.snapshot()).toEqual({ data: ["b", 1], status: "success" })
-    for (const resource of [filter, items, view, pair]) resource.dispose()
-  })
 })
 
 describe("lazy start", () => {
