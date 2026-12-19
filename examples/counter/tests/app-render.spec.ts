@@ -30,6 +30,7 @@ test("restores a server route and its declarative shadow root", async ({ page, b
     routes,
     expiresAt: Date.now() + 60_000,
     actionData: { saved: true },
+    dehydrate: (key) => key === "profile",
     render: ({ data }) =>
       renderDeclarativeShadowDom({ filename, source, props: { name: data } }).html,
   })

@@ -859,6 +859,21 @@ export class NaosResourceCache {
 
 export const defaultNaosResourceCache = new NaosResourceCache()
 
+// Set by `@naos-ui/router`'s renderApp while it renders: the default cache
+// lives as long as the process, so a resource falling back to it would share
+// fetches and data between concurrent requests (and their users).
+const ACTIVE_RENDERS = Symbol.for("@naos-ui/router.activeRenders")
+
+function fallbackCache(): NaosResourceCache {
+  const activeRenders = (globalThis as { [ACTIVE_RENDERS]?: number })[ACTIVE_RENDERS]
+  if (activeRenders) {
+    throw new Error(
+      "A resource without { cache } was created while renderApp is rendering. Pass the request cache: the default cache is shared by every request.",
+    )
+  }
+  return defaultNaosResourceCache
+}
+
 export function normalizeResourceKey<Key extends NaosResourceKey>(
   key: Key,
 ): NaosNormalizedResourceKey<Key> {
@@ -885,11 +900,11 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
   >,
   options: NaosFetchResourceOptions<Data> = {},
 ): NaosResource<Data> {
-  const cache = options.cache ?? defaultNaosResourceCache
   const normalized = normalizeResourceKey(key)
   if (normalized.disabled) {
     return disabledResource<Data>()
   }
+  const cache = options.cache ?? fallbackCache()
 
   const resourceKey = normalized.key
   const resourceArgument = normalized.argument as Exclude<Key, NaosDisabledResourceKey> &
@@ -1026,11 +1041,11 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   >,
   options: { cache?: NaosResourceCache; initialData?: Data } = {},
 ): NaosResource<Data, Error> {
-  const cache = options.cache ?? defaultNaosResourceCache
   const normalized = normalizeResourceKey(key)
   if (normalized.disabled) {
     return disabledResource<Data, Error>()
   }
+  const cache = options.cache ?? fallbackCache()
 
   // Seed only an entry without data: a running shared subscription (or a
   // hydrated entry) already holds newer data than the seed.
