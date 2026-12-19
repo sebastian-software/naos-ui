@@ -11,6 +11,41 @@
   overflow-x: clip;
 }
 
+/* --- Naos mark ------------------------------------------------------------
+ * The mark files differ only in the paper disc behind the window, which
+ * mark-on-dark.svg adds for dark backgrounds. Painting that disc in CSS lets
+ * one file serve both schemes, so the hidden variant is never downloaded.
+ * The disc ends under the bronze ring, so its edge never shows.
+ * ------------------------------------------------------------------------- */
+
+:root,
+.kr-light {
+  --naos-mark-disc: transparent;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not(.light):not([data-theme="light"]) {
+    --naos-mark-disc: var(--kr-mark-paper);
+  }
+}
+
+:root.dark,
+:root[data-theme="dark"],
+.kr-dark {
+  --naos-mark-disc: var(--kr-mark-paper);
+}
+
+.naos-mark {
+  border-radius: 50%;
+  background: radial-gradient(circle closest-side, var(--naos-mark-disc) 92%, transparent 92.5%);
+}
+
+.naos-header-logo {
+  display: block;
+  width: 2rem;
+  height: 2rem;
+}
+
 /* Tabular figures across all Markdown/MDX tables. */
 article table td,
 article table th {
