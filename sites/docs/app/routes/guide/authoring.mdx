@@ -30,8 +30,8 @@ host lifecycle access use normal TypeScript exports and the primitives above.
 
 ## Events And Listeners
 
-Events dispatch native `CustomEvent` instances. In the current MVP, generated
-events use `bubbles: true`, `composed: true`, and `cancelable: false`.
+Events dispatch native `CustomEvent` instances. By default, generated events
+use `bubbles: true`, `composed: true`, and `cancelable: false`.
 
 The JSX attribute owns the DOM event name: `onClick` listens for `click`. Use a
 bare callback for ordinary handlers, and wrap it in `on(handler, options?)`
@@ -46,11 +46,10 @@ return (
 ```
 
 `event(name)` creates the typed emitter; `changed.eventName` is the DOM event
-name. Events bubble, are composed and aren't cancelable by default.
-`event(name, { bubbles, cancelable, composed })` changes that; the compiler
-reads the flags at build time, so they must be boolean literals in an object
-literal. `on(handler, listenerOptions)` passes
-native `addEventListener()` options such as `capture`, `passive`, or `once`.
+name. `event(name, { bubbles, cancelable, composed })` changes the default
+flags. The compiler reads them at build time, so they must be boolean literals
+in an object literal. `on(handler, listenerOptions)` passes native
+`addEventListener()` options such as `capture`, `passive`, or `once`.
 The handler's second argument is an `AbortSignal` that aborts on listener
 re-entry or host disconnect. The older `on(type, handler, options)` form was
 removed and now fails with `NAOS_UNSUPPORTED_EVENT_HANDLER`.
