@@ -67,7 +67,7 @@ collects the markers in one pass over the shadow root and keeps references to th
 
 ```js
 #hydrate() {
-  const markers = __naosHydrationMarkers(this.#root, this.localName)
+  const markers = __naosHydrationMarkers(this.#root)
   this.#node0 = __naosHydrationElement(markers, "node0")
   this.#text0 = __naosHydrationText(markers, "text0")
   this.#installEventListeners()

@@ -156,8 +156,9 @@ describe("hydration markers for components with static rows (#452)", () => {
     // container's.
     expect(count(code, "__naosHydrationElement(markers,")).toBe(7)
     // {label} in the paragraph, {count()} in the button and in <strong>.
-    expect(count(code, "__naosHydrationText(markers,")).toBe(3)
-    expect(count(code, "__naosHydrationChildText(markers,")).toBe(1)
+    expect(count(code, '__naosHydrationText(markers, "')).toBe(3)
+    // The bound textarea's text, through its parent element.
+    expect(count(code, "__naosHydrationText(markers, this.#")).toBe(1)
     expect(count(code, "__naosHydrationMarkers(this.#root")).toBe(1)
     // One private field per looked-up node or text, none for the static rows.
     expect(code.match(/^ {2}#(?:node|text)\d+\w*;$/gm)).toHaveLength(12)

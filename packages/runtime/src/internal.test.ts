@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  type HydrationMarkers,
   K,
   type Kernel,
   applySpreadAttributes,
@@ -16,7 +17,6 @@ import {
   disconnect,
   findHydrationMarker,
   flushSync,
-  hydrationChildText,
   hydrationElement,
   hydrationMarkers,
   hydrationText,
@@ -281,6 +281,7 @@ describe("shared runtime kernel", () => {
     function root(elements: Element[]): FakeRoot {
       const selectors: string[] = []
       return {
+        host: { localName: "x-demo" },
         selectors,
         querySelectorAll: (selector: string) => {
           selectors.push(selector)
@@ -307,13 +308,13 @@ describe("shared runtime kernel", () => {
       element({ "data-naos-node": "node0" }),
     ])
 
-    const markers = hydrationMarkers(tree, "x-demo")
+    const markers = hydrationMarkers(tree)
 
     expect(tree.selectors).toEqual(["[data-naos-node],[data-naos-text],template"])
     expect(content.selectors).toHaveLength(1)
     expect(hydrationElement(markers, "node0")).toBe(first)
     expect(hydrationElement(markers, "node1")).toBe(inTemplate)
-    expect(markers.texts.get("text0")).toBe(text)
+    expect(markers.get("text0")).toBe(text)
     expect(() => hydrationElement(markers, "node9")).toThrow(
       'Naos hydration mismatch for <x-demo>: missing [data-naos-node="node9"].',
     )
@@ -323,7 +324,6 @@ describe("shared runtime kernel", () => {
   })
 
   it("adopts or creates the text node behind a hydration marker", () => {
-    vi.stubGlobal("Node", { TEXT_NODE: 3 })
     const created = { nodeType: 3, nextSibling: null }
     vi.stubGlobal("document", { createTextNode: () => created })
     function parent(children: Array<{ nodeType: number }>, localName = "span") {
@@ -340,28 +340,26 @@ describe("shared runtime kernel", () => {
       return node as unknown as Element
     }
     const serverText = { nodeType: 3 }
-    const markers = {
-      host: "x-demo",
-      nodes: new Map<string, Element>(),
-      texts: new Map<string, Element>([
-        ["text0", parent([serverText])],
-        ["text1", parent([])],
-        ["text2", parent([{ nodeType: 1 }])],
-      ]),
-    }
+    // A light-DOM component: the root is the host element itself.
+    const markers: HydrationMarkers = new Map([
+      ["text0", parent([serverText])],
+      ["text1", parent([])],
+      ["text2", parent([{ nodeType: 1 }])],
+    ])
+    markers.root = { localName: "x-demo" } as unknown as ParentNode
 
     expect(hydrationText(markers, "text0")).toBe(serverText)
     expect(hydrationText(markers, "text1")).toBe(created)
-    expect(markers.texts.get("text1")!.firstChild).toBe(created)
+    expect(markers.get("text1")!.firstChild).toBe(created)
     expect(() => hydrationText(markers, "text2")).toThrow(
       'Naos hydration mismatch for <x-demo>: expected text for [data-naos-text="text2"].',
     )
 
     const textarea = parent([{ nodeType: 3 }], "textarea")
-    expect(hydrationChildText(markers, textarea)).toBe(textarea.firstChild)
-    expect(hydrationChildText(markers, parent([], "style"))).toBe(created)
+    expect(hydrationText(markers, textarea)).toBe(textarea.firstChild)
+    expect(hydrationText(markers, parent([], "style"))).toBe(created)
     expect(() =>
-      hydrationChildText(markers, parent([{ nodeType: 3 }, { nodeType: 3 }], "title")),
+      hydrationText(markers, parent([{ nodeType: 3 }, { nodeType: 3 }], "title")),
     ).toThrow("Naos hydration mismatch for <x-demo>: expected one text child in <title>.")
     vi.unstubAllGlobals()
   })

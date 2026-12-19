@@ -1080,11 +1080,8 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_hydration_element() {
             kernel_helpers.push("hydrationElement as __naosHydrationElement");
         }
-        if self.uses_hydration_text(false) {
+        if self.uses_hydration_text() {
             kernel_helpers.push("hydrationText as __naosHydrationText");
-        }
-        if self.uses_hydration_text(true) {
-            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
         }
         if self.template_plan.is_some() {
             kernel_helpers.push("createTemplate as __naosCreateTemplate");
@@ -1980,7 +1977,7 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_hydration_markers() {
             writeln!(
                 code,
-                "      const markers = __naosHydrationMarkers(this.#root, this.localName);"
+                "      const markers = __naosHydrationMarkers(this.#root);"
             )
             .map_err(format_error)?;
         }
@@ -2011,7 +2008,7 @@ impl<'a> CodeGenerator<'a> {
             {
                 writeln!(
                     code,
-                    "      this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
+                    "      this.#{field} = __naosHydrationText(markers, this.#{parent});"
                 )
                 .map_err(format_error)?;
                 continue;
@@ -2047,16 +2044,8 @@ impl<'a> CodeGenerator<'a> {
             })
     }
 
-    fn uses_hydration_text(&self, child_text: bool) -> bool {
-        !self.hydration_probe
-            && self.text_fields.iter().any(|field| {
-                !self.is_elided(field)
-                    && self
-                        .parent_text_fields
-                        .iter()
-                        .any(|(text_field, _)| text_field == field)
-                        == child_text
-            })
+    fn uses_hydration_text(&self) -> bool {
+        !self.hydration_probe && self.text_fields.iter().any(|field| !self.is_elided(field))
     }
 
     fn emit_form_enhancements(&self, code: &mut String) -> CompilerResult<()> {

@@ -249,11 +249,11 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
 fn client_should_hydrate_text_only_children_through_their_parent() {
     let code = transform(TEXT_ONLY);
     assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node1);"),
+        code.contains("this.#text0 = __naosHydrationText(markers, this.#node1);"),
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node2);"),
+        code.contains("this.#text1 = __naosHydrationText(markers, this.#node2);"),
         "{code}"
     );
     // The static textarea text is never updated: no field, no lookup.
@@ -269,7 +269,7 @@ fn client_should_hydrate_text_only_children_through_their_parent() {
         "{code}"
     );
     assert!(
-        code.contains("hydrationChildText as __naosHydrationChildText"),
+        code.contains("hydrationText as __naosHydrationText"),
         "{code}"
     );
 }
@@ -429,7 +429,7 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node4);"),
+        code.contains("this.#text1 = __naosHydrationText(markers, this.#node4);"),
         "{code}"
     );
 }
@@ -492,7 +492,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         "{code}"
     );
     assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node2);"),
+        code.contains("this.#text0 = __naosHydrationText(markers, this.#node2);"),
         "{code}"
     );
 
@@ -559,7 +559,10 @@ fn mixed_case_svg_should_match_between_server_and_client() {
         code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
         "{code}"
     );
-    assert!(!code.contains("HydrationChildText"), "{code}");
+    assert!(
+        !code.contains("__naosHydrationText(markers, this.#"),
+        "{code}"
+    );
 }
 
 #[test]
