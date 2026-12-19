@@ -434,6 +434,53 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(6)
   })
 
+  it("removes the attribute when a reflected prop is written null or undefined", () => {
+    class TestElement extends FakeElement {}
+    const instance = new TestElement() as TestElement & Record<string, unknown>
+    // Coercions as the compiler emits them.
+    const instanceKernel = kernel({
+      defaults: { size: "md", step: 5, enabled: true },
+      props: {
+        size: {
+          attribute: "size",
+          coerce: (value) => (value == null ? "" : String(value)),
+          reflect: true,
+        },
+        step: {
+          attribute: "step",
+          coerce: (value) => (Number.isFinite(Number(value)) ? Number(value) : 5),
+          reflect: true,
+        },
+        enabled: { attribute: "enabled", coerce: (value) => Boolean(value), reflect: true },
+      },
+    })
+    instanceKernel.element = instance as unknown as HTMLElement
+    ;(instance as unknown as { [K]: Kernel })[K] = instanceKernel
+    defineProps(TestElement as unknown as CustomElementConstructor, instanceKernel.spec)
+
+    instance.size = "lg"
+    instance.step = 2
+    instance.enabled = false
+    expect([instance.getAttribute("size"), instance.getAttribute("step")]).toEqual(["lg", "2"])
+    expect(instance.hasAttribute("enabled")).toBe(false)
+
+    for (const cleared of [undefined, null]) {
+      instance.size = "lg"
+      instance.step = 2
+      instance.enabled = false
+      instance.size = cleared
+      instance.step = cleared
+      instance.enabled = cleared
+      // The same state as an element whose markup leaves the props out.
+      expect(instanceKernel.props).toMatchObject({ size: "md", step: 5, enabled: true })
+      expect(["size", "step", "enabled"].map((name) => instance.hasAttribute(name))).toEqual([
+        false,
+        false,
+        false,
+      ])
+    }
+  })
+
   it("adopts props assigned before the element upgraded on its first connect", () => {
     class LazyElement extends FakeElement {}
     const seen: unknown[] = []
@@ -1388,7 +1435,7 @@ describe("shared runtime kernel", () => {
         for (let turn = 0; turn < 200; turn += 1) await Promise.resolve()
 
         expect(reporter).toHaveBeenCalledOnce()
-        expect(String(reporter.mock.calls[0]?.[0])).toMatch(/infinite loop/)
+        expect(String(reporter.mock.calls[0]?.[0])).toMatch(/effect update loop/)
         expect(instanceKernel.flushScheduled).toBe(false)
         const settledRuns = runs
         expect(settledRuns).toBeLessThanOrEqual(102)

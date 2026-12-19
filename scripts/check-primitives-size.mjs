@@ -17,7 +17,8 @@ export const primitiveSizeChecks = Object.freeze([
   { label: "barrel (all elements)", modules: ["index"], budgetBytes: 192 * 1024 },
   // The hydration helpers moved into the runtime (#453): one small element
   // pays for them once, every further element saves its own copy.
-  { label: "button", modules: ["button"], budgetBytes: 4.6 * 1024 },
+  // 4.7 kB since #345: the runtime stops effect update loops (about 60 B).
+  { label: "button", modules: ["button"], budgetBytes: 4.7 * 1024 },
   { label: "select + select-item", modules: ["select", "select-item"], budgetBytes: 30 * 1024 },
   {
     label: "combobox + combobox-item",
