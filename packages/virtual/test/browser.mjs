@@ -960,10 +960,12 @@ try {
           await waitFrames(2)
           const rect = list.getBoundingClientRect()
           // Distance of a column's start edge from the scroller's start edge.
-          const startGap = (i) =>
-            dir === "rtl"
-              ? rect.right - rowEdge(list, i, "right")
-              : rowEdge(list, i, "left") - rect.left
+          // A column that isn't rendered yields null, so the check can't pass by accident.
+          const startGap = (i) => {
+            const edge = rowEdge(list, i, dir === "rtl" ? "right" : "left")
+            if (edge === null) return null
+            return dir === "rtl" ? rect.right - edge : edge - rect.left
+          }
           list.scrollLeft = dir === "rtl" ? -5000 : 5000
           await settle()
           result[`${dir}_${kind}_col50`] = startGap(50)
@@ -1322,10 +1324,28 @@ try {
     // Keyboard steps on the scaled list must move the rows by the browser's own key step
     // (measured on a plain scroller of the same size), not by the ~3.6x DOM ratio. The DOM
     // position itself moves back onto the mapping at scrollend, so it is not compared.
-    const waitScrollEnd = `new Promise((r) => {
-      globalThis.__keyTarget.addEventListener("scrollend", r, { once: true })
-      setTimeout(r, 1000)
-    }).then(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))`
+    // Every scroll on the target stamps `__lastScroll`. After a key press, wait until the
+    // target has been quiet for 250 ms, which also drains the scaled driver's own
+    // re-anchoring scroll at scrollend.
+    const pressAndSettle = async (key) => {
+      const armedAt = await page4.evaluate(() => performance.now())
+      await page4.keyboard.press(key)
+      await page4.evaluate(async (armed) => {
+        const start = performance.now()
+        while (performance.now() - start < 3000) {
+          await new Promise((r) => requestAnimationFrame(r))
+          const last = globalThis.__lastScroll
+          if (last > armed && performance.now() - last > 250) break
+        }
+      }, armedAt)
+    }
+    const trackScrolls = () =>
+      page4.evaluate(() => {
+        globalThis.__lastScroll = 0
+        globalThis.__keyTarget.addEventListener("scroll", () => {
+          globalThis.__lastScroll = performance.now()
+        })
+      })
     const keys = ["ArrowDown", "ArrowDown", "PageDown", "ArrowUp", "PageUp"]
     await page4.evaluate(async () => {
       const plain = document.createElement("div")
@@ -1339,11 +1359,11 @@ try {
       // Let the scrollend of the setup scroll pass before the first key press.
       await new Promise((r) => setTimeout(r, 300))
     })
+    await trackScrolls()
     const nativeSteps = []
     for (const key of keys) {
       const before = await page4.evaluate(() => globalThis.__keyTarget.scrollTop)
-      await page4.keyboard.press(key)
-      await page4.evaluate(waitScrollEnd)
+      await pressAndSettle(key)
       nativeSteps.push(
         Math.round((await page4.evaluate(() => globalThis.__keyTarget.scrollTop)) - before),
       )
@@ -1353,6 +1373,7 @@ try {
       globalThis.__keyTarget = globalThis.__scaled.list
       globalThis.__scaled.list.focus()
     })
+    await trackScrolls()
     const keySteps = []
     for (const key of keys) {
       const before = await page4.evaluate(() => {
@@ -1363,8 +1384,7 @@ try {
         )
         return { id: row.dataset.i, top: row.getBoundingClientRect().top }
       })
-      await page4.keyboard.press(key)
-      await page4.evaluate(waitScrollEnd)
+      await pressAndSettle(key)
       const after = await page4.evaluate(
         (id) =>
           globalThis.__keyTarget.querySelector(`[data-i="${id}"]`)?.getBoundingClientRect().top ??
