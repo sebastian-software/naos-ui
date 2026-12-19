@@ -437,6 +437,9 @@ type ResolvedHead = {
   title?: string
 }
 
+/** A commit while it settles scroll, with the start() it belongs to. */
+type ScrollSettleOwner = { readonly generation: number }
+
 type PrefetchEntry = {
   readonly controller: AbortController
   /** Loader data per route level, outermost layout first. */
@@ -571,11 +574,14 @@ export class NaosRouter<
    * not show the entry the scroll key belongs to yet.
    */
   #scrollSavesPaused = true
+  /** Counts start() calls: a commit only ends the pause of its own start(). */
+  #startGeneration = 0
   /**
-   * A view committed but its scroll isn't restored yet: `#currentScrollKey`
-   * still names the previous entry, so the address bar's entry isn't adopted.
+   * The commit whose view is mounting or mounted but whose scroll isn't
+   * restored yet. Meanwhile `#currentScrollKey` still names the previous
+   * entry, so nothing saves scroll and the address bar's entry isn't adopted.
    */
-  #scrollSettling = false
+  #scrollSettling: ScrollSettleOwner | null = null
   /** Scroll position per history entry, least recently saved first. */
   #scrollPositions = new Map<string, NaosScrollPosition>()
   #scrollRestoration: NaosScrollRestorationOptions | false
@@ -628,6 +634,7 @@ export class NaosRouter<
     this.#platform.addEventListener("popstate", this.#onPopState)
     this.#startViewportPrefetch()
     this.#startDomObserver()
+    this.#startGeneration += 1
     this.#scrollSavesPaused = true
     this.#startNativeScrollRestoration()
     this.#navigateToUrl(this.#currentUrl(), {
@@ -1797,6 +1804,8 @@ export class NaosRouter<
     // Set once #commit returned without committing: a view transition
     // callback that only runs after that must not mount anything.
     let abandoned = false
+    // Set once the mount starts; the commit settles scroll through it.
+    let scrollOwner: ScrollSettleOwner | null = null
     const commit = () => {
       // View transitions run this callback later; a navigation superseded in
       // the meantime must not mount over its successor. Whatever history its
@@ -1824,8 +1833,19 @@ export class NaosRouter<
         options.updateHistory?.()
         this.#initialTitle ??= this.#platform.document.title
         // Reused layouts' setters and connected callbacks run while mounting;
-        // one that starts a newer navigation rolls the mount back.
-        if (!this.#mount(levels, () => !match.navigation.signal.aborted)) {
+        // one that starts a newer navigation rolls the mount back. The old
+        // view is already gone by then, so a navigation or stop() started
+        // there saves nothing over the previous entry's position.
+        const previousOwner = this.#scrollSettling
+        scrollOwner = { generation: this.#startGeneration }
+        this.#scrollSettling = scrollOwner
+        let mounted = false
+        try {
+          mounted = this.#mount(levels, () => !match.navigation.signal.aborted)
+        } finally {
+          if (!mounted) this.#scrollSettling = previousOwner
+        }
+        if (!mounted) {
           options.revertHistory?.()
           return
         }
@@ -1840,7 +1860,6 @@ export class NaosRouter<
       // navigation is done: a navigation started by a commit listener (or
       // during the rest of a view transition) replaces it without aborting it.
       committed = true
-      this.#scrollSettling = true
       this.#traversalPending = false
       // A commit owns the address bar now (even without writing history):
       // an older navigation must not take its own write back over it.
@@ -1910,8 +1929,7 @@ export class NaosRouter<
           transition.finished?.catch(() => {})
           return false
         }
-        this.#restoreAfterCommit(match, route, options, committed)
-        this.#settleScroll()
+        this.#restoreAfterCommit(match, route, options, committed ? scrollOwner : null)
         await transition.finished?.catch(() => {})
       } finally {
         // A later transition may have started meanwhile; it owns the state.
@@ -1923,35 +1941,48 @@ export class NaosRouter<
 
     commit()
     if (failed) throw failure
-    this.#restoreAfterCommit(match, route, options, committed)
-    if (committed) this.#settleScroll()
+    this.#restoreAfterCommit(match, route, options, committed ? scrollOwner : null)
     return committed
   }
 
   /**
-   * Runs once a committed view had its scroll restored (or skipped). Until
-   * then, commit listeners that navigate or stop the router save nothing
-   * over the position the initial load is about to restore.
+   * Runs once per commit, when its view had its scroll restored (or skipped).
+   * Until then, commit listeners that navigate or stop the router save
+   * nothing over the previous entry's position, or over the position the
+   * initial load is about to restore. It only clears what this commit owns:
+   * a newer commit may be settling, and a stop() and start() from one of
+   * this commit's callbacks pauses saves until the new start's load.
    */
-  #settleScroll(): void {
-    this.#scrollSettling = false
-    this.#scrollSavesPaused = false
+  #settleScroll(owner: ScrollSettleOwner): void {
+    if (this.#scrollSettling === owner) this.#scrollSettling = null
+    if (owner.generation === this.#startGeneration) this.#scrollSavesPaused = false
   }
 
   #restoreAfterCommit(
     match: NaosRouteMatch<Routes[number]>,
     route: NaosRoute | NaosFallbackRoute,
     options: { readonly focus: boolean; readonly scroll: boolean },
-    committed: boolean,
+    scrollOwner: ScrollSettleOwner | null,
   ): void {
+    // Not committed.
+    if (!scrollOwner) return
     // A newer navigation (or a fragment navigation, which replaces the current
     // match) may have superseded this one while its view transition ran; it
     // owns scroll and focus now.
-    if (!committed || match.navigation.signal.aborted || this.#currentMatch !== match) return
+    if (match.navigation.signal.aborted || this.#currentMatch !== match) {
+      this.#settleScroll(scrollOwner)
+      return
+    }
     try {
-      this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
-      if (options.scroll) this.#restoreScroll(match)
-      else if (match.navigation.type === "load") this.#restoreInitialScroll()
+      try {
+        this.#currentScrollKey = this.#resolveScrollKey(match.url, match.navigation)
+        if (options.scroll) this.#restoreScroll(match)
+        else if (match.navigation.type === "load") this.#restoreInitialScroll()
+      } finally {
+        // Before focus: the scroll key and position belong to this view now,
+        // so a focus target or listener that navigates or stops saves them.
+        this.#settleScroll(scrollOwner)
+      }
       if (options.focus) this.#restoreFocus(match, route)
     } catch (error) {
       // The navigation already committed, so it doesn't turn into a failure;
@@ -2564,7 +2595,18 @@ export class NaosRouter<
   }
 
   #saveCurrentScrollPosition(): void {
-    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !this.#currentMatch) return
+    // While a committed view waits for its scroll restore, `#currentScrollKey`
+    // still names the previous entry but the page already shows the new view
+    // (maybe clamped to its height). That entry was saved when the navigation
+    // started, so a save now could only overwrite it with a wrong position.
+    if (
+      this.#scrollRestoration === false ||
+      this.#scrollSavesPaused ||
+      this.#scrollSettling !== null ||
+      !this.#currentMatch
+    ) {
+      return
+    }
     const url = this.#currentMatch.url
     const key = this.#currentScrollKey ?? this.#resolveScrollKey(url, this.#activeNavigation)
     this.#currentScrollKey = key
@@ -2596,7 +2638,7 @@ export class NaosRouter<
     const url = this.#currentUrl()
     if (
       !this.#traversalPending &&
-      !this.#scrollSettling &&
+      this.#scrollSettling === null &&
       url.origin === current.url.origin &&
       url.pathname === current.url.pathname &&
       url.search === current.url.search
