@@ -8,20 +8,20 @@
 //! where they were, so the line-based source map still matches.
 //!
 //! Constructs that need code generation rather than erasure (`enum`,
-//! instantiated `namespace`, parameter properties, `import x = require()`,
-//! `export =`) are reported as unsupported syntax.
+//! `namespace`, parameter properties, parameter decorators,
+//! `import x = require()`, `export =`) are reported as unsupported syntax.
 
 use std::collections::HashSet;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, Class, ClassElement, Declaration, ExportAllDeclaration,
-    ExportDefaultDeclaration, ExportDefaultDeclarationKind, ExportNamedDeclaration,
-    FormalParameter, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
-    MethodDefinition, MethodDefinitionType, PropertyDefinition, PropertyDefinitionType, Statement,
-    TSAsExpression, TSClassImplements, TSNonNullExpression, TSSatisfiesExpression, TSThisParameter,
-    TSTypeAnnotation, TSTypeAssertion, TSTypeParameterDeclaration, TSTypeParameterInstantiation,
-    VariableDeclarator,
+    AccessorProperty, AccessorPropertyType, ArrowFunctionExpression, Class, ClassElement,
+    Declaration, ExportAllDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
+    ExportNamedDeclaration, FormalParameter, FormalParameterRest, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition, MethodDefinitionType,
+    PropertyDefinition, PropertyDefinitionType, Statement, TSAsExpression, TSClassImplements,
+    TSNonNullExpression, TSSatisfiesExpression, TSThisParameter, TSTypeAnnotation, TSTypeAssertion,
+    TSTypeParameterDeclaration, TSTypeParameterInstantiation, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -77,11 +77,12 @@ pub(crate) fn strip_typescript(code: &str) -> CompilerResult<String> {
 enum EditKind {
     /// Replace the range with whitespace.
     Blank,
-    /// Replace a whole statement with whitespace that starts with `;`, so the
-    /// previous line can't run on into the next statement.
-    Statement,
-    /// Replace the range with whitespace that ends with `)`.
-    ClosingParen,
+    /// Replace the range with whitespace that starts with this character.
+    /// Erased statements and class members start with `;`, so the previous
+    /// line can't run on into the next one.
+    Leading(char),
+    /// Replace the range with whitespace that ends with this character.
+    Trailing(char),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -119,7 +120,7 @@ impl TypeStripper<'_> {
     }
 
     fn blank_statement(&mut self, span: Span) {
-        self.push(span, EditKind::Statement);
+        self.push(span, EditKind::Leading(';'));
     }
 
     fn push(&mut self, span: Span, kind: EditKind) {
@@ -133,13 +134,55 @@ impl TypeStripper<'_> {
         self.unsupported.get_or_insert_with(|| message.into());
     }
 
-    /// Blanks the first `marker` (`?` or `!`) between `start` and `end`.
+    fn report_parameter_decorator(&mut self) {
+        self.report("Parameter decorators aren't supported in component code. They are TypeScript-only and have no JavaScript equivalent.");
+    }
+
+    /// Blanks `marker` (`?` or `!`) when it is the next token after `start`,
+    /// or after the `]` that closes a computed key there.
     fn blank_marker(&mut self, start: u32, end: u32, marker: u8) {
-        let bytes = &self.source.as_bytes()[start as usize..end as usize];
-        if let Some(offset) = bytes.iter().position(|byte| *byte == marker) {
-            let at = start + offset as u32;
-            self.blank(Span::new(at, at + 1));
+        let bytes = self.source.as_bytes();
+        let (mut at, _) = self.skip_trivia(start as usize);
+        if bytes.get(at) == Some(&b']') {
+            (at, _) = self.skip_trivia(at + 1);
         }
+        if at < end as usize && bytes.get(at) == Some(&marker) {
+            self.blank(Span::new(at as u32, at as u32 + 1));
+        }
+    }
+
+    /// The offset of the next token at or after `start`, skipping whitespace
+    /// and comments, and whether a line break came before it.
+    fn skip_trivia(&self, start: usize) -> (usize, bool) {
+        let source = self.source;
+        let bytes = source.as_bytes();
+        let mut at = start;
+        let mut line_break = false;
+        while at < bytes.len() {
+            if bytes[at..].starts_with(b"//") {
+                at = source[at..]
+                    .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                    .map_or(bytes.len(), |end| at + end);
+                continue;
+            }
+            if bytes[at..].starts_with(b"/*") {
+                let end = source[at + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |end| at + 2 + end + 2);
+                line_break |= source[at..end].contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+                at = end;
+                continue;
+            }
+            let Some(character) = source[at..].chars().next() else {
+                break;
+            };
+            if !character.is_whitespace() && character != '\u{feff}' {
+                break;
+            }
+            line_break |= matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+            at += character.len_utf8();
+        }
+        (at, line_break)
     }
 
     /// Blanks TypeScript modifier keywords between `start` and `end`, the
@@ -172,23 +215,45 @@ impl TypeStripper<'_> {
     /// or, with `leading`, from the previous one when there is no next item.
     fn with_separator(&self, span: Span, leading: bool) -> Span {
         let bytes = self.source.as_bytes();
-        let mut end = span.end as usize;
-        while end < bytes.len() && bytes[end].is_ascii_whitespace() {
-            end += 1;
-        }
+        let (end, _) = self.skip_trivia(span.end as usize);
         if bytes.get(end) == Some(&b',') {
             return Span::new(span.start, end as u32 + 1);
         }
         if leading {
             let mut start = span.start as usize;
-            while start > 0 && bytes[start - 1].is_ascii_whitespace() {
-                start -= 1;
+            loop {
+                while start > 0 && bytes[start - 1].is_ascii_whitespace() {
+                    start -= 1;
+                }
+                // Step back over a block comment between the comma and the item.
+                match self.source[..start]
+                    .strip_suffix("*/")
+                    .and_then(|head| head.rfind("/*"))
+                {
+                    Some(comment) => start = comment,
+                    None => break,
+                }
             }
             if start > 0 && bytes[start - 1] == b',' {
                 return Span::new(start as u32 - 1, span.end);
             }
         }
         span
+    }
+
+    /// Blanks the ` as T` or ` satisfies T` tail of an expression. When the
+    /// next line starts with `(`, `[`, or a template, TypeScript ends the
+    /// statement after the type, but JavaScript would continue the
+    /// expression into that line, so the tail ends with a `;` instead.
+    fn blank_type_tail(&mut self, start: u32, end: u32) {
+        let (next, line_break) = self.skip_trivia(end as usize);
+        let continues = matches!(self.source.as_bytes().get(next), Some(b'(' | b'[' | b'`'));
+        let kind = if line_break && continues {
+            EditKind::Trailing(';')
+        } else {
+            EditKind::Blank
+        };
+        self.push(Span::new(start, end), kind);
     }
 
     fn type_only_declaration(&mut self, declaration: &Declaration<'_>) -> bool {
@@ -392,12 +457,12 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 
     fn visit_ts_as_expression(&mut self, it: &TSAsExpression<'a>) {
-        self.blank(Span::new(it.expression.span().end, it.span.end));
+        self.blank_type_tail(it.expression.span().end, it.span.end);
         self.visit_expression(&it.expression);
     }
 
     fn visit_ts_satisfies_expression(&mut self, it: &TSSatisfiesExpression<'a>) {
-        self.blank(Span::new(it.expression.span().end, it.span.end));
+        self.blank_type_tail(it.expression.span().end, it.span.end);
         self.visit_expression(&it.expression);
     }
 
@@ -407,7 +472,9 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 
     fn visit_ts_non_null_expression(&mut self, it: &TSNonNullExpression<'a>) {
-        self.blank_marker(it.expression.span().end, it.span.end, b'!');
+        if it.span.end > 0 && self.source.as_bytes()[it.span.end as usize - 1] == b'!' {
+            self.blank(Span::new(it.span.end - 1, it.span.end));
+        }
         self.visit_expression(&it.expression);
     }
 
@@ -423,6 +490,9 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 
     fn visit_formal_parameter(&mut self, it: &FormalParameter<'a>) {
+        if !it.decorators.is_empty() {
+            self.report_parameter_decorator();
+        }
         if it.accessibility.is_some() || it.readonly || it.r#override {
             self.report(
                 "TypeScript parameter properties aren't supported in component code. Declare the field and assign it in the constructor.",
@@ -444,9 +514,26 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
         walk::walk_formal_parameter(self, it);
     }
 
+    fn visit_formal_parameter_rest(&mut self, it: &FormalParameterRest<'a>) {
+        if !it.decorators.is_empty() {
+            self.report_parameter_decorator();
+        }
+        walk::walk_formal_parameter_rest(self, it);
+    }
+
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
         if let Some(type_parameters) = &it.type_parameters {
-            self.visit_ts_type_parameter_declaration(type_parameters);
+            let params_start = it.params.span.start as usize;
+            let multi_line = self.source[type_parameters.span.start as usize..params_start]
+                .contains(['\n', '\r', '\u{2028}', '\u{2029}']);
+            if it.r#async && multi_line && self.source.as_bytes()[params_start] == b'(' {
+                // `async` and `(` must share a line, so the `(` moves up to
+                // where the `<` of the type parameters was.
+                self.push(type_parameters.span, EditKind::Leading('('));
+                self.blank(Span::new(params_start as u32, params_start as u32 + 1));
+            } else {
+                self.visit_ts_type_parameter_declaration(type_parameters);
+            }
         }
         self.visit_formal_parameters(&it.params);
         if let Some(return_type) = &it.return_type {
@@ -458,7 +545,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 // A line break between `)` and `=>` is a syntax error, so a
                 // multi-line return type takes the `)` with it to its end.
                 self.blank(Span::new(params_end - 1, params_end));
-                self.push(return_type.span, EditKind::ClosingParen);
+                self.push(return_type.span, EditKind::Trailing(')'));
             } else {
                 self.blank(return_type.span);
             }
@@ -468,17 +555,32 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
 
     fn visit_class(&mut self, it: &Class<'a>) {
         if it.r#abstract {
-            // `abstract` sits before the `class` keyword, after any decorators.
             let head_start = it.decorators.last().map_or(it.span.start, |d| d.span.end);
-            let head = &self.source[head_start as usize..it.body.span.start as usize];
-            if let Some(keyword) = head.find("class") {
-                self.blank_modifiers(head_start, head_start + keyword as u32);
+            let (at, _) = self.skip_trivia(head_start as usize);
+            if self.source[at..].starts_with("abstract") {
+                self.blank(Span::new(at as u32, at as u32 + "abstract".len() as u32));
             }
         }
-        if let (Some(first), Some(last)) = (it.implements.first(), it.implements.last()) {
-            let head = &self.source[it.span.start as usize..first.span.start as usize];
-            if let Some(keyword) = head.rfind("implements") {
-                self.blank(Span::new(it.span.start + keyword as u32, last.span.end));
+        if let Some(last) = it.implements.last() {
+            let heritage_end = [
+                it.id.as_ref().map(|id| id.span.end),
+                it.type_parameters
+                    .as_ref()
+                    .map(|parameters| parameters.span.end),
+                it.super_class
+                    .as_ref()
+                    .map(|super_class| super_class.span().end),
+                it.super_type_arguments
+                    .as_ref()
+                    .map(|arguments| arguments.span.end),
+            ]
+            .into_iter()
+            .flatten()
+            .max()
+            .unwrap_or(it.span.start);
+            let (keyword, _) = self.skip_trivia(heritage_end as usize);
+            if self.source[keyword..].starts_with("implements") {
+                self.blank(Span::new(keyword as u32, last.span.end));
             }
         }
         walk::walk_class(self, it);
@@ -488,7 +590,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
 
     fn visit_class_element(&mut self, it: &ClassElement<'a>) {
         if let ClassElement::TSIndexSignature(signature) = it {
-            self.blank(signature.span);
+            self.blank_statement(signature.span);
             return;
         }
         walk::walk_class_element(self, it);
@@ -497,7 +599,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     fn visit_method_definition(&mut self, it: &MethodDefinition<'a>) {
         if it.r#type == MethodDefinitionType::TSAbstractMethodDefinition || it.value.body.is_none()
         {
-            self.blank(it.span);
+            self.blank_statement(it.span);
             return;
         }
         let head_start = it.decorators.last().map_or(it.span.start, |d| d.span.end);
@@ -515,9 +617,28 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
         walk::walk_method_definition(self, it);
     }
 
+    fn visit_accessor_property(&mut self, it: &AccessorProperty<'a>) {
+        if it.r#type == AccessorPropertyType::TSAbstractAccessorProperty {
+            self.blank_statement(it.span);
+            return;
+        }
+        let head_start = it.decorators.last().map_or(it.span.start, |d| d.span.end);
+        self.blank_modifiers(head_start, it.key.span().start);
+        if it.definite {
+            let end = it
+                .type_annotation
+                .as_ref()
+                .map(|annotation| annotation.span.start)
+                .or_else(|| it.value.as_ref().map(|value| value.span().start))
+                .unwrap_or(it.span.end);
+            self.blank_marker(it.key.span().end, end, b'!');
+        }
+        walk::walk_accessor_property(self, it);
+    }
+
     fn visit_property_definition(&mut self, it: &PropertyDefinition<'a>) {
         if it.declare || it.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition {
-            self.blank(it.span);
+            self.blank_statement(it.span);
             return;
         }
         let head_start = it.decorators.last().map_or(it.span.start, |d| d.span.end);
@@ -559,12 +680,14 @@ fn apply_edits(code: &str, mut edits: Vec<Edit>) -> String {
         }
         match edit.kind {
             EditKind::Blank => {}
-            EditKind::Statement if blank.starts_with(' ') => blank.replace_range(..1, ";"),
-            EditKind::ClosingParen if blank.ends_with(' ') => {
-                let last = blank.len() - 1;
-                blank.replace_range(last.., ")");
+            EditKind::Leading(character) if blank.starts_with(' ') => {
+                blank.replace_range(..1, character.encode_utf8(&mut [0; 4]));
             }
-            EditKind::Statement | EditKind::ClosingParen => {}
+            EditKind::Trailing(character) if blank.ends_with(' ') => {
+                let last = blank.len() - 1;
+                blank.replace_range(last.., character.encode_utf8(&mut [0; 4]));
+            }
+            EditKind::Leading(_) | EditKind::Trailing(_) => {}
         }
         output.push_str(&blank);
         cursor = edit.end;
@@ -703,10 +826,73 @@ mod tests {
     }
 
     #[test]
+    fn ends_the_statement_where_typescript_did_after_an_erased_cast() {
+        for next_line in ["(window as Window).focus()", "[a] = [b]", "`tag`"] {
+            let code = format!("const input = document.body as HTMLElement\n{next_line}\n");
+            let stripped = strip(&code);
+            let erased = " ".repeat(" as HTMLElement".len() - 1);
+            assert_eq!(
+                stripped.lines().next(),
+                Some(format!("const input = document.body{erased};").as_str()),
+                "{stripped}"
+            );
+            assert_eq!(stripped.len(), code.len());
+            assert_parses_as_javascript(&stripped);
+        }
+        // A binary operator continues the expression in TypeScript too.
+        let continued = strip("const n = value as number\n+ 1\n");
+        assert!(!continued.contains(';'), "{continued}");
+    }
+
+    #[test]
+    fn keeps_async_and_the_parameter_list_on_one_line() {
+        let code =
+            "const load = async <\n  T extends { id: string },\n>(\n  item: T,\n) => item.id\n";
+        let stripped = strip(code);
+        assert!(stripped.starts_with("const load = async ("), "{stripped}");
+        assert_eq!(stripped.lines().count(), code.lines().count());
+        assert_parses_as_javascript(&stripped);
+    }
+
+    #[test]
+    fn guards_erased_class_members_against_a_following_computed_key() {
+        // TypeScript itself needs the `;` after a type before a computed key.
+        let code = "class Box {\n  x = foo\n  declare y: string;\n  [k] = 2;\n  [key: string]: unknown;\n  [m]() {}\n}\nabstract class Shape {\n  w = 1\n  abstract area(): number;\n  [n]() {}\n}\n";
+        let stripped = strip(code);
+        assert!(stripped.contains("  ;"), "{stripped}");
+        assert_parses_as_javascript(&stripped);
+    }
+
+    #[test]
+    fn erases_accessor_modifiers_and_abstract_accessors() {
+        let code = "abstract class Box {\n  private accessor count: number = 0\n  override accessor name!: string\n  abstract accessor value: number\n}\n";
+        let stripped = strip(code);
+        for word in ["private", "override", "abstract", "!"] {
+            assert!(!stripped.contains(word), "{word} left in {stripped}");
+        }
+        assert!(stripped.contains("accessor count"), "{stripped}");
+    }
+
+    #[test]
+    fn finds_markers_and_keywords_past_comments() {
+        let code = "import { type Foo /* type only */, bar } from \"./h.js\"\nimport Default, /* c */ * as ns from \"./k\"\nconst el = bar(Default) /* always present! */ !\nfunction fn(x /* optional? */ ?: number, y: Foo) { return x }\nclass A implements /* implements */ Foo { a = 1 }\nconst B = @dec /* class */ abstract class {}\n";
+        let stripped = strip(code);
+        assert!(!stripped.contains("Foo"), "{stripped}");
+        assert!(!stripped.contains("* as ns"), "{stripped}");
+        assert!(stripped.contains("/* always present! */"), "{stripped}");
+        assert!(stripped.contains("/* optional? */"), "{stripped}");
+        assert!(!stripped.contains("implements"), "{stripped}");
+        assert!(!stripped.contains("abstract"), "{stripped}");
+        assert_parses_as_javascript(&stripped);
+    }
+
+    #[test]
     fn rejects_typescript_that_needs_code_generation() {
         for code in [
             "function f() { enum Color { Red } return Color.Red }",
             "class A { constructor(private x: number) {} }",
+            "class A { m(@dec x: number) { return x } }",
+            "namespace Types { export type Id = string }",
         ] {
             let error = strip_typescript(code).expect_err("should be rejected");
             assert!(error.to_string().contains("aren't supported"), "{error}");
