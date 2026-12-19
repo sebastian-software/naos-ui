@@ -19,7 +19,9 @@ pnpm build:native
 ```
 
 See [Native distribution](native-distribution.md) for package names, loader
-order, supported platforms, and the `NAOS_NATIVE_BINDING_PATH` override.
+order, supported platforms, and the `NAOS_NATIVE_BINDING_PATH` override. The
+exact loader errors are listed under
+[Error messages](#error-messages) below.
 
 ## `.wc.tsx` File Is Not Transformed
 
@@ -29,6 +31,11 @@ Check that:
 * `@naos-ui/vite` is installed and `naos()` is in the Vite plugin list;
 * the plugin `include` and `exclude` options still match the file;
 * the file is imported by the app or by a build entry.
+
+An untransformed file fails at runtime with
+`Naos state() can only be used in source files transformed by the Naos
+compiler.` (or the same message for another authoring API). See
+[Error messages](#error-messages).
 
 ## Unsupported TSX Diagnostics
 
@@ -109,6 +116,100 @@ When calling `renderDeclarativeShadowDom()` directly, pass resolved CSS text via
 `inlineStyles` keyed by local import name. The CLI resolves local `?inline` CSS
 imports before prerendering.
 
+## Error Messages
+
+Each entry quotes the message as Naos prints it, so searching for the text
+finds it here. `…` marks a part that varies.
+
+### `Naos state() can only be used in source files transformed by the Naos compiler.`
+
+The same message appears with `computed()`, `effect()`, `event()`, `host()`,
+`on()`, `onConnected()`, `onDisconnected()` and the other authoring APIs from
+`@naos-ui/core`. They are stubs that only the compiler replaces, so the module
+ran untransformed.
+
+Common causes:
+
+* the file isn't named `.wc.tsx`, or a custom `include` doesn't match it;
+* the file sits under `node_modules`, which the Vite plugin and
+  `@naos-ui/unplugin` exclude by default;
+* the code runs under a tool without the `naos()` plugin, for example a
+  `vitest.config.ts` without it, and calls the component function directly.
+  Importing an untransformed component only leaves its tag unregistered (see
+  [Testing components](testing.md));
+* the code imports the authoring API from a plain `.ts` helper module.
+
+Fix the file name or the `include`/`exclude` options, add `naos()` to the
+config that runs the code, or move authoring calls into the component file.
+
+### `Naos hydration mismatch for <…>: …`
+
+Thrown in development when a component hydrates Declarative Shadow DOM that
+doesn't match its compiled template. The reason names the marker:
+`missing [data-naos-node="…"]`, `missing [data-naos-text="…"]`, or
+`expected text for [data-naos-text="…"]`.
+
+Common causes are prerendered HTML built from an older version of the
+component, HTML that something rewrote between prerender and hydration (a
+minifier, a CMS, or a script that edits the shadow root), or prerendering with
+props whose markup differs from what the client renders.
+
+Rebuild the prerendered HTML with the same component build that the page
+loads. Production builds don't throw: they discard the shadow root content and
+mount the component again. See
+[Styling and DSD](styling-and-dsd.md#hydration-markers).
+
+### `naos-ui: <…> is already registered by …@… (attempted: …@…). Running two versions of the same package on one page is not supported; the first registration wins.`
+
+A console warning, not an error. Two different versions (or two copies) of a
+package defined the same tag, and the browser kept the first definition. Naos
+logs this once per page, for the first conflict.
+
+Deduplicate the package so the page loads one version, for example with your
+package manager's `dedupe` command or an override. See
+[Authoring](authoring.md#function-components) for how tags and registration
+work.
+
+### `Naos could not initialize a template. If this application enforces Trusted Types, call configureTemplateHtmlPolicy() with an application-owned policy before connecting template-backend components.`
+
+A component compiled with the template DOM backend couldn't parse its static
+template, usually because the page enforces
+`require-trusted-types-for 'script'`. Naos never creates a Trusted Types
+policy itself. Create one and pass it to `configureTemplateHtmlPolicy()` from
+`@naos-ui/runtime` before any such component connects. The original error is
+attached as `cause`.
+
+### `No Naos native compiler package is available for …`
+
+`@naos-ui/compiler` has no native package for this platform and architecture
+(and, on Linux, C library), and the WebAssembly fallback didn't load either.
+The message lists the supported packages.
+
+Install `@naos-ui/compiler-wasm` for a slower but portable compiler, or run on
+a supported platform. See [Native distribution](native-distribution.md).
+
+### `Failed to load Naos native compiler binding for …`
+
+The platform is supported, but its `@naos-ui/compiler-*` package, the
+workspace binding, and the WebAssembly fallback all failed to load. The
+message lists every attempt and the original load errors.
+
+Common causes:
+
+* optional dependencies were skipped (`npm install --omit=optional`,
+  `--no-optional`, or a package manager configured to ignore them);
+* the lockfile or `node_modules` came from another operating system or CPU
+  architecture, for example a macOS lockfile installed in a Linux container,
+  so the matching platform package was never installed;
+* on Linux, the C library couldn't be detected; the message then names both
+  the glibc and the musl target, and the package for this system is missing.
+
+Reinstall with optional dependencies on the machine that runs the build, then
+run `naos info`, which prints the platform and compiler metadata once a
+binding loads. In this repository, run
+`pnpm build:native` (or `pnpm fetch:native`). `NAOS_NATIVE_BINDING_PATH`
+points the loader at a specific `.node` file for debugging.
+
 ## Local Verification
 
 From the workspace root:
@@ -123,4 +224,5 @@ pnpm --filter @naos-ui/example-counter build
 pnpm --filter @naos-ui/example-counter test
 ```
 
-Use [MVP verification](mvp-verification.md) for the full health checklist.
+See [CONTRIBUTING.md](../CONTRIBUTING.md#command-vocabulary) for the full set of
+checks CI runs, including `pnpm check` and `pnpm lint`.
