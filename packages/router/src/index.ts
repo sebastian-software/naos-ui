@@ -758,7 +758,7 @@ export class NaosRouter<
       ? "invalid"
       : value.expiresAt <= Date.now()
         ? "stale"
-        : value.url !== url.href
+        : !this.#isSnapshotUrl(value.url, url)
           ? "url"
           : !matched || matched.chain.length !== 1 || matched.route.path !== value.route
             ? "route"
@@ -775,6 +775,26 @@ export class NaosRouter<
     }
     this.#snapshotCache?.hydrate(value.resources)
     return value
+  }
+
+  /**
+   * The server never sees the hash, and a trailing slash or base path resolves
+   * to the same route: compare what the loader saw, the route path and query.
+   */
+  #isSnapshotUrl(snapshotUrl: string, url: URL): boolean {
+    let parsed: URL
+    try {
+      parsed = new URL(snapshotUrl)
+    } catch {
+      return false
+    }
+    const path = this.#toInternalPath(parsed)
+    return (
+      parsed.origin === url.origin &&
+      path !== null &&
+      path === this.#toInternalPath(url) &&
+      parsed.search === url.search
+    )
   }
 
   #onClick = (event: Event): void => {
@@ -2081,14 +2101,7 @@ export class NaosRouter<
   }
 
   #toInternalPath(url: URL): string | null {
-    const base = this.basePath
-    const pathname = removeTrailingSlash(url.pathname) || "/"
-    if (base === "/") return pathname
-    if (pathname === base) return "/"
-    if (pathname.startsWith(`${base}/`)) {
-      return pathname.slice(base.length) || "/"
-    }
-    return null
+    return toInternalPath(url, this.basePath)
   }
 
   #currentUrl(): URL {
@@ -2762,6 +2775,17 @@ function normalizeBasePath(path: string): string {
   return removeTrailingSlash(withLeadingSlash) || "/"
 }
 
+/** The route path of a URL inside `basePath`, without trailing slash; `null` outside it. */
+function toInternalPath(url: URL, basePath: string): string | null {
+  const pathname = removeTrailingSlash(url.pathname) || "/"
+  if (basePath === "/") return pathname
+  if (pathname === basePath) return "/"
+  if (pathname.startsWith(`${basePath}/`)) {
+    return pathname.slice(basePath.length) || "/"
+  }
+  return null
+}
+
 function removeTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/u, "") : path
 }
@@ -2813,25 +2837,95 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")
 }
 
-/** Render a single matched route with a fresh resource cache for this request. */
-export async function renderApp<Cache extends NaosSnapshotCache>(options: {
+/**
+ * Why `renderApp` didn't render a request, as the HTTP status to answer with:
+ * `404` when no route matches the URL (or it is outside `basePath`), `403`
+ * when a `canEnter` guard denies it, `302` when a guard redirects (see
+ * `location`) and `405` for a request that isn't a GET.
+ */
+export type NaosRenderErrorStatus = 302 | 403 | 404 | 405
+
+/** Thrown by `renderApp` for requests a server should answer with `status`. */
+export class NaosRenderError extends Error {
+  readonly status: NaosRenderErrorStatus
+  /** The absolute URL a guard redirected to; set for status `302`. */
+  readonly location: string | undefined
+
+  constructor(status: NaosRenderErrorStatus, message: string, location?: string) {
+    super(message)
+    this.name = "NaosRenderError"
+    this.status = status
+    this.location = location
+  }
+}
+
+// Counts the renderApp calls in progress. `@naos-ui/data` reads it (without a
+// package dependency) to refuse its process-wide default cache meanwhile:
+// concurrent server requests would share fetches and data through it.
+const ACTIVE_RENDERS = Symbol.for("@naos-ui/router.activeRenders")
+
+type RenderGlobals = { [ACTIVE_RENDERS]?: number }
+
+export type NaosRenderAppOptions<Cache extends NaosSnapshotCache> = {
   request: Request
   Cache: new () => Cache
   routes(cache: Cache): readonly NaosRoute[]
   render(match: NaosRouteMatch, cache: Cache): string | Promise<string>
   expiresAt: number
   actionData?: unknown
-}): Promise<{ html: string; snapshot: NaosAppSnapshot; serializedSnapshot: string }> {
+  /** The client router's `basePath`; URLs outside it are not found. */
+  basePath?: string
+  /**
+   * Picks the cache entries the client needs, by normalized resource key.
+   * Without it no resources are serialized: everything in the snapshot is
+   * readable in the page source, including data that guards and loaders
+   * fetched only to decide or compute something on the server.
+   */
+  dehydrate?(key: string, data: unknown): boolean
+}
+
+export type NaosRenderAppResult = {
+  html: string
+  snapshot: NaosAppSnapshot
+  serializedSnapshot: string
+}
+
+/**
+ * Render a single matched route with a fresh resource cache for this request.
+ * Throws a `NaosRenderError` for requests to answer with another status.
+ */
+export async function renderApp<Cache extends NaosSnapshotCache>(
+  options: NaosRenderAppOptions<Cache>,
+): Promise<NaosRenderAppResult> {
+  const globals = globalThis as RenderGlobals
+  globals[ACTIVE_RENDERS] = (globals[ACTIVE_RENDERS] ?? 0) + 1
+  try {
+    return await renderAppRequest(options)
+  } finally {
+    globals[ACTIVE_RENDERS] = (globals[ACTIVE_RENDERS] ?? 1) - 1
+  }
+}
+
+async function renderAppRequest<Cache extends NaosSnapshotCache>(
+  options: NaosRenderAppOptions<Cache>,
+): Promise<NaosRenderAppResult> {
+  if (options.request.method !== "GET")
+    throw new NaosRenderError(405, "App rendering requires a GET request.")
   const cache = new options.Cache()
   const url = new URL(options.request.url)
-  const matched = compileRouteMatchers(options.routes(cache))
-    .map((matcher) => ({ matcher, params: matcher.exec(url.pathname) }))
-    .find((item) => item.params !== null)
-  if (!matched || matched.matcher.chain.length !== 1)
+  const basePath = normalizeBasePath(options.basePath ?? "/")
+  const pathname = toInternalPath(url, basePath)
+  const matched =
+    pathname === null
+      ? undefined
+      : compileRouteMatchers(options.routes(cache))
+          .map((matcher) => ({ matcher, params: matcher.exec(pathname) }))
+          .find((item) => item.params !== null)
+  if (!matched) throw new NaosRenderError(404, `No route matches ${url.pathname}.`)
+  if (matched.matcher.chain.length !== 1)
     throw new Error("App rendering requires one matching flat route.")
   const route = matched.matcher.route
   if (!route.tag) throw new Error("App rendering requires a tagged route.")
-  if (options.request.method !== "GET") throw new Error("App rendering requires a GET request.")
   const navigation: NaosNavigation = {
     id: 0,
     url,
@@ -2846,13 +2940,22 @@ export async function renderApp<Cache extends NaosSnapshotCache>(options: {
     search: url.searchParams,
     navigation,
   }
+  // The same decisions as the client router's guards.
   const guard = await route.canEnter?.(match)
-  if (guard !== undefined && guard !== true)
-    throw new Error("App rendering route guard did not allow the request.")
+  if (guard === false)
+    throw new NaosRenderError(403, "App rendering route guard did not allow the request.")
+  if (typeof guard === "string" || guard instanceof URL) {
+    throw new NaosRenderError(
+      302,
+      "App rendering route guard redirected the request.",
+      resolveRenderRedirect(guard, basePath, url),
+    )
+  }
   await route.load?.(navigation)
   const data = await route.loader?.({ ...match, request: options.request })
   const result = { ...match, data: data ?? null, actionData: options.actionData ?? null }
   const html = await options.render(result, cache)
+  const dehydrate = options.dehydrate
   const snapshot: NaosAppSnapshot = {
     version: 1,
     url: url.href,
@@ -2860,12 +2963,23 @@ export async function renderApp<Cache extends NaosSnapshotCache>(options: {
     expiresAt: options.expiresAt,
     data: data ?? null,
     actionData: options.actionData ?? null,
-    resources: cache.dehydrate(),
+    resources: dehydrate ? cache.dehydrate().filter(([key, value]) => dehydrate(key, value)) : [],
   }
   if (!isAppSnapshot(snapshot))
     throw new Error("App snapshot contains non-JSON data or an invalid expiry.")
   const serializedSnapshot = JSON.stringify(snapshot).replace(/</gu, "\\u003c")
   return { html, snapshot, serializedSnapshot }
+}
+
+/**
+ * Resolves a guard redirect like the client router: a root-relative path is
+ * inside `basePath`. The query and hash stay as written, and a
+ * protocol-relative URL keeps its host.
+ */
+function resolveRenderRedirect(to: string | URL, basePath: string, url: URL): string {
+  if (to instanceof URL) return to.href
+  const rootRelative = to.startsWith("/") && !to.startsWith("//")
+  return new URL(rootRelative && basePath !== "/" ? `${basePath}${to}` : to, url).href
 }
 
 function isJson(value: unknown, seen = new Set<object>()): boolean {

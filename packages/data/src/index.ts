@@ -859,6 +859,46 @@ export class NaosResourceCache {
 
 export const defaultNaosResourceCache = new NaosResourceCache()
 
+// Set by `@naos-ui/router`'s renderApp while it renders: the default cache
+// lives as long as the process, so a resource using it would share fetches
+// and data between concurrent requests (and their users).
+const ACTIVE_RENDERS = Symbol.for("@naos-ui/router.activeRenders")
+
+function assertRequestCache(cache: NaosResourceCache): void {
+  if (cache !== defaultNaosResourceCache) return
+  if ((globalThis as { [ACTIVE_RENDERS]?: number })[ACTIVE_RENDERS]) {
+    throw new Error(
+      "A resource used the default cache while renderApp is rendering. Pass the request cache as { cache }: the default cache is shared by every request.",
+    )
+  }
+}
+
+/**
+ * A resource on the default cache can outlive a request (one created at
+ * module level, say), so every use checks for a running render, not only
+ * its creation.
+ */
+function guardDefaultCache<Data, Error>(
+  cache: NaosResourceCache,
+  resource: NaosResource<Data, Error>,
+): NaosResource<Data, Error> {
+  if (cache !== defaultNaosResourceCache) return resource
+  const guard =
+    <Args extends unknown[], Result>(method: (...args: Args) => Result) =>
+    (...args: Args): Result => {
+      assertRequestCache(cache)
+      return method(...args)
+    }
+  const { mutate, refetch } = resource
+  return {
+    ...resource,
+    snapshot: guard(resource.snapshot),
+    subscribe: guard(resource.subscribe),
+    ...(refetch ? { refetch: guard(refetch) } : {}),
+    ...(mutate ? { mutate: guard(mutate) as typeof mutate } : {}),
+  }
+}
+
 export function normalizeResourceKey<Key extends NaosResourceKey>(
   key: Key,
 ): NaosNormalizedResourceKey<Key> {
@@ -885,11 +925,12 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
   >,
   options: NaosFetchResourceOptions<Data> = {},
 ): NaosResource<Data> {
-  const cache = options.cache ?? defaultNaosResourceCache
   const normalized = normalizeResourceKey(key)
   if (normalized.disabled) {
     return disabledResource<Data>()
   }
+  const cache = options.cache ?? defaultNaosResourceCache
+  assertRequestCache(cache)
 
   const resourceKey = normalized.key
   const resourceArgument = normalized.argument as Exclude<Key, NaosDisabledResourceKey> &
@@ -947,7 +988,7 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
     ensureStarted()
   }
 
-  return {
+  return guardDefaultCache<Data, unknown>(cache, {
     key: resourceKey,
     dispose() {
       if (disposed) {
@@ -973,7 +1014,7 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
       ensureStarted()
       return cache.subscribe(resourceKey, callback)
     },
-  }
+  })
 }
 
 /**
@@ -1026,11 +1067,12 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   >,
   options: { cache?: NaosResourceCache; initialData?: Data } = {},
 ): NaosResource<Data, Error> {
-  const cache = options.cache ?? defaultNaosResourceCache
   const normalized = normalizeResourceKey(key)
   if (normalized.disabled) {
     return disabledResource<Data, Error>()
   }
+  const cache = options.cache ?? defaultNaosResourceCache
+  assertRequestCache(cache)
 
   // Seed only an entry without data: a running shared subscription (or a
   // hydrated entry) already holds newer data than the seed.
@@ -1056,7 +1098,7 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   }
   let disposed = false
 
-  return {
+  return guardDefaultCache<Data, Error>(cache, {
     key: normalized.key,
     dispose() {
       if (disposed) {
@@ -1075,7 +1117,7 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
     subscribe(callback) {
       return cache.subscribe(normalized.key, callback)
     },
-  }
+  })
 }
 
 function disabledResource<Data, Error = unknown>(): NaosResource<Data, Error> {
