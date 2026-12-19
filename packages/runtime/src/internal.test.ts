@@ -1547,6 +1547,34 @@ describe("shared runtime kernel", () => {
     }
   })
 
+  it("does not keep counting turns that a parent's flushSync cancelled", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      // A one-step effect: writing `a` writes `b` once.
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["a"], () => {
+            stateAccessor<unknown>(owner, "b").set(owner.state.a)
+          })
+        },
+      })
+      connect(instanceKernel)
+      for (let interaction = 1; interaction <= 150; interaction += 1) {
+        stateAccessor<number>(instanceKernel, "a").set(interaction)
+        // The turn for `a` runs and schedules one for `b`...
+        await Promise.resolve()
+        // ...which a parent's update pass flushes synchronously first.
+        flushSync(instanceKernel)
+        for (let turn = 0; turn < 3; turn += 1) await Promise.resolve()
+      }
+      expect(reporter).not.toHaveBeenCalled()
+      expect(instanceKernel.state.b).toBe(150)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it("stops an effect loop that goes through a queued host task", async () => {
     const reporter = vi.fn()
     vi.stubGlobal("reportError", reporter)

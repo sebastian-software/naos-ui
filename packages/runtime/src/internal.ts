@@ -836,13 +836,16 @@ export function scheduleFlush(kernel: Kernel): void {
   kernel.flushScheduled = true
   scheduleNaosUpdate(
     (kernel.flushTask ??= () => {
-      if (!kernel.flushScheduled) return
-      kernel.flushScheduled = false
-      flush(kernel)
+      // A `flushSync()` may have run this turn's work already.
+      if (kernel.flushScheduled) {
+        kernel.flushScheduled = false
+        flush(kernel)
+      }
       // An effect that writes state it reads, like `n.set(n() + 1)`, would
       // queue a flush from every flush and never yield. Stop after 100 such
       // turns in a row; dirty sources stay marked for the next update (#345).
-      // Only these turns count, so a `flushSync()` can't reset the count.
+      // Only these turns count, so a `flushSync()` can't reset the count
+      // while a loop keeps a turn scheduled; an idle turn resets it.
       if (!kernel.flushScheduled) kernel.effectLoops = 0
       else if (++kernel.effectLoops > 100) {
         kernel.effectLoops = 0
