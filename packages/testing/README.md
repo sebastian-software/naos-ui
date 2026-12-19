@@ -22,4 +22,25 @@ presses.count // 1
 component.unmount()
 ```
 
+## Testing Your Own Components
+
+Your `.wc.tsx` files must go through the `naos()` plugin before a test imports
+them. Vitest uses `vite.config.ts` when there is no `vitest.config.ts`; with a
+separate config, add the plugin there:
+
+```ts
+// vitest.config.ts
+import { naos } from "@naos-ui/vite"
+import { defineConfig } from "vitest/config"
+
+export default defineConfig({
+  plugins: [naos()],
+  test: { environment: "happy-dom" },
+})
+```
+
+Without it, the component file loads as plain TSX, its tag is never defined,
+and `mount()` returns an element that never upgrades. See
+[Testing components](https://github.com/sebastian-software/naos-ui/blob/main/docs/testing.md).
+
 See the [testing guide](https://github.com/sebastian-software/naos-ui/blob/main/sites/docs/app/routes/guide/testing.mdx).
