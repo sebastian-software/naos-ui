@@ -50,10 +50,11 @@ for (const mode of mountModes) {
       await trigger.click()
       await expect(content).toBeVisible()
       await expect(dialog.locator("dialog")).toHaveAttribute("aria-modal", "true")
-      await expect.poll(() => focusIsInside(dialog)).toBe(true)
+      const modal = dialog.locator("dialog")
+      await expect.poll(() => focusIsInside(modal)).toBe(true)
       // The rest of the page is inert, the outside button included.
       await host.locator("#outside").evaluate((button: HTMLElement) => button.focus())
-      expect(await focusIsInside(dialog)).toBe(true)
+      expect(await focusIsInside(modal)).toBe(true)
       await host.locator("#first").focus()
       await page.keyboard.press("Tab")
       await expect(host.locator("#second")).toBeFocused()
@@ -96,6 +97,8 @@ for (const mode of mountModes) {
       await trigger.click()
       await expect(content).toBeVisible()
       await host.locator("#inside").click()
+      // aria-expanded flips at once; the content stays visible while it exits.
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
       await expect(content).toBeVisible()
       await page.keyboard.press("Escape")
       await expect(content).toBeHidden()
@@ -129,6 +132,7 @@ for (const mode of mountModes) {
         `<naos-popover id="popover"><input id="inside" aria-label="Inside"></naos-popover>`,
       )
       const popover = host.locator("#popover")
+      const trigger = popover.locator("[part~='trigger']")
       const content = popover.locator("[part~='content']")
       // Opened without focusing the trigger, as after a click in Safari.
       await popover.evaluate((element) => {
@@ -138,6 +142,7 @@ for (const mode of mountModes) {
       await expect(content).toBeVisible()
       await host.locator("#inside").focus()
       await page.keyboard.type("Ada")
+      await expect(trigger).toHaveAttribute("aria-expanded", "true")
       await expect(content).toBeVisible()
       await expect(host.locator("#inside")).toHaveValue("Ada")
     })
@@ -171,7 +176,7 @@ for (const mode of mountModes) {
     })
 
     for (const tag of ["naos-menu", "naos-context-menu"]) {
-      test(`${tag} selects from the keyboard, restores focus and dismisses outside`, async ({
+      test(`${tag} selects by keyboard and pointer, restores focus and dismisses outside`, async ({
         page,
       }) => {
         const host = await mountPrimitives(
@@ -193,20 +198,29 @@ for (const mode of mountModes) {
 
         await open()
         await expect(content).toBeVisible()
-        await content.press("ArrowDown")
-        await content.press("ArrowDown")
+        await expect.poll(() => focusIsInside(content)).toBe(true)
+        await page.keyboard.press("ArrowDown")
+        await page.keyboard.press("ArrowDown")
         await expect(menu.locator("naos-menu-item[value='two']")).toHaveAttribute(
           "data-highlighted",
           "",
         )
-        await content.press("Enter")
+        await page.keyboard.press("Enter")
         await expect(content).toBeHidden()
         await expect(menu).toHaveAttribute("data-log", '[{"value":"two"}]')
+
+        // A press on an item inside the open menu selects it.
+        await open()
+        await expect(content).toBeVisible()
+        await menu.locator("naos-menu-item[value='one']").click()
+        await expect(content).toBeHidden()
+        await expect(menu).toHaveAttribute("data-log", '[{"value":"two"},{"value":"one"}]')
 
         await trigger.focus()
         if (tag === "naos-menu") await trigger.press("Enter")
         else await trigger.press("Shift+F10")
         await expect(content).toBeVisible()
+        await expect.poll(() => focusIsInside(content)).toBe(true)
         await page.keyboard.press("Escape")
         await expect(content).toBeHidden()
         await expect(trigger).toBeFocused()
@@ -218,7 +232,7 @@ for (const mode of mountModes) {
       })
     }
 
-    test("select picks from the keyboard, dismisses outside and keeps its form value", async ({
+    test("select picks by keyboard and pointer, dismisses outside and keeps its form value", async ({
       page,
     }) => {
       const host = await mountPrimitives(
@@ -229,6 +243,7 @@ for (const mode of mountModes) {
              <naos-select-item value="eu" label="Europe">Europe</naos-select-item>
              <naos-select-item value="other" label="Other" disabled>Other</naos-select-item>
              <naos-select-item value="na" label="North America">North America</naos-select-item>
+             <naos-select-item value="sa" label="South America">South America</naos-select-item>
            </naos-select>
            <button type="reset">Reset</button>
          </form>
@@ -255,16 +270,23 @@ for (const mode of mountModes) {
 
       await trigger.click()
       await expect(content).toBeVisible()
+      await item("sa").click()
+      await expect(content).toBeHidden()
+      await expect(trigger).toContainText("South America")
+      await expect.poll(() => formData(form, "region")).toEqual(["sa"])
+
+      await trigger.click()
+      await expect(content).toBeVisible()
       await host.locator("#outside").click()
       await expect(content).toBeHidden()
-      await expect.poll(() => formData(form, "region")).toEqual(["na"])
+      await expect.poll(() => formData(form, "region")).toEqual(["sa"])
 
       await form.getByRole("button", { name: "Reset" }).click()
       await expect.poll(() => formData(form, "region")).toEqual(["eu"])
       await expect(trigger).toContainText("Europe")
     })
 
-    test("combobox filters, picks from the keyboard, reverts outside and keeps its form value", async ({
+    test("combobox filters, picks by keyboard and pointer, reverts outside and keeps its form value", async ({
       page,
     }) => {
       const host = await mountPrimitives(
@@ -308,6 +330,13 @@ for (const mode of mountModes) {
       await expect(input).toHaveAttribute("aria-expanded", "false")
       await expect(input).toHaveValue("Operations")
       await expect.poll(() => formData(form, "team")).toEqual(["ops"])
+
+      await input.click()
+      await expect(input).toHaveAttribute("aria-expanded", "true")
+      await item("design").click()
+      await expect(input).toHaveAttribute("aria-expanded", "false")
+      await expect(input).toHaveValue("Design")
+      await expect.poll(() => formData(form, "team")).toEqual(["design"])
 
       await form.getByRole("button", { name: "Reset" }).click()
       await expect.poll(() => formData(form, "team")).toEqual(["docs"])
@@ -371,8 +400,10 @@ for (const mode of mountModes) {
       await submit()
       await expect(form).toHaveAttribute("data-log", "[]")
 
-      // An empty editable starts in edit mode.
-      await form.getByRole("textbox", { name: "Nickname" }).fill("Ada")
+      // The blocked submit focuses the invalid editable, which starts editing.
+      const nick = form.getByRole("textbox", { name: "Nickname" })
+      await expect(nick).toBeVisible()
+      await nick.fill("Ada")
       await form.getByRole("button", { name: "Save Nickname" }).click()
       await form.getByRole("checkbox", { name: "Terms" }).click()
       await expect.poll(validity).toEqual({ form: true, nickMissing: false })
