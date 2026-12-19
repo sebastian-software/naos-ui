@@ -18,6 +18,8 @@ type TestPlatform = {
   readonly routerPlatform: unknown
   readonly scrollToCalls: Array<{ x: number; y: number }>
   dispatchPopState(): void
+  /** The document is about to unload (a reload, or leaving for another one). */
+  dispatchPageHide(): void
   /** Pathnames of the history entries, and the index of the current one. */
   entries(): { readonly index: number; readonly paths: string[] }
   setScroll(position: { x: number; y: number }): void
@@ -78,9 +80,13 @@ function setupRouter() {
   return { outlet, router }
 }
 
-function setupPlatform(initialUrl = "https://naos.test/"): TestPlatform {
+function setupPlatform(
+  initialUrl = "https://naos.test/",
+  options: { readonly storage?: Pick<Storage, "getItem" | "setItem"> } = {},
+): TestPlatform {
   let currentScroll = { x: 0, y: 0 }
   const listeners = new Set<EventListener>()
+  const pageHideListeners = new Set<EventListener>()
   const scrollToCalls: Array<{ x: number; y: number }> = []
   const entries: Array<{ href: string; state: unknown }> = [{ href: initialUrl, state: null }]
   let index = 0
@@ -131,16 +137,19 @@ function setupPlatform(initialUrl = "https://naos.test/"): TestPlatform {
     },
   } as Location
 
+  const listenersFor = (name: "pagehide" | "popstate") =>
+    name === "pagehide" ? pageHideListeners : listeners
   const platform = {
     document,
     history,
     location,
-    addEventListener: (_name: "popstate", listener: EventListener) => {
-      listeners.add(listener)
+    storage: options.storage ?? null,
+    addEventListener: (name: "pagehide" | "popstate", listener: EventListener) => {
+      listenersFor(name).add(listener)
     },
     getScrollPosition: () => currentScroll,
-    removeEventListener: (_name: "popstate", listener: EventListener) => {
-      listeners.delete(listener)
+    removeEventListener: (name: "pagehide" | "popstate", listener: EventListener) => {
+      listenersFor(name).delete(listener)
     },
     scrollTo: (position: { x: number; y: number }) => {
       currentScroll = position
@@ -149,6 +158,9 @@ function setupPlatform(initialUrl = "https://naos.test/"): TestPlatform {
   }
 
   return {
+    dispatchPageHide() {
+      for (const listener of pageHideListeners) listener(new Event("pagehide"))
+    },
     dispatchPopState,
     documentNavigations,
     entries: () => ({ index, paths: entries.map((entry) => new URL(entry.href).pathname) }),
@@ -5200,5 +5212,405 @@ describe("links that go nowhere new", () => {
     expect(click(document.querySelector("[data-bad]")).defaultPrevented).toBe(false)
     expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
     router.stop()
+  })
+})
+
+describe("scroll positions across documents (#417)", () => {
+  function memoryStorage() {
+    const items = new Map<string, string>()
+    return {
+      items,
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => void items.set(key, value),
+    }
+  }
+
+  function setupScrollRouter(platform: TestPlatform) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-persist-a" },
+        { path: "/b", tag: "app-persist-b" },
+        { path: "/c", tag: "app-persist-c" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+  }
+
+  it("restores the position after a reload and on Back to entries from before it", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const first = setupScrollRouter(platform)
+    first.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 128 })
+    await first.navigate("/b")
+    platform.setScroll({ x: 0, y: 2000 })
+    // Reload: the old document unloads, a new one starts on the same entry.
+    platform.dispatchPageHide()
+    first.stop()
+    platform.setScroll({ x: 0, y: 0 })
+
+    const second = setupScrollRouter(platform)
+    second.start()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/b"))
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+
+    // A new entry for /a must not take over the key of the older /a entry.
+    await second.navigate("/a")
+    platform.setScroll({ x: 0, y: 50 })
+    platform.history.back()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/b"))
+    platform.history.back()
+    await vi.waitFor(() => expect(second.currentMatch?.url.pathname).toBe("/a"))
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/a", "/b", "/a"] })
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 128 })
+    second.stop()
+  })
+
+  it("leaves a first visit where it is", async () => {
+    const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
+    const router = setupScrollRouter(platform)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    expect(platform.scrollToCalls).toHaveLength(0)
+    router.stop()
+  })
+
+  it("keeps navigating when storage refuses writes", async () => {
+    const platform = setupPlatform("https://naos.test/a", {
+      storage: {
+        getItem: () => "not json",
+        setItem: () => {
+          throw new DOMException("Quota exceeded", "QuotaExceededError")
+        },
+      },
+    })
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    await expect(router.navigate("/b")).resolves.not.toBeNull()
+    platform.dispatchPageHide()
+    router.stop()
+  })
+
+  it("remembers a bounded number of history entries (#428)", async () => {
+    const storage = memoryStorage()
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    for (let index = 0; index < 205; index += 1) {
+      await router.navigate(`/${index % 2 ? "a" : "b"}?step=${index}`)
+    }
+    platform.dispatchPageHide()
+    const stored = JSON.parse(storage.getItem("naos-router:scroll-positions") ?? "[]")
+    expect(stored).toHaveLength(200)
+    router.stop()
+  })
+})
+
+describe("prefetched data and reload() (#418)", () => {
+  function setupTodosRouter() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const server = { todos: ["a"] }
+    const loader = vi.fn(() => [...server.todos])
+    const otherLoader = vi.fn(() => "other")
+    const platform = setupPlatform("https://naos.test/todos")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/todos", tag: "app-reload-todos", loader },
+        { path: "/other", tag: "app-reload-other", loader: otherLoader },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { loader, otherLoader, router, server }
+  }
+
+  it("runs the loader again instead of using data prefetched for the current URL", async () => {
+    const { loader, router, server } = setupTodosRouter()
+    await router.navigate("/todos")
+    await router.prefetch("/todos")
+    server.todos.push("b")
+
+    const match = await router.reload()
+
+    expect(match?.data).toEqual(["a", "b"])
+    expect(loader).toHaveBeenCalledTimes(3)
+  })
+
+  it("drops data prefetched for other URLs too", async () => {
+    const { otherLoader, router } = setupTodosRouter()
+    await router.navigate("/todos")
+    await router.prefetch("/other")
+    await router.reload()
+
+    await router.navigate("/other")
+    expect(otherLoader).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("lazy error routes (#424)", () => {
+  function setupErrorRouter(load: () => Promise<void>) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-lazy-error-home" },
+        {
+          path: "/fail",
+          tag: "app-lazy-error-fail",
+          loader: () => {
+            throw new Error("loader failed")
+          },
+        },
+      ] as const),
+      error: { tag: "app-lazy-error-view", load },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { outlet, platform, router }
+  }
+
+  it("loads the error route's module before mounting it", async () => {
+    class AppLazyErrorView extends HTMLElement {}
+    const load = vi.fn(async () => {
+      if (!customElements.get("app-lazy-error-view")) {
+        customElements.define("app-lazy-error-view", AppLazyErrorView)
+      }
+    })
+    const { outlet, router } = setupErrorRouter(load)
+    router.start()
+    await waitForRouterWork()
+
+    const match = await router.navigate("/fail")
+
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(match?.route.tag).toBe("app-lazy-error-view")
+    expect(outlet.firstElementChild).toBeInstanceOf(AppLazyErrorView)
+    router.stop()
+  })
+
+  it("keeps the old view and URL when the error route's module fails to load", async () => {
+    const { outlet, platform, router } = setupErrorRouter(async () => {
+      throw new Error("error view failed to load")
+    })
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const home = outlet.firstElementChild
+
+    await expect(router.navigate("/fail")).rejects.toThrow("error view failed to load")
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.location.href).toBe("https://naos.test/home")
+    router.stop()
+  })
+})
+
+describe("focus targets in shadow roots (#425)", () => {
+  it("finds the heading, main and focusTarget inside the route's open shadow roots", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    class AppShadowHeading extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML =
+          `<section><h1>Orders</h1><app-shadow-card></app-shadow-card></section>`
+      }
+    }
+    class AppShadowMain extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML = `<main><p>Body</p></main>`
+      }
+    }
+    class AppShadowCard extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML = `<button data-save>Save</button>`
+      }
+    }
+    for (const [tag, element] of [
+      ["app-shadow-heading", AppShadowHeading],
+      ["app-shadow-main", AppShadowMain],
+      ["app-shadow-card", AppShadowCard],
+    ] as const) {
+      if (!customElements.get(tag)) customElements.define(tag, element)
+    }
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/heading", tag: "app-shadow-heading" },
+        { path: "/main", tag: "app-shadow-main" },
+        { path: "/save", tag: "app-shadow-heading", focusTarget: "[data-save]" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const routeShadow = () => outlet.firstElementChild?.shadowRoot
+
+    await router.navigate("/heading")
+    expect(routeShadow()?.activeElement?.tagName.toLowerCase()).toBe("h1")
+
+    await router.navigate("/main")
+    expect(routeShadow()?.activeElement?.tagName.toLowerCase()).toBe("main")
+
+    await router.navigate("/save")
+    const card = routeShadow()?.querySelector("app-shadow-card")
+    expect(card?.shadowRoot?.activeElement?.hasAttribute("data-save")).toBe(true)
+  })
+})
+
+describe("active links with a query (#428)", () => {
+  it("marks an exact link with a query current only while the URL has that query", async () => {
+    document.body.innerHTML = `
+      <nav>
+        <a href="/orders" data-all>All</a>
+        <a href="/orders?status=open" data-open>Open</a>
+        <a href="/orders?status=closed" data-closed>Closed</a>
+      </nav>
+      <main data-outlet></main>
+    `
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/orders", tag: "app-active-orders" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const current = (selector: string) =>
+      document.querySelector(selector)?.getAttribute("aria-current") ?? null
+
+    await router.navigate("/orders?status=open&page=2")
+    expect(current("[data-all]")).toBe("page")
+    expect(current("[data-open]")).toBe("page")
+    expect(current("[data-closed]")).toBeNull()
+
+    await router.navigate("/orders?status=closed")
+    expect(current("[data-open]")).toBeNull()
+    expect(current("[data-closed]")).toBe("page")
+  })
+})
+
+describe("view transitions that end without committing (#485)", () => {
+  type ShimDocument = Omit<Document, "startViewTransition"> & {
+    startViewTransition?: (callback: () => void) => {
+      finished?: Promise<unknown>
+      updateCallbackDone?: Promise<unknown>
+      skipTransition?: () => void
+    }
+  }
+  const shimDocument = () => document as unknown as ShimDocument
+
+  function setupTransitionRouter() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/home")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/home", tag: "app-vt-end-home" },
+        { path: "/next", tag: "app-vt-end-next" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const ends = vi.fn()
+    router.addEventListener("naos:viewtransitionend", ends)
+    return { ends, outlet, platform, router }
+  }
+
+  it("skips the transition and ends at once when superseded before its update ran", async () => {
+    let runCallback = () => {}
+    const skipTransition = vi.fn()
+    const startViewTransition = vi.fn((callback: () => void) => {
+      const updateCallbackDone = new Promise<void>((resolve) => {
+        runCallback = () => {
+          callback()
+          resolve()
+        }
+      })
+      // The animation never finishes on its own.
+      return { finished: new Promise(() => {}), updateCallbackDone, skipTransition }
+    })
+    shimDocument().startViewTransition = startViewTransition
+    const { ends, outlet, router } = setupTransitionRouter()
+    try {
+      router.start()
+      await waitForRouterWork()
+      let settled = false
+      const pending = router.navigate("/next", { viewTransition: true }).finally(() => {
+        settled = true
+      })
+      await vi.waitFor(() => expect(startViewTransition).toHaveBeenCalledTimes(1))
+
+      await router.navigate("/home")
+      runCallback()
+
+      await vi.waitFor(() => expect(settled).toBe(true))
+      await expect(pending).resolves.toBeNull()
+      expect(skipTransition).toHaveBeenCalledTimes(1)
+      expect(router.activeViewTransition).toBeNull()
+      expect(ends).toHaveBeenCalledTimes(1)
+      expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-vt-end-home")
+    } finally {
+      delete shimDocument().startViewTransition
+      router.stop()
+    }
+  })
+
+  it("waits for the update callback of a shim without updateCallbackDone or finished", async () => {
+    shimDocument().startViewTransition = (callback) => {
+      setTimeout(callback, 0)
+      return {}
+    }
+    const { ends, outlet, router } = setupTransitionRouter()
+    try {
+      router.start()
+      await waitForRouterWork()
+
+      const match = await router.navigate("/next", { viewTransition: true })
+
+      expect(match?.url.pathname).toBe("/next")
+      expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-vt-end-next")
+      expect(ends).toHaveBeenCalledTimes(1)
+    } finally {
+      delete shimDocument().startViewTransition
+      router.stop()
+    }
+  })
+
+  it("starts no transition when a viewtransitionstart listener ended the navigation", async () => {
+    const startViewTransition = vi.fn((callback: () => void) => {
+      callback()
+      return { finished: Promise.resolve(), updateCallbackDone: Promise.resolve() }
+    })
+    shimDocument().startViewTransition = startViewTransition
+    const { ends, outlet, platform, router } = setupTransitionRouter()
+    try {
+      router.start()
+      await waitForRouterWork()
+      router.addEventListener("naos:viewtransitionstart", () => router.stop(), { once: true })
+
+      await expect(router.navigate("/next", { viewTransition: true })).resolves.toBeNull()
+
+      expect(startViewTransition).not.toHaveBeenCalled()
+      expect(ends).toHaveBeenCalledTimes(1)
+      expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-vt-end-home")
+      expect(platform.location.href).toBe("https://naos.test/home")
+    } finally {
+      delete shimDocument().startViewTransition
+      router.stop()
+    }
   })
 })
