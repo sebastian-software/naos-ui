@@ -93,6 +93,8 @@ export function scaledContainerDriver(
   let direction = 0
   let pinnedToEnd = anchor === "end"
   let pendingScroll: number | null = null
+  let pendingBehavior: ScrollBehavior = "instant"
+  let scrollTask = 0
   let scrollOverride: number | null = null
   // Scaled mode keeps its own logical position instead of deriving it from the
   // DOM ratio on every read: small scroll steps move it 1:1, large jumps move
@@ -265,8 +267,7 @@ export function scaledContainerDriver(
       scrollOverride = next
       schedulePostRenderScroll(next, afterFlush)
     } else {
-      pendingScroll = null
-      scrollOverride = null
+      dropPendingScroll()
       syncAnchorDom()
     }
   }
@@ -421,7 +422,7 @@ export function scaledContainerDriver(
     if (destroyed || target === null) return
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
-    setScroll(clamped)
+    setScroll(clamped, pendingBehavior)
     lastScroll = getScroll() || clamped
     syncAnchorDom()
     // Landing short of the target (the list shrank) may not move the DOM, so
@@ -429,13 +430,29 @@ export function scaledContainerDriver(
     if (clamped !== target) syncRange(true, true)
   }
 
-  function schedulePostRenderScroll(targetPos: number, afterFlush = false): void {
+  function schedulePostRenderScroll(
+    targetPos: number,
+    afterFlush = false,
+    behavior: ScrollBehavior = "instant",
+  ): void {
     const next = targetPos === Infinity ? Infinity : Math.max(0, targetPos)
     const hadPending = pendingScroll !== null
     pendingScroll = next
+    pendingBehavior = behavior
     if (hadPending) return
-    const run = afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll
-    queueMicrotask(run)
+    // A dropped scroll's task must not apply a later one before its render.
+    const task = ++scrollTask
+    const run = (): void => {
+      if (task === scrollTask) applyPendingScroll()
+    }
+    queueMicrotask(afterFlush ? () => queueMicrotask(run) : run)
+  }
+
+  /** Cancels a scroll still waiting for the render, including its queued task. */
+  function dropPendingScroll(): void {
+    pendingScroll = null
+    scrollOverride = null
+    scrollTask += 1
   }
 
   function targetLogicalOffsetForIndex(
@@ -480,8 +497,7 @@ export function scaledContainerDriver(
         schedulePostRenderScroll(next, true)
       } else {
         // Landed: a scroll still queued from before this correction is stale.
-        pendingScroll = null
-        scrollOverride = null
+        dropPendingScroll()
         lastScroll = getScroll() || next
         syncAnchorDom()
       }
@@ -544,8 +560,7 @@ export function scaledContainerDriver(
   function destroy(): void {
     if (destroyed) return
     destroyed = true
-    pendingScroll = null
-    scrollOverride = null
+    dropPendingScroll()
     events.removeEventListener("scroll", handleScroll)
     events.removeEventListener("scrollend", handleScrollEnd)
     events.removeEventListener("resize", handleResize)
@@ -584,6 +599,12 @@ export function scaledContainerDriver(
     // Not in content after the list (a document footer).
     const inListRange = isInList(true)
     const shiftDelta = layout.setLength(count, shift)
+    if (layout.length() === 0) {
+      // Corrections queued for the old rows would otherwise land on whatever
+      // fills the list next. A shift below still applies to the removal.
+      dropPendingScroll()
+      smoothTarget = null
+    }
     if (shift && shiftDelta !== 0 && inList) {
       const next = anchorLogical(Math.max(0, logical + shiftDelta))
       scrollOverride = next
@@ -594,13 +615,6 @@ export function scaledContainerDriver(
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
       if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
-    }
-    if (layout.length() === 0) {
-      // Nothing left to scroll to: corrections queued for the old rows would
-      // otherwise land on whatever fills the list next.
-      pendingScroll = null
-      scrollOverride = null
-      smoothTarget = null
     }
     // This call handled a switch out of scaling itself.
     if (!isScaled()) syncedScaled = false
@@ -618,8 +632,7 @@ export function scaledContainerDriver(
     if (pendingScroll !== null) {
       // This request wins over a correction still waiting for the render. The
       // DOM never got there, so the logical position stays where it was.
-      pendingScroll = null
-      scrollOverride = null
+      dropPendingScroll()
       anchorDom = currentDomContentScroll()
     }
     const next = targetScroll(targetLogical)
@@ -649,8 +662,10 @@ export function scaledContainerDriver(
     if (!smooth) {
       const applied = getScroll()
       if (Math.abs(applied - next) > 1) {
+        // Retried with the caller's behavior: under CSS `scroll-behavior:
+        // smooth`, "auto" is still animating there and must not be cut short.
         scrollOverride = next
-        schedulePostRenderScroll(next)
+        schedulePostRenderScroll(next, false, behavior)
       } else {
         syncAnchorDom()
       }

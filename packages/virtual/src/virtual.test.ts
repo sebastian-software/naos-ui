@@ -2306,4 +2306,85 @@ describe("December 2026 audit, P2 regressions", () => {
     expect(driver.start).toBe(0)
     driver.destroy()
   })
+
+  it("keeps scrollToIndex's auto behavior when the scroll is retried", async () => {
+    const layout = fixedLayout(36)
+    layout.setLength(1000)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // Like CSS `scroll-behavior: smooth`: "auto" animates (recorded here),
+    // only "instant" moves right away.
+    const writes: Array<ScrollBehavior | undefined> = []
+    scroller.scrollTo = ({ top, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+      writes.push(behavior)
+      if (behavior === "instant" && typeof top === "number") scroller.scrollTop = top
+    }
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    driver.scrollToIndex(500, { align: "start" })
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(writes).not.toContain("instant")
+    expect(scroller.scrollTop).toBe(0)
+    driver.destroy()
+  })
+
+  it("doesn't let a dropped scroll's task apply the refill's scroll before it renders", async () => {
+    const layout = fixedLayout(40)
+    const scroller = createFakeElement("ul", { clientHeight: 400 })
+    // The browser clamps scrollTop to what is rendered.
+    let rendered = 0
+    let top = 0
+    Object.defineProperty(scroller, "scrollHeight", { get: () => rendered })
+    Object.defineProperty(scroller, "scrollTop", {
+      get: () => top,
+      set: (next: number) => {
+        top = Math.max(0, Math.min(Math.max(0, rendered - 400), next))
+      },
+    })
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      layout,
+      scroller: "self",
+      anchor: "end",
+      onRange() {},
+    })
+    rendered = 10_000_000
+    driver.setLength(1_000_000)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+    driver.setLength(1_100_000)
+    driver.setLength(0)
+    rendered = 0
+    top = 0
+    // The refill renders in a microtask, after the driver queued its scroll.
+    queueMicrotask(() => {
+      rendered = 500 * 40
+    })
+    driver.setLength(500)
+    for (let i = 0; i < 6; i += 1) await Promise.resolve()
+    expect(top).toBe(500 * 40 - 400)
+    driver.destroy()
+  })
+
+  it("still shifts the reader when a shifted removal empties the list", async () => {
+    const scroller = createFakeElement("div", { clientHeight: 400 })
+    // 100 rows of 40px, followed by a 5,000px footer.
+    Object.assign(scroller, { scrollHeight: 4000 + 5000 })
+    const list = createFakeElement("ul")
+    list.getBoundingClientRect = () => ({ top: -scroller.scrollTop }) as DOMRect
+    const layout = fixedLayout(40)
+    layout.setLength(100)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: scroller as unknown as HTMLElement,
+      onRange() {},
+    })
+    scroller.scrollTop = 2000
+    scroller.dispatch("scroll")
+    driver.setLength(0, true)
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+    expect(scroller.scrollTop).toBe(0)
+    driver.destroy()
+  })
 })
