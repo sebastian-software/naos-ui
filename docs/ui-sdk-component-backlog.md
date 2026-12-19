@@ -1,5 +1,10 @@
 # UI SDK component backlog
 
+> **Planning snapshot.** This backlog compares Vercel UI SDK components with the
+> Naos baseline at `1596ab0`. It records backlog decisions, not shipped
+> behavior; see the [primitives README](../packages/primitives/README.md) for
+> what exists today.
+
 **Evidence.** The catalogue below covers all 55 component guides in the [Vercel UI SDK source at `8060d16`](https://github.com/vercel-labs/ui/tree/8060d16d7a9ab3fc79fee25764607344df078c36/apps/docs/content/docs/web-components/components). The Naos baseline is `1596ab0`. “Existing” means the principal use case has a Naos counterpart. The comparison uses [primitive exports](../packages/primitives/package.json), source, and the [primitive README](../packages/primitives/README.md). It is a contract inventory based on static inspection. Existing entries can still differ in behavior and browser support.
 
 **Sequence.** Improve Menu, Combobox and form composition first. Start date entry with the standalone single-date field, then reuse the segment model for time. Extract Calendar independently when an inline date-selection use case warrants it. Schedule Drawer, Tree and Resizable as extended work after the relevant core behavior is verified. [The Zag roadmap](rfcs/0002-zag-backed-primitives-roadmap.md) already defers Drawer, Tree View, Splitter and several specialized controls until the core set is stable. [The Base UI audit](base-ui-primitive-architecture-audit.md) records the underlying overlay, focus, presence and form-contract recommendations. Use the [primitive migration plan](ui-sdk-primitive-migration.md) for migration gates and dependency order. Track migration in [#185](https://github.com/sebastian-software/naos-ui/issues/185).

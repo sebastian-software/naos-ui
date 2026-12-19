@@ -1,6 +1,6 @@
 # RFC 0010 — Migrate Naos primitives to Vercel UI SDK
 
-**Status:** Implemented on the migration branch, 23 November 2026. [Tracker #185](https://github.com/sebastian-software/naos-ui/issues/185) records live progress. This plan replaces the Zag implementation direction in [RFC 0002](0002-zag-backed-primitives-roadmap.md).
+**Status:** Implemented on `main` by #205 (merged 23 November 2026); not yet part of a tagged release (the latest is 1.1.0). `@naos-ui/primitives` no longer depends on Zag. [Tracker #185](https://github.com/sebastian-software/naos-ui/issues/185) records live progress. This plan replaces the Zag implementation direction in [RFC 0002](0002-zag-backed-primitives-roadmap.md).
 
 ## Outcome
 

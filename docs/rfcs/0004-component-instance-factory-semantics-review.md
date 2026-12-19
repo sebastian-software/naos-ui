@@ -395,8 +395,8 @@ Die Richtung (`props`, `id`, `update(): Promise<AbortSignal>`, `queueTask`) ist
 richtig. Aber die `id`-Begründung der RFC sollte präzisiert werden:
 
 Die Primitives nutzen 29× **feste** ID-Strings (`id: "naos-combobox"` usw.,
-[combobox.wc.tsx:73](../../packages/primitives/src/combobox.wc.tsx)), die via
-[scope.ts:17](../../packages/primitives/src/internal/zag/scope.ts) (`id =
+[combobox.wc.tsx:73](https://github.com/sebastian-software/naos-ui/blob/3921515c670e0f2e6d9df8ff0a91e7aa771ba6ea/packages/primitives/src/combobox.wc.tsx#L73)), die via
+[scope.ts:17](https://github.com/sebastian-software/naos-ui/blob/3921515c670e0f2e6d9df8ff0a91e7aa771ba6ea/packages/primitives/src/internal/zag/scope.ts#L17) (`id =
 host.id`) an Zag fließen und dort zu DOM-IDs werden. Das ist **kein** akuter
 Mehrinstanz-Kollisions-Bug, weil Naos in (Declarative) Shadow DOM rendert und
 IDs damit pro ShadowRoot gescoped sind. Die legitimen Treiber für `host().id`
@@ -459,7 +459,7 @@ Intern (Code, Stand dieses Reviews):
 - Codegen: [codegen.rs](../../crates/naos-core/src/codegen.rs) — `emit_bindings` (891), `emit_state_binding` (924), `emit_computed_binding` (946), `emit_effects` (970), `emit_flush` (1020), `emit_update` (1203); Attribut-Dirty-Check (765)
 - Public API: [packages/core/src/index.ts](../../packages/core/src/index.ts) — `HostHandle` (30), `computed` (66), `effect` (70), `host` (92)
 - Tests: [lib.rs](../../crates/naos-core/src/lib.rs) — state/computed/effect (377)
-- Primitives-Symptome: [menu.wc.tsx:66](../../packages/primitives/src/menu.wc.tsx), [combobox.wc.tsx:63,100](../../packages/primitives/src/combobox.wc.tsx), [scope.ts:17](../../packages/primitives/src/internal/zag/scope.ts)
+- Primitives-Symptome: [menu.wc.tsx:66](https://github.com/sebastian-software/naos-ui/blob/3921515c670e0f2e6d9df8ff0a91e7aa771ba6ea/packages/primitives/src/menu.wc.tsx#L66), [combobox.wc.tsx:63,100](https://github.com/sebastian-software/naos-ui/blob/3921515c670e0f2e6d9df8ff0a91e7aa771ba6ea/packages/primitives/src/combobox.wc.tsx#L63), [scope.ts:17](https://github.com/sebastian-software/naos-ui/blob/3921515c670e0f2e6d9df8ff0a91e7aa771ba6ea/packages/primitives/src/internal/zag/scope.ts#L17)
 - ADRs: 0003 (TS-Boundary), 0005 (Static Analyzability), 0006 (Reactive Model), 0009 (OXC-AST), 0011 (v0.1 API), 0013 (Tiny Runtime)
 
 ---
