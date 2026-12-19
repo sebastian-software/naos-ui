@@ -6075,9 +6075,17 @@ fn escape_html_attribute(value: &str) -> String {
 /// the parser reads an enclosing element differently from the renderer (for
 /// example an SVG `<title>` that the parser treats as an HTML RCDATA
 /// `<title>`): the value can never close any element.
-/// In `<script>`, `<!--` is written as `\u003C!--` (valid in JavaScript and
-/// JSON strings) so it cannot switch the parser into the escaped script
-/// states, where the real end tag could be swallowed.
+/// `<!--` is escaped too, so the value cannot switch the parser into the
+/// escaped script states, where the real end tag could be swallowed. That
+/// matters in any raw-text element, not only `<script>`: the parser may read
+/// an enclosing element as an HTML `<script>`. Inside `<script>` it becomes
+/// `\u003C!--` (valid in JavaScript and JSON strings), elsewhere `<\!--`
+/// (`\!` is a valid CSS escape).
+///
+/// The trade-off is deliberate: a bound value holding markup in a non-CSS,
+/// non-JavaScript raw-text element (`<xmp>`, `<script type="text/html">`)
+/// keeps a visible backslash, which is preferable to markup that can end the
+/// surrounding element.
 fn escape_raw_text(value: &str, tag_name: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut rest = value;
@@ -6087,8 +6095,12 @@ fn escape_raw_text(value: &str, tag_name: &str) -> String {
         if after.starts_with('/') && after[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
             output.push_str("<\\/");
             rest = &after[1..];
-        } else if tag_name == "script" && after.starts_with("!--") {
-            output.push_str("\\u003C");
+        } else if after.starts_with("!--") {
+            output.push_str(if tag_name == "script" {
+                "\\u003C"
+            } else {
+                "<\\"
+            });
             rest = after;
         } else {
             output.push('<');

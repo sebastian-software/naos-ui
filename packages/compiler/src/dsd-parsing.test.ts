@@ -231,6 +231,7 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     "<table><svg><desc><col /></desc><title><style>{label}</style></title></svg></table>",
     "<template><tbody /><svg><desc><col /></desc><title><style>{label}</style></title></svg></template>",
     "<select><svg><input /><title><script>{label}</script></title></svg></select>",
+    "<select><svg><input /><title><template><style>{label}</style></template></title></svg></select>",
     "<select><svg><textarea><desc><script>{label}</script></desc></textarea></svg></select>",
   ])("cannot close an element the parser reads differently in %s", (markup) => {
     const { content } = shadowContent(
@@ -239,6 +240,17 @@ export function Probe({ label = "" }: { label?: string } = {}) {
     const tags = elements(content).map((element) => element.tagName)
     expect(tags).not.toContain("b")
     expect(tags).not.toContain("option")
+  })
+
+  it.each([
+    "<table><svg><desc><col /></desc><script><desc><style>{label}</style></desc></script></svg></table>",
+    "<template><tbody /><svg><desc><col /></desc><script><desc><xmp>{label}</xmp></desc></script></svg></template>",
+  ])("cannot swallow the rest of the page in %s", (markup) => {
+    const fragment = parseFragment(`${renderProbe(markup, "<!--<script>")}<p id="after">after</p>`)
+    const after = fragment.childNodes.find(
+      (node): node is ParsedElement => "tagName" in node && node.tagName === "p",
+    )
+    expect(after && textOf(after)).toBe("after")
   })
 
   it.each([

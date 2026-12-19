@@ -146,6 +146,8 @@ fn escape_raw_text_should_only_touch_end_tags() {
     assert_eq!(escape_raw_text("</script>", "style"), r"<\/script>");
     assert_eq!(escape_raw_text("</title><b>", "style"), r"<\/title><b>");
     assert_eq!(escape_raw_text("</ 1</", "style"), "</ 1</");
+    assert_eq!(escape_raw_text("<!--<script>", "style"), r"<\!--<script>");
+    assert_eq!(escape_raw_text("<!-", "style"), "<!-");
     let json = escape_raw_text(r#"{"a":"</script><!--<script>"}"#, "script");
     assert_eq!(json, r#"{"a":"<\/script>\u003C!--<script>"}"#);
     // The escaped payload is still valid JSON with the original value.
@@ -902,6 +904,12 @@ fn bound_raw_text_should_not_close_an_element_the_parser_reads_differently() {
             "<select><svg><textarea><desc><script>{label}</script></desc></textarea></svg></select>",
             "</textarea><b>injected</b>",
         ),
+        // The parser reads the SVG <script> as HTML script data, where
+        // `<!--<script>` would swallow every later end tag.
+        (
+            "<table><svg><desc><col /></desc><script><desc><style>{label}</style></desc></script></svg></table>",
+            "<!--<script>",
+        ),
     ];
     for (markup, payload) in cases {
         let source = format!(
@@ -912,6 +920,9 @@ fn bound_raw_text_should_not_close_an_element_the_parser_reads_differently() {
         let props = serde_json::json!({ "label": payload }).to_string();
         let html = render(&source, Some(&props)).html;
         assert!(!html.contains(payload), "{markup}: {html}");
-        assert!(html.contains(r"<\/"), "{markup}: {html}");
+        assert!(
+            html.contains(r"<\/") || html.contains(r"<\!--"),
+            "{markup}: {html}"
+        );
     }
 }
