@@ -448,9 +448,10 @@ function applyAttr(
 
 /**
  * Flushes after a prop change. A change written by a generated parent's update
- * pass is queued instead and flushed once when that pass ends.
+ * pass is queued instead and flushed once when that pass ends. Form-model
+ * setters call it too, so a parent's `value` write batches like a prop (#238).
  */
-function flushPropChange(kernel: Kernel): void {
+export function flushPropChange(kernel: Kernel): void {
   if (kernel.element !== deferredFlushElement) {
     flushSync(kernel)
     return
@@ -545,10 +546,13 @@ function removeAttributeQuietly(kernel: Kernel, name: string): void {
 
 /**
  * Assigns a property of a compiler-known child component, batching its flush
- * like `setChildAttr()`. `null` and `undefined` leave a Naos prop to the
- * attribute write, which restores its declared default, and leave an element
- * that has not upgraded yet at its defaults. Other properties get
- * `emptyValue` for them.
+ * like `setChildAttr()`. It follows a `setChildAttr()` of the same name, so a
+ * Naos prop with that attribute already has its value: the property write is
+ * skipped, which keeps a number prop from a second, string-typed write and
+ * the child from a second flush (#238), unless the element installed its own
+ * accessor for the property. `null` and `undefined` leave an
+ * element that has not upgraded yet at its defaults. Other properties, such
+ * as a form model's live `value`, get `emptyValue` for them.
  */
 export function setChildProp(
   element: Element,
@@ -556,15 +560,20 @@ export function setChildProp(
   value: unknown,
   emptyValue?: unknown,
 ): void {
+  const kernel = (element as KernelElement)[K]
+  if (kernel?.spec.attrs?.[name] !== undefined) {
+    // A component that installed its own accessor for the prop, such as a
+    // live `value` that the prop only initializes, still gets the write.
+    const own = Object.getOwnPropertyDescriptor(element, name)
+    if (value == null || own === undefined || "value" in own) {
+      // The first connect adopts a pre-upgrade write over the attribute, so
+      // an older one must not survive this write.
+      if (!kernel.mounted) deleteOwnDataProperty(element, name)
+      return
+    }
+  }
   if (value == null) {
-    const kernel = (element as KernelElement)[K]
-    if (kernel) {
-      if (kernel.spec.attrs?.[name] !== undefined) {
-        // The first connect adopts a pre-upgrade write over the default.
-        if (!kernel.mounted) deleteOwnDataProperty(element, name)
-        return
-      }
-    } else if (isPendingCustomElement(element)) {
+    if (kernel === undefined && isPendingCustomElement(element)) {
       deleteOwnDataProperty(element, name)
       return
     }
@@ -973,6 +982,14 @@ export function runEffect(
 /** True when the host disconnected or reconnected since the effect pass began. */
 function isStalePass(kernel: Kernel, pass: number): boolean {
   return !kernel.effectsConnected || kernel.connection !== pass
+}
+
+/**
+ * The text of a JSX child expression: `null`, `undefined` and booleans render
+ * nothing, as in JSX and the DSD prerender (#320).
+ */
+export function childText(value: unknown): string {
+  return value == null || typeof value === "boolean" ? "" : String(value)
 }
 
 /** Writes or removes one native attribute using JSX's nullish/falsy semantics. */

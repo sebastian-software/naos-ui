@@ -1,4 +1,7 @@
-use crate::error::{CompilerResult, invalid_package_context};
+use crate::error::{
+    CompilerResult, DIAGNOSTIC_CODE_INVALID_COMPONENT_NAME, DIAGNOSTIC_HINT_COMPONENT_NAME,
+    invalid_package_context, unsupported_with_code,
+};
 use crate::model::PackageContext;
 
 pub(crate) fn custom_element_tag_for_component(
@@ -16,7 +19,55 @@ pub(crate) fn custom_element_tag_for_component(
     let suffix = component_tag
         .strip_prefix(&repeated_prefix)
         .unwrap_or(&component_tag);
-    Ok(format!("{}-{suffix}", package.tag_prefix))
+    let tag_name = format!("{}-{suffix}", package.tag_prefix);
+    if !is_valid_custom_element_name(&tag_name) {
+        // `customElements.define()` would throw when the module loads.
+        return Err(unsupported_with_code(
+            DIAGNOSTIC_CODE_INVALID_COMPONENT_NAME,
+            format!(
+                "Component `{component_name}` derives the tag name `{tag_name}`, which is not a valid custom element name."
+            ),
+            DIAGNOSTIC_HINT_COMPONENT_NAME,
+        ));
+    }
+    Ok(tag_name)
+}
+
+/// The custom element name grammar: a lowercase ASCII letter, then
+/// `PCENChar`s including a hyphen, and not a reserved name. The prefix
+/// supplies the first letter and the hyphen.
+pub(crate) fn is_valid_custom_element_name(name: &str) -> bool {
+    name.starts_with(|first: char| first.is_ascii_lowercase())
+        && name.contains('-')
+        && name.chars().all(is_potential_custom_element_name_char)
+        && !matches!(
+            name,
+            "annotation-xml"
+                | "color-profile"
+                | "font-face"
+                | "font-face-src"
+                | "font-face-uri"
+                | "font-face-format"
+                | "font-face-name"
+                | "missing-glyph"
+        )
+}
+
+fn is_potential_custom_element_name_char(ch: char) -> bool {
+    matches!(ch,
+        '-' | '.' | '0'..='9' | '_' | 'a'..='z' | '\u{B7}'
+        | '\u{C0}'..='\u{D6}'
+        | '\u{D8}'..='\u{F6}'
+        | '\u{F8}'..='\u{37D}'
+        | '\u{37F}'..='\u{1FFF}'
+        | '\u{200C}'..='\u{200D}'
+        | '\u{203F}'..='\u{2040}'
+        | '\u{2070}'..='\u{218F}'
+        | '\u{2C00}'..='\u{2FEF}'
+        | '\u{3001}'..='\u{D7FF}'
+        | '\u{F900}'..='\u{FDCF}'
+        | '\u{FDF0}'..='\u{FFFD}'
+        | '\u{10000}'..='\u{EFFFF}')
 }
 
 fn validate_package_context(package: &PackageContext) -> CompilerResult<()> {
@@ -196,6 +247,48 @@ mod tests {
             custom_element_tag_for_component("NaosButton", &concise_package)
                 .expect("valid package context should produce a tag"),
             "naos-button"
+        );
+    }
+
+    /// Regression test for #372: `customElements.define()` threw at load.
+    #[test]
+    fn component_tags_should_reject_invalid_custom_element_names() {
+        let package = PackageContext {
+            name: "@acme/ui".to_owned(),
+            version: None,
+            tag_prefix: "acme".to_owned(),
+        };
+        let error = custom_element_tag_for_component("Foo$Bar", &package)
+            .expect_err("`$` is not allowed in a custom element name");
+        assert!(
+            matches!(
+                error,
+                crate::error::CompilerError::Unsupported {
+                    code: "NAOS_INVALID_COMPONENT_NAME",
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("`acme-foo$bar`"), "{error}");
+
+        let font = PackageContext {
+            tag_prefix: "font".to_owned(),
+            ..package.clone()
+        };
+        assert!(custom_element_tag_for_component("Face", &font).is_err());
+
+        assert_eq!(
+            custom_element_tag_for_component("Größe", &package)
+                .ok()
+                .as_deref(),
+            Some("acme-größe")
+        );
+        assert_eq!(
+            custom_element_tag_for_component("Foo_Bar2", &package)
+                .ok()
+                .as_deref(),
+            Some("acme-foo-bar2")
         );
     }
 

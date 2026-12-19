@@ -201,6 +201,17 @@ enum ReactiveDependencies {
     Unknown,
 }
 
+impl ReactiveDependencies {
+    fn union(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Known(left), Self::Known(right)) => {
+                Self::Known(left.union(right).cloned().collect())
+            }
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UpdateStep {
     lines: Vec<String>,
@@ -233,6 +244,8 @@ struct CodeGenerator<'a> {
     module: &'a ComponentModule,
     template_backend: bool,
     svg_children: bool,
+    /// How children of the current element are parsed inside `<math>`.
+    math_children: MathChildren,
     /// Whether children are SVG text content (inside `<text>`).
     svg_text: bool,
     /// Conditions of the enclosing `<Show>`/`<Switch>` branches, with their
@@ -279,6 +292,8 @@ struct CodeGenerator<'a> {
     uses_set_attr: bool,
     uses_set_child_attr: bool,
     uses_set_child_prop: bool,
+    /// Whether a child expression renders through `childText()` (#320).
+    uses_child_text: bool,
     uses_list_reconciliation: bool,
     uses_list_event_listeners: bool,
     uses_static_listen: bool,
@@ -295,6 +310,7 @@ impl<'a> CodeGenerator<'a> {
             module,
             template_backend: false,
             svg_children: false,
+            math_children: MathChildren::Outside,
             svg_text: false,
             branch_guards: Vec::new(),
             control_state_fields: Vec::new(),
@@ -328,6 +344,7 @@ impl<'a> CodeGenerator<'a> {
             uses_set_attr: false,
             uses_set_child_attr: false,
             uses_set_child_prop: false,
+            uses_child_text: false,
             uses_list_reconciliation: false,
             uses_list_event_listeners: false,
             uses_static_listen: false,
@@ -642,10 +659,11 @@ impl<'a> CodeGenerator<'a> {
                     return Ok(false);
                 }
                 validate_child_expression(trimmed, parent_span)?;
+                let text = self.child_text(trimmed);
                 self.serialize_template_dynamic_text(
                     path,
                     plan,
-                    format!("String({trimmed})"),
+                    text,
                     self.dependencies_for_expression(trimmed),
                 );
                 Ok(true)
@@ -697,6 +715,13 @@ impl<'a> CodeGenerator<'a> {
                 dependencies,
             );
         }
+    }
+
+    /// The text of a JSX child expression: `null`, `undefined` and booleans
+    /// render nothing, as in JSX and the DSD prerender (#320).
+    fn child_text(&mut self, expression: &str) -> String {
+        self.uses_child_text = true;
+        format!("__naosChildText({expression})")
     }
 
     fn push_update_line(&mut self, line: String, dependencies: ReactiveDependencies) {
@@ -960,6 +985,9 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_set_child_prop {
             kernel_helpers.push("setChildProp as __naosSetChildProp");
         }
+        if self.uses_child_text {
+            kernel_helpers.push("childText as __naosChildText");
+        }
         if self.uses_spread_attributes {
             kernel_helpers.push("applySpreadAttributes as __naosApplySpreadAttributes");
         }
@@ -979,6 +1007,10 @@ impl<'a> CodeGenerator<'a> {
         if !self.module.form_controls.is_empty() {
             kernel_helpers.push("flushSync as __naosFlushSync");
             kernel_helpers.push("markAllDirty as __naosMarkAllDirty");
+            if self.form_model().is_some() {
+                // A parent's `value` write batches like a prop write (#238).
+                kernel_helpers.push("flushPropChange as __naosFlushPropChange");
+            }
         }
         if !self.module.options.styles.is_empty() {
             kernel_helpers.push("lazySheet as __naosLazySheet");
@@ -1623,7 +1655,7 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "    __naosMarkAllDirty(kernel);").map_err(format_error)?;
             writeln!(
                 code,
-                "    if (kernel.mounted) __naosFlushSync(kernel); else this.#syncFormValue(null);"
+                "    if (kernel.mounted) __naosFlushPropChange(kernel); else this.#syncFormValue(null);"
             )
             .map_err(format_error)?;
             writeln!(code, "  }}").map_err(format_error)?;
@@ -2245,7 +2277,70 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn create_dom_element(&self, tag_name: &str, variable: &str) -> String {
+    /// The namespace the HTML parser gives `element` here, so the client
+    /// builds the tree the DSD prerender parses into.
+    fn element_namespace(&self, tag_name: &str, element: &TemplateElement) -> ElementNamespace {
+        let lower_tag_name = tag_name.to_ascii_lowercase();
+        match self.math_children {
+            // These start tags leave foreign content and are parsed as HTML.
+            MathChildren::Inside | MathChildren::AnnotationXml
+                if breaks_out_of_foreign_content(&lower_tag_name, element) =>
+            {
+                ElementNamespace::Html
+            }
+            // The parser reads `<svg>` as MathML here unless its parent is an
+            // `<annotation-xml>`, but the DSD renderer tracks it as SVG and
+            // places its hydration markers for SVG, so the client follows.
+            MathChildren::Inside | MathChildren::AnnotationXml if lower_tag_name == "svg" => {
+                ElementNamespace::Svg
+            }
+            MathChildren::Inside | MathChildren::AnnotationXml => ElementNamespace::MathMl,
+            MathChildren::TokenElement
+                if matches!(lower_tag_name.as_str(), "mglyph" | "malignmark") =>
+            {
+                ElementNamespace::MathMl
+            }
+            MathChildren::Outside | MathChildren::TokenElement
+                if self.svg_children || is_svg_root(tag_name) =>
+            {
+                ElementNamespace::Svg
+            }
+            MathChildren::Outside | MathChildren::TokenElement if lower_tag_name == "math" => {
+                ElementNamespace::MathMl
+            }
+            MathChildren::Outside | MathChildren::TokenElement => ElementNamespace::Html,
+        }
+    }
+
+    /// Sets how the children of an element in `namespace` are parsed and
+    /// returns the previous state for [`Self::leave_element_children`].
+    fn enter_element_children(
+        &mut self,
+        tag_name: &str,
+        element: &TemplateElement,
+        namespace: ElementNamespace,
+    ) -> (bool, MathChildren) {
+        let previous = (self.svg_children, self.math_children);
+        self.svg_children = namespace == ElementNamespace::Svg
+            && (is_svg_root(tag_name) || !is_svg_html_integration_point(tag_name));
+        self.math_children = if namespace == ElementNamespace::MathMl {
+            math_children_of(tag_name, element)
+        } else {
+            MathChildren::Outside
+        };
+        previous
+    }
+
+    fn leave_element_children(&mut self, previous: (bool, MathChildren)) {
+        (self.svg_children, self.math_children) = previous;
+    }
+
+    fn create_dom_element(
+        &self,
+        tag_name: &str,
+        variable: &str,
+        namespace: ElementNamespace,
+    ) -> String {
         // The HTML parser lowercases `<sVg>`; build the same element.
         let tag_name = if is_svg_root(tag_name) {
             "svg"
@@ -2253,12 +2348,18 @@ impl<'a> CodeGenerator<'a> {
             tag_name
         };
         let tag = escape_js_string(tag_name);
-        if self.svg_children || tag_name == "svg" {
-            format!(
+        match namespace {
+            ElementNamespace::Svg => format!(
                 "const {variable} = document.createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\");"
-            )
-        } else {
-            format!("const {variable} = document.createElement(\"{tag}\");")
+            ),
+            // The parser lowercases MathML names, which have no mixed case.
+            ElementNamespace::MathMl => format!(
+                "const {variable} = document.createElementNS(\"http://www.w3.org/1998/Math/MathML\", \"{}\");",
+                tag.to_ascii_lowercase()
+            ),
+            ElementNamespace::Html => {
+                format!("const {variable} = document.createElement(\"{tag}\");")
+            }
         }
     }
 
@@ -2290,16 +2391,20 @@ impl<'a> CodeGenerator<'a> {
         let field = format!("node{index}");
         let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        let namespace = self.element_namespace(&tag_name, element);
         self.node_fields.push(field.clone());
         self.mount_lines
-            .push(self.create_dom_element(&tag_name, &variable));
+            .push(self.create_dom_element(&tag_name, &variable, namespace));
         self.mount_lines
             .push(format!("this.#{field} = {variable};"));
 
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
         self.element_has_spread = has_spread_attribute(element);
-        for attribute in &element.attributes {
+        let is_select = !is_component_element && tag_name.eq_ignore_ascii_case("select");
+        let mut select_value_steps = Vec::new();
+        for (attribute_index, attribute) in element.attributes.iter().enumerate() {
+            let steps_before = self.update_steps.len();
             self.emit_attribute(
                 &variable,
                 &field_reference,
@@ -2310,10 +2415,21 @@ impl<'a> CodeGenerator<'a> {
                 follows_spread,
                 element.span,
             )?;
+            // A later spread must still win over `value`, so the value step
+            // stays in attribute order then.
+            if is_select
+                && matches!(attribute, TemplateAttribute::Named { name, .. } if name == "value")
+                && !element.attributes[attribute_index + 1..]
+                    .iter()
+                    .any(|later| matches!(later, TemplateAttribute::Spread { .. }))
+            {
+                select_value_steps.extend(self.update_steps.drain(steps_before..));
+            }
             if matches!(attribute, TemplateAttribute::Spread { .. }) {
                 follows_spread = true;
             }
         }
+        let children_steps_start = self.update_steps.len();
 
         let lower_tag = tag_name.to_ascii_lowercase();
         let static_role = static_string_attribute(element, "role");
@@ -2358,11 +2474,10 @@ impl<'a> CodeGenerator<'a> {
         let parent_svg = self.svg_children;
         let parent_svg_text = self.svg_text;
         let is_svg_element = parent_svg || is_svg_root(&tag_name);
-        self.svg_children =
-            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        let parent_namespaces = self.enter_element_children(&tag_name, element, namespace);
         self.svg_text = self.svg_children
             && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
-        let parent = if !parent_svg && tag_name == "template" {
+        let parent = if namespace == ElementNamespace::Html && tag_name == "template" {
             format!("{variable}.content")
         } else {
             variable.clone()
@@ -2382,12 +2497,37 @@ impl<'a> CodeGenerator<'a> {
                 self.emit_child(&parent, child, element.span)?;
             }
         }
+        self.push_select_value_steps(select_value_steps, children_steps_start);
 
         self.element_ancestors.pop();
         self.virtual_thead_row_index = previous_thead_row_index;
-        self.svg_children = parent_svg;
+        self.leave_element_children(parent_namespaces);
         self.svg_text = parent_svg_text;
         Ok(variable)
+    }
+
+    /// A `<select>` can only select an option that exists, so its `value`
+    /// runs after the steps that render its options, and again whenever they
+    /// change the options (#237).
+    fn push_select_value_steps(&mut self, steps: Vec<UpdateStep>, children_steps_start: usize) {
+        let children_dependencies = self.update_steps[children_steps_start..]
+            .iter()
+            .map(|step| &step.dependencies)
+            .fold(
+                None,
+                |merged: Option<ReactiveDependencies>, dependencies| {
+                    Some(match merged {
+                        None => dependencies.clone(),
+                        Some(merged) => merged.union(dependencies),
+                    })
+                },
+            );
+        for mut step in steps {
+            if let Some(children_dependencies) = &children_dependencies {
+                step.dependencies = step.dependencies.union(children_dependencies);
+            }
+            self.update_steps.push(step);
+        }
     }
 
     fn emit_child(
@@ -3875,9 +4015,10 @@ impl<'a> CodeGenerator<'a> {
         let variable = format!("{}Node{index}", build.prefix);
         let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        let namespace = self.element_namespace(&tag_name, element);
         build
             .prototype_lines
-            .push(self.create_dom_element(&tag_name, &variable));
+            .push(self.create_dom_element(&tag_name, &variable, namespace));
         let node = build.nodes.len();
         build.nodes.push(ListRowNode {
             variable: variable.clone(),
@@ -3901,13 +4042,11 @@ impl<'a> CodeGenerator<'a> {
             }
         }
 
-        let parent_svg = self.svg_children;
         let parent_svg_text = self.svg_text;
-        self.svg_children =
-            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+        let parent_namespaces = self.enter_element_children(&tag_name, element, namespace);
         self.svg_text = self.svg_children
             && is_svg_text_content(&tag_name.to_ascii_lowercase(), parent_svg_text);
-        let parent = if !parent_svg && tag_name == "template" {
+        let parent = if namespace == ElementNamespace::Html && tag_name == "template" {
             build.nodes[node].content = true;
             format!("{variable}.content")
         } else {
@@ -3916,7 +4055,7 @@ impl<'a> CodeGenerator<'a> {
         let children = element.children.iter().try_for_each(|child| {
             self.emit_list_row_child(node, &parent, child, element.span, build)
         });
-        self.svg_children = parent_svg;
+        self.leave_element_children(parent_namespaces);
         self.svg_text = parent_svg_text;
         children?;
         Ok(node)
@@ -3992,14 +4131,8 @@ impl<'a> CodeGenerator<'a> {
         let text_node = list_row_text_node(build, node, parent, "");
         let target = build.nodes[text_node].variable.clone();
         list_row_target(build, text_node);
-        self.push_list_row_binding(
-            build,
-            expression,
-            ListRowWrite::Text {
-                target,
-                value: format!("String({trimmed})"),
-            },
-        );
+        let value = self.child_text(trimmed);
+        self.push_list_row_binding(build, expression, ListRowWrite::Text { target, value });
         Ok(())
     }
 
@@ -4686,6 +4819,8 @@ impl<'a> CodeGenerator<'a> {
         span: Option<DiagnosticSpan>,
     ) -> CompilerResult<()> {
         let mut parts = Vec::new();
+        // The authored expressions, for dependency analysis.
+        let mut expressions = Vec::new();
         let mut static_value = String::new();
         let mut is_static = true;
         for child in children {
@@ -4702,7 +4837,9 @@ impl<'a> CodeGenerator<'a> {
                         continue;
                     }
                     validate_child_expression(trimmed, span)?;
-                    parts.push(format!("String({trimmed})"));
+                    let text = self.child_text(trimmed);
+                    parts.push(text);
+                    expressions.push(format!("({trimmed})"));
                     is_static = false;
                 }
                 TemplateChild::Element(_) | TemplateChild::List(_) => {}
@@ -4737,7 +4874,8 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
-        let dependencies = self.dependencies_for_expression(&expression);
+        let dependencies =
+            self.dependencies_for_expression(&format!("[{}]", expressions.join(", ")));
         self.push_update_line(
             dynamic_text_update(&field, &expression, &dependencies),
             dependencies,
@@ -4792,8 +4930,9 @@ impl<'a> CodeGenerator<'a> {
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
         let dependencies = self.dependencies_for_expression(trimmed);
+        let text = self.child_text(trimmed);
         self.push_update_line(
-            dynamic_text_update(&field, &format!("String({trimmed})"), &dependencies),
+            dynamic_text_update(&field, &text, &dependencies),
             dependencies,
         );
         Ok(())
@@ -5504,7 +5643,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                     }
                     validate_child_expression(trimmed, element.span)?;
                     if let Some(result) = evaluate_expression(trimmed, &self.context) {
-                        value.push_str(&result.to_text());
+                        value.push_str(&result.to_child_text());
                     }
                     significant = true;
                 }
@@ -5628,19 +5767,22 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         }
         validate_child_expression(trimmed, span)?;
         let value = evaluate_expression(trimmed, &self.context)
-            .map(|value| value.to_text())
+            .map(|value| value.to_child_text())
             .unwrap_or_default();
         Ok(self.text_marker(&value))
     }
 
     fn render_show_control(&mut self, element: &TemplateElement) -> CompilerResult<String> {
         let when = required_expression_attribute(element, "when")?;
-        let is_visible = evaluate_expression(when, &self.context).and_then(|value| value.as_bool());
+        // Any static value decides, with the client's `Boolean(when)`. A
+        // condition the prerender cannot evaluate shows neither branch until
+        // hydration decides, instead of both at once (#372).
+        let is_visible = evaluate_expression(when, &self.context).map(|value| value.is_truthy());
         let container_field = self.next_node_field();
         let content_field = format!("{container_field}Content");
         let fallback_field = format!("{container_field}Fallback");
-        let content_hidden = is_visible == Some(false);
-        let fallback_hidden = is_visible == Some(true);
+        let content_hidden = is_visible != Some(true);
+        let fallback_hidden = is_visible != Some(false);
         let container = self.control_container();
         let mut output = container.dsd_container_start("show", &container_field);
         output.push_str(&container.dsd_branch_start(&content_field, content_hidden));
@@ -5695,22 +5837,29 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let container = self.control_container();
         let mut output = container.dsd_container_start("switch", &container_field);
 
-        let mut matched = false;
+        // The first truthy `when` wins, like the client's `Boolean(when)`. A
+        // condition the prerender cannot evaluate leaves it and every later
+        // branch hidden until hydration decides, instead of showing several
+        // branches at once (#372, #235).
+        let mut decided = false;
         for (match_index, switch_match) in matches.iter().enumerate() {
             let branch_field = format!("{container_field}Match{match_index}");
-            let is_visible = if matched {
+            let is_visible = if decided {
                 false
             } else if let Some(when) = &switch_match.when {
-                match evaluate_expression(when, &self.context).and_then(|value| value.as_bool()) {
+                match evaluate_expression(when, &self.context).map(|value| value.is_truthy()) {
                     Some(true) => {
-                        matched = true;
+                        decided = true;
                         true
                     }
                     Some(false) => false,
-                    None => true,
+                    None => {
+                        decided = true;
+                        false
+                    }
                 }
             } else {
-                matched = true;
+                decided = true;
                 true
             };
             output.push_str(&container.dsd_branch_start(&branch_field, !is_visible));
@@ -7469,6 +7618,9 @@ mod control_flow_tests;
 #[cfg(test)]
 mod html_text_tests;
 
+#[cfg(test)]
+mod output_gap_tests;
+
 /// How the HTML parser reads the content of an element whose children must be
 /// a single text node for hydration to line up with the client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7485,6 +7637,50 @@ enum TextOnlyKind {
 }
 
 /// Whether a tag opens an `<svg>` root. The HTML parser lowercases tag names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ElementNamespace {
+    Html,
+    Svg,
+    MathMl,
+}
+
+/// How the HTML parser reads the children of the current element with
+/// respect to `<math>` (#372).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MathChildren {
+    /// Not MathML content.
+    Outside,
+    /// MathML content: elements are MathML.
+    Inside,
+    /// Children of `<annotation-xml>`, where `<svg>` starts SVG content.
+    AnnotationXml,
+    /// Children of a token element (`<mi>`, `<mtext>`, ...): HTML, except
+    /// `<mglyph>` and `<malignmark>`.
+    TokenElement,
+}
+
+/// How the children of the MathML element `tag_name` are parsed. Token
+/// elements (`<mi>`, `<mtext>`, ...) and an `<annotation-xml>` with an HTML
+/// encoding are integration points whose children are HTML.
+fn math_children_of(tag_name: &str, element: &TemplateElement) -> MathChildren {
+    match tag_name.to_ascii_lowercase().as_str() {
+        "mi" | "mo" | "mn" | "ms" | "mtext" => MathChildren::TokenElement,
+        "annotation-xml" => {
+            let html_encoding =
+                static_string_attribute(element, "encoding").is_some_and(|encoding| {
+                    encoding.eq_ignore_ascii_case("text/html")
+                        || encoding.eq_ignore_ascii_case("application/xhtml+xml")
+                });
+            if html_encoding {
+                MathChildren::Outside
+            } else {
+                MathChildren::AnnotationXml
+            }
+        }
+        _ => MathChildren::Inside,
+    }
+}
+
 fn is_svg_root(tag_name: &str) -> bool {
     tag_name.eq_ignore_ascii_case("svg")
 }

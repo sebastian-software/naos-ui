@@ -69,7 +69,7 @@ fn show_should_evaluate_branch_bindings_only_while_the_branch_is_active() {
         .find("if (this.#node1Active) {")
         .unwrap_or_else(|| panic!("{update}"));
     assert!(condition < content, "{update}");
-    for binding in ["String(user().name)", "user().name;"] {
+    for binding in ["__naosChildText(user().name)", "user().name;"] {
         let position = update.find(binding).unwrap_or_else(|| panic!("{update}"));
         assert!(position > content, "{binding}: {update}");
     }
@@ -147,7 +147,7 @@ fn switch_should_stop_at_the_first_match_and_guard_other_branches() {
         .unwrap_or_else(|| panic!("{update}"));
     assert!(
         update
-            .find("String(item().kind)")
+            .find("__naosChildText(item().kind)")
             .is_some_and(|binding| binding > guard),
         "{update}"
     );
@@ -207,7 +207,9 @@ fn show_and_switch_inside_list_rows_should_compile_to_control_flow() {
     let guard = code
         .find("if (node1Record.for1Node6Active) {")
         .unwrap_or_default();
-    let binding = code.find("String(row.user.name)").unwrap_or_default();
+    let binding = code
+        .find("__naosChildText(row.user.name)")
+        .unwrap_or_default();
     assert!(guard < binding, "{code}");
 }
 

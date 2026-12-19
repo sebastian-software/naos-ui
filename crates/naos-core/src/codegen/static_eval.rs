@@ -35,13 +35,6 @@ pub(super) enum StaticValue {
 }
 
 impl StaticValue {
-    pub(super) fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
     pub(super) fn is_truthy(&self) -> bool {
         match self {
             Self::Null => false,
@@ -49,6 +42,15 @@ impl StaticValue {
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::String(value) => !value.is_empty(),
             Self::Array(_) | Self::Object(_) => true,
+        }
+    }
+
+    /// The text of a JSX child expression: like `childText()` on the client,
+    /// `null`, `undefined` and booleans render nothing (#320).
+    pub(super) fn to_child_text(&self) -> String {
+        match self {
+            Self::Null | Self::Bool(_) => String::new(),
+            _ => self.to_text(),
         }
     }
 
