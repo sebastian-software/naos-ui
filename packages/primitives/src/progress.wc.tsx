@@ -33,22 +33,25 @@ export function NaosProgress({
   const percent = computed(() =>
     max === min ? 0 : (((current() ?? min) - min) / (max - min)) * 100,
   )
+  const percentText = computed(() =>
+    new Intl.NumberFormat(locale, { style: "percent" }).format(percent() / 100),
+  )
   const valueText = computed(() =>
-    indeterminate
-      ? `${label}: in progress`
-      : `${label}: ${new Intl.NumberFormat(locale, { style: "percent" }).format(percent() / 100)}`,
+    indeterminate ? `${label}: in progress` : `${label}: ${percentText()}`,
   )
   const state = computed(() =>
     indeterminate ? "indeterminate" : current() === max ? "complete" : "loading",
   )
 
+  // The label names the progressbar and `aria-valuetext` carries the value, so
+  // neither changes the name nor becomes a live region on every tick (#347).
   return (
     <section
       id="progress-naos-progress"
       part="root"
       data-scope="progress"
       data-part="root"
-      data-state={indeterminate ? "indeterminate" : "loading"}
+      data-state={state()}
       data-max={max}
       data-value={current() == null ? undefined : String(current())}
       data-orientation={orientation}
@@ -67,7 +70,8 @@ export function NaosProgress({
         id="progress-naos-progress-track"
         part="track"
         role="progressbar"
-        aria-label={valueText()}
+        aria-labelledby="progress-naos-progress-label"
+        aria-valuetext={indeterminate ? undefined : percentText()}
         aria-valuemin={min}
         aria-valuemax={max}
         aria-valuenow={current() ?? undefined}
@@ -89,7 +93,7 @@ export function NaosProgress({
           }}
         />
       </div>
-      <div part="value" data-scope="progress" data-part="value-text" aria-live="polite">
+      <div part="value" data-scope="progress" data-part="value-text" aria-hidden="true">
         {valueText()}
       </div>
     </section>

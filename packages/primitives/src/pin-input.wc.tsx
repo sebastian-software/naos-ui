@@ -9,6 +9,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { otpInput } from "@ui-sdk/core/otp-input"
+import { logicalArrowKey } from "./internal/ui-sdk/selection-key.js"
 import {
   pinKeyAction,
   pinPattern,
@@ -133,7 +134,8 @@ export function NaosPinInput({
                 event.metaKey
               )
                 return
-              const action = pinKeyAction(event.key, slot, current(), count)
+              const key = logicalArrowKey(event.key, event.currentTarget as HTMLElement)
+              const action = pinKeyAction(key, slot, current(), count)
               if (!action) return
               event.preventDefault()
               if (action.value !== current())

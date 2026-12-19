@@ -12,6 +12,7 @@ import { rating } from "@ui-sdk/core/rating"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import { ratingItems, ratingKeyboardValue } from "./internal/ui-sdk/rating.js"
+import { logicalArrowKey } from "./internal/ui-sdk/selection-key.js"
 import css from "./rating-group.wc.css?inline"
 
 export type NaosRatingGroupProps = {
@@ -170,7 +171,8 @@ export function NaosRatingGroup({
             }}
             onKeyDown={(event) => {
               if (disabled || readOnly) return
-              const next = ratingKeyboardValue(event.key, current(), count, allowHalf, itemIndex)
+              const key = logicalArrowKey(event.key, event.currentTarget as HTMLElement)
+              const next = ratingKeyboardValue(key, current(), count, allowHalf, itemIndex)
               if (next == null) return
               event.preventDefault()
               if (hovered() !== -1) {

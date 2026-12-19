@@ -66,3 +66,11 @@
     transform: translateX(230%);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  [part~="range"][data-state="indeterminate"] {
+    animation: none;
+    width: 100%;
+    opacity: 0.55;
+  }
+}

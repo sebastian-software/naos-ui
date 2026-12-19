@@ -1,3 +1,4 @@
+import { touchesItems } from "../behavior/item-mutations.js"
 import { selectionArrowStep } from "./selection-key.js"
 import type { SegmentedControlApi } from "@ui-sdk/core/segmented-control"
 type NaosSegmentedItemElement = HTMLElement & {
@@ -43,7 +44,9 @@ export function syncNaosSegmentedItems({
     )
   }
 
-  const observer = new MutationObserver(() => onRequestUpdate())
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, segmentedSelector)) onRequestUpdate()
+  })
   observer.observe(host, {
     attributeFilter: ["disabled", "value"],
     attributes: true,
@@ -153,7 +156,8 @@ function nextSegmentedItemForKey({
 
   const index = enabled.findIndex((item) => item.element === current.element)
   if (index < 0) return null
-  const step = selectionArrowStep(event.key, orientation, current.element)
+  // The APG radio group pattern moves on all four arrows.
+  const step = selectionArrowStep(event.key, orientation, current.element, { crossAxis: true })
   return step === 0 ? null : enabled[(index + step + enabled.length) % enabled.length]
 }
 

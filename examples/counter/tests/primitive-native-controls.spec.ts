@@ -33,11 +33,13 @@ test("feedback parts expose image fallback and determinate state", async ({ page
 
   const progress = probe.locator("naos-progress")
   const progressbar = progress.getByRole("progressbar")
-  await expect(progressbar).toHaveAccessibleName("Import: 50%")
+  await expect(progressbar).toHaveAccessibleName("Import")
+  await expect(progressbar).toHaveAttribute("aria-valuetext", "50%")
   await expect(progressbar).toHaveAttribute("aria-valuenow", "45")
   await expect(progress.locator("[part~='range']")).toHaveAttribute("style", /height:\s*50%/)
   await progress.evaluate((element) => element.setAttribute("indeterminate", ""))
-  await expect(progressbar).toHaveAccessibleName("Import: in progress")
+  await expect(progressbar).toHaveAccessibleName("Import")
+  await expect(progressbar).not.toHaveAttribute("aria-valuetext", /.*/)
   await expect(progressbar).not.toHaveAttribute("aria-valuenow")
 })
 

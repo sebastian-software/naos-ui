@@ -1,4 +1,5 @@
-import { type ComponentOptions } from "@naos-ui/core"
+import { effect, host, onConnected, type ComponentOptions } from "@naos-ui/core"
+import { syncFieldControls, watchFieldSlots } from "./internal/behavior/field.js"
 import css from "./field.wc.css?inline"
 
 export type NaosFieldProps = {
@@ -16,6 +17,16 @@ export function NaosField({
   invalid = false,
   label = "Field",
 }: NaosFieldProps = {}) {
+  onConnected(() => {
+    watchFieldSlots(host().root as ShadowRoot, () => {
+      const props = host<NaosFieldProps>().props
+      return { invalid: Boolean(props.invalid), disabled: Boolean(props.disabled) }
+    })
+  })
+  effect(() => {
+    syncFieldControls({ root: host().root as ShadowRoot, invalid, disabled })
+  })
+
   return (
     <section
       part="root"

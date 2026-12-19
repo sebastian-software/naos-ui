@@ -1,3 +1,4 @@
+import { touchesItems } from "../behavior/item-mutations.js"
 import { selectionArrowStep } from "./selection-key.js"
 import type { ToggleGroupApi } from "@ui-sdk/core/toggle"
 type NaosToggleItemElement = HTMLElement & {
@@ -71,7 +72,9 @@ export function syncNaosToggleGroupItems({
     )
   }
 
-  const observer = new MutationObserver(() => onRequestUpdate())
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, toggleSelector)) onRequestUpdate()
+  })
   observer.observe(host, {
     attributeFilter: ["disabled", "value"],
     attributes: true,
@@ -127,7 +130,7 @@ function syncToggleItem({
   }
   const keyListener = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || disabled) return
-    const next = nextToggleItemForKey({ current: item, event, items, orientation })
+    const next = nextToggleItemForKey({ current: item, event, items, multiple, orientation })
     if (next == null) return
     event.preventDefault()
     if (next !== item) {
@@ -169,11 +172,13 @@ function nextToggleItemForKey({
   current,
   event,
   items,
+  multiple,
   orientation,
 }: {
   current: ToggleItem
   event: KeyboardEvent
   items: ToggleItem[]
+  multiple: boolean
   orientation: "horizontal" | "vertical"
 }) {
   const enabled = items.filter((item) => !item.disabled)
@@ -185,7 +190,10 @@ function nextToggleItemForKey({
 
   const index = enabled.findIndex((item) => item.element === current.element)
   if (index < 0) return null
-  const step = selectionArrowStep(event.key, orientation, current.element)
+  // A single-select group is a radio group, which moves on all four arrows.
+  const step = selectionArrowStep(event.key, orientation, current.element, {
+    crossAxis: !multiple,
+  })
   return step === 0 ? null : enabled[(index + step + enabled.length) % enabled.length]
 }
 

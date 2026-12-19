@@ -13,6 +13,11 @@
   background: var(--naos-accordion-item-bg, #ffffff);
 }
 
+[part~="heading"] {
+  margin: 0;
+  font: inherit;
+}
+
 [part~="trigger"] {
   display: flex;
   width: 100%;

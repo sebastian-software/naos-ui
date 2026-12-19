@@ -40,11 +40,26 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   let stopPosition: VoidFunction | undefined
   let focusTimer: ReturnType<typeof setTimeout> | undefined
   const disabled = () => element.hasAttribute("disabled")
-  const key = (item: HTMLElement) => item.getAttribute("value") ?? ""
-  const label = (item: HTMLElement) =>
-    item.getAttribute("label") || item.textContent?.trim() || key(item)
+  const text = (item: HTMLElement) => item.getAttribute("label") || item.textContent?.trim() || ""
+  // An item without a `value` is keyed and reported by its label (#348).
+  const key = (item: HTMLElement) => item.getAttribute("value") ?? text(item)
+  const label = (item: HTMLElement) => text(item) || key(item)
   const type = (item: HTMLElement) => item.getAttribute("type")
   const enabled = () => items.filter((item) => !item.hasAttribute("disabled"))
+  // Items whose state was last written for, so a highlight move only touches
+  // the items it changes (#348).
+  let rendered: HTMLElement[] = []
+  let renderedBlocked: boolean | undefined
+  let renderedHighlight: string | null = null
+  const paint = (item: HTMLElement, highlighted: string | null) => {
+    const blocked = disabled() || item.hasAttribute("disabled")
+    item.toggleAttribute("data-disabled", blocked)
+    if (blocked) item.setAttribute("aria-disabled", "true")
+    else item.removeAttribute("aria-disabled")
+    const active = highlighted !== null && highlighted === key(item)
+    item.toggleAttribute("data-highlighted", active)
+    item.setAttribute("data-state", active ? "highlighted" : "idle")
+  }
   const render = () => {
     const highlighted = navigation.get().highlighted
     const active = items.find((item) => key(item) === highlighted)
@@ -52,18 +67,24 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     else content.removeAttribute("aria-activedescendant")
     if ("ariaActiveDescendantElement" in content)
       content.ariaActiveDescendantElement = active ?? null
-    for (const item of items) {
-      const blocked = disabled() || item.hasAttribute("disabled")
-      item.toggleAttribute("data-disabled", blocked)
-      if (blocked) item.setAttribute("aria-disabled", "true")
-      else item.removeAttribute("aria-disabled")
-      item.toggleAttribute("data-highlighted", highlighted === key(item))
-      item.setAttribute("data-state", highlighted === key(item) ? "highlighted" : "idle")
+    if (rendered !== items || renderedBlocked !== disabled()) {
+      for (const item of items) paint(item, highlighted)
+    } else if (renderedHighlight !== highlighted) {
+      for (const item of items) {
+        const itemKey = key(item)
+        if (itemKey === renderedHighlight || itemKey === highlighted) paint(item, highlighted)
+      }
     }
+    rendered = items
+    renderedBlocked = disabled()
+    renderedHighlight = highlighted
   }
   const refresh = (changes: MutationRecord[] = []) => {
     releases.forEach((release) => release())
-    items = Array.from(element.querySelectorAll<HTMLElement>(":scope > naos-menu-item[value]"))
+    items = Array.from(element.querySelectorAll<HTMLElement>(":scope > naos-menu-item")).filter(
+      (item) => key(item) !== "",
+    )
+    const itemSet = new Set(items)
     // A newly checked or regrouped radio wins its group; initial markup uses
     // the first checked item in document order.
     const preferred = new Map<string, HTMLElement>()
@@ -78,7 +99,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
             : []
       for (const candidate of candidates) {
         if (
-          items.includes(candidate) &&
+          itemSet.has(candidate) &&
           type(candidate) === "radio" &&
           candidate.hasAttribute("checked")
         )
@@ -129,7 +150,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     if (next === open || (next && disabled())) return
     open = next
     content.hidden = !next
-    trigger.setAttribute("aria-expanded", String(next))
+    if (!context) trigger.setAttribute("aria-expanded", String(next))
     stopLayer?.()
     stopPosition?.()
     stopLayer = undefined
@@ -238,14 +259,17 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       }
     }
   }
+  content.id = navigation.id + "-content"
   if (context) {
     trigger.setAttribute("data-scope", "menu")
     trigger.setAttribute("data-part", "context-trigger")
+    // A context menu's trigger is a plain region, not a button. ARIA doesn't
+    // allow popup attributes on a generic element (#347).
+  } else {
+    trigger.setAttribute("aria-haspopup", "menu")
+    trigger.setAttribute("aria-expanded", "false")
+    trigger.setAttribute("aria-controls", content.id)
   }
-  trigger.setAttribute("aria-haspopup", "menu")
-  trigger.setAttribute("aria-expanded", "false")
-  content.id = navigation.id + "-content"
-  trigger.setAttribute("aria-controls", content.id)
   content.setAttribute("role", "menu")
   content.tabIndex = -1
   content.hidden = true
@@ -293,7 +317,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   element.addEventListener(
     "click",
     (event) => {
-      const item = items.find((candidate) => event.composedPath().includes(candidate))
+      const item = itemFromEvent(event)
       if (item) choose(item)
     },
     { signal },
@@ -301,12 +325,17 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   element.addEventListener(
     "pointermove",
     (event) => {
-      const item = items.find((candidate) => event.composedPath().includes(candidate))
+      const item = itemFromEvent(event)
       if (item && !disabled() && !item.hasAttribute("disabled"))
         navigation.api.highlight(key(item), { event })
     },
     { signal },
   )
+  /** The item an event came from. The path is read once, not once per item (#348). */
+  function itemFromEvent(event: Event) {
+    const path = new Set(event.composedPath())
+    return items.find((candidate) => path.has(candidate))
+  }
   const unsubscribe = navigation.subscribe(render)
   refresh()
   const observer = new MutationObserver((changes) => refresh(changes))

@@ -7,7 +7,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
-import { bindToastRegion } from "./internal/ui-sdk/toast.js"
+import { bindToastRegion, maxVisibleToasts } from "./internal/ui-sdk/toast.js"
 import css from "./toast-root.wc.css?inline"
 
 export type NaosToastRootProps = {
@@ -46,7 +46,7 @@ export function NaosToastRoot({
       part="root"
       role="region"
       aria-label={label}
-      max-visible="4"
+      max-visible={String(maxVisibleToasts)}
       {...{
         side: placement.startsWith("top") ? "top" : "bottom",
         align: placement.endsWith("start") ? "start" : placement.endsWith("end") ? "end" : "center",

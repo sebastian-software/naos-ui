@@ -112,3 +112,12 @@
 [part~="root"][data-disabled] [part~="control"] {
   cursor: not-allowed;
 }
+
+[part~="live"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -1,4 +1,6 @@
 import { accordion } from "@ui-sdk/core/accordion"
+import { logicalArrowKey } from "../ui-sdk/selection-key.js"
+import { touchesItems } from "./item-mutations.js"
 
 export type NaosAccordionController = ReturnType<typeof accordion>
 
@@ -132,7 +134,9 @@ export function syncNaosAccordionItems({
       (event) => {
         const index = enabled.indexOf(item)
         if (index < 0 || event.defaultPrevented) return
-        const step = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1
+        // Horizontal arrows follow the reading direction (#347).
+        const key = logicalArrowKey(event.key, trigger)
+        const step = key === "ArrowDown" || key === "ArrowRight" ? 1 : -1
         let next: AccordionItem | undefined
         switch (event.key) {
           case "Home":
@@ -156,7 +160,9 @@ export function syncNaosAccordionItems({
     )
   }
 
-  const observer = new MutationObserver(onRequestUpdate)
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, "naos-accordion-item")) onRequestUpdate()
+  })
   observer.observe(host, {
     attributeFilter: ["disabled", "label", "value"],
     attributes: true,
