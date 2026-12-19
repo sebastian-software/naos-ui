@@ -2126,10 +2126,7 @@ export class NaosRouter<
    */
   #resolveUrl(to: string | URL): URL {
     if (to instanceof URL) return to
-    if (/^\/(?![/\\])/u.test(to) && !hasBasePath(this.basePath, to)) {
-      return new URL(joinBasePath(this.basePath, to), this.#currentUrl())
-    }
-    return new URL(to, this.#currentUrl())
+    return resolveAppUrl(to, this.basePath, this.#currentUrl())
   }
 
   #isSameOrigin(url: URL): boolean {
@@ -2894,6 +2891,20 @@ function hasBasePath(basePath: string, path: string): boolean {
   return pathname === basePath || pathname.startsWith(`${basePath}/`)
 }
 
+/**
+ * Resolves a navigation target string. One leading slash marks an app path:
+ * it gets `basePath` in front unless it already starts with it. Only the path
+ * is normalized; the query and hash stay as written. `//host` and `/\host`
+ * are protocol-relative URLs, and anything else resolves against `base`.
+ */
+function resolveAppUrl(to: string, basePath: string, base: URL): URL {
+  if (!/^\/(?![/\\])/u.test(to) || hasBasePath(basePath, to)) return new URL(to, base)
+  const split = to.search(/[?#]/u)
+  const path = split === -1 ? to : to.slice(0, split)
+  const rest = split === -1 ? "" : to.slice(split)
+  return new URL(`${joinBasePath(basePath, path)}${rest}`, base)
+}
+
 function joinBasePath(basePath: string, path: string): string {
   const normalizedPath = normalizeRoutePath(path)
   return basePath === "/" ? normalizedPath : `${basePath}${normalizedPath}`
@@ -3110,8 +3121,7 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
  */
 function resolveRenderRedirect(to: string | URL, basePath: string, url: URL): string {
   if (to instanceof URL) return to.href
-  const rootRelative = to.startsWith("/") && !to.startsWith("//")
-  return new URL(rootRelative && basePath !== "/" ? `${basePath}${to}` : to, url).href
+  return resolveAppUrl(to, basePath, url).href
 }
 
 function isJson(value: unknown, seen = new Set<object>()): boolean {

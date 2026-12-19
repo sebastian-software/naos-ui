@@ -4977,7 +4977,7 @@ describe("malformed percent-encoding", () => {
     expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-decode-missing")
   })
 
-  it("fails renderApp like any unmatched URL instead of with a URIError", async () => {
+  it("answers renderApp with a 404 like any unmatched URL instead of a URIError", async () => {
     class Cache {
       dehydrate() {
         return []
@@ -4992,7 +4992,7 @@ describe("malformed percent-encoding", () => {
         render: () => "",
         expiresAt: Date.now() + 1000,
       }),
-    ).rejects.toThrow("App rendering requires one matching flat route.")
+    ).rejects.toMatchObject({ name: "NaosRenderError", status: 404 })
   })
 })
 
@@ -5091,6 +5091,39 @@ describe("basePath", () => {
     expect(platform.location.href).toBe("https://naos.test/app/items/8")
     expect(platform.entries().paths).toEqual(["/app/", "/app/items/7", "/app/items/8"])
     router.stop()
+  })
+})
+
+describe("query and hash of navigation targets", () => {
+  it("keeps trailing slashes in the query and hash, with and without basePath", async () => {
+    for (const base of ["", "/app"]) {
+      document.body.innerHTML = `<main data-outlet></main>`
+      const outlet = document.querySelector("[data-outlet]")
+      if (!outlet) throw new Error("Missing test outlet.")
+      const platform = setupPlatform(`https://naos.test${base}/`)
+      const router = createRouter({
+        outlet,
+        ...(base ? { basePath: base } : {}),
+        routes: defineRoutes([
+          { path: "/", tag: "app-query-home" },
+          { path: "/login", tag: "app-query-login" },
+          { path: "/docs/", tag: "app-query-docs" },
+          { path: "/account", tag: "app-query-account", canEnter: () => "/login?next=/dashboard/" },
+        ] as const),
+        ...({ platform: platform.routerPlatform } as { platform: unknown }),
+      })
+      router.start()
+      await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+      await router.navigate("/login?next=/")
+      expect(platform.location.href).toBe(`https://naos.test${base}/login?next=/`)
+      await router.navigate("/docs/#section/")
+      expect(platform.location.href).toBe(`https://naos.test${base}/docs#section/`)
+      await router.navigate("/account")
+      expect(platform.location.href).toBe(`https://naos.test${base}/login?next=/dashboard/`)
+      expect(router.currentMatch?.route.path).toBe("/login")
+      router.stop()
+    }
   })
 })
 
