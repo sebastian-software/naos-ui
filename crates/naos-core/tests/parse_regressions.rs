@@ -532,3 +532,101 @@ fn unsupported_prop_patterns_should_be_rejected_with_a_span() {
         assert_eq!(span.as_deref(), Some(expected_span), "{params}");
     }
 }
+
+// --- Review follow-ups ---------------------------------------------------------
+
+#[test]
+fn prop_names_must_start_with_a_letter() {
+    for (params, key) in [
+        ("{ _ = \"\" }", "_"),
+        ("{ \"__proto__\": proto = \"\" }", "__proto__"),
+    ] {
+        let source = format!(
+            r#"
+            export function Foo({params}) {{
+              return <p>x</p>;
+            }}
+        "#
+        );
+        let (code, message, _) = transform_err(&source, "foo.wc.tsx");
+        assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS", "{params}");
+        assert!(message.contains(&format!("`{key}`")), "{message}");
+    }
+}
+
+#[test]
+fn intersections_should_keep_the_narrowest_member_type() {
+    let source = r#"
+        type Base = { count?: unknown; label?: unknown };
+        type Sub = Base & { count?: number; label?: string };
+        export function Counter({ count = 0, label = "" }: Sub) {
+          return <p>{label} {count}</p>;
+        }
+    "#;
+    let kinds = prop_kinds(source, "counter.wc.tsx");
+    assert_eq!(kinds[0].2, PropKind::Number);
+    assert_eq!(kinds[1].2, PropKind::String);
+}
+
+#[test]
+fn bigint_literal_types_should_stay_rich() {
+    let source = r#"
+        export function Big({ n }: { n?: -1n }) {
+          return <p>{String(n)}</p>;
+        }
+    "#;
+    assert_eq!(prop_kinds(source, "big.wc.tsx")[0].2, PropKind::Rich);
+}
+
+#[test]
+fn undefined_initialized_element_refs_should_compile() {
+    let source = r#"
+        export function Panel() {
+          let button: HTMLButtonElement | undefined = undefined;
+          return <button ref={button} onClick={() => button?.focus()}>Save</button>;
+        }
+    "#;
+    let code = transform_ok(source, "panel.wc.tsx");
+    assert!(code.contains("this.#refs.button = "), "{code}");
+}
+
+#[test]
+fn a_bare_early_return_should_be_rejected() {
+    let source = r#"
+        export function Early() {
+          return;
+          return <p>hi</p>;
+        }
+    "#;
+    let (code, message, span) = transform_err(source, "early.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_SETUP_STATEMENT");
+    assert!(message.contains("bare `return`"), "{message}");
+    assert_eq!(span.as_deref(), Some("return;"));
+}
+
+#[test]
+fn a_second_component_should_be_reported_before_its_own_diagnostics() {
+    let source = r#"
+        export function First() {
+          return <p>1</p>;
+        }
+        export function Second(props: { x: string }) {
+          return <p>{props.x}</p>;
+        }
+    "#;
+    let (code, message, span) = transform_err(source, "two.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_SYNTAX");
+    assert!(message.contains("`Second` would be dropped"), "{message}");
+    assert_eq!(span.as_deref(), Some("Second"));
+}
+
+#[test]
+fn jsx_outside_a_map_call_should_be_reported_as_conditional() {
+    let source = r#"
+        export function Tags({ items = [] as string[] }) {
+          return <div>{items.length > 0 ? items.map((s) => s.toUpperCase()).join(", ") : <em>Empty</em>}</div>;
+        }
+    "#;
+    let (code, _, _) = transform_err(source, "tags.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_CONDITIONAL_JSX");
+}

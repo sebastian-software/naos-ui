@@ -17,9 +17,9 @@ use crate::error::{
     DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
     DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX, DIAGNOSTIC_HINT_AUTHORING_LIMITATIONS,
     DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_EVENT_HANDLER,
-    DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SETUP_STATEMENT,
-    removed_authoring_api_with_span, unsupported, unsupported_with_code,
-    unsupported_with_code_and_span,
+    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LISTS,
+    DIAGNOSTIC_HINT_SETUP_STATEMENT, removed_authoring_api_with_span, unsupported,
+    unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
@@ -73,7 +73,6 @@ pub(crate) struct AstComponentSemantics {
 #[derive(Debug, Clone)]
 pub(crate) struct AstFunctionComponent {
     pub(crate) name: String,
-    pub(crate) name_span: SourceSpan,
     pub(crate) props: Vec<AstFunctionProp>,
     pub(crate) semantics: AstComponentSemantics,
 }
@@ -396,10 +395,21 @@ fn push_function_component(
     let Some(body) = &function.body else {
         return Ok(());
     };
+    // Check before analyzing the second component so its own diagnostics do
+    // not hide the real problem.
+    if !facts.function_components.is_empty() {
+        return Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+            format!(
+                "A .wc.tsx module compiles one exported component, so `{name}` would be dropped. Move it into its own module."
+            ),
+            DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+            SourceSpan::from_oxc(identifier.span).to_diagnostic(),
+        ));
+    }
 
     facts.function_components.push(AstFunctionComponent {
         name: name.to_owned(),
-        name_span: SourceSpan::from_oxc(identifier.span),
         semantics: analyze_component_body(source, body)?,
         props: lower_function_props(source, program, &function.params)?,
     });
@@ -458,14 +468,13 @@ impl<'a> Visit<'a> for RefIdentifierVisitor {
 }
 
 /// `let el = null`, `let el: T | null = null`, `let el = null as T | null`,
-/// and `let el` declare an element ref variable for `ref={el}`.
+/// `let el = undefined`, and `let el` declare an element ref variable for
+/// `ref={el}`.
 fn is_element_ref_initializer(init: Option<&Expression<'_>>) -> bool {
-    match init {
-        None => true,
-        Some(expression) => matches!(
-            expression.get_inner_expression(),
-            Expression::NullLiteral(_)
-        ),
+    match init.map(Expression::get_inner_expression) {
+        None | Some(Expression::NullLiteral(_)) => true,
+        Some(Expression::Identifier(identifier)) => identifier.name == "undefined",
+        Some(_) => false,
     }
 }
 
@@ -623,6 +632,12 @@ fn capture_body_statement(
             if semantics.template.is_some() {
                 return Err(unsupported_setup_statement(
                     "Component setup may return only one JSX template.",
+                    statement.span,
+                ));
+            }
+            if statement.argument.is_none() {
+                return Err(unsupported_setup_statement(
+                    "A bare `return` in component setup is not supported; return the JSX template once.",
                     statement.span,
                 ));
             }

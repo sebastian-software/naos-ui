@@ -135,7 +135,7 @@ fn lower_object_pattern(
         if !is_prop_name(key) {
             return Err(function_props_error(
                 format!(
-                    "Prop name `{key}` must be an identifier of ASCII letters, digits, and `_`, because it names both a property and an attribute. Use camelCase, for example `ariaLabel` for the `aria-label` attribute."
+                    "Prop name `{key}` must be an identifier that starts with an ASCII letter and continues with letters, digits, or `_`, because it names both a property and an attribute. Use camelCase, for example `ariaLabel` for the `aria-label` attribute."
                 ),
                 property.span,
             ));
@@ -174,12 +174,15 @@ fn lower_object_pattern(
 }
 
 /// Prop names become class members, object keys, and (kebab-cased)
-/// attribute names in generated code, so they stay plain ASCII identifiers.
+/// attribute names in generated code, so they stay plain ASCII identifiers
+/// that start with a letter. That keeps the attribute name non-empty (`_`
+/// would kebab-case to nothing) and rules out special keys such as
+/// `__proto__`.
 fn is_prop_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        .is_some_and(|first| first.is_ascii_alphabetic())
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
@@ -255,13 +258,24 @@ impl TypeMembers {
         members
     }
 
+    /// An intersection can declare a member more than once, for example
+    /// `{ count?: unknown } & { count?: number }`. The narrowest declaration
+    /// wins, so a primitive kind beats `Rich`.
     fn annotation_for(&self, name: &str) -> PropAnnotation {
-        self.members
+        let mut declared = self
+            .members
             .iter()
-            .find(|(member, _)| member == name)
-            .map_or(PropAnnotation::Unresolved, |(_, kind)| {
-                PropAnnotation::Member(*kind)
-            })
+            .filter(|(member, _)| member == name)
+            .map(|(_, kind)| *kind)
+            .peekable();
+        let Some(&first) = declared.peek() else {
+            return PropAnnotation::Unresolved;
+        };
+        PropAnnotation::Member(
+            declared
+                .find(|kind| kind.is_some_and(|kind| kind != PropKind::Rich))
+                .unwrap_or(first),
+        )
     }
 
     fn collect_type(&mut self, program: &Program<'_>, ty: &TSType<'_>, depth: usize) {
@@ -422,9 +436,14 @@ fn collect_union_kinds(ty: &TSType<'_>, kinds: &mut Vec<PropKind>) {
         TSType::TSStringKeyword(_) | TSType::TSTemplateLiteralType(_) => PropKind::String,
         TSType::TSLiteralType(literal) => match &literal.literal {
             TSLiteral::BooleanLiteral(_) => PropKind::Boolean,
-            TSLiteral::NumericLiteral(_) | TSLiteral::UnaryExpression(_) => PropKind::Number,
+            TSLiteral::NumericLiteral(_) => PropKind::Number,
+            TSLiteral::UnaryExpression(unary)
+                if matches!(unary.argument, Expression::NumericLiteral(_)) =>
+            {
+                PropKind::Number
+            }
             TSLiteral::StringLiteral(_) | TSLiteral::TemplateLiteral(_) => PropKind::String,
-            TSLiteral::BigIntLiteral(_) => PropKind::Rich,
+            TSLiteral::BigIntLiteral(_) | TSLiteral::UnaryExpression(_) => PropKind::Rich,
         },
         _ => PropKind::Rich,
     };

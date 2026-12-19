@@ -7360,12 +7360,24 @@ fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> 
     ))
 }
 
-/// Where a child expression contains JSX, and how it is used.
+/// Where a child expression contains JSX, and how it is used. `maps` and
+/// `is_conditional` are set only for JSX inside a `.map()` call or a
+/// conditional/logical expression.
 #[derive(Default)]
 struct ChildExpressionJsxShape {
     contains_jsx: bool,
     maps: bool,
     is_conditional: bool,
+    map_depth: usize,
+    conditional_depth: usize,
+}
+
+impl ChildExpressionJsxShape {
+    fn found_jsx(&mut self) {
+        self.contains_jsx = true;
+        self.maps |= self.map_depth > 0;
+        self.is_conditional |= self.conditional_depth > 0;
+    }
 }
 
 /// Finds JSX in a child expression from its OXC AST, so comparisons such as
@@ -7386,6 +7398,7 @@ fn child_expression_jsx_shape(expression: &str) -> ChildExpressionJsxShape {
                 && (expression.contains('?')
                     || expression.contains("&&")
                     || expression.contains("||")),
+            ..ChildExpressionJsxShape::default()
         };
     };
     let mut shape = ChildExpressionJsxShape::default();
@@ -7395,33 +7408,36 @@ fn child_expression_jsx_shape(expression: &str) -> ChildExpressionJsxShape {
 
 impl<'a> Visit<'a> for ChildExpressionJsxShape {
     fn visit_jsx_element(&mut self, _element: &oxc_ast::ast::JSXElement<'a>) {
-        self.contains_jsx = true;
+        self.found_jsx();
     }
 
     fn visit_jsx_fragment(&mut self, _fragment: &oxc_ast::ast::JSXFragment<'a>) {
-        self.contains_jsx = true;
+        self.found_jsx();
     }
 
     fn visit_conditional_expression(
         &mut self,
         expression: &oxc_ast::ast::ConditionalExpression<'a>,
     ) {
-        self.is_conditional = true;
+        self.conditional_depth += 1;
         walk::walk_conditional_expression(self, expression);
+        self.conditional_depth -= 1;
     }
 
     fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
-        self.is_conditional = true;
+        self.conditional_depth += 1;
         walk::walk_logical_expression(self, expression);
+        self.conditional_depth -= 1;
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::StaticMemberExpression(member) = &call.callee
-            && member.property.name == "map"
-        {
-            self.maps = true;
-        }
+        let maps = matches!(
+            &call.callee,
+            Expression::StaticMemberExpression(member) if member.property.name == "map"
+        );
+        self.map_depth += usize::from(maps);
         walk::walk_call_expression(self, call);
+        self.map_depth -= usize::from(maps);
     }
 }
 
