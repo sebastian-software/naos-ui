@@ -33,7 +33,8 @@
   "scripts": {
     "build": "tsdown",
     "check-types": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run --globals src/*.test.ts"
+    "test": "vitest run --globals src/*.test.ts",
+    "test:browser": "node test/browser.mjs"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -42,6 +43,7 @@
     "access": "public"
   },
   "devDependencies": {
+    "@playwright/test": "^1.60.0",
     "@types/node": "^25.0.0",
     "tsdown": "0.22.3",
     "typescript": "^6.0.3",
