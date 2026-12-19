@@ -1,7 +1,12 @@
 import { createToaster, type ToastOptions } from "@ui-sdk/core/toast"
 import type { UiToastRegionElement } from "@ui-sdk/web/toast"
 
+/**
+ * One toaster per page: every `naos-toast` adds to it and every
+ * `naos-toast-root` shows it, so a page should have a single root (#348).
+ */
 const notifications = createToaster<string | Node>({ duration: 5000 })
+export const maxVisibleToasts = 4
 
 export function createNaosToast({
   closable,
@@ -31,20 +36,26 @@ export function bindToastRegion(
   }
   region.toaster = notifications
   let visible = new Set<string>()
+  // Toasts reported so far. One that only drops out of the visible few is
+  // still queued; it is reported gone once it leaves the toaster (#348).
+  const reported = new Set<string>()
   const sync = () => {
-    const next = new Set(
-      notifications
-        .toasts()
-        .slice(0, 4)
-        .map((toast) => toast.id),
-    )
-    for (const id of visible) {
-      if (!next.has(id)) {
+    const queued = new Set(notifications.toasts().map((toast) => toast.id))
+    const next = new Set([...queued].slice(0, maxVisibleToasts))
+    for (const id of reported) {
+      if (!queued.has(id)) {
+        reported.delete(id)
         status(id, "dismissing")
         status(id, "unmounted")
+      } else if (visible.has(id) && !next.has(id)) {
+        status(id, "queued")
       }
     }
-    for (const id of next) if (!visible.has(id)) status(id, "visible")
+    for (const id of next) {
+      if (visible.has(id)) continue
+      reported.add(id)
+      status(id, "visible")
+    }
     visible = next
     update(next.size)
   }

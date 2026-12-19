@@ -87,6 +87,8 @@ export function NaosFileUpload({
     fileUploadService.set(null)
   })
 
+  // The Browse button is the one keyboard stop. The dropzone only takes drops
+  // and pointer clicks, so it isn't a nested button (#347).
   return (
     <section
       part="root"
@@ -95,7 +97,7 @@ export function NaosFileUpload({
       data-value={fileUploadFileNames(files()).join(",")}
     >
       <label part="label">{label}</label>
-      <div part="dropzone" role="button" aria-label={label} tabindex={disabled ? -1 : 0}>
+      <div part="dropzone" role="group" aria-label={label}>
         <input
           part="input"
           type="file"

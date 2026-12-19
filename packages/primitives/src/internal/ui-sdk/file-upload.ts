@@ -38,15 +38,6 @@ export function bindFileUpload(input: HTMLInputElement, options: FileInputOption
     },
     { signal },
   )
-  dropzone.addEventListener(
-    "keydown",
-    (event) => {
-      if (event.target !== dropzone || ![" ", "Enter"].includes(event.key)) return
-      event.preventDefault()
-      openPicker()
-    },
-    { signal },
-  )
   input.addEventListener(
     "change",
     (event) => {

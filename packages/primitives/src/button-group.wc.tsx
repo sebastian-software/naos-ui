@@ -21,7 +21,6 @@ export function NaosButtonGroup({
       part="root"
       role="group"
       aria-label={label}
-      aria-orientation={orientation}
       data-disabled={disabled || undefined}
       data-orientation={orientation}
     >

@@ -66,3 +66,10 @@ input {
   clip-path: inset(50%);
   overflow: hidden;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  [part~="track"],
+  [part~="thumb"] {
+    transition: none;
+  }
+}

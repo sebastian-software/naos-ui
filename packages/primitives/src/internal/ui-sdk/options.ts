@@ -179,6 +179,8 @@ export function bindOptions({
       return { blocked, checked, highlighted }
     },
     onNearEnd: (loadedCount) => maybeEmitLoadMore(loadedCount),
+    // The highlighted row only exists once the lazy driver rendered it.
+    onVirtualReady: () => render(),
   })
 
   const bindings = new Map<
@@ -216,7 +218,11 @@ export function bindOptions({
   const available = () =>
     items.filter((item) => !item.hasAttribute("disabled") && !filteredOut(item))
   const availableData = () => visibleDataItems().filter((item) => !item.disabled)
-  const itemFrom = (event: Event) => items.find((item) => event.composedPath().includes(item))
+  // Read the path once, not once per item: this runs on every pointermove (#348).
+  const itemFrom = (event: Event) => {
+    const path = new Set(event.composedPath())
+    return items.find((item) => path.has(item))
+  }
 
   const render = () => {
     if (dataItems !== undefined) {
@@ -234,6 +240,7 @@ export function bindOptions({
 
     let active: HTMLElement | undefined
     let shown = 0
+    const highlightedKey = navigation.get().highlighted
     for (const item of items) {
       const hide = filteredOut(item)
       // Only undo the `hidden` the filter set, never one the author wrote.
@@ -247,13 +254,15 @@ export function bindOptions({
       if (!hide) shown++
       const checked = selected.includes(key(item))
       const blocked = disabled() || item.hasAttribute("disabled")
-      const highlighted = !hide && !blocked && navigation.get().highlighted === key(item)
+      const highlighted = !hide && !blocked && highlightedKey === key(item)
       if (highlighted) active = item
-      item.setAttribute("aria-selected", String(checked))
-      item.setAttribute("data-state", checked ? "checked" : "unchecked")
+      // Unchanged attributes aren't rewritten, so a highlight move only
+      // mutates the two options it touches (#348).
+      setChangedAttribute(item, "aria-selected", String(checked))
+      setChangedAttribute(item, "data-state", checked ? "checked" : "unchecked")
       item.toggleAttribute("data-highlighted", highlighted)
       item.toggleAttribute("data-disabled", blocked)
-      if (blocked) item.setAttribute("aria-disabled", "true")
+      if (blocked) setChangedAttribute(item, "aria-disabled", "true")
       else item.removeAttribute("aria-disabled")
     }
     syncLightDomStatus(kind === "combobox" && activeQuery.trim() !== "" && shown === 0)
@@ -316,8 +325,9 @@ export function bindOptions({
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
       (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
     )
+    const current = new Set(items)
     for (const [item, binding] of bindings) {
-      if (items.includes(item) && binding.option.key === key(item)) continue
+      if (current.has(item) && binding.option.key === key(item)) continue
       binding.release()
       bindings.delete(item)
     }
@@ -775,4 +785,8 @@ export function bindOptions({
       search.reset()
     },
   }
+}
+
+function setChangedAttribute(element: Element, name: string, value: string) {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value)
 }
