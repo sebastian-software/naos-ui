@@ -865,7 +865,12 @@ export type TextFieldProps = { disabled?: boolean; value?: string }
 
 export function TextField({ disabled = false, value = "" }: TextFieldProps = {}) {
   const currentValue = state(value)
-  formControl({ value: () => currentValue(), reset: () => currentValue.set(value), disabled })
+  const field = formControl({
+    value: () => currentValue(),
+    reset: () => currentValue.set(value),
+    disabled,
+  })
+  void field
   return (
     <input
       value={currentValue()}
