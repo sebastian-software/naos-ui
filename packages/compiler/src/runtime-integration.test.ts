@@ -232,7 +232,7 @@ describe("compiled components on the shared runtime", () => {
       /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event\) => \{/,
     )
     expect(boardCode).toMatch(
-      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event, __naosEventSignal\) => \{/,
+      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(__naosEvent, __naosEventSignal\) => \{/,
     )
     // Row props of the child component go through the batched child writer.
     expect(boardCode).toContain("__naosSetChildAttr(node")

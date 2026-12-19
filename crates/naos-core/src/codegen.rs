@@ -4139,13 +4139,13 @@ impl<'a> CodeGenerator<'a> {
             if takes_signal {
                 self.uses_static_listen = true;
                 self.listener_lines.push(format!(
-                    "__naosListen(this[__naosKernel], {field_reference}, \"{event_name}\", (event, __naosEventSignal) => {{"
+                    "__naosListen(this[__naosKernel], {field_reference}, \"{event_name}\", (__naosEvent, __naosEventSignal) => {{"
                 ));
             } else {
                 // Static listeners live as long as the element; a handler that
                 // cannot observe the invocation signal needs no runtime wrapper.
                 self.listener_lines.push(format!(
-                    "{field_reference}.addEventListener(\"{event_name}\", (event) => {{"
+                    "{field_reference}.addEventListener(\"{event_name}\", (__naosEvent) => {{"
                 ));
             }
             let names = self.binding_names().join(", ");
@@ -7434,8 +7434,10 @@ fn callback_body_source(callback: &str) -> &str {
 
 fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
     let trimmed = expression.trim();
-    let arguments =
-        signal_argument.map_or_else(|| "event".to_owned(), |signal| format!("event, {signal}"));
+    let arguments = signal_argument.map_or_else(
+        || "__naosEvent".to_owned(),
+        |signal| format!("__naosEvent, {signal}"),
+    );
     match handler_call_shape(trimmed) {
         HandlerCallShape::Bare => format!("{trimmed}({arguments});"),
         HandlerCallShape::WrappedCall => format!("({trimmed}({arguments}));"),
@@ -7549,11 +7551,13 @@ impl<'a> Visit<'a> for ArgumentsVisitor {
 
 /// Parameter list of a generated listener wrapper. One parameter tells the
 /// runtime `listen()` helper to skip the per-invocation abort controller.
+/// The event parameter uses a reserved name so a prop, state, or other
+/// binding called `event` can share the listener scope.
 fn listener_parameters(takes_signal: bool) -> &'static str {
     if takes_signal {
-        "(event, __naosEventSignal)"
+        "(__naosEvent, __naosEventSignal)"
     } else {
-        "(event)"
+        "(__naosEvent)"
     }
 }
 

@@ -2274,34 +2274,46 @@ mod tests {
         let code = &result.code;
 
         assert_contains(code, "listen as __naosListen");
-        assert_contains(code, "this.#node1.addEventListener(\"click\", (event) => {");
-        assert_contains(code, "((event) => event.preventDefault())(event);");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node2, \"click\", (event, __naosEventSignal) => {",
+            "this.#node1.addEventListener(\"click\", (__naosEvent) => {",
         );
-        assert_contains(code, "this.#node3.addEventListener(\"click\", (event) => {");
+        assert_contains(code, "((event) => event.preventDefault())(__naosEvent);");
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node2, \"click\", (__naosEvent, __naosEventSignal) => {",
+        );
+        assert_contains(
+            code,
+            "this.#node3.addEventListener(\"click\", (__naosEvent) => {",
+        );
         assert_contains(code, "}, { capture: true });");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node4, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node4, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "save(event, __naosEventSignal);");
+        assert_contains(code, "save(__naosEvent, __naosEventSignal);");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node5, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node5, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node6, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node6, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "this.#node7.addEventListener(\"click\", (event) => {");
+        assert_contains(
+            code,
+            "this.#node7.addEventListener(\"click\", (__naosEvent) => {",
+        );
         // A direct `eval` in a `function` body can read `arguments[1]`.
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node8, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node8, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "this.#node9.addEventListener(\"click\", (event) => {");
+        assert_contains(
+            code,
+            "this.#node9.addEventListener(\"click\", (__naosEvent) => {",
+        );
         // Row listeners stay disposable; only the wrapper arity changes.
         let row_listeners = code
             .lines()
@@ -2314,8 +2326,8 @@ mod tests {
             2,
             "both row listeners remain disposable"
         );
-        assert!(row_listeners[0].ends_with("\"click\", (event) => {"));
-        assert!(row_listeners[1].ends_with("\"click\", (event, __naosEventSignal) => {"));
+        assert!(row_listeners[0].ends_with("\"click\", (__naosEvent) => {"));
+        assert!(row_listeners[1].ends_with("\"click\", (__naosEvent, __naosEventSignal) => {"));
     }
 
     #[test]
@@ -2347,16 +2359,16 @@ mod tests {
         };
 
         assert!(!result.code.contains("listen as __naosListen"));
-        assert!(result.code.contains("\"keydown\", (event)"));
-        assert!(result.code.contains("\"pointerdown\", (event)"));
-        assert!(result.code.contains("\"pointermove\", (event)"));
-        assert!(result.code.contains("\"pointerover\", (event)"));
-        assert!(result.code.contains("\"pointerleave\", (event)"));
-        assert!(result.code.contains("\"pointercancel\", (event)"));
-        assert!(result.code.contains("\"contextmenu\", (event)"));
-        assert!(result.code.contains("\"beforeinput\", (event)"));
-        assert!(!result.code.contains("\"key-down\", (event)"));
-        assert!(!result.code.contains("\"pointer-down\", (event)"));
+        assert!(result.code.contains("\"keydown\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerdown\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointermove\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerover\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerleave\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointercancel\", (__naosEvent)"));
+        assert!(result.code.contains("\"contextmenu\", (__naosEvent)"));
+        assert!(result.code.contains("\"beforeinput\", (__naosEvent)"));
+        assert!(!result.code.contains("\"key-down\", (__naosEvent)"));
+        assert!(!result.code.contains("\"pointer-down\", (__naosEvent)"));
     }
 
     #[test]
@@ -2385,12 +2397,12 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("((event) => event.preventDefault())(event")
+                .contains("((event) => event.preventDefault())(__naosEvent")
         );
         assert!(
             result
                 .code
-                .contains("handleInput(event, __naosEventSignal);")
+                .contains("handleInput(__naosEvent, __naosEventSignal);")
         );
         assert!(
             result
@@ -2483,7 +2495,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("this.#node0.addEventListener(\"click\", (event) => {")
+                .contains("this.#node0.addEventListener(\"click\", (__naosEvent) => {")
         );
         assert!(!result.code.contains("on(\"click\""));
         assert!(result.code.contains(
@@ -3014,7 +3026,7 @@ mod tests {
         assert_not_contains(&result.code, "listen as __naosListen");
         assert_contains(
             &result.code,
-            "this.#node1.addEventListener(\"click\", (event) => {",
+            "this.#node1.addEventListener(\"click\", (__naosEvent) => {",
         );
         assert_contains(&result.code, "runEffect as __naosRunEffect");
         assert_contains(
@@ -3219,7 +3231,7 @@ mod tests {
                 .contains("document.createElement(\"x-counter\")")
         );
         assert!(result.code.contains("initial-count"));
-        assert!(result.code.contains("\"value-change\", (event) => {"));
+        assert!(result.code.contains("\"value-change\", (__naosEvent) => {"));
     }
 
     #[test]
@@ -4759,23 +4771,27 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "handlers.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
-        assert!(!code.contains("busy() ? cancel : save(event"));
-        assert!(code.contains("(onPick || save)(event, __naosEventSignal);"));
-        assert!(code.contains("(async function () { await Promise.resolve(); })(event);"));
-        assert!(code.contains("(save as EventListener)(event, __naosEventSignal);"));
-        assert!(code.contains("  save(event, __naosEventSignal);"));
-        assert!(code.contains("  actions.save(event, __naosEventSignal);"));
-        assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
+        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
+        assert!(code.contains("(onPick || save)(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("(async function () { await Promise.resolve(); })(__naosEvent);"));
+        assert!(code.contains("(save as EventListener)(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  save(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions.save(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions?.save(__naosEvent, __naosEventSignal);"));
         // Optional chains keep their short-circuit instead of throwing when
         // `actions` is absent.
-        assert!(code.contains("  actions?.[\"save\"](event, __naosEventSignal);"));
-        assert!(code.contains("  actions[\"save\"](event, __naosEventSignal);"));
+        assert!(code.contains("  actions?.[\"save\"](__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions[\"save\"](__naosEvent, __naosEventSignal);"));
         // A chain on a function literal must not start the statement with
         // `function`, so the whole call is parenthesized.
-        assert!(code.contains("  (function () { save(); }.bind(null)(event, __naosEventSignal));"));
+        assert!(
+            code.contains(
+                "  (function () { save(); }.bind(null)(__naosEvent, __naosEventSignal));"
+            )
+        );
         // A `<T>` instantiation keeps the optional chain's short-circuit.
-        assert!(code.contains("  actions?.save<string>(event, __naosEventSignal);"));
+        assert!(code.contains("  actions?.save<string>(__naosEvent, __naosEventSignal);"));
     }
 
     #[test]
@@ -4806,9 +4822,11 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "rows.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
-        assert!(code.contains("(function () { save(); }.bind(null)(event, __naosEventSignal));"));
-        assert!(!code.contains("busy() ? cancel : save(event"));
+        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(
+            code.contains("(function () { save(); }.bind(null)(__naosEvent, __naosEventSignal));")
+        );
+        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
     }
 
     #[test]
