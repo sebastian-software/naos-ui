@@ -179,6 +179,26 @@ describe("renderNaosElementDeclaration", () => {
     expect(HTML_ELEMENT_MEMBER_PRIMITIVES).toEqual(members)
   }, 60_000)
 
+  it("matches the compiler's own HTMLElement member table", async () => {
+    const { readFile } = await import("node:fs/promises")
+    const rust = await readFile(
+      new URL("../../../crates/naos-core/src/dom_members.rs", import.meta.url),
+      "utf8",
+    )
+    const flags: Record<string, string> = { BOOLEAN: "boolean", NUMBER: "number", STRING: "string" }
+    const rustMembers = Object.fromEntries(
+      [...rust.matchAll(/^ {4}\("([^"]+)", ([A-Z |]+)\),$/gm)].map(([, name, kinds]) => [
+        name,
+        (kinds ?? "")
+          .split(" | ")
+          .flatMap((kind) => flags[kind] ?? [])
+          .join(" "),
+      ]),
+    )
+
+    expect(rustMembers).toEqual(HTML_ELEMENT_MEMBER_PRIMITIVES)
+  })
+
   it("exports the class by name when the export name matches it", () => {
     const declaration = renderNaosElementDeclaration({
       className: "AcmeSameElement",

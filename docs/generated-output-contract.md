@@ -23,6 +23,10 @@ The following generated behavior is user-facing for v0.1:
   round-trips through the property without stringification;
 - a prop whose annotation and default literal disagree fails compilation
   with `NAOS_PROP_TYPE_MISMATCH`;
+- a prop named like an `HTMLElement` member whose DOM type doesn't accept the
+  prop's type (a number `id`, a string `style`, a method name) fails
+  compilation with `NAOS_PROP_NAME_CONFLICT`, so the element stays a valid
+  `HTMLElement`;
 - generated elements render into open Shadow DOM by default;
 - `styles` entries become one shared constructable stylesheet adopted by
   every client-mounted instance, with inline `<style>` text as the

@@ -179,8 +179,8 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
       lines.push(`  ${prop.propName}: ${type};`)
     } else {
       // The runtime value doesn't fit HTMLElement's member of the same name.
-      // `never` keeps the class an HTMLElement and makes typed access fail
-      // instead of promising the DOM type.
+      // The compiler rejects such props (NAOS_PROP_NAME_CONFLICT); this only
+      // guards hand-built input. `never` keeps the class an HTMLElement.
       lines.push(
         `  /** Conflicts with HTMLElement's \`${prop.propName}\`; the runtime value is ${type}. */`,
         `  ${prop.propName}: never;`,

@@ -482,6 +482,51 @@ export function Themed() {
       expect(await readFile(outfile, "utf8")).toContain("--from-virtual-abs: 1")
     })
 
+    it("leaves existing files in an esbuild plugin namespace to that plugin", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-owned-file-"))
+      const root = outDir
+      await writeFiles(root, {
+        "package.json": '{"name":"themed-app","version":"1.0.0"}\n',
+        "src/styles/theme.css": ":host { --from-disk: 1; }\n",
+        "src/themed.wc.tsx": themedComponent("colors/theme.css?inline"),
+      })
+      const outfile = join(root, "out.js")
+      let ownerLoads = 0
+
+      await esbuildBuild({
+        bundle: true,
+        entryPoints: [join(root, "src", "themed.wc.tsx")],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        outfile,
+        plugins: [
+          naosPlugin.esbuild(),
+          {
+            name: "themed-colors",
+            setup(build) {
+              build.onResolve({ filter: /^colors\/theme\.css(\?inline)?$/ }, () => ({
+                namespace: "colors",
+                path: join(root, "src", "styles", "theme.css"),
+                suffix: "?inline",
+              }))
+              build.onLoad({ filter: /.*/, namespace: "colors" }, () => {
+                ownerLoads += 1
+                return {
+                  contents: `export default ${JSON.stringify(":host { --from-owner: 1; }")}`,
+                  loader: "js",
+                }
+              })
+            },
+          },
+        ],
+      })
+
+      const output = await readFile(outfile, "utf8")
+      expect(ownerLoads).toBe(1)
+      expect(output).toContain("--from-owner: 1")
+      expect(output).not.toContain("--from-disk")
+    })
+
     it("resolves through esbuild resolvers that only handle file importers", async () => {
       outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-file-ns-"))
       const root = outDir

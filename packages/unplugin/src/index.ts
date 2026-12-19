@@ -44,6 +44,19 @@ export type NaosUnpluginOptions = {
 }
 
 const INLINE_CSS_QUERY = ".css?inline"
+const PLUGIN_NAME = "naos:unplugin"
+
+/** The CSS file as a JS module exporting its text; `null` if there is no such file. */
+async function readInlineCssModule(path: string): Promise<string | null> {
+  try {
+    return `export default ${JSON.stringify(await readFile(path, "utf8"))};\n`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return null
+    }
+    throw error
+  }
+}
 
 export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefined> = (
   options = {},
@@ -72,7 +85,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   }
 
   return {
-    name: "naos:unplugin",
+    name: PLUGIN_NAME,
     enforce: "pre",
     async resolveId(id, importer) {
       if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
@@ -88,22 +101,36 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       const resolved = await resolveWithBundler(this, stripQuery(id), stripQuery(importer))
       return resolved === null ? null : `${resolved}${id.slice(stripQuery(id).length)}`
     },
+    esbuild: {
+      // unplugin's load hook runs for every esbuild namespace and doesn't see
+      // which one, so esbuild gets namespaced loaders instead: the ids this
+      // plugin resolved, and files esbuild resolved with an `?inline` suffix.
+      // Paths in any other plugin's namespace stay with that plugin.
+      setup(build) {
+        build.onLoad({ filter: /\.css\?inline$/, namespace: PLUGIN_NAME }, async (args) => {
+          const contents = await readInlineCssModule(stripQuery(args.path))
+          return contents === null ? undefined : { contents, loader: "js" }
+        })
+        build.onLoad({ filter: /\.css$/, namespace: "file" }, async (args) => {
+          if (args.suffix !== "?inline") return undefined
+          const contents = await readInlineCssModule(args.path)
+          return contents === null ? undefined : { contents, loader: "js" }
+        })
+      },
+    },
     async load(id) {
-      // Only real files: virtual ids (Rollup's `\0` prefix, esbuild paths in
-      // another plugin's namespace) belong to the plugin that made them.
-      if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY) || !isAbsolute(id)) {
+      // Only real files: virtual ids (Rollup's `\0` prefix) belong to the
+      // plugin that made them. esbuild loads through the hooks above.
+      if (
+        !handleInlineCss ||
+        meta.framework === "esbuild" ||
+        !id.endsWith(INLINE_CSS_QUERY) ||
+        !isAbsolute(id)
+      ) {
         return null
       }
-      const css = await readFile(stripQuery(id), "utf8").catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-          return null
-        }
-        throw error
-      })
-      if (css === null) {
-        return null
-      }
-      return { code: `export default ${JSON.stringify(css)};\n`, map: null }
+      const code = await readInlineCssModule(stripQuery(id))
+      return code === null ? null : { code, map: null }
     },
     // Filtering here rather than in transform() matters for esbuild, where a
     // transform-only plugin otherwise claims the load and keeps later loaders

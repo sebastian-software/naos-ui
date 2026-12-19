@@ -290,6 +290,13 @@ conversion. A default literal that contradicts the annotation (for example
 `count: number` defaulted to `"many"`) fails compilation with
 `NAOS_PROP_TYPE_MISMATCH`.
 
+Each prop becomes a property of the element, so a prop named like one of
+`HTMLElement`'s own members replaces that member. That only works when the
+member's DOM type accepts the prop's type: a string `title` or a boolean
+`hidden` is fine, but a number `id`, a string `style`, or any prop named like
+a method (`addEventListener`, `focus`) fails with `NAOS_PROP_NAME_CONFLICT`.
+Rename the prop (`itemId` instead of `id`).
+
 The compiler generates property getters/setters and observed attribute
 handling for the primitive kinds. String and number props synchronize as
 string attributes. Boolean props synchronize through attribute presence.
