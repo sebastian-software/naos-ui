@@ -192,21 +192,27 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
 })
 
-test("recovers when deeply nested input traps the compiler", async ({ page }) => {
+test("compiles deep nesting and recovers when input exhausts the stack", async ({ page }) => {
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
+  page.on("crash", () => errors.push("renderer crashed"))
   await page.goto("/playground/?example=counter")
   const preview = page.locator("#preview")
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
+  const nested = (depth: number) =>
+    `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`
 
-  const depth = 1000
-  await page
-    .locator(".cm-content")
-    .fill(
-      `export function Deep() {\n  return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)}\n}\n`,
-    )
+  // 1000 levels overflowed the old 1 MiB wasm shadow stack, which crashed
+  // the renderer on x64 Chromium instead of trapping.
+  await page.locator(".cm-content").fill(nested(1000))
   await page.getByRole("button", { name: "Run", exact: true }).click()
-  await expect(page.locator("#diagnostics")).toBeVisible()
+  await expect(preview.getByText("deepest")).toBeVisible()
+  await expect(page.locator("#diagnostics")).toBeHidden()
+
+  // Deeper input exhausts the native stack and becomes a diagnostic.
+  await page.locator(".cm-content").fill(nested(5000))
+  await page.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(page.locator("#diagnostics")).toContainText("NAOS_WASM_TRAP")
   await expect(page.locator("#status-chip")).toHaveText("Compiler ready")
 
   await page

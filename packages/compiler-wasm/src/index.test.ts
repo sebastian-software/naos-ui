@@ -100,11 +100,20 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(payload.diagnostics[0]?.code).toBe("NAOS_UNSUPPORTED_CONDITIONAL_JSX")
   })
 
-  it("keeps compiling after input that traps the WebAssembly instance", () => {
-    // Deep enough to overflow the wasm stack. Whether it traps or is rejected
-    // up front, the failure uses the diagnostics contract, and the next call
-    // still works instead of failing with "memory access out of bounds".
+  it("compiles nesting that overflowed the default 1 MiB wasm stack", () => {
     const depth = 1000
+    const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+    expect(
+      transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" }).tagName,
+    ).toBe("wasm-deep")
+  })
+
+  it("keeps compiling after input that traps the WebAssembly instance", () => {
+    // Deep enough to exhaust the host's native stack. Whether it traps or is
+    // rejected up front, the failure uses the diagnostics contract, and the
+    // next call still works instead of failing with "memory access out of
+    // bounds".
+    const depth = 20_000
     const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
     let thrown: unknown = null
     try {
@@ -114,6 +123,9 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     }
     expect(thrown).toBeInstanceOf(Error)
     expect((thrown as Error).message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
+    // The native stack must run out before the shadow stack in linear memory:
+    // on x64 Chromium a shadow-stack overflow crashes the renderer.
+    expect((thrown as Error).message).not.toContain("out of bounds")
 
     expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
       "wasm-counter",

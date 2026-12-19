@@ -23,15 +23,32 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
     )
     expect(compiler.transform(counterSource, "play1").ok).toBe(true)
 
-    // Deep enough to overflow the wasm stack (around 700 levels is enough).
-    const depth = 1000
+    // Deep enough to exhaust the host's native stack.
+    const depth = 20_000
     const deep = compiler.transform(
       `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
       "play2",
     )
     expect(deep.ok).toBe(false)
+    // A shadow-stack overflow would show up as "memory access out of bounds";
+    // on x64 Chromium that crashes the renderer instead of trapping.
+    expect(deep.ok ? "" : deep.message).toContain("Maximum call stack size exceeded")
 
     const after = compiler.transform(counterSource, "play3")
     expect(after).toMatchObject({ ok: true, tagName: "play3-counter" })
+  })
+
+  it("compiles nesting that overflowed the default 1 MiB wasm stack", async () => {
+    const compiler = await PlaygroundCompiler.fromResponse(
+      new Response(readFileSync(wasmModulePath), {
+        headers: { "content-type": "application/wasm" },
+      }),
+    )
+    const depth = 1000
+    const deep = compiler.transform(
+      `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
+      "play4",
+    )
+    expect(deep).toMatchObject({ ok: true, tagName: "play4-deep" })
   })
 })
