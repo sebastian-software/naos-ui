@@ -441,6 +441,35 @@ describe("live .value and .open on the remaining primitives (#301)", () => {
     expect(completes.details).toEqual([])
     component.unmount()
   })
+
+  it.each(["naos-menu", "naos-context-menu", "naos-tooltip", "naos-hover-card"])(
+    "%s stays closed when disabled, even after .open was written while disconnected",
+    async (tag) => {
+      const component = await mount(tag, { attrs: { disabled: "" } })
+      const element = component.element as HTMLElement & { open: boolean }
+      element.remove()
+      element.open = true
+      document.body.append(element)
+      await flush()
+      expect(element.open).toBe(false)
+      expect(component.queryPart("trigger")?.getAttribute("data-state")).toBe("closed")
+      component.unmount()
+    },
+  )
+
+  it("naos-pin-input filters a value written while disconnected", async () => {
+    const component = await mount("naos-pin-input")
+    const element = component.element as HTMLElement & { value: string }
+    element.remove()
+    element.value = "1a2345"
+    document.body.append(element)
+    await flush()
+    expect(element.value).toBe("1234")
+    element.value = "12"
+    await flush()
+    expect(element.value).toBe("12")
+    component.unmount()
+  })
 })
 
 describe("required blocks submit (#302)", () => {

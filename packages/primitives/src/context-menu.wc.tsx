@@ -54,6 +54,8 @@ export function NaosContextMenu({
         },
       }),
     )
+    // A disabled overlay stays closed, whatever `.open` asked for.
+    expanded.set(binding()!.setOpen(expanded()))
   })
   onDisconnected(() => {
     binding()?.destroy()

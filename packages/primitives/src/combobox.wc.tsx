@@ -61,6 +61,9 @@ export function NaosCombobox({
   const inputChanged = event<{ inputValue: string }>("naos-input")
   const opened = event<{ open: boolean }>("naos-open-change")
   const loadMore = event<{ loadedCount: number; query: string }>("naos-load-more")
+  // Set while `.value` is written, so the write reports no event, as on a
+  // native control. Form reset and user input still do.
+  const scripted = state(false)
   const form = formControl({
     value: () => (freeText ? selected() : selected() || null),
     reset: () => {
@@ -75,8 +78,7 @@ export function NaosCombobox({
 
   onConnected(() => {
     // `.value` follows the input and applies later writes (#301). Committing
-    // the value first keeps the write from reporting a naos-change, as on a
-    // native control.
+    // the value first keeps the write from reporting a naos-change.
     installLiveProperty(host().element, "value", {
       get: () => selected(),
       set(next) {
@@ -84,7 +86,12 @@ export function NaosCombobox({
         committed.set(nextValue)
         if (nextValue !== selected()) {
           selected.set(nextValue)
-          binding()?.reset(nextValue ? [nextValue] : [])
+          scripted.set(true)
+          try {
+            binding()?.reset(nextValue ? [nextValue] : [])
+          } finally {
+            scripted.set(false)
+          }
         }
         // Update the submitted value and validity now, like a native control.
         host().flushSync()
@@ -115,7 +122,7 @@ export function NaosCombobox({
         },
         onOpen(next) {
           open.set(next)
-          opened.emit({ open: next })
+          if (!scripted()) opened.emit({ open: next })
         },
         onDraft(next) {
           selected.set(next)
@@ -130,7 +137,7 @@ export function NaosCombobox({
           }
         },
         onInput(next) {
-          inputChanged.emit({ inputValue: next })
+          if (!scripted()) inputChanged.emit({ inputValue: next })
         },
         onLoadMore(detail) {
           loadMore.emit(detail)

@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test"
 
 type Live = HTMLElement & { open: boolean; value: unknown }
 
-/** Mounts `html` in a fixed form and records every naos-change and naos-open-change. */
+/** Mounts `html` in a fixed form and records the events a script write must not fire. */
 async function mountForm(page: Page, html: string) {
   await page.goto("/")
   await page.emulateMedia({ reducedMotion: "reduce" })
@@ -13,7 +13,7 @@ async function mountForm(page: Page, html: string) {
     form.innerHTML = markup
     const log: string[] = []
     ;(window as unknown as { liveLog: string[] }).liveLog = log
-    for (const type of ["naos-change", "naos-open-change", "naos-complete"]) {
+    for (const type of ["naos-change", "naos-input", "naos-open-change", "naos-complete"]) {
       form.addEventListener(type, (event) => {
         log.push(
           `${(event.target as Element).id}:${type}:${JSON.stringify((event as CustomEvent).detail)}`,
@@ -71,11 +71,17 @@ test("combobox .value follows the picked option and applies later writes (#301)"
   expect(await read(page, "fruit", "value")).toBe("b")
   expect(await log()).toContain('fruit:naos-change:{"value":"b"}')
 
+  // Written while the list is open: it closes, and nothing is reported.
+  await combobox.locator("[part~='trigger']").click()
+  await expect(combobox.locator("[part~='content']")).toBeVisible()
+  await log()
   await write(page, "fruit", "value", "c")
   expect(await read(page, "fruit", "value")).toBe("c")
   expect(await formValue("fruit")).toBe("c")
   await expect(input).toHaveValue("Cherry")
-  // Like a native control, a script write doesn't report a change.
+  await expect(combobox.locator("[part~='content']")).toBeHidden()
+  // Like a native control, a script write doesn't report a change, an input
+  // or the list closing.
   expect(await log()).toEqual([])
   // The attribute still holds the reset value.
   await expect(combobox).toHaveAttribute("value", "a")
@@ -196,4 +202,81 @@ test("menu applies an .open veto from its own open-change listener (#301)", asyn
   await expect(overlay.locator("[part~='content']")).toBeHidden()
   expect(await read(page, "overlay", "open")).toBe(false)
   await expect(overlay.locator("[part~='trigger']")).toHaveAttribute("aria-expanded", "false")
+})
+
+test("combobox and pin input apply a .value write from their own change listener (#301)", async ({
+  page,
+}) => {
+  const { form, formValue } = await mountForm(
+    page,
+    `<naos-combobox id="fruit" name="fruit" value="a" label="Fruit">
+      <naos-combobox-item value="a" label="Apple"></naos-combobox-item>
+      <naos-combobox-item value="b" label="Banana"></naos-combobox-item>
+      <naos-combobox-item value="c" label="Cherry"></naos-combobox-item>
+    </naos-combobox>
+    <naos-pin-input id="pin" name="pin" value="12" label="Code"></naos-pin-input>`,
+  )
+  await page.evaluate(() => {
+    const fruit = document.getElementById("fruit") as Live
+    fruit.addEventListener("naos-change", (event) => {
+      if ((event as CustomEvent<{ value: string }>).detail.value === "b") fruit.value = "c"
+    })
+    const pin = document.getElementById("pin") as Live
+    pin.addEventListener("naos-change", (event) => {
+      const { value } = (event as CustomEvent<{ value: string }>).detail
+      if (value === "123") pin.value = "12"
+      if (value === "125") pin.value = "99"
+    })
+  })
+  const combobox = form.locator("#fruit")
+  await combobox.locator("[part~='trigger']").click()
+  await combobox.locator("naos-combobox-item[value='b']").click()
+  expect(await read(page, "fruit", "value")).toBe("c")
+  expect(await formValue("fruit")).toBe("c")
+  await expect(combobox.locator("[part~='input']")).toHaveValue("Cherry")
+
+  const inputs = form.locator("#pin [part~='input']")
+  // A veto: the typed digit doesn't stick.
+  await inputs.nth(2).fill("3")
+  await expect.poll(() => read(page, "pin", "value")).toBe("12")
+  await expect(inputs.nth(2)).toHaveValue("")
+  expect(await formValue("pin")).toBe("12")
+  // A rewrite: the listener's value wins, and the controller agrees with it.
+  await inputs.nth(2).fill("5")
+  await expect.poll(() => read(page, "pin", "value")).toBe("99")
+  await expect(inputs.nth(0)).toHaveValue("9")
+  await expect(inputs.nth(2)).toHaveValue("")
+  await write(page, "pin", "value", "125")
+  expect(await read(page, "pin", "value")).toBe("125")
+})
+
+test("disabled controls keep their value when they refuse a write (#301)", async ({ page }) => {
+  const { form, formValue, log } = await mountForm(
+    page,
+    `<naos-slider id="volume" name="volume" value="50" disabled label="Volume"></naos-slider>
+    <naos-date-picker id="day" name="day" value="2026-06-18" disabled label="Day"></naos-date-picker>
+    <naos-date-picker id="fixed" name="fixed" value="2026-06-18" read-only label="Fixed"></naos-date-picker>
+    <naos-number-input id="count" name="count" value="2" label="Count"></naos-number-input>`,
+  )
+  // Reconnecting a locked control used to leave it out of step with its state.
+  await page.evaluate(async () => {
+    const form = document.getElementById("live-form")!
+    const nodes = [...form.children]
+    for (const node of nodes) node.remove()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    form.append(...nodes)
+  })
+  await write(page, "volume", "value", 20)
+  await write(page, "day", "value", "2026-03-14")
+  expect(await read(page, "volume", "value")).toBe(50)
+  expect(await read(page, "day", "value")).toBe("2026-06-18")
+  // Read-only only stops the user, like a native input.
+  await write(page, "fixed", "value", "2026-03-14")
+  expect(await formValue("fixed")).toBe("2026-03-14")
+
+  // Whitespace clears a number input, as on a native one.
+  await write(page, "count", "value", "  ")
+  expect(await read(page, "count", "value")).toBe("")
+  await expect(form.locator("#count [part~='input']")).toHaveValue("")
+  expect(await log()).toEqual([])
 })

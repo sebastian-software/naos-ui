@@ -522,7 +522,8 @@ export function bindOptions({
       selected = [next]
       onValue(selected)
     }
-    writeInput(nextLabel)
+    // A naos-change listener may have written another value; show its label.
+    writeInput(selected[0] === next ? nextLabel : selectedLabel())
     onLabel?.(selectedLabel())
     if (kind === "listbox") navigation.api.highlight(next)
     setOpen(false, true)

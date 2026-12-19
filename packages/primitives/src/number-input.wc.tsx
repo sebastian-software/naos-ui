@@ -48,7 +48,8 @@ export function NaosNumberInput({
     installLiveProperty(host().element, "value", {
       get: () => current(),
       set(next) {
-        const parsed = next == null || next === "" ? null : Number(next)
+        const text = next == null ? "" : String(next).trim()
+        const parsed = text === "" ? null : Number(text)
         const control = host().root.querySelector("ui-number-input")
         // The control clamps and snaps the value without reporting it, like a
         // native control's script write.

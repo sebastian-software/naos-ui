@@ -60,9 +60,11 @@ export function NaosSlider({
         if (!control || !Number.isFinite(value)) return
         // The control clamps and snaps the value without reporting it, like a
         // native control's script write.
+        const before = control.value
         control.value = value
         const kept = control.value
-        current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
+        // A disabled control refuses the write; keep the current value then.
+        if (kept !== before) current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
         host().flushSync()
       },
     })

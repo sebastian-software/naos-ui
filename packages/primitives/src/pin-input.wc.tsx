@@ -51,6 +51,9 @@ export function NaosPinInput({
   // Set while `.value` is written, so a script write reports no change event,
   // as on a native control. Form reset and user input still do.
   const scripted = state(false)
+  // Set while a naos-change is reported. The controller stores the typed code
+  // after reporting it, so a listener's `.value` write is applied once it has.
+  const reporting = state(false)
   const form = formControl({
     value: () => current(),
     reset: () => {
@@ -70,30 +73,42 @@ export function NaosPinInput({
         pattern: pinPattern(type),
         onValueChange(next) {
           current.set(next)
-          if (!scripted()) changed.emit({ complete: next.length >= count, value: next })
+          if (scripted()) return
+          reporting.set(true)
+          try {
+            changed.emit({ complete: next.length >= count, value: next })
+          } finally {
+            reporting.set(false)
+          }
         },
         onValueCommit(next) {
           if (!scripted()) completed.emit({ value: next })
         },
       }),
     )
+    // The controller drops characters the pattern or length doesn't allow,
+    // also from a value written while disconnected.
+    current.set(controller()!.api.getValue())
     // `.value` follows the typed code and applies later writes (#301).
     installLiveProperty(host().element, "value", {
       get: () => current(),
       set(next) {
         const value = next == null ? "" : String(next)
-        const control = controller()
-        if (!control) current.set(value)
-        else {
-          scripted.set(true)
-          try {
-            // The controller drops characters the pattern or length doesn't allow.
-            control.api.setValue(value)
-          } finally {
-            scripted.set(false)
+        const apply = () => {
+          const control = controller()
+          if (!control) current.set(value)
+          else {
+            scripted.set(true)
+            try {
+              control.api.setValue(value)
+            } finally {
+              scripted.set(false)
+            }
           }
+          host().flushSync()
         }
-        host().flushSync()
+        if (reporting()) queueMicrotask(apply)
+        else apply()
       },
     })
   })
