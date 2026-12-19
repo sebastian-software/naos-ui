@@ -8,21 +8,25 @@ import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
 import { runWithRetry } from "./retry.js"
 
+/** Half-open row range: `start` inclusive, `end` exclusive. */
 export type NaosPagedWindowRange = {
   readonly start: number
   readonly end: number
 }
 
+/** A loaded row, or a placeholder for a row whose page isn't loaded yet. */
 export type NaosPagedWindowRow<Item> =
   | { readonly kind: "item"; readonly index: number; readonly item: Item }
   | { readonly kind: "placeholder"; readonly index: number }
 
+/** One page returned by a paged-window fetcher. */
 export type NaosPagedWindowPageResult<Item> = {
   readonly items: readonly Item[]
   /** Optional updated total row count returned by the backend. */
   readonly totalCount?: number
 }
 
+/** Second argument of a paged-window fetcher. */
 export type NaosPagedWindowFetchContext = {
   readonly pageIndex: number
   readonly offset: number
@@ -30,11 +34,13 @@ export type NaosPagedWindowFetchContext = {
   readonly signal: AbortSignal
 }
 
+/** Loads one offset page for a key. */
 export type NaosPagedWindowFetcher<Item, Key extends NaosEnabledResourceKey> = (
   key: Key,
   context: NaosPagedWindowFetchContext,
 ) => NaosPagedWindowPageResult<Item> | Promise<NaosPagedWindowPageResult<Item>>
 
+/** Options for {@link pagedWindowResource}. */
 export type NaosPagedWindowResourceOptions = {
   /**
    * Known total item count on the server (non-negative integer). Pass `0` when
@@ -64,6 +70,7 @@ export type NaosPagedWindowResourceOptions = {
   readonly initialRange?: NaosPagedWindowRange
 }
 
+/** Snapshot of a paged window. `rowAt()` and `slice()` return rows or placeholders. */
 export type NaosPagedWindowState<Item, Error = unknown> = {
   readonly status: "pending" | "success" | "error"
   readonly totalCount: number
@@ -79,6 +86,7 @@ export type NaosPagedWindowState<Item, Error = unknown> = {
   slice(start: number, end: number): readonly NaosPagedWindowRow<Item>[]
 }
 
+/** Handle returned by {@link pagedWindowResource}. */
 export type NaosPagedWindowResource<Item, Error = unknown> = {
   readonly key: string | undefined
   snapshot(): NaosPagedWindowState<Item, Error>
@@ -155,7 +163,7 @@ function disabledPagedWindowResource<Item, Error = unknown>(
 /**
  * Creates a sparse offset-paged window resource for server-backed tables and
  * grids with a known `totalCount`. Consumes `{ start, end }` from
- * `<For virtual={{ onRangeChange }}>` or `<naos-data-grid>`, aborts skipped
+ * `<For virtual={{ onRangeChange }}>`, aborts skipped
  * in-flight page fetches during rapid scrollbar flings, bounds memory with an
  * LRU page cache, and exposes zero-allocation `rowAt(index)` / `slice()` views.
  */

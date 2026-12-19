@@ -1,42 +1,123 @@
 # API Reference
 
-This page summarizes the public v0.1 package surface. Rust crates are internal
-for v0.1 and are not published to crates.io.
+This page summarizes the public package surface on `main`. Rust crates are
+internal and are not published to crates.io.
+
+The Stability column uses the tiers from the [package reference](../sites/docs/app/routes/reference/packages.mdx#stability-tiers):
+**Preview** exports have a settled shape, **Experimental** exports may change
+in any release, and **Internal** exports are reachable from an entry point
+for tests or tooling but carry no compatibility promise. Every value export
+of a package entry is listed here; `scripts/docs-accuracy.test.mjs` fails when
+one is missing. Hover help and the generated [core API pages](https://naos-ui.dev/core-api/)
+come from the TSDoc on each export.
 
 ## Packages
 
-| Package                | Public role                                                                |
-| ---------------------- | -------------------------------------------------------------------------- |
-| `@naos-ui/core`        | Authoring primitives and JSX runtime types.                                |
-| `@naos-ui/data`        | Optional fetch and subscription resources for Custom Element data loading. |
-| `@naos-ui/data-convex` | Optional Convex adapter for `@naos-ui/data` resources.                     |
-| `@naos-ui/motion`      | Framework-free motion kernels used by generated output and primitives.     |
-| `@naos-ui/virtual`     | List virtualization engine used by `<For virtual>` and data-backed primitives. |
-| `@naos-ui/actions`     | Action and form-action primitives with form pending status.               |
-| `@naos-ui/primitives`  | Experimental primitive Custom Elements.                                    |
-| `@naos-ui/testing`     | Mount, flush, and inspect helpers for component tests.                     |
-| `@naos-ui/runtime`     | Shared kernel for generated output (see [Runtime boundary](runtime-boundary.md)). |
-| `@naos-ui/router`      | Optional platform router for Custom Element app shells.                    |
-| `@naos-ui/compiler`    | Node wrapper around the native compiler.                                   |
-| `@naos-ui/compiler-*`  | Platform-specific optional native compiler bindings.                       |
-| `@naos-ui/compiler-wasm` | WebAssembly compiler fallback for platforms without a native package.    |
-| `@naos-ui/vite`        | Vite transform and build manifest plugin.                                  |
-| `@naos-ui/unplugin`    | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack. |
-| `@naos-ui/cli`         | `naos compile`, `naos prerender`, and `naos info`.                         |
-| `create-naos`          | Starter project scaffolder (`npm create naos@latest`).                     |
+| Package                  | Stability    | Public role                                                                        |
+| ------------------------ | ------------ | ---------------------------------------------------------------------------------- |
+| `@naos-ui/core`          | Preview      | Authoring primitives and JSX runtime types.                                        |
+| `@naos-ui/runtime`       | Preview      | Shared kernel for generated output (see [Runtime boundary](runtime-boundary.md)).  |
+| `@naos-ui/router`        | Preview      | Optional platform router for Custom Element app shells.                            |
+| `@naos-ui/actions`       | Preview      | Action and form-action primitives with form pending status.                        |
+| `@naos-ui/data`          | Experimental | Optional fetch, paging and subscription resources for Custom Element data loading. |
+| `@naos-ui/data-convex`   | Experimental | Optional Convex adapter for `@naos-ui/data` resources.                             |
+| `@naos-ui/motion`        | Experimental | Framework-free motion kernels used by generated output and primitives.             |
+| `@naos-ui/virtual`       | Experimental | List virtualization engine used by `<For virtual>` and data-backed primitives.     |
+| `@naos-ui/primitives`    | Experimental | Primitive Custom Elements.                                                         |
+| `@naos-ui/testing`       | Experimental | Mount, flush, and inspect helpers for component tests.                             |
+| `@naos-ui/compiler`      | Preview      | Node wrapper around the native compiler.                                           |
+| `@naos-ui/compiler-*`    | Preview      | Platform-specific optional native compiler bindings.                               |
+| `@naos-ui/compiler-wasm` | Experimental | WebAssembly compiler fallback for platforms without a native package.              |
+| `@naos-ui/vite`          | Preview      | Vite transform and build manifest plugin.                                          |
+| `@naos-ui/unplugin`      | Experimental | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack.         |
+| `@naos-ui/cli`           | Preview      | `naos compile`, `naos prerender`, and `naos info`.                                 |
+| `create-naos`            | Experimental | Starter project scaffolder (`npm create naos@latest`).                             |
+
+## `@naos-ui/core`
+
+| Export                          | Stability    | Purpose                                                                                                                                       |
+| ------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `state(initialValue)`           | Preview      | Writable local component state.                                                                                                               |
+| `computed(() => value)`         | Preview      | Read-only derived value.                                                                                                                      |
+| `effect(() => cleanup?)`        | Preview      | Lifecycle-aware side effect with optional cleanup. Call it synchronously in the component body.                                               |
+| `onConnected(callback)`         | Preview      | Run a callback each time the host connects.                                                                                                   |
+| `onDisconnected(callback)`      | Preview      | Run a callback each time the host disconnects.                                                                                                |
+| `inspect(...values)`            | Experimental | Dev-only reactive tracing: logs the values on mount and whenever one of their sources changes; skipped when `import.meta.env.DEV` is `false`. |
+| `event<Detail>(name, options?)` | Preview      | Typed `CustomEvent` dispatcher. Events bubble and are composed; `options` isn't applied yet.                                                  |
+| `on(handler, options?)`         | Preview      | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
+| `host()`                        | Preview      | Current element, root, props, lifecycle signal, and update/task handle (`HostHandle`, below).                                                 |
+| `clx(...inputs)`                | Preview      | Join class names from strings, numbers, arrays and `{ name: active }` objects. Components use the runtime's copy.                             |
+| `formControl(options)`          | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
+| `formControlKey`                | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
+| `Show`                          | Preview      | Explicit conditional control-flow primitive.                                                                                                  |
+| `Switch`                        | Preview      | First-match-wins multi-way control-flow primitive.                                                                                            |
+| `Match`                         | Preview      | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
+| `For`                           | Preview      | Item-keyed list control-flow primitive with `motion="flip"` and `virtual` windowing.                                                          |
+| `Index`                         | Preview      | Position-keyed list control-flow primitive with item accessors.                                                                               |
+| `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`.               |
+| `VirtualRange`                  | Experimental | `{ start, end, count }` window passed to `onRangeChange`.                                                                                     |
+| `ComponentOptions`              | Preview      | Component styles, explicit registration and shadow focus delegation.                                                                          |
+| `ElementRef`                    | Preview      | JSX `ref` variable or callback type for direct element access.                                                                                |
+
+Authoring primitives are compile-time APIs. They throw if a `.wc.tsx` module is
+executed without the compiler transform. `clx` is the exception: it is a plain
+function that also works outside components.
+
+`HostHandle`, the value `host()` returns, has these members:
+
+| Member            | Purpose                                                                                                                            |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `id`              | Stable instance id from the host `id` attribute or its root-local order.                                                           |
+| `element`         | The generated custom element instance.                                                                                             |
+| `root`            | The render root: the shadow root, or the host element without shadow DOM.                                                          |
+| `props`           | Current generated prop values.                                                                                                     |
+| `signal`          | `AbortSignal` aborted when the host disconnects. Each connection gets a fresh one.                                                 |
+| `update()`        | Requests a batched update and resolves to an `AbortSignal` for work tied to that pass; it aborts on the next update or disconnect. |
+| `queueTask(task)` | Runs a task after the next generated update pass.                                                                                  |
+| `flushSync()`     | Runs pending generated updates now.                                                                                                |
+
+Generated `state.set()` and `state.update()` calls are batched into a microtask.
+Use `host().flushSync()` when a handler must observe the updated DOM
+immediately after changing state.
+
+## `@naos-ui/runtime`
+
+| Export                                    | Stability | Purpose                                                                                          |
+| ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
+| `createNaosEvent(name, detail, options?)` | Preview   | Create a `CustomEvent` with Naos defaults: bubbling, composed, not cancelable.                   |
+| `scheduleNaosUpdate(callback)`            | Preview   | Queue a callback on the microtask channel generated components use for batched updates.          |
+| `configureTemplateHtmlPolicy(policy)`     | Preview   | Install the Trusted Types policy that template-backend components use to create their templates. |
+| `verifyTemplateHtml(html)`                | Preview   | `createHTML` callback for that policy: accepts only the HTML Naos is initializing right now.     |
+
+Generated components import the execution kernel from
+`@naos-ui/runtime/internal`. That subpath is a compiler-facing contract, not
+an authoring API; see the [runtime boundary](runtime-boundary.md).
+
+```ts
+import { configureTemplateHtmlPolicy, verifyTemplateHtml } from "@naos-ui/runtime"
+
+configureTemplateHtmlPolicy(
+  trustedTypes.createPolicy("app-naos", { createHTML: verifyTemplateHtml }),
+)
+```
 
 ## `@naos-ui/motion`
 
-| Export                                    | Stability    | Purpose                                                                                                                                                                                                                                |
-| ----------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spring(presetOrOptions)`                 | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
-| `springEasing(presetOrOptions)`           | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
-| `springMotionToken(options)`              | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
-| `springMotionTokenClassName(options)`     | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
-| `springMotionTokenCss(options)`           | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
-| `flipMovedElements(firstRects, options?)` | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
-| `autoLayout(container, options?)`         | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
-| `waitForAnimations(element, options?)`    | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
+| Export                                         | Stability    | Purpose                                                                                                                                                                                                                                |
+| ---------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring(presetOrOptions?)`                     | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
+| `springEasing(presetOrOptions?)`               | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
+| `springMotionToken(presetOrOptions?)`          | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
+| `springMotionTokenClassName(presetOrOptions?)` | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
+| `springMotionTokenCss(presetOrOptions?)`       | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
+| `flipMovedElements(firstRects, options?)`      | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
+| `autoLayout(container, options?)`              | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
+| `waitForAnimations(element, options?)`         | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
+| `prefersReducedMotion(query?)`                 | Experimental | Whether the user asks for reduced motion (`false` where `matchMedia` is missing).                                                                                                                                                      |
+| `motionTokens`                                 | Experimental | The built-in spring presets (`gentle`, `smooth`, `snappy`) that the spring helpers accept by name.                                                                                                                                     |
+
+The spring helpers default to the `"smooth"` preset; the token helpers
+also take `{ kind, preset, options }`.
 
 Motion token classes are intended for compiler or package-build CSS output. For
 example, primitives can share `--naos-presence-motion-*` variables through a
@@ -60,49 +141,25 @@ const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
 // later: dispose()
 ```
 
-## `@naos-ui/core`
-
-| Export                   | Stability    | Purpose                                                                                                                                       |
-| ------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `state(initialValue)`    | Public       | Writable local component state.                                                                                                               |
-| `computed(() => value)`  | Public       | Read-only derived value.                                                                                                                      |
-| `effect(() => cleanup?)` | Public       | Lifecycle-aware side effect with optional cleanup.                                                                                            |
-| `inspect(...values)`     | Experimental | Dev-only reactive tracing: logs the values on mount and whenever one of their sources changes; skipped when `import.meta.env.DEV` is `false`. |
-| `event<Detail>(name)`    | Public       | Typed `CustomEvent` dispatcher.                                                                                                               |
-| `on(handler, options?)`  | Public       | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
-| `host()`                 | Public       | Current element, root, props, lifecycle signals, and update/task handle.                                                                      |
-| `formControl()`         | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
-| `formControlKey`        | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
-| `Show`                   | Public       | Explicit conditional control-flow primitive.                                                                                                  |
-| `Switch`                 | Public       | First-match-wins multi-way control-flow primitive.                                                                                            |
-| `Match`                  | Public       | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
-| `For`                    | Public       | Item-keyed list control-flow primitive.                                                                                                       |
-| `Index`                  | Public       | Position-keyed list control-flow primitive with item accessors.                                                                               |
-| `ComponentOptions`       | Public       | Component styles, explicit registration and shadow focus delegation.                                                                          |
-| `ElementRef`             | Public       | JSX `ref` variable or callback type for direct element access.                                                                                |
-
-Authoring primitives are compile-time APIs. They throw if a `.wc.tsx` module is
-executed without the compiler transform.
-
-Generated `state.set()` and `state.update()` calls are batched into a microtask.
-Use `host().flushSync()` when a handler must observe the updated DOM
-immediately after changing state. `host().update()` requests a batched update
-and resolves to an `AbortSignal` for work tied to that update pass.
-
 ## `@naos-ui/data`
 
-| Export                                            | Stability    | Purpose                                                                      |
-| ------------------------------------------------- | ------------ | ---------------------------------------------------------------------------- |
-| `fetchResource(key, fetcher, options?)`           | Experimental | Create an abortable, cached, stale-while-revalidate resource from a fetcher. |
-| `subscriptionResource(key, subscriber, options?)` | Experimental | Create a ref-counted resource from a push subscription source.               |
-| `NaosResourceCache`                               | Experimental | Scope resource cache, in-flight fetches, and active subscriptions.           |
-| `defaultNaosResourceCache`                        | Experimental | Shared default cache for simple apps.                                        |
-| `normalizeResourceKey(key)`                       | Experimental | Convert string, tuple, or object keys into stable cache keys.                |
+| Export                                            | Stability    | Purpose                                                                                                       |
+| ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------- |
+| `fetchResource(key, fetcher, options?)`           | Experimental | Create an abortable, cached, stale-while-revalidate resource from a fetcher, with `refetch()` and `mutate()`. |
+| `paginatedResource(key, fetcher, options?)`       | Experimental | Cursor-based bidirectional paging with `loadMore()`, `loadPrevious()` and `refetch()`.                        |
+| `pagedWindowResource(key, fetcher, options)`      | Experimental | Sparse offset paging for a known `totalCount`: fetches the pages of the visible `setRange()` window.          |
+| `subscriptionResource(key, subscriber, options?)` | Experimental | Create a ref-counted resource from a push subscription source.                                                |
+| `bindResource(resource, onChange)`                | Experimental | Deliver a resource's snapshots to a callback and return the cleanup; use it inside `effect()`.                |
+| `NaosResourceCache`                               | Experimental | Scope resource cache, in-flight fetches, and active subscriptions; `dehydrate()`/`hydrate()` for snapshots.   |
+| `defaultNaosResourceCache`                        | Experimental | Shared default cache for simple apps. Resources refuse it while `renderApp()` runs.                           |
+| `normalizeResourceKey(key)`                       | Experimental | Convert string, tuple, or object keys into stable cache keys.                                                 |
 
 `null`, `undefined`, and `false` keys disable a resource. Fetchers receive an
 `AbortSignal`; equivalent in-flight keys are deduped; cached data is retained as
 stale while revalidation runs. Subscription resources share equivalent upstream
-subscriptions until the final consumer is disposed.
+subscriptions until the final consumer is disposed. `mutate(next, options?)`
+writes optimistic data and rolls it back on failure unless `rollbackOnError`
+is `false`.
 `@naos-ui/data` intentionally has no provider SDK dependencies; provider-specific
 adapters such as Convex should live in separate optional packages.
 
@@ -121,27 +178,109 @@ See [Data Resources](data.md) for examples and the Convex adapter direction.
 `@naos-ui/data-convex` depends on `@naos-ui/data` and declares `convex` as a peer
 dependency. It should be installed only by apps that use Convex.
 
+## `@naos-ui/actions`
+
+| Export                                        | Stability | Purpose                                                                                              |
+| --------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------- |
+| `action(reducer, initialState, options?)`     | Preview   | Run submissions through a reducer one at a time, with `pending()`, `error()`, `reset()` and abort.   |
+| `formAction(reducer, initialState, options?)` | Preview   | An action whose payload is `FormData`; `enhance(form)` routes valid native submissions through it.   |
+| `bindAction(action, onChange)`                | Preview   | Deliver action snapshots to a callback and return the cleanup; use it inside `effect()`.             |
+| `getFormStatus(element)`                      | Preview   | Pending status of the enhanced form an element belongs to, or `null`.                                |
+| `bindFormStatus(element, onChange)`           | Preview   | Deliver that status now and on every change; return the cleanup.                                     |
+| `isNaosFormAction(value)`                     | Preview   | Brand check for form actions, so compiled components can detect them without importing this package. |
+
+See [Actions](actions.md).
+
+## `@naos-ui/virtual`
+
+| Export                                                   | Stability    | Purpose                                                                                                |
+| -------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------ |
+| `fixedLayout(itemSize, options?)`                        | Experimental | Fixed-size layout engine (`<= 3.0 kB` min+gz with `containerDriver`).                                  |
+| `measuredLayout(estimate, options?)`                     | Experimental | Variable-size layout with Fenwick-tree prefix sums, jump correction, and prepend `shift`.              |
+| `containerDriver(container, options)`                    | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`. |
+| `windowDriver(container, options)`                       | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                |
+| `scaledContainerDriver(container, options)`              | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits.                 |
+| `horizontalContainerDriver(container, options)`          | Experimental | Inline-axis driver for horizontal strips and grid columns.                                             |
+| `computeVirtualSegments(layout, start, end, persisted?)` | Experimental | Spacer and item-run segments for a window plus persisted rows (focused rows outside the window).       |
+| `resolveScroller(container, target?)`                    | Experimental | Find the vertical scrollport for a container, across shadow roots.                                     |
+| `resolveHorizontalScroller(container, target?)`          | Experimental | Find the horizontal scrollport for a container.                                                        |
+| `resolveFocusedChild(container)`                         | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                 |
+| `watchPinnedFocusOut(row, onLeave, signal?)`             | Experimental | Call `onLeave` once focus leaves a row pinned outside the window.                                      |
+| `syncSpacer(container, existing, size)`                  | Experimental | Create or update an `aria-hidden` block-axis spacer element.                                           |
+| `syncHorizontalSpacer(container, existing, size)`        | Experimental | Create or update an `aria-hidden` inline-axis spacer element.                                          |
+
+`NaosVirtualMeasureHooks` and `NaosVirtualRowMeasurer` are the bridge between
+measured layouts and drivers. They are exported for custom drivers and count
+as Internal.
+
+## `@naos-ui/primitives`
+
+Experimental primitive Custom Elements. Import the package root to register
+every element, or a subpath such as `@naos-ui/primitives/button` for one. The
+[element reference](../sites/docs/app/routes/reference/api.mdx#naos-uiprimitives)
+lists each element's attributes and events; a test checks those tables against
+the compiler's metadata. The [primitives README](../packages/primitives/README.md)
+covers parts, slots and styling hooks.
+
+## `@naos-ui/testing`
+
+| Export                          | Stability    | Purpose                                                                                     |
+| ------------------------------- | ------------ | ------------------------------------------------------------------------------------------- |
+| `mount(tagOrElement, options?)` | Experimental | Create an element with `attrs` and `props`, append it, wait for its first render.           |
+| `flush(turns?)`                 | Experimental | Await several scheduler turns so cascaded updates settle.                                   |
+| `nextTick()`                    | Experimental | Await one turn of the Naos update scheduler.                                                |
+| `captureEvents(target, name)`   | Experimental | Record `CustomEvent`s of one name; the mounted handle's `capture()` disposes automatically. |
+
+See [Testing](testing.md).
+
 ## `@naos-ui/compiler`
+
+| Export                                                  | Stability | Purpose                                                                                                |
+| ------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
+| `transformComponent(request)`                           | Preview   | Compile one `.wc.tsx` module. Returns code, source map, style imports, props, events and metadata.     |
+| `renderDeclarativeShadowDom(request)`                   | Preview   | Render a component's host HTML with a Declarative Shadow DOM template.                                 |
+| `NaosCompilerError`                                     | Preview   | Error thrown for compile failures, with structured `diagnostics[]`.                                    |
+| `isNaosCompilerError(error)`                            | Preview   | Type guard for `NaosCompilerError`.                                                                    |
+| `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
+| `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
+| `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
+| `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
+| `serializeNaosManifest(manifest)`                       | Preview   | Serialize that manifest as formatted JSON.                                                             |
+| `resolveNaosPackageContext(filename, packageJsonPath?)` | Preview   | Find the owning package and resolve its tag prefix.                                                    |
+| `normalizePackageName(name)`                            | Preview   | Turn a package name into a tag prefix (`@acme/MyWidgets` → `acme-my-widgets`).                         |
+| `setNativeBindingsForTesting(bindings)`                 | Internal  | Replace the native bindings with a stub in tests; `null` restores them.                                |
 
 ```ts
 type TransformComponentRequest = {
-  domBackend?: "auto" | "imperative" | "template"
-  filename: string
   source: string
+  filename: string
+  domBackend?: "auto" | "imperative" | "template"
+  // Owning package.json for virtual sources without one next to `filename`.
+  packageJsonPath?: string
 }
 
 type TransformComponentResult = {
   code: string
-  hasChanged: boolean
   map?: SourceMap
+  hasChanged: boolean
   styleImports: Array<{ localName: string; source: string }>
+  tagName: string
+  className: string
+  exportName?: string
+  shadow: boolean
+  formAssociated: boolean
+  formModel?: string
+  props: NativePropDefinition[] // { propName, attributeName, kind, defaultValue }
+  events: NativeEventDefinition[] // { eventName, detailType? }
+  package: NaosPackageContext // { name, version, tagPrefix, packageJsonPath }
 }
 ```
 
 `hasChanged` is `true` when the generated code differs from the input module
 source. `styleImports` lists the `?inline` CSS imports the compiler saw, so
 build integrations can resolve and watch them without re-parsing the source.
-`domBackend` defaults to `"imperative"`; `"template"` requires a
+`props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
+records only the component identity. `domBackend` defaults to `"imperative"`; `"template"` requires a
 whole-component parser-safe shape, while `"auto"` selects templates only when
 the raw generated module is at least 5% smaller.
 
@@ -151,22 +290,68 @@ type RenderDeclarativeShadowDomRequest = {
   source: string
   props?: Record<string, unknown>
   inlineStyles?: Record<string, string>
+  packageJsonPath?: string
 }
 ```
 
+The result carries `html`, `templateHtml`, `usesDeclarativeShadowDom` and the
+same component metadata as a transform.
+
 Compiler failures throw `NaosCompilerError` with structured `diagnostics[]`.
-Diagnostics include code, severity, message, filename, optional span, and
-optional hint.
+Diagnostics include code, severity, message, filename, optional span and
+line/column `loc`, and optional hint. See [Compiler diagnostics](compiler-diagnostics.md).
+
+## `@naos-ui/compiler-wasm`
+
+Exports `transformComponent`, `renderDeclarativeShadowDom` and `getNativeInfo`
+with the native binding's request and result shapes. `@naos-ui/compiler` loads
+it automatically as a last resort once it is installed; apps don't call it
+directly. See [Native distribution](native-distribution.md).
 
 ## `@naos-ui/vite`
+
+| Export                                     | Stability | Purpose                                                                           |
+| ------------------------------------------ | --------- | --------------------------------------------------------------------------------- |
+| `naos(options?)`                           | Preview   | The Vite plugin: transforms `.wc.tsx` modules and emits `naos-manifest.json`.     |
+| `renderNaosDeclarativeShadowDom(request)`  | Preview   | Re-export of the compiler's `renderDeclarativeShadowDom()` for prerendering HTML. |
+| `formatNaosDiagnostics(diagnostics, file)` | Preview   | Format diagnostics as `file:line:column severity CODE: message` lines with hints. |
 
 `naos(options)` transforms accepted `.wc.tsx` modules and emits a
 `naos-manifest.json` build artifact that lists compiled components and marks
 the ones that can be prerendered to Declarative Shadow DOM. It does not write
-HTML; call `renderDeclarativeShadowDom()` for that. Set `manifestFile: false`
-to skip the manifest, or `prerender: false` to skip the build-time DSD check.
+HTML; call `renderNaosDeclarativeShadowDom()` for that.
+
+| Option         | Default                | Purpose                                                                                             |
+| -------------- | ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `include`      | `/\.wc\.tsx$/`         | Modules to transform.                                                                               |
+| `exclude`      | `/node_modules/`       | Modules to skip.                                                                                    |
+| `domBackend`   | `"imperative"`         | DOM backend forwarded to each transform.                                                            |
+| `prerender`    | `true`                 | Build-time DSD check recorded in the manifest. `false` skips it; `{ include, exclude }` narrows it. |
+| `manifestFile` | `"naos-manifest.json"` | Manifest file name. `false` skips the manifest.                                                     |
+| `dts`          | `false`                | Write a `<component>.wc.tsx.d.ts` with the typed element next to each component.                    |
+
+## `@naos-ui/unplugin`
+
+| Export                | Stability    | Purpose                                                                                                                    |
+| --------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| `naosPlugin`          | Experimental | Bundler plugin with `.vite()`, `.rollup()`, `.esbuild()`, `.webpack()` and `.rspack()` accessors. Also the default export. |
+| `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                                         |
+
+Options: `include` and `exclude` (regular expressions), `domBackend`, `dev`
+(defaults to the bundler's mode) and `dts`. The plugin covers the compile step
+and `?inline` CSS loading; DSD prerendering and the manifest stay in
+`@naos-ui/vite`.
 
 ## `@naos-ui/router`
+
+| Export                   | Stability | Purpose                                                                                                                                                                              |
+| ------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defineRoutes(routes)`   | Preview   | Declare a route table with typed path params. Returns the routes unchanged.                                                                                                          |
+| `createRouter(options)`  | Preview   | Create a router; `start()` intercepts links and forms and renders the current URL.                                                                                                   |
+| `redirect(to, options?)` | Preview   | Redirect result for a route `action`.                                                                                                                                                |
+| `NaosRouter`             | Preview   | Router instance (`EventTarget`): `start`, `stop`, `navigate`, `replace`, `submit`, `href`, `match`, `prefetch`, `back`, `forward`, `reload`, `currentMatch`, `activeViewTransition`. |
+| `renderApp(options)`     | Preview   | Server-render one GET request into `{ html, snapshot, serializedSnapshot }`.                                                                                                         |
+| `NaosRenderError`        | Preview   | Error `renderApp()` throws with an HTTP `status` (and `location` for `302`).                                                                                                         |
 
 `createRouter(options)` creates an optional browser-side router for Custom
 Element app shells. It maps route records to native element tags or explicit
@@ -220,8 +405,9 @@ an HTTP `status`. See [App rendering](app-rendering.md).
 
 The router emits `naos:navigationstart`, `naos:navigationcommit`,
 `naos:navigationabort`, `naos:navigationerror`, `naos:routechange`,
-`naos:actionstart`, `naos:actioncommit`, and `naos:actionerror` from the
-router and the outlet.
+`naos:actionstart`, `naos:actioncommit`, `naos:actionerror`,
+`naos:viewtransitionstart`, and `naos:viewtransitionend` from the router and
+the outlet. `NaosRouterEventMap` types each event's `detail`.
 
 The package has no React, Next.js, TanStack Router, Angular, Lit, Vaadin Router,
 Waku, or virtual DOM runtime dependency and is not used by generated components
@@ -237,4 +423,12 @@ and the client snapshot restore.
 | `naos prerender <input>` | Emit Declarative Shadow DOM host HTML.        |
 | `naos info`              | Print platform and native compiler metadata.  |
 
-See [CLI](cli.md) for options and examples.
+`runCli(argv?, io?)` runs the same commands programmatically and resolves to
+the exit code. See [CLI](cli.md) for options and examples.
+
+## `create-naos`
+
+`npm create naos@latest <dir>` copies the starter template. The package also
+exports `scaffoldNaosProject(targetDir)`, which does the same from code and
+resolves to `{ projectName, targetDir }`. The target directory must be empty
+or absent.

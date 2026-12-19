@@ -13,10 +13,12 @@ const DIAGNOSTIC_REASON_PREFIX = "NAOS_COMPILER_DIAGNOSTICS:"
 
 // Structural copies of the @naos-ui/compiler native binding types; kept local
 // so this fallback package has no dependency on the compiler package.
+/** Version of the compiler core inside the WebAssembly module. */
 export type NativeInfo = {
   coreVersion: string
 }
 
+/** Input of {@link transformComponent}, with the package context already resolved. */
 export type NativeTransformRequest = {
   source: string
   filename: string
@@ -26,6 +28,7 @@ export type NativeTransformRequest = {
   tagPrefix: string
 }
 
+/** Source map v3 object returned with transformed code. */
 export type NativeSourceMap = {
   version: number
   file: string
@@ -35,11 +38,13 @@ export type NativeSourceMap = {
   mappings: string
 }
 
+/** An `?inline` CSS import the compiler found. */
 export type NativeStyleImport = {
   localName: string
   source: string
 }
 
+/** A component prop: property name, observed attribute, conversion kind and default. */
 export type NativePropDefinition = {
   propName: string
   attributeName: string
@@ -47,11 +52,13 @@ export type NativePropDefinition = {
   defaultValue: string
 }
 
+/** An event the component declares with `event()`. */
 export type NativeEventDefinition = {
   eventName: string
   detailType?: string
 }
 
+/** Output of {@link transformComponent}. */
 export type NativeTransformResult = {
   code: string
   map?: NativeSourceMap
@@ -70,11 +77,13 @@ export type NativeTransformResult = {
   tagPrefix: string
 }
 
+/** Input of {@link renderDeclarativeShadowDom}; props and styles are JSON strings. */
 export type NativeDeclarativeShadowDomRequest = NativeTransformRequest & {
   propsJson?: string
   inlineStylesJson?: string
 }
 
+/** Output of {@link renderDeclarativeShadowDom}. */
 export type NativeDeclarativeShadowDomResult = {
   tagName: string
   className: string

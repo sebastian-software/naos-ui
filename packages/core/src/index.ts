@@ -1,44 +1,71 @@
 import type { JSX, JsxChild } from "./jsx-runtime.js"
 
+/**
+ * Shape of the `options` constant a `.wc.tsx` module can export next to its
+ * component. The compiler reads it statically.
+ *
+ * @example
+ * ```ts
+ * import css from "./text-field.css?inline"
+ *
+ * export const options = { styles: [css] } satisfies ComponentOptions
+ * ```
+ */
 export type ComponentOptions = {
   /** Leave registration to the consumer, e.g. a subclass with a public field API. */
   define?: boolean
+  /** Delegate focus into the shadow root, for client-created and declarative roots. */
   delegatesFocus?: boolean
+  /** CSS text, usually `?inline` imports, adopted as one shared constructable style sheet. */
   styles?: readonly string[]
 }
 
+/** Read-only reactive value. Call it to read the current value. */
 export type Accessor<T> = {
   (): T
 }
 
+/** Reactive value that can also be written. */
 export type WritableAccessor<T> = Accessor<T> & {
+  /** Replace the value. An `Object.is`-equal value schedules no update. */
   set(value: T): void
+  /** Derive the next value from the current one. */
   update(updater: (value: T) => T): void
 }
 
+/** Accessor returned by {@link state}. */
 export type StateAccessor<T> = WritableAccessor<T>
 
+/** Accessor returned by {@link computed}. */
 export type ComputedAccessor<T> = Accessor<T>
 
+/** Cleanup returned from an effect. Runs before the next effect pass and on disconnect. */
 export type EffectCleanup = () => void
 
+/** Callback passed to {@link effect}. May return an {@link EffectCleanup}. */
 export type EffectCallback = () => void | EffectCleanup
 
+/** Props of {@link Show}. */
 export type ShowProps = {
+  /** Render `children` while `true`, otherwise `fallback`. */
   when: boolean
+  /** Content rendered while `when` is `false`. */
   fallback?: JsxChild
   children?: JsxChild
 }
 
+/** Props of {@link Switch}. Children must be {@link Match} arms. */
 export type SwitchProps = {
   children?: JsxChild
 }
 
+/** Props of {@link Match}. Omit `when` on the trailing arm to make it the default. */
 export type MatchProps = {
   when?: boolean
   children?: JsxChild
 }
 
+/** Rendered window reported by `<For virtual>` through `onRangeChange`. */
 export type VirtualRange = {
   /** First rendered index in the active window (inclusive). */
   readonly start: number
@@ -48,6 +75,7 @@ export type VirtualRange = {
   readonly count: number
 }
 
+/** Windowing options for `<For virtual={…}>`. `virtual` alone uses the defaults. */
 export type VirtualOptions = {
   /** Fixed block size per row in pixels (selects `fixedLayout`). */
   size?: number
@@ -67,70 +95,109 @@ export type VirtualOptions = {
   onRangeChange?: (range: VirtualRange) => void
 }
 
+/** Props of {@link For}. */
 export type ForProps<T> = {
+  /** Items to render. `null` and `undefined` render nothing. */
   each: readonly T[] | null | undefined
+  /** Animate preserved keyed rows to their new position (FLIP). */
   motion?: "flip"
+  /** Render only the visible window of rows. */
   virtual?: true | VirtualOptions
+  /** Row template. The returned element needs a stable `key`. */
   children: (item: T, index: number) => JSX.Element
 }
 
+/** Props of {@link Index}. */
 export type IndexProps<T> = {
+  /** Items to render. `null` and `undefined` render nothing. */
   each: readonly T[] | null | undefined
+  /** Row template. Rows are keyed by position and read their item through an accessor. */
   children: (item: Accessor<T>, index: number) => JSX.Element
 }
 
+/** Lifecycle handle returned by {@link host}. */
 export type HostHandle<Props extends object = Record<string, unknown>> = {
+  /** Stable instance id from the host `id` attribute or its root-local order. */
   readonly id: string
+  /** The generated custom element instance. */
   readonly element: HTMLElement
+  /** The render root: the shadow root, or the host element without shadow DOM. */
   readonly root: ParentNode
+  /** Current generated prop values. */
   readonly props: Readonly<Props>
+  /** Aborted when the host disconnects. Each connection gets a fresh signal. */
   readonly signal: AbortSignal
+  /**
+   * Schedule a generated update pass. Resolves after the pass with a signal
+   * that aborts on the next update or on disconnect.
+   */
   update(): Promise<AbortSignal>
+  /** Run `task` after the next generated update pass. */
   queueTask(task: () => void): void
+  /** Run pending generated updates now, so the DOM reflects state written in this handler. */
   flushSync(): void
 }
 
+/**
+ * Dispatch options for {@link event}. The compiler doesn't apply them yet:
+ * generated events always bubble, are composed and are not cancelable.
+ */
 export type EventOptions = {
   bubbles?: boolean
   cancelable?: boolean
   composed?: boolean
 }
 
+/** Native `addEventListener()` options accepted by {@link on}. */
 export type ListenerOptions = AddEventListenerOptions
 
+/** Typed `CustomEvent` dispatcher returned by {@link event}. */
 export type EventEmitter<Detail> = {
+  /** DOM event name passed to {@link event}. Generated emitters don't set it yet. */
   readonly eventName: string
+  /** Dispatch the event from the host with `detail`. */
   emit: [Detail] extends [void] ? (detail?: void) => void : (detail: Detail) => void
 }
 
+/** Options for {@link formControl}. */
 export type FormControlOptions = {
   /** Manage the live property and its reflected default using native dirty-value semantics. */
   model?: "checked" | "value"
+  /** Submitted form value. `null` submits nothing. */
   value(): FormDataEntryValue | FormData | null
   /** Browser restoration state, independently of submitted entries. */
   state?(): FormDataEntryValue | FormData | null
+  /** Apply state the browser restored or autofilled. */
   restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
   /** Return the validation anchor to also use it for custom messages. */
   validate?:
     ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
   /** Runs synchronously after field constraints and the stored custom message are applied. */
   afterValidate?(internals: ElementInternals): void
+  /** Restore defaults when the owning form resets. */
   reset?(): void
+  /**
+   * Pass a boolean prop (usually `disabled`) to keep it `true` while an
+   * ancestor `<fieldset>` is disabled. Other expressions have no effect.
+   */
   disabled?: boolean
 }
 
 /** Access the compiler-owned form handle on a generated form-associated host. */
 export const formControlKey: unique symbol = Symbol.for("naos.formControl")
 
+/** Form handle returned by {@link formControl}. */
 export type FormControlHandle = {
   /** Available for a declared model. An explicit assignment stays dirty until form reset. */
   isValueDirty?(): boolean
+  /** The host's `ElementInternals`. */
   readonly internals: ElementInternals
   /** Write submission value, restoration state and validity synchronously. */
   sync(): void
   readonly formAssociated: true
 }
 
+/** Input accepted by {@link clx}: strings, numbers, nested arrays, or `{ className: active }` maps. */
 export type NaosClassValue =
   | string
   | number
@@ -143,6 +210,15 @@ export type NaosClassValue =
 // Inside compiled components the compiler swaps clx for a generated
 // __naosClx helper (emit_clx_helper in crates/naos-core/src/codegen.rs);
 // semantic changes here must be mirrored there.
+/**
+ * Join class names from strings, numbers, nested arrays and `{ name: active }`
+ * objects. Falsy inputs are skipped.
+ *
+ * @example
+ * ```tsx
+ * <span class={clx("chip", active() && "chip--active", { "chip--idle": !active() })} />
+ * ```
+ */
 export function clx(...inputs: NaosClassValue[]): string {
   const classes: string[] = []
   for (const input of inputs) {
@@ -165,38 +241,156 @@ export function clx(...inputs: NaosClassValue[]): string {
   return classes.join(" ")
 }
 
-export function state<T>(_initialValue: T): StateAccessor<T> {
+/**
+ * Create writable state local to the component instance. Writes are batched
+ * into a microtask update; use `host().flushSync()` to apply them at once.
+ *
+ * Compile-time API: call it synchronously in the component body. It throws
+ * when the module runs without the Naos compiler.
+ *
+ * @param initialValue - Value before the first write.
+ * @returns An accessor with `set()` and `update()`.
+ * @example
+ * ```tsx
+ * const count = state(0)
+ * return <button onClick={() => count.update((n) => n + 1)}>{count()}</button>
+ * ```
+ */
+export function state<T>(initialValue: T): StateAccessor<T>
+export function state(): never {
   return authoringRuntimeError("state")
 }
 
-export function computed<T>(_derive: () => T): ComputedAccessor<T> {
+/**
+ * Derive a read-only value from state, props and other computed values. The
+ * compiler tracks its dependencies.
+ *
+ * Compile-time API: call it synchronously in the component body.
+ *
+ * @param derive - Pure function that computes the value.
+ * @example
+ * ```ts
+ * const doubled = computed(() => count() * 2)
+ * ```
+ */
+export function computed<T>(derive: () => T): ComputedAccessor<T>
+export function computed(): never {
   return authoringRuntimeError("computed")
 }
 
-export function effect(_callback: EffectCallback): void {
+/**
+ * Run a side effect after the host mounts and whenever its detected state,
+ * prop or computed dependencies change. The returned cleanup runs before the
+ * next pass and on disconnect; effects run again after a reconnect.
+ *
+ * Compile-time API: call it synchronously in the component body, not inside
+ * callbacks or after `await`.
+ *
+ * @param callback - Effect body. May return a cleanup function.
+ * @example
+ * ```ts
+ * effect(() => {
+ *   const { element } = host()
+ *   element.dataset.ready = "true"
+ *   return () => delete element.dataset.ready
+ * })
+ * ```
+ */
+export function effect(callback: EffectCallback): void
+export function effect(): void {
   authoringRuntimeError("effect")
 }
 
-export function Show(_props: ShowProps): JSX.Element {
+/**
+ * Render `children` while `when` is true, otherwise `fallback`.
+ *
+ * Compile-time control flow: only valid in component JSX.
+ *
+ * @example
+ * ```tsx
+ * <Show when={loaded()} fallback={<p>Loading…</p>}>
+ *   <p>Ready</p>
+ * </Show>
+ * ```
+ */
+export function Show(props: ShowProps): JSX.Element
+export function Show(): never {
   return authoringRuntimeError("Show")
 }
 
-export function Switch(_props: SwitchProps): JSX.Element {
+/**
+ * Render the first {@link Match} arm whose `when` is true. A trailing `Match`
+ * without `when` is the default.
+ *
+ * Compile-time control flow: only valid in component JSX.
+ *
+ * @example
+ * ```tsx
+ * <Switch>
+ *   <Match when={status() === "loading"}>Loading…</Match>
+ *   <Match when={status() === "error"}>Failed</Match>
+ *   <Match>Ready</Match>
+ * </Switch>
+ * ```
+ */
+export function Switch(props: SwitchProps): JSX.Element
+export function Switch(): never {
   return authoringRuntimeError("Switch")
 }
 
-export function Match(_props: MatchProps): JSX.Element {
+/**
+ * One static branch of a {@link Switch}.
+ *
+ * Compile-time control flow: only valid as a direct child of `<Switch>`.
+ */
+export function Match(props: MatchProps): JSX.Element
+export function Match(): never {
   return authoringRuntimeError("Match")
 }
 
-export function For<T>(_props: ForProps<T>): JSX.Element {
+/**
+ * Render a list keyed by each row's `key`. Supports FLIP moves with
+ * `motion="flip"` and windowing with `virtual`.
+ *
+ * Compile-time control flow: only valid in component JSX.
+ *
+ * @example
+ * ```tsx
+ * <For each={items()}>{(item) => <li key={item.id}>{item.label}</li>}</For>
+ * ```
+ */
+export function For<T>(props: ForProps<T>): JSX.Element
+export function For(): never {
   return authoringRuntimeError("For")
 }
 
-export function Index<T>(_props: IndexProps<T>): JSX.Element {
+/**
+ * Render a list keyed by position. Each row reads its item through an
+ * accessor, so a changed item updates the row in place.
+ *
+ * Compile-time control flow: only valid in component JSX.
+ */
+export function Index<T>(props: IndexProps<T>): JSX.Element
+export function Index(): never {
   return authoringRuntimeError("Index")
 }
 
+/**
+ * Wrap a JSX event handler to receive an invocation-scoped `AbortSignal` or
+ * to pass native listener options such as `capture`, `passive` or `once`.
+ * The signal aborts when the same listener runs again or the host
+ * disconnects. Plain handlers don't need it.
+ *
+ * Compile-time API: only valid as a JSX event attribute value.
+ *
+ * @example
+ * ```tsx
+ * <button onClick={on(async (event, signal) => {
+ *   await save(signal)
+ *   if (!signal.aborted) saved.set(true)
+ * }, { capture: true })} />
+ * ```
+ */
 export function on<EventType extends Event = Event>(
   handler: (event: EventType, signal: AbortSignal) => void | Promise<void>,
   options?: ListenerOptions,
@@ -205,27 +399,97 @@ export function on(): never {
   return authoringRuntimeError("on")
 }
 
-export function host<Props extends object = Record<string, unknown>>(): HostHandle<Props> {
+/**
+ * Return the lifecycle handle of the current element: the element, its render
+ * root, props, the connection `signal`, and the `update()`, `queueTask()` and
+ * `flushSync()` scheduling helpers.
+ *
+ * Compile-time API: call it in the component body or inside effects and handlers.
+ *
+ * @example
+ * ```ts
+ * const { element, signal } = host()
+ * ```
+ */
+export function host<Props extends object = Record<string, unknown>>(): HostHandle<Props>
+export function host(): never {
   return authoringRuntimeError("host")
 }
 
-export function event<Detail = void>(_name: string, _options?: EventOptions): EventEmitter<Detail> {
+/**
+ * Declare a typed `CustomEvent` the component dispatches from its host. The
+ * declaration also feeds the generated element type declarations.
+ *
+ * Compile-time API: call it synchronously in the component body.
+ *
+ * @param name - DOM event name, for example `"naos-change"`.
+ * @param options - Dispatch flags. Ignored by the compiler for now: generated
+ *   events always bubble, are composed and are not cancelable.
+ * @example
+ * ```ts
+ * const change = event<number>("naos-change")
+ * change.emit(count())
+ * ```
+ */
+export function event<Detail = void>(name: string, options?: EventOptions): EventEmitter<Detail>
+export function event(): never {
   return authoringRuntimeError("event")
 }
 
-export function formControl(_options: FormControlOptions): FormControlHandle {
+/**
+ * Make the component form-associated: submit its value, validate through
+ * `ElementInternals`, and handle form reset and browser state restoration.
+ *
+ * Compile-time API: call it once, synchronously, in the component body.
+ *
+ * @example
+ * ```ts
+ * const form = formControl({
+ *   value: () => current() || null,
+ *   reset: () => current.set(value),
+ * })
+ * ```
+ */
+export function formControl(options: FormControlOptions): FormControlHandle
+export function formControl(): never {
   return authoringRuntimeError("formControl")
 }
 
-export function inspect(..._values: unknown[]): void {
+/**
+ * Development-only tracing: log the given reactive expressions on mount and
+ * whenever one of their sources changes. Skipped when `import.meta.env.DEV`
+ * is `false`.
+ *
+ * @example
+ * ```ts
+ * inspect(count(), doubled())
+ * // [naos] <x-counter> inspect(count(), doubled()) 1 2
+ * ```
+ */
+export function inspect(...values: unknown[]): void
+export function inspect(): void {
   authoringRuntimeError("inspect")
 }
 
-export function onConnected(_callback: () => void): void {
+/**
+ * Run `callback` each time the host connects. Use it with
+ * {@link onDisconnected} for work tied to the host's connection.
+ *
+ * Compile-time API: call it synchronously in the component body.
+ */
+export function onConnected(callback: () => void): void
+export function onConnected(): void {
   authoringRuntimeError("onConnected")
 }
 
-export function onDisconnected(_callback: () => void): void {
+/**
+ * Run `callback` each time the host disconnects, to release what
+ * {@link onConnected} set up.
+ *
+ * Compile-time API: call it synchronously in the component body.
+ */
+export function onDisconnected(callback: () => void): void
+export function onDisconnected(): void {
   authoringRuntimeError("onDisconnected")
 }
 
