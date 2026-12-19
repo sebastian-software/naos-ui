@@ -97,13 +97,13 @@ export type NaosResource<Data, Error = unknown> = {
   snapshot(): NaosResourceState<Data, Error>
   subscribe(callback: () => void): () => void
   refetch?(): Promise<Data>
-  // Results that are cache data take the first overload, which types `next`
-  // against Data (so literals don't widen); any other result needs options
-  // that keep it out of the cache as-is.
-  mutate?(
-    next: NaosResourceMutation<Data>,
-    options?: NaosResourceMutateOptions<Data>,
-  ): Promise<Data | undefined>
+  // Results that are cache data take the first overload (its constraint also
+  // keeps literals from widening); any other result needs options that keep
+  // it out of the cache as-is.
+  mutate?<MutationData extends Data = Data>(
+    next: NaosResourceMutation<Data, MutationData>,
+    options?: NaosResourceMutateOptions<Data, MutationData>,
+  ): Promise<MutationData | undefined>
   mutate?<MutationData>(
     next: NaosResourceMutation<Data, MutationData>,
     options: NaosResourceForeignMutateOptions<Data, MutationData>,
@@ -352,11 +352,11 @@ export class NaosResourceCache {
     }
   }
 
-  mutate<Data>(
+  mutate<Data, MutationData extends Data = Data>(
     key: string,
-    next: NaosResourceMutation<Data>,
-    options?: NaosResourceMutateOptions<Data>,
-  ): Promise<Data | undefined>
+    next: NaosResourceMutation<Data, MutationData>,
+    options?: NaosResourceMutateOptions<Data, MutationData>,
+  ): Promise<MutationData | undefined>
   mutate<Data, MutationData>(
     key: string,
     next: NaosResourceMutation<Data, MutationData>,

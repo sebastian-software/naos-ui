@@ -1302,6 +1302,39 @@ describe("fetchResource", () => {
     todos.dispose()
   })
 
+  it("types populateCache and the result by the mutation, not the data", async () => {
+    type User = { id: string; name: string }
+    type CreatedUser = User & { token: string }
+    const cache = new NaosResourceCache()
+    const user = fetchResource<User | null, string>("user", async () => null, { cache })
+    const anything = fetchResource<unknown, string>("anything", async () => 0, { cache })
+    const created: CreatedUser = { id: "1", name: "Ada", token: "t" }
+
+    const tokens: string[] = []
+    const result = await user.mutate?.(Promise.resolve(created), {
+      populateCache: (createdUser) => {
+        tokens.push(createdUser.token)
+        return { id: createdUser.id, name: createdUser.name }
+      },
+    })
+    const kept = await user.mutate?.(Promise.resolve(created), { populateCache: false })
+    const explicit = await cache.mutate<User | null, CreatedUser>(
+      "user",
+      Promise.resolve(created),
+      {
+        revalidate: false,
+      },
+    )
+    const number = await anything.mutate?.(Promise.resolve({ id: 123 }), {
+      populateCache: (value) => value.id,
+    })
+
+    expect([result?.token, kept?.token, explicit?.token, number?.id]).toEqual(["t", "t", "t", 123])
+    expect(tokens).toEqual(["t"])
+    user.dispose()
+    anything.dispose()
+  })
+
   it("keeps literal and tuple types of mutations that are cache data", async () => {
     type Filter = "all" | "active" | "done"
     type Item = { id: string; status: "open" | "done" }
@@ -1322,6 +1355,11 @@ describe("fetchResource", () => {
     await pair.mutate?.(["b", 1])
     // @ts-expect-error "paused" isn't a Filter.
     await filter.mutate?.("paused").catch(() => {})
+
+    // Explicit type arguments for cache data need no options either.
+    await items.mutate?.<Item[]>((current) => current ?? [])
+    await items.mutate?.<Item[]>((current) => current ?? [], { revalidate: false })
+    await cache.mutate<Item[], Item[]>("items", (current) => current ?? [])
 
     function update<Data, Next extends Data>(resource: NaosResource<Data>, next: Next) {
       return resource.mutate?.(next)
