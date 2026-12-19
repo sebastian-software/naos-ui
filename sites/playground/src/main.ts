@@ -129,6 +129,8 @@ for (const button of tabButtons) {
   })
   // WAI-ARIA tabs pattern with automatic activation.
   button.addEventListener("keydown", (event) => {
+    // Leave modified keys (Alt+Left is Back) to the browser.
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const index = tabButtons.indexOf(button)
     let target: number
     if (event.key === "ArrowRight") target = (index + 1) % tabButtons.length
@@ -154,28 +156,36 @@ function setNavOpen(open: boolean) {
   else delete siteNav.dataset.open
 }
 
+function insideMenu(node: unknown): boolean {
+  return node instanceof Node && (siteNav.contains(node) || navToggle.contains(node))
+}
+
 navToggle.addEventListener("click", () => {
   setNavOpen(navToggle.getAttribute("aria-expanded") !== "true")
 })
-siteNav.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && siteNav.dataset.open) {
-    setNavOpen(false)
-    navToggle.focus()
-  }
-})
-navToggle.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") setNavOpen(false)
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape" || !siteNav.dataset.open) return
+  const hadFocus = insideMenu(document.activeElement)
+  setNavOpen(false)
+  if (hadFocus) navToggle.focus()
 })
 document.addEventListener("pointerdown", (event) => {
-  if (!siteNav.dataset.open) return
-  const target = event.target
-  if (target instanceof Node && (siteNav.contains(target) || navToggle.contains(target))) return
-  setNavOpen(false)
+  if (siteNav.dataset.open && !insideMenu(event.target)) setNavOpen(false)
 })
-siteNav.addEventListener("focusout", (event) => {
-  const next = event.relatedTarget
-  if (next instanceof Node && (siteNav.contains(next) || next === navToggle)) return
-  if (next) setNavOpen(false)
+// Focus leaving the button and the menu (Tab, Shift+Tab) closes it.
+for (const part of [navToggle, siteNav]) {
+  part.addEventListener("focusout", (event) => {
+    if (event.relatedTarget && !insideMenu(event.relatedTarget)) setNavOpen(false)
+  })
+}
+// A tap into the preview iframe never reaches this document; the window
+// losing focus to the frame is the only sign of it.
+window.addEventListener("blur", () => {
+  if (siteNav.dataset.open) setNavOpen(false)
+})
+// Above 1080px the links are inline again; drop the menu state.
+window.matchMedia("(max-width: 1080px)").addEventListener("change", (event) => {
+  if (!event.matches) setNavOpen(false)
 })
 
 // Below 820px the editor and the output share the screen as two views.
@@ -195,6 +205,15 @@ for (const button of viewButtons) {
   button.addEventListener("click", () => {
     showView(button.dataset.view === "output" ? "output" : "editor")
   })
+}
+
+/** Run from the button or Mod-Enter; on a phone this shows the live preview. */
+function runExplicitly() {
+  if (narrowScreen.matches) {
+    showView("output")
+    setActiveTab("preview")
+  }
+  void run({ explicit: true })
 }
 
 function stageAppearance(): { theme: PreviewTheme; viewport: PreviewViewport } {
@@ -313,7 +332,7 @@ const editor = createEditor({
   parent: editorHost,
   doc: loadDraft(initialExample.id) ?? initialExample.source,
   onChange: handleEdit,
-  onSubmit: () => void run({ explicit: true }),
+  onSubmit: runExplicitly,
 })
 
 function dropSharedSource() {
@@ -414,11 +433,7 @@ exampleSelect.addEventListener("change", () => {
   selectExample(exampleSelect.value)
 })
 
-runButton.addEventListener("click", () => {
-  // On a phone the preview is a separate view; Run shows it.
-  if (narrowScreen.matches) showView("output")
-  void run({ explicit: true })
-})
+runButton.addEventListener("click", runExplicitly)
 
 resetButton.addEventListener("click", () => {
   const source = editor.getValue()
@@ -580,6 +595,8 @@ splitter.addEventListener("pointerdown", (event) => {
 })
 
 splitter.addEventListener("keydown", (event) => {
+  // Leave modified keys (Alt+Left is Back) to the browser.
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
   if (event.key === "ArrowLeft") {
     event.preventDefault()
     applySplit(splitPercent - 3)
@@ -615,7 +632,10 @@ function renderDiagnostics(message: string, diagnostics: PlaygroundDiagnostic[])
         jump.type = "button"
         jump.className = "diagnostic-location"
         jump.textContent = `line ${loc.startLine}, column ${loc.startColumn}`
-        jump.addEventListener("click", () => editor.revealLocation(loc.startLine, loc.startColumn))
+        jump.addEventListener("click", () => {
+          showView("editor")
+          editor.revealLocation(loc.startLine, loc.startColumn)
+        })
         item.append(" (", jump, ")")
       }
       item.append(`: ${diagnostic.message}`)

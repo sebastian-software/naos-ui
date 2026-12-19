@@ -88,6 +88,11 @@
               <button id="run-button" class="run-btn" type="button" disabled>Run</button>
             </div>
           </div>
+          <!-- Next to the code and Run, so it shows in the editor view on phones too. -->
+          <p id="shared-note" class="stale-note" role="status" hidden>
+            This link comes with code someone shared. Read it first, then press Run. It runs in a
+            sandboxed preview that can't reach this page or your saved drafts.
+          </p>
           <div id="editor" class="editor-host"></div>
         </section>
 
@@ -175,10 +180,6 @@
               <div id="preview" class="preview-frame"></div>
             </div>
 
-            <p id="shared-note" class="stale-note" role="status" hidden>
-              This link comes with code someone shared. Read it first, then press Run. It runs in a
-              sandboxed preview that can't reach this page or your saved drafts.
-            </p>
             <p id="stale-note" class="stale-note" role="status" hidden>
               This version didn't build or load. The preview still shows the last working version.
             </p>

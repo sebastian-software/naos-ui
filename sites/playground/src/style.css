@@ -625,6 +625,11 @@ body {
   font-weight: 600;
 }
 
+.pane-editor .stale-note {
+  flex: none;
+  margin: 0.6rem 0.75rem;
+}
+
 /* --- Inspector (Events & FormData) -------------------------------------- */
 
 .inspector-panel {
@@ -894,7 +899,9 @@ select:focus-visible,
   }
 
   .topbar-actions {
+    flex: 0 1 auto;
     flex-wrap: wrap;
+    min-width: 0;
   }
 }
 
@@ -936,6 +943,28 @@ select:focus-visible,
 
   .pane-tools kbd {
     display: none;
+  }
+
+  /* The output tabs get the full row; the tag name moves under them. */
+  .pane-header-tabs {
+    flex-wrap: wrap;
+    row-gap: 0.25rem;
+  }
+
+  .tab-bar {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .tab-btn {
+    padding-inline: 0.5rem;
+    white-space: nowrap;
+  }
+
+  .tag-chip {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .splitter {

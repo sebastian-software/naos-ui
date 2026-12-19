@@ -113,6 +113,52 @@ test.describe("phone layout (#448)", () => {
     await expect(nav).toBeVisible()
     await page.locator(".cm-content").click()
     await expect(nav).toBeHidden()
+
+    // So does moving focus away from the button, and Escape from anywhere.
+    await menu.click()
+    await menu.focus()
+    await page.keyboard.press("Shift+Tab")
+    await expect(nav).toBeHidden()
+    await menu.click()
+    await page.locator("body").focus()
+    await page.keyboard.press("Escape")
+    await expect(nav).toBeHidden()
+  })
+
+  test("keeps the output tabs and the tag name inside the output pane", async ({ page }) => {
+    await page.goto("/playground/?example=counter")
+    await page.getByRole("button", { name: "Preview", exact: true }).click()
+    await expect(page.locator("#tag-chip")).toBeVisible()
+    const pane = (await page.locator(".pane-output").boundingBox())!
+    for (const part of await page.locator(".tab-btn, #tag-chip").all()) {
+      const box = (await part.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(pane.x)
+      expect(box.x + box.width).toBeLessThanOrEqual(pane.x + pane.width)
+    }
+  })
+
+  test("shows the editor for a diagnostic location and the preview for Mod-Enter", async ({
+    page,
+  }) => {
+    await page.goto("/playground/?example=counter")
+    await expect(page.locator("#status-chip")).toHaveText("Compiler ready")
+    await page.locator(".cm-content").fill(
+      // An early return in setup is rejected with a line and column.
+      "export function Broken({ on = false }) {\n  if (on) return <b>a</b>\n  return <i>b</i>\n}\n",
+    )
+    // CodeMirror handles Enter on Android through its own input path, which
+    // emulated key presses don't reach; use Run there.
+    const android = await page.evaluate(() => /Android/.test(navigator.userAgent))
+    if (android) await page.getByRole("button", { name: "Run", exact: true }).click()
+    else await page.locator(".cm-content").press("ControlOrMeta+Enter")
+    await expect(page.locator(".pane-output")).toBeVisible()
+    await expect(page.locator("#diagnostics")).toBeVisible()
+
+    const jump = page.locator(".diagnostic-location").first()
+    await expect(jump).toBeVisible()
+    await jump.click()
+    await expect(page.locator(".cm-editor")).toBeVisible()
+    await expect(page.locator(".pane-output")).toBeHidden()
   })
 
   test("shows the editor and the preview one at a time, each with room to work", async ({
