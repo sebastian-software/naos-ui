@@ -212,33 +212,30 @@ impl TypeStripper<'_> {
     }
 
     /// Extends `span` over the comma that separates it from the next item,
-    /// or, with `leading`, from the previous one when there is no next item.
-    fn with_separator(&self, span: Span, leading: bool) -> Span {
+    /// or, when there is no next item and `previous_end` is given, over the
+    /// comma after the previous item.
+    fn with_separator(&self, span: Span, previous_end: Option<u32>) -> Span {
         let bytes = self.source.as_bytes();
         let (end, _) = self.skip_trivia(span.end as usize);
         if bytes.get(end) == Some(&b',') {
             return Span::new(span.start, end as u32 + 1);
         }
-        if leading {
-            let mut start = span.start as usize;
-            loop {
-                while start > 0 && bytes[start - 1].is_ascii_whitespace() {
-                    start -= 1;
-                }
-                // Step back over a block comment between the comma and the item.
-                match self.source[..start]
-                    .strip_suffix("*/")
-                    .and_then(|head| head.rfind("/*"))
-                {
-                    Some(comment) => start = comment,
-                    None => break,
-                }
-            }
-            if start > 0 && bytes[start - 1] == b',' {
-                return Span::new(start as u32 - 1, span.end);
+        if let Some(previous_end) = previous_end {
+            let (comma, _) = self.skip_trivia(previous_end as usize);
+            if comma < span.start as usize && bytes[comma] == b',' {
+                return Span::new(comma as u32, span.end);
             }
         }
         span
+    }
+
+    /// The identifier-like word starting at `at`, or `""`.
+    fn word_at(&self, at: usize) -> &str {
+        let rest = &self.source[at.min(self.source.len())..];
+        let end = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .unwrap_or(rest.len());
+        &rest[..end]
     }
 
     /// Blanks the ` as T` or ` satisfies T` tail of an expression. When the
@@ -356,7 +353,8 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
         }
         let bindings = specifiers
             .iter()
-            .map(|specifier| {
+            .enumerate()
+            .map(|(index, specifier)| {
                 let (local, type_only, in_braces) = match specifier {
                     ImportDeclarationSpecifier::ImportSpecifier(named) => {
                         (&named.local, named.import_kind.is_type(), true)
@@ -371,7 +369,13 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 ImportBinding {
                     // A trailing comma is fine inside braces, but not after a
                     // default or namespace binding.
-                    span: self.with_separator(specifier.span(), !in_braces),
+                    span: self.with_separator(
+                        specifier.span(),
+                        index
+                            .checked_sub(1)
+                            .filter(|_| !in_braces)
+                            .map(|previous| specifiers[previous].span().end),
+                    ),
                     local: local.name.to_string(),
                     type_only,
                 }
@@ -407,7 +411,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
         }
         for specifier in &it.specifiers {
             if specifier.export_kind.is_type() {
-                let span = self.with_separator(specifier.span, false);
+                let span = self.with_separator(specifier.span, None);
                 self.blank(span);
             } else {
                 self.visit_export_specifier(specifier);
@@ -452,7 +456,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 
     fn visit_ts_this_parameter(&mut self, it: &TSThisParameter<'a>) {
-        let span = self.with_separator(it.span, false);
+        let span = self.with_separator(it.span, None);
         self.blank(span);
     }
 
@@ -554,13 +558,24 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {
-        if it.r#abstract {
-            let head_start = it.decorators.last().map_or(it.span.start, |d| d.span.end);
-            let (at, _) = self.skip_trivia(head_start as usize);
-            if self.source[at..].starts_with("abstract") {
-                self.blank(Span::new(at as u32, at as u32 + "abstract".len() as u32));
+        // Decorators written before `export` belong to the class but sit
+        // outside its span, so the head starts at the later of the two.
+        let head_start = it
+            .decorators
+            .last()
+            .map_or(it.span.start, |d| d.span.end.max(it.span.start));
+        let (mut head, _) = self.skip_trivia(head_start as usize);
+        if self.word_at(head) == "abstract" {
+            if it.r#abstract {
+                self.blank(Span::new(head as u32, (head + "abstract".len()) as u32));
             }
+            (head, _) = self.skip_trivia(head + "abstract".len());
         }
+        let class_keyword_end = if self.word_at(head) == "class" {
+            head + "class".len()
+        } else {
+            head
+        };
         if let Some(last) = it.implements.last() {
             let heritage_end = [
                 it.id.as_ref().map(|id| id.span.end),
@@ -577,9 +592,9 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
             .into_iter()
             .flatten()
             .max()
-            .unwrap_or(it.span.start);
-            let (keyword, _) = self.skip_trivia(heritage_end as usize);
-            if self.source[keyword..].starts_with("implements") {
+            .map_or(class_keyword_end, |end| end as usize);
+            let (keyword, _) = self.skip_trivia(heritage_end);
+            if self.word_at(keyword) == "implements" {
                 self.blank(Span::new(keyword as u32, last.span.end));
             }
         }
@@ -884,6 +899,39 @@ mod tests {
         assert!(!stripped.contains("implements"), "{stripped}");
         assert!(!stripped.contains("abstract"), "{stripped}");
         assert_parses_as_javascript(&stripped);
+    }
+
+    #[test]
+    fn erases_implements_and_abstract_in_every_class_head() {
+        for code in [
+            "const C = class implements Foo { a = 1 }\n",
+            "export default class implements Foo { a = 1 }\n",
+            "export default abstract class implements Foo { a = 1 }\n",
+            "@dec export abstract class A {}\n",
+            "@dec export default abstract class A {}\n",
+        ] {
+            let stripped = strip(code);
+            assert!(!stripped.contains("implements"), "{stripped}");
+            assert!(!stripped.contains("abstract"), "{stripped}");
+            assert_parses_as_javascript(&stripped);
+        }
+    }
+
+    #[test]
+    fn finds_the_comma_before_a_namespace_import_past_any_comment() {
+        for code in [
+            "import Default, // unused\n  * as ns from \"./k\"\nconsole.log(Default)\n",
+            "const a = [1, /* c */ 2]\nimport Default, // */\n  * as ns from \"./k\"\nconsole.log(Default, a)\n",
+            "import Default, /* a /* b */ * as ns from \"./k\"\nconsole.log(Default)\n",
+            "import Default,\u{00a0}* as ns from \"./k\"\nconsole.log(Default)\n",
+        ] {
+            let stripped = strip(code);
+            assert!(!stripped.contains("* as ns"), "{stripped}");
+            assert!(stripped.contains("import Default "), "{stripped}");
+            assert_parses_as_javascript(&stripped);
+        }
+        let array = strip("const a = [1, /* c */ 2]\nimport D, * as ns from \"./k\"\nD(a)\n");
+        assert!(array.starts_with("const a = [1, /* c */ 2]"), "{array}");
     }
 
     #[test]
