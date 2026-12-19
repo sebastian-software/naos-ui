@@ -156,7 +156,7 @@ const features = [
   },
   {
     title: "Prerender & DSD",
-    text: "Static HTML with <template shadowrootmode> by default — markup that renders before JavaScript and hydrates in-place on upgrade.",
+    text: "Opt-in static HTML with <template shadowrootmode> from the prerender API — markup that renders before JavaScript and hydrates in place on upgrade.",
   },
   {
     title: "Every stack welcome",

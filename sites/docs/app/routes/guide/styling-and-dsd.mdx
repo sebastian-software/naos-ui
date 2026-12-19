@@ -7,8 +7,7 @@ order: 3
 # Styling And DSD
 
 v0.1 keeps styling flat and bundler-owned. There is no Naos CSS graph, Sass
-contract, CSS Modules contract, PostCSS contract, or constructable stylesheet
-contract.
+contract, CSS Modules contract, or PostCSS contract.
 
 ## Inline CSS Text
 
@@ -20,8 +19,14 @@ export const options = {
 }
 ```
 
-Vite resolves `?inline` CSS imports to strings. Naos injects those strings into
-imperative Shadow DOM and explicit Declarative Shadow DOM output as `<style>`.
+Vite resolves `?inline` CSS imports to strings. Naos builds one shared
+constructable `CSSStyleSheet` per component module from those strings, and every
+client-mounted instance adopts it through `adoptedStyleSheets`, so the browser
+parses the CSS once per component rather than once per instance. Prerendered
+Declarative Shadow DOM serializes the CSS as an inline `<style>` element,
+because static HTML cannot express a constructable stylesheet. The serializer
+currently HTML-escapes that text, which breaks `>`, `&`, and `<` in prerendered
+CSS ([#316](https://github.com/sebastian-software/naos-ui/issues/316)).
 
 ## Theming
 
@@ -46,14 +51,52 @@ prerendering static HTML; you do not add a second component mode.
 naos prerender src/counter.wc.tsx --props '{"label":"Static"}'
 ```
 
-Prerendering emits `<template shadowrootmode="open">`. The Vite plugin emits
-build-time metadata by default for static site and demo workflows. Use
-`prerender: false` only for builds that intentionally do not need that metadata.
-Visible `data-naos-*` markers are internal hydration markers and are not
+Prerendering emits `<template shadowrootmode="open">`. The prerenderer only
+evaluates static expressions: text that comes from `computed()`, effects, or
+event handlers stays empty until the element hydrates. Render values such as
+`{label}: {count()}` directly in the template when the static HTML should show
+them. Visible `data-naos-*` markers are internal hydration markers and are not
 semver-protected.
+
+The Vite plugin does not write HTML. It emits a `naos-manifest.json` build
+artifact that lists compiled components and marks the ones that also prerender
+to DSD. Set `manifestFile: false` to skip the manifest, or `prerender: false`
+to skip the build-time DSD check.
+
+## Prerendering In A Build
+
+To ship DSD HTML from a build, call `renderDeclarativeShadowDom()` from
+`@naos-ui/compiler` in a small Node script and write the result into your
+pages. The repository's counter example does this in
+[`examples/counter/scripts/build-dsd-html.mjs`](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/scripts/build-dsd-html.mjs):
+
+```js
+import { readFileSync, writeFileSync } from "node:fs"
+import { renderDeclarativeShadowDom } from "@naos-ui/compiler"
+
+const filename = "src/counter.wc.tsx"
+const rendered = renderDeclarativeShadowDom({
+  filename,
+  source: readFileSync(filename, "utf8"),
+  props: { label: "Count" },
+  // Pass resolved CSS text for each `?inline` import, keyed by local name.
+  inlineStyles: { css: readFileSync("src/counter.wc.css", "utf8") },
+})
+
+writeFileSync("dist/counter.dsd.html", rendered.html)
+```
+
+`rendered.html` contains the host element with its declarative shadow root.
+Insert it into your page and load the compiled component module there, so the
+element upgrades and hydrates the existing shadow root.
 
 ## Hydration Mismatches
 
-In development, hydration mismatches throw structured diagnostics with filename,
-span, code, severity, message, and hint when available. In production, stale DSD
-is remounted imperatively so published static pages keep working.
+In development, a hydration mismatch throws a plain `Error` such as
+`Naos hydration mismatch for <demo-counter>: expected text for [data-naos-text="text0"].`
+It is not a structured compiler diagnostic and carries no source span. In
+production, stale DSD is remounted imperatively so published static pages keep
+working. Generated code tells the two apart through `import.meta.env.DEV`,
+which Vite sets to `false` in production builds. When nothing defines it, for
+example with standalone `naos compile` output, the code assumes development and
+throws.

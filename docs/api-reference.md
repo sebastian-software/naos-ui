@@ -11,12 +11,19 @@ for v0.1 and are not published to crates.io.
 | `@naos-ui/data`        | Optional fetch and subscription resources for Custom Element data loading. |
 | `@naos-ui/data-convex` | Optional Convex adapter for `@naos-ui/data` resources.                     |
 | `@naos-ui/motion`      | Framework-free motion kernels used by generated output and primitives.     |
-| `@naos-ui/runtime`     | Tiny platform helpers for generated output.                                |
+| `@naos-ui/virtual`     | List virtualization engine used by `<For virtual>` and data-backed primitives. |
+| `@naos-ui/actions`     | Action and form-action primitives with form pending status.               |
+| `@naos-ui/primitives`  | Experimental primitive Custom Elements.                                    |
+| `@naos-ui/testing`     | Mount, flush, and inspect helpers for component tests.                     |
+| `@naos-ui/runtime`     | Shared kernel for generated output (see [Runtime boundary](runtime-boundary.md)). |
 | `@naos-ui/router`      | Optional platform router for Custom Element app shells.                    |
 | `@naos-ui/compiler`    | Node wrapper around the native compiler.                                   |
 | `@naos-ui/compiler-*`  | Platform-specific optional native compiler bindings.                       |
-| `@naos-ui/vite`        | Vite transform and prerender metadata plugin.                              |
+| `@naos-ui/compiler-wasm` | WebAssembly compiler fallback for platforms without a native package.    |
+| `@naos-ui/vite`        | Vite transform and build manifest plugin.                                  |
+| `@naos-ui/unplugin`    | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack. |
 | `@naos-ui/cli`         | `naos compile`, `naos prerender`, and `naos info`.                         |
+| `create-naos`          | Starter project scaffolder (`npm create naos@latest`).                     |
 
 ## `@naos-ui/motion`
 
@@ -153,9 +160,11 @@ optional hint.
 
 ## `@naos-ui/vite`
 
-`naos(options)` transforms accepted `.wc.tsx` modules and emits prerender
-metadata by default for static HTML workflows. Set `prerender: false` only for
-builds that never need Declarative Shadow DOM metadata.
+`naos(options)` transforms accepted `.wc.tsx` modules and emits a
+`naos-manifest.json` build artifact that lists compiled components and marks
+the ones that can be prerendered to Declarative Shadow DOM. It does not write
+HTML; call `renderDeclarativeShadowDom()` for that. Set `manifestFile: false`
+to skip the manifest, or `prerender: false` to skip the build-time DSD check.
 
 ## `@naos-ui/router`
 

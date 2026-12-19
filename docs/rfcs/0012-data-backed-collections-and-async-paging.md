@@ -85,7 +85,7 @@ export type VirtualOptions = {
   size?: number
   estimate?: number
   overscan?: number
-  scroller?: "nearest" | "self" | "window"
+  scroller?: "parent" | "self" | "window"
   anchor?: "start" | "end"
   headerRows?: number
   onRangeChange?: (range: VirtualRange) => void
@@ -93,7 +93,7 @@ export type VirtualOptions = {
 ```
 
 - `onRangeChange` is invoked **only** when `(start, end, count)` actually changes—never on sub-row scroll pixels—and runs after the window reconciles.
-- The host handle at `Symbol.for("naos.virtual")` also exposes a synchronous `range(): VirtualRange` getter so imperative callers (and primitives) can inspect the current window without subscribing.
+- The host handle at `Symbol.for("naos.virtual")` also exposes a synchronous `range(): VirtualRange` getter so imperative callers (and primitives) can inspect the current window without subscribing. This handle is an internal compiler detail, not public API: the [generated output contract](../generated-output-contract.md#internal-details) excludes it from semver, so application docs must not direct app code to it.
 - **Size impact:** ~60–90 bytes min+gzip in generated/driver wiring; zero fetch code in `@naos-ui/virtual`, preserving the `<= 3.00 kB` fixed and `<= 4.50 kB` measured budgets.
 
 #### Usage Example (App Code)
