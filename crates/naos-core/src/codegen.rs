@@ -5096,7 +5096,10 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             // `="false"` to hydrate as false (#287).
             if prop.kind == PropKind::Boolean && !value.is_truthy() {
                 let defaults_to_false = prop.default_value.trim().is_empty()
-                    || evaluate_expression(&prop.default_value, &self.context)
+                    // The client evaluates the default in module scope, so
+                    // only a self-contained constant counts; prop and state
+                    // names must not shadow it.
+                    || evaluate_expression(&prop.default_value, &StaticEvaluationContext::default())
                         .is_some_and(|default_value| !default_value.is_truthy());
                 if !defaults_to_false {
                     attributes.push(' ');
@@ -6449,13 +6452,12 @@ impl ListRowBinding {
                 let mut lines = list_row_attribute_value_lines(cache, expression, *remove_false);
                 lines.push(format!("{record}.{cache} = {cache};"));
                 if *child_component {
-                    let write =
-                        format!("__naosSetChildAttr({record}.{target}, \"{name}\", {cache});");
-                    lines.push(if *initially_present {
-                        write
-                    } else {
-                        format!("if ({cache} !== null) {write}")
-                    });
+                    // Written even when absent: removing an attribute a Naos
+                    // child never had still sets its prop, which is how a
+                    // boolean prop that defaults to `true` gets `false` (#287).
+                    lines.push(format!(
+                        "__naosSetChildAttr({record}.{target}, \"{name}\", {cache});"
+                    ));
                 } else if *initially_present {
                     lines.push(format!(
                         "if ({cache} === null) {record}.{target}.removeAttribute(\"{name}\"); else {record}.{target}.setAttribute(\"{name}\", {cache});"

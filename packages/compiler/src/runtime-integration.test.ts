@@ -166,11 +166,12 @@ export function Lamp({ lit = true, delay = 300 }: LampProps = {}) {
 `
 
 const lampPanelSource = `
-import { state } from "@naos-ui/core"
+import { For, state } from "@naos-ui/core"
 import { Lamp } from "./lamp.wc.tsx"
 
 export function LampPanel() {
   const lit = state(false)
+  const rows = state([{ id: 1, lit: false }, { id: 2, lit: true }])
 
   return (
     <section>
@@ -178,6 +179,14 @@ export function LampPanel() {
       <Lamp lit={lit()} />
       <Lamp />
       <button class="toggle" onClick={() => lit.set(!lit())}>toggle</button>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row.id}><Lamp lit={row.lit} /></li>}
+        </For>
+      </ul>
+      <button class="flip" onClick={() => rows.set(rows().map((row) => ({ ...row, lit: !row.lit })))}>
+        flip
+      </button>
     </section>
   )
 }
@@ -408,9 +417,12 @@ describe("compiled primitive props", () => {
     document.body.append(panel)
     await tick()
     const root = panel.shadowRoot!
-    const lamps = () => [...root.querySelectorAll(lampTag)].map(lampText)
+    const lamps = () => [...root.querySelectorAll(`section > ${lampTag}`)].map(lampText)
+    const rowLamps = () => [...root.querySelectorAll(`li > ${lampTag}`)].map(lampText)
 
     expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+    // List rows pass false to a new child as well.
+    expect(rowLamps()).toEqual(["false:300", "true:300"])
 
     root.querySelector<HTMLElement>(".toggle")!.click()
     await tick()
@@ -419,6 +431,10 @@ describe("compiled primitive props", () => {
     root.querySelector<HTMLElement>(".toggle")!.click()
     await tick()
     expect(lamps()).toEqual(["false:300", "false:300", "true:300"])
+
+    root.querySelector<HTMLElement>(".flip")!.click()
+    await tick()
+    expect(rowLamps()).toEqual(["true:300", "false:300"])
   })
 
   it('turns a boolean prop that defaults to true off with ="false" in HTML', async () => {

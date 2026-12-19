@@ -3316,11 +3316,13 @@ mod tests {
             "__naosSetChildAttr(this.#node1, \"aria-label\", node1_aria_label_value, false);",
         );
         // List rows cache the normalized value and hand only changes to the
-        // child, created rows included.
+        // child. A created row writes even a removed value, so a boolean prop
+        // that defaults to `true` gets `false` (#287).
         assert_contains(
             &result.code,
-            "if (for3Value0 !== null) __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);",
+            "node3Record.for3Value0 = for3Value0;\n          __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n        } else {",
         );
+        assert_not_contains(&result.code, "if (for3Value0 !== null) __naosSetChildAttr(");
         assert_contains(
             &result.code,
             "  __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n    }",
@@ -3944,6 +3946,25 @@ mod tests {
             render(r#"{"enabled":true,"open":true}"#)
                 .starts_with("<x-kid enabled=\"true\" open=\"true\">")
         );
+
+        // The client reads a default in module scope, so a state of the same
+        // name must not make it look false.
+        let shadowed = r#"
+            const open = true;
+            export function Panel({ modal = open }: { modal?: boolean } = {}) {
+              const open = state(false);
+              return <div>{String(modal && open())}</div>;
+            }
+        "#;
+        let html = match render_declarative_shadow_dom_module(
+            shadowed,
+            "panel.wc.tsx",
+            Some(r#"{"modal":false}"#),
+        ) {
+            Ok(result) => result.html,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+        assert!(html.starts_with("<x-panel modal=\"false\">"), "{html}");
     }
 
     #[test]
