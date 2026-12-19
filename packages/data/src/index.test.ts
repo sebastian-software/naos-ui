@@ -38,6 +38,16 @@ describe("resource keys", () => {
     expect(normalizeResourceKey([first]).key).not.toBe(normalizeResourceKey([{}]).key)
   })
 
+  it("keys bigints by value, apart from numbers and strings", () => {
+    const key = normalizeResourceKey(["tasks", { since: 5n }]).key
+    expect(key).toBe(normalizeResourceKey(["tasks", { since: BigInt(5) }]).key)
+    expect(key).not.toBe(normalizeResourceKey(["tasks", { since: 6n }]).key)
+    expect(key).not.toBe(normalizeResourceKey(["tasks", { since: 5 }]).key)
+    expect(key).not.toBe(normalizeResourceKey(["tasks", { since: "5" }]).key)
+    expect(key).not.toBe(normalizeResourceKey(["tasks", { since: "5n" }]).key)
+    expect(normalizeResourceKey([-1n]).key).not.toBe(normalizeResourceKey([-1]).key)
+  })
+
   it("rejects invalid dates before cache lookup", () => {
     expect(() => normalizeResourceKey([new Date(NaN)])).toThrow(TypeError)
   })
@@ -1250,13 +1260,45 @@ describe("fetchResource", () => {
 
   it("can revalidate after a cache mutation", async () => {
     const cache = new NaosResourceCache()
-    const fetcher = vi.fn(async () => (fetcher.mock.calls.length === 1 ? 1 : 3))
+    const fetcher = vi.fn(async (): Promise<number> => (fetcher.mock.calls.length === 1 ? 1 : 3))
     const resource = fetchResource("count", fetcher, { cache, lazy: false })
     await waitForSnapshot(resource, { data: 1, status: "success" })
 
     await resource.mutate?.(2, { revalidate: true })
 
     expect(resource.snapshot()).toEqual({ data: 3, status: "success" })
+  })
+
+  it("requires populateCache: false or a function for results that aren't cache data", async () => {
+    type Todo = { id: string; title: string }
+    const cache = new NaosResourceCache()
+    const todos = fetchResource<Todo[], string>("todos", async () => [], { cache, lazy: false })
+    await waitForSnapshot(todos, { data: [], status: "success" })
+    const created: Todo = { id: "1", title: "x" }
+
+    // @ts-expect-error A Todo isn't Todo[], so it can't be written as-is.
+    await todos.mutate?.(Promise.resolve(created)).catch(() => {})
+    // @ts-expect-error populateCache: true would write the Todo as-is too.
+    await todos.mutate?.(Promise.resolve(created), { populateCache: true }).catch(() => {})
+    // @ts-expect-error Leaving populateCache out writes it as-is as well.
+    await todos.mutate?.(Promise.resolve(created), { revalidate: false }).catch(() => {})
+    // @ts-expect-error The cache API checks the result the same way.
+    await cache.mutate<Todo[], Todo>("todos", Promise.resolve(created)).catch(() => {})
+
+    cache.set<Todo[]>("todos", { data: [], status: "success" })
+    await expect(
+      todos.mutate?.(Promise.resolve(created), { populateCache: false }),
+    ).resolves.toEqual(created)
+    expect(todos.snapshot()).toEqual({ data: [], status: "success" })
+    await todos.mutate?.(Promise.resolve(created), {
+      populateCache: (todo, current) => [...(current ?? []), todo],
+    })
+    expect(todos.snapshot()).toEqual({ data: [created], status: "success" })
+    // Results that are cache data need no options.
+    await todos.mutate?.([created, created])
+    await todos.mutate?.((current) => [...(current ?? []), created])
+    expect(todos.snapshot().data).toHaveLength(3)
+    todos.dispose()
   })
 })
 
@@ -1420,6 +1462,77 @@ describe("fetching flag and retry", () => {
       vi.useRealTimers()
     }
   })
+
+  it("treats NaN or negative retry attempts as no retries", async () => {
+    for (const attempts of [Number.NaN, -1]) {
+      const error = new Error("failing")
+      const fetcher = vi.fn(async () => {
+        throw error
+      })
+      const resource = fetchResource(`invalid-attempts-${attempts}`, fetcher, {
+        cache: new NaosResourceCache(),
+        lazy: false,
+        retry: { attempts },
+      })
+      await waitForSnapshot(resource, { error, status: "error" })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      resource.dispose()
+    }
+  })
+
+  it("backs off between unbounded retries without a delay", async () => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi.fn(async () => {
+        throw new Error("down")
+      })
+      const resource = fetchResource("unbounded-retry", fetcher, {
+        cache: new NaosResourceCache(),
+        lazy: false,
+        retry: { attempts: Number.POSITIVE_INFINITY },
+      })
+
+      await vi.advanceTimersByTimeAsync(999)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(fetcher).toHaveBeenCalledTimes(3)
+
+      resource.dispose()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(fetcher).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("yields to the event loop between unbounded retries with a zero delay", async () => {
+    vi.useFakeTimers()
+    try {
+      const fetcher = vi.fn(async () => {
+        throw new Error("down")
+      })
+      const resource = fetchResource("unbounded-zero-delay", fetcher, {
+        cache: new NaosResourceCache(),
+        lazy: false,
+        retry: { attempts: Number.POSITIVE_INFINITY, delay: 0 },
+      })
+
+      // Only microtasks run here: a retry loop that never yields would call
+      // the fetcher again and again without the timers advancing.
+      for (let index = 0; index < 20; index += 1) await Promise.resolve()
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+
+      resource.dispose()
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe("bindResource", () => {
@@ -1482,6 +1595,24 @@ describe("cache eviction", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("keeps restored entries until first use with keepAlive 0", async () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    cache.hydrate([["restored", 1]])
+    expect(cache.snapshot("restored")).toEqual({ data: 1, status: "success" })
+
+    const fetcher = vi.fn(async () => 2)
+    const resource = fetchResource("restored", fetcher, { cache })
+    const unsubscribe = resource.subscribe(() => {})
+    await Promise.resolve()
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(resource.snapshot()).toEqual({ data: 1, status: "success" })
+
+    // Once used, the entry follows keepAlive 0 again.
+    unsubscribe()
+    resource.dispose()
+    expect(cache.snapshot("restored")).toEqual({ status: "pending" })
   })
 
   it("evicts an idle entry immediately with keepAlive 0", async () => {
