@@ -364,11 +364,9 @@ fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
             format!("node2.setAttributeNS({XLINK}, \"xlink:href\", \"#static\");"),
             format!("node2.setAttributeNS({XML}, \"xml:space\", \"preserve\");"),
             format!(
-                "__naosSetAttr(this.#node3, \"xlink:href\", node3_xlink$u3a$href_value, true, {XLINK});"
+                "__naosSetAttrNS(this.#node3, {XLINK}, \"xlink:href\", node3_xlink$u3a$href_value);"
             ),
-            format!(
-                "__naosSetAttr(this.#node3, \"xml:lang\", node3_xml$u3a$lang_value, true, {XML});"
-            ),
+            format!("__naosSetAttrNS(this.#node3, {XML}, \"xml:lang\", node3_xml$u3a$lang_value);"),
             format!("for5Node0.setAttributeNS({XML}, \"xml:lang\", \"fr\");"),
             format!(
                 "if (for5Value0 !== null) node5Record.for5Node0.setAttributeNS({XLINK}, \"xlink:href\", for5Value0);"
@@ -381,11 +379,12 @@ fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
                 "if (for7Value0 === null) node7Record.for7Node0.removeAttributeNS({XML}, \"space\"); else node7Record.for7Node0.setAttributeNS({XML}, \"xml:space\", for7Value0);"
             ),
             format!(
-                "__naosSetAttr(node9Record.for9Node0, \"xlink:title\", for9Node0_xlink$u3a$title_value, true, {XLINK});"
+                "__naosSetAttrNS(node9Record.for9Node0, {XLINK}, \"xlink:title\", for9Node0_xlink$u3a$title_value);"
             ),
         ] {
             assert!(code.contains(&expected), "missing {expected}\n{code}");
         }
+        assert!(code.contains("setAttrNS as __naosSetAttrNS"), "{code}");
         // An HTML element keeps the plain attribute, as the parser does.
         assert!(
             code.contains("node0.setAttribute(\"xml:lang\", \"en\");"),
@@ -422,5 +421,16 @@ fn diffed_namespaced_attributes_should_read_by_namespace() {
         ),
         "{code}"
     );
+    assert!(
+        code.contains("__naosSetAttrNS(this.#node1, \"http://www.w3.org/1999/xlink\", \"xlink:href\", node1_xlink$u3a$href_value);"),
+        "{code}"
+    );
     assert!(!code.contains("getAttribute(\"xlink:href\")"), "{code}");
+}
+
+#[test]
+fn components_without_namespaced_attributes_should_not_import_set_attr_ns() {
+    let code = transform(ENUMERATED, DomBackend::Imperative);
+    assert!(code.contains("setAttr as __naosSetAttr"), "{code}");
+    assert!(!code.contains("setAttrNS"), "{code}");
 }

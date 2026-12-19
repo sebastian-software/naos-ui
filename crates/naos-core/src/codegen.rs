@@ -294,6 +294,8 @@ struct CodeGenerator<'a> {
     foreign_attribute_owner: bool,
     uses_motion_flip: bool,
     uses_set_attr: bool,
+    /// Whether a bound namespaced attribute writes through `setAttrNS()`.
+    uses_set_attr_ns: bool,
     uses_set_child_attr: bool,
     uses_set_child_prop: bool,
     /// Whether a child expression renders through `childText()` (#320).
@@ -347,6 +349,7 @@ impl<'a> CodeGenerator<'a> {
             foreign_attribute_owner: false,
             uses_motion_flip: false,
             uses_set_attr: false,
+            uses_set_attr_ns: false,
             uses_set_child_attr: false,
             uses_set_child_prop: false,
             uses_child_text: false,
@@ -985,6 +988,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_set_attr {
             kernel_helpers.push("setAttr as __naosSetAttr");
+        }
+        if self.uses_set_attr_ns {
+            kernel_helpers.push("setAttrNS as __naosSetAttrNS");
         }
         if self.uses_set_child_attr {
             kernel_helpers.push("setChildAttr as __naosSetChildAttr");
@@ -4518,6 +4524,7 @@ impl<'a> CodeGenerator<'a> {
                         )
                     } else {
                         self.uses_set_attr = true;
+                        self.uses_set_attr_ns |= namespace.is_some();
                         dynamic_attribute_update(
                             &target,
                             &variable,
@@ -4821,6 +4828,7 @@ impl<'a> CodeGenerator<'a> {
                     )
                 } else {
                     self.uses_set_attr = true;
+                    self.uses_set_attr_ns |= namespace.is_some();
                     let diffed = (dependencies == ReactiveDependencies::Unknown
                         && !self.element_has_spread)
                         .then(|| {
@@ -7436,9 +7444,21 @@ fn remove_attribute_statement(target: &str, name: &str, namespace: Option<&str>)
     }
 }
 
-/// Trailing `setAttr()` arguments for a namespaced attribute.
-fn set_attr_namespace_arguments(namespace: Option<&str>) -> String {
-    namespace.map_or_else(String::new, |namespace| format!(", true, \"{namespace}\""))
+/// The `setAttr()` call for a bound attribute, or `setAttrNS()` when the
+/// attribute is namespaced. `remove_false` is the optional trailing argument.
+fn set_attr_call(
+    target: &str,
+    name: &str,
+    value: &str,
+    remove_false: &str,
+    namespace: Option<&str>,
+) -> String {
+    match namespace {
+        Some(namespace) => {
+            format!("__naosSetAttrNS({target}, \"{namespace}\", \"{name}\", {value});")
+        }
+        None => format!("__naosSetAttr({target}, \"{name}\", {value}{remove_false});"),
+    }
 }
 
 fn dynamic_attribute_update(
@@ -7465,9 +7485,9 @@ fn dynamic_attribute_update(
         );
     }
     format!(
-        "{} __naosSetAttr({target}, \"{name}\", {value_variable}{});",
+        "{} {}",
         attribute_value_declaration(&value_variable, name, expression),
-        set_attr_namespace_arguments(namespace)
+        set_attr_call(target, name, &value_variable, "", namespace)
     )
 }
 
@@ -7502,11 +7522,11 @@ fn diffed_attribute_update(
     }
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     let (removed, remove_false) = if name.starts_with("aria-") {
-        (format!("{value_variable} == null"), ", false".to_owned())
+        (format!("{value_variable} == null"), ", false")
     } else {
         (
             format!("{value_variable} == null || {value_variable} === false"),
-            set_attr_namespace_arguments(namespace),
+            "",
         )
     };
     // A namespaced attribute is read by namespace and local name, so an
@@ -7519,8 +7539,9 @@ fn diffed_attribute_update(
         None => format!("{target}.getAttribute(\"{name}\")"),
     };
     Some(format!(
-        "{} if ({current} !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});",
-        attribute_value_declaration(&value_variable, name, expression)
+        "{} if ({current} !== ({removed} ? null : String({value_variable}))) {}",
+        attribute_value_declaration(&value_variable, name, expression),
+        set_attr_call(target, name, &value_variable, remove_false, namespace)
     ))
 }
 

@@ -1000,25 +1000,26 @@ export function childText(value: unknown): string {
   return value == null || typeof value === "boolean" ? "" : String(value)
 }
 
-/**
- * Writes or removes one native attribute using JSX's nullish/falsy semantics.
- * With `namespace`, `name` is the qualified name (`xlink:href`) and the write
- * goes through `setAttributeNS()`.
- */
-export function setAttr(
-  element: Element,
-  name: string,
-  value: unknown,
-  removeFalse = true,
-  namespace?: string,
-): void {
+/** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
+export function setAttr(element: Element, name: string, value: unknown, removeFalse = true): void {
   if (value == null || (removeFalse && value === false)) {
-    if (namespace === undefined) element.removeAttribute(name)
-    else element.removeAttributeNS(namespace, name.slice(name.indexOf(":") + 1))
+    element.removeAttribute(name)
     return
   }
-  if (namespace === undefined) element.setAttribute(name, String(value))
-  else element.setAttributeNS(namespace, name, String(value))
+  element.setAttribute(name, String(value))
+}
+
+/**
+ * `setAttr()` for an attribute in `namespace`, such as `xlink:href` on an SVG
+ * element. `name` is the qualified name. Kept apart from `setAttr()` so
+ * components without namespaced attributes don't ship it.
+ */
+export function setAttrNS(element: Element, namespace: string, name: string, value: unknown): void {
+  if (value == null || value === false) {
+    element.removeAttributeNS(namespace, name.slice(name.indexOf(":") + 1))
+  } else {
+    element.setAttributeNS(namespace, name, String(value))
+  }
 }
 
 /** Joins JSX class values while preserving the authoring `clx()` semantics. */
