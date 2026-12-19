@@ -10,7 +10,7 @@ Predecessors: [RFC 0011: List Virtualization](0011-list-virtualization.md), [RFC
 RFC 0011 and RFC 0012 delivered Layers 1–3 of built-in list virtualization (`@naos-ui/virtual`, `<For virtual>`, `onRangeChange`, `paginatedResource()`, and data-backed `<naos-listbox>`, `<naos-select>`, `<naos-combobox>`). This RFC specifies **Phase 4**, completing #255 across four cohesive, independently shippable capabilities:
 
 1. **Horizontal axis & tree-shakeable scaled scrolling (`@naos-ui/virtual`, `@naos-ui/core`, `crates/naos-core`)**:
-   - Add `axis?: "vertical" | "horizontal"` to `containerDriver()` so the same engine powers horizontal carousels/strips and opt-in column virtualization.
+   - Add an inline-axis driver, `horizontalContainerDriver()`, so the same engine powers horizontal carousels/strips and opt-in column virtualization. `containerDriver()` and `windowDriver()` stay vertical and take no `axis` option.
    - Add explicit, tree-shakeable scaled scrolling (`scaledContainerDriver()` / `virtual={{ size, scaled: true }}`) so lists exceeding browser scroll-height limits (> 10–15M px, e.g., 500k–10M rows) scroll smoothly without clamping while keeping the default fixed-size path strictly `<= 3.00 kB` min+gz.
 2. **Sparse random-access paging (`pagedWindowResource()` in `@naos-ui/data`)**:
    - Deliver the sparse offset-paging resource deferred from RFC 0012 for known-`totalCount` server datasets (e.g., 50k–1M rows), with rapid-fling request abort, prefetch band, bounded LRU page cache, and a zero-allocation `rowAt(index)` view compatible with `bindResource()`.
@@ -226,7 +226,7 @@ export type NaosDataGridProps<Row = Record<string, unknown>> = {
   overscan?: number // default 6
   /** Enables scaled scrolling (> 10M px) via `scaledContainerDriver()`. */
   scaled?: boolean
-  /** Opt-in horizontal column virtualization via `axis: "horizontal"`. */
+  /** Opt-in horizontal column virtualization via `horizontalContainerDriver()`. */
   virtualColumns?: boolean | { overscan?: number }
   sort?: NaosDataGridSort | null
   selectionMode?: "none" | "single" | "multiple"
@@ -248,7 +248,7 @@ Events (`bubbles: true, composed: true`):
 1. **Sticky header + single scrollport:** One Shadow DOM scroll container (`part="viewport"`) houses a `position: sticky; top: 0` header row (`part="header" role="row" aria-rowindex="1"`) above the virtualized body (`part="body"`). Horizontal scrolling moves header and body columns in lockstep without scroll-sync lag.
 2. **Row virtualization + opt-in column virtualization:**
    - Vertical axis uses `fixedLayout(rowHeight)` + `containerDriver` (or `scaledContainerDriver` when `scaled` is true).
-   - When `virtualColumns` is enabled, horizontal axis uses a second layout (`measuredLayout` / column-width prefix sums or `fixedLayout`) + `containerDriver({ axis: "horizontal", scroller: viewport })`, inserting leading/trailing inline spacers inside both the sticky header and each mounted row so column alignment stays pixel-exact.
+   - When `virtualColumns` is enabled, horizontal axis uses a second layout (`measuredLayout` / column-width prefix sums or `fixedLayout`) + `horizontalContainerDriver(container, { scroller: viewport })`, inserting leading/trailing inline spacers inside both the sticky header and each mounted row so column alignment stays pixel-exact.
 3. **WAI-ARIA APG Grid semantics & 2D keyboard navigation:**
    - `role="grid"`, `aria-label={label}`, `aria-rowcount={totalRows + 1}`, `aria-colcount={columns.length}`, `aria-busy={loading}`.
    - Header cells: `role="columnheader"`, `aria-colindex={colIndex + 1}`, `aria-sort="ascending" | "descending" | "none"` (when `sortable`).
@@ -311,7 +311,7 @@ All four Phase 4 architecture questions were resolved upfront:
 ## Implementation Plan (Phased)
 
 1. **Slice 4.1 — Axis support & Scaled Scrolling (`@naos-ui/virtual`, `@naos-ui/core`, `crates/naos-core`):**
-   - Add `axis?: "vertical" | "horizontal"` to `containerDriver` and `syncSpacer`.
+   - Add `horizontalContainerDriver()` and `syncHorizontalSpacer()` for the inline axis (`containerDriver` and `syncSpacer` stay vertical).
    - Implement tree-shakeable `scaledContainerDriver()` with unit + real-browser tests across 1,000,000 rows (> 36M px logical height).
    - Wire `scaled?: boolean | { maxSize?: number }` in `@naos-ui/core` and `crates/naos-core`.
    - Verify `pnpm check-virtual-size` stays `<= 3.00 kB` (fixed) and `<= 4.50 kB` (measured).
