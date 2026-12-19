@@ -79,7 +79,7 @@ button[data-state='on'] { border-color: var(--naos-toggle-on-border, #0f766e); b
           <h2 id="dsd-note-form-title">Prerendered note form</h2>
         </div>
         <div class="case-surface">
-          <demo-note-form><template shadowrootmode="open"><form data-naos-node="node0" data-naos-root=""><label> Note <input name="note" required></label><button>Save note</button><output data-note-count><span style="display: contents" data-naos-text="text2">0</span></output></form></template></demo-note-form>
+          <demo-note-form><template shadowrootmode="open"><form data-naos-node="node0" data-naos-root="" action="javascript:throw new Error('Naos form submitted before its action was ready')" method="post"><label> Note <input name="note" required></label><button>Save note</button><output data-note-count><span style="display: contents" data-naos-text="text2">0</span></output></form></template></demo-note-form>
           <output id="dsd-note-status" data-status="absent"></output>
         </div>
       </section>

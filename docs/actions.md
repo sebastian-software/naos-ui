@@ -89,6 +89,40 @@ so an action declared above the component would be undefined at mount. The
 generated element installs the enhancement on connection, removes it on
 disconnect and restores it on reconnect.
 
+### Before the element upgrades
+
+Prerendered (DSD) markup reaches the browser before the component's script
+does, and without script it never upgrades at all. A form without `action`
+and `method` would then submit natively as a `GET` to the current page, with
+every field, passwords included, in the query string. To prevent that, the
+prerender writes a braced `action` like this:
+
+- When the value is a string literal (`action={"/search"}`), the prerender
+  writes it as the `action` attribute, escaped, just like a static
+  `action="..."`. Submitting before the upgrade behaves like the plain HTML
+  form. Set `method="post"` yourself if the form carries sensitive fields.
+- Anything else, such as a form action object or an imported URL, gets a
+  guard action that throws instead of navigating:
+  `action="javascript:throw new Error(...)"`. If you did not write a `method`
+  (and the form has no spread attributes), it also gets `method="post"`. A
+  browser sends no form data to a `javascript:` URL, so a submit before the
+  upgrade does nothing. With JavaScript disabled, the form does nothing at
+  all. The `method="post"` keeps the fields out of the URL even when a
+  sanitizer strips the `javascript:` URL from the HTML.
+
+On upgrade, a string value replaces the guard and removes the `method` the
+compiler added, so the form ends up exactly as authored. A form action keeps
+the guard and the `post` method, and `enhance(form)` handles submissions.
+Client-rendered forms get the same attributes, so hydrated and client-rendered
+forms match. The guard also blocks native submission while no enhancement is
+listening, for example after the action is disposed.
+
+A submit button's `formaction` still overrides the guard before upgrade, so
+avoid it on forms with sensitive fields. Naos has no no-JavaScript fallback
+for form action objects. If the form must work without JavaScript, use a
+string `action` that points at a server endpoint, with `method="post"`, and
+let that endpoint handle the native submission.
+
 ## Pending status inside a form
 
 A status indicator or submit control can look up its form action without

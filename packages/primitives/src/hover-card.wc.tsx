@@ -9,6 +9,7 @@ import {
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import {
   createNaosPresenceSnapshot,
   getNaosPresenceAttributes,
@@ -51,6 +52,12 @@ export function NaosHoverCard({
   const binding = state<ReturnType<typeof bindHover> | null>(null)
 
   onConnected(() => {
+    // `.open` follows the overlay and opens or closes it on later writes,
+    // without a naos-open-change (#301).
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set: (next) => expanded.set(binding()?.setOpen(Boolean(next)) ?? Boolean(next)),
+    })
     binding.set(
       bindHover({
         element: host().element,
@@ -65,6 +72,8 @@ export function NaosHoverCard({
         },
       }),
     )
+    // A disabled overlay stays closed, whatever `.open` asked for.
+    expanded.set(binding()!.setOpen(expanded()))
   })
   onDisconnected(() => {
     binding()?.destroy()
