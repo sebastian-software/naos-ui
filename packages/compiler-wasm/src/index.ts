@@ -191,12 +191,23 @@ function loadExports(): WasmExports {
 // Drop the instance after a trap; the next call instantiates a fresh one from
 // the cached module. The failure surfaces as an internal diagnostic so callers
 // keep the same error contract as for compile errors.
+// Wasm traps are RuntimeErrors. Exhausting the native stack is a RangeError
+// in V8 and JavaScriptCore but an InternalError ("too much recursion") in
+// SpiderMonkey.
+function isEngineTrap(error: unknown): error is Error {
+  return (
+    error instanceof WebAssembly.RuntimeError ||
+    error instanceof RangeError ||
+    (error instanceof Error && error.name === "InternalError")
+  )
+}
+
 function withInstance<Result>(filename: string, call: (exports: WasmExports) => Result): Result {
   const exports = loadExports()
   try {
     return call(exports)
   } catch (error) {
-    if (!(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) {
+    if (!isEngineTrap(error)) {
       throw error
     }
     if (cachedExports === exports) {

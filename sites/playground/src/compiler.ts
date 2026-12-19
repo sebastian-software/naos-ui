@@ -38,6 +38,19 @@ type TransformResponse = {
   result?: { code: string; tag_name: string }
 }
 
+/**
+ * Wasm traps are RuntimeErrors. Exhausting the native stack is a RangeError
+ * in V8 and JavaScriptCore but an InternalError ("too much recursion") in
+ * SpiderMonkey.
+ */
+export function isEngineTrap(error: unknown): error is Error {
+  return (
+    error instanceof WebAssembly.RuntimeError ||
+    error instanceof RangeError ||
+    (error instanceof Error && error.name === "InternalError")
+  )
+}
+
 function instantiate(module: WebAssembly.Module): WasmExports {
   return new WebAssembly.Instance(module, {}).exports as WasmExports
 }
@@ -80,7 +93,7 @@ export class PlaygroundCompiler {
     try {
       return this.#transform(source, tagPrefix)
     } catch (error) {
-      if (!(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) {
+      if (!isEngineTrap(error)) {
         throw error
       }
       this.#exports = instantiate(this.#module)

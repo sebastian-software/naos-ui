@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 
 import { describe, expect, it } from "vitest"
 
-import { PlaygroundCompiler } from "./compiler"
+import { isEngineTrap, PlaygroundCompiler } from "./compiler"
 
 const wasmModulePath = fileURLToPath(
   new URL("../../../packages/compiler-wasm/native/naos-compiler.wasm", import.meta.url),
@@ -23,16 +23,23 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
     )
     expect(compiler.transform(counterSource, "play1").ok).toBe(true)
 
-    // Deep enough to exhaust the host's native stack.
-    const depth = 20_000
-    const deep = compiler.transform(
-      `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
-      "play2",
-    )
-    expect(deep.ok).toBe(false)
-    // A shadow-stack overflow would show up as "memory access out of bounds";
-    // on x64 Chromium that crashes the renderer instead of trapping.
-    expect(deep.ok ? "" : deep.message).toContain("Maximum call stack size exceeded")
+    // Sweep across naos-core's shadow-stack peak (around 1400-1600 levels)
+    // up to input the parser already rejects. No depth may overflow the
+    // shadow stack ("out of bounds"): on x64 Chromium that crashes the
+    // renderer instead of trapping.
+    let trapped = 0
+    for (const depth of [1000, 1200, 1400, 1500, 1600, 1800, 20_000]) {
+      const deep = compiler.transform(
+        `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`,
+        "play2",
+      )
+      if (!deep.ok) {
+        trapped += 1
+        expect(deep.diagnostics[0]?.code).toBe("NAOS_WASM_TRAP")
+        expect(deep.message, `depth ${depth}`).not.toContain("out of bounds")
+      }
+    }
+    expect(trapped).toBeGreaterThan(0)
 
     const after = compiler.transform(counterSource, "play3")
     expect(after).toMatchObject({ ok: true, tagName: "play3-counter" })
@@ -50,5 +57,16 @@ describe.skipIf(!existsSync(wasmModulePath))("playground compiler", () => {
       "play4",
     )
     expect(deep).toMatchObject({ ok: true, tagName: "play4-deep" })
+  })
+
+  it("treats native stack exhaustion in every engine as a trap", () => {
+    // SpiderMonkey reports "too much recursion" as an InternalError.
+    const firefoxOverflow = Object.assign(new Error("too much recursion"), {
+      name: "InternalError",
+    })
+    expect(isEngineTrap(firefoxOverflow)).toBe(true)
+    expect(isEngineTrap(new RangeError("Maximum call stack size exceeded"))).toBe(true)
+    expect(isEngineTrap(new WebAssembly.RuntimeError("unreachable"))).toBe(true)
+    expect(isEngineTrap(new TypeError("not a function"))).toBe(false)
   })
 })

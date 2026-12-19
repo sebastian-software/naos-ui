@@ -109,27 +109,29 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
   })
 
   it("keeps compiling after input that traps the WebAssembly instance", () => {
-    // Deep enough to exhaust the host's native stack. Whether it traps or is
-    // rejected up front, the failure uses the diagnostics contract, and the
-    // next call still works instead of failing with "memory access out of
-    // bounds".
-    const depth = 20_000
-    const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
-    let thrown: unknown = null
-    try {
-      transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
-    } catch (error) {
-      thrown = error
+    // Sweep across the depths where naos-core peaks on the shadow stack
+    // (around 1400-1600 levels) up to input that the parser already rejects.
+    // Each depth either compiles or fails with a native stack error through
+    // the diagnostics contract. It must never overflow the shadow stack in
+    // linear memory ("out of bounds"): on x64 Chromium that crashes the
+    // renderer. The next call still works after every trap.
+    let trapped = 0
+    for (const depth of [1000, 1200, 1400, 1500, 1600, 1800, 20_000]) {
+      const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+      try {
+        transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
+      } catch (error) {
+        trapped += 1
+        expect(error).toBeInstanceOf(Error)
+        const message = (error as Error).message
+        expect(message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
+        expect(message, `depth ${depth}`).not.toContain("out of bounds")
+      }
+      expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
+        "wasm-counter",
+      )
     }
-    expect(thrown).toBeInstanceOf(Error)
-    expect((thrown as Error).message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
-    // The native stack must run out before the shadow stack in linear memory:
-    // on x64 Chromium a shadow-stack overflow crashes the renderer.
-    expect((thrown as Error).message).not.toContain("out of bounds")
-
-    expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
-      "wasm-counter",
-    )
+    expect(trapped).toBeGreaterThan(0)
     expect(getNativeInfo().coreVersion).toMatch(/^\d+\.\d+\.\d+/)
   })
 

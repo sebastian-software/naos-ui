@@ -200,19 +200,27 @@ test("compiles deep nesting and recovers when input exhausts the stack", async (
   const preview = page.locator("#preview")
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
   const nested = (depth: number) =>
-    `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`
+    `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${depth}${"</div>".repeat(depth)}\n}\n`
 
-  // 1000 levels overflowed the old 1 MiB wasm shadow stack, which crashed
-  // the renderer on x64 Chromium instead of trapping.
+  // Around 1500 levels is where naos-core peaks on the shadow stack. It may
+  // compile or exhaust the native stack, but it must not overflow the shadow
+  // stack: on x64 Chromium that crashed the renderer instead of trapping.
+  await page.locator(".cm-content").fill(nested(1500))
+  await page.getByRole("button", { name: "Run", exact: true }).click()
+  await expect(preview.getByText("deepest1500").or(page.locator("#diagnostics"))).toBeVisible()
+  await expect(page.locator("#diagnostics")).not.toContainText("out of bounds")
+
+  // 1000 levels overflowed the old 1 MiB wasm shadow stack.
   await page.locator(".cm-content").fill(nested(1000))
   await page.getByRole("button", { name: "Run", exact: true }).click()
-  await expect(preview.getByText("deepest")).toBeVisible()
+  await expect(preview.getByText("deepest1000")).toBeVisible()
   await expect(page.locator("#diagnostics")).toBeHidden()
 
-  // Deeper input exhausts the native stack and becomes a diagnostic.
+  // Deeper input exhausts Chromium's native stack and becomes a diagnostic.
   await page.locator(".cm-content").fill(nested(5000))
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#diagnostics")).toContainText("NAOS_WASM_TRAP")
+  await expect(page.locator("#diagnostics")).not.toContainText("out of bounds")
   await expect(page.locator("#status-chip")).toHaveText("Compiler ready")
 
   await page
