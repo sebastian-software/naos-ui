@@ -1658,6 +1658,27 @@ describe("shared runtime kernel", () => {
     expect(defaults.filter.tags).toEqual([])
     expect(defaults.columns[0]!.visible).toBe(true)
   })
+
+  it("keeps subclassed defaults as they are when a spread key is removed", () => {
+    class Selection extends Set<string> {
+      toggle(id: string): void {
+        if (!this.delete(id)) this.add(id)
+      }
+    }
+    const selection = new Selection()
+    const element = new FakeElement() as FakeElement & Record<string, unknown>
+    element.selection = undefined
+    ;(element as unknown as { [K]: unknown })[K] = { spec: { defaults: { selection } } }
+    const cache = {
+      names: new Set<string>(),
+      listeners: new Map<string, EventListener>(),
+      raw: false,
+      styles: new Set<string>(),
+    }
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { selection: new Selection() })
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {})
+    expect(element.selection).toBe(selection)
+  })
   it("centralizes class, dynamic style, and spread-attribute updates", () => {
     expect(clx("card", ["active", { hidden: false, selected: true }, [0, 2]])).toBe(
       "card active selected 2",

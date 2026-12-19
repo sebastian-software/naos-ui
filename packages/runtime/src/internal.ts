@@ -1090,26 +1090,30 @@ function freshDefault(value: unknown, seen = new Map<object, unknown>()): unknow
   if (value === null || typeof value !== "object") return value
   const copied = seen.get(value)
   if (copied !== undefined) return copied
-  if (Array.isArray(value)) {
+  // Exact built-in prototypes only: subclasses are class instances and are kept.
+  const prototype = Object.getPrototypeOf(value) as object | null
+  if (prototype === Array.prototype) {
     const copy: unknown[] = []
     seen.set(value, copy)
-    for (const item of value) copy.push(freshDefault(item, seen))
+    for (const item of value as unknown[]) copy.push(freshDefault(item, seen))
     return copy
   }
-  if (value instanceof Date) return new Date(value.getTime())
-  if (value instanceof Map) {
+  if (prototype === Date.prototype) return new Date((value as Date).getTime())
+  if (prototype === Map.prototype) {
     const copy = new Map()
     seen.set(value, copy)
-    for (const [key, item] of value) copy.set(key, freshDefault(item, seen))
+    // Keys stay shared: they are identities that lookups compare against.
+    for (const [key, item] of value as Map<unknown, unknown>) {
+      copy.set(key, freshDefault(item, seen))
+    }
     return copy
   }
-  if (value instanceof Set) {
+  if (prototype === Set.prototype) {
     const copy = new Set()
     seen.set(value, copy)
-    for (const item of value) copy.add(freshDefault(item, seen))
+    for (const item of value as Set<unknown>) copy.add(freshDefault(item, seen))
     return copy
   }
-  const prototype = Object.getPrototypeOf(value) as object | null
   if (prototype !== Object.prototype && prototype !== null) return value
   const copy = Object.create(prototype) as Record<string, unknown>
   seen.set(value, copy)
