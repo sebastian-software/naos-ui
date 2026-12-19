@@ -4820,6 +4820,57 @@ describe("URLs outside the app", () => {
     router.stop()
   })
 
+  it("supersedes a navigation in flight once, and lets its listeners stay in charge", async () => {
+    const { loader, platform, router } = setupItemsRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const aborts: string[] = []
+    router.addEventListener("naos:navigationabort", (event) => {
+      aborts.push(
+        (event as CustomEvent<{ navigation: { url: URL } }>).detail.navigation.url.pathname,
+      )
+    })
+
+    // An abort listener that navigates somewhere else wins over the hand-off.
+    let release = () => {}
+    loader.mockImplementationOnce(() => new Promise((resolve) => (release = () => resolve({}))))
+    const slow = router.navigate("/items/1")
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(1))
+    let stay: Promise<unknown> = Promise.resolve()
+    const listener = () => {
+      stay = router.navigate("/login")
+    }
+    router.addEventListener("naos:navigationabort", listener, { once: true })
+    await expect(router.navigate("https://external.example/")).resolves.toBeNull()
+    release()
+    await slow
+    await stay
+
+    expect(aborts).toEqual(["/items/1"])
+    expect(platform.documentNavigations).toEqual([])
+    expect(router.currentMatch?.url.pathname).toBe("/login")
+
+    // Without such a listener, the in-flight navigation ends and the browser takes over.
+    loader.mockImplementationOnce(() => new Promise(() => {}))
+    void router.navigate("/items/2")
+    await vi.waitFor(() => expect(loader).toHaveBeenCalledTimes(2))
+    await router.navigate("https://external.example/")
+    expect(aborts).toEqual(["/items/1", "/items/2"])
+    expect(platform.documentNavigations).toEqual([
+      { href: "https://external.example/", replace: false },
+    ])
+    router.stop()
+  })
+
+  it("does not prefetch URLs on another origin", async () => {
+    const { canEnter, loader, router } = setupItemsRouter()
+
+    await router.prefetch("https://evil.example/items/1")
+
+    expect(canEnter).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+  })
+
   it("follows a guard redirect to another origin with a document navigation", async () => {
     const { platform, router, setLoginGuard } = setupItemsRouter()
     router.start()
@@ -4975,6 +5026,8 @@ describe("href() with optional and wildcard params", () => {
     expect(router.href("/files/:path*", { path: "a/b c" })).toBe("/files/a/b%20c")
     expect(router.href("/files/:path*", {})).toBe("/files")
     expect(router.href("/files/:path*", { path: "../admin" })).toBe("/files/..%2Fadmin")
+    expect(router.href("/files/:path*", { path: "/a/b" })).toBe("/files/a/b")
+    expect(router.href("/files/:path*", { path: "/" })).toBe("/files")
     // A required param is still required.
     expect(() => router.href("/items/:id", {} as { id: string })).toThrow(
       'Missing route param "id"',

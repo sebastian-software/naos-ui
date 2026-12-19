@@ -868,7 +868,7 @@ export class NaosRouter<
     } catch {
       return
     }
-    if (url.origin !== currentUrl.origin || this.#toInternalPath(url) === null) return
+    if (this.#destinationOf(url) !== "app") return
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
@@ -2165,18 +2165,24 @@ export class NaosRouter<
    * unload, so a navigation still in flight ends as superseded.
    */
   #leaveApp(url: URL, replace: boolean): null {
-    if (this.#activeController && this.#activeNavigation) {
-      const previousNavigation = this.#activeNavigation
-      this.#activeController.abort()
-      this.#activeController = null
-      this.#activeNavigation = null
+    // Counts as a newer navigation for work still in flight (a redirect
+    // waiting on an abort listener), and tells whether a listener below
+    // navigated or stopped the router in turn.
+    const id = ++this.#navigationId
+    const previousController = this.#activeController
+    const previousNavigation = this.#activeNavigation
+    // Cleared first, so an abort listener that navigates doesn't see (and
+    // abort) it a second time.
+    this.#activeController = null
+    this.#activeNavigation = null
+    if (previousController && previousNavigation) {
+      previousController.abort()
       this.#dispatchRouterEvent("naos:navigationabort", {
         navigation: previousNavigation,
         reason: "superseded",
       })
     }
-    // Work still in flight (a redirect waiting on an abort listener) is older.
-    this.#navigationId += 1
+    if (this.#navigationId !== id) return null
     if (replace) this.#platform.location.replace(url.href)
     else this.#platform.location.assign(url.href)
     return null
@@ -2939,7 +2945,9 @@ function interpolatePath(
         if (modifier) return ""
         throw new Error(`Missing route param "${name}" for path "${path}".`)
       }
-      const text = String(value)
+      // A wildcard value's leading slashes would make "//host" hrefs.
+      const text = modifier === "*" ? String(value).replace(/^\/+/u, "") : String(value)
+      if (modifier && text === "") return ""
       const segments = text.split("/")
       // Dot segments would be resolved away by URL parsing ("a/../b" is "b"),
       // so such a value stays one encoded segment.
