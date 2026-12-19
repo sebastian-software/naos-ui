@@ -7,11 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BlockStatement, CallExpression, CatchClause,
-    ComputedMemberExpression, Expression, ForInStatement, ForOfStatement, ForStatement,
-    FormalParameters, Function, IdentifierReference, NewExpression, PrivateFieldExpression,
-    Program, ReturnStatement, StaticBlock, StaticMemberExpression, SwitchStatement,
-    VariableDeclarator,
+    Argument, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BlockStatement,
+    CallExpression, CatchClause, ComputedMemberExpression, Expression, ForInStatement,
+    ForOfStatement, ForStatement, FormalParameters, Function, IdentifierReference, NewExpression,
+    PrivateFieldExpression, Program, ReturnStatement, SimpleAssignmentTarget, StaticBlock,
+    StaticMemberExpression, SwitchStatement, TaggedTemplateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -307,6 +307,7 @@ pub(super) fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
 
     let mut visitor = DependencyVisitor {
         deferred_functions,
+        reassigned: references.reassigned,
         ..DependencyVisitor::default()
     };
     parsed.visit(&mut visitor);
@@ -350,15 +351,17 @@ fn is_observer_constructor(name: &str) -> bool {
 }
 
 fn defers_arguments(callee: &Expression<'_>) -> bool {
-    match callee.without_parentheses() {
+    match callee.get_inner_expression() {
         Expression::Identifier(identifier) => is_scheduling_function(&identifier.name),
         Expression::StaticMemberExpression(member) => is_deferring_method(&member.property.name),
         _ => false,
     }
 }
 
+/// Whether `expression` is a function, behind parentheses and type
+/// assertions such as `((event) => ...) as EventListener`.
 fn is_function_expression(expression: &Expression<'_>) -> bool {
-    expression.without_parentheses().is_function()
+    expression.get_inner_expression().is_function()
 }
 
 #[derive(Default)]
@@ -377,12 +380,15 @@ struct DependencyVisitor {
     deferred_references: BTreeSet<String>,
     /// Names referenced anywhere else outside deferred code (first pass).
     other_references: BTreeSet<String>,
+    /// Names assigned anywhere (first pass): such a binding may end up
+    /// holding any value, whatever it was declared with.
+    reassigned: BTreeSet<String>,
 }
 
 /// What a local binding holds, as far as calling it is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Binding {
-    /// A parameter, catch parameter or function defined in the source:
+    /// A parameter or a function defined in the source:
     /// calling it runs code the walk sees or code the caller passed in.
     Known,
     /// Any other value, which may alias an imported helper.
@@ -404,12 +410,24 @@ impl DependencyVisitor {
         self.scopes.push(
             bindings
                 .into_iter()
-                .map(|name| (name, Binding::Known))
+                .map(|name| {
+                    let binding = self.binding_kind(&name, Binding::Known);
+                    (name, binding)
+                })
                 .collect(),
         );
     }
 
+    fn binding_kind(&self, name: &str, declared: Binding) -> Binding {
+        if self.reassigned.contains(name) {
+            Binding::Opaque
+        } else {
+            declared
+        }
+    }
+
     fn bind(&mut self, name: &str, binding: Binding) {
+        let binding = self.binding_kind(name, binding);
         if self.scopes.is_empty() {
             self.scopes.push(BTreeMap::new());
         }
@@ -453,7 +471,7 @@ impl DependencyVisitor {
             self.deferred(|visitor| visitor.visit_expression(expression));
             return;
         }
-        if let Expression::Identifier(identifier) = expression.without_parentheses() {
+        if let Expression::Identifier(identifier) = expression.get_inner_expression() {
             self.deferred_references.insert(identifier.name.to_string());
             // Still a use: a prop handed to a listener is captured by value.
             self.record(identifier.name.as_str(), false, false);
@@ -472,12 +490,12 @@ impl DependencyVisitor {
     }
 
     /// Records the object of a member expression without walking it as a
-    /// plain reference. `count.call(...)`, `.apply` and `.bind` still read.
-    fn visit_member_object<'a>(&mut self, object: &Expression<'a>, property: Option<&str>) {
-        if let Expression::Identifier(identifier) = object.without_parentheses() {
-            let invokes = matches!(property, Some("call" | "apply" | "bind"));
+    /// plain reference. `count.call(...)`, `.apply`, `.bind` and dynamic keys
+    /// (`count[method]`) may invoke the accessor, so they still read.
+    fn visit_member_object<'a>(&mut self, object: &Expression<'a>, may_invoke: bool) {
+        if let Expression::Identifier(identifier) = object.get_inner_expression() {
             self.note_reference(identifier.name.as_str());
-            self.record(identifier.name.as_str(), false, !invokes);
+            self.record(identifier.name.as_str(), false, !may_invoke);
         } else {
             self.visit_expression(object);
         }
@@ -529,7 +547,7 @@ impl<'a> Visit<'a> for DependencyVisitor {
 
     fn visit_new_expression(&mut self, expression: &NewExpression<'a>) {
         let observer = matches!(
-            expression.callee.without_parentheses(),
+            expression.callee.get_inner_expression(),
             Expression::Identifier(identifier) if is_observer_constructor(&identifier.name)
         );
         if observer {
@@ -548,17 +566,46 @@ impl<'a> Visit<'a> for DependencyVisitor {
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        self.visit_member_object(&member.object, Some(member.property.name.as_str()));
+        let may_invoke = is_invoking_member(&member.property.name);
+        self.visit_member_object(&member.object, may_invoke);
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
-        let property = member.static_property_name();
-        self.visit_member_object(&member.object, property.as_deref());
+        let may_invoke = member
+            .static_property_name()
+            .is_none_or(|name| is_invoking_member(&name));
+        self.visit_member_object(&member.object, may_invoke);
         self.visit_expression(&member.expression);
     }
 
     fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
-        self.visit_member_object(&member.object, None);
+        self.visit_member_object(&member.object, false);
+    }
+
+    fn visit_tagged_template_expression(&mut self, expression: &TaggedTemplateExpression<'a>) {
+        // A tagged template calls its tag like `tag(...)`.
+        if let Some(identifier) = expression.tag.get_identifier_reference() {
+            self.note_reference(identifier.name.as_str());
+            self.record(identifier.name.as_str(), true, false);
+        } else {
+            self.visit_expression(&expression.tag);
+        }
+        self.visit_template_literal(&expression.quasi);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target {
+            self.reassigned.insert(identifier.name.to_string());
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.reassigned.insert(property.binding.name.to_string());
+        walk::walk_assignment_target_property_identifier(self, property);
     }
 
     fn visit_arrow_function_expression(&mut self, function: &ArrowFunctionExpression<'a>) {
@@ -616,7 +663,11 @@ impl<'a> Visit<'a> for DependencyVisitor {
             .flat_map(|param| param.pattern.get_binding_identifiers())
             .map(|identifier| identifier.name.to_string())
             .collect::<Vec<_>>();
-        self.push_bindings(bindings);
+        // A caught value can be anything that was thrown.
+        self.push_bindings(std::iter::empty());
+        for name in bindings {
+            self.bind(&name, Binding::Opaque);
+        }
         walk::walk_catch_clause(self, clause);
         self.scopes.pop();
     }
@@ -640,6 +691,10 @@ impl<'a> Visit<'a> for DependencyVisitor {
         }
         walk::walk_variable_declarator(self, declarator);
     }
+}
+
+fn is_invoking_member(name: &str) -> bool {
+    matches!(name, "call" | "apply" | "bind")
 }
 
 fn parameter_bindings(parameters: &FormalParameters<'_>) -> Vec<String> {
@@ -1038,5 +1093,37 @@ mod tests {
             ),
             known(&["selected"])
         );
+    }
+    #[test]
+    fn reassigned_or_opaque_locals_should_stay_unknown_when_called() {
+        for body in [
+            "let read = () => \"\";\nread = readExternal;\nhost().element.dataset.x = read()",
+            "function read() {}\nread = readExternal;\nread()",
+            "let read = () => \"\";\n({ read } = helpers);\nread()",
+            "const { read } = helpers;\nread()",
+            "for (const read of helpers) read()",
+            "try { count() } catch (thrown) { thrown() }",
+        ] {
+            assert_eq!(dependencies(body), ReactiveDependencies::Unknown, "{body}");
+        }
+    }
+
+    #[test]
+    fn type_assertions_should_not_hide_deferred_callbacks() {
+        for body in [
+            r#"document.addEventListener("x", ((event: Event) => { if (open()) helper(event) }) as EventListener)"#,
+            r#"const onX = (event: Event) => helper(open(), event); document.addEventListener("x", onX as EventListener)"#,
+        ] {
+            assert_eq!(dependencies(body), known(&[]), "{body}");
+        }
+    }
+
+    #[test]
+    fn tagged_templates_and_dynamic_members_should_classify_as_calls() {
+        assert_eq!(
+            dependencies("fmt`${count()}`"),
+            ReactiveDependencies::Unknown
+        );
+        assert_eq!(dependencies("count[method](null)"), known(&["count"]));
     }
 }

@@ -64,6 +64,21 @@ export function Listeners() {
   return <button onClick={() => open.set(!open())}>{String(open())}</button>
 }
 `,
+  props: `
+import { effect } from "@naos-ui/core"
+import { record } from "./helpers.js"
+
+export type PropsProps = { label?: string }
+
+export function Props({ label = "a" }: PropsProps = {}) {
+  effect(() => {
+    const onLabel = () => record("label " + label)
+    document.addEventListener("probe-label", onLabel)
+    return () => document.removeEventListener("probe-label", onLabel)
+  })
+  return <p>{label}</p>
+}
+`,
 } as const
 
 type Name = keyof typeof sources
@@ -159,5 +174,17 @@ describe("compiled reactive dependencies", () => {
 
     added.mockRestore()
     timers.mockRestore()
+  })
+
+  it("re-registers listeners that read a prop when the prop changes", async () => {
+    const view = mount("props")
+    const element = view.element as HTMLElement & { label: string }
+    element.label = "b"
+    await tick()
+    expect(element.shadowRoot!.textContent).toBe("b")
+
+    // The listener keeps the prop value of the effect run that created it.
+    document.dispatchEvent(new Event("probe-label"))
+    expect(log).toEqual(["label b"])
   })
 })

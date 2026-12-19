@@ -261,8 +261,9 @@ store also calls once on registration is still treated as later code, so read
 any state that should re-run the subscription in the effect body itself.
 
 Calling a local variable that holds anything other than a function defined in
-the same body, such as `const read = importedHelper`, falls back like an
-unknown call.
+the same body, such as `const read = importedHelper`, a destructured or caught
+value, or a variable assigned again later, falls back like an unknown call. So
+does a tagged template with an imported tag.
 
 Expressions that cannot be parsed or whose direct calls cannot be classified,
 such as imported helpers, fall back to broad reruns. That fallback is
