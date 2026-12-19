@@ -485,6 +485,9 @@ pub struct CompilerDiagnostic {
     pub loc: Option<DiagnosticLocation>,
     /// Optional remediation hint.
     pub hint: Option<String>,
+    /// Stable documentation URL for this diagnostic code.
+    #[serde(rename = "docsUrl", default)]
+    pub docs_url: Option<String>,
 }
 
 /// Source map returned by the native compiler transform.

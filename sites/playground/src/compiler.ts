@@ -15,6 +15,7 @@ export type PlaygroundDiagnostic = {
   severity: string
   message: string
   hint?: string | null
+  docsUrl?: string | null
   loc?: PlaygroundDiagnosticLocation | null
 }
 

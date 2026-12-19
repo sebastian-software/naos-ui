@@ -318,7 +318,8 @@ function formatDiagnostics(diagnostics: readonly NaosDiagnostic[], filename: str
         ? `${filename}:${diagnostic.loc.startLine}:${diagnostic.loc.startColumn}`
         : filename
       const hint = diagnostic.hint ? ` (${diagnostic.hint})` : ""
-      return `[${diagnostic.code}] ${location}: ${diagnostic.message}${hint}`
+      const docs = diagnostic.docsUrl ? ` See ${diagnostic.docsUrl}` : ""
+      return `[${diagnostic.code}] ${location}: ${diagnostic.message}${hint}${docs}`
     })
     .join("\n")
 }

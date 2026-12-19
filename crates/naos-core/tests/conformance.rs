@@ -148,7 +148,7 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         source: include_str!("fixtures/conformance/rejected/removed-signal.wc.tsx"),
         code: "NAOS_REMOVED_AUTHORING_API",
         message: "signal() was removed",
-        hint: "function component authoring API",
+        hint: "Export a PascalCase function component",
         span_starts_with: Some("signal(0)"),
     },
     RejectedFixture {
@@ -156,8 +156,8 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         source: include_str!("fixtures/conformance/rejected/conditional-jsx.wc.tsx"),
         code: "NAOS_UNSUPPORTED_CONDITIONAL_JSX",
         message: "Use explicit <Show> or <Switch>",
-        hint: "<Show",
-        span_starts_with: Some("<section>"),
+        hint: "<Show when={open()}",
+        span_starts_with: Some("ready() ? <span>"),
     },
     RejectedFixture {
         filename: "unkeyed-map.wc.tsx",
@@ -180,7 +180,7 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         source: include_str!("fixtures/conformance/rejected/computed-block-body.wc.tsx"),
         code: "NAOS_UNSUPPORTED_COMPUTED_CALLBACK",
         message: "computed() must use an expression body",
-        hint: "Check the v0.1 authoring limitations",
+        hint: "computed(() => count() * 2)",
         span_starts_with: Some("() => {"),
     },
     RejectedFixture {
@@ -235,16 +235,16 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         filename: "fragment-child.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/fragment-child.wc.tsx"),
         code: "NAOS_UNSUPPORTED_SYNTAX",
-        message: "JSX fragments and spread children are not supported",
-        hint: "authoring limitations",
-        span_starts_with: None,
+        message: "JSX fragments are not supported as children",
+        hint: "Move the fragment's children into the parent element",
+        span_starts_with: Some("<>"),
     },
     RejectedFixture {
         filename: "effect-block-callback.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/effect-block-callback.wc.tsx"),
         code: "NAOS_UNSUPPORTED_EFFECT_CALLBACK",
         message: "effect() requires an arrow function callback",
-        hint: "authoring limitations",
+        hint: "effect(() => { ... })",
         span_starts_with: Some("function tick()"),
     },
     RejectedFixture {
@@ -301,7 +301,7 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         code: "NAOS_PARSE_MODULE_SOURCE",
         message: "Expected",
         hint: "Fix the TypeScript/TSX syntax",
-        span_starts_with: None,
+        span_starts_with: Some("<"),
     },
 ];
 

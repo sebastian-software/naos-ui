@@ -376,9 +376,15 @@ loader order, source-build guidance, and generated N-API boundary types.
 
 Compiler API failures throw `NaosCompilerError` with `diagnostics[]`.
 Diagnostics include a code, severity, message, filename, optional UTF-8 span,
-and optional hint. Vite and the CLI render that shared structure.
-See [Compiler diagnostics](compiler-diagnostics.md) for the current code
-catalog.
+optional hint, and a `docsUrl` that links to the code's catalog row. Vite and
+the CLI render that shared structure. See
+[Compiler diagnostics](compiler-diagnostics.md) for the current code catalog.
+
+Markup or expressions nested more than 1000 syntax-tree levels deep are
+rejected with `NAOS_NESTING_TOO_DEEP`. The Node binding compiles on a thread
+with a large stack and reports a compiler panic as `NAOS_INTERNAL_ERROR`, so a
+bad file fails its own transform instead of exiting the process that hosts the
+compiler.
 
 The first span-rich diagnostic batch covers AST-owned authoring failures such
 as removed API calls and invalid `computed()` or `effect()` callbacks. Some

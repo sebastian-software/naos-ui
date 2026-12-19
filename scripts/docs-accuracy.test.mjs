@@ -13,9 +13,14 @@ import { javaScriptPackages, nativeTargets } from "./release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
-// Diagnostic codes live in the Rust core and in the Node wrapper, which
-// resolves package metadata and builds the Vite manifest.
-const diagnosticSourceDirs = ["crates/naos-core/src", "packages/compiler/src"]
+// Diagnostic codes live in the Rust core, the Node binding (which reports
+// compiler panics), and the Node wrapper, which resolves package metadata and
+// builds the Vite manifest.
+const diagnosticSourceDirs = [
+  "crates/naos-core/src",
+  "crates/naos-node/src",
+  "packages/compiler/src",
+]
 
 // `NAOS_*` string literals in those sources that are not diagnostic codes.
 const nonDiagnosticLiterals = new Set(["NAOS_NATIVE_BINDING_PATH"])
@@ -47,8 +52,11 @@ function emittedDiagnosticCodes() {
 
 function catalogedDiagnosticCodes() {
   const catalog = read("docs/compiler-diagnostics.md")
-  return new Set([...catalog.matchAll(/^\| `(NAOS_[A-Z0-9_]+)` \|/gm)].map(([, code]) => code))
+  return new Set([...catalog.matchAll(CATALOG_ROW)].map(([, code]) => code))
 }
+
+// A catalog row: the code, then the anchor its `docsUrl` points at.
+const CATALOG_ROW = /^\| `(NAOS_[A-Z0-9_]+)`(?: <a name="([a-z0-9_]+)"><\/a>)? \|/gm
 
 function sectionBetween(text, startHeading, endHeading) {
   const start = text.indexOf(startHeading)
@@ -71,6 +79,14 @@ test("every diagnostic code the compiler emits has a catalog row", () => {
     .filter(([code]) => !cataloged.has(code))
     .map(([code, file]) => `${code} (${file})`)
   assert.deepEqual(missing, [], "add these codes to docs/compiler-diagnostics.md")
+})
+
+test("every catalog row carries the anchor its docsUrl links to", () => {
+  const catalog = read("docs/compiler-diagnostics.md")
+  const mismatched = [...catalog.matchAll(CATALOG_ROW)]
+    .filter(([, code, anchor]) => anchor !== code.toLowerCase())
+    .map(([, code]) => code)
+  assert.deepEqual(mismatched, [], 'add `<a name="<lowercased code>"></a>` after these codes')
 })
 
 test("README package list and layer diagram match the release set", () => {

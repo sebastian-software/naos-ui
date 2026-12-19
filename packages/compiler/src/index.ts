@@ -51,6 +51,16 @@ export type NaosDiagnostic = {
   span?: NaosDiagnosticSpan | null
   loc?: NaosDiagnosticLocation | null
   hint?: string | null
+  /** Link to this code's row in the diagnostic catalog. */
+  docsUrl?: string | null
+}
+
+const DIAGNOSTIC_CATALOG_URL =
+  "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md"
+
+/** Returns the stable documentation URL for a diagnostic code. */
+export function naosDiagnosticDocsUrl(code: string): string {
+  return `${DIAGNOSTIC_CATALOG_URL}#${code.toLowerCase()}`
 }
 
 /** Selects the generated DOM construction strategy for one component transform. */
@@ -233,6 +243,7 @@ function isNaosDiagnostic(value: unknown): value is NaosDiagnostic {
     typeof value.message === "string" &&
     (severity === "error" || severity === "warning" || severity === "info") &&
     (value.hint === undefined || value.hint === null || typeof value.hint === "string") &&
+    (value.docsUrl === undefined || value.docsUrl === null || typeof value.docsUrl === "string") &&
     (value.span === undefined || value.span === null || isNaosDiagnosticSpan(value.span)) &&
     (value.loc === undefined || value.loc === null || isNaosDiagnosticLocation(value.loc))
   )

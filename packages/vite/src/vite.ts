@@ -194,7 +194,8 @@ export function formatNaosDiagnostics(
           ? `:${diagnostic.span.start}-${diagnostic.span.end}`
           : ""
       const hint = diagnostic.hint ? `\nhint: ${diagnostic.hint}` : ""
-      return `${filename}${location} ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${hint}`
+      const docs = diagnostic.docsUrl ? `\ndocs: ${diagnostic.docsUrl}` : ""
+      return `${filename}${location} ${diagnostic.severity} ${diagnostic.code}: ${diagnostic.message}${hint}${docs}`
     })
     .join("\n")
 }

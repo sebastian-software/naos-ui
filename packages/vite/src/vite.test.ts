@@ -218,6 +218,7 @@ describe("naos", () => {
         throw new NaosCompilerError("Unsupported JSX", [
           {
             code: "NAOS_UNSUPPORTED_CONDITIONAL_JSX",
+            docsUrl: "https://example.test/diagnostics#naos_unsupported_conditional_jsx",
             filename: fixtureFilename,
             hint: "Use <Show>.",
             loc: { endColumn: 20, endLine: 2, startColumn: 10, startLine: 2 },
@@ -249,7 +250,7 @@ describe("naos", () => {
 
     expect(errors[0]).toMatchObject({
       loc: { column: 9, file: fixtureFilename, line: 2 },
-      message: `${fixtureFilename}:2:10 error NAOS_UNSUPPORTED_CONDITIONAL_JSX: Conditional JSX expressions are not supported.\nhint: Use <Show>.`,
+      message: `${fixtureFilename}:2:10 error NAOS_UNSUPPORTED_CONDITIONAL_JSX: Conditional JSX expressions are not supported.\nhint: Use <Show>.\ndocs: https://example.test/diagnostics#naos_unsupported_conditional_jsx`,
     })
     const frame = (errors[0] as { frame: string }).frame
     expect(frame).toContain("> 2 | const second = {oops() ? 1 : 2}")
