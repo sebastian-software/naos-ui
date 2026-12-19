@@ -43,10 +43,10 @@ come from the TSDoc on each export.
 | `onConnected(callback)`         | Preview      | Run a callback each time the host connects.                                                                                                   |
 | `onDisconnected(callback)`      | Preview      | Run a callback each time the host disconnects.                                                                                                |
 | `inspect(...values)`            | Experimental | Dev-only reactive tracing: logs the values on mount and whenever one of their sources changes; skipped when `import.meta.env.DEV` is `false`. |
-| `event<Detail>(name, options?)` | Preview      | Typed `CustomEvent` dispatcher.                                                                                                               |
+| `event<Detail>(name, options?)` | Preview      | Typed `CustomEvent` dispatcher. Events bubble and are composed; `options` isn't applied yet.                                                  |
 | `on(handler, options?)`         | Preview      | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
 | `host()`                        | Preview      | Current element, root, props, lifecycle signal, and update/task handle (`HostHandle`, below).                                                 |
-| `clx(...inputs)`                | Preview      | Join class names from strings, arrays and `{ name: active }` objects. The compiler inlines it in components.                                  |
+| `clx(...inputs)`                | Preview      | Join class names from strings, numbers, arrays and `{ name: active }` objects. Components use the runtime's copy.                             |
 | `formControl(options)`          | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
 | `formControlKey`                | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
 | `Show`                          | Preview      | Explicit conditional control-flow primitive.                                                                                                  |
@@ -103,18 +103,21 @@ configureTemplateHtmlPolicy(
 
 ## `@naos-ui/motion`
 
-| Export                                    | Stability    | Purpose                                                                                                                                                                                                                                |
-| ----------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spring(presetOrOptions)`                 | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
-| `springEasing(presetOrOptions)`           | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
-| `springMotionToken(options)`              | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
-| `springMotionTokenClassName(options)`     | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
-| `springMotionTokenCss(options)`           | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
-| `flipMovedElements(firstRects, options?)` | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
-| `autoLayout(container, options?)`         | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
-| `waitForAnimations(element, options?)`    | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
-| `prefersReducedMotion(query?)`            | Experimental | Whether the user asks for reduced motion (`false` where `matchMedia` is missing).                                                                                                                                                      |
-| `motionTokens`                            | Experimental | The built-in spring presets (`gentle`, `smooth`, `snappy`) that the spring helpers accept by name.                                                                                                                                     |
+| Export                                         | Stability    | Purpose                                                                                                                                                                                                                                |
+| ---------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring(presetOrOptions?)`                     | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
+| `springEasing(presetOrOptions?)`               | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
+| `springMotionToken(presetOrOptions?)`          | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
+| `springMotionTokenClassName(presetOrOptions?)` | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
+| `springMotionTokenCss(presetOrOptions?)`       | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
+| `flipMovedElements(firstRects, options?)`      | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
+| `autoLayout(container, options?)`              | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
+| `waitForAnimations(element, options?)`         | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
+| `prefersReducedMotion(query?)`                 | Experimental | Whether the user asks for reduced motion (`false` where `matchMedia` is missing).                                                                                                                                                      |
+| `motionTokens`                                 | Experimental | The built-in spring presets (`gentle`, `smooth`, `snappy`) that the spring helpers accept by name.                                                                                                                                     |
+
+The spring helpers default to the `"smooth"` preset; the token helpers
+also take `{ kind, preset, options }`.
 
 Motion token classes are intended for compiler or package-build CSS output. For
 example, primitives can share `--naos-presence-motion-*` variables through a
@@ -239,7 +242,7 @@ See [Testing](testing.md).
 | `NaosCompilerError`                                     | Preview   | Error thrown for compile failures, with structured `diagnostics[]`.                                    |
 | `isNaosCompilerError(error)`                            | Preview   | Type guard for `NaosCompilerError`.                                                                    |
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
-| `getNativeInfo()`                                       | Preview   | Version and platform of the loaded native or WebAssembly binding.                                      |
+| `getNativeInfo()`                                       | Preview   | Compiler core version (`{ coreVersion }`) of the loaded binding.                                       |
 | `renderNaosElementDeclaration(input)`                   | Preview   | Emit a typed `.d.ts` for a compiled element: class, properties, events, `HTMLElementTagNameMap` entry. |
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
 | `serializeNaosManifest(manifest)`                       | Preview   | Serialize that manifest as formatted JSON.                                                             |
@@ -276,8 +279,8 @@ type TransformComponentResult = {
 `hasChanged` is `true` when the generated code differs from the input module
 source. `styleImports` lists the `?inline` CSS imports the compiler saw, so
 build integrations can resolve and watch them without re-parsing the source.
-`props` and `events` feed `renderNaosElementDeclaration()` and the build
-manifest. `domBackend` defaults to `"imperative"`; `"template"` requires a
+`props` and `events` feed `renderNaosElementDeclaration()`; the build manifest
+records only the component identity. `domBackend` defaults to `"imperative"`; `"template"` requires a
 whole-component parser-safe shape, while `"auto"` selects templates only when
 the raw generated module is at least 5% smaller.
 

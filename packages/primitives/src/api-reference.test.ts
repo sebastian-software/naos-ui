@@ -38,11 +38,11 @@ function codeSpans(cell: string): string[] {
 function referenceRows(): ReferenceRow[] {
   const page = readFileSync(referencePath, "utf8").replace(/\r\n/g, "\n")
   const start = page.indexOf("## `@naos-ui/primitives`")
-  const end = page.indexOf("\n## ", start + 1)
   expect(start).toBeGreaterThan(-1)
+  const end = page.indexOf("\n## ", start + 1)
   const rows: ReferenceRow[] = []
   let header: string[] | undefined
-  for (const line of page.slice(start, end).split("\n")) {
+  for (const line of page.slice(start, end === -1 ? undefined : end).split("\n")) {
     if (!line.startsWith("|")) {
       header = undefined
       continue
@@ -55,7 +55,7 @@ function referenceRows(): ReferenceRow[] {
       header = cells
       continue
     }
-    if (cells.every((cell) => /^-+$/.test(cell))) continue
+    if (cells.every((cell) => /^:?-+:?$/.test(cell))) continue
     const tag = cells[0]!.match(/^`<([a-z-]+)>`$/)?.[1]
     expect(tag, `first cell of ${line}`).toBeDefined()
     const attributesColumn = header.indexOf("Attributes")
@@ -75,6 +75,7 @@ describe("primitives element reference", () => {
   const rows = referenceRows()
 
   it("has exactly one row per compiled element", () => {
+    expect(elements.size, "compiled elements").toBeGreaterThan(40)
     const tags = rows.map((row) => row.tag)
     expect(new Set(tags).size, "duplicate rows").toBe(tags.length)
     expect(tags.toSorted()).toEqual([...elements.keys()].toSorted())

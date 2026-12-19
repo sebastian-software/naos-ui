@@ -216,14 +216,26 @@ function entryValueExports() {
 test("every package entry value export is in the API reference and has TSDoc", () => {
   const reference = read("docs/api-reference.md")
   const packages = entryValueExports()
-  assert.ok(packages.length >= 14, "expected to find the package entry modules")
+  // Primitives' entry is generated; their element tables have their own test.
+  assert.deepEqual(
+    packages.map(({ name }) => name),
+    javaScriptPackages.map(({ name }) => name).filter((name) => name !== "@naos-ui/primitives"),
+    "every other published package needs an entry module the check can read",
+  )
 
   const unlisted = []
   const undocumented = []
   for (const { name, source, values, checker } of packages) {
+    // Only the package's own section counts, so an export another package
+    // shares a name with (or mentions in prose) can't hide an omission.
+    const heading = `## \`${name}\``
+    const start = reference.indexOf(`\n${heading}\n`)
+    assert.notEqual(start, -1, `docs/api-reference.md is missing the ${heading} section`)
+    const end = reference.indexOf("\n## ", start + heading.length + 1)
+    const section = reference.slice(start, end === -1 ? undefined : end)
     for (const value of values) {
       // Mentioned as code: `name`, `name(…)`, `name<…>` or `name.member`.
-      if (!new RegExp("`" + value.name + "[`(<.]").test(reference)) {
+      if (!new RegExp("`" + value.name + "[`(<.]").test(section)) {
         unlisted.push(`${name}: ${value.name}`)
       }
       if (value.target.getDocumentationComment(checker).length === 0) {

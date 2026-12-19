@@ -138,7 +138,10 @@ export type HostHandle<Props extends object = Record<string, unknown>> = {
   flushSync(): void
 }
 
-/** Dispatch options for {@link event}. */
+/**
+ * Dispatch options for {@link event}. The compiler doesn't apply them yet:
+ * generated events always bubble, are composed and are not cancelable.
+ */
 export type EventOptions = {
   bubbles?: boolean
   cancelable?: boolean
@@ -150,7 +153,7 @@ export type ListenerOptions = AddEventListenerOptions
 
 /** Typed `CustomEvent` dispatcher returned by {@link event}. */
 export type EventEmitter<Detail> = {
-  /** DOM event name passed to {@link event}. */
+  /** DOM event name passed to {@link event}. Generated emitters don't set it yet. */
   readonly eventName: string
   /** Dispatch the event from the host with `detail`. */
   emit: [Detail] extends [void] ? (detail?: void) => void : (detail: Detail) => void
@@ -412,12 +415,13 @@ export function host(): never {
 
 /**
  * Declare a typed `CustomEvent` the component dispatches from its host. The
- * declaration also feeds the generated element types and manifest.
+ * declaration also feeds the generated element type declarations.
  *
  * Compile-time API: call it synchronously in the component body.
  *
  * @param name - DOM event name, for example `"naos-change"`.
- * @param options - Dispatch flags. Events bubble and are composed by default.
+ * @param options - Dispatch flags. Ignored by the compiler for now: generated
+ *   events always bubble, are composed and are not cancelable.
  * @example
  * ```ts
  * const change = event<number>("naos-change")

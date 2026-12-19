@@ -26,7 +26,7 @@ export {
 export { normalizePackageName, resolveNaosPackageContext } from "./package-context.js"
 export type { NaosPackageContext }
 
-/** Version and platform details of the loaded native (or WebAssembly) compiler. */
+/** Version of the compiler core in the loaded native (or WebAssembly) binding. */
 export type NativeInfo = GeneratedNativeInfo
 /** Source map returned with transformed code. */
 export type SourceMap = NativeSourceMap
@@ -137,7 +137,7 @@ export type {
 }
 export type { NativeEventDefinition, NativePropDefinition } from "./generated/naos-node-types.js"
 
-/** Report which compiler binding is loaded and its version and platform. */
+/** Report the compiler core version of the loaded binding (`{ coreVersion }`). */
 export function getNativeInfo(): NativeInfo {
   return loadNativeBindings().getNativeInfo()
 }

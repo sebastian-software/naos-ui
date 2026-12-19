@@ -155,7 +155,7 @@ Optional backend-neutral data resource layer for Custom Element applications.
 | `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `refetch()`, `dispose()`, plus `dedupeBy`, `debounce`, `retry`, and `lazy` options). |
 | `pagedWindowResource()` | Experimental | Sparse offset paging for a known `totalCount`: `setRange()` fetches the visible window's pages, `rowAt()` and `slice()` return rows or placeholders. |
 | `subscriptionResource()` | Experimental | Push-based resource for WebSockets and live backend adapters. |
-| `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource` or `NaosPaginatedResource` with automatic cleanup. |
+| `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource`, `NaosPaginatedResource` or `NaosPagedWindowResource` with automatic cleanup. |
 
 ## `@naos-ui/virtual`
 
@@ -164,7 +164,7 @@ Tree-shakeable windowing engine backing `<For virtual>` and data-backed collecti
 | Export | Stability | Notes |
 | --- | --- | --- |
 | `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.0 kB` min+gz with `containerDriver`). |
-| `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and `shiftNext()`. |
+| `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and prepend anchoring through `setLength(count, true)`. |
 | `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
 | `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. |
