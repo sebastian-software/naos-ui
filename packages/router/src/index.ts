@@ -260,9 +260,15 @@ type PathParamNames<Path extends string> = string extends Path
       ? SplitPathParam<Param>
       : never
 
+type PathParamValue = string | number | boolean
+
+/** Params for `href()`: optional (`:name?`) and wildcard (`:name*`) ones may be left out. */
 export type NaosPathParams<Path extends string> = [PathParamNames<Path>] extends [never]
   ? Record<string, never>
-  : Record<PathParamNames<Path>, string | number | boolean>
+  : string extends Path
+    ? Record<string, PathParamValue>
+    : Record<RequiredPathParamName<PathParamSpec<Path>>, PathParamValue> &
+        Partial<Record<OptionalPathParamName<PathParamSpec<Path>>, PathParamValue | null>>
 
 type PathParamSpec<Path extends string> = Path extends `${string}:${infer Param}/${infer Rest}`
   ? Param | PathParamSpec<`/${Rest}`>
@@ -803,11 +809,10 @@ export class NaosRouter<
     const anchor = findEventAnchor(event)
     if (!anchor || !isRoutableAnchor(anchor)) return
 
-    const url = new URL(anchor.href, this.#currentUrl())
     const currentUrl = this.#currentUrl()
-    if (url.origin !== currentUrl.origin || this.#toInternalPath(url) === null) {
-      return
-    }
+    // An href that doesn't parse stays with the browser.
+    const url = parseUrl(anchor.href, currentUrl)
+    if (!url || this.#destinationOf(url) !== "app") return
 
     // `href="#"` has an empty `hash` but is still a fragment navigation.
     if (
@@ -822,6 +827,7 @@ export class NaosRouter<
     // A DOM event has no caller to reject to: failures already dispatched as
     // naos:navigationerror are consumed, anything else (e.g. the error route
     // failing to render) is reported instead of becoming an unhandled rejection.
+    // A link to the current URL replaces its entry (see #navigateToUrl).
     this.#navigate(
       url,
       { viewTransition: anchor.hasAttribute("data-naos-view-transition") },
@@ -862,7 +868,7 @@ export class NaosRouter<
     } catch {
       return
     }
-    if (url.origin !== currentUrl.origin || this.#toInternalPath(url) === null) return
+    if (this.#destinationOf(url) !== "app") return
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()
@@ -1010,8 +1016,8 @@ export class NaosRouter<
   ): void {
     if (!anchor || anchor.getAttribute("data-naos-prefetch") !== trigger) return
     if (!isRoutableAnchor(anchor)) return
-    const url = new URL(anchor.href, this.#currentUrl())
-    if (url.origin !== this.#currentUrl().origin || this.#toInternalPath(url) === null) return
+    const url = parseUrl(anchor.href, this.#currentUrl())
+    if (!url || this.#destinationOf(url) !== "app") return
     // Prefetch is a passive warm-up: failures surface on real navigation.
     void this.prefetch(url).catch(() => {})
   }
@@ -1121,6 +1127,16 @@ export class NaosRouter<
       readonly viewTransition: boolean
     },
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    // Loads and traversals are already at their URL. A push or replace to a
+    // URL outside the app (another origin, or outside basePath) is a document
+    // navigation: no guard, loader or view of this app may run for it.
+    if (options.history !== "none") {
+      const destination = this.#destinationOf(url)
+      if (destination !== "app") {
+        this.#assertNavigable(url)
+        return this.#leaveApp(url, options.history === "replace")
+      }
+    }
     this.#saveCurrentScrollPosition()
     // Set before any event, so a navigation a listener starts sees it too.
     if (options.type === "traverse") this.#traversalPending = true
@@ -1158,9 +1174,11 @@ export class NaosRouter<
     const advanceHistory = (): void => {
       if (historyAdvanced) return
       const previous = { state: this.#platform.history.state, url: this.#currentUrl() }
-      if (options.history === "push") {
+      // Like browsers, a push to the URL that is already current replaces its
+      // entry instead of adding a duplicate Back step.
+      if (options.history === "push" && previous.url.href !== url.href) {
         this.#platform.history.pushState(this.#historyStateFor(url, navigation, "push"), "", url)
-      } else if (options.history === "replace") {
+      } else if (options.history !== "none") {
         this.#platform.history.replaceState(
           this.#historyStateFor(url, navigation, "replace"),
           "",
@@ -1210,9 +1228,9 @@ export class NaosRouter<
         if (redirectCount >= MAX_REDIRECTS) {
           throw new Error(`Router redirect limit exceeded while navigating to "${url.pathname}".`)
         }
-        // Resolved first: an unparsable target fails this navigation as an
-        // error while it is still the current one.
-        const target = this.#resolveUrl(guard.redirect)
+        // Resolved first: an unparsable or unsafe target fails this
+        // navigation as an error while it is still the current one.
+        const target = this.#assertNavigable(this.#resolveUrl(guard.redirect))
         if (!this.#endForRedirect(navigation, controller)) return null
         // A push hasn't pushed its URL yet: the redirect target becomes the
         // new entry, so Back still returns to the page the user came from.
@@ -1341,6 +1359,11 @@ export class NaosRouter<
       readonly viewTransition: boolean
     },
   ): Promise<NaosRouteMatch<Routes[number]> | null> {
+    // Route actions only handle this app's own origin; a script can't post a
+    // form to another one on the user's behalf.
+    if (!this.#isSameOrigin(url)) {
+      throw new Error(`Router actions only accept same-origin URLs, got "${url.href}".`)
+    }
     this.#saveCurrentScrollPosition()
     if (this.#activeController && this.#activeNavigation) {
       const previousNavigation = this.#activeNavigation
@@ -1419,7 +1442,7 @@ export class NaosRouter<
       if (guard === "superseded" || !this.#isCurrent(navigation)) return null
       if (guard === "deny") return this.#endWithoutCommit(navigation, controller, "blocked")
       if (guard !== "allow") {
-        const target = this.#resolveUrl(guard.redirect)
+        const target = this.#assertNavigable(this.#resolveUrl(guard.redirect))
         if (!this.#endForRedirect(navigation, controller)) return null
         const history = options.replace ? "replace" : "push"
         return this.#navigateToUrl(target, {
@@ -1455,8 +1478,9 @@ export class NaosRouter<
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {
-        // Resolved before actioncommit: an unparsable target is an actionerror.
-        const target = this.#resolveUrl(actionData.to)
+        // Resolved before actioncommit: an unparsable or unsafe target is an
+        // actionerror.
+        const target = this.#assertNavigable(this.#resolveUrl(actionData.to))
         this.#dispatchRouterEvent("naos:actioncommit", {
           data: actionData,
           match: matchWithoutData,
@@ -1947,6 +1971,9 @@ export class NaosRouter<
     readonly params: Readonly<Record<string, string>>
     readonly route: NaosRoute
   } | null {
+    // Only pathnames are matched: a URL on another origin must not run this
+    // app's guards and loaders.
+    if (!this.#isSameOrigin(url)) return null
     const pathname = this.#toInternalPath(url)
     if (pathname === null) return null
     for (const matcher of this.#matchers) {
@@ -2092,12 +2119,70 @@ export class NaosRouter<
     }
   }
 
+  /**
+   * Strings with one leading slash are app paths and get `basePath` in front,
+   * unless they already start with it (like the hrefs `href()` returns).
+   * `//host` and `/\host` are protocol-relative URLs, so they never do.
+   */
   #resolveUrl(to: string | URL): URL {
     if (to instanceof URL) return to
-    if (to.startsWith("/")) {
-      return new URL(joinBasePath(this.basePath, to), this.#currentUrl())
+    return resolveAppUrl(to, this.basePath, this.#currentUrl())
+  }
+
+  #isSameOrigin(url: URL): boolean {
+    const current = this.#currentUrl()
+    // Opaque origins all serialize as "null": compare scheme and host too.
+    return (
+      url.origin === current.origin &&
+      url.protocol === current.protocol &&
+      url.host === current.host
+    )
+  }
+
+  /**
+   * Navigations and redirects leave the app's origin only for http(s) URLs.
+   * `javascript:` and `data:` URLs have an opaque origin, so an origin check
+   * alone would hand them to `location.assign()` and run them (think of a
+   * `?next=` parameter).
+   */
+  #assertNavigable(url: URL): URL {
+    if (this.#isSameOrigin(url) || url.protocol === "http:" || url.protocol === "https:") {
+      return url
     }
-    return new URL(to, this.#currentUrl())
+    throw new Error(`Router refused to navigate to a "${url.protocol}" URL.`)
+  }
+
+  /** Whether a URL belongs to this router or is a document navigation. */
+  #destinationOf(url: URL): "app" | "document" {
+    return this.#isSameOrigin(url) && this.#toInternalPath(url) !== null ? "app" : "document"
+  }
+
+  /**
+   * Hands a URL the app doesn't own to the browser. The page is about to
+   * unload, so a navigation still in flight ends as superseded.
+   */
+  #leaveApp(url: URL, replace: boolean): null {
+    // Counts as a newer navigation for work still in flight (a redirect
+    // waiting on an abort listener), and tells whether a listener below
+    // navigated or stopped the router in turn.
+    const id = ++this.#navigationId
+    const previousController = this.#activeController
+    const previousNavigation = this.#activeNavigation
+    // Cleared first, so an abort listener that navigates doesn't see (and
+    // abort) it a second time.
+    this.#activeController = null
+    this.#activeNavigation = null
+    if (previousController && previousNavigation) {
+      previousController.abort()
+      this.#dispatchRouterEvent("naos:navigationabort", {
+        navigation: previousNavigation,
+        reason: "superseded",
+      })
+    }
+    if (this.#navigationId !== id) return null
+    if (replace) this.#platform.location.replace(url.href)
+    else this.#platform.location.assign(url.href)
+    return null
   }
 
   #toInternalPath(url: URL): string | null {
@@ -2577,6 +2662,9 @@ function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
 
 function isRoutableAnchor(anchor: HTMLAnchorElement): boolean {
   return (
+    // `<a>` without href is a placeholder (often a script-driven toggle), not
+    // a link: its empty `anchor.href` would resolve to the current URL.
+    anchor.hasAttribute("href") &&
     !anchor.target &&
     !anchor.hasAttribute("download") &&
     !anchor.getAttribute("rel")?.split(/\s+/).includes("external")
@@ -2755,12 +2843,18 @@ function compileFallbackRoutePath(path: string): { readonly regex: RegExp } {
   return { regex: new RegExp(`^${pattern}$`, "u") }
 }
 
+/** Decoded params, or null (no match) when a value isn't valid percent-encoding. */
 function normalizeGroups(
   groups: Record<string, string | undefined>,
-): Readonly<Record<string, string>> {
+): Readonly<Record<string, string>> | null {
   const normalized: Record<string, string> = {}
   for (const [name, value] of Object.entries(groups)) {
-    if (value !== undefined) normalized[name] = decodeURIComponent(value)
+    if (value === undefined) continue
+    try {
+      normalized[name] = decodeURIComponent(value)
+    } catch {
+      return null
+    }
   }
   return normalized
 }
@@ -2788,6 +2882,27 @@ function toInternalPath(url: URL, basePath: string): string | null {
 
 function removeTrailingSlash(path: string): string {
   return path.length > 1 ? path.replace(/\/+$/u, "") : path
+}
+
+/** Whether an app path string already starts with the (non-root) base path. */
+function hasBasePath(basePath: string, path: string): boolean {
+  if (basePath === "/") return false
+  const pathname = path.replace(/[?#].*$/su, "")
+  return pathname === basePath || pathname.startsWith(`${basePath}/`)
+}
+
+/**
+ * Resolves a navigation target string. One leading slash marks an app path:
+ * it gets `basePath` in front unless it already starts with it. Only the path
+ * is normalized; the query and hash stay as written. `//host` and `/\host`
+ * are protocol-relative URLs, and anything else resolves against `base`.
+ */
+function resolveAppUrl(to: string, basePath: string, base: URL): URL {
+  if (!/^\/(?![/\\])/u.test(to) || hasBasePath(basePath, to)) return new URL(to, base)
+  const split = to.search(/[?#]/u)
+  const path = split === -1 ? to : to.slice(0, split)
+  const rest = split === -1 ? "" : to.slice(split)
+  return new URL(`${joinBasePath(basePath, path)}${rest}`, base)
 }
 
 function joinBasePath(basePath: string, path: string): string {
@@ -2824,13 +2939,43 @@ function objectToSearchParams(
   return params
 }
 
-function interpolatePath(path: string, params: Record<string, string | number | boolean>): string {
-  return path.replace(/:([A-Za-z0-9_]+)/gu, (_segment, name: string) => {
-    if (!(name in params)) {
-      throw new Error(`Missing route param "${name}" for path "${path}".`)
-    }
-    return encodeURIComponent(String(params[name]))
-  })
+/**
+ * Fills `:name`, `:name?` and `:name*` params. An optional or wildcard param
+ * that is missing (or empty) drops its segment, and a wildcard value keeps its
+ * slashes.
+ */
+function interpolatePath(
+  path: string,
+  params: Readonly<Record<string, string | number | boolean | null | undefined>>,
+): string {
+  return path.replace(
+    /(\/?):([A-Za-z0-9_]+)([?*]?)/gu,
+    (_segment, slash: string, name: string, modifier: string) => {
+      const value = Object.hasOwn(params, name) ? params[name] : undefined
+      // An empty required value would leave "//" (a protocol-relative URL)
+      // or point at the parent path, so it counts as missing.
+      if (value === undefined || value === null || value === "") {
+        if (modifier) return ""
+        throw new Error(`Missing route param "${name}" for path "${path}".`)
+      }
+      // A wildcard value's leading slashes would make "//host" hrefs.
+      const text = modifier === "*" ? String(value).replace(/^\/+/u, "") : String(value)
+      if (modifier && text === "") return ""
+      const segments = text.split("/")
+      // Dot segments would be resolved away by URL parsing ("a/../b" is "b"),
+      // so such a value stays one encoded segment.
+      const encoded =
+        modifier === "*" && !segments.some((segment) => segment === "." || segment === "..")
+          ? segments.map(encodeURIComponent).join("/")
+          : encodeURIComponent(text)
+      // A lone dot segment can't be written in a path at all ("%2E" is one
+      // too): the href would point at the parent instead.
+      if (encoded === "." || encoded === "..") {
+        throw new Error(`Route param "${name}" can't be "${encoded}" in path "${path}".`)
+      }
+      return `${slash}${encoded}`
+    },
+  )
 }
 
 function escapeRegExp(value: string): string {
@@ -2978,8 +3123,7 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
  */
 function resolveRenderRedirect(to: string | URL, basePath: string, url: URL): string {
   if (to instanceof URL) return to.href
-  const rootRelative = to.startsWith("/") && !to.startsWith("//")
-  return new URL(rootRelative && basePath !== "/" ? `${basePath}${to}` : to, url).href
+  return resolveAppUrl(to, basePath, url).href
 }
 
 function isJson(value: unknown, seen = new Set<object>()): boolean {

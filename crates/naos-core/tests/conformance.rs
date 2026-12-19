@@ -62,7 +62,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
             "class CompositionToggleListElement extends (globalThis.HTMLElement ?? class {})",
             "__naosDefineComponent(\"x-composition-toggle-list\", CompositionToggleListElement, __naosComponentMetadata)",
             "host: __naosHostApi(this[__naosKernel]),",
-            "this.#node0.addEventListener(\"click\", (event) => {",
+            "this.#node0.addEventListener(\"click\", (__naosEvent) => {",
             "data-naos-control\", \"show",
             "data-naos-control\", \"for",
             ".replaceChildren(",
@@ -190,6 +190,14 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         message: "rest props are not supported",
         hint: "explicit destructured props",
         span_starts_with: None,
+    },
+    RejectedFixture {
+        filename: "setup-helper.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/setup-helper.wc.tsx"),
+        code: "NAOS_UNSUPPORTED_SETUP_STATEMENT",
+        message: "Setup function `increment` is not preserved",
+        hint: "Inline handlers in JSX attributes",
+        span_starts_with: Some("increment = () =>"),
     },
     RejectedFixture {
         filename: "factory-render.wc.tsx",

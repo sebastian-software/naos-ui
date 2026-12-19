@@ -19,6 +19,9 @@ import { selectionArrowStep } from "./selection-key.js"
 
 type Kind = "select" | "combobox" | "listbox"
 
+// Marks a light-DOM option the combobox filter hid, so it can be shown again.
+const FILTERED = "data-naos-filtered"
+
 export type NaosCollectionFilter<T extends NaosCollectionItem = NaosCollectionItem> =
   "contains" | "startsWith" | false | ((item: T, query: string) => boolean | number)
 
@@ -199,7 +202,19 @@ export function bindOptions({
     return item ? label(item) : externalSelectedLabel
   }
 
-  const available = () => items.filter((item) => !item.hasAttribute("disabled"))
+  // A combobox item the author hid isn't shown, so it isn't offered either. It
+  // stays bound, so a selected one still provides its label.
+  const authorHidden = (item: HTMLElement) =>
+    kind === "combobox" && item.hidden && !item.hasAttribute(FILTERED)
+  // Light-DOM options the combobox query leaves out (#305). The SDK listbox
+  // already skips them in keyboard navigation; they are hidden here too.
+  const filteredOut = (item: HTMLElement) => {
+    if (authorHidden(item)) return true
+    const binding = bindings.get(item)
+    return binding !== undefined && !navigation.api.shows(binding.option)
+  }
+  const available = () =>
+    items.filter((item) => !item.hasAttribute("disabled") && !filteredOut(item))
   const availableData = () => visibleDataItems().filter((item) => !item.disabled)
   const itemFrom = (event: Event) => items.find((item) => event.composedPath().includes(item))
 
@@ -218,10 +233,21 @@ export function bindOptions({
     }
 
     let active: HTMLElement | undefined
+    let shown = 0
     for (const item of items) {
+      const hide = filteredOut(item)
+      // Only undo the `hidden` the filter set, never one the author wrote.
+      if (hide && !item.hidden) {
+        item.hidden = true
+        item.setAttribute(FILTERED, "")
+      } else if (!hide && item.hasAttribute(FILTERED)) {
+        item.hidden = false
+        item.removeAttribute(FILTERED)
+      }
+      if (!hide) shown++
       const checked = selected.includes(key(item))
       const blocked = disabled() || item.hasAttribute("disabled")
-      const highlighted = !blocked && navigation.get().highlighted === key(item)
+      const highlighted = !hide && !blocked && navigation.get().highlighted === key(item)
       if (highlighted) active = item
       item.setAttribute("aria-selected", String(checked))
       item.setAttribute("data-state", checked ? "checked" : "unchecked")
@@ -230,6 +256,7 @@ export function bindOptions({
       if (blocked) item.setAttribute("aria-disabled", "true")
       else item.removeAttribute("aria-disabled")
     }
+    syncLightDomStatus(kind === "combobox" && activeQuery.trim() !== "" && shown === 0)
     // The option is authored in light DOM. An ID reference from the shadow root
     // cannot reach it, so prefer the explicit cross-root ARIA reference.
     if (Reflect.has(focusTarget, "ariaActiveDescendantElement")) {
@@ -244,7 +271,29 @@ export function bindOptions({
   function releaseLightDomBindings() {
     for (const binding of bindings.values()) binding.release()
     bindings.clear()
+    for (const item of items) {
+      if (!item.hasAttribute(FILTERED)) continue
+      item.hidden = false
+      item.removeAttribute(FILTERED)
+    }
     items = []
+    lightDomStatus?.remove()
+    lightDomStatus = undefined
+  }
+
+  // The "no matching options" state for light-DOM options. Data items get
+  // theirs from the data view.
+  let lightDomStatus: HTMLElement | undefined
+  function syncLightDomStatus(empty: boolean) {
+    if (!empty && !lightDomStatus) return
+    if (!lightDomStatus) {
+      lightDomStatus = document.createElement("div")
+      lightDomStatus.setAttribute("part", "status")
+      lightDomStatus.setAttribute("role", "status")
+      list.append(lightDomStatus)
+    }
+    lightDomStatus.hidden = !empty
+    lightDomStatus.textContent = empty ? "No matching options" : ""
   }
 
   function syncLabelsAfterRefresh() {
@@ -283,7 +332,10 @@ export function bindOptions({
       const props = {
         value: key(item),
         label: label(item),
-        disabled: item.hasAttribute("disabled"),
+        // Read live, so keyboard navigation skips an item the author hides later.
+        get disabled() {
+          return item.hasAttribute("disabled") || authorHidden(item)
+        },
       }
       const existing = bindings.get(item)
       if (existing) {
@@ -437,6 +489,7 @@ export function bindOptions({
       activeQuery = ""
       navigation.api.highlight(null)
       search.reset()
+      if (dataItems === undefined) render()
       if (freeText && input) {
         if (!choosing && textDraft) onCommit?.(input.value)
         textDraft = false
@@ -468,7 +521,7 @@ export function bindOptions({
   }
 
   function choose(item: HTMLElement) {
-    chooseEntry(key(item), label(item), item.hasAttribute("disabled"))
+    chooseEntry(key(item), label(item), item.hasAttribute("disabled") || filteredOut(item))
   }
 
   function chooseData(item: NaosCollectionItem) {
@@ -484,7 +537,9 @@ export function bindOptions({
     const highlightedKey = navigation.get().highlighted
     const activeData = highlightedKey !== null ? dataByValue.get(highlightedKey) : undefined
     const active =
-      dataItems === undefined ? items.find((item) => key(item) === highlightedKey) : undefined
+      dataItems === undefined
+        ? items.find((item) => key(item) === highlightedKey && !filteredOut(item))
+        : undefined
     const hasActive = dataItems !== undefined ? activeData !== undefined : active !== undefined
 
     if (event.key === "Enter" || (!input && event.key === " " && !search.active())) {
@@ -606,7 +661,13 @@ export function bindOptions({
     (event) => {
       if (dataItems !== undefined) return
       const item = itemFrom(event)
-      if (item && (kind === "listbox" || open) && !disabled() && !item.hasAttribute("disabled"))
+      if (
+        item &&
+        (kind === "listbox" || open) &&
+        !disabled() &&
+        !item.hasAttribute("disabled") &&
+        !filteredOut(item)
+      )
         navigation.api.highlight(key(item), { event })
     },
     { signal },
@@ -616,8 +677,11 @@ export function bindOptions({
     trigger.addEventListener(
       "click",
       () => {
+        // Safari and macOS WebKit don't focus a button on click, so the keys
+        // would go to <body> after a mouse open. Move focus to the element
+        // that handles them (#308).
+        if (!disabled()) focusTarget.focus({ preventScroll: true })
         setOpen(!open)
-        if (input) input.focus()
       },
       { signal },
     )
@@ -649,10 +713,14 @@ export function bindOptions({
           navigation.api.highlight(match ? match.value : null)
           return
         }
-        const match = available().find((item) =>
-          label(item).toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
-        )
+        if (kind === "combobox") activeQuery = input.value
+        const enabled = available()
+        const match =
+          enabled.find((item) =>
+            label(item).toLocaleLowerCase().startsWith(input.value.toLocaleLowerCase()),
+          ) ?? (dataFilter !== false && activeQuery.trim() !== "" ? enabled[0] : undefined)
         navigation.api.highlight(match ? key(match) : null)
+        render()
       },
       { signal },
     )

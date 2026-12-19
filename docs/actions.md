@@ -37,9 +37,12 @@ The reducer is `(previousState, payload, { signal }) => State | Promise<State>`
   queues behind it and receives the committed state of its predecessor.
 - Every invocation receives a fresh `AbortSignal`. `reset()` aborts in-flight
   work, clears the queue, and restores the initial state; `dispose()` aborts
-  and detaches permanently.
+  and detaches permanently, and `pending()` reads `false` from then on.
 - Rejections settle the returned promise _and_ are reported through
   `error()`; the previous committed state stays intact.
+- `onSettled` runs once per settled submission. Errors thrown by `onSettled`
+  or by a subscriber are reported through `reportError` and never reject a
+  committed submission or leave `pending()` stuck.
 
 `bindAction(action, onChange)` mirrors `bindResource`: it subscribes,
 delivers the current snapshot immediately, and returns the unsubscribe

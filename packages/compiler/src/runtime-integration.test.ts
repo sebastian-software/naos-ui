@@ -318,10 +318,10 @@ async function mountBoard() {
 describe("compiled components on the shared runtime", () => {
   it("emits plain row listeners only for handlers that cannot read the signal", () => {
     expect(boardCode).toMatch(
-      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event\) => \{/,
+      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(__naosEvent\) => \{/,
     )
     expect(boardCode).toMatch(
-      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(event, __naosEventSignal\) => \{/,
+      /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(__naosEvent, __naosEventSignal\) => \{/,
     )
     // Row props of the child component go through the batched child writer.
     expect(boardCode).toContain("__naosSetChildAttr(node")

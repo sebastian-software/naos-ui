@@ -12,6 +12,7 @@ mod error;
 mod model;
 mod naming;
 mod parse;
+mod props;
 mod source_map;
 mod strip_types;
 
@@ -108,8 +109,9 @@ mod tests {
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
-        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
-        DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+        DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH,
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
     };
 
     fn test_package() -> PackageContext {
@@ -429,6 +431,10 @@ mod tests {
                 "NAOS_UNSUPPORTED_LIST_RENDERER",
             ),
             (
+                DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT,
+                "NAOS_UNSUPPORTED_SETUP_STATEMENT",
+            ),
+            (
                 DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
                 "NAOS_UNSUPPORTED_SHOW_FALLBACK",
             ),
@@ -550,11 +556,11 @@ mod tests {
             (
                 "missing-template.wc.tsx",
                 r#"
-                    import { state } from "@naos-ui/core";
+                    import { effect, state } from "@naos-ui/core";
 
                     export function MissingTemplate() {
                       const count = state(0);
-                      count.set(1);
+                      effect(() => count.set(1));
                     }
                 "#,
                 DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
@@ -1317,13 +1323,14 @@ mod tests {
     #[test]
     fn analyze_component_module_should_ignore_removed_api_names_in_comments_and_strings() {
         let source = r#"
-            import { state } from "@naos-ui/core";
+            import { effect, state } from "@naos-ui/core";
 
-            export function Counter() {
+            export function Counter({ message = "component() signal() useHost() prop.value() export const options" }) {
               const count = state(0);
-              const message = "component() signal() useHost() prop.value() export const options";
-              const myprop = { value: () => "safe" };
-              myprop.value();
+              effect(() => {
+                const myprop = { value: () => "safe" };
+                myprop.value();
+              });
               // component(); signal(); useHost(); prop.value(); export const options = { styles: [] };
               return <button title={message}>{count()}</button>;
             }
@@ -2322,34 +2329,46 @@ mod tests {
         let code = &result.code;
 
         assert_contains(code, "listen as __naosListen");
-        assert_contains(code, "this.#node1.addEventListener(\"click\", (event) => {");
-        assert_contains(code, "((event) => event.preventDefault())(event);");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node2, \"click\", (event, __naosEventSignal) => {",
+            "this.#node1.addEventListener(\"click\", (__naosEvent) => {",
         );
-        assert_contains(code, "this.#node3.addEventListener(\"click\", (event) => {");
+        assert_contains(code, "((event) => event.preventDefault())(__naosEvent);");
+        assert_contains(
+            code,
+            "__naosListen(this[__naosKernel], this.#node2, \"click\", (__naosEvent, __naosEventSignal) => {",
+        );
+        assert_contains(
+            code,
+            "this.#node3.addEventListener(\"click\", (__naosEvent) => {",
+        );
         assert_contains(code, "}, { capture: true });");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node4, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node4, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "save(event, __naosEventSignal);");
+        assert_contains(code, "save(__naosEvent, __naosEventSignal);");
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node5, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node5, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node6, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node6, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "this.#node7.addEventListener(\"click\", (event) => {");
+        assert_contains(
+            code,
+            "this.#node7.addEventListener(\"click\", (__naosEvent) => {",
+        );
         // A direct `eval` in a `function` body can read `arguments[1]`.
         assert_contains(
             code,
-            "__naosListen(this[__naosKernel], this.#node8, \"click\", (event, __naosEventSignal) => {",
+            "__naosListen(this[__naosKernel], this.#node8, \"click\", (__naosEvent, __naosEventSignal) => {",
         );
-        assert_contains(code, "this.#node9.addEventListener(\"click\", (event) => {");
+        assert_contains(
+            code,
+            "this.#node9.addEventListener(\"click\", (__naosEvent) => {",
+        );
         // Row listeners stay disposable; only the wrapper arity changes.
         let row_listeners = code
             .lines()
@@ -2362,8 +2381,8 @@ mod tests {
             2,
             "both row listeners remain disposable"
         );
-        assert!(row_listeners[0].ends_with("\"click\", (event) => {"));
-        assert!(row_listeners[1].ends_with("\"click\", (event, __naosEventSignal) => {"));
+        assert!(row_listeners[0].ends_with("\"click\", (__naosEvent) => {"));
+        assert!(row_listeners[1].ends_with("\"click\", (__naosEvent, __naosEventSignal) => {"));
     }
 
     #[test]
@@ -2395,27 +2414,25 @@ mod tests {
         };
 
         assert!(!result.code.contains("listen as __naosListen"));
-        assert!(result.code.contains("\"keydown\", (event)"));
-        assert!(result.code.contains("\"pointerdown\", (event)"));
-        assert!(result.code.contains("\"pointermove\", (event)"));
-        assert!(result.code.contains("\"pointerover\", (event)"));
-        assert!(result.code.contains("\"pointerleave\", (event)"));
-        assert!(result.code.contains("\"pointercancel\", (event)"));
-        assert!(result.code.contains("\"contextmenu\", (event)"));
-        assert!(result.code.contains("\"beforeinput\", (event)"));
-        assert!(!result.code.contains("\"key-down\", (event)"));
-        assert!(!result.code.contains("\"pointer-down\", (event)"));
+        assert!(result.code.contains("\"keydown\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerdown\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointermove\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerover\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointerleave\", (__naosEvent)"));
+        assert!(result.code.contains("\"pointercancel\", (__naosEvent)"));
+        assert!(result.code.contains("\"contextmenu\", (__naosEvent)"));
+        assert!(result.code.contains("\"beforeinput\", (__naosEvent)"));
+        assert!(!result.code.contains("\"key-down\", (__naosEvent)"));
+        assert!(!result.code.contains("\"pointer-down\", (__naosEvent)"));
     }
 
     #[test]
     fn transform_component_module_should_lower_event_handlers_and_options_from_ast() {
         let source = r#"
             import { on } from "@naos-ui/core";
+            import { handleInput } from "./handlers";
 
             export function EventOptions() {
-              const handleInput = async (event, signal) => {
-                if (!signal.aborted) event.preventDefault();
-              };
               return (
                 <section>
                   <button onClick={(event) => event.preventDefault()}>Bare</button>
@@ -2433,12 +2450,12 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("((event) => event.preventDefault())(event")
+                .contains("((event) => event.preventDefault())(__naosEvent")
         );
         assert!(
             result
                 .code
-                .contains("handleInput(event, __naosEventSignal);")
+                .contains("handleInput(__naosEvent, __naosEventSignal);")
         );
         assert!(
             result
@@ -2531,7 +2548,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("this.#node0.addEventListener(\"click\", (event) => {")
+                .contains("this.#node0.addEventListener(\"click\", (__naosEvent) => {")
         );
         assert!(!result.code.contains("on(\"click\""));
         assert!(result.code.contains(
@@ -3062,7 +3079,7 @@ mod tests {
         assert_not_contains(&result.code, "listen as __naosListen");
         assert_contains(
             &result.code,
-            "this.#node1.addEventListener(\"click\", (event) => {",
+            "this.#node1.addEventListener(\"click\", (__naosEvent) => {",
         );
         assert_contains(&result.code, "runEffect as __naosRunEffect");
         assert_contains(
@@ -3267,7 +3284,7 @@ mod tests {
                 .contains("document.createElement(\"x-counter\")")
         );
         assert!(result.code.contains("initial-count"));
-        assert!(result.code.contains("\"value-change\", (event) => {"));
+        assert!(result.code.contains("\"value-change\", (__naosEvent) => {"));
     }
 
     #[test]
@@ -4707,13 +4724,13 @@ import { For, event, state } from "@naos-ui/core"
 export function PagedList() {
   const rows = state<Array<{ id: number; title: string }>>([])
   const rangeChanged = event<{ start: number; end: number; count: number }>("range-change")
-  const onRangeChange = (range: { start: number; end: number; count: number }) => {
-    rangeChanged.emit(range)
-  }
 
   return (
     <ul role="list">
-      <For each={rows()} virtual={{ size: 36, scroller: "self", onRangeChange }}>
+      <For
+        each={rows()}
+        virtual={{ size: 36, scroller: "self", onRangeChange: (range) => rangeChanged.emit(range) }}
+      >
         {(row) => <li key={row.id}>{row.title}</li>}
       </For>
     </ul>
@@ -4730,7 +4747,10 @@ export function PagedList() {
         assert_contains(&result.code, "RangeEnd = -1;");
         assert_contains(&result.code, "RangeCount = -1;");
         assert_contains(&result.code, "range: () => ({ start: this.#");
-        assert_contains(&result.code, "OnRangeChange = (onRangeChange);");
+        assert_contains(
+            &result.code,
+            "OnRangeChange = ((range) => rangeChanged.emit(range));",
+        );
         assert_contains(&result.code, "queueMicrotask(() => {");
         assert_contains(&result.code, "OnRangeChange({ start:");
     }
@@ -4872,12 +4892,10 @@ export function BadMaxSize() {
         // `as` casts used to get `(event)` appended as raw text.
         let source = r#"
             import { state } from "@naos-ui/core";
+            import { actions, cancel, save } from "./actions";
 
             export function Handlers({ onPick }: { onPick?: (event: Event) => void } = {}) {
               const busy = state(false);
-              const cancel = (event: Event) => {};
-              const save = (event: Event) => {};
-              const actions = { save };
               return (
                 <div>
                   <button class="ternary" onClick={busy() ? cancel : save}>Go</button>
@@ -4898,27 +4916,33 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "handlers.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
-        assert!(!code.contains("busy() ? cancel : save(event"));
-        assert!(code.contains("(onPick || save)(event, __naosEventSignal);"));
-        assert!(code.contains("(async function () { await Promise.resolve(); })(event);"));
+        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
+        assert!(code.contains("(onPick || save)(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("(async function () { await Promise.resolve(); })(__naosEvent);"));
         // The cast is erased in place, so the call still evaluates `save` first.
         let erased_cast = " ".repeat(" as EventListener".len());
-        assert!(code.contains(&format!("(save{erased_cast})(event, __naosEventSignal);")));
-        assert!(code.contains("  save(event, __naosEventSignal);"));
-        assert!(code.contains("  actions.save(event, __naosEventSignal);"));
-        assert!(code.contains("  actions?.save(event, __naosEventSignal);"));
+        assert!(code.contains(&format!(
+            "(save{erased_cast})(__naosEvent, __naosEventSignal);"
+        )));
+        assert!(code.contains("  save(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions.save(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions?.save(__naosEvent, __naosEventSignal);"));
         // Optional chains keep their short-circuit instead of throwing when
         // `actions` is absent.
-        assert!(code.contains("  actions?.[\"save\"](event, __naosEventSignal);"));
-        assert!(code.contains("  actions[\"save\"](event, __naosEventSignal);"));
+        assert!(code.contains("  actions?.[\"save\"](__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("  actions[\"save\"](__naosEvent, __naosEventSignal);"));
         // A chain on a function literal must not start the statement with
         // `function`, so the whole call is parenthesized.
-        assert!(code.contains("  (function () { save(); }.bind(null)(event, __naosEventSignal));"));
+        assert!(
+            code.contains(
+                "  (function () { save(); }.bind(null)(__naosEvent, __naosEventSignal));"
+            )
+        );
         // A `<T>` instantiation keeps the optional chain's short-circuit.
         let erased_type_arguments = " ".repeat("<string>".len());
         assert!(code.contains(&format!(
-            "  actions?.save{erased_type_arguments}(event, __naosEventSignal);"
+            "  actions?.save{erased_type_arguments}(__naosEvent, __naosEventSignal);"
         )));
     }
 
@@ -4927,12 +4951,11 @@ export function BadMaxSize() {
         // Regression for #309 on the keyed-list listener path.
         let source = r#"
             import { For, state } from "@naos-ui/core";
+            import { cancel, save } from "./actions";
 
             export function Rows() {
               const rows = state([{ id: 1 }]);
               const busy = state(false);
-              const cancel = (event: Event) => {};
-              const save = (event: Event) => {};
               return (
                 <ul>
                   <For each={rows()}>
@@ -4950,9 +4973,11 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "rows.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(event, __naosEventSignal);"));
-        assert!(code.contains("(function () { save(); }.bind(null)(event, __naosEventSignal));"));
-        assert!(!code.contains("busy() ? cancel : save(event"));
+        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(
+            code.contains("(function () { save(); }.bind(null)(__naosEvent, __naosEventSignal));")
+        );
+        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
     }
 
     #[test]
