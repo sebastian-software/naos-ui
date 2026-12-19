@@ -638,6 +638,40 @@ describe("autoLayout", () => {
     })
   })
 
+  it("lets a sticky child that is still moving finish its move after a scroll", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      let scrollTop = 0
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      Object.defineProperty(scroller, "scrollTop", { get: () => scrollTop })
+      const sticky = createChild(0, 100)
+      container.children.push(sticky)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // A sibling above it went away: the sticky child moves up to 0.
+      sticky.moveTo(0, 0)
+      observer.trigger([{}])
+      expect(sticky.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, 100px)")
+
+      // 10px are left when the container scrolls 200px; the child stays pinned.
+      sticky.animationOffset = { left: 0, top: 10 }
+      scrollTop = 200
+      const appended = createChild(0, 300)
+      container.children.push(appended)
+      observer.trigger([{ addedNodes: [appended as unknown as Node] }])
+
+      expect(sticky.animations).toHaveLength(2)
+      expect(sticky.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, 10px)")
+      dispose()
+    })
+  })
+
   it("does not treat scrolling between mutations as movement", () => {
     withFakeMutationObserver(() => {
       const { container, createChild } = createFakeContainer()

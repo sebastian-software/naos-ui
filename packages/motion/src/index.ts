@@ -440,8 +440,13 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     // previous layout position first (#345). Enter animations aren't tracked
     // here: their scale isn't an offset.
     const animated = new Map<Element, DOMRect>()
-    for (const element of running.values()) {
-      if (element && !animated.has(element) && element.parentElement === container) {
+    for (const [animation, element] of running) {
+      if (
+        element &&
+        isRunning(animation) &&
+        !animated.has(element) &&
+        element.parentElement === container
+      ) {
         animated.set(element, element.getBoundingClientRect())
       }
     }
@@ -460,27 +465,28 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
     const firstRects = new Map<Element, NaosFlipRect>()
     for (const child of container.children) {
-      const firstRect = previous.get(child)
+      let firstRect = previous.get(child)
       if (firstRect == null) continue
       const before = previousViewport.get(child)
       const now = viewportPositions.get(child)
       const visual = animated.get(child)
-      if (visual && now) {
-        // The mutation moved the layout under the running move, so the offset
-        // between the two is the one the child was showing. Scrolling since
-        // the last pass makes the viewport check below meaningless for it.
-        firstRects.set(child, {
-          left: firstRect.left + visual.left - now.left,
-          top: firstRect.top + visual.top - now.top,
-        })
-        continue
-      }
       if (
         before &&
         now &&
         !isMoved({ deltaX: before.left - now.left, deltaY: before.top - now.top })
       ) {
-        continue
+        // The layout stayed put on screen. A child still moving finishes the
+        // rest of its move from where it is.
+        if (!visual) continue
+        firstRect = positions.get(child)!
+      }
+      if (visual && now) {
+        // The running move's offset from the layout is what the child was
+        // showing; start the new move from there.
+        firstRect = {
+          left: firstRect.left + visual.left - now.left,
+          top: firstRect.top + visual.top - now.top,
+        }
       }
       firstRects.set(child, firstRect)
     }
