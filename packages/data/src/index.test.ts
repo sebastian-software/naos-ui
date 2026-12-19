@@ -1269,7 +1269,6 @@ describe("fetchResource", () => {
 
     expect(resource.snapshot()).toEqual({ data: 3, status: "success" })
   })
-
 })
 
 describe("lazy start", () => {
