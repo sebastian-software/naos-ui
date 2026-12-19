@@ -233,6 +233,27 @@ describe("child component props", () => {
     expect(toggle.kernel.props.enabled).toBe(false)
   })
 
+  it("passes false to a child that upgrades after the parent wrote it (#287)", () => {
+    const element = new ChildElement() as FakeElement & Record<string, unknown>
+    const kept = new ChildElement() as FakeElement & Record<string, unknown>
+    const host = parent(() => {
+      setChildAttr(element as unknown as Element, "enabled", false)
+      setChildAttr(kept as unknown as Element, "enabled", false)
+      setChildAttr(kept as unknown as Element, "enabled", true)
+    })
+    flushSync(host)
+
+    const upgrade = (target: FakeElement) =>
+      createKernel(target as unknown as HTMLElement, { ...childSpec, ...trueDefaultSpec })
+
+    expect(upgrade(element).props.enabled).toBe(false)
+    // A later write that set the attribute wins through its upgrade reaction.
+    expect(kept.getAttribute("enabled")).toBe("true")
+    expect(upgrade(kept).props.enabled).toBe(true)
+    // The removal applies once, to the first kernel.
+    expect(upgrade(element).props.enabled).toBe(true)
+  })
+
   it("leaves other props at their default when an absent attribute is removed again", () => {
     const card = mounted()
     const host = parent(() => {

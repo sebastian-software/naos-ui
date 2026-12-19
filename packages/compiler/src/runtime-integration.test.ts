@@ -192,6 +192,29 @@ export function LampPanel() {
 }
 `
 
+// Registered by hand after its parent renders, like a library subclass.
+const lateLampSource = `
+import type { ComponentOptions } from "@naos-ui/core"
+
+export const options = { define: false } satisfies ComponentOptions
+
+export function LateLamp({ lit = true }: { lit?: boolean } = {}) {
+  return <span>{String(lit)}</span>
+}
+`
+
+const lateLampPanelSource = `
+import { LateLamp } from "./late-lamp.wc.tsx"
+
+export function LateLampPanel() {
+  return (
+    <section>
+      <LateLamp lit={false} />
+    </section>
+  )
+}
+`
+
 type LogModule = { log: string[]; signals: AbortSignal[] }
 
 let directory = ""
@@ -201,6 +224,8 @@ let cardTag = ""
 let callbacksTag = ""
 let lampTag = ""
 let lampPanelTag = ""
+let lateLampTag = ""
+let lateLampPanelTag = ""
 let logs: LogModule
 
 const fileUrl = (path: string) => pathToFileURL(path).href
@@ -215,6 +240,10 @@ function compile(name: string, source: string): { code: string; tagName: string 
     .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
     .replaceAll('"./card.wc.tsx"', JSON.stringify(fileUrl(join(directory, "card.gen.js"))))
     .replaceAll('"./lamp.wc.tsx"', JSON.stringify(fileUrl(join(directory, "lamp.gen.js"))))
+    .replaceAll(
+      '"./late-lamp.wc.tsx"',
+      JSON.stringify(fileUrl(join(directory, "late-lamp.gen.js"))),
+    )
     .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
   writeFileSync(join(directory, `${name}.gen.js`), code)
   return { code: result.code, tagName: result.tagName }
@@ -236,12 +265,15 @@ beforeAll(async () => {
   callbacksTag = compile("callbacks", callbacksSource).tagName
   lampTag = compile("lamp", lampSource).tagName
   lampPanelTag = compile("lamp-panel", lampPanelSource).tagName
+  lateLampTag = compile("late-lamp", lateLampSource).tagName
+  lateLampPanelTag = compile("late-lamp-panel", lateLampPanelSource).tagName
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "card.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "board.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "callbacks.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "lamp.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "lamp-panel.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "late-lamp-panel.gen.js")))
 })
 
 afterAll(() => {
@@ -435,6 +467,22 @@ describe("compiled primitive props", () => {
     root.querySelector<HTMLElement>(".flip")!.click()
     await tick()
     expect(rowLamps()).toEqual(["true:300", "false:300"])
+  })
+
+  it("passes false to a child that is defined after the parent rendered", async () => {
+    const panel = document.createElement(lateLampPanelTag)
+    document.body.append(panel)
+    await tick()
+    const lamp = panel.shadowRoot!.querySelector(lateLampTag)!
+    expect(lamp.shadowRoot).toBeNull()
+
+    const { LateLamp } = (await import(
+      /* @vite-ignore */ fileUrl(join(directory, "late-lamp.gen.js"))
+    )) as { LateLamp: CustomElementConstructor }
+    customElements.define(lateLampTag, LateLamp)
+    await tick()
+
+    expect(lamp.shadowRoot!.textContent).toBe("false")
   })
 
   it('turns a boolean prop that defaults to true off with ="false" in HTML', async () => {

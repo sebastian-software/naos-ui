@@ -232,7 +232,7 @@ export function createKernel(
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
 
-  return {
+  const kernel: Kernel = {
     element,
     spec,
     root,
@@ -256,6 +256,27 @@ export function createKernel(
     effectCleanups: null,
     stylesAdopted: false,
     keyedBindings: new Map(),
+  }
+  applyPendingAttrRemovals(kernel)
+  return kernel
+}
+
+/**
+ * Attributes a generated parent removed from a child before it upgraded.
+ * Removing an absent attribute leaves no trace for the upgrade to see, so the
+ * new kernel applies them itself (#287).
+ */
+const pendingAttrRemovals = new WeakMap<Element, Set<string>>()
+
+function applyPendingAttrRemovals(kernel: Kernel): void {
+  const names = pendingAttrRemovals.get(kernel.element)
+  if (!names) return
+  pendingAttrRemovals.delete(kernel.element)
+  for (const name of names) {
+    const definition = kernel.spec.attrs?.[name]
+    // An attribute set since then wins, through its upgrade reaction.
+    if (!definition || kernel.element.getAttribute(name) !== null) continue
+    kernel.props[definition.prop] = definition.parse(null)
   }
 }
 
@@ -448,6 +469,13 @@ export function setChildAttr(
 ): void {
   const next = value == null || (removeFalse && value === false) ? null : String(value)
   const kernel = (element as KernelElement)[K]
+  if (kernel === undefined) {
+    // A child that upgrades later applies the removal when it does.
+    const pending = pendingAttrRemovals.get(element)
+    if (next !== null) pending?.delete(name)
+    else if (pending) pending.add(name)
+    else pendingAttrRemovals.set(element, new Set([name]))
+  }
   // An observed attribute write with an unchanged value is a no-op for a Naos child.
   const unchanged = kernel !== undefined && element.getAttribute(name) === next
   if (unchanged && next !== null) return
