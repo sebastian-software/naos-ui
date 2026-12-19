@@ -58,6 +58,13 @@ event handlers stays empty until the element hydrates. Render values such as
 them. Visible `data-naos-*` markers are internal hydration markers and are not
 semver-protected.
 
+A `<form action={...}>` whose value the prerender cannot read as a string,
+such as a `formAction()`, gets a guard `javascript:` action, plus
+`method="post"` when you wrote no method. Submitting it before the element
+upgrades sends nothing. See
+[Actions](https://github.com/sebastian-software/naos-ui/blob/main/docs/actions.md#before-the-element-upgrades)
+for details.
+
 The Vite plugin does not write HTML. It emits a `naos-manifest.json` build
 artifact that lists compiled components and marks the ones that also prerender
 to DSD. Set `manifestFile: false` to skip the manifest, or `prerender: false`
