@@ -679,3 +679,59 @@ fn a_prop_bound_to_proto_should_be_rejected() {
     assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS");
     assert!(message.contains("`__proto__`"), "{message}");
 }
+
+#[test]
+fn type_only_wrappers_should_keep_literal_defaults_and_empty_props_defaults() {
+    let source = r#"
+        type Tone = "info" | "warn";
+        export function Badge({
+          tone = "info" satisfies Tone,
+          size = "md" as const,
+          level = "low" as "low" | "high",
+          count = 1!,
+        }) {
+          return <p>{tone} {size} {level} {count}</p>;
+        }
+    "#;
+    let kinds = prop_kinds(source, "badge.wc.tsx")
+        .into_iter()
+        .map(|(name, _, kind, _)| (name, kind))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        vec![
+            ("tone".to_owned(), PropKind::String),
+            ("size".to_owned(), PropKind::String),
+            ("level".to_owned(), PropKind::String),
+            ("count".to_owned(), PropKind::Number),
+        ]
+    );
+
+    for default in ["{} as P", "{} satisfies P", "({} as P)"] {
+        let source = format!(
+            r#"
+            interface P {{ label: string }}
+            export function Greeting({{ label = "Hi" }}: P = {default}) {{
+              return <p>{{label}}</p>;
+            }}
+        "#
+        );
+        transform_ok(&source, "greeting.wc.tsx");
+    }
+}
+
+#[test]
+fn a_non_destructured_props_parameter_with_a_default_reports_the_destructuring_error() {
+    let source = r#"
+        export function Foo(props: { label?: string } = { label: "Hello" }) {
+          return <p>{props.label}</p>;
+        }
+    "#;
+    let (code, message, span) = transform_err(source, "foo.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_FUNCTION_PROPS");
+    assert!(message.contains("must be destructured"), "{message}");
+    assert_eq!(
+        span.as_deref(),
+        Some("props: { label?: string } = { label: \"Hello\" }")
+    );
+}

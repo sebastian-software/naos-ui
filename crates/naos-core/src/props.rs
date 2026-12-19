@@ -82,17 +82,6 @@ pub(crate) fn lower_function_props(
             extra.span,
         ));
     }
-    if let Some(initializer) = &parameter.initializer
-        && !matches!(
-            initializer.without_parentheses(),
-            Expression::ObjectExpression(object) if object.properties.is_empty()
-        )
-    {
-        return Err(function_props_error(
-            "The props parameter may only default to `{}`. Give each prop its own default instead, for example `{ label = \"Hello\" }`.",
-            initializer.span(),
-        ));
-    }
     let pattern = match &parameter.pattern {
         BindingPattern::ObjectPattern(pattern) => pattern,
         BindingPattern::BindingIdentifier(identifier) => {
@@ -111,6 +100,18 @@ pub(crate) fn lower_function_props(
             ));
         }
     };
+    // `{} as Props` and `{} satisfies Props` erase to `{}`.
+    if let Some(initializer) = &parameter.initializer
+        && !matches!(
+            initializer.get_inner_expression(),
+            Expression::ObjectExpression(object) if object.properties.is_empty()
+        )
+    {
+        return Err(function_props_error(
+            "The props parameter may only default to `{}`. Give each prop its own default instead, for example `{ label = \"Hello\" }`.",
+            initializer.span(),
+        ));
+    }
     let members = parameter
         .type_annotation
         .as_ref()
@@ -245,9 +246,19 @@ const fn binds_as_single_operand(expression: &Expression<'_>) -> bool {
 
 /// Kind of a primitive literal default, or `None` for any other expression.
 fn literal_kind(expression: &Expression<'_>) -> Option<PropKind> {
-    // Only parentheses are transparent: `0 as number | string` declares a
-    // wider type than its literal, so it is not a primitive literal default.
-    match expression.without_parentheses() {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => literal_kind(&inner.expression),
+        // `satisfies` and `!` keep the literal's own type.
+        Expression::TSSatisfiesExpression(inner) => literal_kind(&inner.expression),
+        Expression::TSNonNullExpression(inner) => literal_kind(&inner.expression),
+        // `as const` and a same-kind `as` keep the kind; a wider cast such
+        // as `0 as number | string` does not declare a primitive default.
+        Expression::TSAsExpression(cast) => {
+            let kind = literal_kind(&cast.expression)?;
+            (is_const_type(&cast.type_annotation)
+                || prop_kind_for_type(&cast.type_annotation) == Some(kind))
+            .then_some(kind)
+        }
         Expression::BooleanLiteral(_) => Some(PropKind::Boolean),
         Expression::NumericLiteral(_) => Some(PropKind::Number),
         Expression::UnaryExpression(unary)
@@ -259,6 +270,14 @@ fn literal_kind(expression: &Expression<'_>) -> Option<PropKind> {
         Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => Some(PropKind::String),
         _ => None,
     }
+}
+
+fn is_const_type(ty: &TSType<'_>) -> bool {
+    matches!(
+        ty,
+        TSType::TSTypeReference(reference)
+            if matches!(&reference.type_name, TSTypeName::IdentifierReference(name) if name.name == "const")
+    )
 }
 
 /// Members a props type annotation declares, resolved through inline type
