@@ -5,9 +5,9 @@ and slice 4.2 (`pagedWindowResource()`, #268) are on `main`, not yet part of a
 tagged release. Slice 4.3 (`<naos-data-grid>`) and slice 4.4 (`hybrid` and
 `searchable` modes) have not been built.
 
-As shipped, slice 4.1 differs from this text: `containerDriver()` has no
-`axis` option. Horizontal lists use `horizontalContainerDriver()`, and
-`scaledContainerDriver()` takes `axis`.
+As shipped, slice 4.1 differs from this text: `containerDriver()` accepts an
+`axis` option in its types but ignores it and stays vertical. Horizontal lists
+use `horizontalContainerDriver()`, and `scaledContainerDriver()` honors `axis`.
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessors: [RFC 0011: List Virtualization](0011-list-virtualization.md), [RFC 0012: Data-Backed Collections and Async Paging](0012-data-backed-collections-and-async-paging.md)

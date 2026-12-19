@@ -30,22 +30,22 @@ where you need them).
 ## Spread Attributes
 
 JSX spreads (`<a {...attrs}>`) work on native elements only; the compiler
-rejects them on component elements. At runtime each key of the spread object
-is applied like this:
+rejects them on component elements. Because spread objects often carry outside
+data, the runtime filters their keys:
 
-- Keys matching `on` + uppercase letter (`onClick`) become event listeners when
-  the value is a function. Other values are ignored.
-- `style` is applied as a style object.
-- Every other key is set as an attribute with `String(value)` (`className` and
-  `htmlFor` become `class` and `for`). A lowercase key such as `onclick`
-  becomes an inline event-handler attribute.
-- When the key also names a property of the element (other than `aria-*` and
-  `data-*`), the value is assigned to that property too. A key named
-  `innerHTML` therefore parses its value as HTML.
+- `onClick`-style keys (`on` plus an uppercase letter) add a listener only
+  when the value is a function. Every other key starting with `on`, such as
+  `onclick`, is skipped, so a string never becomes an inline event handler.
+- `innerHTML`, `outerHTML`, `srcdoc`, `__proto__`, `constructor` and
+  `prototype` are skipped with a console warning.
+- Other keys become attributes. On native elements, only a short list of live
+  properties such as `value` and `checked` is also assigned as a property.
 
-**Never spread an object that contains untrusted keys.** Copy the keys you
-expect into a new object instead. Declarative Shadow DOM prerendering skips
-spreads entirely.
+[Compiler limitations](compiler-limitations.md#spread-attributes) has the full
+rules. Spreads still don't check URL values, so the advice above applies to
+`href` or `src` keys in a spread too. Prefer copying the keys you expect into
+a new object over spreading an untrusted one. Declarative Shadow DOM
+prerendering skips spreads entirely.
 
 ## Prerendered HTML
 
@@ -97,10 +97,26 @@ caching and privacy rules to it; see [App rendering](app-rendering.md).
 ## Trusted Types
 
 Components compiled with the template DOM backend parse their static template
-once with `template.innerHTML`. The template comes from the compiler, and
-dynamic values fill holes later as text nodes or attributes. On pages that
-enforce `require-trusted-types-for 'script'`, pass an application-owned
-policy to `configureTemplateHtmlPolicy()` from `@naos-ui/runtime` before any
-such component connects. Naos never creates a policy itself. See
-[Troubleshooting](troubleshooting.md#error-messages) for the error you get
-without one.
+once with `template.innerHTML`. Generated code passes that HTML to
+`createTemplate()` as a tagged template literal without substitutions, and the
+runtime rejects plain strings, so runtime data can't reach the parser this
+way. Dynamic values fill holes later as text nodes or attributes.
+
+On pages that enforce `require-trusted-types-for 'script'`, create an
+application-owned policy with `verifyTemplateHtml` as its `createHTML` and
+pass it to `configureTemplateHtmlPolicy()` before any such component
+connects:
+
+```ts
+import { configureTemplateHtmlPolicy, verifyTemplateHtml } from "@naos-ui/runtime"
+
+configureTemplateHtmlPolicy(
+  trustedTypes.createPolicy("app-naos", { createHTML: verifyTemplateHtml }),
+)
+```
+
+`verifyTemplateHtml` only accepts the HTML Naos is initializing at that moment,
+so the policy can't be used as a general string-to-HTML conversion. Naos never
+creates a policy itself. See
+[Troubleshooting](troubleshooting.md#error-messages) for the errors you get
+otherwise.

@@ -167,14 +167,16 @@ natively.
 
 ## Current Limits
 
-These are known gaps in the current release. Each links to its tracking issue.
+These are known gaps. Each links to its tracking issue where there is one.
 
-* An intercepted link or `data-naos-action` form whose URL matches no route
-  does nothing when no `notFound` route is configured (#416). Configure
-  `notFound`, or mark such links `rel="external"`.
-* `canEnter` runs for navigations only. `router.submit()` runs the action and
-  loader without checking it, and `router.prefetch()` runs loaders of guarded
-  routes (#419). Enforce access in the action, the loader and on the server.
+* An intercepted link or GET `data-naos-action` form whose URL matches no
+  route does nothing when no `notFound` route is configured (#416); the
+  navigation ends with `naos:navigationabort` and reason `"not-found"`.
+  Configure `notFound`, or mark such links `rel="external"`.
+* A POST `data-naos-action` form (or `router.submit()`) to a URL that matches
+  no route does nothing even when `notFound` is configured; it also ends with
+  reason `"not-found"` (#416). Point action forms at a route with an `action`,
+  or leave out `data-naos-action` so the browser submits them.
 * `basePath` and `href()` disagree as described in [Base path](#base-path)
   (#414).
 * Content in closed shadow roots is never intercepted.

@@ -21,14 +21,16 @@ target against it.
 Generated components and the browser packages use modern platform features
 without polyfills:
 
-| Feature                                              | Used for                                             | Needed by                                                                        |
-| ---------------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------------- |
-| Custom Elements and Shadow DOM                       | Every compiled component                             | All components                                                                   |
-| Constructable stylesheets (`adoptedStyleSheets`)     | Sharing one `CSSStyleSheet` per component module     | Components with `styles`                                                         |
-| `ElementInternals` (`attachInternals()`)             | Form-associated components                           | Components that call `formControl()`, including the form primitives              |
-| Declarative Shadow DOM (`<template shadowrootmode>`) | Prerendered HTML                                     | Pages that use `renderDeclarativeShadowDom()`, `naos prerender` or `renderApp()` |
-| Native `<dialog>` with `showModal()`                 | Modal dialogs                                        | `<naos-dialog>`                                                                  |
-| Modern JavaScript syntax                             | Private class fields, optional chaining, and similar | All packages                                                                     |
+| Feature                                                                   | Used for                                                     | Needed by                                                                        |
+| ------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Custom Elements and Shadow DOM                                            | Every compiled component                                     | All components                                                                   |
+| Constructable stylesheets (`adoptedStyleSheets`)                          | Sharing one `CSSStyleSheet` per component module             | Components with `styles`                                                         |
+| `ElementInternals` (`attachInternals()`)                                  | Form-associated components                                   | Components that call `formControl()`, including the form primitives              |
+| Declarative Shadow DOM (`<template shadowrootmode>`)                      | Prerendered HTML                                             | Pages that use `renderDeclarativeShadowDom()`, `naos prerender` or `renderApp()` |
+| Native `<dialog>` with `showModal()`, `requestClose()` and `beforetoggle` | Modal and non-modal dialogs                                  | `<naos-dialog>`                                                                  |
+| Invoker Commands (`command` and `commandfor` on buttons)                  | Opening and closing the dialog without script on the trigger | `<naos-dialog>`                                                                  |
+| Popover API (`popover`, `showPopover()`)                                  | Top-layer popups                                             | `<naos-toast-root>` and the UI SDK popups behind several overlay primitives      |
+| Modern JavaScript syntax                                                  | Private class fields, optional chaining, and similar         | All packages                                                                     |
 
 The runtime is compiled for ES2023; the other packages are compiled for the
 Node.js 22 syntax level, which current evergreen browsers also support. Naos
@@ -48,8 +50,10 @@ otherwise:
   cross shadow roots. See [Accessibility](accessibility.md).
 
 In practice this means current Chrome, Edge, Firefox and Safari. Declarative
-Shadow DOM is the most recent of the required features; it shipped in Chrome
-111, Safari 16.4 and Firefox 123.
+Shadow DOM shipped in Chrome 111, Safari 16.4 and Firefox 123. The dialog
+features are much newer: Invoker Commands and `dialog.requestClose()` only
+reached all three engines recently, so check them against your targets if you
+use `<naos-dialog>`.
 
 ## What CI Tests
 

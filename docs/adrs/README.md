@@ -29,7 +29,7 @@ Each entry ends with its status. The ADR's own status line has the details.
 * [ADR 0007: Remix v3 Web Composition Inspiration](0007-remix-v3-web-composition-inspiration.md) — Accepted
 * [ADR 0009: OXC AST Analysis Before API Expansion](0009-oxc-ast-analysis-before-api-expansion.md) — Accepted
 * [ADR 0010: Declarative Shadow DOM Output And Hydration](0010-declarative-shadow-dom-output-and-hydration.md) — Accepted
-* [ADR 0011: v0.1 Public API Surface](0011-v0-1-public-api-surface.md) — Accepted; event options superseded by ADR 0021
+* [ADR 0011: v0.1 Public API Surface](0011-v0-1-public-api-surface.md) — Accepted; `on()` form superseded by ADR 0021
 * [ADR 0012: Palamedes-Style Native Distribution](0012-palamedes-style-native-distribution.md) — Accepted
 * [ADR 0013: Tiny Runtime Boundary](0013-tiny-runtime-boundary.md) — Accepted, revised by RFC 0009
 * [ADR 0015: CSS And Declarative Shadow DOM Contract](0015-css-and-dsd-contract.md) — Accepted, revised by #149

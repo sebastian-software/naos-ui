@@ -170,14 +170,28 @@ package manager's `dedupe` command or an override. See
 [Authoring](authoring.md#function-components) for how tags and registration
 work.
 
-### `Naos could not initialize a template. If this application enforces Trusted Types, call configureTemplateHtmlPolicy() with an application-owned policy before connecting template-backend components.`
+### `Naos could not initialize a template. If this application enforces Trusted Types, call configureTemplateHtmlPolicy() with an application-owned policy that uses verifyTemplateHtml before connecting template-backend components.`
 
 A component compiled with the template DOM backend couldn't parse its static
 template, usually because the page enforces
-`require-trusted-types-for 'script'`. Naos never creates a Trusted Types
-policy itself. Create one and pass it to `configureTemplateHtmlPolicy()` from
-`@naos-ui/runtime` before any such component connects. The original error is
-attached as `cause`.
+`require-trusted-types-for 'script'` and no policy is configured. Naos never
+creates a Trusted Types policy itself. Create one with `verifyTemplateHtml` as
+its `createHTML` and pass it to `configureTemplateHtmlPolicy()` from
+`@naos-ui/runtime` before any such component connects; see
+[Security](security.md#trusted-types). The original error is attached as
+`cause`.
+
+### `Naos template policies only accept HTML that Naos is initializing for a compiled component.`
+
+`verifyTemplateHtml` was called outside a Naos template initialization, for
+example because the same Trusted Types policy is used for other HTML. Give
+that other code its own policy.
+
+### `createTemplate() only accepts a tagged template literal without substitutions. Recompile the component with the current Naos compiler.`
+
+The component was compiled with an older compiler than the
+`@naos-ui/runtime` the page loads. Rebuild it with matching `@naos-ui/*`
+versions.
 
 ### `No Naos native compiler package is available for …`
 
