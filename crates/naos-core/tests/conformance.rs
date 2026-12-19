@@ -344,13 +344,14 @@ const DSD_FIXTURES: &[DsdFixture] = &[
             "part=\"root\"",
             "data-count=\"5\"",
             "data-enabled=\"true\"",
-            "data-items=\"[&quot;static&quot;,&quot;Runtime&quot;]\"",
-            "data-meta=\"{&quot;count&quot;:5,&quot;enabled&quot;:true,&quot;label&quot;:&quot;Runtime&quot;}\"",
+            // Arrays and objects print as the client's `String(value)` writes them.
+            "data-items=\"static,Runtime\"",
+            "data-meta=\"[object Object]\"",
             "aria-label=\"Runtime\"",
             "<slot data-naos-node=\"node1\" name=\"lead\"></slot>",
             ">Runtime<",
             "Runtime: 5",
-            "[\"static\",\"Runtime\"]",
+            ">static,Runtime<",
             "<span style=\"display: contents\" data-naos-text=\"text3\"></span>",
         ],
         forbidden_snippets: &[

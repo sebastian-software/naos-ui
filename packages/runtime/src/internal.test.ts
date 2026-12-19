@@ -1730,6 +1730,34 @@ describe("shared runtime kernel", () => {
     element.dispatchEvent(new Event("keydown"))
     expect(listener).toHaveBeenCalledOnce()
   })
+  it("writes enumerated attribute keywords for spread booleans", () => {
+    const element = new FakeStyledElement()
+    const cache = {
+      names: new Set<string>(),
+      listeners: new Map<string, EventListener>(),
+      raw: false,
+      styles: new Set<string>(),
+    }
+    applySpreadAttributes(element as unknown as HTMLElement, cache, {
+      spellcheck: false,
+      draggable: true,
+      contenteditable: false,
+      translate: false,
+      autocorrect: true,
+      hidden: false,
+    })
+    expect(element.getAttribute("spellcheck")).toBe("false")
+    expect(element.getAttribute("draggable")).toBe("true")
+    expect(element.getAttribute("contenteditable")).toBe("false")
+    expect(element.getAttribute("translate")).toBe("no")
+    expect(element.getAttribute("autocorrect")).toBe("on")
+    // A boolean attribute still disappears for `false`.
+    expect(element.getAttribute("hidden")).toBeNull()
+
+    applySpreadAttributes(element as unknown as HTMLElement, cache, { spellcheck: "true" })
+    expect(element.getAttribute("spellcheck")).toBe("true")
+    expect(element.getAttribute("translate")).toBeNull()
+  })
 
   it("applies static-key style properties only when their value changes", () => {
     const element = new FakeStyledElement()

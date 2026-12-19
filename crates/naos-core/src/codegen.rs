@@ -36,12 +36,14 @@ use crate::source_map::source_map_for_transform;
 use serde_json::Value as JsonValue;
 
 mod dependencies;
+mod static_eval;
 
 #[cfg(test)]
 use dependencies::identifier_uses;
 use dependencies::{
     DependencyCache, expression_dependencies, expression_dependencies_without_keyed_selectors,
 };
+use static_eval::{StaticValue, evaluate_expression};
 
 /// Transforms a TSX module into a native Custom Element JavaScript module.
 ///
@@ -4236,8 +4238,10 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             };
-            let dispose_property =
-                format!("{variable}Listener{}Dispose", event_name.replace('-', "_"));
+            let dispose_property = format!(
+                "{variable}Listener{}Dispose",
+                identifier_fragment(&event_name)
+            );
             build.nodes[node].needed = true;
             build
                 .record_properties
@@ -5589,7 +5593,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             AttributeValue::Expression(expression) => {
                 if let Some(value) = evaluate_expression(expression, &self.context) {
-                    push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
+                    if is_component_element {
+                        push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
+                    } else {
+                        push_native_element_attribute(output, &attribute_name, &value);
+                    }
                 }
             }
             AttributeValue::Element(_) => {
@@ -5773,91 +5781,6 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum StaticValue {
-    Null,
-    Bool(bool),
-    Number(String),
-    String(String),
-    Array(Vec<StaticValue>),
-    Object(BTreeMap<String, StaticValue>),
-}
-
-impl StaticValue {
-    fn from_json(value: JsonValue) -> Self {
-        match value {
-            JsonValue::Null => Self::Null,
-            JsonValue::Bool(value) => Self::Bool(value),
-            JsonValue::Number(value) => Self::Number(value.to_string()),
-            JsonValue::String(value) => Self::String(value),
-            JsonValue::Array(values) => {
-                Self::Array(values.into_iter().map(Self::from_json).collect())
-            }
-            JsonValue::Object(values) => Self::Object(
-                values
-                    .into_iter()
-                    .map(|(key, value)| (key, Self::from_json(value)))
-                    .collect(),
-            ),
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
-        }
-    }
-
-    fn is_truthy(&self) -> bool {
-        match self {
-            Self::Null => false,
-            Self::Bool(value) => *value,
-            Self::Number(value) => value != "0" && value != "NaN",
-            Self::String(value) => !value.is_empty(),
-            Self::Array(_) | Self::Object(_) => true,
-        }
-    }
-
-    fn to_text(&self) -> String {
-        match self {
-            Self::Null => String::new(),
-            Self::Bool(value) => value.to_string(),
-            Self::Number(value) | Self::String(value) => value.clone(),
-            Self::Array(values) => {
-                let values = values.iter().map(Self::to_json).collect::<Vec<_>>();
-                JsonValue::Array(values).to_string()
-            }
-            Self::Object(values) => {
-                let values = values
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.to_json()))
-                    .collect();
-                JsonValue::Object(values).to_string()
-            }
-        }
-    }
-
-    fn to_json(&self) -> JsonValue {
-        match self {
-            Self::Null => JsonValue::Null,
-            Self::Bool(value) => JsonValue::Bool(*value),
-            Self::Number(value) => value
-                .parse::<serde_json::Number>()
-                .map(JsonValue::Number)
-                .unwrap_or_else(|_| JsonValue::String(value.clone())),
-            Self::String(value) => JsonValue::String(value.clone()),
-            Self::Array(values) => JsonValue::Array(values.iter().map(Self::to_json).collect()),
-            Self::Object(values) => JsonValue::Object(
-                values
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.to_json()))
-                    .collect(),
-            ),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default)]
 struct StaticEvaluationContext {
     values: BTreeMap<String, StaticValue>,
@@ -5900,15 +5823,12 @@ fn parse_prerender_props(
     let Some(props_json) = props_json.filter(|value| !value.trim().is_empty()) else {
         return Ok(BTreeMap::new());
     };
-    let value: JsonValue = serde_json::from_str(props_json)
+    let value: StaticValue = serde_json::from_str(props_json)
         .map_err(|source| dsd_input(format!("DSD prerender props must be valid JSON: {source}")))?;
-    let JsonValue::Object(props) = value else {
+    let StaticValue::Object(props) = value else {
         return Err(dsd_input("DSD prerender props must be a JSON object."));
     };
-    Ok(props
-        .into_iter()
-        .map(|(key, value)| (key, StaticValue::from_json(value)))
-        .collect())
+    Ok(props.into_iter().collect())
 }
 
 fn parse_inline_styles(
@@ -5935,145 +5855,11 @@ fn parse_inline_styles(
     Ok(output)
 }
 
-fn evaluate_expression(expression: &str, context: &StaticEvaluationContext) -> Option<StaticValue> {
-    let trimmed = strip_wrapping_parentheses(expression.trim());
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some((condition, when_true, when_false)) = split_top_level_ternary(trimmed) {
-        let condition = evaluate_expression(condition, context)?;
-        return if condition.is_truthy() {
-            evaluate_expression(when_true, context)
-        } else {
-            evaluate_expression(when_false, context)
-        };
-    }
-    if let Some((left, right)) = split_top_level_operator(trimmed, "||") {
-        let left = evaluate_expression(left, context)?;
-        return if left.is_truthy() {
-            Some(left)
-        } else {
-            evaluate_expression(right, context)
-        };
-    }
-    if let Some((left, right)) = split_top_level_operator(trimmed, "&&") {
-        let left = evaluate_expression(left, context)?;
-        return if left.is_truthy() {
-            evaluate_expression(right, context)
-        } else {
-            Some(left)
-        };
-    }
-    if let Some(rest) = trimmed.strip_prefix('!') {
-        return evaluate_expression(rest, context)
-            .map(|value| StaticValue::Bool(!value.is_truthy()));
-    }
-    if trimmed == "true" {
-        return Some(StaticValue::Bool(true));
-    }
-    if trimmed == "false" {
-        return Some(StaticValue::Bool(false));
-    }
-    if matches!(trimmed, "null" | "undefined") {
-        return Some(StaticValue::Null);
-    }
-    if is_number_literal(trimmed) {
-        return Some(StaticValue::Number(trimmed.to_owned()));
-    }
-    if is_quoted_string(trimmed) {
-        return decode_quoted_string(trimmed).map(StaticValue::String);
-    }
-    if trimmed.starts_with('`') && trimmed.ends_with('`') {
-        return evaluate_template_string(trimmed, context).map(StaticValue::String);
-    }
-    if trimmed.starts_with('[') && trimmed.ends_with(']') {
-        return evaluate_array_literal(trimmed, context);
-    }
-    if trimmed.starts_with('{') && trimmed.ends_with('}') {
-        return evaluate_object_literal(trimmed, context);
-    }
-    if let Some(name) = trimmed.strip_suffix("()")
-        && is_identifier(name.trim())
-    {
-        return context.values.get(name.trim()).cloned();
-    }
-    if is_identifier(trimmed) {
-        return context.values.get(trimmed).cloned();
-    }
-    None
-}
-
-fn evaluate_array_literal(
-    expression: &str,
-    context: &StaticEvaluationContext,
-) -> Option<StaticValue> {
-    let inner = &expression[1..expression.len() - 1];
-    let mut values = Vec::new();
-    for part in split_top_level_commas(inner) {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        values.push(evaluate_expression(part, context)?);
-    }
-    Some(StaticValue::Array(values))
-}
-
-fn evaluate_object_literal(
-    expression: &str,
-    context: &StaticEvaluationContext,
-) -> Option<StaticValue> {
-    let inner = &expression[1..expression.len() - 1];
-    let mut values = BTreeMap::new();
-    for part in split_top_level_commas(inner) {
-        let part = part.trim();
-        if part.is_empty() {
-            continue;
-        }
-        let (key, value) = split_top_level_once(part, ':')?;
-        let key = normalize_object_key(key.trim())?;
-        let value = evaluate_expression(value.trim(), context)?;
-        values.insert(key, value);
-    }
-    Some(StaticValue::Object(values))
-}
-
-fn evaluate_template_string(expression: &str, context: &StaticEvaluationContext) -> Option<String> {
-    let mut output = String::new();
-    let mut position = 1usize;
-    let end = expression.len() - 1;
-    while position < end {
-        let rest = &expression[position..end];
-        let Some(open_relative) = rest.find("${") else {
-            output.push_str(rest);
-            break;
-        };
-        let open = position + open_relative;
-        output.push_str(&expression[position..open]);
-        let expression_start = open + 2;
-        let close = find_matching_delimiter(expression, open + 1, '{', '}').ok()?;
-        let value = evaluate_expression(&expression[expression_start..close], context)?;
-        output.push_str(&value.to_text());
-        position = close + 1;
-    }
-    Some(output)
-}
-
-fn normalize_object_key(source: &str) -> Option<String> {
-    if is_identifier(source) {
-        return Some(source.to_owned());
-    }
-    if is_quoted_string(source) {
-        return decode_quoted_string(source);
-    }
-    None
-}
-
 fn fallback_static_value_for_prop(prop: &PropDefinition) -> StaticValue {
     match prop.kind {
         PropKind::String => StaticValue::String(String::new()),
         PropKind::Boolean => StaticValue::Bool(false),
-        PropKind::Number => StaticValue::Number("0".to_owned()),
+        PropKind::Number => StaticValue::Number(0.0),
         PropKind::Rich => StaticValue::Null,
     }
 }
@@ -6127,6 +5913,228 @@ fn component_element_tag_name(
         ));
     };
     custom_element_tag_for_component(&component_import.imported_name, &module.package)
+}
+
+/// A bound attribute of a native element, written the way the client's
+/// update writes it.
+fn push_native_element_attribute(output: &mut String, name: &str, value: &StaticValue) {
+    if name == "style" {
+        match value {
+            // The client applies an object per property (`applyStyleValue()`).
+            StaticValue::Object(properties) => {
+                let css = style_object_css(properties);
+                if !css.is_empty() {
+                    write!(output, " style=\"{}\"", escape_html_attribute(&css))
+                        .expect("writing to a String cannot fail");
+                }
+                return;
+            }
+            // An array applies its indices as properties, which sets nothing.
+            StaticValue::Array(_) => return,
+            _ => {}
+        }
+    }
+    if let (StaticValue::Bool(flag), Some((on, off))) = (value, enumerated_boolean_keywords(name)) {
+        write!(output, " {name}=\"{}\"", if *flag { on } else { off })
+            .expect("writing to a String cannot fail");
+        return;
+    }
+    push_serialized_dynamic_attribute(output, name, value, false);
+}
+
+/// Enumerated attributes whose keywords include a "yes" and a "no" state.
+/// `false` is one of their values, not an absent boolean attribute, so the
+/// client writes the matching keyword instead of removing the attribute
+/// (which would fall back to the element's default, such as spellchecking).
+fn enumerated_boolean_keywords(name: &str) -> Option<(&'static str, &'static str)> {
+    let name = name.to_ascii_lowercase();
+    match name.as_str() {
+        "spellcheck" | "draggable" | "contenteditable" | "writingsuggestions" => {
+            Some(("true", "false"))
+        }
+        "translate" => Some(("yes", "no")),
+        "autocorrect" => Some(("on", "off")),
+        _ => None,
+    }
+}
+
+/// `const {value_variable} = ...;` for a bound attribute value. An enumerated
+/// attribute maps `true` and `false` to its keywords first (see
+/// [`enumerated_boolean_keywords`]); other values pass through unchanged.
+fn attribute_value_declaration(value_variable: &str, name: &str, expression: &str) -> String {
+    match enumerated_boolean_keywords(name) {
+        Some((on, off)) => format!(
+            "const {value_variable}Raw = {expression}; const {value_variable} = {value_variable}Raw === true ? \"{on}\" : {value_variable}Raw === false ? \"{off}\" : {value_variable}Raw;"
+        ),
+        None => format!("const {value_variable} = {expression};"),
+    }
+}
+
+/// The declarations of a style object as `style` attribute text. Like
+/// `applyStyleValue()`, `null` and `false` skip a property.
+fn style_object_css(properties: &[(String, StaticValue)]) -> String {
+    let mut css = String::new();
+    for (property, value) in properties {
+        if matches!(value, StaticValue::Null | StaticValue::Bool(false)) {
+            continue;
+        }
+        let Some(name) = css_property_name(property) else {
+            continue;
+        };
+        let text = value.to_text();
+        if !is_inert_css_value(&text) {
+            continue;
+        }
+        if !css.is_empty() {
+            css.push_str("; ");
+        }
+        css.push_str(&name);
+        css.push_str(": ");
+        css.push_str(&text);
+    }
+    css
+}
+
+/// The CSS property a style key names on the client, which assigns
+/// `element.style[key]` (or calls `setProperty()` for `--custom` names).
+/// CSSOM accepts camelCase (`marginTop`, `webkitTransform`) and dashed
+/// (`margin-top`) keys. Any other key is skipped.
+fn css_property_name(key: &str) -> Option<String> {
+    if let Some(name) = key.strip_prefix("--") {
+        let valid = !name.is_empty()
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'));
+        return valid.then(|| key.to_owned());
+    }
+    if key == "cssFloat" {
+        return Some("float".to_owned());
+    }
+    if key.contains('-') {
+        let valid = key
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-');
+        return valid.then(|| key.to_owned());
+    }
+    if key.is_empty() || !key.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let mut name = String::with_capacity(key.len() + 4);
+    if key.starts_with("webkit") {
+        name.push('-');
+    }
+    for ch in key.chars() {
+        if ch.is_ascii_uppercase() {
+            name.push('-');
+            name.push(ch.to_ascii_lowercase());
+        } else {
+            name.push(ch);
+        }
+    }
+    Some(name)
+}
+
+/// Whether a style value stays inside its own declaration. The client assigns
+/// each property separately, so its value can never add declarations. In
+/// attribute text, a `;`, a block, a comment, `!important`, an escape, or an
+/// unclosed string, function or bracket could, so such values are left to
+/// the client. An unquoted `url(` follows its own token rules: a quote or `(`
+/// inside it, or anything but `)` after whitespace, makes a bad URL that the
+/// CSS parser reads past its `)`. Whether `url(` starts a URL at all depends
+/// on what precedes it (`#url(` and `@url(` don't), so every `url(` must be
+/// safe both ways: a quoted argument, or one without quotes, parentheses or
+/// brackets, which ends at its `)` either way.
+fn is_inert_css_value(value: &str) -> bool {
+    if value.trim().is_empty() || value.contains("/*") {
+        return false;
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let forbidden = |ch: char| ch.is_control() || matches!(ch, ';' | '{' | '}' | '\\' | '!');
+    let mut quote: Option<char> = None;
+    let mut closers: Vec<char> = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if forbidden(ch) {
+            return false;
+        }
+        if let Some(open) = quote {
+            if ch == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '(' if ends_with_url_name(&chars[..index]) => {
+                let mut next = index + 1;
+                while chars.get(next).is_some_and(|ch| is_css_space(*ch)) {
+                    next += 1;
+                }
+                if chars.get(next).is_some_and(|ch| matches!(ch, '"' | '\'')) {
+                    // `url("...")` is a function with a string argument, and
+                    // `#url("...")` a block holding a string.
+                    closers.push(')');
+                } else {
+                    let Some(close) = unquoted_url_end(&chars, next, forbidden) else {
+                        return false;
+                    };
+                    index = close + 1;
+                    continue;
+                }
+            }
+            '(' => closers.push(')'),
+            '[' => closers.push(']'),
+            ')' | ']' if closers.pop() != Some(ch) => return false,
+            _ => {}
+        }
+        index += 1;
+    }
+    quote.is_none() && closers.is_empty()
+}
+
+/// CSS whitespace (CSS Syntax 3, section 4.2) that can reach this check: tab,
+/// newline, form feed and carriage return are rejected as control characters
+/// first. Other Unicode spaces such as U+00A0 are not CSS whitespace; inside an
+/// unquoted URL they are part of the URL.
+fn is_css_space(ch: char) -> bool {
+    ch == ' '
+}
+
+/// Whether the text before a `(` ends in `url` (ASCII case-insensitive), so
+/// the CSS tokenizer may read an unquoted URL there. What comes before `url`
+/// is not checked on purpose; see [`is_inert_css_value`].
+fn ends_with_url_name(before: &[char]) -> bool {
+    before.len() >= 3
+        && before[before.len() - 3..]
+            .iter()
+            .zip("url".chars())
+            .all(|(ch, expected)| ch.to_ascii_lowercase() == expected)
+}
+
+/// The index of the `)` that ends an unquoted URL starting at `start`, or
+/// `None` when the URL would be a bad URL token, is not closed, or holds a
+/// bracket that would leave a plain `(` block open.
+fn unquoted_url_end(
+    chars: &[char],
+    start: usize,
+    forbidden: impl Fn(char) -> bool,
+) -> Option<usize> {
+    let mut index = start;
+    while let Some(&ch) = chars.get(index) {
+        if ch == ')' || is_css_space(ch) {
+            break;
+        }
+        if forbidden(ch) || matches!(ch, '"' | '\'' | '(' | '[' | ']') {
+            return None;
+        }
+        index += 1;
+    }
+    while chars.get(index).is_some_and(|ch| is_css_space(*ch)) {
+        index += 1;
+    }
+    (chars.get(index) == Some(&')')).then_some(index)
 }
 
 fn hidden_attribute(hidden: bool) -> &'static str {
@@ -6255,105 +6263,6 @@ impl ControlContainer {
 fn is_svg_text_content(lower_tag_name: &str, parent_is_text_content: bool) -> bool {
     matches!(lower_tag_name, "text" | "tspan" | "textpath")
         || (parent_is_text_content && lower_tag_name == "a")
-}
-
-fn is_number_literal(source: &str) -> bool {
-    !source.is_empty() && source.parse::<f64>().is_ok()
-}
-
-fn is_quoted_string(source: &str) -> bool {
-    source.len() >= 2
-        && ((source.starts_with('"') && source.ends_with('"'))
-            || (source.starts_with('\'') && source.ends_with('\'')))
-}
-
-fn decode_quoted_string(source: &str) -> Option<String> {
-    if !is_quoted_string(source) {
-        return None;
-    }
-    let mut output = String::new();
-    let inner = &source[1..source.len() - 1];
-    let mut chars = inner.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            output.push(ch);
-            continue;
-        }
-        let escaped = chars.next()?;
-        match escaped {
-            'n' => output.push('\n'),
-            'r' => output.push('\r'),
-            't' => output.push('\t'),
-            '"' => output.push('"'),
-            '\'' => output.push('\''),
-            '\\' => output.push('\\'),
-            other => output.push(other),
-        }
-    }
-    Some(output)
-}
-
-fn split_top_level_operator<'a>(source: &'a str, operator: &str) -> Option<(&'a str, &'a str)> {
-    let index = find_top_level_token(source, operator)?;
-    Some((&source[..index], &source[index + operator.len()..]))
-}
-
-fn split_top_level_ternary(source: &str) -> Option<(&str, &str, &str)> {
-    let question = find_top_level_token(source, "?")?;
-    let colon = find_top_level_token(&source[question + 1..], ":")? + question + 1;
-    Some((
-        &source[..question],
-        &source[question + 1..colon],
-        &source[colon + 1..],
-    ))
-}
-
-fn split_top_level_once(source: &str, delimiter: char) -> Option<(&str, &str)> {
-    let delimiter = delimiter.to_string();
-    let index = find_top_level_token(source, &delimiter)?;
-    Some((&source[..index], &source[index + delimiter.len()..]))
-}
-
-fn find_top_level_token(source: &str, token: &str) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut in_string: Option<char> = None;
-    let mut escaped = false;
-
-    for (index, ch) in source.char_indices() {
-        if let Some(quote) = in_string {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-                continue;
-            }
-            if ch == quote {
-                in_string = None;
-            }
-            continue;
-        }
-
-        if matches!(ch, '"' | '\'' | '`') {
-            in_string = Some(ch);
-            continue;
-        }
-
-        if matches!(ch, '(' | '[' | '{') {
-            depth += 1;
-            continue;
-        }
-        if matches!(ch, ')' | ']' | '}') {
-            depth = depth.saturating_sub(1);
-            continue;
-        }
-        if depth == 0 && source[index..].starts_with(token) {
-            return Some(index);
-        }
-    }
-
-    None
 }
 
 fn escape_html_text(value: &str) -> String {
@@ -6783,13 +6692,14 @@ impl ListRowBinding {
                 initially_present,
                 child_component,
             } => {
-                let name = escape_js_string(name);
                 let mut lines = list_row_attribute_value_lines(
                     cache,
+                    name,
                     expression,
                     *remove_false,
                     *child_component,
                 );
+                let name = escape_js_string(name);
                 lines.push(format!("{record}.{cache} = {cache};"));
                 if *child_component {
                     // Written even when absent: `false` still sets the prop of
@@ -6831,13 +6741,14 @@ impl ListRowBinding {
                 child_component,
                 ..
             } => {
-                let name = escape_js_string(name);
                 let mut lines = list_row_attribute_value_lines(
                     cache,
+                    name,
                     expression,
                     *remove_false,
                     *child_component,
                 );
+                let name = escape_js_string(name);
                 let write = if *child_component {
                     format!("  __naosSetChildAttr({record}.{target}, \"{name}\", {cache});")
                 } else {
@@ -6860,13 +6771,21 @@ impl ListRowBinding {
 
 /// Normalizes an attribute value the way `setAttr()` writes it: `null` removes.
 /// A Naos child also gets `false` itself, which `setChildAttr()` tells apart.
+/// An enumerated attribute on a native element writes its keyword for `true`
+/// and `false` (see [`enumerated_boolean_keywords`]).
 fn list_row_attribute_value_lines(
     cache: &str,
+    name: &str,
     expression: &str,
     remove_false: bool,
     child_component: bool,
 ) -> Vec<String> {
-    let value = if remove_false && child_component {
+    let keywords = enumerated_boolean_keywords(name).filter(|_| !child_component);
+    let value = if let Some((on, off)) = keywords {
+        format!(
+            "{cache}Raw === true ? \"{on}\" : {cache}Raw === false ? \"{off}\" : {cache}Raw == null ? null : String({cache}Raw)"
+        )
+    } else if remove_false && child_component {
         // A Naos child tells `false` (set the prop false) from `null` and
         // `undefined` (restore its default), so the cache keeps `false`.
         format!("{cache}Raw == null ? null : {cache}Raw === false ? false : String({cache}Raw)")
@@ -7237,13 +7156,34 @@ fn default_value_for_prop(prop: &PropDefinition) -> String {
     }
 }
 
+/// `name` as part of a JavaScript identifier. `-` becomes `_` as before.
+/// `$` starts an escape for everything else an identifier can't hold, so
+/// distinct names stay distinct: `_` is `$_`, `$` is `$$`, and any other
+/// character (the `:` of `xlink:href` or `xml:lang`) is `$u` plus its code
+/// point in hex, closed by `$`.
+fn identifier_fragment(name: &str) -> String {
+    let mut fragment = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' => fragment.push(ch),
+            '-' => fragment.push('_'),
+            '_' => fragment.push_str("$_"),
+            '$' => fragment.push_str("$$"),
+            _ => {
+                write!(fragment, "$u{:x}$", u32::from(ch)).expect("writing to a String cannot fail")
+            }
+        }
+    }
+    fragment
+}
+
 fn dynamic_attribute_update(
     target: &str,
     target_key: &str,
     name: &str,
     expression: &str,
 ) -> String {
-    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     if name == "disabled" {
         return format!(
             "const {value_variable} = {expression}; __naosSetAttr({target}, \"disabled\", Boolean({value_variable})); {target}.disabled = Boolean({value_variable});"
@@ -7260,7 +7200,8 @@ fn dynamic_attribute_update(
         );
     }
     format!(
-        "const {value_variable} = {expression}; __naosSetAttr({target}, \"{name}\", {value_variable});"
+        "{} __naosSetAttr({target}, \"{name}\", {value_variable});",
+        attribute_value_declaration(&value_variable, name, expression)
     )
 }
 
@@ -7292,7 +7233,7 @@ fn diffed_attribute_update(
     ) {
         return None;
     }
-    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     let (removed, remove_false) = if name.starts_with("aria-") {
         (format!("{value_variable} == null"), ", false")
     } else {
@@ -7302,7 +7243,8 @@ fn diffed_attribute_update(
         )
     };
     Some(format!(
-        "const {value_variable} = {expression}; if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});"
+        "{} if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});",
+        attribute_value_declaration(&value_variable, name, expression)
     ))
 }
 
@@ -7313,7 +7255,7 @@ fn dynamic_child_attribute_update(
     name: &str,
     expression: &str,
 ) -> String {
-    let value_variable = format!("{}_{}_value", target_key, name.replace('-', "_"));
+    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     // `null` and `undefined` reach the runtime as they are, so a Naos child
     // restores its declared default for them (#287).
     if name == "disabled" {
@@ -7520,6 +7462,8 @@ fn is_void_html_element(tag_name: &str) -> bool {
     )
 }
 
+#[cfg(test)]
+mod attribute_tests;
 #[cfg(test)]
 mod control_flow_tests;
 #[cfg(test)]
@@ -8090,17 +8034,6 @@ fn split_top_level_commas(source: &str) -> Vec<&str> {
         parts.push(&source[start..]);
     }
     parts
-}
-
-fn strip_wrapping_parentheses(source: &str) -> &str {
-    let trimmed = source.trim();
-    if trimmed.starts_with('(')
-        && trimmed.ends_with(')')
-        && find_matching_delimiter(trimmed, 0, '(', ')').ok() == Some(trimmed.len() - 1)
-    {
-        return trimmed[1..trimmed.len() - 1].trim();
-    }
-    trimmed
 }
 
 fn is_identifier(source: &str) -> bool {
