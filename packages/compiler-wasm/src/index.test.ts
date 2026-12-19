@@ -101,7 +101,8 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
   })
 
   it("compiles nesting that overflowed the default 1 MiB wasm stack", () => {
-    const depth = 1000
+    // Just under naos-core's 1000-level nesting limit.
+    const depth = 900
     const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
     expect(
       transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" }).tagName,
@@ -110,9 +111,10 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
 
   it("keeps compiling after input that traps the WebAssembly instance", () => {
     // Sweep across the depths where naos-core peaks on the shadow stack
-    // (around 1400-1600 levels) up to input that the parser already rejects.
-    // Each depth either compiles or fails with a native stack error through
-    // the diagnostics contract. It must never overflow the shadow stack in
+    // (around 1400-1600 levels) up to input the parser cannot even build.
+    // naos-core rejects trees deeper than 1000 levels with
+    // NAOS_NESTING_TOO_DEEP; deeper input still exhausts the host stack while
+    // parsing and traps. Both arrive through the diagnostics contract. It must never overflow the shadow stack in
     // linear memory ("out of bounds"): on x64 Chromium that crashes the
     // renderer. The next call still works after every trap.
     let trapped = 0
@@ -121,11 +123,17 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
       try {
         transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
       } catch (error) {
-        trapped += 1
         expect(error).toBeInstanceOf(Error)
         const message = (error as Error).message
         expect(message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
         expect(message, `depth ${depth}`).not.toContain("out of bounds")
+        const payload = JSON.parse(message.slice("NAOS_COMPILER_DIAGNOSTICS:".length)) as {
+          diagnostics: Array<{ code: string; docsUrl?: string }>
+        }
+        const [diagnostic] = payload.diagnostics
+        expect(["NAOS_NESTING_TOO_DEEP", "NAOS_WASM_TRAP"]).toContain(diagnostic?.code)
+        expect(diagnostic?.docsUrl).toMatch(/compiler-diagnostics\.md#naos_/)
+        if (diagnostic?.code === "NAOS_WASM_TRAP") trapped += 1
       }
       expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
         "wasm-counter",

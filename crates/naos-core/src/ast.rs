@@ -201,6 +201,39 @@ impl<'a> Visit<'a> for NestingDepthGuard {
             walk::walk_ts_type(self, ts_type);
         }
     }
+
+    fn visit_binding_pattern(&mut self, pattern: &BindingPattern<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_binding_pattern(self, pattern);
+        }
+    }
+
+    fn visit_assignment_target(&mut self, target: &oxc_ast::ast::AssignmentTarget<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_assignment_target(self, target);
+        }
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        if self.exceeded_at.is_none() {
+            walk::walk_simple_assignment_target(self, target);
+        }
+    }
+
+    fn visit_jsx_member_expression(&mut self, expression: &oxc_ast::ast::JSXMemberExpression<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_jsx_member_expression(self, expression);
+        }
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_jsx_element(self, element);
+        }
+    }
 }
 
 struct AstAnalyzer<'a, 'program> {
@@ -1236,12 +1269,15 @@ fn lower_list_callback(
             callback_span,
         ));
     }
-    let template = lower_return_template(source, &statement.expression).map_err(|_| {
-        unsupported_list_at(
+    // Only a non-element body is a list-shape error; errors inside the row
+    // element keep their own code, span, and hint.
+    let Expression::JSXElement(row) = statement.expression.without_parentheses() else {
+        return Err(unsupported_list_at(
             format!("{label} must return a JSX element expression."),
             callback_span,
-        )
-    })?;
+        ));
+    };
+    let template = lower_jsx_element(source, row)?;
     let kind = match kind {
         ListControlKind::ItemKeyed => TemplateListKind::ItemKeyed {
             key: required_list_key(&template)?,

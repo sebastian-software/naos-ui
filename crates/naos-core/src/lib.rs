@@ -4338,6 +4338,40 @@ mod tests {
     }
 
     #[test]
+    fn list_row_diagnostics_should_keep_their_own_code_and_span() {
+        // Errors inside a list row used to be replaced by a generic "must
+        // return a JSX element expression" error on the whole callback.
+        let source = "import { For } from \"@naos-ui/core\"\n\nexport function Probe({ items = [] as Array<{ id: string; on: boolean }> }) {\n  return (\n    <ul>\n      <For each={items}>\n        {(item) => <li key={item.id}>{item.on ? <b>Y</b> : <i>N</i>}</li>}\n      </For>\n    </ul>\n  )\n}\n";
+        let error = transform_component_module(source, "probe.wc.tsx")
+            .expect_err("conditional JSX in a row should be rejected");
+        let diagnostic = &error.diagnostics("probe.wc.tsx")[0];
+        assert_eq!(
+            diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
+            "{diagnostic:?}"
+        );
+        assert_eq!(
+            diagnostic.span.map(|span| span.start),
+            source.find("item.on ?"),
+            "{diagnostic:?}"
+        );
+
+        let not_an_element = source.replace(
+            "<li key={item.id}>{item.on ? <b>Y</b> : <i>N</i>}</li>",
+            "item.id",
+        );
+        let error = transform_component_module(&not_an_element, "probe.wc.tsx")
+            .expect_err("a row that is not an element should be rejected");
+        let diagnostic = &error.diagnostics("probe.wc.tsx")[0];
+        assert_eq!(diagnostic.code, DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER);
+        assert!(
+            diagnostic
+                .message
+                .contains("must return a JSX element expression"),
+            "{diagnostic:?}"
+        );
+    }
+
+    #[test]
     fn jsx_expression_child_diagnostics_should_point_at_the_expression() {
         let source = "export function Probe() {\n  return (\n    <ul>\n      {[<li>a</li>]}\n    </ul>\n  )\n}\n";
         let error = transform_component_module(source, "probe.wc.tsx")
@@ -4465,8 +4499,14 @@ mod tests {
                     "(".repeat(5000),
                     ")".repeat(5000)
                 );
+                // Destructuring recurses outside expressions and statements.
+                let destructuring = format!(
+                    "export function C() {{\n  const {}x{} = [1]\n  return <p />\n}}\n",
+                    "[".repeat(5000),
+                    "]".repeat(5000)
+                );
                 let deep_markup = markup(5000);
-                for source in [&deep_markup, &parens] {
+                for source in [&deep_markup, &parens, &destructuring] {
                     let error = transform_component_module(source, "deep.wc.tsx")
                         .expect_err("deep nesting should be rejected");
                     let diagnostic = &error.diagnostics_with_source("deep.wc.tsx", Some(source))[0];

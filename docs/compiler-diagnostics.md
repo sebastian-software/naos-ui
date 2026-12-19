@@ -67,6 +67,7 @@ overlay shows a clickable location with a code frame
 | `NAOS_UNSUPPORTED_SYNTAX` <a name="naos_unsupported_syntax"></a> | A syntax boundary is unsupported but not yet assigned a narrower catalog code. | Rewrite the code with a supported pattern from [compiler limitations](compiler-limitations.md#unsupported-patterns). A component must return a single root element, not a fragment. |
 | `NAOS_INTERNAL_PATTERN` <a name="naos_internal_pattern"></a> | A compiler-internal pattern failed. | Report this as an Naos compiler bug. |
 | `NAOS_NESTING_TOO_DEEP` <a name="naos_nesting_too_deep"></a> | Markup or expressions nest more than 1000 syntax-tree levels deep. The compiler recurses once per level, so it rejects deeper input instead of overflowing the stack. | Split deeply nested markup or expressions into smaller components or helper values. |
+| `NAOS_WASM_TRAP` <a name="naos_wasm_trap"></a> | The WebAssembly compiler (`@naos-ui/compiler-wasm` or the playground) trapped, usually because the parser ran out of host stack on extremely deep nesting. The instance is reset, and the next compile works. | Reduce the nesting depth; the native compiler reports such input as `NAOS_NESTING_TOO_DEEP`. |
 | `NAOS_INTERNAL_ERROR` <a name="naos_internal_error"></a> | The native compiler panicked. The Node binding catches the panic and reports it instead of exiting the process. | Report this as a Naos compiler bug, with the source file that triggers it. |
 
 ### Package And Manifest Codes

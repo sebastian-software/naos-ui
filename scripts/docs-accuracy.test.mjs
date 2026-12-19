@@ -14,12 +14,13 @@ import { javaScriptPackages, nativeTargets } from "./release-set.mjs"
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
 // Diagnostic codes live in the Rust core, the Node binding (which reports
-// compiler panics), and the Node wrapper, which resolves package metadata and
-// builds the Vite manifest.
+// compiler panics), the WASM fallback (which reports traps), and the Node
+// wrapper, which resolves package metadata and builds the Vite manifest.
 const diagnosticSourceDirs = [
   "crates/naos-core/src",
   "crates/naos-node/src",
   "packages/compiler/src",
+  "packages/compiler-wasm/src",
 ]
 
 // `NAOS_*` string literals in those sources that are not diagnostic codes.
