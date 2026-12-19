@@ -1,5 +1,7 @@
 import { defineArdoConfig } from "ardo/config"
 
+import core from "../../packages/core/package.json" with { type: "json" }
+
 const repository = process.env.GITHUB_REPOSITORY?.split("/")[1] ?? "naos-ui"
 const pagesBase = process.env.NAOS_GITHUB_PAGES === "true" ? `/${repository}/` : "/"
 
@@ -10,8 +12,14 @@ export default defineArdoConfig({
   description: "React-like TSX authoring for native Custom Elements with a small shared runtime.",
   base,
   siteUrl: "https://naos-ui.dev",
+  // GitHub Pages serves each page as a folder, so URLs without the slash redirect.
+  trailingSlash: true,
+  // scripts/brand-assets.mjs renders the card into public/ before each build.
+  metadata: { image: `${base}og-image.png`, twitterCard: "summary_large_image" },
   project: {
     name: "Naos",
+    // The footer shows this; the docs package itself is never released.
+    version: core.version,
     repository: "https://github.com/sebastian-software/naos-ui",
     license: "Apache-2.0",
   },

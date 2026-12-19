@@ -1,5 +1,10 @@
 # Declarative Shadow DOM Plan
 
+> **Historical document.** This plan (June 2026) led to
+> [ADR 0010](adrs/0010-declarative-shadow-dom-output-and-hydration.md) and
+> [ADR 0015](adrs/0015-css-and-dsd-contract.md). For current DSD behavior, read
+> [Styling and Declarative Shadow DOM](styling-and-dsd.md).
+
 Status: 2026-06-16
 
 This document evaluates Declarative Shadow DOM as a first-class output target

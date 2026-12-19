@@ -1,5 +1,11 @@
 # React 19 Adaptation Review
 
+> **Historical document.** This review (June 2026) proposed `formAction()`,
+> `formStatus()` and `optimistic()` in `@naos-ui/core`. What shipped is
+> different: `action()`, `formAction()`, `getFormStatus()` and
+> `bindFormStatus()` live in `@naos-ui/actions`, and the samples below don't
+> compile against the current packages. See [Actions](actions.md).
+
 Status: 2026-06-16
 
 This note reviews useful ideas from the React 19 and 19.2 family and evaluates

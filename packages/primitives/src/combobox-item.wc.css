@@ -3,6 +3,11 @@
   font: inherit;
 }
 
+/* The combobox hides options its filter leaves out (#305). */
+:host([hidden]) {
+  display: none;
+}
+
 [part~="root"] {
   display: flex;
   align-items: center;

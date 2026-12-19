@@ -4,7 +4,7 @@ import type { ConnectionState } from "convex/browser"
 import type { FunctionArgs, FunctionReference, FunctionReturnType } from "convex/server"
 import { NaosResourceCache } from "@naos-ui/data"
 
-import type { NaosConvexUnsubscribe } from "./index.js"
+import type { NaosConvexQueryClient, NaosConvexUnsubscribe } from "./index.js"
 import {
   convexAction,
   convexConnectionResource,
@@ -30,6 +30,51 @@ describe("convexResource", () => {
     expect(convexQueryKey(messagesQuery, { channel: "general" })).not.toBe(
       convexQueryKey(messagesQuery, { channel: "random" }),
     )
+  })
+
+  it("keys int64 and bytes arguments by value", () => {
+    const since = makeFunctionReference<"query", { since: bigint }, string[]>("tasks:since")
+    const file = makeFunctionReference<"query", { blob: ArrayBuffer }, string>("files:get")
+
+    expect(convexQueryKey(since, { since: 5n })).toBe(convexQueryKey(since, { since: 5n }))
+    expect(convexQueryKey(since, { since: 5n })).not.toBe(convexQueryKey(since, { since: 6n }))
+    expect(convexQueryKey(file, { blob: new Uint8Array([1]).buffer })).toBe(
+      convexQueryKey(file, { blob: new Uint8Array([1]).buffer }),
+    )
+    expect(convexQueryKey(file, { blob: new Uint8Array([1]).buffer })).not.toBe(
+      convexQueryKey(file, { blob: new Uint8Array([2, 3]).buffer }),
+    )
+  })
+
+  it("creates resources for int64 arguments", () => {
+    const since = makeFunctionReference<"query", { since: bigint }, string[]>("tasks:since")
+    const client = new FakeConvexClient(["cached"])
+    const resource = convexResource(
+      client as unknown as NaosConvexQueryClient,
+      since,
+      { since: 5n },
+      { cache: new NaosResourceCache() },
+    )
+
+    expect(resource.snapshot()).toEqual({ data: ["cached"], status: "success" })
+    resource.dispose()
+  })
+
+  it("reports a failed cached result as an error and keeps the subscription closable", () => {
+    const cache = new NaosResourceCache()
+    const failure = new Error("[CONVEX Q(messages:list)] Server Error")
+    const client = new FakeConvexClient()
+    client.failCurrentValue(failure)
+
+    const resource = convexResource(client, messagesQuery, { channel: "general" }, { cache })
+
+    expect(resource.snapshot()).toEqual({ error: failure, status: "error" })
+    expect(client.listenerCount()).toBe(1)
+    client.emit(["recovered"])
+    expect(resource.snapshot()).toEqual({ data: ["recovered"], status: "success" })
+
+    resource.dispose()
+    expect(client.listenerCount()).toBe(0)
   })
 
   it("subscribes to Convex query updates", () => {
@@ -251,6 +296,7 @@ class FakeConvexClient {
   #connectionState = disconnectedState
   #connectionListeners = new Set<(connectionState: ConnectionState) => void>()
   #current: string[] | undefined
+  #currentError: Error | undefined
   #listeners = new Set<Listener>()
 
   constructor(current?: string[]) {
@@ -270,7 +316,10 @@ class FakeConvexClient {
       this.#listeners.delete(listener)
     }) as NaosConvexUnsubscribe<string[]>
     unsubscribe.unsubscribe = unsubscribe
-    unsubscribe.getCurrentValue = () => this.#current
+    unsubscribe.getCurrentValue = () => {
+      if (this.#currentError) throw this.#currentError
+      return this.#current
+    }
     return unsubscribe
   }
 
@@ -285,8 +334,13 @@ class FakeConvexClient {
     }
   }
 
+  failCurrentValue(error: Error): void {
+    this.#currentError = error
+  }
+
   emit(value: string[]): void {
     this.#current = value
+    this.#currentError = undefined
     for (const listener of this.#listeners) {
       listener.callback(value)
     }

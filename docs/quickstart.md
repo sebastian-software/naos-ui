@@ -164,6 +164,10 @@ Host pages consume the generated element as regular DOM:
 <demo-counter label="Clicks"></demo-counter>
 ```
 
+The page gets the element from your Vite build. Compiled modules import
+`@naos-ui/runtime/internal` by name, so a page without a bundler also needs an
+import map; see [Ship to a plain HTML page](cli.md#ship-to-a-plain-html-page).
+
 ## Run Local Checks
 
 For a package app, run your normal Vite build. In this repository, use the demo

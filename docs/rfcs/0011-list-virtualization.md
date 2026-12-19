@@ -1,6 +1,8 @@
 # RFC 0011: List Virtualization
 
-Status: Draft
+Status: Implemented for phases 1–3 (#257, #258, and RFC 0012 via #261–#263);
+phase 4 continues in [RFC 0013](0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
+On `main`, not yet part of a tagged release (the latest is 1.1.0).
 Date: 2026-12-04
 
 ## Summary

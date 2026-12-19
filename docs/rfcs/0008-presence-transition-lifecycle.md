@@ -1,6 +1,9 @@
 # RFC 0008: Presence Transition Lifecycle
 
-Status: Draft
+Status: Partially implemented. Phase 1, the package-private `presence` helper,
+shipped in `@naos-ui/primitives` 1.0.0. Phase 3 FLIP movement shipped as
+`flipMovedElements()` in `@naos-ui/motion` 1.0.0. Phase 2, compiler-authored
+CSS transitions, has not been built.
 Date: 2026-06-30
 
 ## Summary

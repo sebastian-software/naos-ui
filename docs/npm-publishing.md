@@ -126,6 +126,18 @@ After Trusted Publishing is configured and a publish has been verified through
 OIDC, remove the temporary publish token and restrict token publishing in npm
 package settings.
 
+## Docs Status Pass
+
+Before merging a release PR, check the design docs against what the release
+ships:
+
+* Set each RFC that the release completes to Implemented (or Partially
+  implemented) and name the version, in the RFC and in
+  [the RFC index](rfcs/README.md).
+* Add `Revised by:` or `Superseded by:` lines to ADRs whose decisions changed,
+  and update [the ADR index](adrs/README.md).
+* Replace "unreleased" in both indexes with the new version.
+
 ## Notes
 
 The workflow keeps `--provenance` on publish commands. npm also generates

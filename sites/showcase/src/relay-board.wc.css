@@ -424,11 +424,11 @@
 }
 
 .priority-badge[data-priority="urgent"] {
-  color: #dc2626;
+  color: #b91c1c;
 }
 
 .priority-badge[data-priority="high"] {
-  color: #d97706;
+  color: #a3530a;
 }
 
 .priority-badge[data-priority="medium"] {
@@ -436,7 +436,7 @@
 }
 
 .priority-badge[data-priority="low"] {
-  color: #64748b;
+  color: #526176;
 }
 
 .row-owner,

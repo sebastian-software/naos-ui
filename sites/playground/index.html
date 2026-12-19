@@ -8,6 +8,17 @@
       name="description"
       content="Interactive Naos Studio: author native Custom Elements, native forms, Shadow DOM themes, and 10k virtual lists directly in the browser."
     />
+    <link rel="canonical" href="https://naos-ui.dev/playground/" />
+    <link rel="icon" href="./node_modules/kerameikos/marks/naos/icons/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="./node_modules/kerameikos/marks/naos/mark-small-on-dark.svg" />
+    <link rel="apple-touch-icon" href="./node_modules/kerameikos/marks/naos/icons/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Naos" />
+    <meta property="og:title" content="Naos Playground" />
+    <meta property="og:description" content="Interactive Naos Studio: author native Custom Elements, native forms, Shadow DOM themes, and 10k virtual lists directly in the browser." />
+    <meta property="og:url" content="https://naos-ui.dev/playground/" />
+    <meta property="og:image" content="https://naos-ui.dev/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
@@ -35,7 +46,7 @@
         <button id="reset-button" class="ghost-btn" type="button" title="Reset current example">
           Reset
         </button>
-        <button id="share-button" class="ghost-btn" type="button" title="Copy link to this example">
+        <button id="share-button" class="ghost-btn" type="button" title="Copy a link to this example with your edits">
           Copy link
         </button>
         <span id="status-chip" class="status-chip" data-state="loading">Loading compiler...</span>
@@ -142,6 +153,14 @@
             <div id="stage" class="stage" data-theme="light" data-viewport="desktop">
               <div id="preview" class="preview-frame"></div>
             </div>
+
+            <p id="shared-note" class="stale-note" role="status" hidden>
+              This link comes with code someone shared. It runs in this page, so read it first,
+              then press Run.
+            </p>
+            <p id="stale-note" class="stale-note" role="status" hidden>
+              This version didn't build or load. The preview still shows the last working version.
+            </p>
 
             <p id="preview-error" class="notice" role="alert" hidden></p>
             <div id="diagnostics" class="diagnostics" role="alert" hidden>

@@ -7,6 +7,7 @@ import {
   shouldCloseDisclosureForKey,
   shouldIgnoreOutsidePointer,
 } from "./disclosure.js"
+import { clampNumberInputValue } from "./number-range.js"
 import {
   createNaosOverlayLayerStack,
   getNaosOverlayGeometryStyle,
@@ -306,5 +307,23 @@ describe("primitive behavior kernels", () => {
     expect(tabsValueForKey("second", "End", values)).toBe("third")
     expect(tabsValueForKey("second", "ArrowDown", values)).toBeNull()
     expect(tabsValueForKey("second", "ArrowDown", values, "vertical")).toBe("third")
+  })
+})
+
+describe("number input range (#304)", () => {
+  it("leaves values alone without a range", () => {
+    expect(clampNumberInputValue("250", undefined, undefined)).toBe("250")
+    expect(clampNumberInputValue("-5", undefined, undefined)).toBe("-5")
+  })
+
+  it("clamps an initial value into a set range", () => {
+    expect(clampNumberInputValue("250", 0, 100)).toBe("100")
+    expect(clampNumberInputValue("-5", 0, undefined)).toBe("0")
+    expect(clampNumberInputValue("42", 0, 100)).toBe("42")
+  })
+
+  it("passes empty and non-numeric values through", () => {
+    expect(clampNumberInputValue("", 0, 100)).toBe("")
+    expect(clampNumberInputValue("abc", 0, 100)).toBe("abc")
   })
 })

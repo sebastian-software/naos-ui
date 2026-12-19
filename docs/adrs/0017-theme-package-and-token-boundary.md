@@ -1,6 +1,8 @@
 # ADR 0017: Theme Package And Token Boundary
 
-Status: Accepted
+Status: Accepted, not implemented. No `@naos-ui/theme` package exists and it
+is not in the release set; [RFC 0003](../rfcs/0003-naos-theme-package.md) is
+still a draft. Primitives expose their own CSS custom properties.
 
 Weight: P1
 

@@ -215,4 +215,24 @@ test.describe("Naos UI Showcase Hub", () => {
     await expect(overview.locator("[data-overview-approvals]")).toHaveText("4")
     expect(pageErrors).toEqual([])
   })
+
+  test("stays readable with the OS in dark mode", async ({ browser }) => {
+    const context = await browser.newContext({ colorScheme: "dark" })
+    const page = await context.newPage()
+    for (const path of ["/", "/hydration.html"]) {
+      await page.goto(path)
+      // The showcase is pinned to light, so the Kerameikos tokens must not
+      // switch to their dark values next to the hardcoded light surfaces.
+      const colors = await page.evaluate(() => {
+        const header = document.querySelector(".showcase-header") ?? document.body
+        return {
+          ink: getComputedStyle(document.documentElement).getPropertyValue("--kr-ink").trim(),
+          scheme: getComputedStyle(document.documentElement).colorScheme,
+          text: getComputedStyle(header).color,
+        }
+      }, undefined)
+      expect(colors, path).toEqual({ ink: "#0e2a4d", scheme: "light", text: "rgb(14, 42, 77)" })
+    }
+    await context.close()
+  })
 })
