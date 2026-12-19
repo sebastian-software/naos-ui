@@ -57,15 +57,13 @@ export function NaosSlider({
       set(next) {
         const value = Number(next)
         const control = host().root.querySelector("ui-slider")
-        if (!control || !Number.isFinite(value)) return
+        // A disabled control refuses the write and keeps its value.
+        if (!control || control.disabled || !Number.isFinite(value)) return
         // The control clamps and snaps the value without reporting it, like a
         // native control's script write.
-        const before = control.value
         control.value = value
         const kept = control.value
-        // A disabled control refuses the write; keep the current value then.
-        if (kept !== before || kept === value)
-          current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
+        current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
         host().flushSync()
       },
     })

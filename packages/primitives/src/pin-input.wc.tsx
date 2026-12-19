@@ -111,9 +111,12 @@ export function NaosPinInput({
           }
           host().flushSync()
         }
-        if (!reporting()) {
+        // Inside a naos-change listener, writing the reported code back
+        // only drops an earlier rewrite, and naos-complete still fires.
+        if (!reporting() || value === current()) {
           queued.set(null)
-          return apply()
+          if (!reporting()) apply()
+          return
         }
         queued.set(value)
         queueMicrotask(() => {

@@ -73,13 +73,12 @@ export function NaosDatePicker({
       set(next) {
         const value = next == null ? "" : String(next)
         const picker = host().root.querySelector("ui-date-picker")
-        if (!picker) return
+        // A disabled picker refuses the write and keeps its value. A read-only
+        // one takes it, like a native input.
+        if (!picker || picker.disabled) return
         // The picker takes the date without reporting it, like a native
         // control's script write.
-        const before = picker.value
         picker.value = value || null
-        // A disabled picker refuses the write; keep the current value then.
-        if (picker.value === before && picker.value !== (value || null)) return
         current.set(picker.value ?? "")
         if (current()) picker.month = current().slice(0, 7)
         host().flushSync()

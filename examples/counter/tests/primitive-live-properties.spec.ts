@@ -363,3 +363,56 @@ test("slider and date picker apply writes after their state drifted from the con
   expect(await read(page, "day", "value")).toBe("")
   await expect(form.locator("#day [part~='root']")).toHaveAttribute("data-value", "")
 })
+
+test("slider and date picker refuse writes while disabled, even after drifting (#301)", async ({
+  page,
+}) => {
+  await mountForm(
+    page,
+    `<naos-slider id="volume" name="volume" value="50" label="Volume"></naos-slider>
+    <naos-slider id="loose" name="loose" value="50" label="Loose"></naos-slider>
+    <naos-date-picker id="day" name="day" value="2026-06-18" label="Day"></naos-date-picker>`,
+  )
+  // Drift the inner controls, then disable two of the hosts.
+  await page.evaluate(async () => {
+    const inner = (id: string, tag: string) =>
+      document.getElementById(id)!.shadowRoot!.querySelector(tag) as unknown as {
+        value: unknown
+      }
+    inner("volume", "ui-slider").value = 0
+    inner("loose", "ui-slider").value = 0
+    inner("day", "ui-date-picker").value = null
+    for (const id of ["volume", "day"])
+      (document.getElementById(id) as HTMLElement & { disabled: boolean }).disabled = true
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await write(page, "volume", "value", 0)
+  await write(page, "day", "value", "")
+  expect(await read(page, "volume", "value")).toBe(50)
+  expect(await read(page, "day", "value")).toBe("2026-06-18")
+  // An enabled slider reports what it clamped a write to.
+  await write(page, "loose", "value", -10)
+  expect(await read(page, "loose", "value")).toBe(0)
+})
+
+test("pin input still reports completion when a listener writes the code back (#301)", async ({
+  page,
+}) => {
+  const { form, log } = await mountForm(
+    page,
+    `<naos-pin-input id="pin" name="pin" value="123" label="Code"></naos-pin-input>`,
+  )
+  await page.evaluate(() => {
+    const pin = document.getElementById("pin") as Live
+    pin.addEventListener("naos-change", (event) => {
+      pin.value = (event as CustomEvent<{ value: string }>).detail.value
+    })
+  })
+  await form.locator("#pin [part~='input']").nth(3).fill("4")
+  await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 0)))
+  expect(await read(page, "pin", "value")).toBe("1234")
+  expect(await log()).toEqual([
+    'pin:naos-change:{"complete":true,"value":"1234"}',
+    'pin:naos-complete:{"value":"1234"}',
+  ])
+})
