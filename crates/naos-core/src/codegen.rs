@@ -2286,7 +2286,12 @@ impl<'a> CodeGenerator<'a> {
             {
                 ElementNamespace::Html
             }
-            MathChildren::AnnotationXml if lower_tag_name == "svg" => ElementNamespace::Svg,
+            // The parser reads `<svg>` as MathML here unless its parent is an
+            // `<annotation-xml>`, but the DSD renderer tracks it as SVG and
+            // places its hydration markers for SVG, so the client follows.
+            MathChildren::Inside | MathChildren::AnnotationXml if lower_tag_name == "svg" => {
+                ElementNamespace::Svg
+            }
             MathChildren::Inside | MathChildren::AnnotationXml => ElementNamespace::MathMl,
             MathChildren::TokenElement
                 if matches!(lower_tag_name.as_str(), "mglyph" | "malignmark") =>
@@ -2345,8 +2350,10 @@ impl<'a> CodeGenerator<'a> {
             ElementNamespace::Svg => format!(
                 "const {variable} = document.createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\");"
             ),
+            // The parser lowercases MathML names, which have no mixed case.
             ElementNamespace::MathMl => format!(
-                "const {variable} = document.createElementNS(\"http://www.w3.org/1998/Math/MathML\", \"{tag}\");"
+                "const {variable} = document.createElementNS(\"http://www.w3.org/1998/Math/MathML\", \"{}\");",
+                tag.to_ascii_lowercase()
             ),
             ElementNamespace::Html => {
                 format!("const {variable} = document.createElement(\"{tag}\");")

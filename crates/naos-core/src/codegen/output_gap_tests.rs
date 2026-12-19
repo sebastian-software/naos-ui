@@ -303,3 +303,34 @@ fn mathml_should_handle_template_and_token_element_exceptions() {
     }
     assert!(code.contains(r#"document.createElement("b");"#), "{code}");
 }
+
+/// Review findings on #506: `<svg>` inside MathML stays SVG, like the DSD
+/// renderer's hydration markers, and MathML names are lowercased.
+#[test]
+fn mathml_should_keep_svg_and_lowercase_names() {
+    let source = r#"
+        export function Probe() {
+          return <mAth><mRow><svg><title>x</title></svg><mI>y</mI></mRow></mAth>;
+        }
+    "#;
+    let code = transform(source);
+    assert!(
+        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "svg");"#),
+        "{code}"
+    );
+    for tag in ["math", "mrow", "mi"] {
+        assert!(
+            code.contains(&format!(
+                r#"document.createElementNS("http://www.w3.org/1998/Math/MathML", "{tag}");"#
+            )),
+            "{tag}\n{code}"
+        );
+    }
+    // SVG `<title>` text hydrates through its own marker, as in the DSD.
+    assert!(
+        code.contains(r#"#requiredHydrationText("text0")"#),
+        "{code}"
+    );
+    let html = render(source, None);
+    assert!(html.contains(r#"data-naos-text="text0""#), "{html}");
+}
