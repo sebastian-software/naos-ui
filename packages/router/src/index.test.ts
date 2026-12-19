@@ -5455,6 +5455,64 @@ describe("scroll positions across documents (#417)", () => {
     expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 100 })
   })
 
+  it("keeps the previous entry's position when a commit listener navigates (#501)", async () => {
+    const platform = setupPlatform("https://naos.test/a")
+    const router = setupScrollRouter(platform)
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 2000 })
+    router.addEventListener(
+      "naos:navigationcommit",
+      () => {
+        // The shorter /b view clamped the scroll position before its restore.
+        platform.setScroll({ x: 0, y: 0 })
+        void router.navigate("/c")
+      },
+      { once: true },
+    )
+
+    await router.navigate("/b")
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/c"))
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/b"))
+    platform.history.back()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+
+    expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+    router.stop()
+  })
+
+  it.each(["stop", "pagehide"] as const)(
+    "keeps the previous entry's position when %s runs before the commit's scroll restore (#501)",
+    async (leave) => {
+      const platform = setupPlatform("https://naos.test/a")
+      const router = setupScrollRouter(platform)
+      router.start()
+      await waitForRouterWork()
+      platform.setScroll({ x: 0, y: 2000 })
+      router.addEventListener(
+        "naos:navigationcommit",
+        () => {
+          platform.setScroll({ x: 0, y: 0 })
+          if (leave === "stop") router.stop()
+          else platform.dispatchPageHide()
+        },
+        { once: true },
+      )
+
+      await router.navigate("/b")
+      if (leave === "stop") {
+        router.start()
+        await waitForRouterWork()
+      }
+      platform.history.back()
+      await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/a"))
+
+      expect(platform.scrollToCalls.at(-1)).toEqual({ x: 0, y: 2000 })
+      router.stop()
+    },
+  )
+
   it("leaves a first visit where it is", async () => {
     const platform = setupPlatform("https://naos.test/a", { storage: memoryStorage() })
     const router = setupScrollRouter(platform)

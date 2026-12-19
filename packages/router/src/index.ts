@@ -2564,7 +2564,18 @@ export class NaosRouter<
   }
 
   #saveCurrentScrollPosition(): void {
-    if (this.#scrollRestoration === false || this.#scrollSavesPaused || !this.#currentMatch) return
+    // While a committed view waits for its scroll restore, `#currentScrollKey`
+    // still names the previous entry but the page already shows the new view
+    // (maybe clamped to its height). That entry was saved when the navigation
+    // started, so a save now could only overwrite it with a wrong position.
+    if (
+      this.#scrollRestoration === false ||
+      this.#scrollSavesPaused ||
+      this.#scrollSettling ||
+      !this.#currentMatch
+    ) {
+      return
+    }
     const url = this.#currentMatch.url
     const key = this.#currentScrollKey ?? this.#resolveScrollKey(url, this.#activeNavigation)
     this.#currentScrollKey = key
