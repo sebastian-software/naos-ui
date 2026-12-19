@@ -3517,7 +3517,7 @@ impl<'a> CodeGenerator<'a> {
                     renderer.item_name
                 ));
                 update_lines.push(format!(
-                    "  if ({key_expression} !== {flip_keys_variable}.next().value) {flip_keys_variable} = undefined;"
+                    "  if (({key_expression}) !== {flip_keys_variable}.next().value) {flip_keys_variable} = undefined;"
                 ));
                 update_lines.push("}".to_owned());
             }
@@ -7509,8 +7509,17 @@ fn diffed_attribute_update(
             set_attr_namespace_arguments(namespace),
         )
     };
+    // A namespaced attribute is read by namespace and local name, so an
+    // un-namespaced attribute with the same qualified name doesn't match.
+    let current = match namespace {
+        Some(namespace) => format!(
+            "{target}.getAttributeNS(\"{namespace}\", \"{}\")",
+            name.split_once(':').map_or(name, |(_, local)| local)
+        ),
+        None => format!("{target}.getAttribute(\"{name}\")"),
+    };
     Some(format!(
-        "{} if ({target}.getAttribute(\"{name}\") !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});",
+        "{} if ({current} !== ({removed} ? null : String({value_variable}))) __naosSetAttr({target}, \"{name}\", {value_variable}{remove_false});",
         attribute_value_declaration(&value_variable, name, expression)
     ))
 }

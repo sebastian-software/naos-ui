@@ -2796,7 +2796,7 @@ mod tests {
             "for (let node1Index = 0; node1FlipKeys !== undefined && node1Index < node1Items.length; node1Index += 1) {",
             "  const index = node1Index;",
             "  const row = node1Items[node1Index];",
-            "  if (row.id !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
+            "  if ((row.id) !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
             "if (node1FlipKeys === undefined) {",
             "  node1FlipRects = new Map();",
             "    node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());",
@@ -2814,6 +2814,34 @@ mod tests {
             .find("let node1Record = node1Previous.get(")
             .unwrap_or(0);
         assert!(flip_check < patch_loop, "{}", result.code);
+    }
+
+    #[test]
+    fn flip_key_check_should_keep_the_key_expression_grouped() {
+        // `!==` binds tighter than `??`, `||`, and `?:`, so the key is
+        // parenthesized before it is compared with the previous order.
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function FlipKeys() {
+              const rows = state([{ id: "a", label: "Alpha" }]);
+              return (
+                <ul>
+                  <For each={rows()} motion="flip">
+                    {(row, index) => <li key={row.id ?? index}>{row.label}</li>}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+        let result = match transform_component_module(source, "flip-keys.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+        assert_contains(
+            &result.code,
+            "  if ((row.id ?? index) !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
+        );
     }
 
     #[test]

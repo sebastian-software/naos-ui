@@ -400,3 +400,27 @@ fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
         }
     }
 }
+
+#[test]
+fn diffed_namespaced_attributes_should_read_by_namespace() {
+    // A binding with unknown dependencies compares with the live attribute
+    // before writing; a namespaced one must read the namespaced attribute.
+    let source = r##"
+        import { state } from "@naos-ui/core";
+        import { pick } from "./pick";
+
+        export function Icon() {
+          const n = state(0);
+          return <svg><use xlink:href={pick(n)} /></svg>;
+        }
+    "##;
+    let code = transform(source, DomBackend::Imperative);
+    assert_valid_module(&code);
+    assert!(
+        code.contains(
+            "if (this.#node1.getAttributeNS(\"http://www.w3.org/1999/xlink\", \"href\") !== ("
+        ),
+        "{code}"
+    );
+    assert!(!code.contains("getAttribute(\"xlink:href\")"), "{code}");
+}
