@@ -451,6 +451,9 @@ export function bindOptions({
     trigger.setAttribute("aria-expanded", "false")
   }
 
+  /** The text the input shows for the selection; free text shows the value itself. */
+  const shownLabel = () => selectedLabel() || (freeText ? selected[0] || "" : "")
+
   function writeInput(next: string) {
     if (!input || input.value === next) return
     input.value = next
@@ -522,7 +525,8 @@ export function bindOptions({
       selected = [next]
       onValue(selected)
     }
-    writeInput(nextLabel)
+    // A naos-change listener may have written another value; show its label.
+    writeInput(selected[0] === next ? nextLabel : shownLabel())
     onLabel?.(selectedLabel())
     if (kind === "listbox") navigation.api.highlight(next)
     setOpen(false, true)
@@ -753,7 +757,7 @@ export function bindOptions({
       selected = values
       textDraft = false
       if (changed) onValue(values)
-      writeInput(selectedLabel() || (freeText ? selected[0] || "" : ""))
+      writeInput(shownLabel())
       choosing = true
       setOpen(false)
       choosing = false

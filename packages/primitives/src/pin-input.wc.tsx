@@ -9,6 +9,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { otpInput } from "@ui-sdk/core/otp-input"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { logicalArrowKey } from "./internal/ui-sdk/selection-key.js"
 import {
   pinKeyAction,
@@ -47,9 +48,18 @@ export function NaosPinInput({
   const changed = event<{ complete: boolean; value: string }>("naos-change")
   const completed = event<{ value: string }>("naos-complete")
   const invalid = event<{ index: number; value: string }>("naos-invalid")
+  // Set while `.value` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
+  // Set while a naos-change is reported. The controller stores the typed code
+  // after reporting it, so a listener's `.value` write is applied once it has.
+  const reporting = state(false)
+  // The write waiting for that; a later write or a reset replaces it.
+  const queued = state<string | null>(null)
   const form = formControl({
     value: () => current(),
     reset: () => {
+      queued.set(null)
       current.set(value)
       controller()?.api.setValue(value)
     },
@@ -66,13 +76,57 @@ export function NaosPinInput({
         pattern: pinPattern(type),
         onValueChange(next) {
           current.set(next)
-          changed.emit({ complete: next.length >= count, value: next })
+          if (scripted()) return
+          reporting.set(true)
+          try {
+            changed.emit({ complete: next.length >= count, value: next })
+          } finally {
+            reporting.set(false)
+          }
         },
         onValueCommit(next) {
-          completed.emit({ value: next })
+          // A listener that rewrote the completing code cancels the report.
+          if (!scripted() && queued() === null) completed.emit({ value: next })
         },
       }),
     )
+    // The controller drops characters the pattern or length doesn't allow,
+    // also from a value written while disconnected.
+    current.set(controller()!.api.getValue())
+    // `.value` follows the typed code and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const value = next == null ? "" : String(next)
+        const apply = () => {
+          const control = controller()
+          if (!control) current.set(value)
+          else {
+            scripted.set(true)
+            try {
+              control.api.setValue(value)
+            } finally {
+              scripted.set(false)
+            }
+          }
+          host().flushSync()
+        }
+        // Inside a naos-change listener, writing the reported code back
+        // only drops an earlier rewrite, and naos-complete still fires.
+        if (!reporting() || value === current()) {
+          queued.set(null)
+          if (!reporting()) apply()
+          return
+        }
+        queued.set(value)
+        queueMicrotask(() => {
+          // The latest write wins.
+          if (queued() !== value) return
+          queued.set(null)
+          apply()
+        })
+      },
+    })
   })
   onDisconnected(() => {
     controller()?.destroy()

@@ -348,6 +348,11 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   })
   if (initialOpen) setOpen(true, false, false)
   return {
+    /** Opens or closes without reporting it, for an `.open` write; returns the result. */
+    setOpen(next: boolean) {
+      setOpen(next, false, false)
+      return open
+    },
     syncDisabled(blocked: boolean) {
       if (blocked) setOpen(false)
       render()

@@ -102,6 +102,11 @@ export function bindHover({
   content.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   if (initialOpen) setOpen(true, false)
   return {
+    /** Opens or closes without reporting it, for an `.open` write; returns the result. */
+    setOpen(next: boolean) {
+      setOpen(next, false)
+      return open
+    },
     syncDisabled(blocked: boolean) {
       if (blocked) setOpen(false)
     },
