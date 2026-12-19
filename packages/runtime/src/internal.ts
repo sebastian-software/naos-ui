@@ -549,7 +549,8 @@ function removeAttributeQuietly(kernel: Kernel, name: string): void {
  * like `setChildAttr()`. It follows a `setChildAttr()` of the same name, so a
  * Naos prop with that attribute already has its value: the property write is
  * skipped, which keeps a number prop from a second, string-typed write and
- * the child from a second flush (#238). `null` and `undefined` leave an
+ * the child from a second flush (#238), unless the element installed its own
+ * accessor for the property. `null` and `undefined` leave an
  * element that has not upgraded yet at its defaults. Other properties, such
  * as a form model's live `value`, get `emptyValue` for them.
  */
@@ -561,10 +562,15 @@ export function setChildProp(
 ): void {
   const kernel = (element as KernelElement)[K]
   if (kernel?.spec.attrs?.[name] !== undefined) {
-    // The first connect adopts a pre-upgrade write over the attribute, so an
-    // older one must not survive this write.
-    if (!kernel.mounted) deleteOwnDataProperty(element, name)
-    return
+    // A component that installed its own accessor for the prop, such as a
+    // live `value` that the prop only initializes, still gets the write.
+    const own = Object.getOwnPropertyDescriptor(element, name)
+    if (value == null || own === undefined || "value" in own) {
+      // The first connect adopts a pre-upgrade write over the attribute, so
+      // an older one must not survive this write.
+      if (!kernel.mounted) deleteOwnDataProperty(element, name)
+      return
+    }
   }
   if (value == null) {
     if (kernel === undefined && isPendingCustomElement(element)) {
