@@ -230,6 +230,15 @@ describe("prerendered attribute values", () => {
     expect(concat.style.width).toBe("10px")
     expect(concat.style.marginTop).toBe("10px")
     expect(concat.textContent).toBe("Total: Ada items")
+
+    // The hydrated SVG node keeps its parsed namespaced attribute, and an
+    // update replaces that attribute instead of adding a second one (#508).
+    const use = root.querySelector(".use")!
+    expect(use.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe("#a")
+    root.querySelector<HTMLButtonElement>(".relink")!.click()
+    await tick()
+    expect(use.getAttributeNS("http://www.w3.org/1999/xlink", "href")).toBe("#b")
+    expect([...use.attributes].filter((entry) => entry.localName === "href")).toHaveLength(1)
   })
 })
 

@@ -426,6 +426,8 @@ fn diffed_namespaced_attributes_should_read_by_namespace() {
         "{code}"
     );
     assert!(!code.contains("getAttribute(\"xlink:href\")"), "{code}");
+    // Only namespaced bound attributes: `setAttr()` isn't imported.
+    assert!(!code.contains("setAttr as __naosSetAttr"), "{code}");
 }
 
 #[test]

@@ -4601,8 +4601,11 @@ impl<'a> CodeGenerator<'a> {
                             expression,
                         )
                     } else {
-                        self.uses_set_attr = true;
-                        self.uses_set_attr_ns |= namespace.is_some();
+                        if namespace.is_some() {
+                            self.uses_set_attr_ns = true;
+                        } else {
+                            self.uses_set_attr = true;
+                        }
                         dynamic_attribute_update(
                             &target,
                             &variable,
@@ -4905,8 +4908,11 @@ impl<'a> CodeGenerator<'a> {
                         expression,
                     )
                 } else {
-                    self.uses_set_attr = true;
-                    self.uses_set_attr_ns |= namespace.is_some();
+                    if namespace.is_some() {
+                        self.uses_set_attr_ns = true;
+                    } else {
+                        self.uses_set_attr = true;
+                    }
                     let diffed = (dependencies == ReactiveDependencies::Unknown
                         && !self.element_has_spread)
                         .then(|| {
