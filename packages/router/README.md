@@ -123,18 +123,42 @@ With `basePath: "/app"`, the router only handles URLs under `/app`, and route
 paths stay relative to it (`/items/:id` matches `/app/items/7`). Links and
 forms that point outside the base fall through to the browser.
 
-Use the two forms of a path consistently:
+`router.href(path, params, { search, hash })` builds the href for a route
+path. Optional (`:name?`) and wildcard (`:name*`) params may be left out, which
+drops their segment; a wildcard value keeps its slashes:
 
-* `router.href("/items/:id", { id: 7 })` returns the document URL with the
-  base, `/app/items/7`. Use it for `<a href>`.
-* `router.navigate()`, `router.match()`, `router.submit()` and
-  `router.prefetch()` take app paths without the base, such as `/items/7`,
-  and add the base to any string that starts with `/`. A `URL` object is used
-  as is.
+```ts
+router.href("/docs/:slug?") // "/docs"
+router.href("/docs/:slug?", { slug: "intro" }) // "/docs/intro"
+router.href("/files/:path*", { path: "guides/router" }) // "/files/guides/router"
+```
 
-Passing `href()` output to `navigate()` currently adds the base twice
-(`/app/app/items/7`); see #414. Pass the app path, or `new URL(href,
-location.href)`, instead.
+With `basePath` (for an app served below `/app`, say), `href()` returns the
+full href for an `<a>`: `router.href("/items/:id", { id: 7 })` is
+`"/app/items/7"`. `navigate()`, `replace()`, `submit()`, `match()`,
+`prefetch()`, guard redirects and `redirect()` accept the same strings and
+also plain app paths: a string starting with a single `/` gets the base path
+in front unless it already starts with it, so `navigate("/items/7")` and
+`navigate(router.href("/items/:id", { id: 7 }))` both go to `/app/items/7`.
+One consequence: an app path that itself starts with the base path's name
+(`/app/...` inside an app based at `/app`) has to be written with the base,
+or built with `href()`. `URL` objects, absolute URLs and `//host` URLs are
+taken as they are.
+
+The router only handles URLs on the page's own origin and inside `basePath`.
+A push or replace to any other `http:` or `https:` URL, including a guard
+redirect to a single sign-on page, is handed to the browser through
+`location.assign()` (or `location.replace()`) without running this app's
+guards or loaders. Navigations and redirects to other schemes, such as
+`javascript:` and `data:`, are refused with an error, and `router.submit()`
+only posts to the page's own origin. A target that comes from user input,
+like a `?next=` parameter, can still send the user to another site, so check
+it before you navigate.
+
+A link or `navigate()` to the URL that is already current replaces its
+history entry instead of adding one, like it does in browsers; its route loads
+again. An `<a>` without an `href` is not a link and is left alone, and so is a
+link whose href doesn't parse.
 
 ## Link Root
 
@@ -177,8 +201,6 @@ These are known gaps. Each links to its tracking issue where there is one.
   no route does nothing even when `notFound` is configured; it also ends with
   reason `"not-found"` (#416). Point action forms at a route with an `action`,
   or leave out `data-naos-action` so the browser submits them.
-* `basePath` and `href()` disagree as described in [Base path](#base-path)
-  (#414).
 * Content in closed shadow roots is never intercepted.
 
 ## Server Rendering
