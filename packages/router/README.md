@@ -102,6 +102,45 @@ for a push and replaces the current one otherwise, so Back returns to the page
 the user came from. Actions redirect only by returning `redirect(to)`; any
 other result, including data with a `to` field, becomes `actionData`.
 
+## URLs and `basePath`
+
+`router.href(path, params, { search, hash })` builds the href for a route
+path. Optional (`:name?`) and wildcard (`:name*`) params may be left out, which
+drops their segment; a wildcard value keeps its slashes:
+
+```ts
+router.href("/docs/:slug?") // "/docs"
+router.href("/docs/:slug?", { slug: "intro" }) // "/docs/intro"
+router.href("/files/:path*", { path: "guides/router" }) // "/files/guides/router"
+```
+
+With `basePath` (for an app served below `/app`, say), `href()` returns the
+full href for an `<a>`: `router.href("/items/:id", { id: 7 })` is
+`"/app/items/7"`. `navigate()`, `replace()`, `submit()`, `match()`,
+`prefetch()`, guard redirects and `redirect()` accept the same strings and
+also plain app paths: a string starting with a single `/` gets the base path
+in front unless it already starts with it, so `navigate("/items/7")` and
+`navigate(router.href("/items/:id", { id: 7 }))` both go to `/app/items/7`.
+One consequence: an app path that itself starts with the base path's name
+(`/app/...` inside an app based at `/app`) has to be written with the base,
+or built with `href()`. `URL` objects, absolute URLs and `//host` URLs are
+taken as they are.
+
+The router only handles URLs on the page's own origin and inside `basePath`.
+A push or replace to any other `http:` or `https:` URL, including a guard
+redirect to a single sign-on page, is handed to the browser through
+`location.assign()` (or `location.replace()`) without running this app's
+guards or loaders. Navigations and redirects to other schemes, such as
+`javascript:` and `data:`, are refused with an error, and `router.submit()`
+only posts to the page's own origin. A target that comes from user input,
+like a `?next=` parameter, can still send the user to another site, so check
+it before you navigate.
+
+A link or `navigate()` to the URL that is already current replaces its
+history entry instead of adding one, like it does in browsers; its route loads
+again. An `<a>` without an `href` is not a link and is left alone, and so is a
+link whose href doesn't parse.
+
 ## Prefetch
 
 `router.prefetch(to)` warms both the route module (`load`) and the loader

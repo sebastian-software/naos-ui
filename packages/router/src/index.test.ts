@@ -4,12 +4,15 @@ import {
   createRouter,
   defineRoutes,
   redirect,
+  renderApp,
   type NaosActionArgs,
   type NaosLoaderArgs,
   type NaosRouteMatch,
 } from "./index.js"
 
 type TestPlatform = {
+  /** URLs handed to `location.assign()` / `location.replace()`, in order. */
+  readonly documentNavigations: Array<{ readonly href: string; readonly replace: boolean }>
   readonly history: History
   readonly location: Location
   readonly routerPlatform: unknown
@@ -115,9 +118,16 @@ function setupPlatform(initialUrl = "https://naos.test/"): TestPlatform {
     },
   } as History
 
+  const documentNavigations: Array<{ href: string; replace: boolean }> = []
   const location = {
     get href() {
       return currentHref()
+    },
+    assign(url: string | URL) {
+      documentNavigations.push({ href: String(url), replace: false })
+    },
+    replace(url: string | URL) {
+      documentNavigations.push({ href: String(url), replace: true })
     },
   } as Location
 
@@ -140,6 +150,7 @@ function setupPlatform(initialUrl = "https://naos.test/"): TestPlatform {
 
   return {
     dispatchPopState,
+    documentNavigations,
     entries: () => ({ index, paths: entries.map((entry) => new URL(entry.href).pathname) }),
     history,
     location,
@@ -4741,5 +4752,359 @@ describe("review follow-ups, round 6", () => {
 
     expect(outlet.querySelector("app-r6-login")).toBeNull()
     expect(platform.location.href).toBe("https://naos.test/home")
+  })
+})
+
+describe("URLs outside the app", () => {
+  function setupItemsRouter(options: { readonly basePath?: string } = {}) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const base = options.basePath ?? ""
+    const platform = setupPlatform(`https://naos.test${base}/`)
+    const canEnter = vi.fn(() => true)
+    const loader = vi.fn(() => ({ item: true }))
+    let loginGuard: () => boolean | string = () => true
+    const errors = vi.fn()
+    const router = createRouter({
+      outlet,
+      ...(options.basePath ? { basePath: options.basePath } : {}),
+      routes: defineRoutes([
+        { path: "/", tag: "app-outside-home" },
+        { path: "/items/:id", tag: "app-outside-item", canEnter, loader },
+        { path: "/login", tag: "app-outside-login", canEnter: () => loginGuard() },
+        { path: "/save", tag: "app-outside-save", action: () => redirect("javascript:alert(1)") },
+      ] as const),
+      notFound: { tag: "app-outside-missing" },
+      error: { tag: "app-outside-error" },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    router.addEventListener("naos:navigationerror", errors)
+    return {
+      canEnter,
+      errors,
+      loader,
+      outlet,
+      platform,
+      router,
+      setLoginGuard(guard: () => boolean | string) {
+        loginGuard = guard
+      },
+    }
+  }
+
+  it("hands navigations to another origin to the browser without running local routes", async () => {
+    const { canEnter, loader, platform, router } = setupItemsRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    for (const to of [
+      "https://evil.example/items/1",
+      "//evil.example/items/1",
+      "/\\evil.example/items/1",
+    ]) {
+      await expect(router.navigate(to)).resolves.toBeNull()
+    }
+    await router.replace("https://evil.example/items/2")
+
+    expect(canEnter).not.toHaveBeenCalled()
+    expect(loader).not.toHaveBeenCalled()
+    expect(platform.documentNavigations).toEqual([
+      { href: "https://evil.example/items/1", replace: false },
+      { href: "https://evil.example/items/1", replace: false },
+      { href: "https://evil.example/items/1", replace: false },
+      { href: "https://evil.example/items/2", replace: true },
+    ])
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+    expect(router.match("https://evil.example/items/1")).toBeNull()
+    router.stop()
+  })
+
+  it("follows a guard redirect to another origin with a document navigation", async () => {
+    const { platform, router, setLoginGuard } = setupItemsRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    setLoginGuard(() => "https://sso.example.com/login")
+
+    await expect(router.navigate("/login")).resolves.toBeNull()
+
+    expect(platform.documentNavigations).toEqual([
+      { href: "https://sso.example.com/login", replace: false },
+    ])
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+    router.stop()
+  })
+
+  it("refuses navigations and redirects to script and data URLs", async () => {
+    const { errors, outlet, platform, router, setLoginGuard } = setupItemsRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    for (const to of [
+      "javascript:alert(1)",
+      "JaVaScRiPt:alert(1)",
+      "\tjavascript:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+    ]) {
+      await expect(router.navigate(to)).rejects.toThrow("refused")
+    }
+
+    setLoginGuard(() => "javascript:alert(1)")
+    await router.navigate("/login")
+    expect(errors).toHaveBeenCalledTimes(1)
+    expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-outside-error")
+
+    const actionErrors = vi.fn()
+    router.addEventListener("naos:actionerror", actionErrors)
+    await router.submit("/save", { formData: {}, method: "post" })
+    expect(actionErrors).toHaveBeenCalledTimes(1)
+
+    expect(platform.documentNavigations).toEqual([])
+    router.stop()
+  })
+
+  it("does not post an action submission to another origin", async () => {
+    const { platform, router } = setupItemsRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const starts = vi.fn()
+    router.addEventListener("naos:navigationstart", starts)
+
+    await expect(
+      router.submit("https://evil.example/items/1", { formData: {}, method: "post" }),
+    ).rejects.toThrow("same-origin")
+    await router.submit("https://evil.example/search", { formData: { q: "a" }, method: "get" })
+
+    expect(starts).not.toHaveBeenCalled()
+    expect(platform.documentNavigations).toEqual([
+      { href: "https://evil.example/search?q=a", replace: false },
+    ])
+    router.stop()
+  })
+
+  it("hands same-origin URLs outside basePath to the browser", async () => {
+    const { canEnter, platform, router } = setupItemsRouter({ basePath: "/app" })
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    await expect(router.navigate(new URL("https://naos.test/items/1"))).resolves.toBeNull()
+    await expect(router.navigate("//evil.example/items/1")).resolves.toBeNull()
+
+    expect(canEnter).not.toHaveBeenCalled()
+    expect(platform.documentNavigations).toEqual([
+      { href: "https://naos.test/items/1", replace: false },
+      { href: "https://evil.example/items/1", replace: false },
+    ])
+    router.stop()
+  })
+})
+
+describe("malformed percent-encoding", () => {
+  it("treats a param that doesn't decode as no match", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-decode-home" },
+        { path: "/items/:id", tag: "app-decode-item" },
+        { path: "/files/:path*", tag: "app-decode-files" },
+      ] as const),
+      notFound: { tag: "app-decode-missing" },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    expect(router.match("/items/%E0%A4%A")).toBeNull()
+    expect(router.match("/files/a/%E0%A4%A")).toBeNull()
+    expect(router.match("/items/%E0%A4%A4")?.params).toEqual({ id: "\u0924" })
+    await expect(router.prefetch("/items/%E0%A4%A")).resolves.toBeUndefined()
+
+    const match = await router.navigate("/items/%E0%A4%A")
+    expect(match?.route.tag).toBe("app-decode-missing")
+    expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-decode-missing")
+  })
+
+  it("fails renderApp like any unmatched URL instead of with a URIError", async () => {
+    class Cache {
+      dehydrate() {
+        return []
+      }
+      hydrate() {}
+    }
+    await expect(
+      renderApp({
+        request: new Request("https://app.test/items/%E0%A4%A"),
+        Cache,
+        routes: () => [{ path: "/items/:id", tag: "app-decode-item" }],
+        render: () => "",
+        expiresAt: Date.now() + 1000,
+      }),
+    ).rejects.toThrow("App rendering requires one matching flat route.")
+  })
+})
+
+describe("href() with optional and wildcard params", () => {
+  function setupHrefRouter(basePath?: string) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return createRouter({
+      outlet,
+      ...(basePath ? { basePath } : {}),
+      routes: defineRoutes([
+        { path: "/docs/:slug?", tag: "app-href-docs" },
+        { path: "/files/:path*", tag: "app-href-files" },
+        { path: "/items/:id", tag: "app-href-item" },
+      ] as const),
+    })
+  }
+
+  it("drops the modifiers and lets optional params be left out", () => {
+    const router = setupHrefRouter()
+
+    expect(router.href("/docs/:slug?", { slug: "intro" })).toBe("/docs/intro")
+    expect(router.href("/docs/:slug?", { slug: "intro" }, { search: { a: 1 } })).toBe(
+      "/docs/intro?a=1",
+    )
+    expect(router.href("/docs/:slug?")).toBe("/docs")
+    expect(router.href("/docs/:slug?", {}, { search: { a: 1 } })).toBe("/docs?a=1")
+    expect(router.href("/docs/:slug?", { slug: "" })).toBe("/docs")
+    expect(router.href("/docs/:slug?", { slug: "a b/c" })).toBe("/docs/a%20b%2Fc")
+    expect(router.href("/files/:path*", { path: "a/b c" })).toBe("/files/a/b%20c")
+    expect(router.href("/files/:path*", {})).toBe("/files")
+    // A required param is still required.
+    expect(() => router.href("/items/:id", {} as { id: string })).toThrow(
+      'Missing route param "id"',
+    )
+  })
+
+  it("builds hrefs that match their own route", () => {
+    const router = setupHrefRouter()
+
+    expect(router.match(router.href("/docs/:slug?"))?.route.path).toBe("/docs/:slug?")
+    expect(router.match(router.href("/docs/:slug?", { slug: "intro" }))?.params).toEqual({
+      slug: "intro",
+    })
+    expect(router.match(router.href("/files/:path*", { path: "a/b" }))?.params).toEqual({
+      path: "a/b",
+    })
+  })
+})
+
+describe("basePath", () => {
+  function setupBaseRouter() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/app/")
+    const router = createRouter({
+      outlet,
+      basePath: "/app",
+      routes: defineRoutes([
+        { path: "/", tag: "app-base-home" },
+        { path: "/items/:id", tag: "app-base-item" },
+      ] as const),
+      notFound: { tag: "app-base-missing" },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { outlet, platform, router }
+  }
+
+  it("accepts both app paths and the hrefs href() returns", async () => {
+    const { outlet, platform, router } = setupBaseRouter()
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    const href = router.href("/items/:id", { id: 7 }, { search: { tab: "a" } })
+    expect(href).toBe("/app/items/7?tab=a")
+    expect(router.match(href)?.params).toEqual({ id: "7" })
+    expect(router.match("/items/7")?.params).toEqual({ id: "7" })
+    expect(router.match("/app")?.route.path).toBe("/")
+
+    await router.navigate(href)
+    expect(platform.location.href).toBe("https://naos.test/app/items/7?tab=a")
+    expect(outlet.firstElementChild?.tagName.toLowerCase()).toBe("app-base-item")
+
+    await router.navigate("/items/8")
+    expect(platform.location.href).toBe("https://naos.test/app/items/8")
+    expect(platform.entries().paths).toEqual(["/app/", "/app/items/7", "/app/items/8"])
+    router.stop()
+  })
+})
+
+describe("links that go nowhere new", () => {
+  function setupLinkRouter(links: string) {
+    document.body.innerHTML = `<nav>${links}</nav><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    // Anchors resolve against the document URL, so history starts there.
+    const platform = setupPlatform(new URL("/", window.location.href).href)
+    const loader = vi.fn(() => ({}))
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-link-home", loader },
+        { path: "/other", tag: "app-link-other" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    return { loader, outlet, platform, router }
+  }
+
+  function click(element: Element | null): MouseEvent {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true })
+    element?.dispatchEvent(event)
+    return event
+  }
+
+  it("leaves anchors without an href alone", async () => {
+    const { loader, platform, router } = setupLinkRouter(`<a class="menu-toggle">Menu</a>`)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+    const starts = vi.fn()
+    router.addEventListener("naos:navigationstart", starts)
+
+    for (let index = 0; index < 3; index += 1) {
+      expect(click(document.querySelector(".menu-toggle")).defaultPrevented).toBe(false)
+    }
+    await waitForRouterWork()
+
+    expect(starts).not.toHaveBeenCalled()
+    expect(loader).toHaveBeenCalledTimes(1)
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+    router.stop()
+  })
+
+  it("replaces the entry for a link or navigation to the current URL", async () => {
+    const { platform, router } = setupLinkRouter(`<a href="/" data-home>Home</a>`)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    for (let index = 0; index < 3; index += 1) {
+      const commit = new Promise((resolve) =>
+        router.addEventListener("naos:navigationcommit", resolve, { once: true }),
+      )
+      expect(click(document.querySelector("[data-home]")).defaultPrevented).toBe(true)
+      await commit
+    }
+    await router.navigate("/")
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+
+    await router.navigate("/other")
+    await router.navigate("/other")
+    expect(platform.entries()).toEqual({ index: 1, paths: ["/", "/other"] })
+    router.stop()
+  })
+
+  it("leaves a link whose href doesn't parse to the browser", async () => {
+    const { platform, router } = setupLinkRouter(`<a href="http://[" data-bad>Bad</a>`)
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+
+    expect(click(document.querySelector("[data-bad]")).defaultPrevented).toBe(false)
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+    router.stop()
   })
 })
