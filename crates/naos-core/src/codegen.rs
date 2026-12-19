@@ -2902,21 +2902,25 @@ impl<'a> CodeGenerator<'a> {
             // Persisted keys resolve to indices once per items array and after each
             // persist()/unpersist(), which clear the cached array. Scroll flushes reuse them
             // (#386). Non-array iterables get a fresh array per flush and rescan as before.
-            // A key that reads props or state can change with the same array, so it rescans
-            // on every update.
-            let key_reads_reactive_state = match &renderer.kind {
+            // Only a key built from the row's own item and index can be cached per array. Any
+            // other free name (props, `host()`, imports, globals, helpers) may change while the
+            // array keeps its reference, so those keys rescan on every update.
+            let key_is_row_local = match &renderer.kind {
                 TemplateListKind::ItemKeyed {
                     key: TemplateListKey::Expression(key),
-                } => !matches!(
-                    self.dependencies_for_expression(key),
-                    ReactiveDependencies::Known(ref sources) if sources.is_empty()
-                ),
-                _ => false,
+                } => identifier_uses(key).is_some_and(|uses| {
+                    uses.iter().all(|identifier| {
+                        !identifier.is_call
+                            && (identifier.name == renderer.item_name
+                                || identifier.name == renderer.index_name)
+                    })
+                }),
+                _ => true,
             };
-            let rescan_condition = if key_reads_reactive_state {
-                "true".to_owned()
-            } else {
+            let rescan_condition = if key_is_row_local {
                 format!("this.#{field}PersistedSource !== {items_variable}")
+            } else {
+                "true".to_owned()
             };
             virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
             virtual_update_lines.push(format!("    if ({rescan_condition}) {{"));
