@@ -231,6 +231,10 @@ jobs:
       - name: Install Playwright browser
         run: pnpm --filter @naos-ui/example-counter exec playwright install --with-deps ${{ matrix.browser }}
 
+      - name: Run virtual list browser tests
+        if: matrix.browser == 'chromium'
+        run: pnpm --filter @naos-ui/virtual test:browser
+
       - name: Test the production playground
         if: matrix.browser == 'chromium'
         run: pnpm build:playground && pnpm --filter @naos-ui/playground-site test:browser

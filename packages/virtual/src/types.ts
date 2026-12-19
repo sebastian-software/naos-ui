@@ -91,8 +91,6 @@ export type NaosVirtualScrollToOptions = {
 /** Options for the container drivers. */
 export type NaosVirtualDriverOptions = {
   layout: NaosVirtualLayout
-  /** Scroll axis. Defaults to `"vertical"`. */
-  axis?: NaosVirtualAxis
   /** Scroller resolution mode or explicit scrollport element. Defaults to `"parent"`. */
   scroller?: NaosVirtualScrollerTarget
   /** Trailing overscan buffer in items. Defaults to `5`. */
@@ -107,6 +105,11 @@ export type NaosVirtualDriverOptions = {
 
 /** Options for `scaledContainerDriver()`. */
 export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
+  /**
+   * Scroll axis. Defaults to `"vertical"`. `containerDriver()` and `windowDriver()`
+   * are vertical only; use `horizontalContainerDriver()` for inline-axis lists.
+   */
+  axis?: NaosVirtualAxis
   /** Maximum DOM scroll size in pixels before coordinate scaling engages. Defaults to `10_000_000`. */
   maxScrollSize?: number
 }

@@ -1180,6 +1180,8 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Count = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
+            writeln!(code, "  #{field}PersistedSource;").map_err(format_error)?;
+            writeln!(code, "  #{field}PersistedAt = [];").map_err(format_error)?;
             writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
@@ -1327,7 +1329,7 @@ impl<'a> CodeGenerator<'a> {
             let field = &first_virtual.field;
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], \"#vlist:{field}\"); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
             )
             .map_err(format_error)?;
         }
@@ -2897,22 +2899,48 @@ impl<'a> CodeGenerator<'a> {
             ));
             virtual_update_lines.push("  }".to_owned());
 
+            // Persisted keys resolve to indices once per items array and after each
+            // persist()/unpersist(), which clear the cached array. Scroll flushes reuse them
+            // (#386). Non-array iterables get a fresh array per flush and rescan as before.
+            // Only a key built from the row's own item and index can be cached per array. Any
+            // other name, `this`, or call may read state that changes while the array keeps
+            // its reference, so those keys rescan on every update.
+            let key_is_row_local = match &renderer.kind {
+                TemplateListKind::ItemKeyed {
+                    key: TemplateListKey::Expression(key),
+                } => is_row_local_key(key, &renderer.item_name, &renderer.index_name),
+                _ => true,
+            };
+            let rescan_condition = if key_is_row_local {
+                format!("this.#{field}PersistedSource !== {items_variable}")
+            } else {
+                "true".to_owned()
+            };
             virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
+            virtual_update_lines.push(format!("    if ({rescan_condition}) {{"));
             virtual_update_lines.push(format!(
-                "    for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
+                "      this.#{field}PersistedSource = {items_variable};"
+            ));
+            virtual_update_lines.push(format!("      this.#{field}PersistedAt = [];"));
+            virtual_update_lines.push(format!(
+                "      for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
             ));
             virtual_update_lines.push(format!(
-                "      const {} = {items_variable}[{loop_index_variable}];",
+                "        const {} = {items_variable}[{loop_index_variable}];",
                 renderer.item_name
             ));
             virtual_update_lines.push(format!(
-                "      const {} = {loop_index_variable};",
+                "        const {} = {loop_index_variable};",
                 renderer.index_name
             ));
             virtual_update_lines.push(format!(
-                "      if (this.#{field}Persisted.has({key_expr_for_lookup})) ({persisted_indices_variable} ??= []).push({loop_index_variable});"
+                "        if (this.#{field}Persisted.has({key_expr_for_lookup})) this.#{field}PersistedAt.push({loop_index_variable});"
             ));
+            virtual_update_lines.push("      }".to_owned());
             virtual_update_lines.push("    }".to_owned());
+            virtual_update_lines.push(format!(
+                "    {persisted_indices_variable} = {persisted_indices_variable} ? [...{persisted_indices_variable}, ...this.#{field}PersistedAt] : this.#{field}PersistedAt;"
+            ));
             virtual_update_lines.push("  }".to_owned());
 
             virtual_update_lines.push(format!(
@@ -4854,6 +4882,91 @@ fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     }
     visitor.visit_program(&parsed.program);
     Some(visitor.identifiers)
+}
+
+/// Whether a list key expression reads only the row's item and index: property
+/// access, literals and operators over those two names. Calls (including methods on
+/// the item), `new`, tagged templates, `this`, `super`, `import.meta`, functions and
+/// assignments make it non-local, as does any other free name.
+fn is_row_local_key(source: &str, item_name: &str, index_name: &str) -> bool {
+    let allocator = Allocator::default();
+    let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression()
+    else {
+        return false;
+    };
+    if !source[expression.span().end as usize..].trim().is_empty() {
+        return false;
+    }
+    let mut visitor = RowLocalKeyVisitor {
+        item_name,
+        index_name,
+        local: true,
+    };
+    visitor.visit_expression(&expression);
+    visitor.local
+}
+
+struct RowLocalKeyVisitor<'n> {
+    item_name: &'n str,
+    index_name: &'n str,
+    local: bool,
+}
+
+impl<'a> Visit<'a> for RowLocalKeyVisitor<'_> {
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let name = identifier.name.as_str();
+        if name != self.item_name && name != self.index_name {
+            self.local = false;
+        }
+    }
+    fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_new_expression(&mut self, _: &oxc_ast::ast::NewExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_tagged_template_expression(&mut self, _: &oxc_ast::ast::TaggedTemplateExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
+        self.local = false;
+    }
+    fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
+        self.local = false;
+    }
+    fn visit_meta_property(&mut self, _: &oxc_ast::ast::MetaProperty<'a>) {
+        self.local = false;
+    }
+    fn visit_import_expression(&mut self, _: &oxc_ast::ast::ImportExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
+        self.local = false;
+    }
+    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {
+        self.local = false;
+    }
+    fn visit_assignment_expression(&mut self, _: &oxc_ast::ast::AssignmentExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_update_expression(&mut self, _: &oxc_ast::ast::UpdateExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_await_expression(&mut self, _: &oxc_ast::ast::AwaitExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
+        self.local = false;
+    }
+    fn visit_jsx_element(&mut self, _: &oxc_ast::ast::JSXElement<'a>) {
+        self.local = false;
+    }
+    fn visit_jsx_fragment(&mut self, _: &oxc_ast::ast::JSXFragment<'a>) {
+        self.local = false;
+    }
 }
 
 #[derive(Default)]

@@ -4328,8 +4328,85 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
         assert!(js.contains("__naosVirtualResolveFocusedChild"));
         assert!(js.contains("__naosVirtualWatchPinnedFocusOut"));
         assert!(js.contains("__naosRegisterKeyedBinding"));
+        // Persisted keys resolve once per items array, not on every scroll flush (#386).
+        assert!(js.contains("if (this.#node1PersistedSource !== "));
+        assert!(
+            js.contains("this.#node1Persisted.add(key); this.#node1PersistedSource = undefined;")
+        );
+        assert!(js.contains(
+            "if (this.#node1Persisted.delete(key)) { this.#node1PersistedSource = undefined;"
+        ));
         // Components with virtual lists have connection-scoped observers and must not skip reconnect.
         assert!(!js.contains("connectedMoveCallback() {}"));
+    }
+
+    #[test]
+    fn transform_component_module_should_cache_persisted_keys_only_for_row_local_keys() {
+        let compile = |key: &str| {
+            let source = format!(
+                r#"
+import {{ For, host }} from "@naos-ui/core"
+import * as keys from "./keys.ts"
+import {{ store }} from "./store.ts"
+
+export function GroupedList({{
+  group = "a",
+  items = [],
+}}: {{ group?: string; items?: Array<{{ id: string }}> }} = {{}}) {{
+  void keys
+  void store
+  return (
+    <ul>
+      <For each={{items}} virtual={{{{ size: 32, scroller: "self" }}}}>
+        {{(item, i) => <li key={{{key}}}>{{group}}{{item.id}}</li>}}
+      </For>
+    </ul>
+  )
+}}
+"#
+            );
+            transform_component_module_with_package(&source, "grouped-list.wc.tsx", &test_package())
+                .unwrap_or_else(|error| panic!("key {key} should transform: {error:?}"))
+                .code
+        };
+        let rescans_every_update = |js: &str| {
+            let scan = js
+                .find("if (this.#node1Persisted.size > 0) {")
+                .expect("persisted scan");
+            js[scan..]
+                .trim_start_matches("if (this.#node1Persisted.size > 0) {")
+                .trim_start()
+                .starts_with("if (true) {")
+        };
+
+        // Keys built from the row's item and index are cached per items array (#386).
+        for key in [
+            "item.id",
+            "`${item.id}-${i}`",
+            "item?.meta[\"key\"] ?? i",
+            "item.ids[i]",
+        ] {
+            let js = compile(key);
+            assert!(!rescans_every_update(&js), "{key} should be cached");
+            assert!(js.contains("this.#node1PersistedSource !== "), "{key}");
+        }
+        // Anything else can change while the array keeps its reference.
+        for key in [
+            "`${group}-${item.id}`",
+            "`${host().props.group}-${item.id}`",
+            "keys.forItem(item)",
+            "`${store.group}-${item.id}`",
+            "String(item.id)",
+            "item.getKey()",
+            "item?.getKey?.()",
+            "`${this.dataset.group}-${item.id}`",
+            "this.id",
+            "item.tag`${i}`",
+        ] {
+            let js = compile(key);
+            assert!(rescans_every_update(&js), "{key} should rescan");
+            assert!(!js.contains("this.#node1PersistedSource !== "), "{key}");
+        }
     }
 
     #[test]

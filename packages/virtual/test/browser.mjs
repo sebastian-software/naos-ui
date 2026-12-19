@@ -1,18 +1,18 @@
+// Real-browser checks for `<For virtual>` and the `@naos-ui/virtual` drivers (Chromium).
+// Run with `pnpm --filter @naos-ui/virtual test:browser` after `pnpm build:native && pnpm build`:
+// it compiles components with the built compiler and bundles them against the built runtime.
 import assert from "node:assert/strict"
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, tmpdir } from "node:os"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { chromium } from "@playwright/test"
 import { build } from "tsdown"
 
-const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 const { transformComponent } = await import(
   pathToFileURL(join(rootDir, "packages/compiler/dist/index.mjs")).href
 )
-const playwrightMod = await import(
-  pathToFileURL(join(rootDir, "examples/tasks/node_modules/@playwright/test/index.js")).href
-)
-const chromium = playwrightMod.chromium ?? playwrightMod.default.chromium
 
 const LIST_SOURCE = `
 import { For, computed, state } from "@naos-ui/core"
@@ -332,28 +332,7 @@ try {
   })
   const bundleCode = readFileSync(join(outDir, "app.js"), "utf8")
 
-  function findChromiumExecutable() {
-    if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE)
-      return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
-    const defaultPath = chromium.executablePath()
-    if (existsSync(defaultPath)) return undefined
-    const cacheDir = join(homedir(), "Library/Caches/ms-playwright")
-    if (!existsSync(cacheDir)) return undefined
-    const shells = readdirSync(cacheDir)
-      .filter((name) => name.startsWith("chromium_headless_shell-"))
-      .sort()
-      .reverse()
-    for (const dir of shells) {
-      for (const arch of ["chrome-headless-shell-mac-arm64", "chrome-headless-shell-mac-x64"]) {
-        const candidate = join(cacheDir, dir, arch, "chrome-headless-shell")
-        if (existsSync(candidate)) return candidate
-      }
-    }
-    return undefined
-  }
-
-  const executablePath = findChromiumExecutable()
-  const browser = await chromium.launch(executablePath ? { executablePath } : {})
+  const browser = await chromium.launch()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     const pageErrors = []
@@ -961,33 +940,42 @@ try {
         scroller.remove()
       }
 
-      // #371: RTL horizontal scroller (scrollLeft runs from 0 to negative values).
-      for (const kind of ["fixed", "measured"]) {
-        const list = document.createElement("div")
-        list.dir = "rtl"
-        list.style.cssText = "width:400px;overflow-x:auto;display:flex"
-        document.body.append(list)
-        const layout = kind === "fixed" ? V.fixedLayout(100) : V.measuredLayout(100)
-        layout.setLength(200)
-        const { driver } = mount({
-          create: V.horizontalContainerDriver,
-          layout,
-          list,
-          horizontal: true,
-          rowSize: () => 100,
-          options: { scroller: "self", overscan: 2 },
-        })
-        await waitFrames(2)
-        const right = list.getBoundingClientRect().right
-        list.scrollLeft = -5000
-        await settle()
-        result[`rtl_${kind}_col50`] = right - rowEdge(list, 50, "right")
-        driver.scrollToIndex(120, { align: "start" })
-        await settle()
-        result[`rtl_${kind}_scrollLeft`] = list.scrollLeft
-        result[`rtl_${kind}_col120`] = right - rowEdge(list, 120, "right")
-        driver.destroy()
-        list.remove()
+      // #371: horizontal scrollers in LTR and RTL (where scrollLeft runs from 0 to negative values).
+      for (const dir of ["ltr", "rtl"]) {
+        for (const kind of ["fixed", "measured"]) {
+          const list = document.createElement("div")
+          list.dir = dir
+          list.style.cssText = "width:400px;overflow-x:auto;display:flex"
+          document.body.append(list)
+          const layout = kind === "fixed" ? V.fixedLayout(100) : V.measuredLayout(100)
+          layout.setLength(200)
+          const { driver } = mount({
+            create: V.horizontalContainerDriver,
+            layout,
+            list,
+            horizontal: true,
+            rowSize: () => 100,
+            options: { scroller: "self", overscan: 2 },
+          })
+          await waitFrames(2)
+          const rect = list.getBoundingClientRect()
+          // Distance of a column's start edge from the scroller's start edge.
+          // A column that isn't rendered yields null, so the check can't pass by accident.
+          const startGap = (i) => {
+            const edge = rowEdge(list, i, dir === "rtl" ? "right" : "left")
+            if (edge === null) return null
+            return dir === "rtl" ? rect.right - edge : edge - rect.left
+          }
+          list.scrollLeft = dir === "rtl" ? -5000 : 5000
+          await settle()
+          result[`${dir}_${kind}_col50`] = startGap(50)
+          driver.scrollToIndex(120, { align: "start" })
+          await settle()
+          result[`${dir}_${kind}_scrollLeft`] = list.scrollLeft
+          result[`${dir}_${kind}_col120`] = startGap(120)
+          driver.destroy()
+          list.remove()
+        }
       }
 
       // #373: measured column widths with the horizontal driver.
@@ -1112,9 +1100,16 @@ try {
     for (const kind of ["fixed", "measured"]) {
       assert.equal(p2[`header_${kind}_first`], "27", `#369 (${kind}): row 27 tops the viewport`)
       assert.ok(p2[`header_${kind}_count`] >= 11, `#369 (${kind}): rows fill the viewport`)
-      assert.equal(p2[`rtl_${kind}_col50`], 0, `#371 (${kind}): column 50 at the RTL start edge`)
-      assert.equal(p2[`rtl_${kind}_scrollLeft`], -12_000, `#371 (${kind}): RTL scrollToIndex`)
-      assert.equal(p2[`rtl_${kind}_col120`], 0, `#371 (${kind}): column 120 at the start edge`)
+      for (const dir of ["ltr", "rtl"]) {
+        const label = `#371 (${dir}, ${kind})`
+        assert.equal(p2[`${dir}_${kind}_col50`], 0, `${label}: column 50 at the start edge`)
+        assert.equal(
+          p2[`${dir}_${kind}_scrollLeft`],
+          dir === "rtl" ? -12_000 : 12_000,
+          `${label}: scrollToIndex`,
+        )
+        assert.equal(p2[`${dir}_${kind}_col120`], 0, `${label}: column 120 at the start edge`)
+      }
     }
     assert.equal(p2.columnSize, 180, "#373: horizontal measuredLayout records widths")
     assert.deepEqual(p2.scaledJumpMisses, [], "#377: scaled scrollToIndex lands exactly")
@@ -1131,6 +1126,309 @@ try {
       "#377: an auto scrollToIndex under CSS scroll-behavior: smooth lands exactly",
     )
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
+
+    // Browser gaps from #382 and the persisted-key rescan from #386, on a fresh page.
+    const page4 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page4Errors = []
+    page4.on("pageerror", (err) => page4Errors.push(String(err)))
+    await page4.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page4.addScriptTag({ type: "module", content: bundleCode })
+    const gaps = await page4.evaluate(
+      async ({ measuredTag, docTag }) => {
+        const waitFrames = async (n = 3) => {
+          for (let i = 0; i < n; i += 1) {
+            await new Promise((r) => requestAnimationFrame(r))
+          }
+        }
+        const settle = async () => {
+          await waitFrames(4)
+          await new Promise((r) => setTimeout(r, 200))
+          await waitFrames(2)
+        }
+        const mountedRows = (root) => [...root.querySelectorAll("li:not([aria-hidden])")]
+        const result = {}
+
+        // #386: a persisted key must not make every scroll flush read every item's key.
+        {
+          let keyReads = 0
+          const makeItems = (order) =>
+            order.map((n) => ({
+              get id() {
+                keyReads += 1
+                return n
+              },
+            }))
+          const ids = Array.from({ length: 200_000 }, (_, i) => i)
+          const feed = document.createElement(docTag)
+          feed.items = makeItems(ids)
+          document.body.append(feed)
+          await waitFrames(4)
+          const ul = feed.shadowRoot.querySelector("ul")
+          const handle = feed[Symbol.for("naos.virtual")]
+          handle.persist(5)
+          await waitFrames(4)
+          keyReads = 0
+          for (let step = 1; step <= 5; step += 1) {
+            window.scrollTo(0, step * 20_000 * 36)
+            await waitFrames(3)
+          }
+          result.persistKeyReads = keyReads
+          result.persistedKept = Boolean(ul.querySelector('li[data-id="5"]'))
+          // A new items array moves key 5 to a new index; the cache must follow it.
+          feed.items = makeItems(ids.toReversed())
+          await waitFrames(4)
+          window.scrollTo(0, 50_000 * 36)
+          await waitFrames(4)
+          const moved = ul.querySelector('li[data-id="5"]')
+          result.persistedMovedPos = moved?.getAttribute("aria-posinset") ?? null
+          handle.unpersist(5)
+          await waitFrames(4)
+          result.unpersistedGone = ul.querySelector('li[data-id="5"]') === null
+          feed.remove()
+          window.scrollTo(0, 0)
+        }
+
+        // #382: `scroller: "parent"` in a document-scrolled page with content growing above.
+        {
+          const header = document.createElement("div")
+          header.style.height = "100px"
+          const feed = document.createElement(docTag)
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          document.body.append(header, feed)
+          await waitFrames(4)
+          header.style.height = "3000px"
+          await waitFrames(2)
+          window.scrollTo(0, 3000 + 1000 * 36)
+          await settle()
+          const ul = feed.shadowRoot.querySelector("ul")
+          const row = ul.querySelector('li[data-id="1000"]')
+          result.docGrowRowTop = row ? Math.round(row.getBoundingClientRect().top) : null
+          result.docGrowFilled = mountedRows(ul).some(
+            (li) => li.getBoundingClientRect().top >= window.innerHeight - 36,
+          )
+          feed.remove()
+          header.remove()
+          window.scrollTo(0, 0)
+        }
+
+        const mixedRows = (length) =>
+          Array.from({ length }, (_, i) => ({
+            id: i,
+            height: i % 3 === 0 ? 28 : i % 3 === 1 ? 56 : 96,
+            label: `Row ${i}`,
+          }))
+        const mountMeasured = async (items) => {
+          const el = document.createElement(measuredTag)
+          el.items = items
+          document.body.append(el)
+          await waitFrames(4)
+          return { el, ul: el.shadowRoot.querySelector("ul") }
+        }
+        // Top of the row under `y` (viewport coordinates) and its id.
+        const probeAt = (ul, y) => {
+          const row = mountedRows(ul).find((li) => {
+            const rect = li.getBoundingClientRect()
+            return rect.top <= y && rect.bottom > y
+          })
+          return row ? { id: row.dataset.id, top: row.getBoundingClientRect().top } : null
+        }
+        const rowTop = (ul, id) =>
+          ul.querySelector(`li[data-id="${id}"]`)?.getBoundingClientRect().top
+
+        // #382: jump deep into unmeasured rows, then scroll up through them. Rows measured on
+        // the way up differ from the estimate; the correction must keep each step 1:1.
+        {
+          const { el, ul } = await mountMeasured(mixedRows(5000))
+          ul.scrollTop = 60_000
+          await settle()
+          const top = ul.getBoundingClientRect().top
+          const steps = []
+          for (let i = 0; i < 6; i += 1) {
+            const probe = probeAt(ul, top + 300)
+            ul.scrollBy({ top: -150, behavior: "instant" })
+            await settle()
+            const after = rowTop(ul, probe.id)
+            steps.push(after === undefined ? null : Math.round(after - probe.top))
+          }
+          result.measuredUpSteps = steps
+          el.remove()
+        }
+
+        // #382: filter measured rows while scrolled; rows stay contiguous and fill the viewport.
+        {
+          const items = mixedRows(2000)
+          const { el, ul } = await mountMeasured(items)
+          ul.scrollTop = 8000
+          await settle()
+          el.items = items.filter((it) => it.id % 2 === 0)
+          await settle()
+          const rows = mountedRows(ul)
+          result.filterAllEven = rows.every((li) => Number(li.dataset.id) % 2 === 0)
+          let gaps = 0
+          for (let i = 1; i < rows.length; i += 1) {
+            const prev = rows[i - 1].getBoundingClientRect().bottom
+            if (Math.abs(rows[i].getBoundingClientRect().top - prev) > 0.5) gaps += 1
+          }
+          result.filterGaps = gaps
+          const view = ul.getBoundingClientRect()
+          result.filterFilled =
+            rows[0].getBoundingClientRect().top <= view.top &&
+            rows[rows.length - 1].getBoundingClientRect().bottom >= view.bottom
+          el.remove()
+        }
+
+        // #382: a scaled list of 1,000,000 rows (36M px), stepped with the keyboard below.
+        {
+          const V = globalThis.__naosVirtual
+          const list = document.createElement("div")
+          list.tabIndex = 0
+          list.style.cssText = "height:400px;overflow-y:auto;outline:none"
+          document.body.append(list)
+          const layout = V.fixedLayout(36)
+          layout.setLength(1_000_000)
+          let driver
+          const render = () => {
+            const nodes = []
+            for (const seg of driver.segments()) {
+              if (seg.kind === "spacer") {
+                nodes.push(V.syncSpacer(list, undefined, seg.size))
+                continue
+              }
+              for (let i = seg.start; i < seg.end; i += 1) {
+                const row = document.createElement("div")
+                row.dataset.i = String(i)
+                row.style.cssText = "height:36px;box-sizing:border-box"
+                nodes.push(row)
+              }
+            }
+            list.replaceChildren(...nodes)
+          }
+          driver = V.scaledContainerDriver(list, { layout, onRange: render, scroller: "self" })
+          driver.setLength(1_000_000)
+          render()
+          driver.scrollToIndex(500_000, { align: "start" })
+          await settle()
+          globalThis.__scaled = { list, driver }
+          result.scaledRatio = (1_000_000 * 36) / list.scrollHeight
+          const first = list.querySelector('[data-i="500000"]')
+          result.scaledJumpMiss = first
+            ? Math.round(first.getBoundingClientRect().top - list.getBoundingClientRect().top)
+            : null
+          list.focus()
+        }
+        return result
+      },
+      { measuredTag: compiledMeasured.tagName, docTag: compiledDoc.tagName },
+    )
+
+    // Keyboard steps on the scaled list must move the rows by the browser's own key step
+    // (measured on a plain scroller of the same size), not by the ~3.6x DOM ratio. The DOM
+    // position itself moves back onto the mapping at scrollend, so it is not compared.
+    // Every scroll on the target stamps `__lastScroll`. After a key press, wait until the
+    // target has been quiet for 250 ms, which also drains the scaled driver's own
+    // re-anchoring scroll at scrollend.
+    // Fails the run if the press never scrolled or the scroller never went quiet.
+    const pressAndSettle = async (key) => {
+      const armedAt = await page4.evaluate(() => performance.now())
+      await page4.keyboard.press(key)
+      const settled = await page4.evaluate(async (armed) => {
+        const start = performance.now()
+        while (performance.now() - start < 3000) {
+          await new Promise((r) => requestAnimationFrame(r))
+          const last = globalThis.__lastScroll
+          if (last > armed && performance.now() - last > 250) return true
+        }
+        return false
+      }, armedAt)
+      assert.ok(settled, `${key} must scroll and then settle within 3 s`)
+    }
+    const trackScrolls = () =>
+      page4.evaluate(() => {
+        globalThis.__lastScroll = 0
+        globalThis.__keyTarget.addEventListener("scroll", () => {
+          globalThis.__lastScroll = performance.now()
+        })
+      })
+    const keys = ["ArrowDown", "ArrowDown", "PageDown", "ArrowUp", "PageUp"]
+    await page4.evaluate(async () => {
+      const plain = document.createElement("div")
+      plain.tabIndex = 0
+      plain.style.cssText = "height:400px;overflow-y:auto;outline:none"
+      plain.innerHTML = '<div style="height:2000000px"></div>'
+      document.body.prepend(plain)
+      plain.scrollTop = 1_000_000
+      plain.focus()
+      globalThis.__keyTarget = plain
+      // Let the scrollend of the setup scroll pass before the first key press.
+      await new Promise((r) => setTimeout(r, 300))
+    })
+    await trackScrolls()
+    const nativeSteps = []
+    for (const key of keys) {
+      const before = await page4.evaluate(() => globalThis.__keyTarget.scrollTop)
+      await pressAndSettle(key)
+      nativeSteps.push(
+        Math.round((await page4.evaluate(() => globalThis.__keyTarget.scrollTop)) - before),
+      )
+    }
+    await page4.evaluate(() => {
+      globalThis.__keyTarget.remove()
+      globalThis.__keyTarget = globalThis.__scaled.list
+      globalThis.__scaled.list.focus()
+    })
+    await trackScrolls()
+    const keySteps = []
+    for (const key of keys) {
+      const before = await page4.evaluate(() => {
+        const list = globalThis.__keyTarget
+        const top = list.getBoundingClientRect().top
+        const row = [...list.querySelectorAll("[data-i]")].find(
+          (el) => el.getBoundingClientRect().bottom > top + 200,
+        )
+        return { id: row.dataset.i, top: row.getBoundingClientRect().top }
+      })
+      await pressAndSettle(key)
+      const after = await page4.evaluate(
+        (id) =>
+          globalThis.__keyTarget.querySelector(`[data-i="${id}"]`)?.getBoundingClientRect().top ??
+          null,
+        before.id,
+      )
+      keySteps.push(after === null ? null : Math.round(before.top - after))
+    }
+    await page4.evaluate(() => globalThis.__scaled.driver.destroy())
+    await page4.close()
+
+    assert.deepEqual(page4Errors, [], `unexpected page errors: ${page4Errors.join("; ")}`)
+    assert.ok(
+      gaps.persistKeyReads < 20_000,
+      `#386: five scroll flushes with a persisted key read ${gaps.persistKeyReads} keys`,
+    )
+    assert.equal(gaps.persistedKept, true, "#386: the persisted row stays mounted")
+    assert.equal(
+      gaps.persistedMovedPos,
+      String(200_000 - 5),
+      "#386: a new items array moves the persisted row to its new index",
+    )
+    assert.equal(gaps.unpersistedGone, true, "#386: unpersist() releases the row")
+    assert.equal(gaps.docGrowRowTop, 0, "#382: document-scrolled list follows a grown header")
+    assert.equal(gaps.docGrowFilled, true, "#382: document-scrolled list fills the viewport")
+    assert.deepEqual(
+      gaps.measuredUpSteps,
+      [150, 150, 150, 150, 150, 150],
+      "#382: scrolling up through unmeasured rows moves 1:1",
+    )
+    assert.equal(gaps.filterAllEven, true, "#382: filtered measured list shows kept rows only")
+    assert.equal(gaps.filterGaps, 0, "#382: filtered measured rows stay contiguous")
+    assert.equal(gaps.filterFilled, true, "#382: filtered measured rows fill the viewport")
+    assert.ok(gaps.scaledRatio > 3, `#382: 1M rows must be scaled (ratio ${gaps.scaledRatio})`)
+    assert.equal(gaps.scaledJumpMiss, 0, "#382: scaled scrollToIndex(500000) lands exactly")
+    assert.ok(
+      nativeSteps.every((step) => step !== 0),
+      `#382: keys must scroll a plain scroller (${nativeSteps})`,
+    )
+    assert.deepEqual(keySteps, nativeSteps, "#382: keyboard steps move scaled rows 1:1")
+    console.log("BROWSER GAP CHECKS PASSED:", { ...gaps, nativeSteps, keySteps })
   } finally {
     await browser.close()
   }
