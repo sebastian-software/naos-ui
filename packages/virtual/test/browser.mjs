@@ -1327,17 +1327,20 @@ try {
     // Every scroll on the target stamps `__lastScroll`. After a key press, wait until the
     // target has been quiet for 250 ms, which also drains the scaled driver's own
     // re-anchoring scroll at scrollend.
+    // Fails the run if the press never scrolled or the scroller never went quiet.
     const pressAndSettle = async (key) => {
       const armedAt = await page4.evaluate(() => performance.now())
       await page4.keyboard.press(key)
-      await page4.evaluate(async (armed) => {
+      const settled = await page4.evaluate(async (armed) => {
         const start = performance.now()
         while (performance.now() - start < 3000) {
           await new Promise((r) => requestAnimationFrame(r))
           const last = globalThis.__lastScroll
-          if (last > armed && performance.now() - last > 250) break
+          if (last > armed && performance.now() - last > 250) return true
         }
+        return false
       }, armedAt)
+      assert.ok(settled, `${key} must scroll and then settle within 3 s`)
     }
     const trackScrolls = () =>
       page4.evaluate(() => {
