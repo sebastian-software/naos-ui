@@ -38,27 +38,37 @@ export type HydrationMarkers = Map<string, Element> & {
  * Collects every `data-naos-node` and `data-naos-text` marker below `root`
  * with one `querySelectorAll` per scope. The first marker in document order
  * wins, and markers in a native template's inert content come after the tree
- * that holds the template, as with {@link findHydrationMarker}.
+ * that holds the template, depth first, as with {@link findHydrationMarker}.
  */
 export function hydrationMarkers(root: ParentNode): HydrationMarkers {
   const markers: HydrationMarkers = new Map()
   markers.root = root
-  const scopes = [root]
-  // The loop also visits the template contents pushed while it runs.
-  for (const scope of scopes) {
+  const scopes: ParentNode[] = [root]
+  for (let scope; (scope = scopes.pop());) {
+    const templates: ParentNode[] = []
     for (const element of scope.querySelectorAll("[data-naos-node],[data-naos-text],template")) {
       const name = element.getAttribute("data-naos-node") ?? element.getAttribute("data-naos-text")
       if (name !== null && !markers.has(name)) markers.set(name, element)
-      const content = (element as Partial<HTMLTemplateElement>).content
-      if (content) scopes.push(content)
+      // Only an HTML <template> holds inert content; `<meta content>` or a
+      // component's `content` prop must not be walked.
+      if (element.localName === "template") {
+        const content = (element as HTMLTemplateElement).content
+        if (content) templates.push(content)
+      }
     }
+    // Popped first to last: each template's content, then its own templates.
+    scopes.push(...templates.reverse())
   }
   return markers
 }
 
 function hydrationMismatch(markers: HydrationMarkers, reason: string): Error {
+  // A light-DOM root is the host element itself; a shadow root has no
+  // localName. Reading localName first keeps a `host` prop out of the way.
   const root = markers.root as (ParentNode & { host?: Element; localName?: string }) | undefined
-  return new Error(`Naos hydration mismatch for <${(root?.host ?? root)?.localName}>: ${reason}.`)
+  return new Error(
+    `Naos hydration mismatch for <${root?.localName ?? root?.host?.localName}>: ${reason}.`,
+  )
 }
 
 /** The prerendered element carrying `data-naos-node="<marker>"` (or `data-naos-text`). */

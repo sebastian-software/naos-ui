@@ -323,6 +323,43 @@ describe("shared runtime kernel", () => {
     )
   })
 
+  it("walks nested template contents depth first and only real templates", () => {
+    function root(elements: Element[]): ParentNode {
+      return { querySelectorAll: () => elements } as unknown as ParentNode
+    }
+    function element(attributes: Record<string, string>, localName: string, content?: unknown) {
+      return {
+        content,
+        localName,
+        getAttribute: (name: string) => attributes[name] ?? null,
+      } as unknown as Element
+    }
+    const own = element({ "data-naos-node": "node2" }, "span")
+    const fromChild = element({ "data-naos-node": "node2" }, "span")
+    // A `<meta content>` or a child component's `content` prop is no template.
+    const meta = element({ "data-naos-node": "node3" }, "meta", "9.99")
+    const tree = root([
+      element({}, "template", root([element({}, "template", root([own]))])),
+      element({}, "template", root([fromChild])),
+      meta,
+    ])
+
+    const markers = hydrationMarkers(tree)
+
+    // Like findHydrationMarker: the first template, including its nested
+    // templates, is searched before the next one.
+    expect(markers.get("node2")).toBe(own)
+    expect(markers.get("node3")).toBe(meta)
+  })
+
+  it("names a light-DOM host in mismatch errors even when it has a host prop", () => {
+    const markers: HydrationMarkers = new Map()
+    markers.root = { localName: "x-light", host: "" } as unknown as ParentNode
+    expect(() => hydrationElement(markers, "node0")).toThrow(
+      'Naos hydration mismatch for <x-light>: missing [data-naos-node="node0"].',
+    )
+  })
+
   it("adopts or creates the text node behind a hydration marker", () => {
     const created = { nodeType: 3, nextSibling: null }
     vi.stubGlobal("document", { createTextNode: () => created })
