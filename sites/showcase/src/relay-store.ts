@@ -125,12 +125,24 @@ function generateInitialIssues(): RelayIssue[] {
   return list
 }
 
-let serverIssues: RelayIssue[] = generateInitialIssues()
+// The simulated backend. Write mutators patch this confirmed list, never the
+// resource's current value: while another write is in flight that value holds
+// its optimistic data ("saving...", an unconfirmed status), which must not be
+// committed as server state.
+let serverIssues: readonly RelayIssue[] = generateInitialIssues()
 let nextIssueNumber = TOTAL_INITIAL_ISSUES + 1
+let pendingWrites = 0
+// Status writes are ordered by when they started, like a versioned backend:
+// an older write that lands after a newer one for the same issue is ignored.
+let statusWriteSequence = 0
+const committedStatusWrite = new Map<string, number>()
+// Issues whose create request is still in flight. A status change on such an
+// issue waits for the create, as a client would queue it behind the create.
+const pendingCreates = new Map<string, Promise<void>>()
 
 function delay(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve) => window.setTimeout(resolve, ms))
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms))
 }
 
 export const EMPTY_ISSUES: readonly RelayIssue[] = []
@@ -165,6 +177,25 @@ export function getRelayIssueResource(id: string): NaosResource<RelayIssue> {
   return resource
 }
 
+// Overlapping writes can settle out of order. A newer write that settles first
+// replaces the list and drops the optimistic layer of an older one, and the
+// older write's result is then ignored. Once no write is in flight, show the
+// confirmed server list so every settled write is visible.
+async function runRelayWrite(write: () => Promise<unknown> | undefined): Promise<void> {
+  pendingWrites += 1
+  try {
+    await write()
+  } finally {
+    pendingWrites -= 1
+    if (pendingWrites === 0) {
+      const snapshot = relayIssuesResource.snapshot()
+      if (snapshot.status !== "success" || snapshot.data !== serverIssues) {
+        void relayIssuesResource.mutate?.(serverIssues, { revalidate: false })
+      }
+    }
+  }
+}
+
 export function findRelayIssueSync(id: string): RelayIssue | undefined {
   return serverIssues.find((item) => item.id === id)
 }
@@ -186,34 +217,44 @@ function applyIssuePatch(
 
 export async function updateRelayIssueStatus(id: string, status: IssueStatus): Promise<RelayIssue> {
   const { latencyMs, simulateError } = getXraySnapshot()
+  const sequence = (statusWriteSequence += 1)
   let updatedItem: RelayIssue | undefined
 
-  const promise = relayIssuesResource.mutate?.(
-    async (current) => {
-      await delay(latencyMs)
-      if (simulateError) {
-        throw new Error(`503 Service Unavailable — rolled back status change on ${id}`)
-      }
-      const next = applyIssuePatch(current, id, (item) => {
-        updatedItem = { ...item, status, updatedAt: "just now" }
-        return updatedItem
-      })
-      serverIssues = [...next]
-      const detailRes = detailResources.get(id)
-      if (detailRes && updatedItem) {
-        void detailRes.mutate?.(updatedItem, { revalidate: false })
-      }
-      return next
-    },
-    {
-      optimisticData: (current) =>
-        applyIssuePatch(current, id, (item) => ({ ...item, status, updatedAt: "saving..." })),
-      rollbackOnError: true,
-      revalidate: false,
-    },
+  await runRelayWrite(() =>
+    relayIssuesResource.mutate?.(
+      async () => {
+        await pendingCreates.get(id)
+        await delay(latencyMs)
+        if (simulateError) {
+          throw new Error(`503 Service Unavailable — rolled back status change on ${id}`)
+        }
+        if (!serverIssues.some((item) => item.id === id)) {
+          throw new Error(`Issue ${id} not found`)
+        }
+        if ((committedStatusWrite.get(id) ?? 0) > sequence) {
+          // A newer status change for this issue already landed.
+          return serverIssues
+        }
+        committedStatusWrite.set(id, sequence)
+        serverIssues = applyIssuePatch(serverIssues, id, (item) => {
+          updatedItem = { ...item, status, updatedAt: "just now" }
+          return updatedItem
+        })
+        const detailRes = detailResources.get(id)
+        if (detailRes && updatedItem) {
+          void detailRes.mutate?.(updatedItem, { revalidate: false })
+        }
+        return serverIssues
+      },
+      {
+        optimisticData: (current) =>
+          applyIssuePatch(current, id, (item) => ({ ...item, status, updatedAt: "saving..." })),
+        rollbackOnError: true,
+        revalidate: false,
+      },
+    ),
   )
 
-  await promise
   const finalItem = updatedItem ?? findRelayIssueSync(id)
   if (!finalItem) {
     throw new Error(`Issue ${id} not found`)
@@ -234,21 +275,22 @@ export async function promotePinnedRelayIssue(id: string): Promise<void> {
     ]
   }
 
-  await relayIssuesResource.mutate?.(
-    async (current) => {
-      await delay(latencyMs)
-      if (simulateError) {
-        throw new Error(`503 Service Unavailable — rolled back sprint priority for ${id}`)
-      }
-      const next = reorder(current)
-      serverIssues = [...next]
-      return next
-    },
-    {
-      optimisticData: (current) => reorder(current),
-      rollbackOnError: true,
-      revalidate: false,
-    },
+  await runRelayWrite(() =>
+    relayIssuesResource.mutate?.(
+      async () => {
+        await delay(latencyMs)
+        if (simulateError) {
+          throw new Error(`503 Service Unavailable — rolled back sprint priority for ${id}`)
+        }
+        serverIssues = reorder(serverIssues)
+        return serverIssues
+      },
+      {
+        optimisticData: (current) => reorder(current),
+        rollbackOnError: true,
+        revalidate: false,
+      },
+    ),
   )
 }
 
@@ -272,22 +314,35 @@ export async function createRelayIssue(input: {
     comments: [],
   }
 
-  await relayIssuesResource.mutate?.(
-    async (current) => {
-      await delay(latencyMs)
-      if (simulateError) {
-        throw new Error(`503 Service Unavailable — could not create ${newIssue.id}`)
-      }
-      const next = [newIssue, ...(current ?? serverIssues)]
-      serverIssues = next
-      return next
-    },
-    {
-      optimisticData: (current) => [newIssue, ...(current ?? serverIssues)],
-      rollbackOnError: true,
-      revalidate: false,
-    },
+  let created = () => {}
+  pendingCreates.set(
+    newIssue.id,
+    new Promise((resolve) => {
+      created = resolve
+    }),
   )
+  try {
+    await runRelayWrite(() =>
+      relayIssuesResource.mutate?.(
+        async () => {
+          await delay(latencyMs)
+          if (simulateError) {
+            throw new Error(`503 Service Unavailable — could not create ${newIssue.id}`)
+          }
+          serverIssues = [newIssue, ...serverIssues]
+          return serverIssues
+        },
+        {
+          optimisticData: (current) => [newIssue, ...(current ?? serverIssues)],
+          rollbackOnError: true,
+          revalidate: false,
+        },
+      ),
+    )
+  } finally {
+    pendingCreates.delete(newIssue.id)
+    created()
+  }
 
   return newIssue
 }
@@ -312,7 +367,7 @@ export async function addRelayIssueComment(
   }
 
   let updatedItem: RelayIssue | undefined
-  const next = applyIssuePatch(serverIssues, id, (item) => {
+  serverIssues = applyIssuePatch(serverIssues, id, (item) => {
     updatedItem = {
       ...item,
       updatedAt: "just now",
@@ -320,9 +375,8 @@ export async function addRelayIssueComment(
     }
     return updatedItem
   })
-  serverIssues = [...next]
 
-  await relayIssuesResource.mutate?.(next, { revalidate: false })
+  await runRelayWrite(() => relayIssuesResource.mutate?.(serverIssues, { revalidate: false }))
   const detailRes = detailResources.get(id)
   if (detailRes && updatedItem) {
     await detailRes.mutate?.(updatedItem, { revalidate: false })
@@ -443,7 +497,8 @@ export async function runDetailStatusUpdate(
   onError("")
   try {
     const updated = await updateRelayIssueStatus(current.id, nextStatus)
-    onSuccess(updated, `Status updated to "${nextStatus}"`)
+    // A newer change may have superseded this one; report what was saved.
+    onSuccess(updated, `Status updated to "${updated.status}"`)
   } catch (err) {
     onError(err instanceof Error ? err.message : String(err))
   }

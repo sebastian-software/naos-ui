@@ -100,6 +100,41 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(payload.diagnostics[0]?.code).toBe("NAOS_UNSUPPORTED_CONDITIONAL_JSX")
   })
 
+  it("compiles nesting that overflowed the default 1 MiB wasm stack", () => {
+    const depth = 1000
+    const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+    expect(
+      transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" }).tagName,
+    ).toBe("wasm-deep")
+  })
+
+  it("keeps compiling after input that traps the WebAssembly instance", () => {
+    // Sweep across the depths where naos-core peaks on the shadow stack
+    // (around 1400-1600 levels) up to input that the parser already rejects.
+    // Each depth either compiles or fails with a native stack error through
+    // the diagnostics contract. It must never overflow the shadow stack in
+    // linear memory ("out of bounds"): on x64 Chromium that crashes the
+    // renderer. The next call still works after every trap.
+    let trapped = 0
+    for (const depth of [1000, 1200, 1400, 1500, 1600, 1800, 20_000]) {
+      const deepSource = `export function Deep() { return ${"<div>".repeat(depth)}x${"</div>".repeat(depth)} }`
+      try {
+        transformComponent({ ...baseRequest, source: deepSource, filename: "deep.wc.tsx" })
+      } catch (error) {
+        trapped += 1
+        expect(error).toBeInstanceOf(Error)
+        const message = (error as Error).message
+        expect(message.startsWith("NAOS_COMPILER_DIAGNOSTICS:")).toBe(true)
+        expect(message, `depth ${depth}`).not.toContain("out of bounds")
+      }
+      expect(transformComponent({ ...baseRequest, source: counterSource }).tagName).toBe(
+        "wasm-counter",
+      )
+    }
+    expect(trapped).toBeGreaterThan(0)
+    expect(getNativeInfo().coreVersion).toMatch(/^\d+\.\d+\.\d+/)
+  })
+
   it("prerenders Declarative Shadow DOM host HTML", () => {
     const result = renderDeclarativeShadowDom({
       ...baseRequest,
