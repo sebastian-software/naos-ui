@@ -4063,3 +4063,279 @@ describe("review follow-ups, round 3", () => {
     expect(section.querySelector("app-r3-leaf-a")).not.toBeNull()
   })
 })
+
+describe("review follow-ups, round 4", () => {
+  function setupOutlet() {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    return outlet
+  }
+
+  function abortEvents(router: EventTarget) {
+    const events: Array<{ id: number; reason: string }> = []
+    router.addEventListener("naos:navigationabort", (event) => {
+      const detail = (event as CustomEvent<{ navigation: { id: number }; reason: string }>).detail
+      events.push({ id: detail.navigation.id, reason: detail.reason })
+    })
+    return events
+  }
+
+  async function startAt(router: { start(): void; currentMatch: unknown }) {
+    router.start()
+    await vi.waitFor(() => expect(router.currentMatch).not.toBeNull())
+  }
+
+  it("does not mount a route whose element's property setter starts a newer navigation", async () => {
+    let navigateAway: () => void = () => {}
+    class AppR4Redirecting extends HTMLElement {
+      set value(_value: unknown) {
+        navigateAway()
+      }
+    }
+    if (!customElements.get("app-r4-redirecting"))
+      customElements.define("app-r4-redirecting", AppR4Redirecting)
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r4-home" },
+        { path: "/denied", tag: "app-r4-denied", canEnter: () => false },
+        { path: "/a", tag: "app-r4-redirecting", props: () => ({ value: 1 }) },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+    const commits = vi.fn()
+    router.addEventListener("naos:navigationcommit", commits)
+    navigateAway = () => {
+      navigateAway = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/a")).resolves.toBeNull()
+
+    expect(commits).not.toHaveBeenCalled()
+    expect(outlet.firstElementChild).toBe(home)
+    expect(router.currentMatch?.url.pathname).toBe("/")
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("rolls the mount and its history entry back when a connected callback starts a newer navigation", async () => {
+    let navigateAway: () => void = () => {}
+    class AppR4Connecting extends HTMLElement {
+      connectedCallback() {
+        navigateAway()
+      }
+    }
+    if (!customElements.get("app-r4-connecting"))
+      customElements.define("app-r4-connecting", AppR4Connecting)
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r4-home" },
+        { path: "/denied", tag: "app-r4-denied", canEnter: () => false },
+        { path: "/a", tag: "app-r4-connecting" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+    const commits = vi.fn()
+    router.addEventListener("naos:navigationcommit", commits)
+    navigateAway = () => {
+      navigateAway = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/a")).resolves.toBeNull()
+
+    expect(commits).not.toHaveBeenCalled()
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("reports a guard redirect to an unparsable URL as a navigation error", async () => {
+    for (const start of ["navigate", "submit"] as const) {
+      const outlet = setupOutlet()
+      const router = createRouter({
+        outlet,
+        routes: defineRoutes([
+          {
+            path: "/guarded",
+            tag: "app-r4-guarded",
+            canEnter: () => "http://[",
+            action: () => ({ saved: true }),
+          },
+        ] as const),
+      })
+      const errors = vi.fn()
+      router.addEventListener("naos:navigationerror", errors)
+      const aborts = abortEvents(router)
+
+      const pending =
+        start === "navigate"
+          ? router.navigate("/guarded")
+          : router.submit("/guarded", { formData: {}, method: "post" })
+      await expect(pending).rejects.toThrow(TypeError)
+
+      expect(errors).toHaveBeenCalledTimes(1)
+      expect(aborts).toEqual([])
+    }
+  })
+
+  it("puts the URL back when back/forward reaches a guard redirecting to an unparsable URL", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let admin = true
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r4-home" },
+        { path: "/admin", tag: "app-r4-admin", canEnter: () => admin || "http://[" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    const errors = vi.fn()
+    router.addEventListener("naos:navigationerror", errors)
+    await startAt(router)
+    await router.navigate("/admin")
+    await router.navigate("/")
+    const home = outlet.firstElementChild
+    admin = false
+
+    platform.history.back()
+    await vi.waitFor(() => expect(errors).toHaveBeenCalledTimes(1))
+
+    expect(platform.location.href).toBe("https://naos.test/")
+    expect(outlet.firstElementChild).toBe(home)
+    router.stop()
+  })
+
+  it("leaves no history entry when the error route's own callback starts a newer navigation", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    let navigateAway: () => void = () => {}
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r4-home" },
+        { path: "/denied", tag: "app-r4-denied", canEnter: () => false },
+        {
+          path: "/broken",
+          tag: "app-r4-broken",
+          loader() {
+            throw new Error("loader failed")
+          },
+        },
+      ] as const),
+      error: {
+        tag: "app-r4-error",
+        title: () => {
+          navigateAway()
+          return "Error"
+        },
+      },
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+    navigateAway = () => {
+      navigateAway = () => {}
+      void router.navigate("/denied")
+    }
+
+    await expect(router.navigate("/broken")).resolves.toBeNull()
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.entries()).toEqual({ index: 0, paths: ["/"] })
+    router.stop()
+  })
+
+  it("takes its history entry back when a navigationerror listener navigates after a failed mount", async () => {
+    const outlet = setupOutlet()
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/", tag: "app-r4-home" },
+        { path: "/denied", tag: "app-r4-denied", canEnter: () => false },
+        {
+          // No child outlet: the mount fails after history advanced.
+          path: "/layout",
+          createElement: () => document.createElement("section"),
+          children: [{ path: "leaf", tag: "app-r4-leaf" }],
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    await startAt(router)
+    const home = outlet.firstElementChild
+    router.addEventListener(
+      "naos:navigationerror",
+      () => void router.navigate("/denied").catch(() => {}),
+      { once: true },
+    )
+
+    await expect(router.navigate("/layout/leaf")).resolves.toBeNull()
+
+    expect(outlet.firstElementChild).toBe(home)
+    expect(platform.location.href).toBe("https://naos.test/")
+    router.stop()
+  })
+
+  it("does not follow a redirect after an abort listener's navigation already ended", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/login", tag: "app-r4-login" },
+        { path: "/guarded", tag: "app-r4-guarded", canEnter: () => "/login" },
+      ] as const),
+    })
+    const aborts = abortEvents(router)
+    // A flag, not `once`: happy-dom removes a once-listener only after it ran.
+    let takeOver = true
+    router.addEventListener("naos:navigationabort", () => {
+      if (!takeOver) return
+      takeOver = false
+      void router.navigate("/unknown")
+    })
+
+    await expect(router.navigate("/guarded")).resolves.toBeNull()
+    await waitForRouterWork()
+
+    expect(aborts).toEqual([
+      { id: 1, reason: "superseded" },
+      { id: 2, reason: "not-found" },
+    ])
+    expect(router.currentMatch).toBeNull()
+    expect(outlet.querySelector("app-r4-login")).toBeNull()
+  })
+
+  it("sends one abort event when a navigationstart listener replaces an unmatched navigation", async () => {
+    const outlet = setupOutlet()
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/home", tag: "app-r4-home" }] as const),
+    })
+    const aborts = abortEvents(router)
+    let replace = true
+    router.addEventListener("naos:navigationstart", () => {
+      if (!replace) return
+      replace = false
+      void router.navigate("/home")
+    })
+
+    await expect(router.navigate("/nowhere")).resolves.toBeNull()
+    await vi.waitFor(() => expect(router.currentMatch?.url.pathname).toBe("/home"))
+
+    expect(aborts).toEqual([{ id: 1, reason: "superseded" }])
+  })
+})
