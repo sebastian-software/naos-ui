@@ -10,7 +10,14 @@ let virtualModuleLoad: Promise<NaosVirtualModule> | undefined
 
 /** Loads (once) the virtual driver; exported so tests can warm it up. */
 export function loadVirtualModule(): Promise<NaosVirtualModule> {
-  virtualModuleLoad ??= import("@naos-ui/virtual").then((loaded) => (virtualModule = loaded))
+  virtualModuleLoad ??= import("@naos-ui/virtual").then(
+    (loaded) => (virtualModule = loaded),
+    (error: unknown) => {
+      // A failed chunk load can succeed later, so the next render tries again.
+      virtualModuleLoad = undefined
+      throw error
+    },
+  )
   return virtualModuleLoad
 }
 
@@ -44,6 +51,8 @@ export type DataOptionViewConfig = {
   readonly getOptionId: (value: string) => string
   readonly getState: (item: NaosCollectionItem) => DataOptionState
   readonly onNearEnd: (loadedCount: number) => void
+  /** Called once rows render after the virtual driver finished loading. */
+  readonly onVirtualReady?: () => void
 }
 
 type RowRecord = {
@@ -105,6 +114,7 @@ export function createDataOptionView({
   getOptionId,
   getState,
   onNearEnd,
+  onVirtualReady,
 }: DataOptionViewConfig) {
   const container = document.createElement("div")
   container.setAttribute("data-naos-data-list", "")
@@ -147,6 +157,7 @@ export function createDataOptionView({
   }
 
   function unmountDom(): void {
+    pendingScrollIndex = undefined
     if (!mounted) return
     mounted = false
     destroyDriver()
@@ -182,7 +193,11 @@ export function createDataOptionView({
     if (!virtual) return true
     const loaded = virtualModule
     if (!loaded) {
-      loadVirtualModule().then(scheduleRender, reportLoadError)
+      loadVirtualModule().then(() => {
+        if (destroyed || !mounted) return
+        renderNow()
+        onVirtualReady?.()
+      }, reportLoadError)
       return false
     }
     currentVirtualKey = nextKey
@@ -197,9 +212,6 @@ export function createDataOptionView({
       signal: driverAbort.signal,
       onRange: scheduleRender,
     })
-    if (pendingScrollIndex !== undefined && pendingScrollIndex < items.length)
-      driver.scrollToIndex(pendingScrollIndex, { align: "nearest" })
-    pendingScrollIndex = undefined
     return true
   }
 
@@ -370,6 +382,15 @@ export function createDataOptionView({
     } else {
       reconcileKeyedNodes(container, nodes)
       order = undefined
+    }
+
+    // A scroll requested while the driver loaded needs its length and
+    // spacers in place first, so it runs after this first render.
+    const pending = pendingScrollIndex
+    pendingScrollIndex = undefined
+    if (driver && pending !== undefined && pending < totalCount) {
+      driver.scrollToIndex(pending, { align: "nearest" })
+      renderNow()
     }
   }
 

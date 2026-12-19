@@ -179,6 +179,8 @@ export function bindOptions({
       return { blocked, checked, highlighted }
     },
     onNearEnd: (loadedCount) => maybeEmitLoadMore(loadedCount),
+    // The highlighted row only exists once the lazy driver rendered it.
+    onVirtualReady: () => render(),
   })
 
   const bindings = new Map<

@@ -23,6 +23,25 @@ test("a non-modal dialog closes on Escape (#347)", async ({ page }) => {
   await expect(content).toBeHidden()
 })
 
+test("a non-modal dialog closes on Escape from its trigger (#347)", async ({ page }) => {
+  await page.evaluate(() => {
+    const dialog = document.createElement("naos-dialog") as HTMLElement & { modal: boolean }
+    dialog.id = "non-modal-trigger"
+    dialog.modal = false
+    dialog.innerHTML = "<p>Saved.</p>"
+    document.body.append(dialog)
+  })
+  const dialog = page.locator("#non-modal-trigger")
+  const trigger = dialog.locator("[part~='trigger']")
+  await trigger.focus()
+  await page.keyboard.press("Enter")
+  await expect(dialog.locator("[part~='content']")).toBeVisible()
+  // A non-modal dialog leaves the page usable, so focus can go back to the trigger.
+  await trigger.focus()
+  await page.keyboard.press("Escape")
+  await expect(dialog.locator("[part~='content']")).toBeHidden()
+})
+
 test("a dialog is described by a plain message, not by a form (#347)", async ({ page }) => {
   await page.evaluate(() => {
     const message = document.createElement("naos-dialog")

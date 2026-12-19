@@ -95,6 +95,15 @@ export function NaosDialog({
         open: expanded(),
       })}
       {...getNaosPresenceMotionAttributes()}
+      // A non-modal dialog gets no native Escape handling. The root also
+      // hears Escape from the trigger, which keeps focus after show() (#347).
+      onKeyDown={(event) => {
+        const key = event as KeyboardEvent
+        if (key.key !== "Escape" || key.defaultPrevented || key.isComposing) return
+        if (!dialog?.open || dialog.matches(":modal")) return
+        key.preventDefault()
+        dialog.requestClose()
+      }}
     >
       <button
         ref={trigger}
@@ -120,14 +129,6 @@ export function NaosDialog({
           modal: alert || modal,
           open: expanded(),
         })}
-        // A non-modal dialog gets no native Escape handling (#347).
-        onKeyDown={(event) => {
-          const key = event as KeyboardEvent
-          if (key.key !== "Escape" || key.defaultPrevented || key.isComposing) return
-          if (!dialog?.open || dialog.matches(":modal")) return
-          key.preventDefault()
-          dialog.requestClose()
-        }}
         onCommand={(event) => {
           if ((event as Event & { command: string }).command === "--naos-show") {
             showNativeDialog(dialog, false)

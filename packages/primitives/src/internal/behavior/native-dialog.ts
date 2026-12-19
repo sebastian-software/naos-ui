@@ -98,7 +98,8 @@ function deepActiveElement(): Element | null {
 }
 
 /** Whether `node` sits inside `container` in the flat tree, slots included. */
-function isInFlatTree(node: Node | null, container: Node): boolean {
+/** Whether `node` renders inside `container`, following slots and shadow hosts. */
+export function isInFlatTree(node: Node | null, container: Node): boolean {
   while (node) {
     if (node === container) return true
     node =

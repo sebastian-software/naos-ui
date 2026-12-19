@@ -23,7 +23,10 @@ export function bindTagsInput(options: TagsInputOptions) {
   const live = root.querySelector<HTMLElement>('[part~="live"]')
   if (!input || !control) return null
   const announce = (message: string) => {
-    if (live) live.textContent = message
+    if (!live) return
+    // A repeated message (say, deleting two equal tags) still has to change
+    // the region's text to be announced again.
+    live.textContent = live.textContent === message ? `${message}\u00a0` : message
   }
 
   const listenerOptions = { signal }
@@ -34,7 +37,8 @@ export function bindTagsInput(options: TagsInputOptions) {
     highlighted = index
     const value = index === null ? null : (options.values()[index] ?? null)
     options.highlight(index, value)
-    if (value !== null) announce(`Tag ${value} selected. Press Backspace to delete it.`)
+    // Clearing on unhighlight lets the same message be announced again.
+    announce(value === null ? "" : `Tag ${value} selected. Press Backspace to delete it.`)
   }
   const clearDraft = () => {
     if (input.value === "") return

@@ -1,4 +1,5 @@
 import { bindLayer, position } from "@ui-sdk/core"
+import { isInFlatTree } from "../behavior/native-dialog.js"
 import { primitiveId } from "./id.js"
 
 type Options = {
@@ -81,10 +82,12 @@ export function bindHover({
   trigger.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   // Focus that moves between the trigger and the content keeps it open, so a
   // keyboard user can Tab into links in a hover card (#347).
-  const staysInside = (event: FocusEvent) => {
-    const next = event.relatedTarget
-    return next instanceof Node && (element.contains(next) || root.contains(next))
-  }
+  // Slotted content, even forwarded through another component's slot, counts
+  // as inside; so does a pointer still resting on the trigger or the content.
+  const staysInside = (event: FocusEvent) =>
+    isInFlatTree(event.relatedTarget as Node | null, element) ||
+    trigger.matches(":hover") ||
+    content.matches(":hover")
   const closeOnFocusLeave = (event: FocusEvent) => {
     if (!staysInside(event)) schedule(false)
   }

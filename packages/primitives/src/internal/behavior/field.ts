@@ -5,6 +5,8 @@ const controlSelector = "input, select, textarea, button"
 /** Controls this module disabled or marked invalid, so it only undoes its own writes. */
 const disabledByField = new WeakSet<Element>()
 const invalidByField = new WeakSet<Element>()
+/** Note ids this module last added to each control's `aria-describedby`. */
+const describedByField = new WeakMap<Element, ReadonlySet<string>>()
 
 function isFormControl(element: Element) {
   if (element.matches(controlSelector)) return true
@@ -18,7 +20,8 @@ export function fieldControls(slot: HTMLSlotElement | null): Element[] {
   const controls: Element[] = []
   for (const element of slot?.assignedElements({ flatten: true }) ?? []) {
     if (isFormControl(element)) controls.push(element)
-    else controls.push(...Array.from(element.querySelectorAll(controlSelector)))
+    // Form-associated custom elements count when nested in a wrapper too.
+    else controls.push(...Array.from(element.querySelectorAll("*")).filter(isFormControl))
   }
   return controls
 }
@@ -52,17 +55,25 @@ export function syncFieldControls({
   const notes = new Set([...hintIds, ...errorIds])
 
   for (const control of controls) {
+    // Drop the notes this field added before too: a removed or replaced note
+    // must not leave a dangling IDREF behind.
+    const previous = describedByField.get(control)
     const tokens = (control.getAttribute("aria-describedby") ?? "")
       .split(/\s+/)
-      .filter((token) => token && !notes.has(token))
+      .filter((token) => token && !notes.has(token) && !previous?.has(token))
     tokens.push(...described)
+    describedByField.set(control, new Set(described))
     if (tokens.length) control.setAttribute("aria-describedby", tokens.join(" "))
     else control.removeAttribute("aria-describedby")
 
-    if (invalid) {
-      control.setAttribute("aria-invalid", "true")
-      invalidByField.add(control)
-    } else if (invalidByField.has(control)) {
+    // An author's own `aria-invalid` value stays theirs to clear.
+    const authorInvalid = control.getAttribute("aria-invalid")
+    if (invalid && !invalidByField.has(control)) {
+      if (authorInvalid === null || authorInvalid === "false") {
+        control.setAttribute("aria-invalid", "true")
+        invalidByField.add(control)
+      }
+    } else if (!invalid && invalidByField.has(control)) {
       control.setAttribute("aria-invalid", "false")
       invalidByField.delete(control)
     }

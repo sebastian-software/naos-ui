@@ -135,6 +135,39 @@ describe("naos-field (#347)", () => {
     expect(input.disabled).toBe(false)
   })
 
+  it("keeps the author's own aria-invalid and drops notes that were removed", async () => {
+    const field = element(
+      "naos-field",
+      `<input aria-invalid="true" /><span slot="error" id="old-error">Old</span>`,
+    )
+    const mounted = await mount(field)
+    const input = field.querySelector("input")!
+    await mounted.setAttrs({ invalid: "" })
+    expect(input.getAttribute("aria-describedby")).toBe("old-error")
+    await mounted.setAttrs({ invalid: null })
+    expect(input.getAttribute("aria-invalid")).toBe("true")
+
+    await mounted.setAttrs({ invalid: "" })
+    field.querySelector("#old-error")!.remove()
+    const replacement = document.createElement("span")
+    replacement.slot = "error"
+    replacement.id = "new-error"
+    field.append(replacement)
+    await flush()
+    expect(input.getAttribute("aria-describedby")).toBe("new-error")
+  })
+
+  it("reaches form-associated custom elements inside a wrapper", async () => {
+    class FieldProbe extends HTMLElement {
+      static formAssociated = true
+    }
+    if (!customElements.get("field-probe")) customElements.define("field-probe", FieldProbe)
+    const field = element("naos-field", `<div><field-probe></field-probe></div>`)
+    const mounted = await mount(field)
+    await mounted.setAttrs({ invalid: "" })
+    expect(field.querySelector("field-probe")!.getAttribute("aria-invalid")).toBe("true")
+  })
+
   it("leaves a control the author disabled alone", async () => {
     const field = element("naos-field", `<input disabled />`)
     const mounted = await mount(field)
@@ -204,6 +237,14 @@ describe("naos-tags-input (#347)", () => {
     expect(live.textContent).toContain("preview")
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", bubbles: true }))
     expect(live.textContent).toBe("Tag preview deleted.")
+
+    // The same message again still changes the region, so it is announced.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+    expect(live.textContent).toContain("docs")
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+    expect(live.textContent).toBe("")
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+    expect(live.textContent).toContain("docs")
 
     input.value = "draft"
     input.dispatchEvent(new InputEvent("input", { bubbles: true }))
@@ -295,6 +336,22 @@ describe("collection observers skip edits inside item content (#348)", () => {
 })
 
 describe("data-backed option lists load @naos-ui/virtual on demand (#455)", () => {
+  it("applies a scroll and highlight requested while the driver was loading", async () => {
+    const listbox = await mount("naos-listbox", {
+      props: {
+        items: Array.from({ length: 1000 }, (_, i) => ({ value: `v${i}`, label: `Item ${i}` })),
+        virtual: { size: 36, overscan: 2 },
+      },
+    })
+    const content = listbox.queryPart<HTMLElement>("content")!
+    Object.defineProperty(content, "clientHeight", { configurable: true, value: 180 })
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }))
+    await expect.poll(() => content.querySelector('[data-value="v999"]')).not.toBeNull()
+    const last = content.querySelector<HTMLElement>('[data-value="v999"]')!
+    expect(last.hasAttribute("data-highlighted")).toBe(true)
+    expect(content.getAttribute("aria-activedescendant")).toBe(last.id)
+  })
+
   it("renders a virtual window once the driver has loaded", async () => {
     const listbox = await mount("naos-listbox", {
       props: {
