@@ -6,6 +6,7 @@ import type {
 } from "./index.js"
 import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
+import { runWithRetry } from "./retry.js"
 
 export type NaosPagedWindowRange = {
   readonly start: number
@@ -104,53 +105,18 @@ function clampRange(range: NaosPagedWindowRange, totalCount: number): NaosPagedW
   return { start, end }
 }
 
-function retryDelayMs(delay: NaosResourceRetryOptions["delay"], attempt: number): number {
-  if (typeof delay === "function") return Math.max(0, delay(attempt))
-  return Math.max(0, delay ?? 0)
-}
-
-function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0) return Promise.resolve()
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort)
-      resolve()
-    }, ms)
-    const candidate = timer as unknown as { unref?: () => void }
-    if (typeof candidate.unref === "function") candidate.unref()
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    signal.addEventListener("abort", onAbort, { once: true })
-  })
-}
-
-async function runWindowPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey>(
+function runWindowPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey>(
   fetcher: NaosPagedWindowFetcher<Item, Key>,
   argument: Key,
   context: NaosPagedWindowFetchContext,
   retry: NaosResourceRetryOptions | undefined,
 ): Promise<NaosPagedWindowPageResult<Item>> {
-  const attempts = Math.max(0, retry?.attempts ?? 0)
-  let attempt = 0
-  for (;;) {
-    try {
-      return await fetcher(argument, context)
-    } catch (error) {
-      if (context.signal.aborted || attempt >= attempts) {
-        throw error
-      }
-      attempt += 1
-      await waitWithAbort(retryDelayMs(retry?.delay, attempt), context.signal)
-      if (context.signal.aborted) {
-        throw new DOMException(
-          "The paged window fetch was aborted during a retry delay.",
-          "AbortError",
-        )
-      }
-    }
-  }
+  return runWithRetry(
+    () => fetcher(argument, context),
+    context.signal,
+    retry,
+    "The paged window fetch was aborted during a retry delay.",
+  )
 }
 
 function disabledPagedWindowResource<Item, Error = unknown>(

@@ -93,7 +93,10 @@ Fetch resources:
 * dedupe equivalent in-flight keys;
 * keep cached data as `stale` while revalidating and expose `fetching`;
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
-  `delay` is milliseconds or a function of the 1-based attempt);
+  `delay` is milliseconds or a function of the 1-based attempt). `attempts`
+  that isn't a non-negative number means no retries; `Infinity` retries until
+  the resource is released, backing off from one second to 30 seconds unless
+  a `delay` is given, and never retries without yielding to the event loop;
 * expose `refetch()`;
 * expose `mutate()` for cache updates and optimistic rollback. A fetch that
   overlaps a mutation never overwrites the optimistic or mutated data: while
@@ -281,6 +284,11 @@ const cache = new NaosResourceCache({ keepAlive: 60_000 })
   subscribed, the key resets to `pending` and they are notified; the entry is
   evicted once the last listener unsubscribes.
 * `cache.clear()` applies the same semantics to every key.
+* `delete()` and `clear()` are meant for data no live resource uses, such as
+  on sign-out after the views unmounted. They don't restart anything: a live
+  `fetchResource()` stays `pending` until you call its `refetch()`, and a live
+  `subscriptionResource()` receives no more pushes until you dispose it and
+  create a new one.
 
 ## Convex Adapter
 
@@ -324,6 +332,13 @@ const createTask = convexMutation(convex, api.tasks.create, {
 
 Without `optimistic`, `convexMutation` stays a plain passthrough to
 `client.mutation(...)`.
+
+Query keys name the function and its arguments, not the client, and
+`convexConnectionResource()` uses the fixed key `"convex:connection"`. An app
+with more than one `ConvexClient` gives each client its own
+`NaosResourceCache` (the `cache` option of the resources and of
+`optimistic`); otherwise resources of the second client share the first
+client's entries and show its data.
 
 ## DSD and Hydration
 

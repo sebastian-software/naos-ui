@@ -51,8 +51,14 @@ export type NaosConvexConnectionClient = {
 }
 
 export type NaosConvexResourceOptions<Data> = {
+  /**
+   * Cache holding the query result. Defaults to the shared cache. Keys don't
+   * include the client, so give each `ConvexClient` its own cache when an
+   * app uses more than one.
+   */
   cache?: NaosResourceCache
   initialData?: Data
+  /** Cache key. Defaults to `convexQueryKey(query, args)`. */
   key?: NaosResourceKey
 }
 
@@ -79,8 +85,14 @@ export type NaosConvexMutationOptions<Data, Args> = {
 }
 
 export type NaosConvexConnectionResourceOptions = {
+  /**
+   * Cache holding the connection state. Defaults to the shared cache. The
+   * default key is the same for every client, so give each `ConvexClient` its
+   * own cache (or key) when an app uses more than one.
+   */
   cache?: NaosResourceCache
   initialData?: ConnectionState
+  /** Cache key. Defaults to `"convex:connection"`. */
   key?: NaosResourceKey
 }
 
@@ -105,9 +117,17 @@ export function convexResource<Query extends FunctionReference<"query">>(
         (error) => next(error),
       )
 
-      const current = unsubscribe.getCurrentValue()
-      if (current !== undefined) {
-        next(null, current)
+      // Convex throws the error of a failed cached result from
+      // getCurrentValue(). Report it as the resource's error state: a throw
+      // here would leave the upstream subscription open with no handle to
+      // close it.
+      try {
+        const current = unsubscribe.getCurrentValue()
+        if (current !== undefined) {
+          next(null, current)
+        }
+      } catch (error) {
+        next(normalizeError(error))
       }
 
       return () => unsubscribeConvex(unsubscribe)
@@ -119,6 +139,11 @@ export function convexResource<Query extends FunctionReference<"query">>(
   )
 }
 
+/**
+ * The cache key `convexResource()` uses by default: the same as the key
+ * `["convex", getFunctionName(query), args]`. Every Convex value keys
+ * distinctly, `v.int64()` bigints and `v.bytes()` ArrayBuffers included.
+ */
 export function convexQueryKey<Query extends FunctionReference<"query">>(
   query: Query,
   args: FunctionArgs<Query>,
