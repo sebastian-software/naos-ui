@@ -1,6 +1,8 @@
 # RFC 0006: Naos Router Package
 
-Status: Draft
+Status: Implemented. `@naos-ui/router` shipped in 1.0.0; nested layouts,
+typed params and prefetch reuse followed in 1.1.0. The
+[package README](../../packages/router/README.md) describes current behavior.
 Date: 2026-06-20
 
 ## Summary

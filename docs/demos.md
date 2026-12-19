@@ -126,3 +126,16 @@ with ID `naos-snapshot`, the router validates it before hydration. In
 development, `[Tasks] Snapshot mismatch` reports the rejection reason and
 destination; the router falls back to client loading. Production omits the
 example's diagnostic callback.
+
+### Showcase hydration demo
+
+The showcase's `hydration.html` page restores a router snapshot over
+prerendered Declarative Shadow DOM. Its build writes the snapshot with a fixed
+URL and `expiresAt: 0` (`sites/showcase/scripts/build-hydration-html.mjs`),
+and `sites/showcase/src/hydration-main.ts` replaces `url` with the current
+`location.href` and `expiresAt` with one minute from now before the router
+starts. The demo therefore exercises the route, host and cache checks, but
+never the URL and expiry checks, and it doesn't show the mismatch path. Don't
+copy that rewrite: a real app renders the snapshot for the URL it serves and
+with an expiry that matches its caching, so `onSnapshotMismatch` reports
+`url` or `stale` when they don't hold. Tracked in #429.
