@@ -60,13 +60,16 @@ it: it attaches to what's already there instead of building it again.
 
 <Curious>
 
-In server-rendered HTML, the nodes Naos needs carry markers like `data-naos-node="node0"`. During
-hydration, the generated class looks those up once and keeps references to them:
+In server-rendered HTML, only the nodes Naos reads later carry markers like
+`data-naos-node="node0"`: elements with bound attributes, event handlers or refs, control-flow
+anchors and text that changes. Static markup has none. During hydration, the generated class
+collects the markers in one pass over the shadow root and keeps references to them:
 
 ```js
 #hydrate() {
-  this.#node0 = this.#requiredHydrationElement("node0")
-  this.#text0 = this.#requiredHydrationText("text0")
+  const markers = __naosHydrationMarkers(this.#root)
+  this.#node0 = __naosHydrationElement(markers, "node0")
+  this.#text0 = __naosHydrationText(markers, "text0")
   this.#installEventListeners()
 }
 ```

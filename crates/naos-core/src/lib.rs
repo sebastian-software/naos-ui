@@ -220,7 +220,11 @@ mod tests {
         let dsd = render_declarative_shadow_dom_module(source, "status-panel.wc.tsx", None)
             .expect("the server renderer should stay independent from browser template creation");
         assert!(dsd.template_html.contains("data-naos-node=\"node2\""));
-        assert!(dsd.template_html.contains("data-naos-text=\"text1\""));
+        assert!(dsd.template_html.contains("data-naos-text=\"text2\""));
+        // Static nodes and text get no hydration markers (#452).
+        assert!(!dsd.template_html.contains("data-naos-node=\"node0\""));
+        assert!(!dsd.template_html.contains("data-naos-text=\"text1\""));
+        assert!(dsd.template_html.contains("<h2>Status</h2>"));
     }
 
     #[test]
@@ -1532,7 +1536,11 @@ mod tests {
                 .code
                 .contains("hydrate: (kernel) => kernel.element.#hydrate(),")
         );
-        assert!(result.code.contains("#requiredHydrationElement(marker)"));
+        assert!(
+            result
+                .code
+                .contains("this.#node0 = __naosHydrationElement(markers, \"node0\");")
+        );
         assert!(result.code.contains("this.#remount();"));
     }
 
@@ -1904,7 +1912,7 @@ mod tests {
         assert_contains(&result.code, "button?.focus();");
         assert_contains(
             &result.code,
-            "this.#node1 = this.#requiredHydrationElement(\"node1\");",
+            "this.#node1 = __naosHydrationElement(markers, \"node1\");",
         );
         assert_not_contains(&result.code, "setAttribute(\"ref\"");
         assert_not_contains(&result.code, "this.#shouldUpdate([\"button\"]");
@@ -3729,10 +3737,10 @@ mod tests {
         assert_contains(&result.code, "document.createTextNode(\" Static \");");
         assert_not_contains(update, "Fixed text");
         assert_not_contains(update, "__naosFull) {");
-        assert_contains(
-            &result.code,
-            "if (this.#text4.data !== \"Fixed text\") this.#text4.data = \"Fixed text\";",
-        );
+        // Nothing reads static text after mount, so it has no field and
+        // hydration keeps the prerendered text as it is (#452).
+        assert_not_contains(&result.code, "#text4");
+        assert_not_contains(&result.code, "\"Fixed text\") this.");
     }
 
     #[test]
@@ -4354,7 +4362,8 @@ mod tests {
         assert_contains(&result.template_html, "part=\"root control\"");
         assert_contains(&result.template_html, "data-state=\"off\"");
         assert_contains(&result.template_html, "aria-pressed=\"false\"");
-        assert_contains(&result.template_html, "<slot data-naos-node=");
+        // The static slot is never read after mount: no marker (#452).
+        assert_contains(&result.template_html, "<slot></slot>");
         assert_contains(&result.template_html, "data-naos-root=\"\"");
         assert_contains(&result.template_html, "data-naos-node=\"node0\"");
         assert_contains(&result.template_html, "data-naos-text=\"text0\"");

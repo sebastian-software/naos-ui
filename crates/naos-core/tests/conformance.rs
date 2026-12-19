@@ -348,7 +348,7 @@ const DSD_FIXTURES: &[DsdFixture] = &[
             "data-items=\"static,Runtime\"",
             "data-meta=\"[object Object]\"",
             "aria-label=\"Runtime\"",
-            "<slot data-naos-node=\"node1\" name=\"lead\"></slot>",
+            "<slot name=\"lead\"></slot>",
             ">Runtime<",
             "Runtime: 5",
             ">static,Runtime<",
