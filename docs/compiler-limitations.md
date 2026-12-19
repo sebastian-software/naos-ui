@@ -237,9 +237,26 @@ Reactive update dependencies are detected by parsing each authored expression
 with OXC and walking its AST. The visitor understands comments, strings,
 template-literal interpolation, regex literals, direct calls, and lexical
 bindings introduced by arrow and classic function callbacks. Computed
-dependencies resolve recursively. Calls to standard constructors and global
-conversions (`String`, `Number`, ...) and to `clx()` imported from
-`@naos-ui/core` are pure, so only their arguments contribute dependencies.
+dependencies resolve recursively, once per computed and transform. Calls to
+standard constructors and global conversions (`String`, `Number`, ...), to
+timer functions, and to `clx()` imported from `@naos-ui/core` are pure, so only
+their arguments contribute dependencies.
+
+An accessor read counts whether it is called directly (`count()`) or handed on
+uncalled, as in `format(count)`, `[a, b].map((read) => read())` or
+`{ count }`: the code it reaches may call it. Member access on an accessor,
+such as `count.set(1)`, is not a read.
+
+Reads inside code that runs later are not dependencies of the expression or
+effect that defines it: functions passed to `addEventListener`, timers
+(`setTimeout`, `requestAnimationFrame`, ...), promise `then`/`catch`/`finally`,
+`subscribe`, `host().queueTask()` and observer constructors, functions assigned
+to `on*` handler properties, and the cleanup an effect returns. A local
+function counts as such a callback when every other reference to it also hands
+it to one of these APIs; calling it directly makes its reads count again.
+Other callbacks, such as array `map` or `forEach`, run synchronously and
+contribute their reads.
+
 Expressions that cannot be parsed or whose direct calls cannot be classified,
 such as imported helpers, fall back to broad reruns. That fallback is
 conservative: it may rerun an effect or recompute a binding, but it does not

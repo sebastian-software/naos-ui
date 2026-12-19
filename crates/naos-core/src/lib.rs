@@ -5191,8 +5191,10 @@ export function BadMaxSize() {
         let code = transform_ok(source, "deps.wc.tsx");
 
         assert!(
-            code.contains("    __naosRunEffect(this[__naosKernel], 0, null, null, () => {"),
-            "an effect reading through a local alias must rerun conservatively:\n{code}"
+            code.contains(
+                "    if (__naosDirty_n) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+            ),
+            "an effect reading through a local alias must track the aliased accessor:\n{code}"
         );
         assert!(
             code.contains(

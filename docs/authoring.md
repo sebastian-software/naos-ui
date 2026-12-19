@@ -464,9 +464,13 @@ are re-established, but it does not mount again or reset component state.
 Between connections, generated state writes do not restart effects.
 
 After setup, generated code reruns an effect only when its detected state,
-prop, or computed dependencies change. Unknown helper reads conservatively
-fall back to the previous broad rerun behavior. Cleanup functions run before
-the next effect pass and on disconnect.
+prop, or computed dependencies change. Reads inside callbacks the effect only
+registers (event listeners, timers, promise reactions, subscriptions, and the
+cleanup it returns) are not dependencies, so a listener that reads state does
+not re-register on every change. A call to an imported or otherwise unknown
+helper in the effect body itself makes the effect rerun on every update pass;
+put such connection-scoped work in `onConnected()` instead. Cleanup functions
+run before the next effect pass and on disconnect.
 
 ```ts
 effect(() => {

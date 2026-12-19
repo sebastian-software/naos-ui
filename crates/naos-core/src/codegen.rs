@@ -39,7 +39,9 @@ mod dependencies;
 
 #[cfg(test)]
 use dependencies::identifier_uses;
-use dependencies::{expression_dependencies, expression_dependencies_without_keyed_selectors};
+use dependencies::{
+    DependencyCache, expression_dependencies, expression_dependencies_without_keyed_selectors,
+};
 
 /// Transforms a TSX module into a native Custom Element JavaScript module.
 ///
@@ -280,6 +282,7 @@ struct CodeGenerator<'a> {
     virtual_lists: Vec<VirtualListSpec>,
     element_ancestors: Vec<ElementAncestor>,
     virtual_thead_row_index: Option<u32>,
+    dependency_cache: DependencyCache,
 }
 
 impl<'a> CodeGenerator<'a> {
@@ -325,6 +328,7 @@ impl<'a> CodeGenerator<'a> {
             virtual_lists: Vec::new(),
             element_ancestors: Vec::new(),
             virtual_thead_row_index: None,
+            dependency_cache: DependencyCache::default(),
         }
     }
 
@@ -698,7 +702,7 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn dependencies_for_expression(&self, expression: &str) -> ReactiveDependencies {
-        expression_dependencies(expression, self.module)
+        expression_dependencies(expression, self.module, &self.dependency_cache)
     }
 
     fn binding_names(&self) -> Vec<String> {
@@ -760,7 +764,11 @@ impl<'a> CodeGenerator<'a> {
         &self,
         expression: &str,
     ) -> ReactiveDependencies {
-        expression_dependencies_without_keyed_selectors(expression, self.module)
+        expression_dependencies_without_keyed_selectors(
+            expression,
+            self.module,
+            &self.dependency_cache,
+        )
     }
 
     fn dependencies_for_list_renderer(
