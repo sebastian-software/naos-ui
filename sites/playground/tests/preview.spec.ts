@@ -12,7 +12,11 @@ async function readFrame<T>(read: () => Promise<T>): Promise<T> {
     try {
       return await read()
     } catch (error) {
-      if (attempt >= 20 || !/detached|destroyed|closed/i.test(String(error))) throw error
+      if (
+        attempt >= 20 ||
+        !/frame was detached|execution context was destroyed/i.test(String(error))
+      )
+        throw error
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
   }
