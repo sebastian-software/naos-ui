@@ -2,6 +2,10 @@ import { expect, test } from "@playwright/test"
 import { examples } from "../src/examples"
 import { componentExamples } from "../../shared/component-examples"
 
+// These flows drive the side-by-side studio. On a phone the editor and the
+// preview are separate views; tests/layout.spec.ts covers that layout.
+test.skip(({ viewport }) => (viewport?.width ?? 1280) <= 820, "wide layout only")
+
 // User code renders in a sandboxed iframe. A run loads its frame hidden
 // (data-pending) behind the current one until the component mounted.
 const ACTIVE_FRAME = "#preview iframe:not([data-pending])"

@@ -65,8 +65,12 @@ const tabPanels: Record<string, HTMLElement> = {
   inspector: element<HTMLDivElement>("panel-inspector"),
   compiled: element<HTMLDivElement>("panel-compiled"),
 }
-const themeButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-theme]"))
-const viewportButtons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-viewport]"))
+const themeButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-theme]"),
+)
+const viewportButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".seg-btn[data-viewport]"),
+)
 
 let compiler: PlaygroundCompiler | null = null
 let nextInstanceId = 1
@@ -106,6 +110,8 @@ function setActiveTab(next: string) {
   for (const button of tabButtons) {
     const selected = button.dataset.tab === next
     button.setAttribute("aria-selected", String(selected))
+    // Roving tabindex: Tab reaches the selected tab only, arrows move between tabs.
+    button.tabIndex = selected ? 0 : -1
   }
   for (const [key, panel] of Object.entries(tabPanels)) {
     panel.hidden = key !== next
@@ -120,6 +126,74 @@ function setActiveTab(next: string) {
 for (const button of tabButtons) {
   button.addEventListener("click", () => {
     if (button.dataset.tab) setActiveTab(button.dataset.tab)
+  })
+  // WAI-ARIA tabs pattern with automatic activation.
+  button.addEventListener("keydown", (event) => {
+    const index = tabButtons.indexOf(button)
+    let target: number
+    if (event.key === "ArrowRight") target = (index + 1) % tabButtons.length
+    else if (event.key === "ArrowLeft") target = (index - 1 + tabButtons.length) % tabButtons.length
+    else if (event.key === "Home") target = 0
+    else if (event.key === "End") target = tabButtons.length - 1
+    else return
+    event.preventDefault()
+    const next = tabButtons[target]!
+    if (next.dataset.tab) setActiveTab(next.dataset.tab)
+    next.focus()
+  })
+}
+
+// --- Narrow screens: site menu (below 1080px), editor or preview (below 820px)
+
+const navToggle = element<HTMLButtonElement>("nav-toggle")
+const siteNav = element<HTMLElement>("site-nav")
+
+function setNavOpen(open: boolean) {
+  navToggle.setAttribute("aria-expanded", String(open))
+  if (open) siteNav.dataset.open = "true"
+  else delete siteNav.dataset.open
+}
+
+navToggle.addEventListener("click", () => {
+  setNavOpen(navToggle.getAttribute("aria-expanded") !== "true")
+})
+siteNav.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && siteNav.dataset.open) {
+    setNavOpen(false)
+    navToggle.focus()
+  }
+})
+navToggle.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") setNavOpen(false)
+})
+document.addEventListener("pointerdown", (event) => {
+  if (!siteNav.dataset.open) return
+  const target = event.target
+  if (target instanceof Node && (siteNav.contains(target) || navToggle.contains(target))) return
+  setNavOpen(false)
+})
+siteNav.addEventListener("focusout", (event) => {
+  const next = event.relatedTarget
+  if (next instanceof Node && (siteNav.contains(next) || next === navToggle)) return
+  if (next) setNavOpen(false)
+})
+
+// Below 820px the editor and the output share the screen as two views.
+const narrowScreen = window.matchMedia("(max-width: 820px)")
+const viewButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".view-switch [data-view]"),
+)
+
+function showView(view: "editor" | "output") {
+  workspace.dataset.view = view
+  for (const button of viewButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === view))
+  }
+}
+
+for (const button of viewButtons) {
+  button.addEventListener("click", () => {
+    showView(button.dataset.view === "output" ? "output" : "editor")
   })
 }
 
@@ -341,6 +415,8 @@ exampleSelect.addEventListener("change", () => {
 })
 
 runButton.addEventListener("click", () => {
+  // On a phone the preview is a separate view; Run shows it.
+  if (narrowScreen.matches) showView("output")
   void run({ explicit: true })
 })
 
@@ -468,10 +544,18 @@ refreshFormDataButton.addEventListener("click", refreshFormDataSnapshot)
 
 let splitPercent = 46
 
+const minSplit = 24
+const maxSplit = 72
+
 function applySplit(next: number) {
-  splitPercent = Math.max(24, Math.min(72, next))
+  splitPercent = Math.max(minSplit, Math.min(maxSplit, next))
   workspace.style.setProperty("--split", `${splitPercent}%`)
+  const now = Math.round(splitPercent)
+  splitter.setAttribute("aria-valuenow", String(now))
+  splitter.setAttribute("aria-valuetext", `Editor ${now}% wide`)
 }
+
+applySplit(splitPercent)
 
 splitter.addEventListener("pointerdown", (event) => {
   event.preventDefault()
@@ -502,6 +586,12 @@ splitter.addEventListener("keydown", (event) => {
   } else if (event.key === "ArrowRight") {
     event.preventDefault()
     applySplit(splitPercent + 3)
+  } else if (event.key === "Home") {
+    event.preventDefault()
+    applySplit(minSplit)
+  } else if (event.key === "End") {
+    event.preventDefault()
+    applySplit(maxSplit)
   }
 })
 

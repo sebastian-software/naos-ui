@@ -29,7 +29,16 @@
           <span class="wordmark-name">Naos</span>
         </a>
         <span class="brand-badge">Playground</span>
-        <nav class="topbar-nav" aria-label="Site navigation">
+        <button
+          id="nav-toggle"
+          class="ghost-btn nav-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="site-nav"
+        >
+          Menu
+        </button>
+        <nav id="site-nav" class="topbar-nav" aria-label="Site navigation">
           <a class="topbar-link" href="../showcase/">Showcase Apps</a>
           <a class="topbar-link" href="../guide/getting-started/">Docs</a>
           <a class="topbar-link" href="../reference/components/">Components</a>
@@ -62,8 +71,13 @@
         <div id="example-list" class="gallery-list"></div>
       </aside>
 
-      <div class="workspace" id="workspace">
-        <section class="pane pane-editor" aria-label="Component source">
+      <div class="workspace" id="workspace" data-view="editor">
+        <div class="view-switch segmented" role="group" aria-label="Workspace view">
+          <button class="seg-btn" type="button" data-view="editor" aria-pressed="true">Editor</button>
+          <button class="seg-btn" type="button" data-view="output" aria-pressed="false">Preview</button>
+        </div>
+
+        <section id="pane-editor" class="pane pane-editor" aria-label="Component source">
           <div class="pane-header">
             <div class="pane-heading">
               <h1 id="example-heading" class="example-heading">Source</h1>
@@ -83,10 +97,14 @@
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize editor and preview"
+          aria-controls="pane-editor"
+          aria-valuemin="24"
+          aria-valuemax="72"
+          aria-valuenow="46"
           tabindex="0"
         ></div>
 
-        <section class="pane pane-output" aria-label="Live preview and inspector">
+        <section id="pane-output" class="pane pane-output" aria-label="Live preview and inspector">
           <div class="pane-header pane-header-tabs">
             <div class="tab-bar" role="tablist" aria-label="Output view">
               <button
@@ -96,6 +114,7 @@
                 role="tab"
                 aria-selected="true"
                 aria-controls="panel-preview"
+                tabindex="0"
                 data-tab="preview"
               >
                 Preview
@@ -107,6 +126,7 @@
                 role="tab"
                 aria-selected="false"
                 aria-controls="panel-inspector"
+                tabindex="-1"
                 data-tab="inspector"
               >
                 Events &amp; FormData
@@ -119,6 +139,7 @@
                 role="tab"
                 aria-selected="false"
                 aria-controls="panel-compiled"
+                tabindex="-1"
                 data-tab="compiled"
               >
                 Compiled JS
@@ -164,7 +185,7 @@
 
             <p id="preview-error" class="notice" role="alert" hidden></p>
             <div id="diagnostics" class="diagnostics" role="alert" hidden>
-              <h3>Compiler diagnostics</h3>
+              <h2>Compiler diagnostics</h2>
               <ul id="diagnostics-list"></ul>
             </div>
           </div>
