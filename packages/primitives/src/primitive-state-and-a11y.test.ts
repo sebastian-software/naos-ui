@@ -5,10 +5,15 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest"
 import "../dist/accordion.mjs"
 import "../dist/accordion-item.mjs"
 import "../dist/collapsible.mjs"
+import "../dist/combobox.mjs"
+import "../dist/combobox-item.mjs"
+import "../dist/context-menu.mjs"
 import "../dist/dropdown.mjs"
 import "../dist/editable.mjs"
+import "../dist/hover-card.mjs"
 import "../dist/menu.mjs"
 import "../dist/menu-item.mjs"
+import "../dist/pin-input.mjs"
 import "../dist/radio.mjs"
 import "../dist/radio-group.mjs"
 import "../dist/rating-group.mjs"
@@ -19,6 +24,7 @@ import "../dist/select-item.mjs"
 import "../dist/tab.mjs"
 import "../dist/tab-panel.mjs"
 import "../dist/tabs.mjs"
+import "../dist/tooltip.mjs"
 
 type Flags = Partial<Record<keyof ValidityState, boolean>>
 
@@ -341,6 +347,100 @@ describe("live .value and .open (#301)", () => {
       component.unmount()
     },
   )
+})
+
+describe("live .value and .open on the remaining primitives (#301)", () => {
+  it.each(["naos-menu", "naos-context-menu", "naos-tooltip", "naos-hover-card"])(
+    "%s .open opens and closes it on writes, without an open-change",
+    async (tag) => {
+      const element = document.createElement(tag) as HTMLElement & { open: boolean }
+      if (tag.endsWith("menu"))
+        element.innerHTML = `<naos-menu-item value="one" label="One"></naos-menu-item>`
+      const component = await mount(element)
+      const changes = component.capture<{ open: boolean }>("naos-open-change")
+      const trigger = component.queryPart<HTMLElement>("trigger")!
+
+      element.open = true
+      await flush()
+      expect(element.open).toBe(true)
+      expect(trigger.getAttribute("data-state")).toBe("open")
+      element.open = false
+      await flush()
+      expect(element.open).toBe(false)
+      expect(trigger.getAttribute("data-state")).toBe("closed")
+      // Like a native control, a script write doesn't report a change.
+      expect(changes.details).toEqual([])
+      // The attribute still holds the initial value.
+      expect(element.hasAttribute("open")).toBe(false)
+      component.unmount()
+    },
+  )
+
+  it("naos-menu .open follows the trigger and honors a veto from its listener", async () => {
+    const menu = document.createElement("naos-menu") as HTMLElement & { open: boolean }
+    menu.innerHTML = `<naos-menu-item value="one" label="One"></naos-menu-item>`
+    const component = await mount(menu)
+    const trigger = component.queryPart<HTMLButtonElement>("trigger")!
+    trigger.click()
+    await flush()
+    expect(menu.open).toBe(true)
+    trigger.click()
+    await flush()
+    expect(menu.open).toBe(false)
+
+    const veto = (event: Event) => {
+      if ((event as CustomEvent<{ open: boolean }>).detail.open) menu.open = false
+    }
+    menu.addEventListener("naos-open-change", veto)
+    trigger.click()
+    await flush()
+    expect(menu.open).toBe(false)
+    expect(component.queryPart<HTMLElement>("content")?.hidden).toBe(true)
+    menu.removeEventListener("naos-open-change", veto)
+    component.unmount()
+  })
+
+  it("naos-combobox follows the picked option and applies later writes", async () => {
+    const combobox = document.createElement("naos-combobox") as HTMLElement & { value: string }
+    combobox.setAttribute("value", "one")
+    combobox.innerHTML = `<naos-combobox-item value="one" label="One"></naos-combobox-item>
+      <naos-combobox-item value="two" label="Two"></naos-combobox-item>
+      <naos-combobox-item value="three" label="Three"></naos-combobox-item>`
+    const component = await mount(combobox)
+    const changes = component.capture<{ value: string }>("naos-change")
+    component.queryPart<HTMLElement>("trigger")?.click()
+    await flush()
+    combobox.querySelector<HTMLElement>('naos-combobox-item[value="two"]')!.click()
+    await flush()
+    expect(combobox.value).toBe("two")
+
+    combobox.value = "three"
+    await flush()
+    expect(combobox.value).toBe("three")
+    expect(component.queryPart<HTMLInputElement>("input")?.value).toBe("Three")
+    expect(changes.details).toEqual([{ value: "two" }])
+    expect(combobox.getAttribute("value")).toBe("one")
+    component.unmount()
+  })
+
+  it("naos-pin-input applies writes through its pattern, without a change", async () => {
+    const component = await mount("naos-pin-input")
+    const element = component.element as HTMLElement & { value: string }
+    const changes = component.capture("naos-change")
+    const completes = component.capture("naos-complete")
+    element.value = "1a23"
+    await flush()
+    expect(element.value).toBe("123")
+    const inputs = component.queryAll<HTMLInputElement>('[part~="input"]')
+    expect(inputs.map((input) => input.value)).toEqual(["1", "2", "3", ""])
+    element.value = "1234"
+    await flush()
+    expect(element.value).toBe("1234")
+    expect(component.queryPart("root")?.getAttribute("data-state")).toBe("complete")
+    expect(changes.details).toEqual([])
+    expect(completes.details).toEqual([])
+    component.unmount()
+  })
 })
 
 describe("required blocks submit (#302)", () => {

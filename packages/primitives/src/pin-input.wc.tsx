@@ -9,6 +9,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { otpInput } from "@ui-sdk/core/otp-input"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { logicalArrowKey } from "./internal/ui-sdk/selection-key.js"
 import {
   pinKeyAction,
@@ -47,6 +48,9 @@ export function NaosPinInput({
   const changed = event<{ complete: boolean; value: string }>("naos-change")
   const completed = event<{ value: string }>("naos-complete")
   const invalid = event<{ index: number; value: string }>("naos-invalid")
+  // Set while `.value` is written, so a script write reports no change event,
+  // as on a native control. Form reset and user input still do.
+  const scripted = state(false)
   const form = formControl({
     value: () => current(),
     reset: () => {
@@ -66,13 +70,32 @@ export function NaosPinInput({
         pattern: pinPattern(type),
         onValueChange(next) {
           current.set(next)
-          changed.emit({ complete: next.length >= count, value: next })
+          if (!scripted()) changed.emit({ complete: next.length >= count, value: next })
         },
         onValueCommit(next) {
-          completed.emit({ value: next })
+          if (!scripted()) completed.emit({ value: next })
         },
       }),
     )
+    // `.value` follows the typed code and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const value = next == null ? "" : String(next)
+        const control = controller()
+        if (!control) current.set(value)
+        else {
+          scripted.set(true)
+          try {
+            // The controller drops characters the pattern or length doesn't allow.
+            control.api.setValue(value)
+          } finally {
+            scripted.set(false)
+          }
+        }
+        host().flushSync()
+      },
+    })
   })
   onDisconnected(() => {
     controller()?.destroy()

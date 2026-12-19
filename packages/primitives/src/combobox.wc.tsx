@@ -15,6 +15,7 @@ import type {
 } from "./internal/ui-sdk/data-options.js"
 import { bindOptions, type NaosCollectionFilter } from "./internal/ui-sdk/options.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./combobox.wc.css?inline"
 
 export type NaosComboboxProps = {
@@ -73,6 +74,22 @@ export function NaosCombobox({
   void name
 
   onConnected(() => {
+    // `.value` follows the input and applies later writes (#301). Committing
+    // the value first keeps the write from reporting a naos-change, as on a
+    // native control.
+    installLiveProperty(host().element, "value", {
+      get: () => selected(),
+      set(next) {
+        const nextValue = next == null ? "" : String(next)
+        committed.set(nextValue)
+        if (nextValue !== selected()) {
+          selected.set(nextValue)
+          binding()?.reset(nextValue ? [nextValue] : [])
+        }
+        // Update the submitted value and validity now, like a native control.
+        host().flushSync()
+      },
+    })
     binding.set(
       bindOptions({
         kind: "combobox",

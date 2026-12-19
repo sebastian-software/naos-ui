@@ -8,6 +8,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import { decorateCalendar } from "./internal/ui-sdk/date-picker.js"
 import css from "./date-picker.wc.css?inline"
@@ -66,6 +67,21 @@ export function NaosDatePicker({
       if (current()) picker.month = current().slice(0, 7)
     }
     cleanup.set(decorateCalendar(host().root))
+    // `.value` follows the picked date and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const value = next == null ? "" : String(next)
+        const picker = host().root.querySelector("ui-date-picker")
+        if (!picker) return
+        // The picker takes the date without reporting it, like a native
+        // control's script write.
+        picker.value = value || null
+        current.set(picker.value ?? "")
+        if (current()) picker.month = current().slice(0, 7)
+        host().flushSync()
+      },
+    })
   })
   onDisconnected(() => {
     cleanup()?.()

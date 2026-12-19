@@ -9,6 +9,7 @@ import {
 } from "@naos-ui/core"
 import { bindMenu } from "./internal/ui-sdk/menu.js"
 import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./context-menu.wc.css?inline"
 
 export type NaosContextMenuProps = {
@@ -32,6 +33,12 @@ export function NaosContextMenu({
   const selected = event<{ value: string }>("naos-select")
 
   onConnected(() => {
+    // `.open` follows the overlay and opens or closes it on later writes,
+    // without a naos-open-change (#301).
+    installLiveProperty(host().element, "open", {
+      get: () => expanded(),
+      set: (next) => expanded.set(binding()?.setOpen(Boolean(next)) ?? Boolean(next)),
+    })
     binding.set(
       bindMenu({
         element: host().element,

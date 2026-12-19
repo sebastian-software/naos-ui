@@ -1,5 +1,6 @@
 import "@ui-sdk/web/number-input"
 import { event, formControl, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { clampNumberInputValue } from "./internal/behavior/number-range.js"
 import css from "./number-input.wc.css?inline"
 
@@ -43,6 +44,20 @@ export function NaosNumberInput({
   onConnected(() => {
     const control = host().root.querySelector("ui-number-input")
     if (control) control.value = current() === "" ? null : Number(current())
+    // `.value` follows the input and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const parsed = next == null || next === "" ? null : Number(next)
+        const control = host().root.querySelector("ui-number-input")
+        // The control clamps and snaps the value without reporting it, like a
+        // native control's script write.
+        if (control) control.value = Number.isFinite(parsed) ? parsed : null
+        const kept = control ? control.value : parsed
+        current.set(kept == null || Number.isNaN(kept) ? "" : String(kept))
+        host().flushSync()
+      },
+    })
   })
 
   return (

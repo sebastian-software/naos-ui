@@ -8,6 +8,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { exposeSliderThumb } from "./internal/ui-sdk/slider.js"
 import css from "./slider.wc.css?inline"
 
@@ -50,6 +51,21 @@ export function NaosSlider({
     const control = host().root.querySelector("ui-slider")
     if (control) control.value = current()
     if (thumb) cleanup.set(exposeSliderThumb(thumb))
+    // `.value` follows the thumb and applies later writes (#301).
+    installLiveProperty(host().element, "value", {
+      get: () => current(),
+      set(next) {
+        const value = Number(next)
+        const control = host().root.querySelector("ui-slider")
+        if (!control || !Number.isFinite(value)) return
+        // The control clamps and snaps the value without reporting it, like a
+        // native control's script write.
+        control.value = value
+        const kept = control.value
+        current.set(Array.isArray(kept) ? (kept[0] ?? min) : kept)
+        host().flushSync()
+      },
+    })
   })
   onDisconnected(() => {
     cleanup()?.()
