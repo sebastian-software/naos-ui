@@ -32,7 +32,6 @@ fn transform_ok(source: &str, filename: &str) -> String {
     code
 }
 
-#[allow(dead_code)]
 /// Transforms a component that must fail and returns its first diagnostic's
 /// code, message, and the source text its span covers.
 fn transform_err(source: &str, filename: &str) -> (String, String, Option<String>) {
@@ -94,4 +93,51 @@ fn a_lifecycle_local_may_shadow_a_binding_name() {
         }
     "#;
     transform_ok(source, "shadowing.wc.tsx");
+}
+
+// --- #326: JSX detection in child expressions --------------------------------
+
+#[test]
+fn comparisons_and_strings_with_angle_brackets_should_not_count_as_jsx() {
+    let source = r#"
+        import { state } from "@naos-ui/core";
+        export function Limit({ max = 3 }) {
+          const n = state(1);
+          return (
+            <p>
+              {n()<max ? "ok" : "over"}
+              {String(n()<max)}
+              {"a</b>"}
+              {n() <max && "small"}
+            </p>
+          );
+        }
+    "#;
+    let code = transform_ok(source, "limit.wc.tsx");
+    assert!(code.contains("String(n()<max ? \"ok\" : \"over\")"));
+    assert!(code.contains("String(String(n()<max))"));
+    assert!(code.contains("String(\"a</b>\")"));
+}
+
+#[test]
+fn conditional_and_mapped_jsx_children_should_still_be_rejected() {
+    let conditional = r#"
+        import { state } from "@naos-ui/core";
+        export function Toggle() {
+          const open = state(false);
+          return <div>{open() ? <b>open</b> : "closed"}</div>;
+        }
+    "#;
+    let (code, _, span) = transform_err(conditional, "toggle.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_CONDITIONAL_JSX");
+    assert!(span.is_some());
+
+    let fragment = r#"
+        export function Wrap() {
+          return <div>{[<>x</>]}</div>;
+        }
+    "#;
+    let (code, message, _) = transform_err(fragment, "wrap.wc.tsx");
+    assert_eq!(code, "NAOS_UNSUPPORTED_SYNTAX");
+    assert!(message.contains("JSX expression children"), "{message}");
 }

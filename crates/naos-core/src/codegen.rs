@@ -7334,10 +7334,11 @@ fn has_spread_attribute(element: &TemplateElement) -> bool {
 }
 
 fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> CompilerResult<()> {
-    if !contains_jsx_tag_start(expression) {
+    let shape = child_expression_jsx_shape(expression);
+    if !shape.contains_jsx {
         return Ok(());
     }
-    if expression.contains(".map(") {
+    if shape.maps {
         return Err(unsupported_with_code_at(
             DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
             "Unsupported JSX array mapping. Use items().map((item) => <Row key={item.id} />) with a JSX element expression body.",
@@ -7345,7 +7346,7 @@ fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> 
             span,
         ));
     }
-    if expression.contains('?') || expression.contains("&&") || expression.contains("||") {
+    if shape.is_conditional {
         return Err(unsupported_with_code_at(
             DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
             "Conditional JSX expressions are not supported. Use explicit <Show> or <Switch>/<Match> control-flow primitives.",
@@ -7357,6 +7358,71 @@ fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> 
         "JSX expression children are not supported outside explicit compiler primitives.",
         span,
     ))
+}
+
+/// Where a child expression contains JSX, and how it is used.
+#[derive(Default)]
+struct ChildExpressionJsxShape {
+    contains_jsx: bool,
+    maps: bool,
+    is_conditional: bool,
+}
+
+/// Finds JSX in a child expression from its OXC AST, so comparisons such as
+/// `n()<max` and strings such as `"a</b>"` are not mistaken for tags.
+fn child_expression_jsx_shape(expression: &str) -> ChildExpressionJsxShape {
+    if !expression.contains('<') {
+        return ChildExpressionJsxShape::default();
+    }
+    let allocator = Allocator::default();
+    let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
+    else {
+        // Expressions come from OXC source spans, so this is a fallback only.
+        let contains_jsx = contains_jsx_tag_start(expression);
+        return ChildExpressionJsxShape {
+            contains_jsx,
+            maps: contains_jsx && expression.contains(".map("),
+            is_conditional: contains_jsx
+                && (expression.contains('?')
+                    || expression.contains("&&")
+                    || expression.contains("||")),
+        };
+    };
+    let mut shape = ChildExpressionJsxShape::default();
+    shape.visit_expression(&parsed);
+    shape
+}
+
+impl<'a> Visit<'a> for ChildExpressionJsxShape {
+    fn visit_jsx_element(&mut self, _element: &oxc_ast::ast::JSXElement<'a>) {
+        self.contains_jsx = true;
+    }
+
+    fn visit_jsx_fragment(&mut self, _fragment: &oxc_ast::ast::JSXFragment<'a>) {
+        self.contains_jsx = true;
+    }
+
+    fn visit_conditional_expression(
+        &mut self,
+        expression: &oxc_ast::ast::ConditionalExpression<'a>,
+    ) {
+        self.is_conditional = true;
+        walk::walk_conditional_expression(self, expression);
+    }
+
+    fn visit_logical_expression(&mut self, expression: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.is_conditional = true;
+        walk::walk_logical_expression(self, expression);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = &call.callee
+            && member.property.name == "map"
+        {
+            self.maps = true;
+        }
+        walk::walk_call_expression(self, call);
+    }
 }
 
 fn contains_jsx_tag_start(expression: &str) -> bool {
