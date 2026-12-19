@@ -2955,6 +2955,11 @@ function interpolatePath(
         modifier === "*" && !segments.some((segment) => segment === "." || segment === "..")
           ? segments.map(encodeURIComponent).join("/")
           : encodeURIComponent(text)
+      // A lone dot segment can't be written in a path at all ("%2E" is one
+      // too): the href would point at the parent instead.
+      if (encoded === "." || encoded === "..") {
+        throw new Error(`Route param "${name}" can't be "${encoded}" in path "${path}".`)
+      }
       return `${slash}${encoded}`
     },
   )
