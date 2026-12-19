@@ -334,3 +334,51 @@ fn mathml_should_keep_svg_and_lowercase_names() {
     let html = render(source, None);
     assert!(html.contains(r#"data-naos-text="text0""#), "{html}");
 }
+
+/// #372 and #235: the Switch prerender shows only the first truthy branch,
+/// and nothing from a condition it cannot evaluate on.
+#[test]
+fn switch_prerender_should_show_one_branch_at_most() {
+    let source = r#"
+        import { Match, Show, Switch } from "@naos-ui/core";
+        export function Probe({ label = "", count = 0 }: { label?: string; count?: number } = {}) {
+          return (
+            <p>
+              <Switch>
+                <Match when={count}><b>count</b></Match>
+                <Match when={label}><i>label</i></Match>
+                <Match><u>default</u></Match>
+              </Switch>
+              <Switch>
+                <Match when={Date.now() > 0}><b>now</b></Match>
+                <Match when={label}><i>label</i></Match>
+                <Match><u>default</u></Match>
+              </Switch>
+              <Show when={Date.now() > 0} fallback="later"><b>now</b></Show>
+            </p>
+          );
+        }
+    "#;
+    let html = render(source, Some(r#"{"label":"hi","count":0}"#));
+    let visible = |field: &str| {
+        html.contains(&format!(
+            r#"<span style="display: contents" data-naos-node="{field}">"#
+        ))
+    };
+    let hidden = |field: &str| {
+        html.contains(&format!(
+            r#"<span style="display: none" data-naos-node="{field}" hidden>"#
+        ))
+    };
+    // `0` is falsy, `"hi"` is truthy: only the second branch shows.
+    assert!(hidden("node1Match0"), "{html}");
+    assert!(visible("node1Match1"), "{html}");
+    assert!(hidden("node1Match2"), "{html}");
+    // An unknown condition first: every branch waits for hydration.
+    for field in ["Match0", "Match1", "Match2"] {
+        let field = format!("node5{field}");
+        assert!(hidden(&field), "{field}\n{html}");
+    }
+    assert!(hidden("node9Content"), "{html}");
+    assert!(hidden("node9Fallback"), "{html}");
+}

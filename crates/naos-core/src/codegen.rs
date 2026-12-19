@@ -5766,13 +5766,15 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
 
     fn render_show_control(&mut self, element: &TemplateElement) -> CompilerResult<String> {
         let when = required_expression_attribute(element, "when")?;
-        // Any static value decides, with the client's `Boolean(when)` (#372).
+        // Any static value decides, with the client's `Boolean(when)`. A
+        // condition the prerender cannot evaluate shows neither branch until
+        // hydration decides, instead of both at once (#372).
         let is_visible = evaluate_expression(when, &self.context).map(|value| value.is_truthy());
         let container_field = self.next_node_field();
         let content_field = format!("{container_field}Content");
         let fallback_field = format!("{container_field}Fallback");
-        let content_hidden = is_visible == Some(false);
-        let fallback_hidden = is_visible == Some(true);
+        let content_hidden = is_visible != Some(true);
+        let fallback_hidden = is_visible != Some(false);
         let container = self.control_container();
         let mut output = container.dsd_container_start("show", &container_field);
         output.push_str(&container.dsd_branch_start(&content_field, content_hidden));
@@ -5827,22 +5829,29 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let container = self.control_container();
         let mut output = container.dsd_container_start("switch", &container_field);
 
-        let mut matched = false;
+        // The first truthy `when` wins, like the client's `Boolean(when)`. A
+        // condition the prerender cannot evaluate leaves it and every later
+        // branch hidden until hydration decides, instead of showing several
+        // branches at once (#372, #235).
+        let mut decided = false;
         for (match_index, switch_match) in matches.iter().enumerate() {
             let branch_field = format!("{container_field}Match{match_index}");
-            let is_visible = if matched {
+            let is_visible = if decided {
                 false
             } else if let Some(when) = &switch_match.when {
-                match evaluate_expression(when, &self.context).and_then(|value| value.as_bool()) {
+                match evaluate_expression(when, &self.context).map(|value| value.is_truthy()) {
                     Some(true) => {
-                        matched = true;
+                        decided = true;
                         true
                     }
                     Some(false) => false,
-                    None => true,
+                    None => {
+                        decided = true;
+                        false
+                    }
                 }
             } else {
-                matched = true;
+                decided = true;
                 true
             };
             output.push_str(&container.dsd_branch_start(&branch_field, !is_visible));
@@ -5939,13 +5948,6 @@ impl StaticValue {
                     .map(|(key, value)| (key, Self::from_json(value)))
                     .collect(),
             ),
-        }
-    }
-
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            _ => None,
         }
     }
 
