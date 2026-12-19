@@ -29,8 +29,9 @@ where you need them).
 
 ## Spread Attributes
 
-JSX spreads (`<a {...attrs}>`) work on native elements only; the compiler
-rejects them on component elements. Because spread objects often carry outside
+JSX spreads (`<a {...attrs}>`) work on lowercase element tags, including
+custom elements such as `<my-widget {...attrs}>`; the compiler rejects them on
+PascalCase child components and control-flow elements. Because spread objects often carry outside
 data, the runtime filters their keys:
 
 - `onClick`-style keys (`on` plus an uppercase letter) add a listener only
@@ -39,7 +40,9 @@ data, the runtime filters their keys:
 - `innerHTML`, `outerHTML`, `srcdoc`, `__proto__`, `constructor` and
   `prototype` are skipped with a console warning.
 - Other keys become attributes. On native elements, only a short list of live
-  properties such as `value` and `checked` is also assigned as a property.
+  properties such as `value` and `checked` is also assigned as a property. On
+  custom elements, a key the element itself defines as a field or accessor,
+  such as a Naos prop, is assigned as a property with the raw value instead.
 
 [Compiler limitations](compiler-limitations.md#spread-attributes) has the full
 rules. Spreads still don't check URL values, so the advice above applies to
@@ -91,8 +94,10 @@ caching and privacy rules to it; see [App rendering](app-rendering.md).
   `<meta>` and `<link rel="canonical">` elements. The values aren't parsed as
   HTML, but they aren't validated either: don't put untrusted input in
   `canonical` or in the attribute names of `meta.tags`.
-- Route `props` are assigned as element properties and `attrs` with
-  `setAttribute()`, with the same rules as component bindings.
+- Route `props` are assigned directly as element properties, and `attrs` are
+  written with `setAttribute()` (`null` removes one). Unlike spreads, neither
+  filters keys: `innerHTML`, `srcdoc` or `onclick` go through as given. Build
+  both from keys you control, and validate URL values.
 
 ## Trusted Types
 

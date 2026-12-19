@@ -41,9 +41,10 @@ Current gaps, which keep these primitives experimental:
 
 ## Keyboard
 
-Each interactive primitive handles its own keyboard model. Tabs, accordion,
-radio group, segmented control and toggle group use roving focus with the
-arrow keys, Home and End. Menu, context menu, select and listbox use arrow-key navigation and typeahead
+Each interactive primitive handles its own keyboard model. Tabs, radio group,
+segmented control and toggle group use roving focus with the arrow keys, Home
+and End. Accordion keeps every header button in the Tab order and also moves
+focus between headers with the arrow keys, Home and End. Menu, context menu, select and listbox use arrow-key navigation and typeahead
 from `@ui-sdk/core`; combobox uses arrow keys and filters through its text
 input instead of typeahead. Slider, number
 input and date picker use the `@ui-sdk/web` elements' keyboard handling.
