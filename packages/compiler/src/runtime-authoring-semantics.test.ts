@@ -1,0 +1,268 @@
+// @vitest-environment happy-dom
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5"
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+
+import { renderDeclarativeShadowDom, transformComponent } from "./index.js"
+
+// Compiles real components and runs them against the runtime source, both
+// mounted on the client and hydrated from the DSD prerender: module-scope
+// code (#221), live `checked`/`selected` (#222), and JSX text whitespace
+// (#223).
+
+type ParsedNode = DefaultTreeAdapterMap["childNode"]
+type ParsedElement = DefaultTreeAdapterMap["element"]
+
+const sourceDirectory = dirname(fileURLToPath(import.meta.url))
+const runtimeEntry = resolve(sourceDirectory, "../../runtime/src/internal.ts")
+const packageJsonPath = resolve(sourceDirectory, "../package.json")
+
+const moduleCodeSource = `
+import { state } from "@naos-ui/core"
+
+let nextId = 1
+const PREFIX: string = "Item"
+function label(n: number) {
+  return \`\${PREFIX} \${n}\`
+}
+
+export function ModuleHelper({ start = nextId }: { start?: number } = {}) {
+  const items = state<number[]>([])
+  return (
+    <button data-start={start} onClick={() => items.set([...items(), nextId++])}>
+      {label(items().length)}
+    </button>
+  )
+}
+`
+
+const checkedSource = (initial: boolean) => `
+import { For, state } from "@naos-ui/core"
+
+export function CheckedBinding() {
+  const done = state(${initial})
+  const pick = state("b")
+  const rows = state([{ id: "r1", done: false }])
+  return (
+    <div>
+      <input class="box" type="checkbox" checked={done()} onChange={() => done.set(!done())} />
+      <button class="reset" onClick={() => done.set(false)}>reset</button>
+      <select class="pick">
+        <option value="a" selected={pick() === "a"}>A</option>
+        <option value="b" selected={pick() === "b"}>B</option>
+      </select>
+      <button class="pick-a" onClick={() => pick.set("a")}>a</button>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row.id}><input class="row" type="checkbox" checked={row.done} /></li>}
+        </For>
+      </ul>
+      <button class="rows" onClick={() => rows.set([{ id: "r1", done: false }])}>rows</button>
+    </div>
+  )
+}
+`
+
+const whitespaceSource = `
+import { state } from "@naos-ui/core"
+
+export function JsxWhitespace() {
+  const count = state(3)
+  const noun = state("items")
+  return (
+    <div>
+      <p class="left">
+        <strong>{count()}</strong> {noun()} left
+      </p>
+      <button class="create" onClick={() => count.set(count() + 1)}>
+        Create 1,000 rows
+      </button>
+    </div>
+  )
+}
+`
+
+let directory = ""
+let nextTag = 0
+const fileUrl = (path: string) => pathToFileURL(path).href
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+function compile(source: string, name: string) {
+  const filename = join(sourceDirectory, `${name}.wc.tsx`)
+  const result = transformComponent({ filename, packageJsonPath, source })
+  const html = renderDeclarativeShadowDom({ filename, packageJsonPath, source }).html
+  return { code: result.code, html, tagName: result.tagName }
+}
+
+/** Builds the parse5 tree as live DOM, the way a browser would after parsing. */
+function materialize(node: ParsedNode): Node {
+  if (node.nodeName === "#text") return document.createTextNode((node as { value: string }).value)
+  if (node.nodeName === "#comment") return document.createComment((node as { data: string }).data)
+  const element = node as ParsedElement
+  const created = document.createElementNS(element.namespaceURI, element.tagName)
+  for (const attribute of element.attrs) created.setAttribute(attribute.name, attribute.value)
+  for (const child of element.childNodes) created.append(materialize(child))
+  return created
+}
+
+/** Loads the compiled module under a fresh tag name; happy-dom can't redefine one. */
+async function load(code: string, tagName: string, uniqueTag: string) {
+  const file = join(directory, `${uniqueTag}.gen.js`)
+  writeFileSync(
+    file,
+    code
+      .replaceAll(`"${tagName}"`, JSON.stringify(uniqueTag))
+      .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry))),
+  )
+  const errors: unknown[] = []
+  const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message)
+  window.addEventListener("error", onError)
+  await import(/* @vite-ignore */ fileUrl(file)).catch((error: unknown) => errors.push(error))
+  await tick()
+  window.removeEventListener("error", onError)
+  return errors
+}
+
+async function mount(code: string, tagName: string) {
+  const uniqueTag = `${tagName}-${nextTag++}`
+  const errors = await load(code, tagName, uniqueTag)
+  const host = document.createElement(uniqueTag)
+  document.body.append(host)
+  await tick()
+  return { errors, root: host.shadowRoot! }
+}
+
+async function hydrate(code: string, html: string, tagName: string) {
+  const uniqueTag = `${tagName}-${nextTag++}`
+  const fragment = parseFragment(html.replaceAll(tagName, uniqueTag))
+  const parsedHost = fragment.childNodes.find((node): node is ParsedElement => "tagName" in node)!
+  const template = parsedHost.childNodes.find(
+    (node): node is DefaultTreeAdapterMap["template"] =>
+      "tagName" in node && node.tagName === "template",
+  )!
+  const host = document.createElement(uniqueTag)
+  for (const attribute of parsedHost.attrs) host.setAttribute(attribute.name, attribute.value)
+  const root = host.attachShadow({ mode: "open" })
+  for (const child of template.content.childNodes) root.append(materialize(child))
+  document.body.append(host)
+  const errors = await load(code, tagName, uniqueTag)
+  return { errors, root }
+}
+
+function query<T extends Element>(root: ShadowRoot, selector: string) {
+  return root.querySelector(selector) as T
+}
+
+beforeAll(() => {
+  // Vite transforms modules inside the workspace (outside node_modules), so
+  // the generated modules go to the package's git-ignored build folder.
+  const buildDirectory = resolve(sourceDirectory, "../build")
+  mkdirSync(buildDirectory, { recursive: true })
+  directory = mkdtempSync(join(buildDirectory, "runtime-authoring-semantics-"))
+})
+
+afterAll(() => {
+  document.body.replaceChildren()
+  if (directory) rmSync(directory, { force: true, recursive: true })
+})
+
+beforeEach(() => {
+  document.body.replaceChildren()
+})
+
+describe("module-scope code in .wc.tsx (#221)", () => {
+  it("keeps helpers and shared module state", async () => {
+    const { code, tagName } = compile(moduleCodeSource, "module-helper")
+    expect(code).toContain("let nextId = 1;")
+    const first = await mount(code, tagName)
+    expect(first.errors).toEqual([])
+    const button = query<HTMLButtonElement>(first.root, "button")
+    expect(button.textContent).toBe("Item 0")
+    expect(button.getAttribute("data-start")).toBe("1")
+    button.click()
+    button.click()
+    await tick()
+    expect(button.textContent).toBe("Item 2")
+
+    // Module state is shared, like in any ES module: a second instance
+    // continues the counter instead of starting over.
+    const uniqueTag = first.root.host.localName
+    const second = document.createElement(uniqueTag)
+    document.body.append(second)
+    await tick()
+    expect(second.shadowRoot!.querySelector("button")!.getAttribute("data-start")).toBe("3")
+  })
+})
+
+describe("live checked and selected (#222)", () => {
+  it("keeps controlling a checkbox and options after user input", async () => {
+    const { code, tagName } = compile(checkedSource(false), "checked-binding")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    const box = query<HTMLInputElement>(root, ".box")
+    expect(box.checked).toBe(false)
+    box.click()
+    await tick()
+    expect(box.checked).toBe(true)
+    query<HTMLButtonElement>(root, ".reset").click()
+    await tick()
+    expect(box.hasAttribute("checked")).toBe(false)
+    expect(box.checked).toBe(false)
+
+    const select = query<HTMLSelectElement>(root, ".pick")
+    expect(select.value).toBe("b")
+    select.value = "a"
+    select.value = "b"
+    query<HTMLButtonElement>(root, ".pick-a").click()
+    await tick()
+    expect(select.value).toBe("a")
+
+    const row = query<HTMLInputElement>(root, ".row")
+    row.click()
+    expect(row.checked).toBe(true)
+    query<HTMLButtonElement>(root, ".rows").click()
+    await tick()
+    expect(query<HTMLInputElement>(root, ".row").checked).toBe(false)
+  })
+
+  it("hydrates the prerendered state and still controls it afterwards", async () => {
+    const { code, html, tagName } = compile(checkedSource(true), "checked-binding-dsd")
+    expect(html).toContain('type="checkbox" checked>')
+    const { errors, root } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+    const box = query<HTMLInputElement>(root, ".box")
+    expect(box.checked).toBe(true)
+    query<HTMLButtonElement>(root, ".reset").click()
+    await tick()
+    expect(box.checked).toBe(false)
+    box.click()
+    await tick()
+    expect(box.checked).toBe(true)
+    query<HTMLButtonElement>(root, ".reset").click()
+    await tick()
+    expect(box.checked).toBe(false)
+  })
+})
+
+describe("JSX text whitespace (#223)", () => {
+  it("renders standard JSX whitespace on mount", async () => {
+    const { code, tagName } = compile(whitespaceSource, "jsx-whitespace")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    expect(query(root, ".left").textContent).toBe("3 items left")
+    expect(query(root, ".create").textContent).toBe("Create 1,000 rows")
+  })
+
+  it("prerenders the same text and hydrates it", async () => {
+    const { code, html, tagName } = compile(whitespaceSource, "jsx-whitespace-dsd")
+    const { errors, root } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+    expect(query(root, ".left").textContent).toBe("3 items left")
+    expect(query(root, ".create").textContent).toBe("Create 1,000 rows")
+    query<HTMLButtonElement>(root, ".create").click()
+    await tick()
+    expect(query(root, ".left").textContent).toBe("4 items left")
+  })
+})

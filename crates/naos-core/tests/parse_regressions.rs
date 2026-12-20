@@ -800,3 +800,238 @@ fn a_non_destructured_props_parameter_with_a_default_reports_the_destructuring_e
         Some("props: { label?: string } = { label: \"Hello\" }")
     );
 }
+
+// --- #221: module-scope declarations ---------------------------------------
+
+#[test]
+fn module_scope_declarations_should_be_kept_as_module_code() {
+    let source = r#"
+        import { state } from "@naos-ui/core";
+        import type { Item } from "./types";
+
+        type Label = string;
+        interface Options { step: number }
+        declare const injected: number;
+        declare function external(): void;
+
+        let nextId = 1
+        const START: number = 2
+        function label(n: number): Label {
+          return `Item ${n}`;
+        }
+        export function format(value: number) {
+          return label(value);
+        }
+        export const options = { styles: [] };
+        (globalThis as { __loaded?: boolean }).__loaded = true
+
+        export function ModuleHelper({ size = START }: { size?: number } = {}) {
+          const items = state<number[]>([]);
+          return (
+            <button onClick={() => items.set([...items(), nextId++])}>
+              {label(items().length + size)}
+            </button>
+          );
+        }
+
+        export default ModuleHelper;
+    "#;
+    let code = transform_ok(source, "module-helper.wc.tsx");
+
+    let kept = [
+        "let nextId = 1;",
+        "const START",
+        "function label(n",
+        "export function format(value",
+        ".__loaded = true;",
+    ];
+    for snippet in kept {
+        assert!(code.contains(snippet), "missing {snippet:?}:\n{code}");
+    }
+    // Module code runs before the spec, whose prop defaults may read it.
+    let spec = code
+        .find("const __naosComponentSpec")
+        .expect("component spec");
+    assert!(code.find("const START").expect("START") < spec, "{code}");
+    for dropped in [
+        "type Label",
+        "interface Options",
+        "injected",
+        "function external",
+        "export const options",
+        "export default ModuleHelper;",
+    ] {
+        assert!(!code.contains(dropped), "unexpected {dropped:?}:\n{code}");
+    }
+    assert!(
+        code.contains("export default ModuleHelperElement;"),
+        "{code}"
+    );
+}
+
+#[test]
+fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
+    let cases = [
+        (
+            "const icon = <svg />;\nexport function Card() { return <p>{String(icon)}</p>; }",
+            "JSX outside the component's returned template",
+            "<svg />",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\n(Card as { tag?: string }).tag = \"card\";",
+            "Module code can't use `Card`",
+            "Card",
+        ),
+        (
+            "const CardElement = 1;\nexport function Card() { return <p>{CardElement}</p>; }",
+            "`CardElement` is the name of the generated element class",
+            "CardElement",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\nexport default { tag: \"card\" };",
+            "The default export of a .wc.tsx module is the compiled `Card` element",
+            "export default { tag: \"card\" };",
+        ),
+        (
+            "const helper = 1;\nexport { helper as default };\nexport function Card() { return <p>{helper}</p>; }",
+            "already exports `default`",
+            "helper as default",
+        ),
+        (
+            "export * as Card from \"./other\";\nexport default function Card() { return <p>x</p>; }",
+            "already exports `Card`",
+            "export * as Card from \"./other\";",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nconst shared = state(0);\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core only works inside the component function",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f() { const Box = class state {}; return [Box, state]; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(flag: boolean) { if (flag) { function state() {} void state; } return state; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(o: { a?: unknown }) { var { a = (() => { try {} catch (state) {} return state; })() } = o; return a; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(x = state) { const state = 1; return x; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "if (true) { var CardElement = 1; }\nexport function Card() { return <p>x</p>; }",
+            "`CardElement` is the name of the generated element class",
+            "CardElement",
+        ),
+        (
+            "import * as core from \"@naos-ui/core\";\nconst shared = core.state(0);\nexport function Card() { return <p>x</p>; }",
+            "`core` from @naos-ui/core only works inside the component function",
+            "core",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(flag: boolean) { if (flag) { const state = 1; } return state; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core only works inside the component function",
+            "state",
+        ),
+        (
+            "export const options = [\"small\"];\nexport function Card() { return <p>x</p>; }",
+            "`export const options` is reserved for component options",
+            "options = [\"small\"]",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\nexport default function helper() {}",
+            "The default export of a .wc.tsx module is the compiled `Card` element",
+            "export default function helper() {}",
+        ),
+        (
+            "export const options = { styles: [] }, extra = 1;\nexport function Card() { return <p>x</p>; }",
+            "Declare component `options` in its own `export const` statement.",
+            "extra = 1",
+        ),
+    ];
+    for (source, message, spanned) in cases {
+        let (code, actual_message, actual_span) = transform_err(source, "card.wc.tsx");
+        let expected_code = if message.contains("options") {
+            "NAOS_UNSUPPORTED_COMPONENT_OPTIONS"
+        } else {
+            "NAOS_UNSUPPORTED_SYNTAX"
+        };
+        assert_eq!(code, expected_code, "{source}");
+        assert!(
+            actual_message.contains(message),
+            "{source}: {actual_message}"
+        );
+        assert_eq!(actual_span.as_deref(), Some(spanned), "{source}");
+    }
+}
+
+#[test]
+fn module_code_statements_should_not_run_into_each_other() {
+    // `const a = 1` ended by ASI before the component; kept back to back it
+    // would otherwise parse as `1(console.log)(a)`.
+    let source = "const a = 1\nexport function Card() { return <p>{a}</p>; }\n(console.log)(a)\n";
+    let code = transform_ok(source, "card.wc.tsx");
+    assert!(code.contains("const a = 1;\n(console.log)(a);"), "{code}");
+}
+
+#[test]
+fn a_missing_component_should_win_over_module_code_diagnostics() {
+    let source = "const Card = () => <p>x</p>;\nexport default Card;";
+    let (code, _, _) = transform_err(source, "card.wc.tsx");
+    assert_eq!(code, "NAOS_COMPONENT_NOT_FOUND");
+}
+
+#[test]
+fn module_code_may_use_types_shadowed_names_and_clx() {
+    // Type positions are erased and nested scopes shadow the component and
+    // class names, so none of these clash; core's `clx` works in module code.
+    let source = r#"
+        import { clx as cx, state } from "@naos-ui/core";
+
+        type Card = { title: string };
+        const describe = (state: string) => state.toUpperCase();
+        export default interface Props { label?: string }
+        const BASE = cx("card", { on: true });
+        function format(c: Card, CardElement?: HTMLElement) { return c.title; }
+        function identity<Card>(value: Card): Card { return value; }
+        function trim(Card: string) { return Card.trim(); }
+        function label(flag: boolean) {
+          if (flag) {
+            const state = "on";
+            return state;
+          }
+          for (const state of ["a"]) void state;
+          try { return hoisted(); } catch (state) { return String(state); }
+          function hoisted() { return state; var state = "late"; }
+        }
+        class Helper implements Card { title = "hi"; }
+        const Box = class Card { static make() { return new Card(); } };
+        function late(o: { a?: number; state?: number }) {
+          if (o) {
+            var { a = (() => { const x = 1; return x; })(), state } = o;
+          }
+          return [a, state, Box.make()];
+        }
+        export { type Card as CardShape, label };
+
+        export function Card({ label = BASE }: Props = {}) {
+          const open = state(false);
+          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}{label(true)}{new Helper().title}{String(late({}))}</p>;
+        }
+    "#;
+    let code = transform_ok(source, "card.wc.tsx");
+    let clx = code
+        .find("const cx = __naosClx;")
+        .expect("module-scope clx binding");
+    assert!(clx < code.find("const BASE").expect("BASE"), "{code}");
+    assert!(!code.contains("interface Props"), "{code}");
+}

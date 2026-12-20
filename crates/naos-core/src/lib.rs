@@ -804,8 +804,8 @@ mod tests {
         ));
         assert!(matches!(
             module.template.children.as_slice(),
-            [TemplateChild::Text(_), TemplateChild::Expression(expression), ..]
-                if expression == "label"
+            [TemplateChild::Expression(expression), TemplateChild::Text(text), TemplateChild::Expression(_)]
+                if expression == "label" && text == ": "
         ));
     }
 
@@ -837,8 +837,8 @@ mod tests {
         ));
         assert!(matches!(
             module.template.children.as_slice(),
-            [TemplateChild::Text(text), TemplateChild::Expression(expression), TemplateChild::Text(_)]
-                if text.contains("Hello & welcome") && expression == "/a{2}/.test(value())"
+            [TemplateChild::Text(text), TemplateChild::Expression(expression)]
+                if text == "Hello & welcome" && expression == "/a{2}/.test(value())"
         ));
     }
 
@@ -3754,7 +3754,7 @@ mod tests {
         assert_not_contains(&result.code, "shouldUpdate as __naosShouldUpdate");
         // Static text is created with its value and never rewritten by #update.
         assert_contains(&result.code, "document.createTextNode(\"Fixed text\");");
-        assert_contains(&result.code, "document.createTextNode(\" Static \");");
+        assert_contains(&result.code, "document.createTextNode(\"Static \");");
         assert_not_contains(update, "Fixed text");
         assert_not_contains(update, "__naosFull) {");
         // Nothing reads static text after mount, so it has no field and
