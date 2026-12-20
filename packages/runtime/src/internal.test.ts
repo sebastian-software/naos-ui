@@ -2584,6 +2584,48 @@ describe("shared runtime kernel", () => {
     expect(disposed).toEqual(["a"])
     expect(children).toHaveLength(2)
   })
+
+  it("gives duplicate keys records of their own and disposes every record once (#236)", () => {
+    const container = new FakeListContainer(false)
+    type Row = { node: Node; label: string; id: number }
+    const built: Row[] = []
+    const disposed: number[] = []
+    const update = (records: ReadonlyMap<string, Row>, items: readonly string[]) =>
+      reconcileKeyed(
+        container as unknown as Node,
+        records,
+        items,
+        (item) => item.slice(0, 1),
+        (item) => {
+          const node = new FakeListNode(item) as unknown as Node
+          const row = { node, label: item, id: built.length }
+          built.push(row)
+          return row
+        },
+        (row, item) => {
+          row.label = item
+        },
+        (row) => disposed.push(row.id),
+      )
+    const rendered = () =>
+      container.children.map((node) => built.find((row) => row.node === (node as unknown))!.label)
+
+    let records = update(new Map(), ["a1", "a2", "b1"])
+    expect(rendered()).toEqual(["a1", "a2", "b1"])
+    expect(built).toHaveLength(3)
+    expect(disposed).toEqual([])
+
+    // The first row of a key is kept; the duplicate gets a new record and
+    // the previous duplicate is released.
+    records = update(records, ["a3", "a4", "b2"])
+    expect(rendered()).toEqual(["a3", "a4", "b2"])
+    expect([...records.values()].map((row) => row.id)).toEqual([0, 2])
+    expect(disposed).toEqual([1])
+
+    records = update(records, [])
+    expect(container.children).toEqual([])
+    expect(disposed.sort()).toEqual(built.map((row) => row.id))
+  })
 })
 
 class FakeListNode {
