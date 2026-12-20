@@ -197,10 +197,12 @@ export function scaledContainerDriver(
           // Unclamped: a measured batch corrects from where the reader was.
           return logicalPos
         }
-        if (!syncedInList && rawScroll() > 0) {
-          // From a footer: continue past the list's capped DOM end, so a
-          // measured batch corrects from there too.
-          logicalPos += rawScroll() - Math.max(0, maxScrollSize - viewportSize)
+        // How far a footer reader was past the list's capped DOM end.
+        const past = rawScroll() - Math.max(0, maxScrollSize - viewportSize)
+        if (!syncedInList && past > 0) {
+          // From a footer: continue from there, so a measured batch corrects
+          // from there too.
+          logicalPos += past
           anchorDom = currentDomContentScroll()
           return logicalPos
         }

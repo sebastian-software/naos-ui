@@ -2460,6 +2460,42 @@ describe("December 2026 audit, P2 regressions", () => {
     }
   })
 
+  it("keeps a collapsed scroller's position when a measured batch stops scaling (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const scroller = createFakeElement("ul", { clientHeight: 600 })
+      const layout = measuredLayout(36)
+      layout.setLength(2770)
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      const rows = Array.from({ length: 31 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, i)
+        return row
+      })
+      // The first 7 rows are 500px tall (+3,248px), so the list scales.
+      ro.measure(rows.map((row, i) => [row, i < 7 ? 500 : 36]))
+      expect(layout.total()).toBeGreaterThan(100_000)
+      scroller.scrollTop = 50_000
+      scroller.dispatch("scroll")
+      // The scroller collapses but keeps its position, which isn't past the
+      // list's end. The 7 rows shrink back and scaling stops.
+      scroller.clientHeight = 0
+      driver.measure()
+      ro.measure(rows.slice(0, 7).map((row) => [row, 36]))
+      expect(layout.total()).toBeLessThan(100_000)
+      expect(scroller.scrollTop).toBeGreaterThan(45_000)
+      expect(scroller.scrollTop).toBeLessThan(50_000)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
   it("keeps a footer reader in place when rows are prepended to or removed from a scaled list (#341)", async () => {
     const { html, win, list } = createScaledDocument()
     Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
