@@ -169,7 +169,7 @@ function rewriteProse(prose, page) {
   // A backtick run, then the same run closing it, possibly across lines.
   const masked = prose.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (span) => {
     spans.push(span)
-    return `\u0000${spans.length - 1}\u0000`
+    return `\uE000${spans.length - 1}\uE000`
   })
   return (
     masked
@@ -180,7 +180,7 @@ function rewriteProse(prose, page) {
         /(\[[^\]]*\])\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
         (_, text, target, title) => `${text}(${rewriteTarget(target, page)}${title})`,
       )
-      .replace(/\u0000(\d+)\u0000/g, (_, index) => spans[Number(index)])
+      .replace(/\uE000(\d+)\uE000/g, (_, index) => spans[Number(index)])
   )
 }
 
