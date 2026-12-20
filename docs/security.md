@@ -108,6 +108,10 @@ see [App rendering](app-rendering.md).
   never run, and `router.submit()` only posts to the page's own origin.
   Validate redirect targets taken from user input, such as a `?next=`
   parameter, against your own routes or origin before navigating.
+- That scheme check is the browser router's. `renderApp()` turns a
+  `canEnter` redirect into a `NaosRenderError` with status 302 and the
+  resolved URL as `location`, without checking its scheme or origin, so
+  validate `location` before you send it as a `Location` header.
 - Link and form interception only handles same-origin URLs under `basePath`;
   everything else stays with the browser.
 - Route `meta` is applied with `document.title` and `setAttribute()` on new

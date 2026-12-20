@@ -38,8 +38,9 @@ Current gaps, which keep these primitives experimental:
   each slotted control's `aria-describedby`, sets `aria-invalid`, and
   disables the controls while it is `disabled`. It doesn't link its own
   `label` to the control; slot a `<label for>` next to a native control
-  instead. On a Naos form primitive these attributes land on the host
-  element, not on its inner control.
+  instead. On a Naos form primitive, `disabled` reaches the inner control
+  through the element's `disabled` prop, but `aria-describedby` and
+  `aria-invalid` stay on the host element.
 - When you set no label, controls fall back to generic names such as
   "Checkbox", "Switch" or "Slider". Always set one.
 
@@ -52,8 +53,9 @@ on all four arrow keys; a multi-select toggle group stays on its own axis.
 Accordion keeps every header button in the Tab order and also moves
 focus between headers with the arrow keys, Home and End. Each accordion
 trigger sits in a heading whose level comes from `heading-level` (default 3).
-Accordion, rating group and pin input swap Left and Right in right-to-left
-text. Menu, context menu, select and listbox use arrow-key navigation and typeahead
+In right-to-left text, Left and Right follow the reading direction in radio
+group, segmented control, toggle group, accordion, rating group, pin input and
+tags input. Tabs built from `<naos-tab>` children don't swap them yet. Menu, context menu, select and listbox use arrow-key navigation and typeahead
 from `@ui-sdk/core`; combobox uses arrow keys and filters through its text
 input instead of typeahead. Slider, number
 input and date picker use the `@ui-sdk/web` elements' keyboard handling.
@@ -107,7 +109,8 @@ number input's "Increase …"/"Decrease …" buttons, the tags input's
 announcements, and others. Elements with such text take an `i18n` property
 with replacements; keys you leave out stay English. The date picker, progress
 and the file sizes in file upload format in the nearest `lang` around the
-element (looking out through shadow roots) unless their `locale` is set. The
+element (looking out through shadow roots). Date picker and progress also
+take a `locale` that overrides it. The
 [API reference](../sites/docs/app/routes/reference/api.mdx#language-and-text)
 lists the keys.
 

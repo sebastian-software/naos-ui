@@ -118,43 +118,65 @@ function rewriteTarget(target, page) {
   if (repoPath.startsWith("..")) {
     throw new Error(`${page.source}: link ${target} leaves the repository`)
   }
+  const absolute = resolve(repoRoot, repoPath)
+  if (!existsSync(absolute)) {
+    throw new Error(`${page.source}: link ${target} points at a missing file`)
+  }
+
   const route = siteRouteFor(repoPath)
   if (route) {
     // Root-relative, like the hand-written pages; Ardo applies the site base.
     return `/${route}/${hash}`
   }
-
-  const absolute = resolve(repoRoot, repoPath)
-  if (!existsSync(absolute)) {
-    throw new Error(`${page.source}: link ${target} points at a missing file`)
-  }
   const kind = statSync(absolute).isDirectory() ? "tree" : "blob"
   return `${github}/${kind}/main/${repoPath.replace(/\/$/, "")}${hash}`
 }
 
-/** Rewrites inline links outside fenced code blocks. */
+/** Rewrites inline links in prose: never inside code spans or fenced code blocks. */
 export function rewriteMarkdown(markdown, page) {
-  let fenced = false
+  // The open fence ("```" or "~~~", three or more), closed only by a line
+  // with at least as many of the same character and nothing else.
+  let fence = null
   return markdown
     .split("\n")
     .map((line) => {
-      if (/^\s*(?:```|~~~)/.test(line)) {
-        fenced = !fenced
+      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      if (fence) {
+        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) {
+          if (marker[2].trim() === "") fence = null
+        }
         return line
       }
-      if (fenced) return line
-      return (
-        line
-          // The site renders Markdown without raw HTML; the GitHub anchors
-          // these tags add aren't needed there.
-          .replace(/\s*<a name="[^"]*"><\/a>/g, "")
-          .replace(
-            /\]\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
-            (_, target, title) => `](${rewriteTarget(target, page)}${title})`,
-          )
-      )
+      // A backtick fence's info string can't contain backticks.
+      if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+        fence = marker[1]
+        return line
+      }
+      return rewriteProse(line, page)
     })
     .join("\n")
+}
+
+/** Rewrites one prose line, leaving inline code spans untouched. */
+function rewriteProse(line, page) {
+  // Split into code spans (a backtick run, then the same run closing it) and
+  // the prose between them.
+  const parts = line.split(/(`+)([^`]|[^`].*?[^`])\1(?!`)/)
+  let output = ""
+  for (let index = 0; index < parts.length; index += 3) {
+    output += parts[index]
+      // The site renders Markdown without raw HTML; the GitHub anchors these
+      // tags add aren't needed there.
+      .replace(/\s*<a name="[^"]*"><\/a>/g, "")
+      .replace(
+        /(\[[^\]]*\])\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
+        (_, text, target, title) => `${text}(${rewriteTarget(target, page)}${title})`,
+      )
+    if (index + 1 < parts.length) {
+      output += `${parts[index + 1]}${parts[index + 2]}${parts[index + 1]}`
+    }
+  }
+  return output
 }
 
 function frontmatter(page) {
