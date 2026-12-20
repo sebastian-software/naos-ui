@@ -200,7 +200,7 @@ export function scaledContainerDriver(
         }
       }
       // Track the position so a switch to scaled mode continues from it.
-      logicalPos = (scrollOverride ?? getScroll()) - containerOffset
+      logicalPos = rawScroll()
       anchorDom = currentDomContentScroll()
       return logicalPos
     }
@@ -254,7 +254,7 @@ export function scaledContainerDriver(
   /** Logical scroll offset; while unscaled, negative when the list starts below the viewport top. */
   function logicalScroll(): number {
     const logical = syncLogical()
-    return isScaled() ? clampLogical(logical) : (scrollOverride ?? getScroll()) - containerOffset
+    return isScaled() ? clampLogical(logical) : rawScroll()
   }
 
   /** Pins the scaled logical position to the list end and scrolls there after the render. */
@@ -264,9 +264,24 @@ export function scaledContainerDriver(
     schedulePostRenderScroll(Infinity, afterFlush)
   }
 
+  /** Scroller position relative to the list start: negative above it, past `maxDomScroll()` after it. */
+  function rawScroll(): number {
+    return (scrollOverride ?? getScroll()) - containerOffset
+  }
+
+  /**
+   * How far `pos` lies outside `[0, max]`: negative before the list, positive
+   * after it. While scaled, content outside the list (a header or footer on
+   * the page) scrolls 1:1, so this part maps unchanged between DOM and logical
+   * positions. Unscaled positions are 1:1 already.
+   */
+  function overhang(pos: number, max: number): number {
+    return isScaled() ? Math.min(0, pos) + Math.max(0, pos - max) : 0
+  }
+
   /** Whether the viewport top is inside the list (with `bounded`, also not past its DOM range). */
   function isInList(bounded: boolean): boolean {
-    const raw = (scrollOverride ?? getScroll()) - containerOffset
+    const raw = rawScroll()
     return viewportSize > 0 && raw >= 0 && (!bounded || raw <= maxDomScroll() + 1)
   }
 
@@ -296,7 +311,7 @@ export function scaledContainerDriver(
   }
 
   function currentDomContentScroll(): number {
-    return Math.max(0, (scrollOverride ?? getScroll()) - containerOffset)
+    return Math.max(0, rawScroll())
   }
 
   function measureGeometry(): void {
@@ -484,7 +499,8 @@ export function scaledContainerDriver(
     const itemStart = layout.offset(index)
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
-    const currentLogical = logicalScroll()
+    // A reader in a header or footer outside a scaled list doesn't see its edge rows.
+    const currentLogical = logicalScroll() + overhang(rawScroll(), maxDomScroll())
 
     let target: number
     if (align === "start") target = itemStart
@@ -506,13 +522,19 @@ export function scaledContainerDriver(
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     horizontal,
-    getScrollOffset: syncLogical,
+    // Outside a scaled list, positions continue 1:1 past its edges, so a
+    // correction made while the reader is in a header or footer keeps them
+    // there instead of moving them to the list's edge (#341).
+    getScrollOffset: () => syncLogical() + overhang(rawScroll(), maxDomScroll()),
     setScrollOffset(px) {
       if (anchor === "end" && pinnedToEnd) {
         scheduleEnd(true)
         return
       }
-      const next = Math.max(0, Math.min(maxScroll(isRoot), anchorLogical(px)))
+      const next = Math.max(
+        0,
+        Math.min(maxScroll(isRoot), anchorLogical(px) + overhang(px, maxLogicalScroll())),
+      )
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next

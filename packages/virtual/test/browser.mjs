@@ -1092,6 +1092,36 @@ try {
         driver.destroy()
         list.remove()
       }
+
+      // #341: a reader in the page footer below a scaled measured list stays
+      // there while the list's last rows are measured.
+      {
+        const header = document.createElement("div")
+        header.style.height = "1000px"
+        const list = document.createElement("div")
+        const footer = document.createElement("div")
+        footer.style.height = "5000px"
+        document.body.append(header, list, footer)
+        const layout = V.measuredLayout(36)
+        layout.setLength(10_000)
+        const { driver } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          // The last rows are taller than the estimate.
+          rowSize: (i) => (i < 9900 ? 36 : 60),
+          options: { scroller: document.scrollingElement, maxScrollSize: 100_000 },
+        })
+        await settle()
+        window.scrollTo({ top: 1000 + 100_000 + 2000, behavior: "instant" })
+        await settle()
+        result.scaledFooterScroll = Math.round(window.scrollY)
+        driver.destroy()
+        header.remove()
+        list.remove()
+        footer.remove()
+        window.scrollTo({ top: 0, behavior: "instant" })
+      }
       return result
     })
     await page3.close()
@@ -1124,6 +1154,11 @@ try {
       p2.smoothCssJumpMiss,
       0,
       "#377: an auto scrollToIndex under CSS scroll-behavior: smooth lands exactly",
+    )
+    assert.equal(
+      p2.scaledFooterScroll,
+      1000 + 100_000 + 2000,
+      "#341: measuring a scaled list's last rows leaves a reader in the footer",
     )
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
 

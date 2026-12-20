@@ -302,6 +302,17 @@ function domOffsetOf(
   return null
 }
 
+/** A document with a 1,000px header, a list, and a page 106,000px tall with a 600px viewport. */
+function createScaledDocument() {
+  const win = createFakeElement("window")
+  const html = createFakeElement("html", { clientHeight: 600 })
+  const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+  Object.assign(html, { ownerDocument: doc, scrollHeight: 1000 + 100_000 + 5000 })
+  const list = createFakeElement("ul")
+  list.getBoundingClientRect = () => ({ top: 1000 - html.scrollTop }) as DOMRect
+  return { html, win, list }
+}
+
 /** Makes `scrollTop` round like a browser does. */
 function roundScrollTop(element: FakeElement): void {
   let value = element.scrollTop
@@ -2193,6 +2204,53 @@ describe("December 2026 audit, P2 regressions", () => {
     driver.setLength(10_000_100)
     for (let i = 0; i < 4; i += 1) await Promise.resolve()
     expect(html.scrollTop).toBe(10_000_800)
+    driver.destroy()
+  })
+
+  it("keeps a reader in a scaled list's footer when rows above them are measured (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      const layout = measuredLayout(36)
+      layout.setLength(10_000)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      // 2,000px into the footer, with the list's last rows above the viewport.
+      html.scrollTop = 1000 + 100_000 + 2000
+      win.dispatch("scroll")
+      const rows = Array.from({ length: 5 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, driver.start + i)
+        return row
+      })
+      ro.measure(rows.map((row) => [row, 50]))
+      // A scaled list keeps its DOM size, so the footer doesn't move.
+      expect(html.scrollTop).toBe(1000 + 100_000 + 2000)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("scrolls a scaled list's last row into view from the footer (#341)", () => {
+    const { html, win, list } = createScaledDocument()
+    const layout = fixedLayout(36)
+    layout.setLength(10_000)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      maxScrollSize: 100_000,
+      onRange() {},
+    })
+    html.scrollTop = 1000 + 100_000 + 2000
+    win.dispatch("scroll")
+    driver.scrollToIndex(9999)
+    // The last row sits at the bottom of the viewport, at the end of the list.
+    expect(html.scrollTop).toBe(1000 + 100_000 - 600)
     driver.destroy()
   })
 

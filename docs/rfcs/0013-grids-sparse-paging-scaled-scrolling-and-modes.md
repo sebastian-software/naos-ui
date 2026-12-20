@@ -89,6 +89,7 @@ Coordinate mapping invariants:
     - A smooth `scrollToIndex` interpolates between its start and the exact target, frame by frame.
     - On `scrollend`, the DOM position moves back onto the ratio for the current logical position. Rows follow in the same frame, so nothing moves on screen, and 1:1 steps have room again in both directions.
     - A length change keeps the logical position, so appends and live feeds don't move the rows under the viewport.
+    - Content outside the list (a page header or footer) scrolls 1:1. Measurement corrections and `scrollToIndex` with `align: "nearest"` count a reader there by their distance past the list edge, so a correction leaves them where they are instead of moving them to the edge.
   - `scrollToIndex(index, { align })` computes the logical target offset `L`, sets `domScroll = (L / maxLogicalScroll) * maxDomScroll` and keeps `L` itself as the logical position, so browser rounding of `scrollTop` can't move the target row.
   - Mounted rows render at **exact 1:1 pixel height** (never squished).
   - Leading spacer size is computed in DOM scroll space so mounted rows align with `domScroll`:
