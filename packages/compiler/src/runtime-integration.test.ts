@@ -570,4 +570,30 @@ describe("compiled primitive props", () => {
     await tick()
     expect(lampText(lamp)).toBe("true:300")
   })
+
+  it("restores the default and removes the attribute for a null or undefined property", async () => {
+    document.body.innerHTML = `<${lampTag}></${lampTag}>`
+    await tick()
+    const lamp = document.body.querySelector(lampTag)! as HTMLElement & {
+      delay: number | null | undefined
+      lit: boolean | null | undefined
+    }
+
+    for (const cleared of [null, undefined]) {
+      lamp.lit = false
+      lamp.delay = 50
+      await tick()
+      expect(lampText(lamp)).toBe("false:50")
+      expect(lamp.getAttribute("delay")).toBe("50")
+
+      // #345: `null` gave 0 and `false`, unlike a removed attribute.
+      lamp.lit = cleared
+      lamp.delay = cleared
+      await tick()
+      expect(lampText(lamp)).toBe("true:300")
+      expect([lamp.lit, lamp.delay]).toEqual([true, 300])
+      expect(lamp.hasAttribute("delay")).toBe(false)
+      expect(lamp.hasAttribute("lit")).toBe(false)
+    }
+  })
 })

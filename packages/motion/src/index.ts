@@ -387,7 +387,8 @@ function isRunning(animation: Animation | undefined) {
  * animated. They are stored relative to the container's scroll content, so
  * scrolling the page or the container between two mutations doesn't count as
  * movement. Running layout animations are canceled before each new pass and
- * on disposal so measurements always see untransformed layout positions.
+ * on disposal so measurements always see untransformed layout positions. A
+ * child interrupted mid-move starts its next move from where it is on screen.
  *
  * @returns A function that disconnects the observer and cancels running animations.
  * @example
@@ -403,17 +404,17 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
   // Viewport rects too: a child that stayed put on screen (a sticky header in
   // a scrolled container) didn't visibly move, whatever its content position.
   const viewportPositions = new Map<Element, NaosFlipRect>()
-  const running = new Set<Animation>()
+  const running = new Map<Animation, Element | null | undefined>()
   let disposed = false
 
-  const track = (animation: Animation) => {
-    running.add(animation)
+  const track = (animation: Animation, element: Element | null | undefined) => {
+    running.set(animation, element)
     const untrack = () => running.delete(animation)
     animation.finished?.then(untrack, untrack)
   }
 
   const cancelRunning = () => {
-    for (const animation of running) animation.cancel()
+    for (const animation of running.keys()) animation.cancel()
     running.clear()
   }
 
@@ -433,6 +434,22 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     if (disposed) return
     const previous = new Map(positions)
     const previousViewport = new Map(viewportPositions)
+    // A child still moving is on screen at its new layout position plus the
+    // running move's offset. Read it before canceling, so an interrupted move
+    // continues from where the child is instead of jumping back to its
+    // previous layout position first (#345). Enter animations aren't tracked
+    // here: their scale isn't an offset.
+    const animated = new Map<Element, DOMRect>()
+    for (const [animation, element] of running) {
+      if (
+        element &&
+        isRunning(animation) &&
+        !animated.has(element) &&
+        element.parentElement === container
+      ) {
+        animated.set(element, element.getBoundingClientRect())
+      }
+    }
     cancelRunning()
     measureChildren()
     if (shouldSkipMotion(options.reducedMotion)) return
@@ -448,16 +465,28 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
 
     const firstRects = new Map<Element, NaosFlipRect>()
     for (const child of container.children) {
-      const firstRect = previous.get(child)
+      let firstRect = previous.get(child)
       if (firstRect == null) continue
       const before = previousViewport.get(child)
       const now = viewportPositions.get(child)
+      const visual = animated.get(child)
       if (
         before &&
         now &&
         !isMoved({ deltaX: before.left - now.left, deltaY: before.top - now.top })
       ) {
-        continue
+        // The layout stayed put on screen. A child still moving finishes the
+        // rest of its move from where it is.
+        if (!visual) continue
+        firstRect = positions.get(child)!
+      }
+      if (visual && now) {
+        // The running move's offset from the layout is what the child was
+        // showing; start the new move from there.
+        firstRect = {
+          left: firstRect.left + visual.left - now.left,
+          top: firstRect.top + visual.top - now.top,
+        }
       }
       firstRects.set(child, firstRect)
     }
@@ -469,7 +498,7 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
       lastRects: positions,
       reducedMotion: options.reducedMotion,
     })) {
-      track(animation)
+      track(animation, (animation.effect as KeyframeEffect | null)?.target)
     }
 
     const enter = options.enter ?? false
@@ -481,6 +510,7 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
           duration: timing.duration,
           easing: timing.easing,
         }),
+        null,
       )
     }
   }
