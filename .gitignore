@@ -16,6 +16,17 @@ test-results/
 .DS_Store
 sites/docs/app/routes/core-api/
 sites/docs/app/routes/reference/components.md
+# Mirrored from repository Markdown by sites/docs/scripts/mirror-docs.mjs.
+sites/docs/app/routes/guide/router.md
+sites/docs/app/routes/guide/data.md
+sites/docs/app/routes/guide/actions.md
+sites/docs/app/routes/guide/accessibility.md
+sites/docs/app/routes/reference/cli.md
+sites/docs/app/routes/reference/troubleshooting.md
+sites/docs/app/routes/reference/compiler-diagnostics.md
+sites/docs/app/routes/reference/compiler-limitations.md
+sites/docs/app/routes/reference/platform-support.md
+sites/docs/app/routes/reference/security.md
 # Written by sites/docs/scripts/brand-assets.mjs before each docs build.
 sites/docs/public/favicon.ico
 sites/docs/public/icon.svg

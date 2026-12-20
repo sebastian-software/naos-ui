@@ -234,6 +234,21 @@ test.describe("Naos UI Showcase Hub", () => {
     expect(pageErrors).toEqual([])
   })
 
+  test("Hydration also boots when opened without the .html suffix", async ({ page }) => {
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.message))
+
+    await page.goto("/hydration")
+    await expect(page).toHaveURL(/\/hydration\.html$/u)
+    await page.locator("[data-boot-router-btn]").click()
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-snapshot-used",
+      "true",
+    )
+    await expect(page.locator("[data-boot-router-btn]")).toHaveText("Hydrated in-place")
+    expect(pageErrors).toEqual([])
+  })
+
   test("stays readable with the OS in dark mode", async ({ browser }) => {
     const context = await browser.newContext({ colorScheme: "dark" })
     const page = await context.newPage()

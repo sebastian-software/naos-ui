@@ -297,9 +297,8 @@ dependency detection.
 `styles: [...]` string expressions become one shared constructable
 `CSSStyleSheet` per component module, which every client-mounted instance
 adopts through `adoptedStyleSheets`. Declarative Shadow DOM output serializes
-the CSS as an inline `<style>` element (currently HTML-escaped, see
-[#316](https://github.com/sebastian-software/naos-ui/issues/316)). Public v0.1 component CSS uses
-Vite `?inline` imports.
+the CSS as an inline `<style>` element, written as raw text so CSS syntax such
+as `>` stays intact. Public v0.1 component CSS uses Vite `?inline` imports.
 
 ```tsx
 import css from "./button.css?inline"

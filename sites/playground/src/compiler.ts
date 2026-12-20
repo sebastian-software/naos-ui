@@ -40,19 +40,21 @@ type TransformResponse = {
 }
 
 /**
- * Wasm traps are RuntimeErrors. Exhausting the native stack is a RangeError
- * in V8 and JavaScriptCore ("Maximum call stack size exceeded") but an
- * InternalError ("too much recursion") in SpiderMonkey. Other RangeErrors,
- * such as a bad offset in the JS glue, are not traps and must surface as-is.
+ * Exhausting the native stack is a RangeError in V8 and JavaScriptCore
+ * ("Maximum call stack size exceeded") but an InternalError ("too much
+ * recursion") in SpiderMonkey. Other RangeErrors, such as a bad offset in the
+ * JS glue, are not stack overflows and must surface as-is.
  */
-export function isEngineTrap(error: unknown): error is Error {
-  if (error instanceof WebAssembly.RuntimeError) {
-    return true
-  }
+export function isStackOverflow(error: unknown): error is Error {
   return (
     (error instanceof RangeError || (error instanceof Error && error.name === "InternalError")) &&
     /call stack|recursion/i.test(error.message)
   )
+}
+
+/** Wasm traps are RuntimeErrors, or a stack overflow (see isStackOverflow). */
+export function isEngineTrap(error: unknown): error is Error {
+  return error instanceof WebAssembly.RuntimeError || isStackOverflow(error)
 }
 
 function instantiate(module: WebAssembly.Module): WasmExports {
