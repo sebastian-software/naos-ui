@@ -3401,11 +3401,11 @@ mod tests {
         assert_contains(&result.code, "setChildProp as __naosSetChildProp");
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"item-count\", node1_item_count_value);",
+            "__naosSetChildAttr(this.#node1, \"item-count\", node1_item_count_value, true, \"itemCount\");",
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
+            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value) || __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
         );
         assert_contains(
             &result.code,
@@ -3424,11 +3424,8 @@ mod tests {
         );
         assert_not_contains(&result.code, "if (for3Value0 !== null) __naosSetChildAttr(");
         // The row cache keeps `false` apart from `null`/`undefined`, which
-        // restore the child's default.
-        assert_contains(
-            &result.code,
-            "const for3Value0 = for3Value0Raw == null ? null : for3Value0Raw === false ? false : String(for3Value0Raw);",
-        );
+        // restore the child's default, and keeps rich values as they are.
+        assert_contains(&result.code, "const for3Value0 = for3Value0Raw ?? null;");
         assert_contains(
             &result.code,
             "  __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n    }",
@@ -3439,6 +3436,136 @@ mod tests {
             &result.code,
             "__naosSetAttr(this.#node2, \"value\", node2_value_value); this.#node2.value =",
         );
+    }
+
+    #[test]
+    fn transform_component_module_should_route_custom_element_attributes_through_child_writer() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+
+            export function Board() {
+              const label = state("x");
+              const extra = state({});
+              const rows = state([{ id: 1, label: "One" }]);
+
+              return (
+                <section>
+                  <naos-button label={label()} spellcheck={label() === "x"} aria-label={label()} />
+                  <naos-chip {...extra()} label={label()} />
+                  <For each={rows()}>
+                    {(row) => <naos-tag key={row.id} label={row.label} />}
+                  </For>
+                </section>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "board.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        // A lowercase custom element batches like a compiler-known child (#231).
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"label\", node1_label_value);",
+        );
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(this.#node1, \"aria-label\", node1_aria_label_value, false);",
+        );
+        // Enumerated keyword attributes keep their native keyword writes.
+        assert_contains(&result.code, "__naosSetAttr(this.#node1, \"spellcheck\"");
+        // A spread rewrites the same names, so that element keeps plain writes.
+        assert_not_contains(&result.code, "__naosSetChildAttr(this.#node2");
+        // List rows hand changed values to the child writer as well.
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);",
+        );
+        assert_not_contains(&result.code, "node3Record.for3Node0.setAttribute(");
+    }
+
+    #[test]
+    fn transform_component_module_should_name_rich_child_props_and_wire_row_roots() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+            import { TodoList } from "./todo-list.wc.tsx";
+
+            export function Board() {
+              const rows = state([{ id: 1, tags: ["a"] }]);
+
+              return (
+                <ul>
+                  <For each={rows()}>
+                    {(row) => (
+                      <TodoList
+                        key={row.id}
+                        data-id={row.id}
+                        todoItems={row.tags}
+                        onRowSelect={() => rows.set([])}
+                      />
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+
+        let result = match transform_component_module(source, "board.wc.tsx") {
+            Ok(result) => result,
+            Err(error) => panic!("transform failed: {error}"),
+        };
+
+        // The child writer gets the authored name, so it finds the rich prop (#230).
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(node1Record.for1Node0, \"todo-items\", for1Value1, true, \"todoItems\");",
+        );
+        assert_contains(&result.code, "const for1Value1 = for1Value1Raw ?? null;");
+        // `key`, `data-*` and `on*` work on a child component row root (#239).
+        assert_contains(&result.code, "const for1Key = row.id;");
+        assert_contains(
+            &result.code,
+            "__naosSetChildAttr(node1Record.for1Node0, \"data-id\", for1Value0);",
+        );
+        assert_contains(
+            &result.code,
+            "__naosListen(this[__naosKernel], for1Node0, \"row-select\",",
+        );
+        assert_not_contains(&result.code, "\"key\"");
+    }
+
+    #[test]
+    fn render_declarative_shadow_dom_module_should_leave_rich_child_props_to_hydration() {
+        let source = r#"
+            import { TodoList } from "./todo-list.wc.tsx";
+
+            export function Board({ tags = ["a", "b"] }: { tags?: string[] } = {}) {
+              return (
+                <section>
+                  <TodoList todoItems={tags} options={{ dense: true }} label={"a"} />
+                  <naos-tag-list items={tags} style={{ color: "red" }} />
+                  <TodoList style={{ color: "blue" }} />
+                </section>
+              );
+            }
+        "#;
+
+        let result = match render_declarative_shadow_dom_module(source, "board.wc.tsx", None) {
+            Ok(result) => result,
+            Err(error) => panic!("DSD render failed: {error}"),
+        };
+
+        // Rich values have no attribute form; the client assigns them (#230).
+        assert_not_contains(&result.html, "todo-items=");
+        assert_not_contains(&result.html, "options=");
+        assert_not_contains(&result.html, "items=");
+        assert_contains(&result.html, "label=\"a\"");
+        assert_contains(&result.html, "style=\"color: red\"");
+        // A child component's `style` object is a prop like any other.
+        assert_not_contains(&result.html, "[object Object]");
+        assert_not_contains(&result.html, "color: blue");
     }
 
     #[test]

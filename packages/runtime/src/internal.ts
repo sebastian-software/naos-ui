@@ -569,40 +569,64 @@ export function flushPropChange(kernel: Kernel): void {
  * the absent attribute parses to, so it turns off a boolean prop that defaults
  * to `true`. `null` and `undefined` restore the declared default, like leaving
  * the attribute out of the markup and like a JS default parameter.
+ *
+ * A rich prop the Naos child declares (`prop`, the authored name, defaults to
+ * `name`) has no observed attribute, so it is assigned as a property and
+ * flushes on every write (#230). Before the upgrade an array, object or
+ * function waits as an own property that the first connect adopts. Returns
+ * `true` when the value went to the property, so a following
+ * `setChildProp()` of the same name is skipped.
  */
 export function setChildAttr(
   element: Element,
   name: string,
   value: unknown,
   removeFalse = true,
-): void {
-  const next = value == null || (removeFalse && value === false) ? null : String(value)
-  const restoresDefault = value == null
+  prop = name,
+): true | undefined {
   const kernel = (element as KernelElement)[K]
-  if (kernel === undefined) {
-    // A child that upgrades later applies a `false` when it does; it starts
-    // from its defaults anyway.
-    const pending = pendingAttrRemovals.get(element)
-    if (next !== null || restoresDefault) pending?.delete(name)
-    else if (pending) pending.add(name)
-    else pendingAttrRemovals.set(element, new Set([name]))
-  }
-  // An observed attribute write with an unchanged value is a no-op for a Naos child.
-  const unchanged = kernel !== undefined && element.getAttribute(name) === next
-  if (unchanged && next !== null) return
+  const spec = kernel?.spec
   const previous = deferredFlushElement
   if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
+    if (
+      spec?.props
+        ? Object.hasOwn(spec.props, prop) && !spec.attrs?.[spec.props[prop]!.attribute ?? ""]
+        : kernel === undefined &&
+          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+          isPendingCustomElement(element)
+    ) {
+      writeCustomElementProperty(element as StyleTarget, prop, value)
+      return true
+    }
+    // A later upgrade must not adopt an earlier rich value over this write.
+    // Upgraded elements keep their own fields.
+    if (kernel === undefined && Object.hasOwn(element, prop) && isPendingCustomElement(element)) {
+      deleteOwnDataProperty(element, prop)
+    }
+    const next = value == null || (removeFalse && value === false) ? null : String(value)
+    const restoresDefault = value == null
+    if (kernel === undefined) {
+      // A child that upgrades later applies a `false` when it does; it starts
+      // from its defaults anyway.
+      const pending = pendingAttrRemovals.get(element)
+      if (next !== null || restoresDefault) pending?.delete(name)
+      else if (pending) pending.add(name)
+      else pendingAttrRemovals.set(element, new Set([name]))
+    }
+    // An observed attribute write with an unchanged value is a no-op for a Naos child.
+    const unchanged = kernel !== undefined && element.getAttribute(name) === next
+    if (unchanged && next !== null) return
     if (next !== null) element.setAttribute(name, next)
     // An attribute without a prop, such as a form model's `checked`, keeps
     // its own reaction.
-    else if (kernel?.spec.attrs?.[name] === undefined) {
+    else if (spec?.attrs?.[name] === undefined) {
       if (!unchanged) element.removeAttribute(name)
     } else {
       // The removal's reaction would parse the absent attribute, so the prop
       // is written here instead.
-      if (!unchanged) removeAttributeQuietly(kernel, name)
-      applyAttr(kernel, name, null, restoresDefault)
+      if (!unchanged) removeAttributeQuietly(kernel!, name)
+      applyAttr(kernel!, name, null, restoresDefault)
     }
   } finally {
     deferredFlushElement = previous

@@ -350,6 +350,23 @@ A parent component passes the props of a PascalCase child component as
 attributes. The parent skips attributes whose value did not change, and a
 child that receives several changed props during one parent update pass
 renders once, at the end of that pass and before the parent's effects run.
+Dynamic attributes of a custom element written as a lowercase tag, such as
+`<naos-button label={label()}>`, take the same path; an element that is not a
+Naos component gets plain attribute writes.
+
+Rich props (arrays, objects, functions) reach the child as properties, since
+no attribute can carry them. Each assignment re-renders the child, so a parent
+that reassigns a mutated array still updates it. A list row assigns a rich
+prop again only when its value is a different object. A child that upgrades
+later picks the value up on its first connect. Declarative Shadow DOM
+prerendering leaves rich props out of the markup; the first update after
+hydration assigns them.
+
+In TypeScript, a child component also accepts `key`, `data-*` and `aria-*`
+attributes and `on*` listeners next to its own props. A listener for one of
+the child's `event()` emitters receives an `any` event, since the parent
+can't see the emitter's detail type; declare the listener as a prop to type
+it.
 
 ## State
 
