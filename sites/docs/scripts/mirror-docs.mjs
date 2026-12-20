@@ -137,7 +137,7 @@ export function rewriteMarkdown(markdown, page) {
   // The open fence ("```" or "~~~", three or more), closed only by a line
   // with at least as many of the same character and nothing else.
   let fence = null
-  const blocks = [{ code: false, lines: [] }]
+  const blocks = []
   for (const line of markdown.split("\n")) {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     let code = fence !== null
@@ -151,7 +151,7 @@ export function rewriteMarkdown(markdown, page) {
       code = true
     }
     const last = blocks.at(-1)
-    if (last.code === code) last.lines.push(line)
+    if (last?.code === code) last.lines.push(line)
     else blocks.push({ code, lines: [line] })
   }
   return blocks
@@ -163,11 +163,19 @@ export function rewriteMarkdown(markdown, page) {
  * Rewrites the links in a run of prose lines. Code spans are set aside first,
  * so link-like text inside them stays as written, while link text that
  * contains a code span or wraps onto the next line is still rewritten.
+ * Paragraphs are handled one at a time, since a code span can't cross a
+ * blank line.
  */
 function rewriteProse(prose, page) {
+  return prose
+    .split(/(\n[ \t]*\n)/)
+    .map((part, index) => (index % 2 ? part : rewriteParagraph(part, page)))
+    .join("")
+}
+
+function rewriteParagraph(paragraph, page) {
   const spans = []
-  // A backtick run, then the same run closing it, possibly across lines.
-  const masked = prose.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (span) => {
+  const masked = maskCodeSpans(paragraph, (span) => {
     spans.push(span)
     return `\uE000${spans.length - 1}\uE000`
   })
@@ -182,6 +190,42 @@ function rewriteProse(prose, page) {
       )
       .replace(/\uE000(\d+)\uE000/g, (_, index) => spans[Number(index)])
   )
+}
+
+/**
+ * Replaces each code span with `replace(span)`, following CommonMark: a run
+ * of N backticks opens a span that the next run of exactly N backticks
+ * closes. A run without a closing partner is plain text, and a
+ * backslash-escaped backtick outside a span doesn't open one.
+ */
+function maskCodeSpans(text, replace) {
+  let output = ""
+  let index = 0
+  while (index < text.length) {
+    const char = text[index]
+    if (char === "\\" && text[index + 1] === "`") {
+      output += "\\`"
+      index += 2
+      continue
+    }
+    if (char !== "`") {
+      output += char
+      index += 1
+      continue
+    }
+    const run = /^`+/.exec(text.slice(index))[0]
+    const closing = new RegExp(`(?<!\`)${run}(?!\`)`, "g")
+    closing.lastIndex = index + run.length
+    const match = closing.exec(text)
+    if (match) {
+      output += replace(text.slice(index, match.index + run.length))
+      index = match.index + run.length
+    } else {
+      output += run
+      index += run.length
+    }
+  }
+  return output
 }
 
 function frontmatter(page) {
