@@ -784,6 +784,11 @@ body and put `key` on the returned root element. `<Index>` does not use a
 bodies, missing item keys, non-JSX map returns, and arbitrary list expressions
 fail during compiler analysis.
 
+Give every row a unique key. A list still renders every item when a key
+repeats, but only the first row with that key keeps its element across
+updates; each later one is rebuilt on every update, which loses its focus
+and child component state. Development builds warn once per list.
+
 Item-keyed lists can use a narrow local selector helper when a state value marks
 one active key at a time:
 
