@@ -764,6 +764,7 @@ export function bindOptions({
     loading: dataLoading,
     hasMore: dataHasMore,
     renderItem: dataRenderItem,
+    i18n,
   })
 
   return {

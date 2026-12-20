@@ -19,7 +19,7 @@ export function hostLocale(element: Element): string {
     lang = node.closest("[lang]")?.getAttribute("lang")
     node = (node.getRootNode() as Partial<ShadowRoot>).host
   }
-  return canonicalLocale(lang) ?? canonicalLocale(navigator.language) ?? "en-US"
+  return canonicalLocale(lang) ?? canonicalLocale(globalThis.navigator?.language) ?? "en-US"
 }
 
 /**
