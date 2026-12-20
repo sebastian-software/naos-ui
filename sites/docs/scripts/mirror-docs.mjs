@@ -137,46 +137,51 @@ export function rewriteMarkdown(markdown, page) {
   // The open fence ("```" or "~~~", three or more), closed only by a line
   // with at least as many of the same character and nothing else.
   let fence = null
-  return markdown
-    .split("\n")
-    .map((line) => {
-      const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-      if (fence) {
-        if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) {
-          if (marker[2].trim() === "") fence = null
-        }
-        return line
+  const blocks = [{ code: false, lines: [] }]
+  for (const line of markdown.split("\n")) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    let code = fence !== null
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length) {
+        if (marker[2].trim() === "") fence = null
       }
       // A backtick fence's info string can't contain backticks.
-      if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
-        fence = marker[1]
-        return line
-      }
-      return rewriteProse(line, page)
-    })
+    } else if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1]
+      code = true
+    }
+    const last = blocks.at(-1)
+    if (last.code === code) last.lines.push(line)
+    else blocks.push({ code, lines: [line] })
+  }
+  return blocks
+    .map(({ code, lines }) => (code ? lines.join("\n") : rewriteProse(lines.join("\n"), page)))
     .join("\n")
 }
 
-/** Rewrites one prose line, leaving inline code spans untouched. */
-function rewriteProse(line, page) {
-  // Split into code spans (a backtick run, then the same run closing it) and
-  // the prose between them.
-  const parts = line.split(/(`+)([^`]|[^`].*?[^`])\1(?!`)/)
-  let output = ""
-  for (let index = 0; index < parts.length; index += 3) {
-    output += parts[index]
+/**
+ * Rewrites the links in a run of prose lines. Code spans are set aside first,
+ * so link-like text inside them stays as written, while link text that
+ * contains a code span or wraps onto the next line is still rewritten.
+ */
+function rewriteProse(prose, page) {
+  const spans = []
+  // A backtick run, then the same run closing it, possibly across lines.
+  const masked = prose.replace(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g, (span) => {
+    spans.push(span)
+    return `\u0000${spans.length - 1}\u0000`
+  })
+  return (
+    masked
       // The site renders Markdown without raw HTML; the GitHub anchors these
       // tags add aren't needed there.
-      .replace(/\s*<a name="[^"]*"><\/a>/g, "")
+      .replace(/[ \t]*<a name="[^"]*"><\/a>/g, "")
       .replace(
         /(\[[^\]]*\])\(([^)\s]+)((?:\s+"[^"]*")?)\)/g,
         (_, text, target, title) => `${text}(${rewriteTarget(target, page)}${title})`,
       )
-    if (index + 1 < parts.length) {
-      output += `${parts[index + 1]}${parts[index + 2]}${parts[index + 1]}`
-    }
-  }
-  return output
+      .replace(/\u0000(\d+)\u0000/g, (_, index) => spans[Number(index)])
+  )
 }
 
 function frontmatter(page) {
