@@ -13,15 +13,6 @@ const DEFAULT_OVERSCAN = 5
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
 
-function prefersReducedMotion(): boolean {
-  if (typeof globalThis.matchMedia !== "function") return false
-  try {
-    return globalThis.matchMedia(REDUCED_MOTION_QUERY).matches
-  } catch {
-    return false
-  }
-}
-
 /**
  * Binds a headless layout to a vertically scrolling container element.
  *
@@ -40,22 +31,27 @@ export function containerDriver(
   const { layout, onRange, signal } = options
   const anchor = options.anchor ?? "start"
   const baseOverscan =
-    options.overscan !== undefined && Number.isFinite(options.overscan) && options.overscan >= 0
-      ? Math.floor(options.overscan)
+    Number.isFinite(options.overscan) && options.overscan! >= 0
+      ? Math.floor(options.overscan!)
       : DEFAULT_OVERSCAN
 
-  const scroller = resolveScroller(container, options.scroller ?? "parent")
-  if (scroller.style) {
-    scroller.style.overflowAnchor = "none"
-  }
-  // The document's scrolling element scrolls the viewport: its scroll events
-  // reach the window, which also reports viewport resizes. On an element the
-  // extra `resize` listener never fires.
-  const doc = scroller.ownerDocument
-  const events: EventTarget = (scroller === doc?.scrollingElement && doc.defaultView) || scroller
+  let scroller!: HTMLElement
+  let events!: EventTarget
   // On the document, content after the list scrolls too: corrections clamp to
   // the DOM, while the "end" for `anchor: "end"` is the end of the list.
-  const isRoot = events !== scroller
+  let isRoot!: boolean
+  function bind(next: HTMLElement): void {
+    scroller = next
+    next.style.overflowAnchor = "none"
+    // The document's scrolling element scrolls the viewport: its scroll events
+    // reach the window, which also reports viewport resizes. On an element the
+    // extra `resize` listener never fires.
+    const doc = next.ownerDocument
+    events = (next === doc?.scrollingElement && doc.defaultView) || next
+    isRoot = events !== next
+  }
+  const target = options.scroller ?? "parent"
+  bind(resolveScroller(container, target))
 
   let start = 0
   let end = 0
@@ -72,22 +68,19 @@ export function containerDriver(
 
   function isVirtualDisabled(): boolean {
     return (
-      scroller.getAttribute?.("data-naos-virtual") === "off" ||
-      container.getAttribute?.("data-naos-virtual") === "off"
+      scroller.getAttribute("data-naos-virtual") === "off" ||
+      container.getAttribute("data-naos-virtual") === "off"
     )
   }
 
   function measureGeometry(): void {
-    const rawHeight = scroller.clientHeight || 0
-    if (scroller === container && rawHeight > 0 && typeof getComputedStyle === "function") {
-      const overflowY = getComputedStyle(scroller).overflowY
-      if (overflowY === "visible" || overflowY === "clip") {
-        viewportSize = 0
-        containerOffset = 0
-        return
-      }
-    }
-    viewportSize = rawHeight
+    // A `"self"` list that doesn't scroll has no viewport of its own.
+    viewportSize =
+      scroller === container &&
+      typeof getComputedStyle === "function" &&
+      /^(visible|clip)$/.test(getComputedStyle(scroller).overflowY)
+        ? 0
+        : scroller.clientHeight || 0
     measureOffset()
   }
 
@@ -245,8 +238,7 @@ export function containerDriver(
     destroyed = true
     pendingScrollTop = null
     scrollOverride = null
-    events.removeEventListener("scroll", handleScroll)
-    events.removeEventListener("resize", handleResize)
+    listen(false)
     resizeObserver?.disconnect()
     resizeObserver = undefined
     measurer?.destroy()
@@ -256,18 +248,36 @@ export function containerDriver(
   measureGeometry()
   syncRange(false)
 
+  function listen(add: boolean): void {
+    const method = add ? "addEventListener" : "removeEventListener"
+    events[method]("scroll", handleScroll, { passive: true })
+    events[method]("resize", handleResize, { passive: true })
+  }
+
   function handleResize(): void {
     if (destroyed) return
+    // An unsized `overflow: auto` ancestor stops counting as the scroller
+    // once it grows with its rows (#341). A measurer keeps its `scrollend`
+    // listener on the first scroller; its fallback timer ends deferred
+    // corrections instead.
+    const next = resolveScroller(container, target)
+    if (next !== scroller) {
+      listen(false)
+      bind(next)
+      listen(true)
+      resizeObserver?.observe(next)
+    }
     measureGeometry()
     syncRange(true, Boolean(measurer))
   }
 
   if (!destroyed) {
-    events.addEventListener("scroll", handleScroll, { passive: true })
-    events.addEventListener("resize", handleResize, { passive: true })
-    if (typeof ResizeObserver === "function") {
+    listen(true)
+    if (globalThis.ResizeObserver) {
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
+      // The list's own size decides whether an ancestor counts as unsized.
+      resizeObserver.observe(container)
     }
     signal?.addEventListener("abort", destroy, { once: true })
   }
@@ -297,13 +307,13 @@ export function containerDriver(
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
-      requested === "smooth" && prefersReducedMotion() ? "auto" : requested
+      requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY)?.matches
+        ? "auto"
+        : requested
 
-    if (typeof scroller.scrollTo === "function") {
-      scroller.scrollTo({ top: nextTop, behavior })
-    } else {
-      scroller.scrollTop = nextTop
-    }
+    // Without `Element.scrollTo` (jsdom), jump.
+    if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
+    else scroller.scrollTop = nextTop
     measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
     if (behavior !== "smooth") {
@@ -325,7 +335,9 @@ export function containerDriver(
     get total() {
       return layout.total()
     },
-    scroller,
+    get scroller() {
+      return scroller
+    },
     setLength,
     segments: (persistedIndices?: readonly number[]): NaosVirtualSegment[] =>
       computeVirtualSegments(layout, start, end, persistedIndices),

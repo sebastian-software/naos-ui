@@ -1092,6 +1092,36 @@ try {
         driver.destroy()
         list.remove()
       }
+
+      // #341: a reader in the page footer below a scaled measured list stays
+      // there while the list's last rows are measured.
+      {
+        const header = document.createElement("div")
+        header.style.height = "1000px"
+        const list = document.createElement("div")
+        const footer = document.createElement("div")
+        footer.style.height = "5000px"
+        document.body.append(header, list, footer)
+        const layout = V.measuredLayout(36)
+        layout.setLength(10_000)
+        const { driver } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          // The last rows are taller than the estimate.
+          rowSize: (i) => (i < 9900 ? 36 : 60),
+          options: { scroller: document.scrollingElement, maxScrollSize: 100_000 },
+        })
+        await settle()
+        window.scrollTo({ top: 1000 + 100_000 + 2000, behavior: "instant" })
+        await settle()
+        result.scaledFooterScroll = Math.round(window.scrollY)
+        driver.destroy()
+        header.remove()
+        list.remove()
+        footer.remove()
+        window.scrollTo({ top: 0, behavior: "instant" })
+      }
       return result
     })
     await page3.close()
@@ -1124,6 +1154,11 @@ try {
       p2.smoothCssJumpMiss,
       0,
       "#377: an auto scrollToIndex under CSS scroll-behavior: smooth lands exactly",
+    )
+    assert.equal(
+      p2.scaledFooterScroll,
+      1000 + 100_000 + 2000,
+      "#341: measuring a scaled list's last rows leaves a reader in the footer",
     )
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
 
@@ -1186,6 +1221,54 @@ try {
           result.unpersistedGone = ul.querySelector('li[data-id="5"]') === null
           feed.remove()
           window.scrollTo(0, 0)
+        }
+
+        // #341: an `overflow-y: auto` wrapper without a height grows with the
+        // list and never scrolls; the list follows the document instead.
+        {
+          const wrapper = document.createElement("div")
+          wrapper.style.overflowY = "auto"
+          const feed = document.createElement(docTag)
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          wrapper.append(feed)
+          document.body.append(wrapper)
+          await settle()
+          const ul = feed.shadowRoot.querySelector("ul")
+          result.unsizedMounted = mountedRows(ul).length
+          window.scrollTo(0, 1000 * 36)
+          await settle()
+          result.unsizedScrolledMounted = mountedRows(ul).length
+          result.unsizedTopRow =
+            mountedRows(ul).find((row) => {
+              const rect = row.getBoundingClientRect()
+              return rect.top <= 0 && rect.bottom > 0
+            })?.dataset.id ?? null
+          wrapper.remove()
+          window.scrollTo(0, 0)
+        }
+
+        // #341: a sized panel taller than two viewports that mounts empty and
+        // gets its rows later keeps scrolling the list.
+        {
+          const panel = document.createElement("div")
+          panel.style.cssText = "height:1500px;overflow-y:auto"
+          const feed = document.createElement(docTag)
+          panel.append(feed)
+          document.body.append(panel)
+          await settle()
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          await settle()
+          panel.scrollTop = 1000 * 36
+          await settle()
+          const ul = feed.shadowRoot.querySelector("ul")
+          const top = panel.getBoundingClientRect().top
+          result.tallPanelMounted = mountedRows(ul).length
+          result.tallPanelTopRow =
+            mountedRows(ul).find((row) => {
+              const rect = row.getBoundingClientRect()
+              return rect.top <= top && rect.bottom > top
+            })?.dataset.id ?? null
+          panel.remove()
         }
 
         // #382: `scroller: "parent"` in a document-scrolled page with content growing above.
@@ -1411,6 +1494,20 @@ try {
       "#386: a new items array moves the persisted row to its new index",
     )
     assert.equal(gaps.unpersistedGone, true, "#386: unpersist() releases the row")
+    assert.ok(
+      gaps.unsizedMounted < 100,
+      `#341: an unsized overflow: auto wrapper mounted ${gaps.unsizedMounted} rows`,
+    )
+    assert.ok(
+      gaps.unsizedScrolledMounted < 100,
+      `#341: scrolling the page mounted ${gaps.unsizedScrolledMounted} rows`,
+    )
+    assert.equal(gaps.unsizedTopRow, "1000", "#341: the unsized wrapper's list follows the page")
+    assert.ok(
+      gaps.tallPanelMounted < 200,
+      `#341: a tall sized panel mounted ${gaps.tallPanelMounted} rows`,
+    )
+    assert.equal(gaps.tallPanelTopRow, "1000", "#341: a tall sized panel keeps its own scrolling")
     assert.equal(gaps.docGrowRowTop, 0, "#382: document-scrolled list follows a grown header")
     assert.equal(gaps.docGrowFilled, true, "#382: document-scrolled list fills the viewport")
     assert.deepEqual(

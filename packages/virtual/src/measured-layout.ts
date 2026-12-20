@@ -15,8 +15,7 @@ function isIosTouchPlatform(): boolean {
   const nav = globalThis.navigator
   if (!nav) return false
   return (
-    /iP(hone|ad|od)/.test(nav.userAgent) ||
-    (nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1)
+    /iP(hone|ad|od)/.test(nav.userAgent) || (nav.platform === "MacIntel" && nav.maxTouchPoints > 1)
   )
 }
 
@@ -305,10 +304,7 @@ export function measuredLayout(
     }
 
     function finishDeferral(): void {
-      if (scrollEndTimer !== undefined) {
-        clearTimeout(scrollEndTimer)
-        scrollEndTimer = undefined
-      }
+      clearTimeout(scrollEndTimer)
       if (!deferringJump) return
       deferringJump = false
       // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
@@ -320,7 +316,7 @@ export function measuredLayout(
 
     function bumpScrollEndFallback(): void {
       if (!deferringJump) return
-      if (scrollEndTimer !== undefined) clearTimeout(scrollEndTimer)
+      clearTimeout(scrollEndTimer)
       scrollEndTimer = setTimeout(finishDeferral, SCROLL_END_FALLBACK_MS)
     }
 
@@ -418,9 +414,7 @@ export function measuredLayout(
     }
 
     const ro =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver((entries) => applyMeasurements(entries))
-        : undefined
+      typeof ResizeObserver === "function" ? new ResizeObserver(applyMeasurements) : undefined
 
     return {
       observe(element: Element, index: number): void {
@@ -479,10 +473,7 @@ export function measuredLayout(
         destroyed = true
         pendingJump = 0
         pendingAlign = null
-        if (scrollEndTimer !== undefined) {
-          clearTimeout(scrollEndTimer)
-          scrollEndTimer = undefined
-        }
+        clearTimeout(scrollEndTimer)
         target.removeEventListener("scrollend", finishDeferral)
         if (watchIosTouch) {
           target.removeEventListener("touchend", handleTouchEnd)

@@ -302,6 +302,17 @@ function domOffsetOf(
   return null
 }
 
+/** A document with a 1,000px header, a list, and a page 106,000px tall with a 600px viewport. */
+function createScaledDocument() {
+  const win = createFakeElement("window")
+  const html = createFakeElement("html", { clientHeight: 600 })
+  const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+  Object.assign(html, { ownerDocument: doc, scrollHeight: 1000 + 100_000 + 5000 })
+  const list = createFakeElement("ul")
+  list.getBoundingClientRect = () => ({ top: 1000 - html.scrollTop }) as DOMRect
+  return { html, win, list }
+}
+
 /** Makes `scrollTop` round like a browser does. */
 function roundScrollTop(element: FakeElement): void {
   let value = element.scrollTop
@@ -503,6 +514,175 @@ describe("containerDriver & DOM helpers", () => {
     driver.destroy()
     expect(win.listenerCount("scroll")).toBe(0)
     expect(win.listenerCount("resize")).toBe(0)
+  })
+
+  it("follows the next scroller once an overflow: auto ancestor without a height grows with its rows (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      // `<div style="overflow-y: auto">` without a height, 100px down the page.
+      const wrapper = createFakeElement("div", { parentNode: html })
+      const list = createFakeElement("ul", { parentNode: wrapper })
+      for (const el of [html, wrapper, list]) {
+        Object.assign(el, { ownerDocument: doc, scrollHeight: 0 })
+      }
+      list.getBoundingClientRect = () => ({ top: 100 - html.scrollTop }) as DOMRect
+      wrapper.getBoundingClientRect = list.getBoundingClientRect
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === wrapper ? "auto" : "visible",
+      }))
+
+      const layout = fixedLayout(36)
+      const driver = containerDriver(list as unknown as HTMLElement, {
+        layout,
+        overscan: 5,
+        onRange() {},
+      })
+      expect(driver.scroller).toBe(wrapper)
+      driver.setLength(20_000)
+
+      // A sized scroller stays: one that overflows, and one that holds a short list.
+      Object.assign(list, { offsetHeight: 720_000 })
+      Object.assign(wrapper, { clientHeight: 400, scrollHeight: 720_000 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+      Object.assign(list, { offsetHeight: 360 })
+      Object.assign(wrapper, { clientHeight: 400, scrollHeight: 400 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+
+      // Without a height, the wrapper grows to the whole list and never overflows.
+      Object.assign(list, { offsetHeight: 720_000 })
+      Object.assign(wrapper, { clientHeight: 720_000, scrollHeight: 720_000 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(html)
+      expect(wrapper.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("scroll")).toBe(1)
+      expect(driver.end - driver.start).toBeLessThan(50)
+
+      html.scrollTop = 100 + 36_000
+      win.dispatch("scroll")
+      expect(driver.start).toBeGreaterThan(990)
+      expect(driver.start).toBeLessThanOrEqual(1000)
+      expect(driver.end - driver.start).toBeLessThan(50)
+      driver.scrollToIndex(5000, { align: "start" })
+      expect(html.scrollTop).toBe(100 + 5000 * 36)
+
+      driver.destroy()
+      expect(win.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("resize")).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
+  })
+
+  it("skips nested unsized ancestors and keeps explicit scrollers (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      // Two nested `overflow-y: auto` wrappers, neither with a height.
+      const outer = createFakeElement("div", { parentNode: html })
+      const inner = createFakeElement("div", { parentNode: outer })
+      const list = createFakeElement("ul", { parentNode: inner })
+      for (const el of [html, outer, inner, list]) {
+        Object.assign(el, { ownerDocument: doc, scrollHeight: 0 })
+      }
+      list.getBoundingClientRect = () => ({ top: -html.scrollTop }) as DOMRect
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === outer || el === inner ? "auto" : "visible",
+      }))
+      const grow = (height: number) => {
+        for (const el of [outer, inner, list]) {
+          Object.assign(el, { clientHeight: height, scrollHeight: height, offsetHeight: height })
+        }
+      }
+
+      const layout = fixedLayout(36)
+      layout.setLength(20_000)
+      const driver = containerDriver(list as unknown as HTMLElement, { layout, onRange() {} })
+      expect(driver.scroller).toBe(inner)
+      // Both grow with the rows; one resize goes straight to the document.
+      grow(720_000)
+      ro.deliver([{ target: inner }])
+      expect(driver.scroller).toBe(html)
+      expect(driver.end - driver.start).toBeLessThan(50)
+      driver.destroy()
+
+      // A driver created once the wrappers are already tall starts on the document.
+      const late = containerDriver(list as unknown as HTMLElement, { layout, onRange() {} })
+      expect(late.scroller).toBe(html)
+      expect(late.end - late.start).toBeLessThan(50)
+      late.destroy()
+
+      // An explicit scroller stays, however tall it is.
+      const explicit = containerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: inner as unknown as HTMLElement,
+        onRange() {},
+      })
+      ro.deliver([{ target: inner }])
+      expect(explicit.scroller).toBe(inner)
+      explicit.destroy()
+
+      // A frame without a viewport height (hidden) never skips a scroller.
+      vi.stubGlobal("innerHeight", 0)
+      const hidden = containerDriver(list as unknown as HTMLElement, { layout, onRange() {} })
+      expect(hidden.scroller).toBe(inner)
+      hidden.destroy()
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
+  })
+
+  it("keeps a sized scroller taller than two viewports while its list is short (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      // `<div style="height: 1500px; overflow-y: auto">` in a 600px viewport.
+      const panel = createFakeElement("div", { parentNode: html, clientHeight: 1500 })
+      const list = createFakeElement("ul", { parentNode: panel })
+      for (const el of [html, panel, list]) Object.assign(el, { ownerDocument: doc })
+      Object.assign(panel, { scrollHeight: 1500 })
+      Object.assign(list, { offsetHeight: 0 })
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === panel ? "auto" : "visible",
+      }))
+
+      // Mounted before its data arrives: the empty list doesn't make the panel unsized.
+      const layout = fixedLayout(36)
+      const driver = containerDriver(list as unknown as HTMLElement, { layout, onRange() {} })
+      expect(driver.scroller).toBe(panel)
+
+      // A list that fits the panel but is taller than two viewports follows the document...
+      driver.setLength(40)
+      Object.assign(list, { offsetHeight: 1440 })
+      ro.deliver([{ target: list }])
+      expect(driver.scroller).toBe(html)
+      // ...until it outgrows the panel, which scrolls again. The list's own
+      // ResizeObserver entry brings the driver back.
+      driver.setLength(20_000)
+      Object.assign(list, { offsetHeight: 720_000 })
+      Object.assign(panel, { scrollHeight: 720_000 })
+      ro.deliver([{ target: list }])
+      expect(driver.scroller).toBe(panel)
+      expect(win.listenerCount("scroll")).toBe(0)
+      expect(panel.listenerCount("scroll")).toBe(1)
+      driver.destroy()
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
   })
 
   it("applies direction-aware overscan, scrollToIndex alignment, and AbortSignal teardown", () => {
@@ -2133,6 +2313,301 @@ describe("December 2026 audit, P2 regressions", () => {
     for (let i = 0; i < 4; i += 1) await Promise.resolve()
     expect(html.scrollTop).toBe(10_000_800)
     driver.destroy()
+  })
+
+  it("keeps a reader in a scaled list's footer when rows above them are measured (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      const layout = measuredLayout(36)
+      layout.setLength(10_000)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      // 2,000px into the footer, with the list's last rows above the viewport.
+      html.scrollTop = 1000 + 100_000 + 2000
+      win.dispatch("scroll")
+      const rows = Array.from({ length: 5 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, driver.start + i)
+        return row
+      })
+      ro.measure(rows.map((row) => [row, 50]))
+      // A scaled list keeps its DOM size, so the footer doesn't move.
+      expect(html.scrollTop).toBe(1000 + 100_000 + 2000)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("scrolls a scaled list's last row into view from the footer (#341)", () => {
+    const { html, win, list } = createScaledDocument()
+    const layout = fixedLayout(36)
+    layout.setLength(10_000)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      maxScrollSize: 100_000,
+      onRange() {},
+    })
+    html.scrollTop = 1000 + 100_000 + 2000
+    win.dispatch("scroll")
+    driver.scrollToIndex(9999)
+    // The last row sits at the bottom of the viewport, at the end of the list.
+    expect(html.scrollTop).toBe(1000 + 100_000 - 600)
+    driver.destroy()
+  })
+
+  it("keeps a footer reader in place when a scaled list grows or shrinks (#341)", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      Object.assign(html, { scrollHeight: 1000 + 100_000 + 50_000 })
+      const layout = measuredLayout(36)
+      layout.setLength(10_000)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      html.scrollTop = 1000 + 100_000 + 2000
+      win.dispatch("scroll")
+      for (const count of [9000, 11_000]) {
+        driver.setLength(count)
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+        // A row above the reader grows by a pixel; the footer doesn't move.
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, count - 1)
+        ro.measure([[row, 37]])
+        expect(html.scrollTop).toBe(1000 + 100_000 + 2000)
+        driver.unobserveRow(row as unknown as Element)
+      }
+      // From there, a row 34,000px above the footer is out of view.
+      driver.scrollToIndex(10_060)
+      expect(html.scrollTop).toBeLessThan(1000 + 100_000)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps a footer reader in place when a measured batch starts scaling (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
+      const layout = measuredLayout(36)
+      // 99,720px: just below the 100,000px scaling threshold.
+      layout.setLength(2770)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      html.scrollTop = 1000 + 102_000
+      win.dispatch("scroll")
+      // The last 100 rows grow by 24px each (+2,400px) and scaling starts. The
+      // list's DOM grows by 280px to its 100,000px cap, and so does the
+      // footer's offset.
+      const rows = Array.from({ length: 100 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, 2670 + i)
+        return row
+      })
+      ro.measure(rows.map((row) => [row, 60]))
+      expect(html.scrollTop).toBe(1000 + 102_000 + 280)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps a footer reader in place when a measured batch stops scaling (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
+      const layout = measuredLayout(36)
+      // 102,600px: scaled, with the list's DOM capped at 100,000px.
+      layout.setLength(2850)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      html.scrollTop = 1000 + 102_000
+      win.dispatch("scroll")
+      // The last 100 rows shrink to 6px and scaling stops. The footer moves up
+      // with the list's DOM end, from its 100,000px cap to the new total.
+      const rows = Array.from({ length: 100 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, 2750 + i)
+        return row
+      })
+      ro.measure(rows.map((row) => [row, 6]))
+      expect(layout.total()).toBeLessThan(100_000)
+      expect(html.scrollTop).toBe(1000 + 102_000 - (100_000 - layout.total()))
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps a collapsed scroller's position when a measured batch stops scaling (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const scroller = createFakeElement("ul", { clientHeight: 600 })
+      const layout = measuredLayout(36)
+      layout.setLength(2770)
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      const rows = Array.from({ length: 31 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, i)
+        return row
+      })
+      // The first 7 rows are 500px tall (+3,248px), so the list scales.
+      ro.measure(rows.map((row, i) => [row, i < 7 ? 500 : 36]))
+      expect(layout.total()).toBeGreaterThan(100_000)
+      scroller.scrollTop = 50_000
+      scroller.dispatch("scroll")
+      // The scroller collapses but keeps its position, which isn't past the
+      // list's end. The 7 rows shrink back and scaling stops.
+      scroller.clientHeight = 0
+      driver.measure()
+      ro.measure(rows.slice(0, 7).map((row) => [row, 36]))
+      expect(layout.total()).toBeLessThan(100_000)
+      expect(scroller.scrollTop).toBeGreaterThan(45_000)
+      expect(scroller.scrollTop).toBeLessThan(50_000)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps a footer reader in place when rows are prepended to or removed from a scaled list (#341)", async () => {
+    const { html, win, list } = createScaledDocument()
+    Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
+    const layout = fixedLayout(36)
+    // 99,720px: just below the 100,000px scaling threshold.
+    layout.setLength(2770)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      maxScrollSize: 100_000,
+      onRange() {},
+    })
+    const settle = async () => {
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      win.dispatch("scroll")
+    }
+    html.scrollTop = 1000 + 102_000
+    win.dispatch("scroll")
+    // 100 rows prepended: scaling starts, and the list's DOM grows by 280px to
+    // its cap. The footer moves down with it.
+    driver.setLength(2870, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_280)
+    // More rows prepended: the capped DOM, and the footer, stay put.
+    driver.setLength(2970, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_280)
+    // Removed from the front again: scaling stops, and the footer moves back up.
+    driver.setLength(2770, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_000)
+    driver.destroy()
+  })
+
+  it("scrolls a scaled list's first row into view from a header above it (#341)", () => {
+    const { html, win, list } = createScaledDocument()
+    const layout = fixedLayout(36)
+    layout.setLength(10_000)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      maxScrollSize: 100_000,
+      onRange() {},
+    })
+    // The 1,000px header fills the 600px viewport; the list starts below it.
+    html.scrollTop = 0
+    win.dispatch("scroll")
+    driver.scrollToIndex(0)
+    expect(html.scrollTop).toBe(1000)
+    driver.destroy()
+  })
+
+  it("follows the next scroller once a scaled list's unsized overflow: auto ancestor grows (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      const wrapper = createFakeElement("div", { parentNode: html })
+      const list = createFakeElement("ul", { parentNode: wrapper })
+      for (const el of [html, wrapper, list]) {
+        Object.assign(el, { ownerDocument: doc, scrollHeight: 0 })
+      }
+      list.getBoundingClientRect = () => ({ top: 100 - html.scrollTop }) as DOMRect
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === wrapper ? "auto" : "visible",
+      }))
+
+      const layout = fixedLayout(36)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      expect(driver.scroller).toBe(wrapper)
+      driver.setLength(20_000)
+      // The wrapper grows to the list's scaled DOM size; `measure()` notices
+      // before the ResizeObserver does.
+      Object.assign(list, { offsetHeight: 100_000 })
+      Object.assign(wrapper, { clientHeight: 100_000, scrollHeight: 100_000 })
+      driver.measure()
+      expect(driver.scroller).toBe(html)
+      expect(wrapper.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("scroll")).toBe(1)
+
+      // Halfway down the list's DOM range, rendered rows cover the viewport top.
+      html.scrollTop = 100 + 50_000
+      win.dispatch("scroll")
+      expect(driver.end - driver.start).toBeLessThan(60)
+      const top = Array.from(
+        { length: driver.end - driver.start },
+        (_, i) => driver.start + i,
+      ).find((index) => {
+        const offset = domOffsetOf(driver, layout, index)!
+        return offset <= 50_000 && offset + 36 > 50_000
+      })
+      expect(top).toBeGreaterThan(9000)
+
+      // Given a height, the wrapper scrolls its rows again. It's still
+      // observed, so the driver goes back to it.
+      Object.assign(wrapper, { clientHeight: 400 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+      expect(wrapper.listenerCount("scroll")).toBe(1)
+      expect(win.listenerCount("scroll")).toBe(0)
+      driver.destroy()
+      expect(wrapper.listenerCount("scroll")).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
   })
 
   it("starts the scaled position at the list start when scaling begins above the list", () => {
