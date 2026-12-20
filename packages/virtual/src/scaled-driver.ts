@@ -197,6 +197,13 @@ export function scaledContainerDriver(
           // Unclamped: a measured batch corrects from where the reader was.
           return logicalPos
         }
+        if (!syncedInList && rawScroll() > 0) {
+          // From a footer: continue past the list's capped DOM end, so a
+          // measured batch corrects from there too.
+          logicalPos += rawScroll() - Math.max(0, maxScrollSize - viewportSize)
+          anchorDom = currentDomContentScroll()
+          return logicalPos
+        }
       }
       // Track the position so a switch to scaled mode continues from it.
       logicalPos = rawScroll()
@@ -627,7 +634,8 @@ export function scaledContainerDriver(
 
   /**
    * Re-resolves the scroller: an unsized `overflow: auto` ancestor stops
-   * counting once it grows with its rows (#341). A measurer keeps its
+   * counting once it grows with its rows (#341). Scrollers it leaves stay
+   * observed, so it comes back when one starts to overflow. A measurer keeps its
    * `scrollend` listener on the first scroller; its fallback timer ends
    * deferred corrections instead.
    */
@@ -635,7 +643,6 @@ export function scaledContainerDriver(
     const next = resolve()
     if (next === scroller) return
     listen(false)
-    resizeObserver?.unobserve(scroller)
     bind(next)
     listen(true)
     resizeObserver?.observe(next)
@@ -668,6 +675,8 @@ export function scaledContainerDriver(
     // Read before the length changes the scale ratio.
     const wasScaled = isScaled()
     const logical = syncLogical()
+    // How far a footer reader is past the list's DOM end.
+    const past = overhang(rawScroll(), maxDomScroll())
     const prevCount = layout.length()
     const inList = isInList(false)
     // Not in content after the list (a document footer).
@@ -680,7 +689,12 @@ export function scaledContainerDriver(
       smoothTarget = null
     }
     if (shift && shiftDelta !== 0 && inList) {
-      const next = anchorLogical(Math.max(0, logical + shiftDelta))
+      // Past the list's end, positions continue 1:1, like a measured
+      // correction's: a footer reader moves only with the list's DOM end.
+      const px = Math.max(0, logical + past + shiftDelta)
+      const next = anchorLogical(px) + overhang(px, maxLogicalScroll())
+      // The position is already in the new mode.
+      syncedScaled = isScaled()
       scrollOverride = next
       schedulePostRenderScroll(next)
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {

@@ -2428,6 +2428,72 @@ describe("December 2026 audit, P2 regressions", () => {
     }
   })
 
+  it("keeps a footer reader in place when a measured batch stops scaling (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { html, win, list } = createScaledDocument()
+      Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
+      const layout = measuredLayout(36)
+      // 102,600px: scaled, with the list's DOM capped at 100,000px.
+      layout.setLength(2850)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: html as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      html.scrollTop = 1000 + 102_000
+      win.dispatch("scroll")
+      // The last 100 rows shrink to 6px and scaling stops. The footer moves up
+      // with the list's DOM end, from its 100,000px cap to the new total.
+      const rows = Array.from({ length: 100 }, (_, i) => {
+        const row = createFakeElement("li")
+        driver.observeRow(row as unknown as Element, 2750 + i)
+        return row
+      })
+      ro.measure(rows.map((row) => [row, 6]))
+      expect(layout.total()).toBeLessThan(100_000)
+      expect(html.scrollTop).toBe(1000 + 102_000 - (100_000 - layout.total()))
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("keeps a footer reader in place when rows are prepended to or removed from a scaled list (#341)", async () => {
+    const { html, win, list } = createScaledDocument()
+    Object.assign(html, { scrollHeight: 1000 + 100_000 + 10_000 })
+    const layout = fixedLayout(36)
+    // 99,720px: just below the 100,000px scaling threshold.
+    layout.setLength(2770)
+    const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: html as unknown as HTMLElement,
+      maxScrollSize: 100_000,
+      onRange() {},
+    })
+    const settle = async () => {
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      win.dispatch("scroll")
+    }
+    html.scrollTop = 1000 + 102_000
+    win.dispatch("scroll")
+    // 100 rows prepended: scaling starts, and the list's DOM grows by 280px to
+    // its cap. The footer moves down with it.
+    driver.setLength(2870, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_280)
+    // More rows prepended: the capped DOM, and the footer, stay put.
+    driver.setLength(2970, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_280)
+    // Removed from the front again: scaling stops, and the footer moves back up.
+    driver.setLength(2770, true)
+    await settle()
+    expect(html.scrollTop).toBe(1000 + 102_000)
+    driver.destroy()
+  })
+
   it("scrolls a scaled list's first row into view from a header above it (#341)", () => {
     const { html, win, list } = createScaledDocument()
     const layout = fixedLayout(36)
@@ -2492,8 +2558,16 @@ describe("December 2026 audit, P2 regressions", () => {
         return offset <= 50_000 && offset + 36 > 50_000
       })
       expect(top).toBeGreaterThan(9000)
-      driver.destroy()
+
+      // Given a height, the wrapper scrolls its rows again. It's still
+      // observed, so the driver goes back to it.
+      Object.assign(wrapper, { clientHeight: 400 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+      expect(wrapper.listenerCount("scroll")).toBe(1)
       expect(win.listenerCount("scroll")).toBe(0)
+      driver.destroy()
+      expect(wrapper.listenerCount("scroll")).toBe(0)
     } finally {
       vi.unstubAllGlobals()
       ro.restore()
