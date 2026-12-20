@@ -229,7 +229,7 @@ describe("live checked and selected (#222)", () => {
 
   it("hydrates the prerendered state and still controls it afterwards", async () => {
     const { code, html, tagName } = compile(checkedSource(true), "checked-binding-dsd")
-    expect(html).toContain('type="checkbox" checked="true"')
+    expect(html).toContain('type="checkbox" checked>')
     const { errors, root } = await hydrate(code, html, tagName)
     expect(errors).toEqual([])
     const box = query<HTMLInputElement>(root, ".box")

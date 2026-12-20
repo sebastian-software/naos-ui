@@ -403,10 +403,14 @@ Currently unsupported:
 * Module code in a `.wc.tsx` file that can't survive compilation fails with
   `NAOS_UNSUPPORTED_SYNTAX` and a span: JSX outside the component's returned
   template, references to the component function (it becomes the generated
-  `<Name>Element` class), a declaration named like that class, a default export
-  other than the component, and other bindings in the `export const options`
-  statement. TypeScript that doesn't erase, such as `enum`, is rejected as in
-  component code.
+  `<Name>Element` class), a module-scope declaration named like that class, a
+  default export other than the component, an export named `default` or like
+  the component, and `@naos-ui/core` authoring helpers such as `state()`
+  outside the component (`clx` works). TypeScript that doesn't erase, such as
+  `enum`, is rejected as in component code.
+* `export const options` that isn't an object literal, or that declares other
+  bindings in the same statement, fails with
+  `NAOS_UNSUPPORTED_COMPONENT_OPTIONS`.
 * Non-`const` authoring declarations.
 * Component-local factory-call declarations outside supported authoring helpers;
   wrap per-instance values in `state()` so generated callbacks can access them.

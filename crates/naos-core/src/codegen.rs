@@ -509,6 +509,11 @@ impl<'a> CodeGenerator<'a> {
         if self.module.module_statements.is_empty() {
             return Ok(());
         }
+        // Core's `clx` comes from the runtime; module code reads it by the
+        // authored name.
+        if let Some(clx_local) = &self.module.clx_local {
+            writeln!(code, "const {clx_local} = __naosClx;").map_err(format_error)?;
+        }
         for statement in &self.module.module_statements {
             // A statement that ended by ASI before other source must not run
             // into the next kept statement, for example `const a = 1` and `(f)()`.
@@ -5710,7 +5715,13 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 self.render_form_action(&mut output, element, expression);
                 continue;
             }
-            self.render_attribute(&mut output, attribute, is_component_element, element.span)?;
+            self.render_attribute(
+                &mut output,
+                attribute,
+                &element.tag_name,
+                is_component_element,
+                element.span,
+            )?;
         }
         output.push('>');
         let parent_svg = self.svg_children;
@@ -5921,6 +5932,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         &self,
         output: &mut String,
         attribute: &TemplateAttribute,
+        tag_name: &str,
         is_component_element: bool,
         span: Option<DiagnosticSpan>,
     ) -> CompilerResult<()> {
@@ -5960,6 +5972,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 if let Some(value) = evaluate_expression(expression, &self.context) {
                     if is_component_element {
                         push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
+                    } else if live_checkedness_property(tag_name, &attribute_name) {
+                        // Truthiness, like the client's `Boolean()` write.
+                        push_serialized_dynamic_attribute(output, &attribute_name, &value, true);
                     } else {
                         push_native_element_attribute(output, &attribute_name, &value);
                     }
@@ -7678,7 +7693,7 @@ fn dynamic_attribute_update(
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
     if live_checkedness_property(tag_name, name) {
         return format!(
-            "const {value_variable} = {expression}; __naosSetAttr({target}, \"{name}\", {value_variable}); {target}.{name} = Boolean({value_variable});"
+            "const {value_variable} = Boolean({expression}); __naosSetAttr({target}, \"{name}\", {value_variable}); {target}.{name} = {value_variable};"
         );
     }
     if name == "disabled" {

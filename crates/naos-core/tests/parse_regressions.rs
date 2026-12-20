@@ -893,6 +893,26 @@ fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
             "export default { tag: \"card\" };",
         ),
         (
+            "const helper = 1;\nexport { helper as default };\nexport function Card() { return <p>{helper}</p>; }",
+            "already exports `default`",
+            "helper as default",
+        ),
+        (
+            "export * as Card from \"./other\";\nexport default function Card() { return <p>x</p>; }",
+            "already exports `Card`",
+            "export * as Card from \"./other\";",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nconst shared = state(0);\nexport function Card() { return <p>x</p>; }",
+            "`state()` from @naos-ui/core only works inside the component function",
+            "state",
+        ),
+        (
+            "export const options = [\"small\"];\nexport function Card() { return <p>x</p>; }",
+            "`export const options` is reserved for component options",
+            "options = [\"small\"]",
+        ),
+        (
             "export function Card() { return <p>x</p>; }\nexport default function helper() {}",
             "The default export of a .wc.tsx module is the compiled `Card` element",
             "export default function helper() {}",
@@ -905,7 +925,12 @@ fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
     ];
     for (source, message, spanned) in cases {
         let (code, actual_message, actual_span) = transform_err(source, "card.wc.tsx");
-        assert!(code.starts_with("NAOS_UNSUPPORTED"), "{source}: {code}");
+        let expected_code = if message.contains("options") {
+            "NAOS_UNSUPPORTED_COMPONENT_OPTIONS"
+        } else {
+            "NAOS_UNSUPPORTED_SYNTAX"
+        };
+        assert_eq!(code, expected_code, "{source}");
         assert!(
             actual_message.contains(message),
             "{source}: {actual_message}"
@@ -928,4 +953,32 @@ fn a_missing_component_should_win_over_module_code_diagnostics() {
     let source = "const Card = () => <p>x</p>;\nexport default Card;";
     let (code, _, _) = transform_err(source, "card.wc.tsx");
     assert_eq!(code, "NAOS_COMPONENT_NOT_FOUND");
+}
+
+#[test]
+fn module_code_may_use_types_shadowed_names_and_clx() {
+    // Type positions are erased and nested scopes shadow the component and
+    // class names, so none of these clash; core's `clx` works in module code.
+    let source = r#"
+        import { clx as cx, state } from "@naos-ui/core";
+
+        type Card = { title: string };
+        const describe = (state: string) => state.toUpperCase();
+        export default interface Props { label?: string }
+        const BASE = cx("card", { on: true });
+        function format(c: Card, CardElement?: HTMLElement) { return c.title; }
+        function identity<Card>(value: Card): Card { return value; }
+        function trim(Card: string) { return Card.trim(); }
+
+        export function Card({ label = BASE }: Props = {}) {
+          const open = state(false);
+          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}</p>;
+        }
+    "#;
+    let code = transform_ok(source, "card.wc.tsx");
+    let clx = code
+        .find("const cx = __naosClx;")
+        .expect("module-scope clx binding");
+    assert!(clx < code.find("const BASE").expect("BASE"), "{code}");
+    assert!(!code.contains("interface Props"), "{code}");
 }

@@ -473,18 +473,18 @@ fn bound_checked_and_selected_should_write_the_live_property() {
         assert_valid_module(&code);
         assert!(
             code.contains(
-                "__naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = Boolean(node1_checked_value);"
+                "const node1_checked_value = Boolean(done()); __naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = node1_checked_value;"
             ),
             "{code}"
         );
         assert_eq!(
-            code.matches(".selected = Boolean(").count(),
+            code.matches("_selected_value = Boolean(").count(),
             2,
             "both options write `selected`:\n{code}"
         );
         // List rows re-apply it on every row update, like `value`.
         assert!(
-            code.contains("node6Record.for6Node1.checked = Boolean(for6Node1_checked_value);"),
+            code.contains("node6Record.for6Node1.checked = for6Node1_checked_value;"),
             "{code}"
         );
         // Only native inputs and options get the property.
@@ -492,10 +492,10 @@ fn bound_checked_and_selected_should_write_the_live_property() {
         assert!(!code.contains("#node8.selected"), "{code}");
     }
 
-    // The prerender writes the attribute, which seeds the same state the
-    // property write re-asserts on hydration.
+    // The prerender writes the attribute by truthiness like the client, which
+    // seeds the same state the property write re-asserts on hydration.
     let prerendered = r#"
-        export function Pick({ on = false }: { on?: boolean } = {}) {
+        export function Pick({ on = 0 }: { on?: number } = {}) {
           return (
             <form>
               <input type="checkbox" checked={on} />
@@ -504,13 +504,10 @@ fn bound_checked_and_selected_should_write_the_live_property() {
           );
         }
     "#;
-    let html = render(prerendered, Some(r#"{"on":true}"#));
-    assert!(
-        html.contains("type=\"checkbox\" checked=\"true\">"),
-        "{html}"
-    );
-    assert!(html.contains(" selected=\"true\">A</option>"), "{html}");
-    let html = render(prerendered, Some(r#"{"on":false}"#));
+    let html = render(prerendered, Some(r#"{"on":1}"#));
+    assert!(html.contains("type=\"checkbox\" checked>"), "{html}");
+    assert!(html.contains(" selected>A</option>"), "{html}");
+    let html = render(prerendered, Some(r#"{"on":0}"#));
     assert!(!html.contains("checked"), "{html}");
     assert!(!html.contains("selected"), "{html}");
 }

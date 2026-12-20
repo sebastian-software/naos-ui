@@ -92,6 +92,8 @@ pub(crate) struct AstModuleFacts {
     pub(crate) style_imports: Vec<StyleImport>,
     pub(crate) function_components: Vec<AstFunctionComponent>,
     pub(crate) clx_local: Option<String>,
+    /// `(imported, local)` value imports from `@naos-ui/core`.
+    pub(crate) core_locals: Vec<(String, String)>,
 }
 
 pub(crate) fn analyze_module(source: &str, filename: &str) -> CompilerResult<AstModuleFacts> {
@@ -282,9 +284,12 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
         if let Some(component) = facts.function_components.first() {
             let component_name = component.name.clone();
             for statement in module_code {
-                if let Some(source) =
-                    module_statement_source(self.source, statement, &component_name)?
-                {
+                if let Some(source) = module_statement_source(
+                    self.source,
+                    statement,
+                    &component_name,
+                    &facts.core_locals,
+                )? {
                     facts.module_statements.push(ModuleStatement { source });
                 }
             }
@@ -354,27 +359,51 @@ fn module_statement_source(
     source: &str,
     statement: &Statement<'_>,
     component_name: &str,
+    core_locals: &[(String, String)],
 ) -> CompilerResult<Option<String>> {
+    let class_name = format!("{component_name}Element");
     let declaration = match statement {
         Statement::ExportNamedDeclaration(export) => {
             if export.export_kind == ImportOrExportKind::Type {
                 return Ok(None);
             }
+            for specifier in &export.specifiers {
+                if specifier.export_kind != ImportOrExportKind::Type {
+                    reject_generated_export_name(
+                        &specifier.exported,
+                        component_name,
+                        specifier.span,
+                    )?;
+                }
+            }
             export.declaration.as_ref()
         }
-        Statement::ExportAllDeclaration(export)
-            if export.export_kind == ImportOrExportKind::Type =>
-        {
-            return Ok(None);
+        Statement::ExportAllDeclaration(export) => {
+            if export.export_kind == ImportOrExportKind::Type {
+                return Ok(None);
+            }
+            if let Some(exported) = &export.exported {
+                reject_generated_export_name(exported, component_name, export.span)?;
+            }
+            None
         }
         Statement::TSNamespaceExportDeclaration(_) | Statement::EmptyStatement(_) => {
             return Ok(None);
         }
         Statement::ExportDefaultDeclaration(export) => {
-            if let Some(Expression::Identifier(identifier)) = export.declaration.as_expression()
-                && identifier.name == component_name
-            {
-                return Ok(None);
+            match &export.declaration {
+                ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => return Ok(None),
+                ExportDefaultDeclarationKind::FunctionDeclaration(function)
+                    if function.body.is_none() =>
+                {
+                    return Ok(None);
+                }
+                ExportDefaultDeclarationKind::Identifier(identifier)
+                    if identifier.name == component_name =>
+                {
+                    return Ok(None);
+                }
+                _ => {}
             }
             return Err(unsupported_with_code_and_span(
                 DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
@@ -387,17 +416,43 @@ fn module_statement_source(
         }
         _ => statement.as_declaration(),
     };
-    if declaration.is_some_and(|declaration| {
-        declaration.declare()
+    if let Some(declaration) = declaration {
+        if declaration.declare()
             || declaration.is_type()
             || matches!(declaration, Declaration::FunctionDeclaration(function) if function.body.is_none())
-    }) {
-        return Ok(None);
+        {
+            return Ok(None);
+        }
+        // Only a module-scope binding can clash with the generated class;
+        // nested scopes shadow it.
+        let bound = match declaration {
+            Declaration::VariableDeclaration(variables) => variables
+                .declarations
+                .iter()
+                .flat_map(|declarator| declarator.id.get_binding_identifiers())
+                .collect(),
+            other => other.id().into_iter().collect::<Vec<_>>(),
+        };
+        if let Some(identifier) = bound
+            .iter()
+            .find(|identifier| identifier.name == class_name.as_str())
+        {
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                format!(
+                    "`{class_name}` is the name of the generated element class, so module code can't declare it."
+                ),
+                DIAGNOSTIC_HINT_MODULE_CODE,
+                SourceSpan::from_oxc(identifier.span).to_diagnostic(),
+            ));
+        }
     }
 
     let mut checker = ModuleCodeChecker {
         component_name,
-        class_name: format!("{component_name}Element"),
+        class_name,
+        core_locals,
+        shadowed: Vec::new(),
         error: None,
     };
     checker.visit_statement(statement);
@@ -409,11 +464,40 @@ fn module_statement_source(
     ))
 }
 
+/// Rejects a module export named like one the generated module already
+/// declares: `default` and the component's name.
+fn reject_generated_export_name(
+    exported: &ModuleExportName<'_>,
+    component_name: &str,
+    span: Span,
+) -> CompilerResult<()> {
+    let name = match exported {
+        ModuleExportName::IdentifierName(identifier) => identifier.name.as_str(),
+        ModuleExportName::IdentifierReference(identifier) => identifier.name.as_str(),
+        ModuleExportName::StringLiteral(literal) => literal.value.as_str(),
+    };
+    if name != "default" && name != component_name {
+        return Ok(());
+    }
+    Err(unsupported_with_code_and_span(
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        format!(
+            "The generated module already exports `{name}` for the compiled `{component_name}` element, so module code can't export it too."
+        ),
+        DIAGNOSTIC_HINT_MODULE_CODE,
+        SourceSpan::from_oxc(span).to_diagnostic(),
+    ))
+}
+
 /// Rejects module code that would break once the component function becomes
 /// a generated class.
 struct ModuleCodeChecker<'name> {
     component_name: &'name str,
     class_name: String,
+    /// `(imported, local)` value imports from `@naos-ui/core`.
+    core_locals: &'name [(String, String)],
+    /// Names rebound by the enclosing functions, which shadow module bindings.
+    shadowed: Vec<String>,
     error: Option<CompilerError>,
 }
 
@@ -427,6 +511,43 @@ impl ModuleCodeChecker<'_> {
                 SourceSpan::from_oxc(span).to_diagnostic(),
             ));
         }
+    }
+
+    /// Names a function's parameters and top-level body declarations bind.
+    fn bound_names(
+        params: &oxc_ast::ast::FormalParameters<'_>,
+        body: Option<&FunctionBody<'_>>,
+    ) -> Vec<String> {
+        let mut identifiers = Vec::new();
+        for param in &params.items {
+            identifiers.extend(param.pattern.get_binding_identifiers());
+        }
+        if let Some(rest) = &params.rest {
+            identifiers.extend(rest.rest.argument.get_binding_identifiers());
+        }
+        for statement in body
+            .map(|body| body.statements.as_slice())
+            .unwrap_or_default()
+        {
+            match statement {
+                Statement::VariableDeclaration(variables) => {
+                    for declarator in &variables.declarations {
+                        identifiers.extend(declarator.id.get_binding_identifiers());
+                    }
+                }
+                Statement::FunctionDeclaration(function) => identifiers.extend(&function.id),
+                Statement::ClassDeclaration(class) => identifiers.extend(&class.id),
+                _ => {}
+            }
+        }
+        identifiers
+            .iter()
+            .map(|identifier| identifier.name.as_str().to_owned())
+            .collect()
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.shadowed.iter().any(|shadowed| shadowed == name)
     }
 }
 
@@ -445,8 +566,37 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
         );
     }
 
+    // Types are erased, so names in them never reach the output.
+    fn visit_ts_type(&mut self, _ts_type: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_ts_type_parameter_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSTypeParameterDeclaration<'a>,
+    ) {
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        let names = Self::bound_names(&function.params, function.body.as_deref());
+        let depth = self.shadowed.len();
+        self.shadowed.extend(names);
+        walk::walk_function(self, function, flags);
+        self.shadowed.truncate(depth);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        let names = Self::bound_names(&arrow.params, Some(&arrow.body));
+        let depth = self.shadowed.len();
+        self.shadowed.extend(names);
+        walk::walk_arrow_function_expression(self, arrow);
+        self.shadowed.truncate(depth);
+    }
+
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
-        if identifier.name == self.component_name {
+        let name = identifier.name.as_str();
+        if self.is_shadowed(name) {
+            return;
+        }
+        if name == self.component_name {
             self.reject(
                 format!(
                     "Module code can't use `{}`: the compiler turns the component function into the `{}` class.",
@@ -454,15 +604,14 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
                 ),
                 identifier.span,
             );
-        }
-    }
-
-    fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
-        if identifier.name == self.class_name.as_str() {
+        } else if let Some((imported, _)) = self
+            .core_locals
+            .iter()
+            .find(|(imported, local)| local == name && imported != "clx")
+        {
             self.reject(
                 format!(
-                    "`{}` is the name of the generated element class, so module code can't declare it.",
-                    self.class_name
+                    "`{imported}()` from @naos-ui/core only works inside the component function, not in module code."
                 ),
                 identifier.span,
             );
@@ -491,7 +640,13 @@ fn capture_exported_component_options(
             .as_ref()
             .map(Expression::get_inner_expression)
         else {
-            continue;
+            // A non-literal would be consumed as options and dropped.
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "`export const options` is reserved for component options and must be an object literal.",
+                DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                SourceSpan::from_oxc(declarator.span).to_diagnostic(),
+            ));
         };
         facts.component_options = lower_component_options(source, options)?;
     }
@@ -602,9 +757,14 @@ fn capture_core_helper_imports(
         if specifier.import_kind == ImportOrExportKind::Type {
             continue;
         }
-        if module_export_name(&specifier.imported).as_deref() == Some("clx") {
-            facts.clx_local = Some(specifier.local.name.as_str().to_owned());
+        let Some(imported) = module_export_name(&specifier.imported) else {
+            continue;
+        };
+        let local = specifier.local.name.as_str().to_owned();
+        if imported == "clx" {
+            facts.clx_local = Some(local.clone());
         }
+        facts.core_locals.push((imported, local));
     }
 }
 
