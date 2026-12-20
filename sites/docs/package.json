@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && ardo dev",
-    "build": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && ardo build",
+    "dev": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && ardo dev",
+    "build": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && ardo build",
     "preview": "ardo preview",
     "type-check": "tsc --noEmit -p tsconfig.json"
   },

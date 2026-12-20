@@ -34,8 +34,13 @@ Current gaps, which keep these primitives experimental:
 
 - A `<label for>` outside the component, or an `aria-label` on the host
   element, doesn't name the inner control. Use `label` or the slot instead.
-- `<naos-field>` places its `label`, `hint` and `error` slots visually, but
-  doesn't connect them to the slotted control.
+- `<naos-field>` adds its slotted hint (or, while `invalid`, its error) to
+  each slotted control's `aria-describedby`, sets `aria-invalid`, and
+  disables the controls while it is `disabled`. It doesn't link its own
+  `label` to the control; slot a `<label for>` next to a native control
+  instead. On a Naos form primitive, `disabled` reaches the inner control
+  through the element's `disabled` prop, but `aria-describedby` and
+  `aria-invalid` stay on the host element.
 - When you set no label, controls fall back to generic names such as
   "Checkbox", "Switch" or "Slider". Always set one.
 
@@ -43,8 +48,14 @@ Current gaps, which keep these primitives experimental:
 
 Each interactive primitive handles its own keyboard model. Tabs, radio group,
 segmented control and toggle group use roving focus with the arrow keys, Home
-and End. Accordion keeps every header button in the Tab order and also moves
-focus between headers with the arrow keys, Home and End. Menu, context menu, select and listbox use arrow-key navigation and typeahead
+and End. Radio group, segmented control and a single-select toggle group move
+on all four arrow keys; a multi-select toggle group stays on its own axis.
+Accordion keeps every header button in the Tab order and also moves
+focus between headers with the arrow keys, Home and End. Each accordion
+trigger sits in a heading whose level comes from `heading-level` (default 3).
+In right-to-left text, Left and Right follow the reading direction in radio
+group, segmented control, toggle group, accordion, rating group, pin input and
+tags input. Tabs built from `<naos-tab>` children don't swap them yet. Menu, context menu, select and listbox use arrow-key navigation and typeahead
 from `@ui-sdk/core`; combobox uses arrow keys and filters through its text
 input instead of typeahead. Slider, number
 input and date picker use the `@ui-sdk/web` elements' keyboard handling.
@@ -56,7 +67,11 @@ it for dialog, popover, menu and the hover overlays.
 - `<naos-dialog>` uses a native `<dialog>` with `showModal()`: the page
   behind it is inert, focus stays inside, and Escape closes it. Focus returns
   to the trigger, also in browsers that don't restore it themselves. Page
-  scrolling is locked while a modal dialog is open.
+  scrolling is locked while a modal dialog is open. A non-modal dialog
+  closes on Escape too.
+- A hover card stays open while focus moves between its trigger and the
+  card, so keyboard users can reach links and buttons inside it. The
+  trigger's `aria-describedby` points at the card.
 - Popover and menu return focus to their trigger when they close with
   Escape. After a click outside, popover, menu and dropdown take focus back
   to the trigger only if it was still inside the overlay or fell to the page
@@ -81,9 +96,23 @@ work.
 ## Motion
 
 `@naos-ui/motion` and the primitives' enter and exit animations follow
-`prefers-reduced-motion` by default. Dialog, popover, tooltip and hover card
-also turn off their CSS transitions under reduced motion, and the router
-skips view transitions.
+`prefers-reduced-motion` by default. Dialog, popover, tooltip, hover card and
+switch also turn off their CSS transitions under reduced motion, the
+indeterminate progress animation stops, and the router skips view
+transitions.
+
+## Language and Built-In Text
+
+Accessible names and announcements the primitives write themselves are
+English by default: the date picker's "Choose date" and month buttons, the
+number input's "Increase …"/"Decrease …" buttons, the tags input's
+announcements, and others. Elements with such text take an `i18n` property
+with replacements; keys you leave out stay English. The date picker, progress
+and the file sizes in file upload format in the nearest `lang` around the
+element (looking out through shadow roots). Date picker and progress also
+take a `locale` that overrides it. The
+[API reference](../sites/docs/app/routes/reference/api.mdx#language-and-text)
+lists the keys.
 
 ## Testing
 
