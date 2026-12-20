@@ -904,7 +904,17 @@ fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
         ),
         (
             "import { state } from \"@naos-ui/core\";\nconst shared = state(0);\nexport function Card() { return <p>x</p>; }",
-            "`state()` from @naos-ui/core only works inside the component function",
+            "`state` from @naos-ui/core only works inside the component function",
+            "state",
+        ),
+        (
+            "import * as core from \"@naos-ui/core\";\nconst shared = core.state(0);\nexport function Card() { return <p>x</p>; }",
+            "`core` from @naos-ui/core only works inside the component function",
+            "core",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(flag: boolean) { if (flag) { const state = 1; } return state; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core only works inside the component function",
             "state",
         ),
         (
@@ -969,10 +979,21 @@ fn module_code_may_use_types_shadowed_names_and_clx() {
         function format(c: Card, CardElement?: HTMLElement) { return c.title; }
         function identity<Card>(value: Card): Card { return value; }
         function trim(Card: string) { return Card.trim(); }
+        function label(flag: boolean) {
+          if (flag) {
+            const state = "on";
+            return state;
+          }
+          for (const state of ["a"]) void state;
+          try { return hoisted(); } catch (state) { return String(state); }
+          function hoisted() { return state; var state = "late"; }
+        }
+        class Helper implements Card { title = "hi"; }
+        export { type Card as CardShape, label };
 
         export function Card({ label = BASE }: Props = {}) {
           const open = state(false);
-          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}</p>;
+          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}{label(true)}{new Helper().title}</p>;
         }
     "#;
     let code = transform_ok(source, "card.wc.tsx");

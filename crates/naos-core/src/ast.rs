@@ -452,9 +452,18 @@ fn module_statement_source(
         component_name,
         class_name,
         core_locals,
-        shadowed: Vec::new(),
+        scope_names: Vec::new(),
+        scope_stack: Vec::new(),
+        next_scope: 0,
+        collecting: true,
+        var_binding: false,
         error: None,
     };
+    // The first pass records what each nested scope binds, so hoisted
+    // bindings shadow references that come before them too.
+    checker.visit_statement(statement);
+    checker.collecting = false;
+    checker.next_scope = 0;
     checker.visit_statement(statement);
     if let Some(error) = checker.error {
         return Err(error);
@@ -491,19 +500,33 @@ fn reject_generated_export_name(
 
 /// Rejects module code that would break once the component function becomes
 /// a generated class.
+///
+/// It runs twice over a statement: first to record which names each nested
+/// scope binds, then to check references against the scopes that enclose
+/// them, so a local `state` or `Card` shadows the module binding. Bindings of
+/// the statement itself are module-scope and can't shadow an import or the
+/// component, since redeclaring those doesn't parse.
 struct ModuleCodeChecker<'name> {
     component_name: &'name str,
     class_name: String,
     /// `(imported, local)` value imports from `@naos-ui/core`.
     core_locals: &'name [(String, String)],
-    /// Names rebound by the enclosing functions, which shadow module bindings.
-    shadowed: Vec<String>,
+    /// Per nested scope, in visiting order: whether it is a function scope,
+    /// and the names it binds.
+    scope_names: Vec<(bool, Vec<String>)>,
+    /// Indices into `scope_names` of the enclosing scopes.
+    scope_stack: Vec<usize>,
+    next_scope: usize,
+    collecting: bool,
+    /// Whether the binding being visited is a `var`, which belongs to the
+    /// nearest function scope.
+    var_binding: bool,
     error: Option<CompilerError>,
 }
 
 impl ModuleCodeChecker<'_> {
     fn reject(&mut self, message: String, span: Span) {
-        if self.error.is_none() {
+        if !self.collecting && self.error.is_none() {
             self.error = Some(unsupported_with_code_and_span(
                 DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
                 message,
@@ -513,45 +536,88 @@ impl ModuleCodeChecker<'_> {
         }
     }
 
-    /// Names a function's parameters and top-level body declarations bind.
-    fn bound_names(
-        params: &oxc_ast::ast::FormalParameters<'_>,
-        body: Option<&FunctionBody<'_>>,
-    ) -> Vec<String> {
-        let mut identifiers = Vec::new();
-        for param in &params.items {
-            identifiers.extend(param.pattern.get_binding_identifiers());
-        }
-        if let Some(rest) = &params.rest {
-            identifiers.extend(rest.rest.argument.get_binding_identifiers());
-        }
-        for statement in body
-            .map(|body| body.statements.as_slice())
-            .unwrap_or_default()
+    fn bind(&mut self, name: &str, scope: Option<usize>) {
+        if self.collecting
+            && let Some(scope) = scope
         {
-            match statement {
-                Statement::VariableDeclaration(variables) => {
-                    for declarator in &variables.declarations {
-                        identifiers.extend(declarator.id.get_binding_identifiers());
-                    }
-                }
-                Statement::FunctionDeclaration(function) => identifiers.extend(&function.id),
-                Statement::ClassDeclaration(class) => identifiers.extend(&class.id),
-                _ => {}
-            }
+            self.scope_names[scope].1.push(name.to_owned());
         }
-        identifiers
+    }
+
+    fn current_scope(&self) -> Option<usize> {
+        self.scope_stack.last().copied()
+    }
+
+    fn function_scope(&self) -> Option<usize> {
+        self.scope_stack
             .iter()
-            .map(|identifier| identifier.name.as_str().to_owned())
-            .collect()
+            .rev()
+            .copied()
+            .find(|scope| self.scope_names[*scope].0)
     }
 
     fn is_shadowed(&self, name: &str) -> bool {
-        self.shadowed.iter().any(|shadowed| shadowed == name)
+        self.scope_stack
+            .iter()
+            .any(|scope| self.scope_names[*scope].1.iter().any(|bound| bound == name))
     }
 }
 
 impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
+    fn enter_scope(
+        &mut self,
+        flags: oxc_syntax::scope::ScopeFlags,
+        _scope_id: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+    ) {
+        let scope = self.next_scope;
+        self.next_scope += 1;
+        if self.collecting {
+            let is_function = flags.intersects(
+                oxc_syntax::scope::ScopeFlags::Function
+                    | oxc_syntax::scope::ScopeFlags::Arrow
+                    | oxc_syntax::scope::ScopeFlags::ClassStaticBlock,
+            );
+            self.scope_names.push((is_function, Vec::new()));
+        }
+        self.scope_stack.push(scope);
+    }
+
+    fn leave_scope(&mut self) {
+        self.scope_stack.pop();
+    }
+
+    fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+        let scope = if self.var_binding {
+            self.function_scope()
+        } else {
+            self.current_scope()
+        };
+        self.bind(identifier.name.as_str(), scope);
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        for declarator in &declaration.declarations {
+            self.var_binding = declaration.kind == VariableDeclarationKind::Var;
+            self.visit_binding_pattern(&declarator.id);
+            self.var_binding = false;
+            if let Some(init) = &declarator.init {
+                self.visit_expression(init);
+            }
+        }
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        // A declaration's name belongs to the enclosing scope; the walk
+        // binds it in the function's own scope too, which is harmless.
+        if function.is_declaration()
+            && let Some(identifier) = &function.id
+        {
+            let scope = self.function_scope();
+            self.bind(identifier.name.as_str(), scope);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
         self.reject(
             "JSX outside the component's returned template is not supported.".to_owned(),
@@ -566,7 +632,7 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
         );
     }
 
-    // Types are erased, so names in them never reach the output.
+    // TypeScript-only syntax is erased, so names in it never reach the output.
     fn visit_ts_type(&mut self, _ts_type: &oxc_ast::ast::TSType<'a>) {}
 
     fn visit_ts_type_parameter_declaration(
@@ -575,25 +641,29 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     ) {
     }
 
-    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        let names = Self::bound_names(&function.params, function.body.as_deref());
-        let depth = self.shadowed.len();
-        self.shadowed.extend(names);
-        walk::walk_function(self, function, flags);
-        self.shadowed.truncate(depth);
+    fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {}
+
+    fn visit_ts_interface_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
+    ) {
     }
 
-    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-        let names = Self::bound_names(&arrow.params, Some(&arrow.body));
-        let depth = self.shadowed.len();
-        self.shadowed.extend(names);
-        walk::walk_arrow_function_expression(self, arrow);
-        self.shadowed.truncate(depth);
+    fn visit_ts_type_alias_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
+    ) {
+    }
+
+    fn visit_export_specifier(&mut self, specifier: &oxc_ast::ast::ExportSpecifier<'a>) {
+        if specifier.export_kind != ImportOrExportKind::Type {
+            walk::walk_export_specifier(self, specifier);
+        }
     }
 
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
         let name = identifier.name.as_str();
-        if self.is_shadowed(name) {
+        if self.collecting || self.is_shadowed(name) {
             return;
         }
         if name == self.component_name {
@@ -604,14 +674,14 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
                 ),
                 identifier.span,
             );
-        } else if let Some((imported, _)) = self
+        } else if self
             .core_locals
             .iter()
-            .find(|(imported, local)| local == name && imported != "clx")
+            .any(|(imported, local)| local == name && imported != "clx")
         {
             self.reject(
                 format!(
-                    "`{imported}()` from @naos-ui/core only works inside the component function, not in module code."
+                    "`{name}` from @naos-ui/core only works inside the component function, not in module code."
                 ),
                 identifier.span,
             );
@@ -751,8 +821,18 @@ fn capture_core_helper_imports(
         return;
     };
     for specifier in specifiers {
-        let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier else {
-            continue;
+        let specifier = match specifier {
+            ImportDeclarationSpecifier::ImportSpecifier(specifier) => specifier,
+            ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
+                let local = specifier.local.name.as_str().to_owned();
+                facts.core_locals.push(("default".to_owned(), local));
+                continue;
+            }
+            ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                let local = specifier.local.name.as_str().to_owned();
+                facts.core_locals.push(("*".to_owned(), local));
+                continue;
+            }
         };
         if specifier.import_kind == ImportOrExportKind::Type {
             continue;
