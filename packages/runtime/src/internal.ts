@@ -229,6 +229,8 @@ export type Kernel = {
   /** True while every pending dirty source since the last flush is structural-only. */
   structuralOnly?: boolean
   flushScheduled: boolean
+  /** Consecutive flushes whose effects scheduled the next one (see `flush()`). */
+  effectLoops: number
   /** The microtask callback of `scheduleFlush()`, created once per instance. */
   flushTask?: () => void
   /** Queued to flush once at the end of a parent's update pass (see `setChildAttr`). */
@@ -323,6 +325,7 @@ export function createKernel(
     dirty: new Set(),
     needsFullUpdate: true,
     flushScheduled: false,
+    effectLoops: 0,
     propFlushQueued: false,
     props: props ?? { ...spec.defaults },
     state: state ?? {},
@@ -413,9 +416,14 @@ export function defineProps(
  * Writing the current value (`Object.is`) of a reflected primitive prop still
  * reflects but does not flush. Rich props flush on every write, so assigning a
  * mutated object or array again still updates the element.
+ *
+ * Writing `null` or `undefined` to a reflected prop restores its declared
+ * default and removes its attribute, like a prop left out of the markup and
+ * like a removed attribute (#345).
  */
 export function setProp(kernel: Kernel, name: string, definition: PropSpec, value: unknown): void {
-  const nextValue = definition.coerce(value)
+  const nextValue =
+    value == null && definition.reflect ? kernel.spec.defaults?.[name] : definition.coerce(value)
   const changed = !definition.reflect || !Object.is(kernel.props[name], nextValue)
   if (changed) {
     kernel.props[name] = nextValue
@@ -423,7 +431,7 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
   }
 
   if (definition.reflect && definition.attribute) {
-    reflectQuietly(kernel, definition.attribute, nextValue)
+    reflectQuietly(kernel, definition.attribute, value == null ? null : nextValue)
   }
 
   if (changed) flushPropChange(kernel)
@@ -458,7 +466,13 @@ function adoptUpgradeProps(kernel: Kernel): void {
     const definition = kernel.spec.props[name]!
     const value = descriptor.value
     delete element[name]
-    kernel.props[definition.source ?? name] = definition.coerce(value)
+    const source = definition.source ?? name
+    // `null` and `undefined` restore the default, like `setProp()`. The
+    // attribute then reflects the default after `onConnected()`, as usual.
+    kernel.props[source] =
+      value == null && definition.reflect
+        ? kernel.spec.defaults?.[source]
+        : definition.coerce(value)
     if (definition.reflect && definition.attribute) {
       ;(kernel.adoptedReflections ??= []).push(name)
     }
@@ -759,6 +773,7 @@ export function disconnect(kernel: Kernel): void {
   const connection = ++kernel.connection
   kernel.effectsConnected = false
   kernel.flushScheduled = false
+  kernel.effectLoops = 0
   // User code below (the callback, abort listeners, cleanups) may reconnect
   // the host synchronously. That reconnect ended this connection's signals
   // and reruns every effect, so the rest of the teardown is skipped.
@@ -821,9 +836,22 @@ export function scheduleFlush(kernel: Kernel): void {
   kernel.flushScheduled = true
   scheduleNaosUpdate(
     (kernel.flushTask ??= () => {
-      if (!kernel.flushScheduled) return
-      kernel.flushScheduled = false
-      flush(kernel)
+      // A `flushSync()` may have run this turn's work already.
+      if (kernel.flushScheduled) {
+        kernel.flushScheduled = false
+        flush(kernel)
+      }
+      // An effect that writes state it reads, like `n.set(n() + 1)`, would
+      // queue a flush from every flush and never yield. Stop after 100 such
+      // turns in a row; dirty sources stay marked for the next update (#345).
+      // Only these turns count, so a `flushSync()` can't reset the count
+      // while a loop keeps a turn scheduled; an idle turn resets it.
+      if (!kernel.flushScheduled) kernel.effectLoops = 0
+      else if (++kernel.effectLoops > 100) {
+        kernel.effectLoops = 0
+        kernel.flushScheduled = false
+        reportError(kernel, new Error("Naos: effect update loop stopped"))
+      }
     }),
   )
 }
@@ -2053,7 +2081,7 @@ function requiredKernel(element: KernelElement): Kernel {
 }
 
 function reflectProp(element: HTMLElement, name: string, value: unknown): void {
-  if (typeof value === "boolean") {
+  if (value == null || typeof value === "boolean") {
     if (!value) element.removeAttribute(name)
     else if (element.getAttribute(name) !== "") element.setAttribute(name, "")
     return

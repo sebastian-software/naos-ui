@@ -97,6 +97,16 @@ export function NaosPopover({
       onOpenchange={(event) => {
         if (event.target !== event.currentTarget) return
         const detail = (event as PopoverEvents["openchange"]).detail
+        // ui-sdk looks for the new focus from the document, which only sees
+        // the outer host when this sits in another shadow root. Focus moving
+        // into slotted content would read as leaving, so keep it open (#514).
+        if (
+          detail.reason === "focus-out" &&
+          detail.event?.composedPath().includes(host().element)
+        ) {
+          event.preventDefault()
+          return
+        }
         const nextOpen = detail.value
         if (nextOpen === expanded()) return
         expanded.set(nextOpen)

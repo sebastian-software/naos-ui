@@ -434,6 +434,53 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props.count).toBe(6)
   })
 
+  it("removes the attribute when a reflected prop is written null or undefined", () => {
+    class TestElement extends FakeElement {}
+    const instance = new TestElement() as TestElement & Record<string, unknown>
+    // Coercions as the compiler emits them.
+    const instanceKernel = kernel({
+      defaults: { size: "md", step: 5, enabled: true },
+      props: {
+        size: {
+          attribute: "size",
+          coerce: (value) => (value == null ? "" : String(value)),
+          reflect: true,
+        },
+        step: {
+          attribute: "step",
+          coerce: (value) => (Number.isFinite(Number(value)) ? Number(value) : 5),
+          reflect: true,
+        },
+        enabled: { attribute: "enabled", coerce: (value) => Boolean(value), reflect: true },
+      },
+    })
+    instanceKernel.element = instance as unknown as HTMLElement
+    ;(instance as unknown as { [K]: Kernel })[K] = instanceKernel
+    defineProps(TestElement as unknown as CustomElementConstructor, instanceKernel.spec)
+
+    instance.size = "lg"
+    instance.step = 2
+    instance.enabled = false
+    expect([instance.getAttribute("size"), instance.getAttribute("step")]).toEqual(["lg", "2"])
+    expect(instance.hasAttribute("enabled")).toBe(false)
+
+    for (const cleared of [undefined, null]) {
+      instance.size = "lg"
+      instance.step = 2
+      instance.enabled = false
+      instance.size = cleared
+      instance.step = cleared
+      instance.enabled = cleared
+      // The same state as an element whose markup leaves the props out.
+      expect(instanceKernel.props).toMatchObject({ size: "md", step: 5, enabled: true })
+      expect(["size", "step", "enabled"].map((name) => instance.hasAttribute(name))).toEqual([
+        false,
+        false,
+        false,
+      ])
+    }
+  })
+
   it("adopts props assigned before the element upgraded on its first connect", () => {
     class LazyElement extends FakeElement {}
     const seen: unknown[] = []
@@ -478,6 +525,45 @@ describe("shared runtime kernel", () => {
     expect(instanceKernel.props).toEqual({ count: 5, text: "late" })
     expect(element.count).toBe(5)
     expect(element.label).toBe("late")
+  })
+
+  it("restores the default for a null or undefined prop written before the upgrade", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { delay: 300, size: "md" },
+      props: {
+        delay: {
+          attribute: "delay",
+          coerce: (value) => (Number.isFinite(Number(value)) ? Number(value) : 300),
+          reflect: true,
+        },
+        size: {
+          attribute: "size",
+          coerce: (value) => (value == null ? "" : String(value)),
+          reflect: true,
+        },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("delay", "50")
+    element.setAttribute("size", "lg")
+    for (const [name, value] of [
+      ["delay", null],
+      ["size", undefined],
+    ] as const) {
+      Object.defineProperty(element, name, { value, writable: true, configurable: true })
+    }
+
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    connect(instanceKernel)
+    expect(instanceKernel.props).toEqual({ delay: 300, size: "md" })
+    // Reflected after `onConnected()` like any adopted write, so a component
+    // that owns the property there keeps the authored attribute.
+    expect(element.getAttribute("delay")).toBe("300")
+    expect(element.getAttribute("size")).toBe("md")
   })
 
   it("leaves the attribute of an adopted prop whose own property the component installed", () => {
@@ -1132,6 +1218,34 @@ describe("shared runtime kernel", () => {
     expect(hostApi(second!)().id).toBe("x-kernel-2")
   })
 
+  it("keeps ids unique when a sibling is removed and others are appended or prepended", () => {
+    let present: FakeElement[] = []
+    const root = { querySelectorAll: () => present } as unknown as Node
+    const add = (where: "append" | "prepend") => {
+      const element = new FakeElement()
+      element.getRootNode = () => root
+      present = where === "append" ? [...present, element] : [element, ...present]
+      const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
+      connect(instance)
+      return { element, instance }
+    }
+    const hosts = [add("append"), add("append"), add("append")]
+    const ids = hosts.map(({ instance }) => hostApi(instance)().id)
+    expect(ids).toEqual(["x-kernel-1", "x-kernel-2", "x-kernel-3"])
+
+    // #345: removing the first host and appending one put two hosts at index 2.
+    const removed = hosts.shift()!
+    present = present.filter((element) => element !== removed.element)
+    removed.element.getRootNode = () => removed.element as unknown as Node
+    disconnect(removed.instance)
+    hosts.push(add("append"), add("prepend"))
+    const live = hosts.map(({ instance }) => hostApi(instance)().id)
+    expect(new Set(live).size).toBe(live.length)
+    expect(live).not.toContain("x-kernel-1")
+    // Ids already read stay with their instance.
+    expect(live.slice(0, 2)).toEqual(["x-kernel-2", "x-kernel-3"])
+  })
+
   it("skips an order-derived id that an element in the root carries as its id", () => {
     const hosts = Array.from({ length: 2 }, () => new FakeElement())
     const named = new FakeElement()
@@ -1339,6 +1453,249 @@ describe("shared runtime kernel", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it("stops and reports an effect that keeps writing its own dependency", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
+            const n = stateAccessor<number>(owner, "n")
+            n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 200; turn += 1) await Promise.resolve()
+
+        expect(reporter).toHaveBeenCalledOnce()
+        expect(String(reporter.mock.calls[0]?.[0])).toMatch(/effect update loop/)
+        expect(instanceKernel.flushScheduled).toBe(false)
+        const settledRuns = runs
+        expect(settledRuns).toBeLessThanOrEqual(102)
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+      } finally {
+        // Without the limit the loop would keep spinning past a failed test.
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("lets an effect cascade settle and resets the limit once it does", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let target = 90
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            const n = stateAccessor<number>(owner, "n")
+            if ((n() ?? 0) < target) n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
+      expect(instanceKernel.state.n).toBe(90)
+
+      // A second cascade later gets the full budget again.
+      target = 180
+      markDirty(instanceKernel, "n")
+      flushSync(instanceKernel)
+      for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
+      expect(instanceKernel.state.n).toBe(180)
+      expect(reporter).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("does not count synchronous prop flushes as an effect loop", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      // A one-step effect mirrors a prop into state.
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["count"], () => {
+            stateAccessor<unknown>(owner, "seen").set(owner.props.count)
+          })
+        },
+      })
+      connect(instanceKernel)
+      for (let count = 1; count <= 150; count += 1) {
+        instanceKernel.props.count = count
+        markDirty(instanceKernel, "count")
+        flushSync(instanceKernel)
+      }
+      await Promise.resolve()
+      expect(reporter).not.toHaveBeenCalled()
+      expect(instanceKernel.state.seen).toBe(150)
+      expect(instanceKernel.flushScheduled).toBe(false)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("does not keep counting turns that a parent's flushSync cancelled", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      // A one-step effect: writing `a` writes `b` once.
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["a"], () => {
+            stateAccessor<unknown>(owner, "b").set(owner.state.a)
+          })
+        },
+      })
+      connect(instanceKernel)
+      for (let interaction = 1; interaction <= 150; interaction += 1) {
+        stateAccessor<number>(instanceKernel, "a").set(interaction)
+        // The turn for `a` runs and schedules one for `b`...
+        await Promise.resolve()
+        // ...which a parent's update pass flushes synchronously first.
+        flushSync(instanceKernel)
+        for (let turn = 0; turn < 3; turn += 1) await Promise.resolve()
+      }
+      expect(reporter).not.toHaveBeenCalled()
+      expect(instanceKernel.state.b).toBe(150)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops an effect loop that goes through a queued host task", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
+            const n = stateAccessor<number>(owner, "n")
+            hostApi(owner)().queueTask(() => n.set((n() ?? 0) + 1))
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 300; turn += 1) await Promise.resolve()
+        expect(reporter).toHaveBeenCalled()
+        const settledRuns = runs
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+        expect(instanceKernel.flushScheduled).toBe(false)
+      } finally {
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops an effect loop that flushes synchronously before writing", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
+            const n = stateAccessor<number>(owner, "n")
+            const value = n() ?? 0
+            hostApi(owner)().flushSync()
+            n.set(value + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 300; turn += 1) await Promise.resolve()
+        expect(reporter).toHaveBeenCalled()
+        const settledRuns = runs
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+      } finally {
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("stops an effect loop that cancels its own pending turn with flushSync", async () => {
+    const reporter = vi.fn()
+    vi.stubGlobal("reportError", reporter)
+    try {
+      let runs = 0
+      const instanceKernel = kernel({
+        effects: (owner, dirty) => {
+          runEffect(owner, 0, dirty, ["n"], () => {
+            runs += 1
+            // Ends the loop if the limit regresses, so the test fails instead of hanging.
+            if (runs > 500) return
+            const n = stateAccessor<number>(owner, "n")
+            const m = stateAccessor<number>(owner, "m")
+            // Another write schedules a turn, which the nested flush cancels.
+            m.set((m() ?? 0) + 1)
+            hostApi(owner)().flushSync()
+            n.set((n() ?? 0) + 1)
+          })
+        },
+      })
+      connect(instanceKernel)
+      try {
+        for (let turn = 0; turn < 400; turn += 1) await Promise.resolve()
+        expect(reporter).toHaveBeenCalled()
+        const settledRuns = runs
+        for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
+        expect(runs).toBe(settledRuns)
+      } finally {
+        disconnect(instanceKernel)
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("removes the attribute when an adopted prop reflects an undefined default", () => {
+    class LazyElement extends FakeElement {}
+    const spec: Parameters<typeof createKernel>[1] = {
+      shadow: false,
+      defaults: { label: undefined },
+      props: {
+        label: {
+          attribute: "label",
+          coerce: (value) => (value == null ? "" : String(value)),
+          reflect: true,
+        },
+      },
+    }
+    defineProps(LazyElement as unknown as CustomElementConstructor, spec)
+    const element = new LazyElement() as unknown as Record<string, unknown> & FakeElement
+    element.setAttribute("label", "old")
+    Object.defineProperty(element, "label", { value: null, writable: true, configurable: true })
+    const instanceKernel = createKernel(element as unknown as HTMLElement, spec)
+    ;(element as unknown as { [K]: Kernel })[K] = instanceKernel
+    connect(instanceKernel)
+    expect(element.hasAttribute("label")).toBe(false)
   })
 
   it("skips effects after a mid-pass disconnect and cleans up the disconnecting effect", () => {

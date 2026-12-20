@@ -122,10 +122,6 @@ for (const mode of mountModes) {
     })
 
     test("popover stays open while focus moves into its content", async ({ page }) => {
-      test.fixme(
-        mode === "shadow root",
-        "Closes on focus-out in a shadow root: https://github.com/sebastian-software/naos-ui/issues/514",
-      )
       const host = await mountPrimitives(
         page,
         mode,
@@ -145,6 +141,17 @@ for (const mode of mountModes) {
       await expect(trigger).toHaveAttribute("aria-expanded", "true")
       await expect(content).toBeVisible()
       await expect(host.locator("#inside")).toHaveValue("Ada")
+
+      // Focus that really leaves still closes it (#514).
+      await page.evaluate(() => {
+        const outside = document.createElement("input")
+        outside.id = "outside"
+        outside.setAttribute("aria-label", "Outside")
+        document.body.append(outside)
+        outside.focus()
+      })
+      await expect(trigger).toHaveAttribute("aria-expanded", "false")
+      await expect(content).toBeHidden()
     })
 
     test("dropdown keeps inside presses and closes from its trigger, Escape and outside", async ({

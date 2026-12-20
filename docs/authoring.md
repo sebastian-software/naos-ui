@@ -322,6 +322,14 @@ an earlier `true` or `false`. Declarative Shadow DOM prerendering treats a
 A number attribute that is missing, empty, or not a finite number parses as
 the prop's default.
 
+Property writes follow the same rule: `el.size = undefined` or
+`el.enabled = null` restores the declared default and removes the attribute,
+so the element looks like one whose markup leaves the prop out. A write made
+before the element upgraded restores the default too, and the attribute then
+reflects the default like any other adopted write. Other values convert as
+before: a boolean property takes `Boolean(value)`, so `false`, `0` or `""`
+turn it off, and a non-finite number gives the number prop's default.
+
 String, number, and boolean prop writes use `Object.is` equality on the
 converted value, like state writes. A property assignment or attribute change
 that leaves the value unchanged still reflects the attribute but does not

@@ -13,12 +13,15 @@ import {
 type FakeAnimation = {
   cancel: () => void
   canceled: boolean
+  effect: { target: Element }
   finished: Promise<void>
   keyframes: Keyframe[]
 }
 
 type FakeElement = Element & {
   animations: FakeAnimation[]
+  /** Where a running animation currently draws the element, relative to its layout. */
+  animationOffset: { left: number; top: number }
   moveTo: (left: number, top: number) => void
   parent: { children: FakeElement[] } | null
 }
@@ -61,6 +64,7 @@ function createFakeContainer() {
             animation.canceled = true
           },
           canceled: false,
+          effect: { target: element as unknown as Element },
           finished: new Promise<void>(() => undefined),
           keyframes,
         }
@@ -68,7 +72,13 @@ function createFakeContainer() {
         return animation as unknown as Animation
       },
       animations: [] as FakeAnimation[],
-      getBoundingClientRect: () => ({ ...rect, bottom: rect.top + 10, right: rect.left + 10 }),
+      animationOffset: { left: 0, top: 0 },
+      getBoundingClientRect: () => {
+        const animating = element.animations.some((animation) => !animation.canceled)
+        const left = rect.left + (animating ? element.animationOffset.left : 0)
+        const top = rect.top + (animating ? element.animationOffset.top : 0)
+        return { bottom: top + 10, left, right: left + 10, top }
+      },
       moveTo: (nextLeft: number, nextTop: number) => {
         rect = { left: nextLeft, top: nextTop }
       },
@@ -534,6 +544,130 @@ describe("autoLayout", () => {
       expect(second.animations).toHaveLength(1)
       expect(first.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
       expect(second.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, 20px)")
+      dispose()
+    })
+  })
+
+  it("continues an interrupted move from where the child is on screen", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const first = createChild(0, 0)
+      const second = createChild(0, 20)
+      container.children.push(first, second)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      first.moveTo(0, 20)
+      second.moveTo(0, 0)
+      container.children.reverse()
+      observer.trigger([{}])
+      expect(first.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -20px)")
+
+      // Mid-flight, the first child is drawn 8px above its slot at 20, so at 12.
+      first.animationOffset = { left: 0, top: -8 }
+      second.animationOffset = { left: 0, top: 8 }
+      first.moveTo(0, 0)
+      second.moveTo(0, 20)
+      container.children.reverse()
+      observer.trigger([{}])
+
+      expect(first.animations[0]?.canceled).toBe(true)
+      // #345: starting from the previous layout rect (20) made it jump 8px first.
+      expect(first.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, 12px)")
+      expect(second.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, -12px)")
+      dispose()
+    })
+  })
+
+  it("doesn't turn an interrupted enter scale into a move", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      const dispose = autoLayout(container, { enter: "fade-scale" })
+      const observer = lastMutationObserver()
+
+      const added = createChild(0, 100)
+      container.children.push(added)
+      observer.trigger([{ addedNodes: [added as unknown as Node] }])
+      expect(added.animations).toHaveLength(1)
+
+      // The enter scale draws the row inset; a later append doesn't move it.
+      added.animationOffset = { left: 8, top: 0.8 }
+      const next = createChild(0, 140)
+      container.children.push(next)
+      observer.trigger([{ addedNodes: [next as unknown as Node] }])
+
+      expect(added.animations[0]?.canceled).toBe(true)
+      expect(added.animations).toHaveLength(1)
+      dispose()
+    })
+  })
+
+  it("continues an interrupted move after the container scrolled", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      let scrollTop = 0
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      Object.defineProperty(scroller, "scrollTop", { get: () => scrollTop })
+      const child = createChild(0, 0)
+      container.children.push(child)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      child.moveTo(0, 100)
+      observer.trigger([{}])
+      expect(child.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -100px)")
+
+      // Mid-move the row is drawn 50px above its slot; then the container
+      // scrolls 50px, so the row's layout is at 50 and it shows at 0.
+      child.animationOffset = { left: 0, top: -50 }
+      scrollTop = 50
+      child.moveTo(0, 50)
+      const appended = createChild(0, 90)
+      container.children.push(appended)
+      observer.trigger([{ addedNodes: [appended as unknown as Node] }])
+
+      expect(child.animations).toHaveLength(2)
+      expect(child.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, -50px)")
+      dispose()
+    })
+  })
+
+  it("lets a sticky child that is still moving finish its move after a scroll", () => {
+    withFakeMutationObserver(() => {
+      const { container, createChild } = createFakeContainer()
+      let scrollTop = 0
+      const scroller = container as unknown as {
+        getBoundingClientRect: () => { left: number; top: number }
+        scrollTop: number
+      }
+      scroller.getBoundingClientRect = () => ({ left: 0, top: 0 })
+      Object.defineProperty(scroller, "scrollTop", { get: () => scrollTop })
+      const sticky = createChild(0, 100)
+      container.children.push(sticky)
+
+      const dispose = autoLayout(container)
+      const observer = lastMutationObserver()
+
+      // A sibling above it went away: the sticky child moves up to 0.
+      sticky.moveTo(0, 0)
+      observer.trigger([{}])
+      expect(sticky.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, 100px)")
+
+      // 10px are left when the container scrolls 200px; the child stays pinned.
+      sticky.animationOffset = { left: 0, top: 10 }
+      scrollTop = 200
+      const appended = createChild(0, 300)
+      container.children.push(appended)
+      observer.trigger([{ addedNodes: [appended as unknown as Node] }])
+
+      expect(sticky.animations).toHaveLength(2)
+      expect(sticky.animations[1]?.keyframes[0]?.transform).toBe("translate(0px, 10px)")
       dispose()
     })
   })
