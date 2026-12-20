@@ -436,3 +436,78 @@ fn components_without_namespaced_attributes_should_not_import_set_attr_ns() {
     assert!(code.contains("setAttr as __naosSetAttr"), "{code}");
     assert!(!code.contains("setAttrNS"), "{code}");
 }
+
+#[test]
+fn bound_checked_and_selected_should_write_the_live_property() {
+    // #222: the attribute only seeds the default, so once the user toggles
+    // the control only the property decides what it shows.
+    let source = r#"
+        import { For, state } from "@naos-ui/core";
+
+        export function Todo() {
+          const done = state(false);
+          const pick = state("b");
+          const rows = state([{ id: "a", done: true }]);
+          return (
+            <div>
+              <input type="checkbox" checked={done()} onChange={() => done.set(!done())} />
+              <select>
+                <option value="a" selected={pick() === "a"}>A</option>
+                <option value="b" selected={pick() === "b"}>B</option>
+              </select>
+              <ul>
+                <For each={rows()}>
+                  {(row) => <li key={row.id}><input type="checkbox" checked={row.done} /></li>}
+                </For>
+              </ul>
+              <my-switch checked={done()}></my-switch>
+              <div selected={done()}></div>
+            </div>
+          );
+        }
+    "#;
+    // The template backend does not take <input> yet, so only the
+    // imperative backend has these bindings.
+    {
+        let code = transform(source, DomBackend::Imperative);
+        assert_valid_module(&code);
+        assert!(
+            code.contains(
+                "const node1_checked_value = Boolean(done()); __naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = node1_checked_value;"
+            ),
+            "{code}"
+        );
+        assert_eq!(
+            code.matches("_selected_value = Boolean(").count(),
+            2,
+            "both options write `selected`:\n{code}"
+        );
+        // List rows re-apply it on every row update, like `value`.
+        assert!(
+            code.contains("node6Record.for6Node1.checked = for6Node1_checked_value;"),
+            "{code}"
+        );
+        // Only native inputs and options get the property.
+        assert!(!code.contains("#node7.checked"), "{code}");
+        assert!(!code.contains("#node8.selected"), "{code}");
+    }
+
+    // The prerender writes the attribute by truthiness like the client, which
+    // seeds the same state the property write re-asserts on hydration.
+    let prerendered = r#"
+        export function Pick({ on = 0 }: { on?: number } = {}) {
+          return (
+            <form>
+              <input type="checkbox" checked={on} />
+              <select><option selected={on}>A</option></select>
+            </form>
+          );
+        }
+    "#;
+    let html = render(prerendered, Some(r#"{"on":1}"#));
+    assert!(html.contains("type=\"checkbox\" checked>"), "{html}");
+    assert!(html.contains(" selected>A</option>"), "{html}");
+    let html = render(prerendered, Some(r#"{"on":0}"#));
+    assert!(!html.contains("checked"), "{html}");
+    assert!(!html.contains("selected"), "{html}");
+}

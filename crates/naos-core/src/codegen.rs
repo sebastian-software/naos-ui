@@ -280,6 +280,9 @@ struct CodeGenerator<'a> {
     list_order_fields: Vec<String>,
     /// Component bindings a list's row listeners read, captured by the list update.
     list_binding_fields: Vec<String>,
+    /// Rows of an item-keyed list whose key an earlier row of the same update
+    /// already used, released by the next update (#236).
+    list_duplicate_fields: Vec<String>,
     /// Node fields that name another generated node (a list rendering into its parent).
     node_aliases: Vec<(String, String)>,
     /// Module-level helpers emitted before the class (list row prototypes).
@@ -320,6 +323,7 @@ struct CodeGenerator<'a> {
     /// Whether a child expression renders through `childText()` (#320).
     uses_child_text: bool,
     uses_list_reconciliation: bool,
+    uses_duplicate_key_warning: bool,
     uses_list_event_listeners: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
@@ -354,6 +358,7 @@ impl<'a> CodeGenerator<'a> {
             list_record_fields: Vec::new(),
             list_order_fields: Vec::new(),
             list_binding_fields: Vec::new(),
+            list_duplicate_fields: Vec::new(),
             node_aliases: Vec::new(),
             module_prelude_lines: Vec::new(),
             list_methods: Vec::new(),
@@ -381,6 +386,7 @@ impl<'a> CodeGenerator<'a> {
             uses_set_child_prop: false,
             uses_child_text: false,
             uses_list_reconciliation: false,
+            uses_duplicate_key_warning: false,
             uses_list_event_listeners: false,
             uses_static_listen: false,
             uses_row_refs: false,
@@ -464,6 +470,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_runtime_imports(&mut code)?;
         self.emit_style_imports(&mut code)?;
         self.emit_component_imports(&mut code)?;
+        self.emit_module_statements(&mut code)?;
         self.emit_component_style_sheet(&mut code)?;
         self.emit_template_factory(&mut code)?;
         self.emit_kernel_spec(&mut code)?;
@@ -500,6 +507,31 @@ impl<'a> CodeGenerator<'a> {
         }
         self.emit_exports(&mut code)?;
         Ok(code)
+    }
+
+    /// Module code outside the component, in source order, before the
+    /// component spec so prop defaults can read module constants (#221).
+    fn emit_module_statements(&self, code: &mut String) -> CompilerResult<()> {
+        if self.module.module_statements.is_empty() {
+            return Ok(());
+        }
+        // Core's `clx` comes from the runtime; module code reads it by the
+        // authored name.
+        if let Some(clx_local) = &self.module.clx_local {
+            writeln!(code, "const {clx_local} = __naosClx;").map_err(format_error)?;
+        }
+        for statement in &self.module.module_statements {
+            // A statement that ended by ASI before other source must not run
+            // into the next kept statement, for example `const a = 1` and `(f)()`.
+            let terminator = if statement.source.ends_with(';') {
+                ""
+            } else {
+                ";"
+            };
+            writeln!(code, "{}{terminator}", statement.source).map_err(format_error)?;
+        }
+        writeln!(code).map_err(format_error)?;
+        Ok(())
     }
 
     fn emit_component_imports(&self, code: &mut String) -> CompilerResult<()> {
@@ -1061,6 +1093,9 @@ impl<'a> CodeGenerator<'a> {
             kernel_helpers.push("reconcileKeyedNodes as __naosReconcileKeyedNodes");
             kernel_helpers.push("inertDocument as __naosInertDocument");
         }
+        if self.uses_duplicate_key_warning {
+            kernel_helpers.push("warnDuplicateKey as __naosWarnDuplicateKey");
+        }
         if self.uses_keyed_selectors() {
             kernel_helpers.push("registerKeyedBinding as __naosRegisterKeyedBinding");
             kernel_helpers.push("unregisterKeyedBinding as __naosUnregisterKeyedBinding");
@@ -1373,7 +1408,11 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.list_order_fields {
             writeln!(code, "  #{field} = [];").map_err(format_error)?;
         }
-        for field in &self.list_binding_fields {
+        for field in self
+            .list_binding_fields
+            .iter()
+            .chain(&self.list_duplicate_fields)
+        {
             writeln!(code, "  #{field};").map_err(format_error)?;
         }
         for spec in &self.virtual_lists {
@@ -3288,9 +3327,29 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!(
                 "  const {segments_variable} = {driver_variable}.segments({persisted_indices_variable});"
             ));
+            let mut dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
+            if is_measured {
+                dispose_lines.push(format!(
+                    "{driver_variable}.unobserveRow({stale_record_variable}.node);"
+                ));
+            }
+            let duplicates = matches!(renderer.kind, TemplateListKind::ItemKeyed { .. })
+                .then(|| ListDuplicateKeys::new(&field, !dispose_lines.is_empty()));
+            if let Some(duplicates) = &duplicates {
+                self.uses_duplicate_key_warning = true;
+                if duplicates.local.is_some() {
+                    self.list_duplicate_fields.push(duplicates.field.clone());
+                }
+            }
             virtual_update_lines.push(format!("  const {next_records_variable} = new Map();"));
             virtual_update_lines.push(format!("  const {nodes_variable} = [];"));
             virtual_update_lines.push(format!("  let {retained_variable} = 0;"));
+            if let Some(local) = duplicates
+                .as_ref()
+                .and_then(|duplicates| duplicates.local.as_ref())
+            {
+                virtual_update_lines.push(format!("  let {local};"));
+            }
             virtual_update_lines.push(format!("  let {spacer_index_variable} = 0;"));
             virtual_update_lines.push(format!("  let {retained_spacers_variable} = 0;"));
             virtual_update_lines.push(format!(
@@ -3346,9 +3405,22 @@ impl<'a> CodeGenerator<'a> {
             };
             let item_accessor_line = matches!(renderer.kind, TemplateListKind::IndexKeyed)
                 .then(|| format!("const {} = {record_variable}.item;", renderer.item_name));
-            virtual_update_lines.push(format!(
-                "      let {record_variable} = {previous_records_variable}.get({render_prefix}Key);"
-            ));
+            let key_variable = format!("{render_prefix}Key");
+            match &duplicates {
+                Some(duplicates) => virtual_update_lines.extend(
+                    duplicates
+                        .lookup_lines(
+                            &record_variable,
+                            &key_variable,
+                            &previous_records_variable,
+                            &next_records_variable,
+                        )
+                        .map(|line| format!("      {line}")),
+                ),
+                None => virtual_update_lines.push(format!(
+                    "      let {record_variable} = {previous_records_variable}.get({key_variable});"
+                )),
+            }
             virtual_update_lines.push(format!("      if ({record_variable} === undefined) {{"));
             virtual_update_lines.push(format!(
                 "        {record_variable} = this.#{create_method}({item_value}, {loop_index_variable});"
@@ -3425,9 +3497,22 @@ impl<'a> CodeGenerator<'a> {
                     "      {driver_variable}.observeRow({record_variable}.node, {loop_index_variable});"
                 ));
             }
-            virtual_update_lines.push(format!(
-                "      {next_records_variable}.set({render_prefix}Key, {record_variable});"
-            ));
+            match &duplicates {
+                Some(duplicates) => virtual_update_lines.extend(
+                    duplicates
+                        .store_lines(
+                            &record_variable,
+                            &key_variable,
+                            &next_records_variable,
+                            &field,
+                        )
+                        .into_iter()
+                        .map(|line| format!("      {line}")),
+                ),
+                None => virtual_update_lines.push(format!(
+                    "      {next_records_variable}.set({key_variable}, {record_variable});"
+                )),
+            }
             virtual_update_lines.push(format!(
                 "      {nodes_variable}.push({record_variable}.node);"
             ));
@@ -3437,15 +3522,9 @@ impl<'a> CodeGenerator<'a> {
                 "  this.#{field}SpacerCount = {spacer_index_variable};"
             ));
 
-            let mut dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
-            if is_measured {
-                dispose_lines.push(format!(
-                    "{driver_variable}.unobserveRow({stale_record_variable}.node);"
-                ));
-            }
             if !dispose_lines.is_empty() {
                 virtual_update_lines.push(format!(
-                    "  if ({retained_variable} !== {previous_records_variable}.size || {next_records_variable}.size + {spacer_index_variable} !== {nodes_variable}.length) {{"
+                    "  if ({retained_variable} !== {previous_records_variable}.size) {{"
                 ));
                 virtual_update_lines.push(format!(
                     "    for (const [{stale_key_variable}, {stale_record_variable}] of {previous_records_variable}) {{"
@@ -3453,35 +3532,38 @@ impl<'a> CodeGenerator<'a> {
                 virtual_update_lines.push(format!(
                     "      if ({next_records_variable}.get({stale_key_variable}) !== {stale_record_variable}) {{"
                 ));
-                for line in dispose_lines {
+                for line in &dispose_lines {
                     virtual_update_lines.push(format!("        {line}"));
                 }
                 virtual_update_lines.push("      }".to_owned());
                 virtual_update_lines.push("    }".to_owned());
                 virtual_update_lines.push("  }".to_owned());
+                if let Some(duplicates) = &duplicates {
+                    virtual_update_lines.extend(
+                        duplicates
+                            .release_lines(&stale_record_variable, &dispose_lines)
+                            .into_iter()
+                            .map(|line| format!("  {line}")),
+                    );
+                }
             }
 
             virtual_update_lines.push(format!(
                 "  this.#{records_field} = {next_records_variable};"
             ));
+            // Every row has a record and a node of its own, duplicate keys
+            // included, so the previous order always describes the container.
             virtual_update_lines.push(format!(
-                "  if ({next_records_variable}.size + {spacer_index_variable} === {nodes_variable}.length) {{"
+                "  __naosReconcileKeyedNodes(this.#{field}, {nodes_variable}, this.#{order_field}, {retained_variable} + {retained_spacers_variable});"
             ));
-            virtual_update_lines.push(format!(
-                "    __naosReconcileKeyedNodes(this.#{field}, {nodes_variable}, this.#{order_field}, {retained_variable} + {retained_spacers_variable});"
-            ));
-            virtual_update_lines.push(format!("    this.#{order_field} = {nodes_variable};"));
-            virtual_update_lines.push("  } else {".to_owned());
-            virtual_update_lines.push(format!(
-                "    __naosReconcileKeyedNodes(this.#{field}, {nodes_variable});"
-            ));
-            virtual_update_lines.push(format!("    this.#{order_field} = undefined;"));
-            virtual_update_lines.push("  }".to_owned());
+            virtual_update_lines.push(format!("  this.#{order_field} = {nodes_variable};"));
 
             if !row_template.refs.is_empty() {
-                virtual_update_lines.push(format!(
-                    "  for (const {record_variable} of {next_records_variable}.values()) {{"
-                ));
+                let rows = duplicates.as_ref().map_or_else(
+                    || format!("{next_records_variable}.values()"),
+                    |duplicates| duplicates.rows_expression(&next_records_variable),
+                );
+                virtual_update_lines.push(format!("  for (const {record_variable} of {rows}) {{"));
                 for line in list_row_binding_scope_lines(renderer, &record_variable) {
                     virtual_update_lines.push(format!("    {line}"));
                 }
@@ -3587,11 +3669,13 @@ impl<'a> CodeGenerator<'a> {
             // compare the new keys with the previous order first and measure
             // every row only then (#454). An update that just patches rows
             // (a text change, say) reads no layout and starts no animation.
-            // Index keys never reorder: only a length change moves rows.
+            // Index keys never reorder: only a length change moves rows. After
+            // an update with duplicate keys (#236) the records map holds fewer
+            // keys than there were rows, so the next update always measures.
             let flip_keys_variable = format!("{field}FlipKeys");
             update_lines.push(format!("let {flip_rects_variable};"));
             update_lines.push(format!(
-                "let {flip_keys_variable} = {items_variable}.length !== this.#{records_field}.size ? undefined : this.#{records_field}.keys();"
+                "let {flip_keys_variable} = {items_variable}.length !== this.#{records_field}.size || this.#{records_field}.size !== this.#{order_field}.length ? undefined : this.#{records_field}.keys();"
             ));
             if let TemplateListKind::ItemKeyed { key } = &renderer.kind {
                 let key_expression = list_key_expression(key);
@@ -3622,11 +3706,28 @@ impl<'a> CodeGenerator<'a> {
             update_lines.push("  }".to_owned());
             update_lines.push("}".to_owned());
         }
+        let dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
+        let duplicates = matches!(renderer.kind, TemplateListKind::ItemKeyed { .. })
+            .then(|| ListDuplicateKeys::new(&field, !dispose_lines.is_empty()));
+        if let Some(duplicates) = &duplicates {
+            self.uses_duplicate_key_warning = true;
+            if duplicates.local.is_some() {
+                self.list_duplicate_fields.push(duplicates.field.clone());
+            }
+        }
         update_lines.extend([
             format!("const {previous_records_variable} = this.#{records_field};"),
             format!("const {next_records_variable} = new Map();"),
             format!("const {nodes_variable} = [];"),
             format!("let {retained_variable} = 0;"),
+        ]);
+        if let Some(local) = duplicates
+            .as_ref()
+            .and_then(|duplicates| duplicates.local.as_ref())
+        {
+            update_lines.push(format!("let {local};"));
+        }
+        update_lines.extend([
             format!(
                 "for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
             ),
@@ -3651,10 +3752,23 @@ impl<'a> CodeGenerator<'a> {
         };
         let item_accessor_line = matches!(renderer.kind, TemplateListKind::IndexKeyed)
             .then(|| format!("const {} = {record_variable}.item;", renderer.item_name));
-        update_lines.extend([
-            format!(
-                "  let {record_variable} = {previous_records_variable}.get({render_prefix}Key);"
+        let key_variable = format!("{render_prefix}Key");
+        match &duplicates {
+            Some(duplicates) => update_lines.extend(
+                duplicates
+                    .lookup_lines(
+                        &record_variable,
+                        &key_variable,
+                        &previous_records_variable,
+                        &next_records_variable,
+                    )
+                    .map(|line| format!("  {line}")),
             ),
+            None => update_lines.push(format!(
+                "  let {record_variable} = {previous_records_variable}.get({key_variable});"
+            )),
+        }
+        update_lines.extend([
             format!("  if ({record_variable} === undefined) {{"),
             format!(
                 "    {record_variable} = this.#{create_method}({item_value}, {loop_index_variable});"
@@ -3763,37 +3877,30 @@ impl<'a> CodeGenerator<'a> {
             patch_arguments.join(", ")
         ));
         update_lines.push("  }".to_owned());
-        update_lines.push(format!(
-            "  {next_records_variable}.set({render_prefix}Key, {record_variable});"
-        ));
+        match &duplicates {
+            Some(duplicates) => update_lines.extend(
+                duplicates
+                    .store_lines(
+                        &record_variable,
+                        &key_variable,
+                        &next_records_variable,
+                        &field,
+                    )
+                    .into_iter()
+                    .map(|line| format!("  {line}")),
+            ),
+            None => update_lines.push(format!(
+                "  {next_records_variable}.set({key_variable}, {record_variable});"
+            )),
+        }
         update_lines.push(format!("  {nodes_variable}.push({record_variable}.node);"));
         update_lines.push("}".to_owned());
 
-        let mut dispose_lines = Vec::new();
-        for binding in &row_template.bindings {
-            if let Some(keyed) = &binding.keyed {
-                dispose_lines.push(format!(
-                    "__naosUnregisterKeyedBinding(this[__naosKernel], \"{}\", {stale_record_variable}.{}, {stale_record_variable}.{});",
-                    escape_js_string(&keyed.selector_name),
-                    keyed.key_property,
-                    keyed.function_property
-                ));
-            }
-        }
-        for binding in &row_template.refs {
-            dispose_lines.push(format!("{stale_record_variable}.{}();", binding.property));
-        }
-        for listener in &row_template.listeners {
-            dispose_lines.push(format!(
-                "{stale_record_variable}.{}();",
-                listener.dispose_property
-            ));
-        }
         if !dispose_lines.is_empty() {
-            // Without duplicate keys, every previous record was retained
-            // exactly when the retained count matches; only then skip the scan.
+            // A previous record is reused at most once, so every one of them
+            // was retained exactly when the counts match; only then skip the scan.
             update_lines.push(format!(
-                "if ({retained_variable} !== {previous_records_variable}.size || {next_records_variable}.size !== {nodes_variable}.length) {{"
+                "if ({retained_variable} !== {previous_records_variable}.size) {{"
             ));
             update_lines.push(format!(
                 "  for (const [{stale_key_variable}, {stale_record_variable}] of {previous_records_variable}) {{"
@@ -3801,35 +3908,32 @@ impl<'a> CodeGenerator<'a> {
             update_lines.push(format!(
                 "    if ({next_records_variable}.get({stale_key_variable}) !== {stale_record_variable}) {{"
             ));
-            for line in dispose_lines {
+            for line in &dispose_lines {
                 update_lines.push(format!("      {line}"));
             }
             update_lines.push("    }".to_owned());
             update_lines.push("  }".to_owned());
             update_lines.push("}".to_owned());
+            if let Some(duplicates) = &duplicates {
+                update_lines
+                    .extend(duplicates.release_lines(&stale_record_variable, &dispose_lines));
+            }
         }
         update_lines.push(format!("this.#{records_field} = {next_records_variable};"));
-        // Duplicate keys put one node in the list twice; fall back to the
-        // DOM walk for that update and forget the order it cannot describe.
+        // Every row has a record and a node of its own, duplicate keys
+        // included, so the previous order always describes the container.
         update_lines.push(format!(
-            "if ({next_records_variable}.size === {nodes_variable}.length) {{"
+            "__naosReconcileKeyedNodes(this.#{field}, {nodes_variable}, this.#{order_field}, {retained_variable});"
         ));
-        update_lines.push(format!(
-            "  __naosReconcileKeyedNodes(this.#{field}, {nodes_variable}, this.#{order_field}, {retained_variable});"
-        ));
-        update_lines.push(format!("  this.#{order_field} = {nodes_variable};"));
-        update_lines.push("} else {".to_owned());
-        update_lines.push(format!(
-            "  __naosReconcileKeyedNodes(this.#{field}, {nodes_variable});"
-        ));
-        update_lines.push(format!("  this.#{order_field} = undefined;"));
-        update_lines.push("}".to_owned());
+        update_lines.push(format!("this.#{order_field} = {nodes_variable};"));
         // A ref can read DOM order or register the element with another library.
         // Run it after reconciliation, with the current item and index in scope.
         if !row_template.refs.is_empty() {
-            update_lines.push(format!(
-                "for (const {record_variable} of {next_records_variable}.values()) {{"
-            ));
+            let rows = duplicates.as_ref().map_or_else(
+                || format!("{next_records_variable}.values()"),
+                |duplicates| duplicates.rows_expression(&next_records_variable),
+            );
+            update_lines.push(format!("for (const {record_variable} of {rows}) {{"));
             update_lines.extend(list_row_binding_scope_lines(renderer, &record_variable));
             for binding in &row_template.refs {
                 update_lines.push(format!(
@@ -4614,6 +4718,8 @@ impl<'a> CodeGenerator<'a> {
                 // value cannot tell when the explicit attribute needs restoring.
                 let reapplied = attribute_name == "disabled"
                     || attribute_name == "value"
+                    || (!is_component_element
+                        && live_checkedness_property(&element.tag_name, &attribute_name))
                     || element
                         .attributes
                         .iter()
@@ -4643,6 +4749,7 @@ impl<'a> CodeGenerator<'a> {
                         dynamic_attribute_update(
                             &target,
                             &variable,
+                            &element.tag_name,
                             &attribute_name,
                             expression,
                             namespace,
@@ -4992,6 +5099,7 @@ impl<'a> CodeGenerator<'a> {
                         dynamic_attribute_update(
                             field_reference,
                             field_name,
+                            element_tag,
                             &attribute_name,
                             expression,
                             namespace,
@@ -5735,6 +5843,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             self.render_attribute(
                 &mut output,
                 attribute,
+                &element.tag_name,
                 is_component_element,
                 rich_values_stay_client_side,
                 element.span,
@@ -5949,6 +6058,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         &self,
         output: &mut String,
         attribute: &TemplateAttribute,
+        tag_name: &str,
         is_component_element: bool,
         rich_values_stay_client_side: bool,
         span: Option<DiagnosticSpan>,
@@ -6002,6 +6112,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                     }
                     if is_component_element {
                         push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
+                    } else if live_checkedness_property(tag_name, &attribute_name) {
+                        // Truthiness, like the client's `Boolean()` write.
+                        push_serialized_dynamic_attribute(output, &attribute_name, &value, true);
                     } else {
                         push_native_element_attribute(output, &attribute_name, &value);
                     }
@@ -6964,6 +7077,81 @@ fn count_static_table_header_rows(element: &TemplateElement) -> Option<u32> {
     Some(count)
 }
 
+/// Rows of an item-keyed list update whose key an earlier row of the same
+/// update already used (#236). Each such row gets a record of its own that
+/// stays out of the records map, so it renders like any other row instead of
+/// sharing or overwriting the first row's record. The next update releases it,
+/// and development builds warn once per list.
+struct ListDuplicateKeys {
+    /// Whether the current row's key is a duplicate.
+    flag: String,
+    /// This update's duplicate rows; `None` when a row holds nothing to release.
+    local: Option<String>,
+    /// The previous update's duplicate rows.
+    field: String,
+}
+
+impl ListDuplicateKeys {
+    fn new(field: &str, tracked: bool) -> Self {
+        Self {
+            flag: format!("{field}Duplicate"),
+            local: tracked.then(|| format!("{field}Duplicates")),
+            field: format!("{field}Duplicates"),
+        }
+    }
+
+    /// The row lookup: a duplicate key never reuses the first row's record.
+    fn lookup_lines(&self, record: &str, key: &str, previous: &str, next: &str) -> [String; 2] {
+        [
+            format!("const {} = {next}.has({key});", self.flag),
+            format!(
+                "let {record} = {} ? undefined : {previous}.get({key});",
+                self.flag
+            ),
+        ]
+    }
+
+    /// Stores the row: in the records map, or with this update's duplicates.
+    fn store_lines(&self, record: &str, key: &str, next: &str, container: &str) -> Vec<String> {
+        let mut lines = vec![format!("if ({}) {{", self.flag)];
+        if let Some(local) = &self.local {
+            lines.push(format!("  ({local} ??= []).push({record});"));
+        }
+        lines.push(format!(
+            "  if (this.#isDevelopment()) __naosWarnDuplicateKey(this.#{container}, this.localName, {key});"
+        ));
+        lines.push(format!("}} else {next}.set({key}, {record});"));
+        lines
+    }
+
+    /// Releases the previous update's duplicate rows and keeps this update's.
+    fn release_lines(&self, stale_record: &str, dispose_lines: &[String]) -> Vec<String> {
+        let Some(local) = &self.local else {
+            return Vec::new();
+        };
+        let mut lines = vec![format!(
+            "for (const {stale_record} of this.#{} ?? []) {{",
+            self.field
+        )];
+        lines.extend(dispose_lines.iter().map(|line| format!("  {line}")));
+        lines.push("}".to_owned());
+        lines.push(format!("this.#{} = {local};", self.field));
+        lines
+    }
+
+    /// The rows a ref pass visits: the records map and this update's duplicates.
+    fn rows_expression(&self, next: &str) -> String {
+        match &self.local {
+            Some(local) => {
+                format!(
+                    "{local} === undefined ? {next}.values() : [...{next}.values(), ...{local}]"
+                )
+            }
+            None => format!("{next}.values()"),
+        }
+    }
+}
+
 fn list_dispose_lines(row_template: &ListRowTemplate, stale_record_variable: &str) -> Vec<String> {
     let mut dispose_lines = Vec::new();
     for binding in &row_template.bindings {
@@ -7711,14 +7899,28 @@ fn set_attr_call(
     }
 }
 
+/// Whether `name` on a native `tag_name` is a checkedness attribute: the
+/// attribute only sets the default, so once the user toggles the control only
+/// the property controls what it shows (#222).
+fn live_checkedness_property(tag_name: &str, name: &str) -> bool {
+    (name == "checked" && tag_name.eq_ignore_ascii_case("input"))
+        || (name == "selected" && tag_name.eq_ignore_ascii_case("option"))
+}
+
 fn dynamic_attribute_update(
     target: &str,
     target_key: &str,
+    tag_name: &str,
     name: &str,
     expression: &str,
     namespace: Option<&str>,
 ) -> String {
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
+    if live_checkedness_property(tag_name, name) {
+        return format!(
+            "const {value_variable} = Boolean({expression}); __naosSetAttr({target}, \"{name}\", {value_variable}); {target}.{name} = {value_variable};"
+        );
+    }
     if name == "disabled" {
         return format!(
             "const {value_variable} = {expression}; __naosSetAttr({target}, \"disabled\", Boolean({value_variable})); {target}.disabled = Boolean({value_variable});"
@@ -8454,29 +8656,10 @@ fn contains_jsx_tag_start(expression: &str) -> bool {
 /// JSX text is always literal. OXC already splits `{expression}` children into
 /// [`TemplateChild::Expression`], so any brace left here was written as an
 /// entity (`&#123;`, `&lbrace;`) and must stay text.
+/// JSX text as it renders. Lowering already applied the JSX whitespace
+/// rules (#223), so the text is used as written.
 fn jsx_text_literal(text: &str) -> Option<String> {
-    let normalized = normalize_jsx_text(text);
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-fn normalize_jsx_text(value: &str) -> String {
-    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return collapsed;
-    }
-    let prefix = value
-        .chars()
-        .next()
-        .filter(|ch| ch.is_whitespace())
-        .map(|_| " ")
-        .unwrap_or("");
-    let suffix = value
-        .chars()
-        .last()
-        .filter(|ch| ch.is_whitespace())
-        .map(|_| " ")
-        .unwrap_or("");
-    format!("{prefix}{collapsed}{suffix}")
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Returns the body of an authored callback arrow for dependency analysis:

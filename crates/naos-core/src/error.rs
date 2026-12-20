@@ -35,7 +35,8 @@ pub(crate) const DIAGNOSTIC_HINT_SHOW: &str =
 pub(crate) const DIAGNOSTIC_HINT_CONDITIONAL_JSX: &str = "For example, replace `{open() ? <Panel /> : <Empty />}` with `<Show when={open()} fallback={<Empty />}><Panel /></Show>`.";
 pub(crate) const DIAGNOSTIC_HINT_SWITCH: &str = "Use static <Switch> children with <Match when={...}> arms and one optional trailing <Match> default.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_NAME_CONFLICT: &str = "Rename the prop (for example `itemId` instead of `id`), or give it a type the HTMLElement member accepts.";
-pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed().";
+pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed(). Helpers and constants that need no per-instance state can live at module scope, outside the component function.";
+pub(crate) const DIAGNOSTIC_HINT_MODULE_CODE: &str = "Module code outside the component runs once per module, like any ES module code. Keep markup in the component's returned template and refer to the component by its tag.";
 pub(crate) const DIAGNOSTIC_HINT_COMPONENT_NAME: &str = "Name the component with ASCII letters and digits, for example `FooBar`; the tag name is derived from it.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number reflect to attributes while other types stay property-only.";
 

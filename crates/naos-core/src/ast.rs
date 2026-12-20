@@ -21,18 +21,18 @@ use crate::error::{
     DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
     DIAGNOSTIC_HINT_EFFECT_CALLBACK, DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_FACTORY_RESULT,
     DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP,
-    DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_NESTING_DEPTH,
-    DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail,
-    removed_authoring_api_with_span, unsupported, unsupported_with_code,
+    DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_MODULE_CODE,
+    DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT,
+    ParseErrorDetail, removed_authoring_api_with_span, unsupported, unsupported_with_code,
     unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
     EffectDefinition, EventDefinition, EventDispatchOptions, FormControlDefinition,
-    InspectDefinition, KeyedSelectorDefinition, LifecycleCallbackDefinition, RuntimeImport,
-    StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
-    TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
+    InspectDefinition, KeyedSelectorDefinition, LifecycleCallbackDefinition, ModuleStatement,
+    RuntimeImport, StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild,
+    TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind,
+    TemplateListMotion, TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
     TemplateListVirtualScaled, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
@@ -88,9 +88,12 @@ pub(crate) struct AstModuleFacts {
     pub(crate) component_options: ComponentOptions,
     pub(crate) component_imports: Vec<ComponentImport>,
     pub(crate) runtime_imports: Vec<RuntimeImport>,
+    pub(crate) module_statements: Vec<ModuleStatement>,
     pub(crate) style_imports: Vec<StyleImport>,
     pub(crate) function_components: Vec<AstFunctionComponent>,
     pub(crate) clx_local: Option<String>,
+    /// `(imported, local)` value imports from `@naos-ui/core`.
+    pub(crate) core_locals: Vec<(String, String)>,
 }
 
 pub(crate) fn analyze_module(source: &str, filename: &str) -> CompilerResult<AstModuleFacts> {
@@ -271,17 +274,36 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
 
     fn analyze(&self) -> CompilerResult<AstModuleFacts> {
         let mut facts = AstModuleFacts::default();
+        let mut module_code = Vec::new();
         for statement in &self.program.body {
-            self.capture_statement(statement, &mut facts)?;
+            if self.capture_statement(statement, &mut facts)? {
+                module_code.push(statement);
+            }
+        }
+        // Without a component the caller reports that instead.
+        if let Some(component) = facts.function_components.first() {
+            let component_name = component.name.clone();
+            for statement in module_code {
+                if let Some(source) = module_statement_source(
+                    self.source,
+                    statement,
+                    &component_name,
+                    &facts.core_locals,
+                )? {
+                    facts.module_statements.push(ModuleStatement { source });
+                }
+            }
         }
         Ok(facts)
     }
 
+    /// Captures the module facts `statement` declares. Returns whether it is
+    /// other module code, which the generated module keeps (#221).
     fn capture_statement(
         &self,
         statement: &Statement<'a>,
         facts: &mut AstModuleFacts,
-    ) -> CompilerResult<()> {
+    ) -> CompilerResult<bool> {
         match statement {
             Statement::ImportDeclaration(import) => {
                 capture_component_imports(import, facts);
@@ -290,24 +312,461 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 capture_runtime_import(self.source, import, facts)?;
             }
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(Declaration::FunctionDeclaration(function)) => {
+                Some(Declaration::FunctionDeclaration(function))
+                    if is_component_function(function) =>
+                {
                     push_function_component(self.source, self.program, function, facts)?;
                 }
-                Some(Declaration::VariableDeclaration(declaration)) => {
+                Some(Declaration::VariableDeclaration(declaration))
+                    if declaration.declarations.iter().any(|declarator| {
+                        binding_identifier_name(&declarator.id) == Some("options")
+                    }) =>
+                {
                     capture_exported_component_options(self.source, declaration, facts)?;
                 }
-                _ => {}
+                _ => return Ok(true),
             },
             Statement::ExportDefaultDeclaration(export) => {
                 if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
                     &export.declaration
+                    && is_component_function(function)
                 {
                     push_function_component(self.source, self.program, function, facts)?;
+                } else {
+                    return Ok(true);
                 }
             }
-            _ => {}
+            _ => return Ok(true),
         }
-        Ok(())
+        Ok(false)
+    }
+}
+
+/// Whether `function` is the exported component: a PascalCase function with
+/// a body. Other exported functions stay module code.
+fn is_component_function(function: &Function<'_>) -> bool {
+    function.body.is_some()
+        && function
+            .id
+            .as_ref()
+            .is_some_and(|identifier| is_pascal_case_identifier(identifier.name.as_str()))
+}
+
+/// Source of a module-scope statement the generated module keeps, or `None`
+/// for type-only statements and for `export default <Component>`, which the
+/// generated default export already provides.
+fn module_statement_source(
+    source: &str,
+    statement: &Statement<'_>,
+    component_name: &str,
+    core_locals: &[(String, String)],
+) -> CompilerResult<Option<String>> {
+    let class_name = format!("{component_name}Element");
+    let declaration = match statement {
+        Statement::ExportNamedDeclaration(export) => {
+            if export.export_kind == ImportOrExportKind::Type {
+                return Ok(None);
+            }
+            for specifier in &export.specifiers {
+                if specifier.export_kind != ImportOrExportKind::Type {
+                    reject_generated_export_name(
+                        &specifier.exported,
+                        component_name,
+                        specifier.span,
+                    )?;
+                }
+            }
+            export.declaration.as_ref()
+        }
+        Statement::ExportAllDeclaration(export) => {
+            if export.export_kind == ImportOrExportKind::Type {
+                return Ok(None);
+            }
+            if let Some(exported) = &export.exported {
+                reject_generated_export_name(exported, component_name, export.span)?;
+            }
+            None
+        }
+        Statement::TSNamespaceExportDeclaration(_) | Statement::EmptyStatement(_) => {
+            return Ok(None);
+        }
+        Statement::ExportDefaultDeclaration(export) => {
+            match &export.declaration {
+                ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => return Ok(None),
+                ExportDefaultDeclarationKind::FunctionDeclaration(function)
+                    if function.body.is_none() =>
+                {
+                    return Ok(None);
+                }
+                ExportDefaultDeclarationKind::Identifier(identifier)
+                    if identifier.name == component_name =>
+                {
+                    return Ok(None);
+                }
+                _ => {}
+            }
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                format!(
+                    "The default export of a .wc.tsx module is the compiled `{component_name}` element, so this default export can't be kept."
+                ),
+                DIAGNOSTIC_HINT_MODULE_CODE,
+                SourceSpan::from_oxc(export.span).to_diagnostic(),
+            ));
+        }
+        _ => statement.as_declaration(),
+    };
+    if let Some(declaration) = declaration {
+        if declaration.declare()
+            || declaration.is_type()
+            || matches!(declaration, Declaration::FunctionDeclaration(function) if function.body.is_none())
+        {
+            return Ok(None);
+        }
+        // Only a module-scope binding can clash with the generated class;
+        // nested scopes shadow it.
+        let bound = match declaration {
+            Declaration::VariableDeclaration(variables) => variables
+                .declarations
+                .iter()
+                .flat_map(|declarator| declarator.id.get_binding_identifiers())
+                .collect(),
+            other => other.id().into_iter().collect::<Vec<_>>(),
+        };
+        if let Some(identifier) = bound
+            .iter()
+            .find(|identifier| identifier.name == class_name.as_str())
+        {
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                format!(
+                    "`{class_name}` is the name of the generated element class, so module code can't declare it."
+                ),
+                DIAGNOSTIC_HINT_MODULE_CODE,
+                SourceSpan::from_oxc(identifier.span).to_diagnostic(),
+            ));
+        }
+    }
+
+    let mut checker = ModuleCodeChecker {
+        component_name,
+        class_name,
+        core_locals,
+        scopes: Vec::new(),
+        scope_stack: Vec::new(),
+        next_scope: 0,
+        collecting: true,
+        var_binding: false,
+        saved_var_binding: Vec::new(),
+        in_params: Vec::new(),
+        class_expression_name: None,
+        error: None,
+    };
+    // The first pass records what each nested scope binds, so hoisted
+    // bindings shadow references that come before them too.
+    checker.visit_statement(statement);
+    checker.collecting = false;
+    checker.next_scope = 0;
+    checker.visit_statement(statement);
+    if let Some(error) = checker.error {
+        return Err(error);
+    }
+    Ok(Some(
+        source_span(source, SourceSpan::from_oxc(statement.span()))?.to_owned(),
+    ))
+}
+
+/// Rejects a module export named like one the generated module already
+/// declares: `default` and the component's name.
+fn reject_generated_export_name(
+    exported: &ModuleExportName<'_>,
+    component_name: &str,
+    span: Span,
+) -> CompilerResult<()> {
+    let name = match exported {
+        ModuleExportName::IdentifierName(identifier) => identifier.name.as_str(),
+        ModuleExportName::IdentifierReference(identifier) => identifier.name.as_str(),
+        ModuleExportName::StringLiteral(literal) => literal.value.as_str(),
+    };
+    if name != "default" && name != component_name {
+        return Ok(());
+    }
+    Err(unsupported_with_code_and_span(
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        format!(
+            "The generated module already exports `{name}` for the compiled `{component_name}` element, so module code can't export it too."
+        ),
+        DIAGNOSTIC_HINT_MODULE_CODE,
+        SourceSpan::from_oxc(span).to_diagnostic(),
+    ))
+}
+
+/// Rejects module code that would break once the component function becomes
+/// a generated class.
+///
+/// It runs twice over a statement: first to record which names each nested
+/// scope binds, then to check references against the scopes that enclose
+/// them, so a local `state` or `Card` shadows the module binding. Bindings of
+/// the statement itself are module-scope and can't shadow an import or the
+/// component, since redeclaring those doesn't parse.
+struct ModuleCodeChecker<'name> {
+    component_name: &'name str,
+    class_name: String,
+    /// `(imported, local)` value imports from `@naos-ui/core`.
+    core_locals: &'name [(String, String)],
+    /// Nested scopes in visiting order, filled by the first pass.
+    scopes: Vec<CheckerScope>,
+    /// Indices into `scopes` of the enclosing scopes.
+    scope_stack: Vec<usize>,
+    next_scope: usize,
+    collecting: bool,
+    /// Whether the binding being visited is a `var`, which belongs to the
+    /// nearest function scope. Each nested scope starts without it.
+    var_binding: bool,
+    /// `var_binding` of each enclosing scope, restored when it is left.
+    saved_var_binding: Vec<bool>,
+    /// Function scopes whose parameters are being visited. Parameter
+    /// defaults don't see the body's declarations.
+    in_params: Vec<usize>,
+    /// The name of a class expression, which only its own scope binds.
+    class_expression_name: Option<String>,
+    error: Option<CompilerError>,
+}
+
+#[derive(Default)]
+struct CheckerScope {
+    is_function: bool,
+    /// Names the parameter list binds (function scopes only).
+    params: Vec<String>,
+    /// Every name the scope binds, parameters included.
+    names: Vec<String>,
+}
+
+impl ModuleCodeChecker<'_> {
+    fn reject(&mut self, message: String, span: Span) {
+        if !self.collecting && self.error.is_none() {
+            self.error = Some(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                message,
+                DIAGNOSTIC_HINT_MODULE_CODE,
+                SourceSpan::from_oxc(span).to_diagnostic(),
+            ));
+        }
+    }
+
+    fn bind(&mut self, name: &str, scope: Option<usize>) {
+        if self.collecting
+            && let Some(scope) = scope
+        {
+            let in_params = self.in_params.last() == Some(&scope);
+            let entry = &mut self.scopes[scope];
+            if in_params {
+                entry.params.push(name.to_owned());
+            }
+            entry.names.push(name.to_owned());
+        }
+    }
+
+    fn current_scope(&self) -> Option<usize> {
+        self.scope_stack.last().copied()
+    }
+
+    fn function_scope(&self) -> Option<usize> {
+        self.scope_stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|scope| self.scopes[*scope].is_function)
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.scope_stack.iter().any(|scope| {
+            let entry = &self.scopes[*scope];
+            let names = if self.in_params.contains(scope) {
+                &entry.params
+            } else {
+                &entry.names
+            };
+            names.iter().any(|bound| bound == name)
+        })
+    }
+}
+
+impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
+    fn enter_scope(
+        &mut self,
+        flags: oxc_syntax::scope::ScopeFlags,
+        _scope_id: &std::cell::Cell<Option<oxc_syntax::scope::ScopeId>>,
+    ) {
+        let scope = self.next_scope;
+        self.next_scope += 1;
+        if self.collecting {
+            self.scopes.push(CheckerScope {
+                is_function: flags.intersects(
+                    oxc_syntax::scope::ScopeFlags::Function
+                        | oxc_syntax::scope::ScopeFlags::Arrow
+                        | oxc_syntax::scope::ScopeFlags::ClassStaticBlock,
+                ),
+                ..CheckerScope::default()
+            });
+        }
+        self.scope_stack.push(scope);
+        self.saved_var_binding.push(self.var_binding);
+        self.var_binding = false;
+        if let Some(name) = self.class_expression_name.take() {
+            self.bind(&name, Some(scope));
+        }
+    }
+
+    fn leave_scope(&mut self) {
+        self.scope_stack.pop();
+        self.var_binding = self.saved_var_binding.pop().unwrap_or(false);
+    }
+
+    fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+        let name = identifier.name.as_str();
+        // Bound when the class scope opens, see `visit_class()`.
+        if self.class_expression_name.as_deref() == Some(name) {
+            return;
+        }
+        let scope = if self.var_binding {
+            self.function_scope()
+        } else {
+            self.current_scope()
+        };
+        // A `var` outside any function is a module binding, which would
+        // redeclare the generated class.
+        if self.var_binding && scope.is_none() && name == self.class_name {
+            self.reject(
+                format!(
+                    "`{}` is the name of the generated element class, so module code can't declare it.",
+                    self.class_name
+                ),
+                identifier.span,
+            );
+        }
+        self.bind(name, scope);
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        let saved = self.var_binding;
+        for declarator in &declaration.declarations {
+            self.var_binding = declaration.kind == VariableDeclarationKind::Var;
+            self.visit_binding_pattern(&declarator.id);
+            self.var_binding = saved;
+            if let Some(init) = &declarator.init {
+                self.visit_expression(init);
+            }
+        }
+    }
+
+    fn visit_formal_parameters(&mut self, params: &oxc_ast::ast::FormalParameters<'a>) {
+        let scope = self.current_scope();
+        if let Some(scope) = scope {
+            self.in_params.push(scope);
+        }
+        walk::walk_formal_parameters(self, params);
+        if scope.is_some() {
+            self.in_params.pop();
+        }
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
+        // A declaration's name belongs to the enclosing scope, which in a
+        // module (strict code) is the enclosing block. The walk binds it in
+        // the function's own scope too, which is harmless.
+        if function.is_declaration()
+            && let Some(identifier) = &function.id
+        {
+            let scope = self.current_scope();
+            self.bind(identifier.name.as_str(), scope);
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        // The walk visits the name before entering the class scope. A
+        // declaration's name belongs to the enclosing scope, an expression's
+        // only to the class's own scope.
+        if let Some(identifier) = &class.id {
+            if class.is_declaration() {
+                let scope = self.current_scope();
+                self.bind(identifier.name.as_str(), scope);
+            } else {
+                self.class_expression_name = Some(identifier.name.as_str().to_owned());
+            }
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.reject(
+            "JSX outside the component's returned template is not supported.".to_owned(),
+            element.span,
+        );
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &oxc_ast::ast::JSXFragment<'a>) {
+        self.reject(
+            "JSX outside the component's returned template is not supported.".to_owned(),
+            fragment.span,
+        );
+    }
+
+    // TypeScript-only syntax is erased, so names in it never reach the output.
+    fn visit_ts_type(&mut self, _ts_type: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_ts_type_parameter_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSTypeParameterDeclaration<'a>,
+    ) {
+    }
+
+    fn visit_ts_class_implements(&mut self, _implements: &oxc_ast::ast::TSClassImplements<'a>) {}
+
+    fn visit_ts_interface_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSInterfaceDeclaration<'a>,
+    ) {
+    }
+
+    fn visit_ts_type_alias_declaration(
+        &mut self,
+        _declaration: &oxc_ast::ast::TSTypeAliasDeclaration<'a>,
+    ) {
+    }
+
+    fn visit_export_specifier(&mut self, specifier: &oxc_ast::ast::ExportSpecifier<'a>) {
+        if specifier.export_kind != ImportOrExportKind::Type {
+            walk::walk_export_specifier(self, specifier);
+        }
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        let name = identifier.name.as_str();
+        if self.collecting || self.is_shadowed(name) {
+            return;
+        }
+        if name == self.component_name {
+            self.reject(
+                format!(
+                    "Module code can't use `{}`: the compiler turns the component function into the `{}` class.",
+                    self.component_name, self.class_name
+                ),
+                identifier.span,
+            );
+        } else if self
+            .core_locals
+            .iter()
+            .any(|(imported, local)| local == name && imported != "clx")
+        {
+            self.reject(
+                format!(
+                    "`{name}` from @naos-ui/core only works inside the component function, not in module code."
+                ),
+                identifier.span,
+            );
+        }
     }
 }
 
@@ -318,14 +777,27 @@ fn capture_exported_component_options(
 ) -> CompilerResult<()> {
     for declarator in &declaration.declarations {
         if binding_identifier_name(&declarator.id) != Some("options") {
-            continue;
+            // The compiler consumes the whole statement, so a second binding
+            // in it would be dropped.
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "Declare component `options` in its own `export const` statement.",
+                DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                SourceSpan::from_oxc(declarator.span).to_diagnostic(),
+            ));
         }
         let Some(Expression::ObjectExpression(options)) = declarator
             .init
             .as_ref()
             .map(Expression::get_inner_expression)
         else {
-            continue;
+            // A non-literal would be consumed as options and dropped.
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "`export const options` is reserved for component options and must be an object literal.",
+                DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                SourceSpan::from_oxc(declarator.span).to_diagnostic(),
+            ));
         };
         facts.component_options = lower_component_options(source, options)?;
     }
@@ -430,15 +902,30 @@ fn capture_core_helper_imports(
         return;
     };
     for specifier in specifiers {
-        let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier else {
-            continue;
+        let specifier = match specifier {
+            ImportDeclarationSpecifier::ImportSpecifier(specifier) => specifier,
+            ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
+                let local = specifier.local.name.as_str().to_owned();
+                facts.core_locals.push(("default".to_owned(), local));
+                continue;
+            }
+            ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                let local = specifier.local.name.as_str().to_owned();
+                facts.core_locals.push(("*".to_owned(), local));
+                continue;
+            }
         };
         if specifier.import_kind == ImportOrExportKind::Type {
             continue;
         }
-        if module_export_name(&specifier.imported).as_deref() == Some("clx") {
-            facts.clx_local = Some(specifier.local.name.as_str().to_owned());
+        let Some(imported) = module_export_name(&specifier.imported) else {
+            continue;
+        };
+        let local = specifier.local.name.as_str().to_owned();
+        if imported == "clx" {
+            facts.clx_local = Some(local.clone());
         }
+        facts.core_locals.push((imported, local));
     }
 }
 
@@ -1078,9 +1565,10 @@ fn unsupported_event_handler(message: impl Into<String>, span: DiagnosticSpan) -
 
 fn lower_jsx_child(source: &str, child: &JSXChild<'_>) -> CompilerResult<Option<TemplateChild>> {
     match child {
-        JSXChild::Text(text) => Ok(Some(TemplateChild::Text(decode_jsx_entities(
-            text.value.as_str(),
-        )))),
+        JSXChild::Text(text) => {
+            let cleaned = clean_jsx_text(text.value.as_str());
+            Ok((!cleaned.is_empty()).then(|| TemplateChild::Text(decode_jsx_entities(&cleaned))))
+        }
         JSXChild::Element(element) => lower_jsx_element(source, element)
             .map(TemplateChild::Element)
             .map(Some),
@@ -1773,6 +2261,41 @@ fn unsupported_list_at(message: impl Into<String>, span: DiagnosticSpan) -> Comp
         DIAGNOSTIC_HINT_LISTS,
         span,
     )
+}
+
+/// Applies the standard JSX whitespace rules (Babel, TypeScript, React) to
+/// raw JSX text (#223): whitespace touching a line break is removed, so text
+/// that is only whitespace with a line break disappears, and the remaining
+/// lines are joined with one space. Whitespace on the same line as a
+/// neighboring tag or expression, such as the space in
+/// `<b>{n}</b> {unit}`, is kept. Entities are decoded afterwards, so `&#32;`
+/// or `&nbsp;` keep their space.
+fn clean_jsx_text(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = normalized.split('\n').collect::<Vec<_>>();
+    let is_space = |character: char| character == ' ' || character == '\t';
+    let last_non_empty_line = lines
+        .iter()
+        .rposition(|line| line.chars().any(|character| !is_space(character)))
+        .unwrap_or(0);
+    let mut cleaned = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        let mut line = line.replace('\t', " ");
+        if index > 0 {
+            line = line.trim_start_matches(' ').to_owned();
+        }
+        if index + 1 < lines.len() {
+            line = line.trim_end_matches(' ').to_owned();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        cleaned.push_str(&line);
+        if index != last_non_empty_line {
+            cleaned.push(' ');
+        }
+    }
+    cleaned
 }
 
 fn decode_jsx_entities(value: &str) -> String {
