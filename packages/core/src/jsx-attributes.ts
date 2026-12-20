@@ -122,8 +122,16 @@ export type DomEventHandlers<Target extends EventTarget = EventTarget> = {
   onWheel?: EventHandler<WheelEvent, Target>
 }
 
+/**
+ * Marks attribute types of intrinsic elements. TypeScript also runs them
+ * through `JSX.LibraryManagedAttributes`, which adds child component extras
+ * only to types without it. Type-only; nothing sets it.
+ */
+declare const intrinsicElement: unique symbol
+
 /** Attributes every element accepts. `Target` types `ref` and `currentTarget`. */
 export type GlobalAttributes<Target extends Element = Element> = DomEventAttributes<Target> & {
+  [intrinsicElement]?: never
   [attribute: `aria-${string}`]: AttributeValue
   [attribute: `data-${string}`]: AttributeValue
   accesskey?: string
@@ -502,15 +510,47 @@ export type NaosIntrinsicElements = {
 export type ComponentAttributes = {
   [attribute: `aria-${string}`]: AttributeValue
   [attribute: `data-${string}`]: AttributeValue
-  // Every listener type must be assignable here, which only `any` allows.
+  // A capital letter follows `on` in a listener name, so a prop named `on`
+  // stays a prop. Every listener type must be assignable here, which only
+  // `any` allows.
   // oxlint-disable-next-line typescript/no-explicit-any
-  [attribute: `on${string}`]: EventHandler<any> | undefined
+  [attribute: `on${UppercaseLetter}${string}`]: EventHandler<any> | undefined
   key?: string | number
 }
 
+type UppercaseLetter =
+  | "A"
+  | "B"
+  | "C"
+  | "D"
+  | "E"
+  | "F"
+  | "G"
+  | "H"
+  | "I"
+  | "J"
+  | "K"
+  | "L"
+  | "M"
+  | "N"
+  | "O"
+  | "P"
+  | "Q"
+  | "R"
+  | "S"
+  | "T"
+  | "U"
+  | "V"
+  | "W"
+  | "X"
+  | "Y"
+  | "Z"
+
 /**
- * Props of a child component in JSX: its own props, plus typed DOM event
- * listeners on its host for every `on*` name the component doesn't declare.
+ * Props of a child component in JSX: its own props, {@link ComponentAttributes},
+ * and typed DOM event listeners on its host for every `on*` name the
+ * component doesn't declare.
  */
-export type ComponentProps<Props> = Props &
-  Omit<DomEventHandlers<HTMLElement>, keyof NonNullable<Props>>
+export type ComponentProps<Props> = typeof intrinsicElement extends keyof NonNullable<Props>
+  ? Props
+  : Props & ComponentAttributes & Omit<DomEventHandlers<HTMLElement>, keyof NonNullable<Props>>

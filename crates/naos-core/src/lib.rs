@@ -3385,7 +3385,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value); __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
+            "__naosSetChildAttr(this.#node1, \"value\", node1_value_value) || __naosSetChildProp(this.#node1, \"value\", node1_value_value == null ? node1_value_value : node1_value_value === false ? \"\" : String(node1_value_value), \"\");",
         );
         assert_contains(
             &result.code,
@@ -3525,6 +3525,7 @@ mod tests {
               return (
                 <section>
                   <TodoList todoItems={tags} options={{ dense: true }} label={"a"} />
+                  <naos-tag-list items={tags} style={{ color: "red" }} />
                 </section>
               );
             }
@@ -3538,7 +3539,9 @@ mod tests {
         // Rich values have no attribute form; the client assigns them (#230).
         assert_not_contains(&result.html, "todo-items=");
         assert_not_contains(&result.html, "options=");
+        assert_not_contains(&result.html, "items=");
         assert_contains(&result.html, "label=\"a\"");
+        assert_contains(&result.html, "style=\"color: red\"");
     }
 
     #[test]

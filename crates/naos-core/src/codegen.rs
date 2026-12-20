@@ -5707,6 +5707,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let field = self.next_node_field();
         let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        // Child components and custom elements written through the child
+        // writer get arrays and objects as properties on the client (#230).
+        let rich_values_stay_client_side = is_component_element
+            || (!self.svg_children
+                && is_valid_custom_element_name(&tag_name)
+                && !has_spread_attribute(element));
         let mut output = String::new();
         write!(output, "<{tag_name}").map_err(format_error)?;
         if self.is_hydrated(&field) {
@@ -5725,7 +5731,13 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 self.render_form_action(&mut output, element, expression);
                 continue;
             }
-            self.render_attribute(&mut output, attribute, is_component_element, element.span)?;
+            self.render_attribute(
+                &mut output,
+                attribute,
+                is_component_element,
+                rich_values_stay_client_side,
+                element.span,
+            )?;
         }
         output.push('>');
         let parent_svg = self.svg_children;
@@ -5937,6 +5949,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         output: &mut String,
         attribute: &TemplateAttribute,
         is_component_element: bool,
+        rich_values_stay_client_side: bool,
         span: Option<DiagnosticSpan>,
     ) -> CompilerResult<()> {
         let TemplateAttribute::Named { name, value } = attribute else {
@@ -5973,13 +5986,16 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             }
             AttributeValue::Expression(expression) => {
                 if let Some(value) = evaluate_expression(expression, &self.context) {
+                    // An array or object is a rich prop, which no attribute
+                    // carries; the client's first update after hydration
+                    // assigns it as a property (#230).
+                    if rich_values_stay_client_side
+                        && attribute_name != "style"
+                        && matches!(value, StaticValue::Array(_) | StaticValue::Object(_))
+                    {
+                        return Ok(());
+                    }
                     if is_component_element {
-                        // An array or object is a rich prop, which no
-                        // attribute carries; the client's first update after
-                        // hydration assigns it as a property (#230).
-                        if matches!(value, StaticValue::Array(_) | StaticValue::Object(_)) {
-                            return Ok(());
-                        }
                         push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
                     } else {
                         push_native_element_attribute(output, &attribute_name, &value);
@@ -7804,7 +7820,7 @@ fn dynamic_child_attribute_update(
     }
     if name == "value" {
         return format!(
-            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}); __naosSetChildProp({target}, \"value\", {value_variable} == null ? {value_variable} : {value_variable} === false ? \"\" : String({value_variable}), \"\");"
+            "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"value\", {value_variable}) || __naosSetChildProp({target}, \"value\", {value_variable} == null ? {value_variable} : {value_variable} === false ? \"\" : String({value_variable}), \"\");"
         );
     }
     format!(

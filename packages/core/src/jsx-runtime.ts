@@ -1,5 +1,4 @@
 import type {
-  ComponentAttributes,
   ComponentProps,
   NaosIntrinsicElements,
   OpenElementAttributes,
@@ -80,8 +79,11 @@ export namespace JSX {
   export type ElementChildrenAttribute = {
     children: Record<string, never>
   }
-  /** Accepted by every child component next to its own props: `key`, `data-*`, `aria-*`, `on*`. */
-  export type IntrinsicAttributes = ComponentAttributes
+  /** Accepted by every element and child component. */
+  export type IntrinsicAttributes = {
+    key?: string | number
+  }
+  /** A child component also accepts `data-*`, `aria-*` and `on*` (see {@link ComponentProps}). */
   export type LibraryManagedAttributes<_Component, Props> = ComponentProps<Props>
   export type IntrinsicElements = NaosIntrinsicElements & {
     [elementName: string]: OpenElementAttributes

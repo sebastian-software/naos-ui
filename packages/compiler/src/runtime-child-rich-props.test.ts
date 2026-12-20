@@ -44,6 +44,13 @@ export function TagList({ tagItems = [], options = {}, label = "", count = 0 }: 
 }
 `
 
+// A rich prop named `value`, which the child writer also writes as a live property.
+const pickerSource = `
+export function Picker({ value = ["none"] }: { value?: string[] } = {}) {
+  return <i>{value.join("|")}</i>
+}
+`
+
 const lateTagListSource = `
 import type { ComponentOptions } from "@naos-ui/core"
 
@@ -58,6 +65,7 @@ const parentSource = (tag: string) => `
 import { For, state } from "@naos-ui/core"
 import { TagList } from "./tag-list.wc.tsx"
 import { LateTagList } from "./late-tag-list.wc.tsx"
+import { Picker } from "./picker.wc.tsx"
 import { record } from "./log.js"
 
 export function RichParent() {
@@ -65,6 +73,7 @@ export function RichParent() {
   const dense = state(true)
   const label = state("x")
   const count = state(1)
+  const picked = state<string[] | null>(["p", "q"])
   const rows = state([
     { id: 1, tags: ["r1"] },
     { id: 2, tags: ["r2"] },
@@ -75,6 +84,8 @@ export function RichParent() {
       <TagList class="static" tagItems={tags()} options={{ dense: dense() }} label="static" />
       <${tag} class="lower" label={label()} count={count()} tagItems={tags()} />
       <LateTagList class="late" tagItems={tags()} />
+      <Picker class="picker" value={picked()} />
+      <button class="unpick" onClick={() => picked.set(null)}>unpick</button>
       <button class="add" onClick={() => tags.set([...tags(), "c"])}>add</button>
       <button class="loose" onClick={() => dense.set(false)}>loose</button>
       <button class="both" onClick={() => { label.set("y"); count.set(2) }}>both</button>
@@ -140,6 +151,7 @@ function compile(name: string, source: string): { code: string; tagName: string 
       '"./late-tag-list.wc.tsx"',
       JSON.stringify(fileUrl(join(directory, "late-tag-list.gen.js"))),
     )
+    .replaceAll('"./picker.wc.tsx"', JSON.stringify(fileUrl(join(directory, "picker.gen.js"))))
     .replaceAll('"./log.js"', JSON.stringify(fileUrl(join(directory, "log.js"))))
   writeFileSync(join(directory, `${name}.gen.js`), code)
   return { code: result.code, tagName: result.tagName }
@@ -152,12 +164,14 @@ beforeAll(async () => {
   writeFileSync(join(directory, "log.js"), logModule)
   tagListTag = compile("tag-list", tagListSource).tagName
   lateTagListTag = compile("late-tag-list", lateTagListSource).tagName
+  compile("picker", pickerSource)
   const parent = compile("rich-parent", parentSource(tagListTag))
   parentCode = parent.code
   parentTag = parent.tagName
   hydratedTag = compile("hydrated-parent", hydratedSource).tagName
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
   await import(/* @vite-ignore */ fileUrl(join(directory, "tag-list.gen.js")))
+  await import(/* @vite-ignore */ fileUrl(join(directory, "picker.gen.js")))
   await import(/* @vite-ignore */ fileUrl(join(directory, "rich-parent.gen.js")))
 })
 
@@ -243,6 +257,17 @@ describe("rich props from a Naos parent", () => {
 
     second!.shadowRoot!.querySelector("button")!.click()
     expect(logs.log.at(-1)).toBe("selected row2")
+  })
+
+  it("keeps a rich `value` prop instead of writing it as a string", async () => {
+    const view = await mountParent()
+    const picker = view.child(".picker") as HTMLElement & { value: unknown }
+    expect(picker.value).toEqual(["p", "q"])
+    expect(view.text(".picker")).toBe("p|q")
+
+    await view.click(".unpick")
+    expect(picker.value).toEqual(["none"])
+    expect(view.text(".picker")).toBe("none")
   })
 
   it("keeps a rich value for a child that upgrades later", async () => {

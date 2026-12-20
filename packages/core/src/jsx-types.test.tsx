@@ -105,6 +105,8 @@ void anyElementRef
 
 // Undeclared events, such as custom events bubbling up, keep a plain Event.
 ;<div onRowSelect={(event) => (event as CustomEvent<number>).detail} />
+// @ts-expect-error a plain Event has no `bogus`
+;<div onRowSelect={(event) => event.bogus} />
 
 // @ts-expect-error a keyboard handler doesn't fit a click
 ;<div onClick={(event: KeyboardEvent) => event.key} />
@@ -150,6 +152,12 @@ function Row({ label = "", onPick }: RowProps = {}) {
     />
   )}
 </For>
+
+// A prop named `on` is a prop, not a listener.
+function Toggle({ on = false }: { on?: boolean } = {}) {
+  return <span>{String(on)}</span>
+}
+;<Toggle on={true} />
 
 // @ts-expect-error a declared prop keeps its type
 ;<Row label={1} />
