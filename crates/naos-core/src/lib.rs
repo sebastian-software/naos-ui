@@ -2823,7 +2823,7 @@ mod tests {
         // (#454), so a row patch reads no layout.
         for expected in [
             "let node1FlipRects;",
-            "let node1FlipKeys = node1Items.length !== this.#node1Order.length ? undefined : this.#node1Records.keys();",
+            "let node1FlipKeys = node1Items.length !== this.#node1Records.size || this.#node1Records.size !== this.#node1Order.length ? undefined : this.#node1Records.keys();",
             "for (let node1Index = 0; node1FlipKeys !== undefined && node1Index < node1Items.length; node1Index += 1) {",
             "  const index = node1Index;",
             "  const row = node1Items[node1Index];",

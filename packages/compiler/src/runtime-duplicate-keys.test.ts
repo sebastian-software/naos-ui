@@ -48,6 +48,7 @@ export function ${name}() {
       <button class="relabel" onClick={() => rows.set(rows().map((row) => ({ ...row, label: row.label + "!" })))}>relabel</button>
       <button class="select" onClick={() => selected.set(selected() === 2 ? 1 : 2)}>select</button>
       <button class="clear" onClick={() => rows.set([])}>clear</button>
+      <button class="unkeyed" onClick={() => rows.set([{ id: 1, label: "a" }, { id: 2, label: "c" }, { id: undefined, label: "u" }])}>unkeyed</button>
       <ul>
         <For each={rows()}${forProps}>
           {(row) => (
@@ -240,6 +241,15 @@ describe.each(variantNames)("duplicate list keys (%s)", (variant) => {
     await view.click(".unique")
     expect(view.labels()).toEqual(["a", "c"])
     // Same key order as the records map, but a row was dropped.
+    expect(motion.flips).toEqual(variant === "flip" ? [2] : [])
+  })
+
+  it("measures the rows on the update after one with duplicate keys", async () => {
+    const view = await mount(variant)
+    motion.flips.length = 0
+    // As many rows as before and the map's keys in order, then one more key.
+    await view.click(".unkeyed")
+    expect(view.labels()).toEqual(["a", "c", "u"])
     expect(motion.flips).toEqual(variant === "flip" ? [2] : [])
   })
 
