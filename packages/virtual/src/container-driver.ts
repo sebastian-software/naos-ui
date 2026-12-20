@@ -276,6 +276,8 @@ export function containerDriver(
     if (globalThis.ResizeObserver) {
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
+      // The list's own size decides whether an ancestor counts as unsized.
+      resizeObserver.observe(container)
     }
     signal?.addEventListener("abort", destroy, { once: true })
   }

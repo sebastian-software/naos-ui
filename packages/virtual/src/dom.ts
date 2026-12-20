@@ -48,12 +48,12 @@ export function resolveScroller(
         !isContained(node as Element)
       ) &&
       // Without a height, an `overflow: auto` box grows with its rows and never
-      // scrolls, so every row would render. Taller than two viewports and
-      // still not overflowing, it doesn't count (#341). A hidden frame (no
-      // viewport height) keeps it.
+      // scrolls, so every row would render. While it holds a list taller than
+      // two viewports without overflowing, it doesn't count (#341). A hidden
+      // frame (no viewport height) keeps it.
       !(
         (node as Element).clientHeight >= (node as Element).scrollHeight &&
-        (node as Element).clientHeight > (2 * globalThis.innerHeight || Infinity)
+        container.offsetHeight > (2 * innerHeight || Infinity)
       )
     ) {
       return node as HTMLElement

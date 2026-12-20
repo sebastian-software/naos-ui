@@ -172,10 +172,11 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   `"parent"` uses the nearest `overflow-y: auto | scroll | overlay` ancestor and
   falls back to document scrolling when there is none. Give that ancestor a
   constrained height (`height`, `max-height`, or a sized flex/grid track).
-  Without one it grows with its rows and never scrolls. Once it's taller than
-  two viewports without overflowing, the list switches to the next scroller up
-  (usually the document). Until then every row renders. A scroller taller
-  than two viewports whose rows still fit counts as unsized too.
+  Without one it grows with its rows and never scrolls. Once the list is
+  taller than two viewports and the ancestor still doesn't overflow, the list
+  switches to the next scroller up (usually the document). Until then every
+  row renders. A sized scroller holding such a list that still fits follows
+  the document too, until the list outgrows it.
 * `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
 * `scaled` (`true` or `{ maxSize }`) opts into coordinate-scaled scrolling for
   lists taller than browser element-height limits. It cannot be combined with

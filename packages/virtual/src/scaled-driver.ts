@@ -204,8 +204,12 @@ export function scaledContainerDriver(
       return logicalPos
     }
     // Entering scaled mode from above the list (a header): the scaled
-    // position starts at the list start, like the clamped DOM position.
-    if (!syncedScaled) logicalPos = Math.max(0, logicalPos)
+    // position starts at the list start, like the clamped DOM position. From
+    // a footer, the part past the list's DOM end moves to `overhang()`, which
+    // adds it back.
+    if (!syncedScaled) {
+      logicalPos = Math.max(0, logicalPos - Math.max(0, rawScroll() - maxDomScroll()))
+    }
     syncedScaled = true
     syncedInList = isInList(true)
     const dom = currentDomContentScroll()
@@ -635,7 +639,10 @@ export function scaledContainerDriver(
     bind(next)
     listen(true)
     resizeObserver?.observe(next)
-    // Re-read the scaled position from the new scroller.
+    // Scrolls queued for the old scroller don't apply here; re-read the
+    // scaled position from the new one.
+    dropPendingScroll()
+    smoothTarget = null
     anchorDom = Number.NaN
   }
 
@@ -651,6 +658,8 @@ export function scaledContainerDriver(
     if (typeof ResizeObserver === "function") {
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
+      // The list's own size decides whether an ancestor counts as unsized.
+      resizeObserver.observe(container)
     }
     signal?.addEventListener("abort", destroy, { once: true })
   }
@@ -680,6 +689,10 @@ export function scaledContainerDriver(
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
       if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
+    } else if (!inListRange) {
+      // A reader in a header or footer stays put; re-read the position at the
+      // new list edge on the next sync.
+      anchorDom = Number.NaN
     }
     // This call handled a switch out of scaling itself.
     if (!isScaled()) syncedScaled = false

@@ -1247,6 +1247,30 @@ try {
           window.scrollTo(0, 0)
         }
 
+        // #341: a sized panel taller than two viewports that mounts empty and
+        // gets its rows later keeps scrolling the list.
+        {
+          const panel = document.createElement("div")
+          panel.style.cssText = "height:1500px;overflow-y:auto"
+          const feed = document.createElement(docTag)
+          panel.append(feed)
+          document.body.append(panel)
+          await settle()
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          await settle()
+          panel.scrollTop = 1000 * 36
+          await settle()
+          const ul = feed.shadowRoot.querySelector("ul")
+          const top = panel.getBoundingClientRect().top
+          result.tallPanelMounted = mountedRows(ul).length
+          result.tallPanelTopRow =
+            mountedRows(ul).find((row) => {
+              const rect = row.getBoundingClientRect()
+              return rect.top <= top && rect.bottom > top
+            })?.dataset.id ?? null
+          panel.remove()
+        }
+
         // #382: `scroller: "parent"` in a document-scrolled page with content growing above.
         {
           const header = document.createElement("div")
@@ -1479,6 +1503,11 @@ try {
       `#341: scrolling the page mounted ${gaps.unsizedScrolledMounted} rows`,
     )
     assert.equal(gaps.unsizedTopRow, "1000", "#341: the unsized wrapper's list follows the page")
+    assert.ok(
+      gaps.tallPanelMounted < 200,
+      `#341: a tall sized panel mounted ${gaps.tallPanelMounted} rows`,
+    )
+    assert.equal(gaps.tallPanelTopRow, "1000", "#341: a tall sized panel keeps its own scrolling")
     assert.equal(gaps.docGrowRowTop, 0, "#382: document-scrolled list follows a grown header")
     assert.equal(gaps.docGrowFilled, true, "#382: document-scrolled list fills the viewport")
     assert.deepEqual(
