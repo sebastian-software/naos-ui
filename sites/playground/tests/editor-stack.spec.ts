@@ -12,7 +12,11 @@ const ACTIVE_FRAME = "#preview iframe:not([data-pending])"
 
 test("keeps editing when the editor's parser runs out of stack", async ({ page }) => {
   const errors: string[] = []
+  const warnings: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
+  page.on("console", (message) => {
+    if (message.type() === "warning") warnings.push(message.text())
+  })
   await page.goto("/playground/?example=counter")
   const preview = page.frameLocator(ACTIVE_FRAME)
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
@@ -27,6 +31,8 @@ test("keeps editing when the editor's parser runs out of stack", async ({ page }
   await expect(editor).toContainText("// still editing")
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#diagnostics")).toContainText(/NAOS_(?:NESTING_TOO_DEEP|WASM_TRAP)/)
+  // The guard did catch an overflow; otherwise this test proves nothing.
+  expect(warnings).toContainEqual(expect.stringContaining("ran out of stack"))
 
   // Highlighting comes back once the document is shallow again.
   await editor.fill("export function Shallow() {\n  return <p>shallow</p>\n}\n")

@@ -57,8 +57,10 @@ describe("stack-safe TSX parsing", () => {
       new RangeError("Maximum call stack size exceeded"),
       Object.assign(new Error("too much recursion"), { name: "InternalError" }),
     ]) {
-      const parser = new StackSafeParser(new ThrowingParser(error), topNode)
+      let overflows = 0
+      const parser = new StackSafeParser(new ThrowingParser(error), topNode, () => overflows++)
       const tree = parser.parse("<a><b></b></a>")
+      expect(overflows).toBe(1)
       expect(tree.type).toBe(topNode)
       expect(tree.children).toEqual([])
       expect(tree.length).toBe(14)
@@ -72,6 +74,7 @@ describe("stack-safe TSX parsing", () => {
     )
     const parse = parser.startParse("x".repeat(40))
     expect(parse.advance()?.length).toBe(10)
+    expect(parse.parsedPos).toBe(10)
   })
 
   it("lets other errors through", () => {

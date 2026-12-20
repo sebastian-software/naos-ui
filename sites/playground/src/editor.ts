@@ -71,13 +71,15 @@ function toLintDiagnostic(doc: Text, diagnostic: PlaygroundDiagnostic): Diagnost
  * states) that can exhaust the browser stack. CodeMirror parses inside
  * the state update, so the error escaped `dispatch`, dropped the keystroke and
  * left the editor stuck. With this guard the editor keeps working; the deep
- * document just loses syntax highlighting until it parses again.
+ * document just loses syntax highlighting until a later parse, for example one
+ * from CodeMirror's idle-time worker with a shallower stack, succeeds.
  */
 export class StackSafeParser extends Parser {
   constructor(
     private readonly inner: Parser,
     /** Top node of the fallback tree; keeps language data such as comment tokens. */
     private readonly topNode: NodeType,
+    private readonly onOverflow: () => void = () => {},
   ) {
     super()
   }
@@ -88,19 +90,22 @@ export class StackSafeParser extends Parser {
     ranges: readonly { from: number; to: number }[],
   ): PartialParse {
     const parse = this.inner.startParse(input, fragments, ranges)
-    const topNode = this.topNode
+    const { topNode, onOverflow } = this
+    let fallbackEnd: number | null = null
     return {
       advance() {
         try {
           return parse.advance()
         } catch (error) {
           if (!isStackOverflow(error)) throw error
+          onOverflow()
           const end = ranges.at(-1)?.to ?? input.length
-          return new Tree(topNode, [], [], Math.min(end, parse.stoppedAt ?? end))
+          fallbackEnd = Math.min(end, parse.stoppedAt ?? end)
+          return new Tree(topNode, [], [], fallbackEnd)
         }
       },
       get parsedPos() {
-        return parse.parsedPos
+        return fallbackEnd ?? parse.parsedPos
       },
       stopAt(pos) {
         parse.stopAt(pos)
@@ -113,9 +118,9 @@ export class StackSafeParser extends Parser {
 }
 
 /** TSX support whose parser survives input nested too deeply for Lezer. */
-export function stackSafeTsx(): LanguageSupport {
+export function stackSafeTsx(onOverflow?: () => void): LanguageSupport {
   const tsx = javascript({ jsx: true, typescript: true })
-  const parser = new StackSafeParser(tsxLanguage.parser, tsxLanguage.parser.topNode)
+  const parser = new StackSafeParser(tsxLanguage.parser, tsxLanguage.parser.topNode, onOverflow)
   return new LanguageSupport(
     new Language(tsxLanguage.data, parser, [], tsxLanguage.name),
     tsx.support,
@@ -131,13 +136,21 @@ export function createEditor(options: {
   onChange: (value: string) => void
   onSubmit: () => void
 }): PlaygroundEditor {
+  let warned = false
+  const warnOnce = () => {
+    if (warned) return
+    warned = true
+    console.warn(
+      "The editor's TSX parser ran out of stack on deeply nested input; highlighting is off until it parses again.",
+    )
+  }
   const extensions = [
     lineNumbers(),
     lintGutter(),
     history(),
     indentOnInput(),
     bracketMatching(),
-    stackSafeTsx(),
+    stackSafeTsx(warnOnce),
     oneDark,
     keymap.of([
       {
