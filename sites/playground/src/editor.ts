@@ -1,12 +1,20 @@
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands"
-import { javascript } from "@codemirror/lang-javascript"
-import { bracketMatching, indentOnInput } from "@codemirror/language"
+import { javascript, tsxLanguage } from "@codemirror/lang-javascript"
+import { bracketMatching, indentOnInput, Language, LanguageSupport } from "@codemirror/language"
 import { type Diagnostic, lintGutter, setDiagnostics } from "@codemirror/lint"
 import { EditorState, type Text } from "@codemirror/state"
 import { oneDark } from "@codemirror/theme-one-dark"
 import { EditorView, keymap, lineNumbers } from "@codemirror/view"
+import {
+  type Input,
+  type NodeType,
+  Parser,
+  type PartialParse,
+  Tree,
+  type TreeFragment,
+} from "@lezer/common"
 
-import type { PlaygroundDiagnostic } from "./compiler"
+import { isStackOverflow, type PlaygroundDiagnostic } from "./compiler"
 
 export type PlaygroundEditor = {
   getValue: () => string
@@ -55,6 +63,66 @@ function toLintDiagnostic(doc: Text, diagnostic: PlaygroundDiagnostic): Diagnost
 }
 
 /**
+ * Wraps a Lezer parser so that running out of stack ends the parse with an
+ * empty tree instead of throwing.
+ *
+ * Lezer builds its tree recursively, one call per nesting level up to 2500
+ * levels. On deeply nested JSX (a few thousand levels, fewer under some JIT
+ * states) that can exhaust the browser stack. CodeMirror parses inside
+ * the state update, so the error escaped `dispatch`, dropped the keystroke and
+ * left the editor stuck. With this guard the editor keeps working; the deep
+ * document just loses syntax highlighting until it parses again.
+ */
+export class StackSafeParser extends Parser {
+  constructor(
+    private readonly inner: Parser,
+    /** Top node of the fallback tree; keeps language data such as comment tokens. */
+    private readonly topNode: NodeType,
+  ) {
+    super()
+  }
+
+  createParse(
+    input: Input,
+    fragments: readonly TreeFragment[],
+    ranges: readonly { from: number; to: number }[],
+  ): PartialParse {
+    const parse = this.inner.startParse(input, fragments, ranges)
+    const topNode = this.topNode
+    return {
+      advance() {
+        try {
+          return parse.advance()
+        } catch (error) {
+          if (!isStackOverflow(error)) throw error
+          const end = ranges.at(-1)?.to ?? input.length
+          return new Tree(topNode, [], [], Math.min(end, parse.stoppedAt ?? end))
+        }
+      },
+      get parsedPos() {
+        return parse.parsedPos
+      },
+      stopAt(pos) {
+        parse.stopAt(pos)
+      },
+      get stoppedAt() {
+        return parse.stoppedAt
+      },
+    }
+  }
+}
+
+/** TSX support whose parser survives input nested too deeply for Lezer. */
+export function stackSafeTsx(): LanguageSupport {
+  const tsx = javascript({ jsx: true, typescript: true })
+  const parser = new StackSafeParser(tsxLanguage.parser, tsxLanguage.parser.topNode)
+  return new LanguageSupport(
+    new Language(tsxLanguage.data, parser, [], tsxLanguage.name),
+    tsx.support,
+  )
+}
+
+/**
  * CodeMirror-based TSX editor for the standalone playground page.
  */
 export function createEditor(options: {
@@ -69,7 +137,7 @@ export function createEditor(options: {
     history(),
     indentOnInput(),
     bracketMatching(),
-    javascript({ jsx: true, typescript: true }),
+    stackSafeTsx(),
     oneDark,
     keymap.of([
       {
