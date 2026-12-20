@@ -3526,6 +3526,7 @@ mod tests {
                 <section>
                   <TodoList todoItems={tags} options={{ dense: true }} label={"a"} />
                   <naos-tag-list items={tags} style={{ color: "red" }} />
+                  <TodoList style={{ color: "blue" }} />
                 </section>
               );
             }
@@ -3542,6 +3543,9 @@ mod tests {
         assert_not_contains(&result.html, "items=");
         assert_contains(&result.html, "label=\"a\"");
         assert_contains(&result.html, "style=\"color: red\"");
+        // A child component's `style` object is a prop like any other.
+        assert_not_contains(&result.html, "[object Object]");
+        assert_not_contains(&result.html, "color: blue");
     }
 
     #[test]

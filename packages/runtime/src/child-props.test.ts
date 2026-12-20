@@ -542,6 +542,41 @@ describe("child component props", () => {
       expect(upgraded.value).toBe("")
     })
 
+    it("keeps own fields of an upgraded third-party element on child writes", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      registry.set("x-child", Defined as unknown as CustomElementConstructor)
+      const upgraded = new Defined() as Defined & { label?: string }
+      upgraded.label = "field"
+      const writeAttr = (value: unknown) =>
+        flushSync(parent(() => setChildAttr(upgraded as unknown as Element, "label", value)))
+
+      writeAttr(null)
+      writeAttr("text")
+      writeAttr(["rich"])
+
+      expect(upgraded.label).toBe("field")
+      expect(upgraded.getAttribute("label")).toBe("rich")
+    })
+
+    it("drops an earlier rich value of a pending element on a later write", () => {
+      vi.stubGlobal("customElements", { get: (name: string) => registry.get(name) })
+      const pending = new FakeElement() as FakeElement & { items?: unknown }
+      const writeAttr = (value: unknown) =>
+        flushSync(parent(() => setChildAttr(pending as unknown as Element, "items", value)))
+
+      writeAttr(["a"])
+      expect(pending.items).toEqual(["a"])
+      expect(pending.getAttribute("items")).toBeNull()
+
+      writeAttr("text")
+      expect(Object.hasOwn(pending, "items")).toBe(false)
+      expect(pending.getAttribute("items")).toBe("text")
+
+      writeAttr({ b: 1 })
+      writeAttr(null)
+      expect(Object.hasOwn(pending, "items")).toBe(false)
+    })
+
     it("uses the element's own registry", () => {
       vi.stubGlobal("customElements", { get: () => undefined })
       const own = new Map([["x-child", Defined as unknown as CustomElementConstructor]])

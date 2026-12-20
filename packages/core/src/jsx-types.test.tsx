@@ -159,6 +159,27 @@ function Toggle({ on = false }: { on?: boolean } = {}) {
 }
 ;<Toggle on={true} />
 
+// Components without props, and union props, get the extras as well.
+function Bare() {
+  return <span />
+}
+;<Bare key={1} data-id="a" onClick={(event) => void event.pointerType} />
+
+type ChoiceProps =
+  { kind: "a"; onClick?: (event: CustomEvent<string>) => void } | { kind: "b"; count?: number }
+function Choice(props: ChoiceProps) {
+  void props
+  return <span />
+}
+;<Choice
+  kind="a"
+  onClick={(event) => {
+    const detail: string = event.detail
+    void detail
+  }}
+/>
+;<Choice kind="b" count={1} data-id="b" onClick={(event) => void event.pointerType} />
+
 // @ts-expect-error a declared prop keeps its type
 ;<Row label={1} />
 

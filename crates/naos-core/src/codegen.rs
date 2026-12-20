@@ -5711,6 +5711,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         // writer get arrays and objects as properties on the client (#230).
         let rich_values_stay_client_side = is_component_element
             || (!self.svg_children
+                && !self.in_math
                 && is_valid_custom_element_name(&tag_name)
                 && !has_spread_attribute(element));
         let mut output = String::new();
@@ -5989,8 +5990,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                     // An array or object is a rich prop, which no attribute
                     // carries; the client's first update after hydration
                     // assigns it as a property (#230).
+                    // A custom element's `style` object and enumerated
+                    // keyword attributes keep their native writers.
                     if rich_values_stay_client_side
-                        && attribute_name != "style"
+                        && (is_component_element
+                            || (attribute_name != "style"
+                                && enumerated_boolean_keywords(&attribute_name).is_none()))
                         && matches!(value, StaticValue::Array(_) | StaticValue::Object(_))
                     {
                         return Ok(());

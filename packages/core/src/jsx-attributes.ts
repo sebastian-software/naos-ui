@@ -122,16 +122,8 @@ export type DomEventHandlers<Target extends EventTarget = EventTarget> = {
   onWheel?: EventHandler<WheelEvent, Target>
 }
 
-/**
- * Marks attribute types of intrinsic elements. TypeScript also runs them
- * through `JSX.LibraryManagedAttributes`, which adds child component extras
- * only to types without it. Type-only; nothing sets it.
- */
-declare const intrinsicElement: unique symbol
-
 /** Attributes every element accepts. `Target` types `ref` and `currentTarget`. */
 export type GlobalAttributes<Target extends Element = Element> = DomEventAttributes<Target> & {
-  [intrinsicElement]?: never
   [attribute: `aria-${string}`]: AttributeValue
   [attribute: `data-${string}`]: AttributeValue
   accesskey?: string
@@ -551,6 +543,16 @@ type UppercaseLetter =
  * and typed DOM event listeners on its host for every `on*` name the
  * component doesn't declare.
  */
-export type ComponentProps<Props> = typeof intrinsicElement extends keyof NonNullable<Props>
-  ? Props
-  : Props & ComponentAttributes & Omit<DomEventHandlers<HTMLElement>, keyof NonNullable<Props>>
+export type ComponentProps<Props> = [NonNullable<Props>] extends [never]
+  ? ComponentAttributes & DomEventHandlers<HTMLElement>
+  : ComponentPropsOf<NonNullable<Props>>
+
+// Distributes over union props, so each arm omits the DOM handlers it declares.
+// TypeScript also runs intrinsic tags through `LibraryManagedAttributes`;
+// their attribute types (and open prop types) already take any `on*` name
+// and pass through unchanged.
+type ComponentPropsOf<Props> = Props extends unknown
+  ? `on${string}` extends keyof Props
+    ? Props
+    : Props & ComponentAttributes & Omit<DomEventHandlers<HTMLElement>, keyof Props>
+  : never
