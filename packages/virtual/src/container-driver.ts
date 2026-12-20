@@ -31,8 +31,8 @@ export function containerDriver(
   const { layout, onRange, signal } = options
   const anchor = options.anchor ?? "start"
   const baseOverscan =
-    options.overscan !== undefined && Number.isFinite(options.overscan) && options.overscan >= 0
-      ? Math.floor(options.overscan)
+    Number.isFinite(options.overscan) && options.overscan! >= 0
+      ? Math.floor(options.overscan!)
       : DEFAULT_OVERSCAN
 
   let scroller!: HTMLElement
@@ -50,7 +50,8 @@ export function containerDriver(
     events = (next === doc?.scrollingElement && doc.defaultView) || next
     isRoot = events !== next
   }
-  bind(resolveScroller(container, options.scroller ?? "parent"))
+  const target = options.scroller ?? "parent"
+  bind(resolveScroller(container, target))
 
   let start = 0
   let end = 0
@@ -67,22 +68,19 @@ export function containerDriver(
 
   function isVirtualDisabled(): boolean {
     return (
-      scroller.getAttribute?.("data-naos-virtual") === "off" ||
-      container.getAttribute?.("data-naos-virtual") === "off"
+      scroller.getAttribute("data-naos-virtual") === "off" ||
+      container.getAttribute("data-naos-virtual") === "off"
     )
   }
 
   function measureGeometry(): void {
-    const rawHeight = scroller.clientHeight || 0
-    if (scroller === container && rawHeight > 0 && typeof getComputedStyle === "function") {
-      const overflowY = getComputedStyle(scroller).overflowY
-      if (overflowY === "visible" || overflowY === "clip") {
-        viewportSize = 0
-        containerOffset = 0
-        return
-      }
-    }
-    viewportSize = rawHeight
+    // A `"self"` list that doesn't scroll has no viewport of its own.
+    viewportSize =
+      scroller === container &&
+      typeof getComputedStyle === "function" &&
+      /^(visible|clip)$/.test(getComputedStyle(scroller).overflowY)
+        ? 0
+        : scroller.clientHeight || 0
     measureOffset()
   }
 
@@ -258,17 +256,16 @@ export function containerDriver(
 
   function handleResize(): void {
     if (destroyed) return
-    // An `overflow: auto` ancestor without a height grows with its rows and
-    // never scrolls, so every row would render. Once it holds more than two
-    // viewports without overflowing, follow the next scroller up (#341). A
-    // measurer keeps its `scrollend` listener on the old one; its fallback
-    // timer ends deferred corrections instead.
-    const height = scroller.clientHeight
-    if (!isRoot && height >= scroller.scrollHeight && height > 2 * globalThis.innerHeight) {
+    // An unsized `overflow: auto` ancestor stops counting as the scroller
+    // once it grows with its rows (#341). A measurer keeps its `scrollend`
+    // listener on the first scroller; its fallback timer ends deferred
+    // corrections instead.
+    const next = resolveScroller(container, target)
+    if (next !== scroller) {
       listen(false)
-      bind(resolveScroller(scroller))
+      bind(next)
       listen(true)
-      resizeObserver?.observe(scroller)
+      resizeObserver?.observe(next)
     }
     measureGeometry()
     syncRange(true, Boolean(measurer))
@@ -276,7 +273,7 @@ export function containerDriver(
 
   if (!destroyed) {
     listen(true)
-    if (typeof ResizeObserver === "function") {
+    if (globalThis.ResizeObserver) {
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
     }
@@ -308,7 +305,7 @@ export function containerDriver(
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
-      requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
+      requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY)?.matches
         ? "auto"
         : requested
 

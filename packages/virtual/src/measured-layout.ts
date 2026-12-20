@@ -15,8 +15,7 @@ function isIosTouchPlatform(): boolean {
   const nav = globalThis.navigator
   if (!nav) return false
   return (
-    /iP(hone|ad|od)/.test(nav.userAgent) ||
-    (nav.platform === "MacIntel" && (nav.maxTouchPoints ?? 0) > 1)
+    /iP(hone|ad|od)/.test(nav.userAgent) || (nav.platform === "MacIntel" && nav.maxTouchPoints > 1)
   )
 }
 
@@ -415,9 +414,7 @@ export function measuredLayout(
     }
 
     const ro =
-      typeof ResizeObserver === "function"
-        ? new ResizeObserver((entries) => applyMeasurements(entries))
-        : undefined
+      typeof ResizeObserver === "function" ? new ResizeObserver(applyMeasurements) : undefined
 
     return {
       observe(element: Element, index: number): void {

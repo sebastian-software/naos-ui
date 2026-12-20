@@ -70,11 +70,10 @@ export function scaledContainerDriver(
     events = (next === doc?.scrollingElement && doc.defaultView) || next
     isRoot = events !== next
   }
-  bind(
-    horizontal
-      ? resolveHorizontalScroller(container, options.scroller ?? "parent")
-      : resolveScroller(container, options.scroller ?? "parent"),
-  )
+  const target = options.scroller ?? "parent"
+  const resolve = (): HTMLElement =>
+    horizontal ? resolveHorizontalScroller(container, target) : resolveScroller(container, target)
+  bind(resolve())
 
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
@@ -622,27 +621,27 @@ export function scaledContainerDriver(
     events[method]("resize", handleResize, { passive: true })
   }
 
+  /**
+   * Re-resolves the scroller: an unsized `overflow: auto` ancestor stops
+   * counting once it grows with its rows (#341). A measurer keeps its
+   * `scrollend` listener on the first scroller; its fallback timer ends
+   * deferred corrections instead.
+   */
+  function followScroller(): void {
+    const next = resolve()
+    if (next === scroller) return
+    listen(false)
+    resizeObserver?.unobserve(scroller)
+    bind(next)
+    listen(true)
+    resizeObserver?.observe(next)
+    // Re-read the scaled position from the new scroller.
+    anchorDom = Number.NaN
+  }
+
   function handleResize(): void {
     if (destroyed) return
-    // An `overflow: auto` ancestor without a height grows with its rows and
-    // never scrolls, so every row would render. Once it holds more than two
-    // viewports without overflowing, follow the next scroller up (#341). A
-    // measurer keeps its `scrollend` listener on the old one; its fallback
-    // timer ends deferred corrections instead.
-    const height = scroller.clientHeight
-    if (
-      !horizontal &&
-      !isRoot &&
-      height >= scroller.scrollHeight &&
-      height > 2 * globalThis.innerHeight
-    ) {
-      listen(false)
-      bind(resolveScroller(scroller))
-      listen(true)
-      resizeObserver?.observe(scroller)
-      // Re-read the scaled position from the new scroller.
-      anchorDom = Number.NaN
-    }
+    followScroller()
     measureGeometry()
     syncRange(true, Boolean(measurer))
   }
@@ -830,6 +829,7 @@ export function scaledContainerDriver(
     scrollToIndex,
     measure() {
       if (destroyed) return
+      followScroller()
       measureGeometry()
       syncRange(true, true)
     },

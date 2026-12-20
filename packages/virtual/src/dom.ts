@@ -46,6 +46,14 @@ export function resolveScroller(
         getComputedStyle(root!).overflow === "visible" &&
         !isContained(root!) &&
         !isContained(node as Element)
+      ) &&
+      // Without a height, an `overflow: auto` box grows with its rows and never
+      // scrolls, so every row would render. Taller than two viewports and
+      // still not overflowing, it doesn't count (#341). A hidden frame (no
+      // viewport height) keeps it.
+      !(
+        (node as Element).clientHeight >= (node as Element).scrollHeight &&
+        (node as Element).clientHeight > (2 * globalThis.innerHeight || Infinity)
       )
     ) {
       return node as HTMLElement
@@ -153,7 +161,7 @@ export function syncSpacer(
     spacer.setAttribute("data-naos-virtual-spacer", "")
   }
 
-  const px = size > 0 ? `${size}px` : "0px"
+  const px = `${size > 0 ? size : 0}px`
   if (spacer.tagName === "TR") {
     const cell = spacer.firstElementChild as HTMLElement | null
     if (cell) cell.style.height = px
