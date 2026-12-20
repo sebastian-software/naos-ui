@@ -1,6 +1,6 @@
 // Static server that mimics GitHub Pages for browser tests: it serves built
-// apps under their Pages mount paths, maps directories to index.html, and
-// answers every unknown path with status 404 and the site 404.html, including
+// apps under their Pages mount paths, maps directories to index.html and /foo
+// to foo.html, and answers every unknown path with status 404 and the site 404.html, including
 // the SPA fallback from pages-spa-fallback.mjs. Unlike `vite preview`, it has
 // no SPA fallback of its own, so deep links only work if the Pages fix does.
 //
@@ -67,6 +67,14 @@ function resolveFile(dirs, pathname) {
       }
     } catch {
       // Missing file.
+    }
+    // Pages also serves foo.html at /foo.
+    if (!pathname.endsWith("/")) {
+      try {
+        if (statSync(`${target}.html`).isFile()) return `${target}.html`
+      } catch {
+        // No such page either.
+      }
     }
     return null
   }

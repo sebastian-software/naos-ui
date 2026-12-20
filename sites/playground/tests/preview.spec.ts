@@ -237,8 +237,8 @@ test("compiles deeply nested input without crashing the renderer", async ({ page
   // ~750 levels overflowed the old 1 MiB wasm shadow stack, which crashed
   // the renderer on x64 Chromium instead of trapping. 900 stays just under
   // naos-core's 1000-level nesting limit. Deeper input is covered by the
-  // compiler unit tests (diagnostic, trap, fresh instance): in the browser,
-  // CodeMirror's own parser can run out of stack on it first.
+  // compiler unit tests (diagnostic, trap, fresh instance) and, for the
+  // editor's own parser, by tests/editor-stack.spec.ts.
   const depth = 900
   await page
     .locator(".cm-content")
