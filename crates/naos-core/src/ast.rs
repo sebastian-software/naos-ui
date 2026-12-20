@@ -452,11 +452,14 @@ fn module_statement_source(
         component_name,
         class_name,
         core_locals,
-        scope_names: Vec::new(),
+        scopes: Vec::new(),
         scope_stack: Vec::new(),
         next_scope: 0,
         collecting: true,
         var_binding: false,
+        saved_var_binding: Vec::new(),
+        in_params: Vec::new(),
+        class_expression_name: None,
         error: None,
     };
     // The first pass records what each nested scope binds, so hoisted
@@ -511,17 +514,32 @@ struct ModuleCodeChecker<'name> {
     class_name: String,
     /// `(imported, local)` value imports from `@naos-ui/core`.
     core_locals: &'name [(String, String)],
-    /// Per nested scope, in visiting order: whether it is a function scope,
-    /// and the names it binds.
-    scope_names: Vec<(bool, Vec<String>)>,
-    /// Indices into `scope_names` of the enclosing scopes.
+    /// Nested scopes in visiting order, filled by the first pass.
+    scopes: Vec<CheckerScope>,
+    /// Indices into `scopes` of the enclosing scopes.
     scope_stack: Vec<usize>,
     next_scope: usize,
     collecting: bool,
     /// Whether the binding being visited is a `var`, which belongs to the
-    /// nearest function scope.
+    /// nearest function scope. Each nested scope starts without it.
     var_binding: bool,
+    /// `var_binding` of each enclosing scope, restored when it is left.
+    saved_var_binding: Vec<bool>,
+    /// Function scopes whose parameters are being visited. Parameter
+    /// defaults don't see the body's declarations.
+    in_params: Vec<usize>,
+    /// The name of a class expression, which only its own scope binds.
+    class_expression_name: Option<String>,
     error: Option<CompilerError>,
+}
+
+#[derive(Default)]
+struct CheckerScope {
+    is_function: bool,
+    /// Names the parameter list binds (function scopes only).
+    params: Vec<String>,
+    /// Every name the scope binds, parameters included.
+    names: Vec<String>,
 }
 
 impl ModuleCodeChecker<'_> {
@@ -540,7 +558,12 @@ impl ModuleCodeChecker<'_> {
         if self.collecting
             && let Some(scope) = scope
         {
-            self.scope_names[scope].1.push(name.to_owned());
+            let in_params = self.in_params.last() == Some(&scope);
+            let entry = &mut self.scopes[scope];
+            if in_params {
+                entry.params.push(name.to_owned());
+            }
+            entry.names.push(name.to_owned());
         }
     }
 
@@ -553,13 +576,19 @@ impl ModuleCodeChecker<'_> {
             .iter()
             .rev()
             .copied()
-            .find(|scope| self.scope_names[*scope].0)
+            .find(|scope| self.scopes[*scope].is_function)
     }
 
     fn is_shadowed(&self, name: &str) -> bool {
-        self.scope_stack
-            .iter()
-            .any(|scope| self.scope_names[*scope].1.iter().any(|bound| bound == name))
+        self.scope_stack.iter().any(|scope| {
+            let entry = &self.scopes[*scope];
+            let names = if self.in_params.contains(scope) {
+                &entry.params
+            } else {
+                &entry.names
+            };
+            names.iter().any(|bound| bound == name)
+        })
     }
 }
 
@@ -572,50 +601,102 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
         let scope = self.next_scope;
         self.next_scope += 1;
         if self.collecting {
-            let is_function = flags.intersects(
-                oxc_syntax::scope::ScopeFlags::Function
-                    | oxc_syntax::scope::ScopeFlags::Arrow
-                    | oxc_syntax::scope::ScopeFlags::ClassStaticBlock,
-            );
-            self.scope_names.push((is_function, Vec::new()));
+            self.scopes.push(CheckerScope {
+                is_function: flags.intersects(
+                    oxc_syntax::scope::ScopeFlags::Function
+                        | oxc_syntax::scope::ScopeFlags::Arrow
+                        | oxc_syntax::scope::ScopeFlags::ClassStaticBlock,
+                ),
+                ..CheckerScope::default()
+            });
         }
         self.scope_stack.push(scope);
+        self.saved_var_binding.push(self.var_binding);
+        self.var_binding = false;
+        if let Some(name) = self.class_expression_name.take() {
+            self.bind(&name, Some(scope));
+        }
     }
 
     fn leave_scope(&mut self) {
         self.scope_stack.pop();
+        self.var_binding = self.saved_var_binding.pop().unwrap_or(false);
     }
 
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+        let name = identifier.name.as_str();
+        // Bound when the class scope opens, see `visit_class()`.
+        if self.class_expression_name.as_deref() == Some(name) {
+            return;
+        }
         let scope = if self.var_binding {
             self.function_scope()
         } else {
             self.current_scope()
         };
-        self.bind(identifier.name.as_str(), scope);
+        // A `var` outside any function is a module binding, which would
+        // redeclare the generated class.
+        if self.var_binding && scope.is_none() && name == self.class_name {
+            self.reject(
+                format!(
+                    "`{}` is the name of the generated element class, so module code can't declare it.",
+                    self.class_name
+                ),
+                identifier.span,
+            );
+        }
+        self.bind(name, scope);
     }
 
     fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        let saved = self.var_binding;
         for declarator in &declaration.declarations {
             self.var_binding = declaration.kind == VariableDeclarationKind::Var;
             self.visit_binding_pattern(&declarator.id);
-            self.var_binding = false;
+            self.var_binding = saved;
             if let Some(init) = &declarator.init {
                 self.visit_expression(init);
             }
         }
     }
 
+    fn visit_formal_parameters(&mut self, params: &oxc_ast::ast::FormalParameters<'a>) {
+        let scope = self.current_scope();
+        if let Some(scope) = scope {
+            self.in_params.push(scope);
+        }
+        walk::walk_formal_parameters(self, params);
+        if scope.is_some() {
+            self.in_params.pop();
+        }
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
-        // A declaration's name belongs to the enclosing scope; the walk
-        // binds it in the function's own scope too, which is harmless.
+        // A declaration's name belongs to the enclosing scope, which in a
+        // module (strict code) is the enclosing block. The walk binds it in
+        // the function's own scope too, which is harmless.
         if function.is_declaration()
             && let Some(identifier) = &function.id
         {
-            let scope = self.function_scope();
+            let scope = self.current_scope();
             self.bind(identifier.name.as_str(), scope);
         }
         walk::walk_function(self, function, flags);
+    }
+
+    fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
+        // The walk visits the name before entering the class scope. A
+        // declaration's name belongs to the enclosing scope, an expression's
+        // only to the class's own scope.
+        if let Some(identifier) = &class.id {
+            if class.is_declaration() {
+                let scope = self.current_scope();
+                self.bind(identifier.name.as_str(), scope);
+            } else {
+                self.class_expression_name = Some(identifier.name.as_str().to_owned());
+            }
+        }
+        walk::walk_class(self, class);
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {

@@ -908,6 +908,31 @@ fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
             "state",
         ),
         (
+            "import { state } from \"@naos-ui/core\";\nfunction f() { const Box = class state {}; return [Box, state]; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(flag: boolean) { if (flag) { function state() {} void state; } return state; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(o: { a?: unknown }) { var { a = (() => { try {} catch (state) {} return state; })() } = o; return a; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "import { state } from \"@naos-ui/core\";\nfunction f(x = state) { const state = 1; return x; }\nexport function Card() { return <p>x</p>; }",
+            "`state` from @naos-ui/core",
+            "state",
+        ),
+        (
+            "if (true) { var CardElement = 1; }\nexport function Card() { return <p>x</p>; }",
+            "`CardElement` is the name of the generated element class",
+            "CardElement",
+        ),
+        (
             "import * as core from \"@naos-ui/core\";\nconst shared = core.state(0);\nexport function Card() { return <p>x</p>; }",
             "`core` from @naos-ui/core only works inside the component function",
             "core",
@@ -989,11 +1014,18 @@ fn module_code_may_use_types_shadowed_names_and_clx() {
           function hoisted() { return state; var state = "late"; }
         }
         class Helper implements Card { title = "hi"; }
+        const Box = class Card { static make() { return new Card(); } };
+        function late(o: { a?: number; state?: number }) {
+          if (o) {
+            var { a = (() => { const x = 1; return x; })(), state } = o;
+          }
+          return [a, state, Box.make()];
+        }
         export { type Card as CardShape, label };
 
         export function Card({ label = BASE }: Props = {}) {
           const open = state(false);
-          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}{label(true)}{new Helper().title}</p>;
+          return <p class={cx(BASE, label)}>{format({ title: trim(label) })}{identity(1)}{describe(String(open()))}{label(true)}{new Helper().title}{String(late({}))}</p>;
         }
     "#;
     let code = transform_ok(source, "card.wc.tsx");
