@@ -600,8 +600,11 @@ export function setChildAttr(
     }
     return
   }
-  // A cleared rich value must not be adopted by a later upgrade.
-  if (kernel === undefined && value == null) deleteOwnDataProperty(element, prop)
+  // A later upgrade must not adopt an earlier rich value over this write.
+  // Upgraded elements keep their own fields.
+  if (kernel === undefined && Object.hasOwn(element, prop) && isPendingCustomElement(element)) {
+    deleteOwnDataProperty(element, prop)
+  }
   const next = value == null || (removeFalse && value === false) ? null : String(value)
   const restoresDefault = value == null
   if (kernel === undefined) {

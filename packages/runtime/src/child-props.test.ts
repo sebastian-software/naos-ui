@@ -684,6 +684,16 @@ describe("child component props", () => {
     expect(card.element.getAttribute("constructor")).toBe("c")
   })
 
+  it("keeps own fields of an upgraded element without a Naos kernel", () => {
+    const plain = new FakeElement() as FakeElement & { label?: string }
+    plain.label = "field"
+    const host = parent(() => setChildAttr(plain as unknown as Element, "label", null))
+
+    flushSync(host)
+
+    expect(plain.label).toBe("field")
+  })
+
   it("assigns plain properties on elements without a Naos kernel", () => {
     const plain = new FakeElement() as FakeElement & { value?: string }
     const host = parent(() => setChildProp(plain as unknown as Element, "value", "next"))
