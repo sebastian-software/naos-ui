@@ -81,12 +81,9 @@ runtime dispatch in the generated mount code:
 Static string attributes (`action="/api/save"`) compile to a plain attribute
 exactly as before. The braced value is read once at mount; actions are
 module-level constants by design (component setup constants do not survive
-compilation). Declare them in a separate `.ts` module and import them into the
-`.wc.tsx` file, as `examples/counter/src/note-actions.ts` does. The compiler
-currently drops other top-level declarations of a `.wc.tsx` file without a
-diagnostic ([#221](https://github.com/sebastian-software/naos-ui/issues/221)),
-so an action declared above the component would be undefined at mount. The
-generated element installs the enhancement on connection, removes it on
+compilation). Declare them at module scope, above the component in the
+`.wc.tsx` file, or in a separate `.ts` module that it imports, as
+`examples/counter/src/note-actions.ts` does. The generated element installs the enhancement on connection, removes it on
 disconnect and restores it on reconnect.
 
 ### Before the element upgrades

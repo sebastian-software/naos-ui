@@ -464,6 +464,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_runtime_imports(&mut code)?;
         self.emit_style_imports(&mut code)?;
         self.emit_component_imports(&mut code)?;
+        self.emit_module_statements(&mut code)?;
         self.emit_component_style_sheet(&mut code)?;
         self.emit_template_factory(&mut code)?;
         self.emit_kernel_spec(&mut code)?;
@@ -500,6 +501,26 @@ impl<'a> CodeGenerator<'a> {
         }
         self.emit_exports(&mut code)?;
         Ok(code)
+    }
+
+    /// Module code outside the component, in source order, before the
+    /// component spec so prop defaults can read module constants (#221).
+    fn emit_module_statements(&self, code: &mut String) -> CompilerResult<()> {
+        if self.module.module_statements.is_empty() {
+            return Ok(());
+        }
+        for statement in &self.module.module_statements {
+            // A statement that ended by ASI before other source must not run
+            // into the next kept statement, for example `const a = 1` and `(f)()`.
+            let terminator = if statement.source.ends_with(';') {
+                ""
+            } else {
+                ";"
+            };
+            writeln!(code, "{}{terminator}", statement.source).map_err(format_error)?;
+        }
+        writeln!(code).map_err(format_error)?;
+        Ok(())
     }
 
     fn emit_component_imports(&self, code: &mut String) -> CompilerResult<()> {
@@ -4593,6 +4614,8 @@ impl<'a> CodeGenerator<'a> {
                 // value cannot tell when the explicit attribute needs restoring.
                 let reapplied = attribute_name == "disabled"
                     || attribute_name == "value"
+                    || (!is_component_element
+                        && live_checkedness_property(&element.tag_name, &attribute_name))
                     || element
                         .attributes
                         .iter()
@@ -4615,6 +4638,7 @@ impl<'a> CodeGenerator<'a> {
                         dynamic_attribute_update(
                             &target,
                             &variable,
+                            &element.tag_name,
                             &attribute_name,
                             expression,
                             namespace,
@@ -4952,6 +4976,7 @@ impl<'a> CodeGenerator<'a> {
                         dynamic_attribute_update(
                             field_reference,
                             field_name,
+                            element_tag,
                             &attribute_name,
                             expression,
                             namespace,
@@ -7634,14 +7659,28 @@ fn set_attr_call(
     }
 }
 
+/// Whether `name` on a native `tag_name` is a checkedness attribute: the
+/// attribute only sets the default, so once the user toggles the control only
+/// the property controls what it shows (#222).
+fn live_checkedness_property(tag_name: &str, name: &str) -> bool {
+    (name == "checked" && tag_name.eq_ignore_ascii_case("input"))
+        || (name == "selected" && tag_name.eq_ignore_ascii_case("option"))
+}
+
 fn dynamic_attribute_update(
     target: &str,
     target_key: &str,
+    tag_name: &str,
     name: &str,
     expression: &str,
     namespace: Option<&str>,
 ) -> String {
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
+    if live_checkedness_property(tag_name, name) {
+        return format!(
+            "const {value_variable} = {expression}; __naosSetAttr({target}, \"{name}\", {value_variable}); {target}.{name} = Boolean({value_variable});"
+        );
+    }
     if name == "disabled" {
         return format!(
             "const {value_variable} = {expression}; __naosSetAttr({target}, \"disabled\", Boolean({value_variable})); {target}.disabled = Boolean({value_variable});"
@@ -8368,29 +8407,10 @@ fn contains_jsx_tag_start(expression: &str) -> bool {
 /// JSX text is always literal. OXC already splits `{expression}` children into
 /// [`TemplateChild::Expression`], so any brace left here was written as an
 /// entity (`&#123;`, `&lbrace;`) and must stay text.
+/// JSX text as it renders. Lowering already applied the JSX whitespace
+/// rules (#223), so the text is used as written.
 fn jsx_text_literal(text: &str) -> Option<String> {
-    let normalized = normalize_jsx_text(text);
-    (!normalized.is_empty()).then_some(normalized)
-}
-
-fn normalize_jsx_text(value: &str) -> String {
-    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return collapsed;
-    }
-    let prefix = value
-        .chars()
-        .next()
-        .filter(|ch| ch.is_whitespace())
-        .map(|_| " ")
-        .unwrap_or("");
-    let suffix = value
-        .chars()
-        .last()
-        .filter(|ch| ch.is_whitespace())
-        .map(|_| " ")
-        .unwrap_or("");
-    format!("{prefix}{collapsed}{suffix}")
+    (!text.is_empty()).then(|| text.to_owned())
 }
 
 /// Returns the body of an authored callback arrow for dependency analysis:

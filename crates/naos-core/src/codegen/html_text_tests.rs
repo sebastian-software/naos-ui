@@ -340,7 +340,7 @@ fn template_backend_should_merge_adjacent_static_text_in_hole_paths() {
 }
 
 #[test]
-fn dsd_empty_static_show_fallback_should_not_consume_a_text_marker() {
+fn dsd_static_show_fallback_text_should_keep_text_markers_aligned() {
     let source = r#"
         import { Show } from "@naos-ui/core";
 
@@ -355,18 +355,23 @@ fn dsd_empty_static_show_fallback_should_not_consume_a_text_marker() {
           );
         }
     "#;
+    // A string attribute keeps its whitespace like any JSX attribute, so the
+    // fallback is a static " " text node (text1) on both sides (#223).
     let html = render(source, None).template_html;
     assert!(
-        html.contains(r#"data-naos-text="text1">Hi</span></p>"#),
+        html.contains(r#"data-naos-node="node1Fallback" hidden> </span>"#),
         "{html}"
     );
-    assert!(!html.contains("text2"), "{html}");
-    let code = transform(source);
     assert!(
-        code.contains(r#"this.#text1 = __naosHydrationText(markers, "text1");"#),
+        html.contains(r#"data-naos-text="text2">Hi</span></p>"#),
+        "{html}"
+    );
+    let code = transform(source);
+    assert!(code.contains(r#"document.createTextNode(" ")"#), "{code}");
+    assert!(
+        code.contains(r#"this.#text2 = __naosHydrationText(markers, "text2");"#),
         "{code}"
     );
-    assert!(!code.contains("text2"), "{code}");
 }
 
 #[test]
@@ -928,4 +933,91 @@ fn bound_raw_text_should_not_close_an_element_the_parser_reads_differently() {
             "{markup}: {html}"
         );
     }
+}
+
+#[test]
+fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
+    // #223: whitespace-only text with a line break is removed, lines are
+    // trimmed and joined with one space, and same-line spaces next to tags
+    // and expressions are kept, as in Babel and React.
+    let source = "
+        import { state } from \"@naos-ui/core\";
+
+        export function Doc() {
+          const count = state(3);
+          const noun = state(\"items\");
+          return (
+            <div>
+              <p>
+                <strong>{count()}</strong> {noun()} left
+              </p>
+              <button>
+                Create 1,000 rows
+              </button>
+              <span>  a  b  </span>
+              <em>
+                first line
+                \tsecond line
+              </em>
+              <i>&nbsp;x&#32;</i>
+            </div>
+          );
+        }
+    ";
+    let code = transform(source);
+    for text in [
+        r#"document.createTextNode(" ")"#,
+        r#"document.createTextNode(" left")"#,
+        r#"document.createTextNode("Create 1,000 rows")"#,
+        r#"document.createTextNode("  a  b  ")"#,
+        r#"document.createTextNode("first line second line")"#,
+        "document.createTextNode(\"\u{a0}x \")",
+    ] {
+        assert!(code.contains(text), "missing {text}:\n{code}");
+    }
+    assert!(
+        !code.contains(r#"document.createTextNode(" left ")"#),
+        "{code}"
+    );
+
+    let html = render(source, None).template_html;
+    assert!(
+        html.contains(
+            r#"<strong><span style="display: contents" data-naos-text="text0">3</span></strong> <span style="display: contents" data-naos-text="text2">items</span> left</p>"#
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains("<button>Create 1,000 rows</button>"),
+        "{html}"
+    );
+    assert!(html.contains("<span>  a  b  </span>"), "{html}");
+    assert!(html.contains("<em>first line second line</em>"), "{html}");
+    assert!(html.contains("<i>\u{a0}x </i>"), "{html}");
+    // The space before `{noun()}` is a text node on both sides, so the
+    // prerendered marker matches the client's hydration lookup.
+    assert!(
+        code.contains(r#"this.#text2 = __naosHydrationText(markers, "text2");"#),
+        "{code}"
+    );
+}
+
+#[test]
+fn whitespace_between_elements_on_one_line_should_be_kept() {
+    let source = r#"
+        export function Doc() {
+          return <div><b>a</b> <em>b</em>{" "}<code>c</code></div>;
+        }
+    "#;
+    let html = render(source, None).template_html;
+    assert!(html.contains("<b>a</b> <em>b</em>"), "{html}");
+    let code = transform_component_module_with_dom_backend(
+        source,
+        "doc.wc.tsx",
+        &package(),
+        DomBackend::Template,
+    )
+    .map(|result| result.code)
+    .unwrap_or_else(|error| panic!("transform failed: {error}"));
+    assert!(code.contains("<b>a</b> <em>b</em>"), "{code}");
 }

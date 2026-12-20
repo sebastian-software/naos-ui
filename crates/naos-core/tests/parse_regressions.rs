@@ -800,3 +800,132 @@ fn a_non_destructured_props_parameter_with_a_default_reports_the_destructuring_e
         Some("props: { label?: string } = { label: \"Hello\" }")
     );
 }
+
+// --- #221: module-scope declarations ---------------------------------------
+
+#[test]
+fn module_scope_declarations_should_be_kept_as_module_code() {
+    let source = r#"
+        import { state } from "@naos-ui/core";
+        import type { Item } from "./types";
+
+        type Label = string;
+        interface Options { step: number }
+        declare const injected: number;
+        declare function external(): void;
+
+        let nextId = 1
+        const START: number = 2
+        function label(n: number): Label {
+          return `Item ${n}`;
+        }
+        export function format(value: number) {
+          return label(value);
+        }
+        export const options = { styles: [] };
+        (globalThis as { __loaded?: boolean }).__loaded = true
+
+        export function ModuleHelper({ size = START }: { size?: number } = {}) {
+          const items = state<number[]>([]);
+          return (
+            <button onClick={() => items.set([...items(), nextId++])}>
+              {label(items().length + size)}
+            </button>
+          );
+        }
+
+        export default ModuleHelper;
+    "#;
+    let code = transform_ok(source, "module-helper.wc.tsx");
+
+    let kept = [
+        "let nextId = 1;",
+        "const START",
+        "function label(n",
+        "export function format(value",
+        ".__loaded = true;",
+    ];
+    for snippet in kept {
+        assert!(code.contains(snippet), "missing {snippet:?}:\n{code}");
+    }
+    // Module code runs before the spec, whose prop defaults may read it.
+    let spec = code
+        .find("const __naosComponentSpec")
+        .expect("component spec");
+    assert!(code.find("const START").expect("START") < spec, "{code}");
+    for dropped in [
+        "type Label",
+        "interface Options",
+        "injected",
+        "function external",
+        "export const options",
+        "export default ModuleHelper;",
+    ] {
+        assert!(!code.contains(dropped), "unexpected {dropped:?}:\n{code}");
+    }
+    assert!(
+        code.contains("export default ModuleHelperElement;"),
+        "{code}"
+    );
+}
+
+#[test]
+fn module_code_that_cannot_survive_compilation_should_fail_with_a_span() {
+    let cases = [
+        (
+            "const icon = <svg />;\nexport function Card() { return <p>{String(icon)}</p>; }",
+            "JSX outside the component's returned template",
+            "<svg />",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\n(Card as { tag?: string }).tag = \"card\";",
+            "Module code can't use `Card`",
+            "Card",
+        ),
+        (
+            "const CardElement = 1;\nexport function Card() { return <p>{CardElement}</p>; }",
+            "`CardElement` is the name of the generated element class",
+            "CardElement",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\nexport default { tag: \"card\" };",
+            "The default export of a .wc.tsx module is the compiled `Card` element",
+            "export default { tag: \"card\" };",
+        ),
+        (
+            "export function Card() { return <p>x</p>; }\nexport default function helper() {}",
+            "The default export of a .wc.tsx module is the compiled `Card` element",
+            "export default function helper() {}",
+        ),
+        (
+            "export const options = { styles: [] }, extra = 1;\nexport function Card() { return <p>x</p>; }",
+            "Declare component `options` in its own `export const` statement.",
+            "extra = 1",
+        ),
+    ];
+    for (source, message, spanned) in cases {
+        let (code, actual_message, actual_span) = transform_err(source, "card.wc.tsx");
+        assert!(code.starts_with("NAOS_UNSUPPORTED"), "{source}: {code}");
+        assert!(
+            actual_message.contains(message),
+            "{source}: {actual_message}"
+        );
+        assert_eq!(actual_span.as_deref(), Some(spanned), "{source}");
+    }
+}
+
+#[test]
+fn module_code_statements_should_not_run_into_each_other() {
+    // `const a = 1` ended by ASI before the component; kept back to back it
+    // would otherwise parse as `1(console.log)(a)`.
+    let source = "const a = 1\nexport function Card() { return <p>{a}</p>; }\n(console.log)(a)\n";
+    let code = transform_ok(source, "card.wc.tsx");
+    assert!(code.contains("const a = 1;\n(console.log)(a);"), "{code}");
+}
+
+#[test]
+fn a_missing_component_should_win_over_module_code_diagnostics() {
+    let source = "const Card = () => <p>x</p>;\nexport default Card;";
+    let (code, _, _) = transform_err(source, "card.wc.tsx");
+    assert_eq!(code, "NAOS_COMPONENT_NOT_FOUND");
+}

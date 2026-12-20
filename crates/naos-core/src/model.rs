@@ -28,6 +28,9 @@ pub struct ComponentModule {
     pub component_imports: Vec<ComponentImport>,
     /// Runtime imports preserved for helper functions used in generated code.
     pub runtime_imports: Vec<RuntimeImport>,
+    /// Module-scope statements outside the component, such as helpers and
+    /// shared constants, preserved as module code.
+    pub module_statements: Vec<ModuleStatement>,
     /// Inline CSS imports referenced by component styles.
     pub style_imports: Vec<StyleImport>,
     /// Public props declared through function parameters.
@@ -247,6 +250,13 @@ pub struct ComponentImport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuntimeImport {
     /// Raw import declaration source.
+    pub source: String,
+}
+
+/// Module-scope statement preserved verbatim in generated output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleStatement {
+    /// Raw statement source.
     pub source: String,
 }
 

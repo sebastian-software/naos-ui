@@ -27,12 +27,13 @@ export function Counter({ label = "Label" }: CounterProps = {}) {
 Current analysis expects:
 
 * One exported PascalCase function declaration.
-* Module-scope helpers, constants, resources, and actions in a separate `.ts`
-  module that the `.wc.tsx` file imports. Apart from imports, type
-  declarations, and `export const options`, the compiler drops other top-level
-  declarations of a `.wc.tsx` file without a diagnostic (tracked in
-  [#221](https://github.com/sebastian-software/naos-ui/issues/221)), so a
-  helper declared there is undefined at runtime.
+* Module-scope helpers, constants, resources, and actions either in the
+  `.wc.tsx` file outside the component function or in a separate `.ts` module
+  that it imports. Module code in the `.wc.tsx` file stays module code in the
+  output: it runs once when the module loads, before the generated element
+  class, and is shared by every instance, like in any ES module. Type-only
+  declarations are erased, and `export const options` is consumed by the
+  compiler.
 * A deterministic inferred Custom Element tag name.
 * Destructured function props when props are needed.
 * A single JSX return that declares the component view.
@@ -106,6 +107,16 @@ The owned template IR supports:
 * Braced attribute expressions.
 * Event attributes such as `onClick`.
 * Text interpolation with `{expression}` chunks.
+* JSX text follows the standard JSX whitespace rules (as in Babel, TypeScript,
+  and React), on the client and in the DSD prerender: whitespace-only text that
+  contains a line break is removed, the remaining lines of a text are trimmed
+  and joined with one space, and spaces on the same line as a neighboring tag
+  or expression are kept, so `<b>{n}</b> {unit} left` renders `3 items left`.
+  Use `{" "}` or `&nbsp;` for whitespace that touches a line break.
+* Bound `checked` on a native `<input>` and `selected` on an `<option>` write
+  the live property (`el.checked = Boolean(value)`) along with the attribute,
+  like bound `value`, so the binding keeps controlling the control after user
+  input.
 * Explicit `<Show when={...} fallback={...}>...</Show>` control flow.
 * Explicit `<Switch>` / `<Match when={...}>` multi-way control flow with one
   optional trailing default `<Match>`. `<Match>` conditions are checked in
@@ -389,9 +400,13 @@ Currently unsupported:
 * Runtime virtual DOM reconciliation.
 * Imported CSS object access such as `styles.button`.
 * Rest props in function component parameter destructuring.
-* Module-scope declarations other than imports, types, and
-  `export const options` in a `.wc.tsx` file. They are currently dropped
-  without a diagnostic; move them into an imported `.ts` module.
+* Module code in a `.wc.tsx` file that can't survive compilation fails with
+  `NAOS_UNSUPPORTED_SYNTAX` and a span: JSX outside the component's returned
+  template, references to the component function (it becomes the generated
+  `<Name>Element` class), a declaration named like that class, a default export
+  other than the component, and other bindings in the `export const options`
+  statement. TypeScript that doesn't erase, such as `enum`, is rejected as in
+  component code.
 * Non-`const` authoring declarations.
 * Component-local factory-call declarations outside supported authoring helpers;
   wrap per-instance values in `state()` so generated callbacks can access them.

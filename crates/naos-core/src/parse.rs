@@ -7,8 +7,8 @@ use crate::error::{
     DIAGNOSTIC_HINT_PROP_TYPES, unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
-    ComponentImport, ComponentModule, ComponentOptions, DiagnosticSpan, PackageContext, PropAccess,
-    PropDefinition, PropKind, RuntimeImport, StyleImport,
+    ComponentImport, ComponentModule, ComponentOptions, DiagnosticSpan, ModuleStatement,
+    PackageContext, PropAccess, PropDefinition, PropKind, RuntimeImport, StyleImport,
 };
 use crate::naming::{custom_element_tag_for_component, kebab_case_identifier};
 use crate::props::{AstFunctionProp, PropAnnotation};
@@ -28,6 +28,7 @@ pub fn analyze_component_module(
 
     let component_imports = ast_facts.component_imports.clone();
     let runtime_imports = ast_facts.runtime_imports.clone();
+    let module_statements = ast_facts.module_statements.clone();
     let style_imports = ast_facts.style_imports.clone();
     let component_options = ast_facts.component_options.clone();
     let clx_local = ast_facts.clx_local.clone();
@@ -36,6 +37,7 @@ pub fn analyze_component_module(
             function_component,
             component_imports,
             runtime_imports,
+            module_statements,
             style_imports,
             component_options,
             clx_local,
@@ -60,6 +62,7 @@ fn analyze_function_component(
     function_component: FunctionComponent,
     component_imports: Vec<ComponentImport>,
     runtime_imports: Vec<RuntimeImport>,
+    module_statements: Vec<ModuleStatement>,
     style_imports: Vec<StyleImport>,
     component_options: ComponentOptions,
     clx_local: Option<String>,
@@ -109,6 +112,7 @@ fn analyze_function_component(
         options: component_options,
         component_imports,
         runtime_imports,
+        module_statements,
         style_imports,
         props,
         states: function_component.semantics.states,
