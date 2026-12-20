@@ -170,9 +170,12 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   `scroller: "self"` requires `<For>` to be the sole child of its container;
   authors always own scroller layout and `overflow` in CSS.
   `"parent"` uses the nearest `overflow-y: auto | scroll | overlay` ancestor and
-  falls back to document scrolling when there is none. That ancestor needs a
-  constrained height (`height`, `max-height`, or a sized flex/grid track):
-  without one it grows with its rows and every row renders.
+  falls back to document scrolling when there is none. Give that ancestor a
+  constrained height (`height`, `max-height`, or a sized flex/grid track).
+  Without one it grows with its rows and never scrolls. Once it's taller than
+  two viewports without overflowing, the list switches to the next scroller up
+  (usually the document). Until then every row renders. A scroller taller
+  than two viewports whose rows still fit counts as unsized too.
 * `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
 * `scaled` (`true` or `{ maxSize }`) opts into coordinate-scaled scrolling for
   lists taller than browser element-height limits. It cannot be combined with

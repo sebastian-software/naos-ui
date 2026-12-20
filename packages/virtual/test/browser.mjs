@@ -1188,6 +1188,30 @@ try {
           window.scrollTo(0, 0)
         }
 
+        // #341: an `overflow-y: auto` wrapper without a height grows with the
+        // list and never scrolls; the list follows the document instead.
+        {
+          const wrapper = document.createElement("div")
+          wrapper.style.overflowY = "auto"
+          const feed = document.createElement(docTag)
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          wrapper.append(feed)
+          document.body.append(wrapper)
+          await settle()
+          const ul = feed.shadowRoot.querySelector("ul")
+          result.unsizedMounted = mountedRows(ul).length
+          window.scrollTo(0, 1000 * 36)
+          await settle()
+          result.unsizedScrolledMounted = mountedRows(ul).length
+          result.unsizedTopRow =
+            mountedRows(ul).find((row) => {
+              const rect = row.getBoundingClientRect()
+              return rect.top <= 0 && rect.bottom > 0
+            })?.dataset.id ?? null
+          wrapper.remove()
+          window.scrollTo(0, 0)
+        }
+
         // #382: `scroller: "parent"` in a document-scrolled page with content growing above.
         {
           const header = document.createElement("div")
@@ -1411,6 +1435,15 @@ try {
       "#386: a new items array moves the persisted row to its new index",
     )
     assert.equal(gaps.unpersistedGone, true, "#386: unpersist() releases the row")
+    assert.ok(
+      gaps.unsizedMounted < 100,
+      `#341: an unsized overflow: auto wrapper mounted ${gaps.unsizedMounted} rows`,
+    )
+    assert.ok(
+      gaps.unsizedScrolledMounted < 100,
+      `#341: scrolling the page mounted ${gaps.unsizedScrolledMounted} rows`,
+    )
+    assert.equal(gaps.unsizedTopRow, "1000", "#341: the unsized wrapper's list follows the page")
     assert.equal(gaps.docGrowRowTop, 0, "#382: document-scrolled list follows a grown header")
     assert.equal(gaps.docGrowFilled, true, "#382: document-scrolled list fills the viewport")
     assert.deepEqual(

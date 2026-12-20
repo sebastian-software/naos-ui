@@ -305,10 +305,7 @@ export function measuredLayout(
     }
 
     function finishDeferral(): void {
-      if (scrollEndTimer !== undefined) {
-        clearTimeout(scrollEndTimer)
-        scrollEndTimer = undefined
-      }
+      clearTimeout(scrollEndTimer)
       if (!deferringJump) return
       deferringJump = false
       // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
@@ -320,7 +317,7 @@ export function measuredLayout(
 
     function bumpScrollEndFallback(): void {
       if (!deferringJump) return
-      if (scrollEndTimer !== undefined) clearTimeout(scrollEndTimer)
+      clearTimeout(scrollEndTimer)
       scrollEndTimer = setTimeout(finishDeferral, SCROLL_END_FALLBACK_MS)
     }
 
@@ -479,10 +476,7 @@ export function measuredLayout(
         destroyed = true
         pendingJump = 0
         pendingAlign = null
-        if (scrollEndTimer !== undefined) {
-          clearTimeout(scrollEndTimer)
-          scrollEndTimer = undefined
-        }
+        clearTimeout(scrollEndTimer)
         target.removeEventListener("scrollend", finishDeferral)
         if (watchIosTouch) {
           target.removeEventListener("touchend", handleTouchEnd)

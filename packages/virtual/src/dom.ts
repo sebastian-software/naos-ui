@@ -37,7 +37,6 @@ export function resolveScroller(
   while (node && node !== root) {
     if (
       node.nodeType === 1 &&
-      typeof getComputedStyle === "function" &&
       SCROLLABLE_OVERFLOW.test(getComputedStyle(node as Element).overflowY) &&
       // `<body>` overflow propagates to the viewport unless the root sets its own
       // overflow on either axis or either element has containment; then
@@ -136,35 +135,22 @@ export function syncSpacer(
   existing: HTMLElement | undefined,
   size: number,
 ): HTMLElement {
-  const tag = container.tagName
   let spacer = existing
   if (!spacer) {
-    if (tag === "TBODY" || tag === "TABLE") {
-      const tr = document.createElement("tr")
+    const tag = container.tagName
+    const table = tag === "TBODY" || tag === "TABLE"
+    const item = tag === "UL" || tag === "OL"
+    spacer = document.createElement(table ? "tr" : item ? "li" : "div")
+    // Rows ignore padding and margin, and only list items have a list style.
+    spacer.style.cssText = "padding:0;margin:0;border:0;list-style:none;pointer-events:none"
+    if (table) {
       const td = document.createElement("td")
-      td.style.padding = "0"
-      td.style.border = "0"
-      tr.style.border = "0"
-      tr.append(td)
-      spacer = tr
-    } else if (tag === "UL" || tag === "OL") {
-      const li = document.createElement("li")
-      li.setAttribute("role", "presentation")
-      li.style.listStyle = "none"
-      li.style.padding = "0"
-      li.style.margin = "0"
-      li.style.border = "0"
-      spacer = li
-    } else {
-      const div = document.createElement("div")
-      div.style.padding = "0"
-      div.style.margin = "0"
-      div.style.border = "0"
-      spacer = div
+      td.style.cssText = "padding:0;border:0"
+      spacer.append(td)
     }
+    if (item) spacer.setAttribute("role", "presentation")
     spacer.setAttribute("aria-hidden", "true")
     spacer.setAttribute("data-naos-virtual-spacer", "")
-    spacer.style.pointerEvents = "none"
   }
 
   const px = size > 0 ? `${size}px` : "0px"

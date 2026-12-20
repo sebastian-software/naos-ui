@@ -505,6 +505,67 @@ describe("containerDriver & DOM helpers", () => {
     expect(win.listenerCount("resize")).toBe(0)
   })
 
+  it("follows the next scroller once an overflow: auto ancestor without a height grows with its rows (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      // `<div style="overflow-y: auto">` without a height, 100px down the page.
+      const wrapper = createFakeElement("div", { parentNode: html })
+      const list = createFakeElement("ul", { parentNode: wrapper })
+      for (const el of [html, wrapper, list]) {
+        Object.assign(el, { ownerDocument: doc, scrollHeight: 0 })
+      }
+      list.getBoundingClientRect = () => ({ top: 100 - html.scrollTop }) as DOMRect
+      wrapper.getBoundingClientRect = list.getBoundingClientRect
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === wrapper ? "auto" : "visible",
+      }))
+
+      const layout = fixedLayout(36)
+      const driver = containerDriver(list as unknown as HTMLElement, {
+        layout,
+        overscan: 5,
+        onRange() {},
+      })
+      expect(driver.scroller).toBe(wrapper)
+      driver.setLength(20_000)
+
+      // A sized scroller stays: one that overflows, and one that holds a short list.
+      Object.assign(wrapper, { clientHeight: 400, scrollHeight: 720_000 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+      Object.assign(wrapper, { clientHeight: 400, scrollHeight: 400 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(wrapper)
+
+      // Without a height, the wrapper grows to the whole list and never overflows.
+      Object.assign(wrapper, { clientHeight: 720_000, scrollHeight: 720_000 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(html)
+      expect(wrapper.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("scroll")).toBe(1)
+      expect(driver.end - driver.start).toBeLessThan(50)
+
+      html.scrollTop = 100 + 36_000
+      win.dispatch("scroll")
+      expect(driver.start).toBeGreaterThan(990)
+      expect(driver.start).toBeLessThanOrEqual(1000)
+      expect(driver.end - driver.start).toBeLessThan(50)
+      driver.scrollToIndex(5000, { align: "start" })
+      expect(html.scrollTop).toBe(100 + 5000 * 36)
+
+      driver.destroy()
+      expect(win.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("resize")).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
+  })
+
   it("applies direction-aware overscan, scrollToIndex alignment, and AbortSignal teardown", () => {
     const layout = fixedLayout(32)
     layout.setLength(10_000)
@@ -2133,6 +2194,58 @@ describe("December 2026 audit, P2 regressions", () => {
     for (let i = 0; i < 4; i += 1) await Promise.resolve()
     expect(html.scrollTop).toBe(10_000_800)
     driver.destroy()
+  })
+
+  it("follows the next scroller once a scaled list's unsized overflow: auto ancestor grows (#341)", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const win = createFakeElement("window")
+      const html = createFakeElement("html", { clientHeight: 600 })
+      const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+      const wrapper = createFakeElement("div", { parentNode: html })
+      const list = createFakeElement("ul", { parentNode: wrapper })
+      for (const el of [html, wrapper, list]) {
+        Object.assign(el, { ownerDocument: doc, scrollHeight: 0 })
+      }
+      list.getBoundingClientRect = () => ({ top: 100 - html.scrollTop }) as DOMRect
+      vi.stubGlobal("innerHeight", 600)
+      vi.stubGlobal("getComputedStyle", (el: unknown) => ({
+        overflowY: el === wrapper ? "auto" : "visible",
+      }))
+
+      const layout = fixedLayout(36)
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        maxScrollSize: 100_000,
+        onRange() {},
+      })
+      expect(driver.scroller).toBe(wrapper)
+      driver.setLength(20_000)
+      // The wrapper grows to the list's scaled DOM size.
+      Object.assign(wrapper, { clientHeight: 100_000, scrollHeight: 100_000 })
+      ro.deliver([{ target: wrapper }])
+      expect(driver.scroller).toBe(html)
+      expect(wrapper.listenerCount("scroll")).toBe(0)
+      expect(win.listenerCount("scroll")).toBe(1)
+
+      // Halfway down the list's DOM range, rendered rows cover the viewport top.
+      html.scrollTop = 100 + 50_000
+      win.dispatch("scroll")
+      expect(driver.end - driver.start).toBeLessThan(60)
+      const top = Array.from(
+        { length: driver.end - driver.start },
+        (_, i) => driver.start + i,
+      ).find((index) => {
+        const offset = domOffsetOf(driver, layout, index)!
+        return offset <= 50_000 && offset + 36 > 50_000
+      })
+      expect(top).toBeGreaterThan(9000)
+      driver.destroy()
+      expect(win.listenerCount("scroll")).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      ro.restore()
+    }
   })
 
   it("starts the scaled position at the list start when scaling begins above the list", () => {

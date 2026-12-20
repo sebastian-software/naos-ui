@@ -54,19 +54,27 @@ export function scaledContainerDriver(
       ? options.maxScrollSize
       : DEFAULT_MAX_SCROLL_SIZE
 
-  const scroller = horizontal
-    ? resolveHorizontalScroller(container, options.scroller ?? "parent")
-    : resolveScroller(container, options.scroller ?? "parent")
-  if (scroller.style) {
-    scroller.style.overflowAnchor = "none"
-  }
-  // The document's scrolling element scrolls the viewport: its scroll events
-  // reach the window, which also reports viewport resizes.
-  const doc = scroller.ownerDocument
-  const events: EventTarget = (scroller === doc?.scrollingElement && doc.defaultView) || scroller
+  let scroller!: HTMLElement
+  let events!: EventTarget
   // On the document, content after the list scrolls too: corrections clamp to
   // the DOM, while the "end" for `anchor: "end"` is the end of the list.
-  const isRoot = events !== scroller
+  let isRoot!: boolean
+  function bind(next: HTMLElement): void {
+    scroller = next
+    if (next.style) {
+      next.style.overflowAnchor = "none"
+    }
+    // The document's scrolling element scrolls the viewport: its scroll events
+    // reach the window, which also reports viewport resizes.
+    const doc = next.ownerDocument
+    events = (next === doc?.scrollingElement && doc.defaultView) || next
+    isRoot = events !== next
+  }
+  bind(
+    horizontal
+      ? resolveHorizontalScroller(container, options.scroller ?? "parent")
+      : resolveScroller(container, options.scroller ?? "parent"),
+  )
 
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
@@ -575,9 +583,7 @@ export function scaledContainerDriver(
     if (destroyed) return
     destroyed = true
     dropPendingScroll()
-    events.removeEventListener("scroll", handleScroll)
-    events.removeEventListener("scrollend", handleScrollEnd)
-    events.removeEventListener("resize", handleResize)
+    listen(false)
     resizeObserver?.disconnect()
     resizeObserver = undefined
     measurer?.destroy()
@@ -587,16 +593,40 @@ export function scaledContainerDriver(
   measureGeometry()
   syncRange(false)
 
+  function listen(add: boolean): void {
+    const method = add ? "addEventListener" : "removeEventListener"
+    events[method]("scroll", handleScroll, { passive: true })
+    events[method]("scrollend", handleScrollEnd, { passive: true })
+    events[method]("resize", handleResize, { passive: true })
+  }
+
   function handleResize(): void {
     if (destroyed) return
+    // An `overflow: auto` ancestor without a height grows with its rows and
+    // never scrolls, so every row would render. Once it holds more than two
+    // viewports without overflowing, follow the next scroller up (#341). A
+    // measurer keeps its `scrollend` listener on the old one; its fallback
+    // timer ends deferred corrections instead.
+    const height = scroller.clientHeight
+    if (
+      !horizontal &&
+      !isRoot &&
+      height >= scroller.scrollHeight &&
+      height > 2 * globalThis.innerHeight
+    ) {
+      listen(false)
+      bind(resolveScroller(scroller))
+      listen(true)
+      resizeObserver?.observe(scroller)
+      // Re-read the scaled position from the new scroller.
+      anchorDom = Number.NaN
+    }
     measureGeometry()
     syncRange(true, Boolean(measurer))
   }
 
   if (!destroyed) {
-    events.addEventListener("scroll", handleScroll, { passive: true })
-    events.addEventListener("scrollend", handleScrollEnd, { passive: true })
-    events.addEventListener("resize", handleResize, { passive: true })
+    listen(true)
     if (typeof ResizeObserver === "function") {
       resizeObserver = new ResizeObserver(handleResize)
       resizeObserver.observe(scroller)
@@ -768,7 +798,9 @@ export function scaledContainerDriver(
     get total() {
       return domTotal()
     },
-    scroller,
+    get scroller() {
+      return scroller
+    },
     setLength,
     segments,
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
