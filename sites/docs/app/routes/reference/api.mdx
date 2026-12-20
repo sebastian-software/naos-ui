@@ -143,9 +143,9 @@ element's built-in text is described in [Language and text](#language-and-text).
 
 ### Language and text
 
-Elements that format dates or numbers (`<naos-date-picker>`, `<naos-progress>`
-and the file sizes in `<naos-file-upload>`) use their `locale` attribute when
-it is set. Without it they read the nearest `lang` attribute when they connect,
+`<naos-date-picker>` and `<naos-progress>` format in their `locale` attribute
+when it is set to a valid language tag. Without one, they and the file sizes in
+`<naos-file-upload>` read the nearest `lang` attribute when they connect,
 looking out through shadow roots, then fall back to the browser's language and
 finally `en-US`. `<naos-date-picker>`'s `placeholder` defaults to the locale's
 date format, such as `mm/dd/yyyy` in American English or `tt.mm.jjjj` in German.
@@ -162,7 +162,7 @@ picker.i18n = { trigger: "Wählen", clear: "Leeren", chooseDate: "Datum wählen"
 
 The keys and their English defaults:
 
-- `<naos-date-picker>`: `trigger` ("Pick"), `clear` ("Clear"), `previous` ("Prev"), `next` ("Next"), `chooseDate` (the trigger's accessible name, followed by the picked date; "Choose date"), `previousMonth` ("Previous month"), `nextMonth` ("Next month"), `valueMissing` ("Please enter a date.")
+- `<naos-date-picker>`: `trigger` ("Pick"), `clear` ("Clear"), `previous` ("Prev"), `next` ("Next"), `chooseDate` (the popup's and the trigger's accessible name, followed by the picked date on the trigger; "Choose date"), `previousMonth` ("Previous month"), `nextMonth` ("Next month"), `valueMissing` ("Please enter a date.")
 - `<naos-editable>`: `edit` ("Edit"), `save` ("Save"), `cancel` ("Cancel"), `editLabel` ("Edit {label}"), `saveLabel` ("Save {label}"), `cancelLabel` ("Cancel {label}"), `valueMissing` ("Please fill out this field.")
 - `<naos-file-upload>`: `dropzone` ("Choose a file or drop it here"), `dropzoneMultiple` ("Choose files or drop them here"), `browse` ("Browse"), `remove` ("Remove"), `removeFile` ("Remove {file}"), `clear` ("Clear")
 - `<naos-number-input>`: `decrement` ("Decrease {label}"), `increment` ("Increase {label}")

@@ -75,7 +75,7 @@ export function NaosEditable({
       syncRequiredValidity(
         internals,
         required && !readOnly && current() === "",
-        i18n?.valueMissing ?? "Please fill out this field.",
+        i18n?.valueMissing || "Please fill out this field.",
         host().root.querySelector(editing() ? "[part~='input']" : "[part~='preview']"),
       ),
     disabled,

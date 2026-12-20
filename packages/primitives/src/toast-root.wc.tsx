@@ -1,5 +1,6 @@
 import "@ui-sdk/web/toast"
 import {
+  effect,
   event,
   host,
   onConnected,
@@ -34,8 +35,6 @@ export function NaosToastRoot({
   const count = state(0)
   const unsubscribe = state<VoidFunction | null>(null)
   const statusChanged = event<{ id: string; status: string }>("naos-status-change")
-  // Read when each toast renders, so a later `i18n` applies to new toasts.
-  void i18n
   onConnected(() => {
     const component = host<NaosToastRootProps>()
     const region = component.root.querySelector("ui-toast-region")
@@ -48,6 +47,12 @@ export function NaosToastRoot({
           () => component.props.i18n?.close ?? "Dismiss notification",
         ),
       )
+  })
+  // Toasts already shown take a later `i18n` too.
+  effect(() => {
+    const close = i18n?.close ?? "Dismiss notification"
+    for (const button of host().root.querySelectorAll("[part~='close']"))
+      button.setAttribute("aria-label", close)
   })
   onDisconnected(() => {
     unsubscribe()?.()

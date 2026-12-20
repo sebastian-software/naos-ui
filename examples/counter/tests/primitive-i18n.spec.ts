@@ -67,6 +67,27 @@ test.describe("primitive locale (#307)", () => {
     )
   })
 
+  test("an invalid locale or lang falls back instead of throwing", async ({ page }) => {
+    const area = await mount(
+      page,
+      [
+        { tag: "naos-date-picker", attributes: { locale: "de_DE" } },
+        { tag: "naos-progress", attributes: { locale: "not a tag!", value: "50" } },
+      ],
+      { lang: "!!" },
+    )
+    // `de_DE` reads as `de-DE`. The progress's tag and the page's `lang` are
+    // invalid, so it uses the browser's language (English in these runs).
+    await expect(area.locator("naos-date-picker [part~='input']")).toHaveAttribute(
+      "placeholder",
+      "tt.mm.jjjj",
+    )
+    await expect(area.locator("naos-progress [part~='track']")).toHaveAttribute(
+      "aria-valuetext",
+      "50%",
+    )
+  })
+
   test("progress formats its value in the page's lang", async ({ page }) => {
     const area = await mount(page, [
       { tag: "naos-progress", attributes: { value: "50", label: "Fortschritt" } },
@@ -115,6 +136,9 @@ test.describe("primitive i18n text (#307)", () => {
     await expect(trigger).toHaveAccessibleName("Datum wählen, Mittwoch, 4. März 2026")
     await expect(picker.locator("[part~='clear']")).toHaveText("Leeren")
     await trigger.click()
+    await expect(picker.locator("ui-date-picker-content")).toHaveAccessibleName("Datum wählen")
+    // Opening re-renders the trigger; its name has to survive that.
+    await expect(trigger).toHaveAccessibleName("Datum wählen, Mittwoch, 4. März 2026")
     const previous = picker.locator("[part~='prev']")
     await expect(previous).toHaveText("Zurück")
     await expect(previous).toHaveAccessibleName("Vorheriger Monat")
@@ -286,5 +310,48 @@ test.describe("primitive i18n text (#307)", () => {
       "Benachrichtigung schließen",
     )
     await expect(toast.locator("[part~='close']")).toHaveText("Ausblenden")
+  })
+  test("date picker keeps the English names it doesn't replace", async ({ page }) => {
+    const area = await mount(
+      page,
+      [{ tag: "naos-date-picker", attributes: { value: "2026-03-04" } }],
+      {
+        lang: "en-US",
+      },
+    )
+    const picker = area.locator("naos-date-picker")
+    const trigger = picker.locator("[part~='trigger']")
+    await expect(trigger).toHaveAccessibleName("Choose date, Wednesday, March 4, 2026")
+    await trigger.click()
+    await expect(trigger).toHaveAccessibleName("Choose date, Wednesday, March 4, 2026")
+    await expect(picker.locator("[part~='prev']")).toHaveAccessibleName("Previous month")
+    // A partial `i18n` set later replaces only its own keys.
+    await picker.evaluate((element) => {
+      ;(element as HTMLElement & { i18n: unknown }).i18n = { trigger: "Wählen" }
+    })
+    await expect(trigger).toHaveText("Wählen")
+    await expect(trigger).toHaveAccessibleName("Choose date, Wednesday, March 4, 2026")
+    await expect(picker.locator("[part~='prev']")).toHaveAccessibleName("Previous month")
+    await expect(picker.locator("[part~='next']")).toHaveAccessibleName("Next month")
+    await page.keyboard.press("Escape")
+    await picker.locator("[part~='clear']").click()
+    await expect(trigger).toHaveAccessibleName("Choose date")
+  })
+
+  test("toast root relabels toasts already shown", async ({ page }) => {
+    const area = await mount(page, [
+      { tag: "naos-toast-root" },
+      { tag: "naos-toast", attributes: { title: "Gespeichert" } },
+    ])
+    await area.locator("naos-toast [part~='trigger']").click()
+    const close = area
+      .locator("naos-toast-root [part~='toast']")
+      .filter({ hasText: "Gespeichert" })
+      .locator("[part~='close']")
+    await expect(close).toHaveAttribute("aria-label", "Dismiss notification")
+    await area.locator("naos-toast-root").evaluate((element) => {
+      ;(element as HTMLElement & { i18n: unknown }).i18n = { close: "Schließen" }
+    })
+    await expect(close).toHaveAttribute("aria-label", "Schließen")
   })
 })

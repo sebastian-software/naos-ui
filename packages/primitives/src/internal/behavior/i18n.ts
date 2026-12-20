@@ -1,7 +1,16 @@
+/** `tag` as a canonical locale, or undefined when it is empty or not a valid tag. */
+export function canonicalLocale(tag: string | null | undefined): string | undefined {
+  try {
+    return Intl.getCanonicalLocales(tag?.trim().replaceAll("_", "-") || [])[0]
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * The locale a primitive formats in when its `locale` is empty: the nearest
  * `lang` around `element`, across shadow roots, then the browser's language,
- * then American English (#307). An empty `lang` means "unknown".
+ * then American English (#307). An empty or invalid `lang` means "unknown".
  */
 export function hostLocale(element: Element): string {
   let node: Element | undefined = element
@@ -10,11 +19,7 @@ export function hostLocale(element: Element): string {
     lang = node.closest("[lang]")?.getAttribute("lang")
     node = (node.getRootNode() as Partial<ShadowRoot>).host
   }
-  try {
-    return Intl.getCanonicalLocales(lang || navigator.language)[0] ?? "en-US"
-  } catch {
-    return "en-US"
-  }
+  return canonicalLocale(lang) ?? canonicalLocale(navigator.language) ?? "en-US"
 }
 
 /**

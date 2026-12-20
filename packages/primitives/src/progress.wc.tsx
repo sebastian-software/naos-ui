@@ -1,5 +1,5 @@
 import { computed, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
-import { hostLocale } from "./internal/behavior/i18n.js"
+import { canonicalLocale, hostLocale } from "./internal/behavior/i18n.js"
 import css from "./progress.wc.css?inline"
 
 /** Text a progress bar renders, for an app in another language (#307). */
@@ -46,9 +46,9 @@ export function NaosProgress({
     max === min ? 0 : (((current() ?? min) - min) / (max - min)) * 100,
   )
   const percentText = computed(() =>
-    new Intl.NumberFormat(locale || pageLocale() || "en-US", { style: "percent" }).format(
-      percent() / 100,
-    ),
+    new Intl.NumberFormat(canonicalLocale(locale) || pageLocale() || "en-US", {
+      style: "percent",
+    }).format(percent() / 100),
   )
   const valueText = computed(
     () => `${label}: ${indeterminate ? (i18n?.indeterminate ?? "in progress") : percentText()}`,

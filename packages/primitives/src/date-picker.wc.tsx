@@ -1,5 +1,5 @@
 import "@ui-sdk/web/date-picker"
-import { datePattern, formatDate } from "@ui-sdk/core/date"
+import { datePattern, formatDate, isISODate } from "@ui-sdk/core/date"
 import {
   computed,
   event,
@@ -10,7 +10,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
-import { hostLocale } from "./internal/behavior/i18n.js"
+import { canonicalLocale, hostLocale } from "./internal/behavior/i18n.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import { decorateCalendar } from "./internal/ui-sdk/date-picker.js"
@@ -26,7 +26,7 @@ export type NaosDatePickerI18n = {
   previous: string
   /** The next-month button's text. Default `"Next"`. */
   next: string
-  /** The trigger's accessible name, followed by the picked date. Default `"Choose date"`. */
+  /** The trigger's accessible name, followed by the picked date, and the popup's. Default `"Choose date"`. */
   chooseDate: string
   /** The previous-month button's accessible name. Default `"Previous month"`. */
   previousMonth: string
@@ -65,7 +65,10 @@ export function NaosDatePicker({
   const cleanup = state<(() => void) | null>(null)
   // An empty `locale` follows the page's `lang` once connected (#307).
   const pageLocale = state("")
-  const activeLocale = computed(() => locale || pageLocale() || "en-US")
+  const activeLocale = computed(() => canonicalLocale(locale) || pageLocale() || "en-US")
+  // The SDK's own English names are replaced, not removed, so each update
+  // writes the same text it would (#307).
+  const chooseDate = computed(() => i18n?.chooseDate || "Choose date")
   const changed = event<{ value: string }>("naos-change")
   const focusChanged = event<{ focusedValue: string }>("naos-focus-change")
   const openChanged = event<{ open: boolean }>("naos-open-change")
@@ -81,7 +84,7 @@ export function NaosDatePicker({
       syncRequiredValidity(
         internals,
         required && !readOnly && current() === "",
-        i18n?.valueMissing ?? "Please enter a date.",
+        i18n?.valueMissing || "Please enter a date.",
         host().root.querySelector("[part~='input']"),
       ),
     disabled,
@@ -160,10 +163,9 @@ export function NaosDatePicker({
             part="trigger"
             aria-haspopup="grid"
             aria-label={
-              i18n?.chooseDate &&
-              (current()
-                ? `${i18n.chooseDate}, ${formatDate(current(), activeLocale())}`
-                : i18n.chooseDate)
+              isISODate(current())
+                ? `${chooseDate()}, ${formatDate(current(), activeLocale())}`
+                : chooseDate()
             }
             disabled={disabled}
           >
@@ -176,17 +178,25 @@ export function NaosDatePicker({
           </button>
         </ui-date-picker-clear>
       </div>
-      <ui-date-picker-content part="positioner" data-state={opened() ? "open" : "closed"}>
+      <ui-date-picker-content
+        part="positioner"
+        aria-label={chooseDate()}
+        data-state={opened() ? "open" : "closed"}
+      >
         <div part="content" data-state={opened() ? "open" : "closed"}>
           <div part="header">
             <ui-calendar-previous>
-              <button type="button" part="prev" aria-label={i18n?.previousMonth}>
+              <button
+                type="button"
+                part="prev"
+                aria-label={i18n?.previousMonth || "Previous month"}
+              >
                 {i18n?.previous ?? "Prev"}
               </button>
             </ui-calendar-previous>
             <ui-calendar-heading part="range" />
             <ui-calendar-next>
-              <button type="button" part="next" aria-label={i18n?.nextMonth}>
+              <button type="button" part="next" aria-label={i18n?.nextMonth || "Next month"}>
                 {i18n?.next ?? "Next"}
               </button>
             </ui-calendar-next>
