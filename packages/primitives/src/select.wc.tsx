@@ -18,9 +18,16 @@ import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./select.wc.css?inline"
 
+/** Status text a select shows, for an app in another language (#307). */
+export type NaosSelectI18n = {
+  /** Shown while `loading`. Default `"Loading…"`. */
+  loading: string
+}
+
 export type NaosSelectProps = {
   disabled?: boolean
   hasMore?: boolean
+  i18n?: Partial<NaosSelectI18n>
   items?: readonly NaosCollectionItem[]
   label?: string
   loading?: boolean
@@ -39,6 +46,7 @@ export const options = {
 export function NaosSelect({
   disabled = false,
   hasMore = false,
+  i18n,
   items,
   label = "Options",
   loading = false,
@@ -104,6 +112,7 @@ export function NaosSelect({
         hasMore,
         renderItem,
         selectedLabel: fallbackSelectedLabel,
+        i18n,
         onValue(values) {
           const next = values[0] ?? ""
           selected.set(next)
@@ -138,6 +147,7 @@ export function NaosSelect({
       hasMore,
       renderItem,
       selectedLabel: fallbackSelectedLabel,
+      i18n,
     })
   })
 

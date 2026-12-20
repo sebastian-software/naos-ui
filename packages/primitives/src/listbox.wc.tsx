@@ -16,9 +16,16 @@ import type {
 import { bindOptions, listFormValue } from "./internal/ui-sdk/options.js"
 import css from "./listbox.wc.css?inline"
 
+/** Status text a listbox shows, for an app in another language (#307). */
+export type NaosListboxI18n = {
+  /** Shown while `loading`. Default `"Loading…"`. */
+  loading: string
+}
+
 export type NaosListboxProps = {
   disabled?: boolean
   hasMore?: boolean
+  i18n?: Partial<NaosListboxI18n>
   items?: readonly NaosCollectionItem[]
   label?: string
   loading?: boolean
@@ -37,6 +44,7 @@ export const options = {
 export function NaosListbox({
   disabled = false,
   hasMore = false,
+  i18n,
   items,
   label = "Options",
   loading = false,
@@ -75,6 +83,7 @@ export function NaosListbox({
         loading,
         hasMore,
         renderItem,
+        i18n,
         onValue(values) {
           selected.set(values)
           changed.emit({ value: values })
@@ -93,7 +102,7 @@ export function NaosListbox({
     binding()?.syncDisabled(disabled)
   })
   effect(() => {
-    binding()?.syncData({ items, virtual, loading, hasMore, renderItem })
+    binding()?.syncData({ items, virtual, loading, hasMore, renderItem, i18n })
   })
 
   return (

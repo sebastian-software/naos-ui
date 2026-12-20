@@ -8,6 +8,7 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import { fillText, hostLocale } from "./internal/behavior/i18n.js"
 import {
   bindFileUpload,
   fileUploadFileNames,
@@ -16,9 +17,26 @@ import {
 } from "./internal/ui-sdk/file-upload.js"
 import css from "./file-upload.wc.css?inline"
 
+/** Text a file upload renders, for an app in another language (#307). */
+export type NaosFileUploadI18n = {
+  /** The dropzone message. Default `"Choose a file or drop it here"`. */
+  dropzone: string
+  /** The dropzone message with `multiple`. Default `"Choose files or drop them here"`. */
+  dropzoneMultiple: string
+  /** The trigger's text. Default `"Browse"`. */
+  browse: string
+  /** A file's remove button text. Default `"Remove"`. */
+  remove: string
+  /** A file's remove button accessible name; `{file}` is the file name. Default `"Remove {file}"`. */
+  removeFile: string
+  /** The clear button's text. Default `"Clear"`. */
+  clear: string
+}
+
 export type NaosFileUploadProps = {
   accept?: string
   disabled?: boolean
+  i18n?: Partial<NaosFileUploadI18n>
   label?: string
   maxFiles?: number
   multiple?: boolean
@@ -32,6 +50,7 @@ export const options = {
 export function NaosFileUpload({
   accept = "",
   disabled = false,
+  i18n,
   label = "Upload files",
   maxFiles = 3,
   multiple = false,
@@ -39,6 +58,8 @@ export function NaosFileUpload({
 }: NaosFileUploadProps = {}) {
   const files = state<File[]>([])
   const rejected = state<string[]>([])
+  // File sizes follow the page's `lang` once connected (#307).
+  const pageLocale = state<string | undefined>(undefined)
   const fileUploadService = state<ReturnType<typeof bindFileUpload> | null>(null)
   const changed = event<{ files: string[]; rejectedFiles: string[] }>("naos-change")
   const rejectedEvent = event<{ files: string[] }>("naos-invalid")
@@ -55,6 +76,7 @@ export function NaosFileUpload({
   void name
 
   onConnected(() => {
+    pageLocale.set(hostLocale(host().element))
     const input = host().root.querySelector("input")
     if (!input) return
     fileUploadService.set(
@@ -108,25 +130,27 @@ export function NaosFileUpload({
           disabled={disabled}
         />
         <span part="message">
-          {multiple ? "Choose files or drop them here" : "Choose a file or drop it here"}
+          {multiple
+            ? (i18n?.dropzoneMultiple ?? "Choose files or drop them here")
+            : (i18n?.dropzone ?? "Choose a file or drop it here")}
         </span>
         <button part="trigger" type="button" disabled={disabled}>
-          Browse
+          {i18n?.browse ?? "Browse"}
         </button>
       </div>
       <div part="items">
         {files().map((file, fileIndex) => (
           <div key={`${file.name}-${file.size}-${fileIndex}`} part="item">
             <span part="item-name">{file.name}</span>
-            <span part="item-size">{formatFileSize(file.size)}</span>
+            <span part="item-size">{formatFileSize(file.size, pageLocale())}</span>
             <button
               part="item-delete"
               type="button"
               disabled={disabled}
-              aria-label={`Remove ${file.name}`}
+              aria-label={fillText(i18n?.removeFile ?? "Remove {file}", file.name)}
               onClick={() => fileUploadService()?.api.removeFile(file)}
             >
-              Remove
+              {i18n?.remove ?? "Remove"}
             </button>
           </div>
         ))}
@@ -141,7 +165,7 @@ export function NaosFileUpload({
         hidden={!files().length}
         onClick={() => fileUploadService()?.api.clear()}
       >
-        Clear
+        {i18n?.clear ?? "Clear"}
       </button>
     </section>
   )

@@ -1,5 +1,6 @@
 import "@ui-sdk/web/toast"
 import {
+  effect,
   event,
   host,
   onConnected,
@@ -10,7 +11,14 @@ import {
 import { bindToastRegion, maxVisibleToasts } from "./internal/ui-sdk/toast.js"
 import css from "./toast-root.wc.css?inline"
 
+/** Text a toast region renders, for an app in another language (#307). */
+export type NaosToastRootI18n = {
+  /** Each toast's close button accessible name. Default `"Dismiss notification"`. */
+  close: string
+}
+
 export type NaosToastRootProps = {
+  i18n?: Partial<NaosToastRootI18n>
   label?: string
   placement?: "top-start" | "top" | "top-end" | "bottom-start" | "bottom" | "bottom-end"
 }
@@ -20,6 +28,7 @@ export const options = {
 } satisfies ComponentOptions
 
 export function NaosToastRoot({
+  i18n,
   label = "Notifications",
   placement = "bottom-end",
 }: NaosToastRootProps = {}) {
@@ -27,15 +36,23 @@ export function NaosToastRoot({
   const unsubscribe = state<VoidFunction | null>(null)
   const statusChanged = event<{ id: string; status: string }>("naos-status-change")
   onConnected(() => {
-    const region = host().root.querySelector("ui-toast-region")
+    const component = host<NaosToastRootProps>()
+    const region = component.root.querySelector("ui-toast-region")
     if (region)
       unsubscribe.set(
         bindToastRegion(
           region,
           (next) => count.set(next),
           (id, status) => statusChanged.emit({ id, status }),
+          () => component.props.i18n?.close ?? "Dismiss notification",
         ),
       )
+  })
+  // Toasts already shown take a later `i18n` too.
+  effect(() => {
+    const close = i18n?.close ?? "Dismiss notification"
+    for (const button of host().root.querySelectorAll("[part~='close']"))
+      button.setAttribute("aria-label", close)
   })
   onDisconnected(() => {
     unsubscribe()?.()

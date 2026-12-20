@@ -1,11 +1,21 @@
 import "@ui-sdk/web/number-input"
 import { event, formControl, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
+import { fillText } from "./internal/behavior/i18n.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { clampNumberInputValue } from "./internal/behavior/number-range.js"
 import css from "./number-input.wc.css?inline"
 
+/** Text a number input renders, for an app in another language (#307). */
+export type NaosNumberInputI18n = {
+  /** The decrement button's accessible name; `{label}` is the label. Default `"Decrease {label}"`. */
+  decrement: string
+  /** The increment button's accessible name; `{label}` is the label. Default `"Increase {label}"`. */
+  increment: string
+}
+
 export type NaosNumberInputProps = {
   disabled?: boolean
+  i18n?: Partial<NaosNumberInputI18n>
   label?: string
   max?: number
   min?: number
@@ -18,6 +28,7 @@ export const options = { styles: [css] } satisfies ComponentOptions
 
 export function NaosNumberInput({
   disabled = false,
+  i18n,
   label = "Number",
   max = Infinity,
   min = -Infinity,
@@ -85,7 +96,11 @@ export function NaosNumberInput({
       </label>
       <div part="control">
         <ui-number-input-decrement>
-          <button part="decrement" type="button" aria-label={`Decrease ${label}`}>
+          <button
+            part="decrement"
+            type="button"
+            aria-label={fillText(i18n?.decrement ?? "Decrease {label}", label)}
+          >
             -
           </button>
         </ui-number-input-decrement>
@@ -101,7 +116,11 @@ export function NaosNumberInput({
           />
         </ui-number-input-control>
         <ui-number-input-increment>
-          <button part="increment" type="button" aria-label={`Increase ${label}`}>
+          <button
+            part="increment"
+            type="button"
+            aria-label={fillText(i18n?.increment ?? "Increase {label}", label)}
+          >
             +
           </button>
         </ui-number-input-increment>

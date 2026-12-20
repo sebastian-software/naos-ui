@@ -7,13 +7,31 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
+import { fillText } from "./internal/behavior/i18n.js"
 import { bindTagsInput, tagsInputValueArray } from "./internal/behavior/tags-input.js"
 import css from "./tags-input.wc.css?inline"
+
+/** Text a tags input renders or announces, for an app in another language (#307). */
+export type NaosTagsInputI18n = {
+  /** A tag's delete button accessible name; `{tag}` is the tag. Default `"Delete tag {tag}"`. */
+  deleteTag: string
+  /** A tag's edit field accessible name; `{tag}` is the tag. Default `"Edit tag {tag}"`. */
+  editTag: string
+  /** The clear button's text. Default `"Clear"`. */
+  clear: string
+  /** The clear button's accessible name. Default `"Clear tags"`. */
+  clearTags: string
+  /** Announced when a tag is highlighted. Default `"Tag {tag} selected. Press Backspace to delete it."`. */
+  tagSelected: string
+  /** Announced when a tag is deleted. Default `"Tag {tag} deleted."`. */
+  tagDeleted: string
+}
 
 export type NaosTagsInputProps = {
   allowDuplicates?: boolean
   delimiter?: string
   disabled?: boolean
+  i18n?: Partial<NaosTagsInputI18n>
   label?: string
   max?: number
   name?: string
@@ -29,6 +47,7 @@ export function NaosTagsInput({
   allowDuplicates = false,
   delimiter = ",",
   disabled = false,
+  i18n,
   label = "Tags",
   max = 10,
   name = "",
@@ -131,7 +150,7 @@ export function NaosTagsInput({
                 data-scope="tags-input"
                 data-part="item-delete-trigger"
                 type="button"
-                aria-label={`Delete tag ${tagValue}`}
+                aria-label={fillText(i18n?.deleteTag ?? "Delete tag {tag}", tagValue)}
                 disabled={disabled}
                 tabindex={-1}
               >
@@ -143,7 +162,7 @@ export function NaosTagsInput({
               data-scope="tags-input"
               data-part="item-input"
               data-index={tagIndex}
-              aria-label={`Edit tag ${tagValue}`}
+              aria-label={fillText(i18n?.editTag ?? "Edit tag {tag}", tagValue)}
               hidden={editing() !== tagIndex}
               value={tagValue}
               disabled={disabled}
@@ -171,11 +190,11 @@ export function NaosTagsInput({
           data-scope="tags-input"
           data-part="clear-trigger"
           type="button"
-          aria-label="Clear tags"
+          aria-label={i18n?.clearTags ?? "Clear tags"}
           hidden={current().length === 0}
           disabled={disabled}
         >
-          Clear
+          {i18n?.clear ?? "Clear"}
         </button>
       </div>
       <span part="live" role="status" aria-live="polite" aria-atomic="true" />

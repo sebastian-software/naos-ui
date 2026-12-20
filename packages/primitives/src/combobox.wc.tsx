@@ -18,11 +18,20 @@ import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./combobox.wc.css?inline"
 
+/** Status text a combobox shows, for an app in another language (#307). */
+export type NaosComboboxI18n = {
+  /** Shown while `loading`. Default `"Loading…"`. */
+  loading: string
+  /** Shown when the query matches no option. Default `"No matching options"`. */
+  empty: string
+}
+
 export type NaosComboboxProps = {
   disabled?: boolean
   filter?: NaosCollectionFilter
   freeText?: boolean
   hasMore?: boolean
+  i18n?: Partial<NaosComboboxI18n>
   items?: readonly NaosCollectionItem[]
   label?: string
   loading?: boolean
@@ -43,6 +52,7 @@ export function NaosCombobox({
   filter = "contains",
   freeText = false,
   hasMore = false,
+  i18n,
   items,
   label = "Options",
   loading = false,
@@ -111,6 +121,7 @@ export function NaosCombobox({
         hasMore,
         renderItem,
         selectedLabel,
+        i18n,
         onValue(values) {
           const next = values[0] ?? ""
           selected.set(next)
@@ -162,6 +173,7 @@ export function NaosCombobox({
       hasMore,
       renderItem,
       selectedLabel,
+      i18n,
     })
   })
 
