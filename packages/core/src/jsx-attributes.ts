@@ -549,10 +549,13 @@ export type ComponentProps<Props> = [NonNullable<Props>] extends [never]
 
 // Distributes over union props, so each arm omits the DOM handlers it declares.
 // TypeScript also runs intrinsic tags through `LibraryManagedAttributes`;
-// their attribute types (and open prop types) already take any `on*` name
-// and pass through unchanged.
+// their attribute types already map every `on*` name to an event handler and
+// pass through unchanged. Open props (`[key: string]: unknown`) still get the
+// extras, so their listeners are not implicitly `any`.
 type ComponentPropsOf<Props> = Props extends unknown
   ? `on${string}` extends keyof Props
-    ? Props
+    ? Props extends { [attribute: `on${string}`]: EventHandler | undefined }
+      ? Props
+      : Props & ComponentAttributes & Omit<DomEventHandlers<HTMLElement>, keyof Props>
     : Props & ComponentAttributes & Omit<DomEventHandlers<HTMLElement>, keyof Props>
   : never

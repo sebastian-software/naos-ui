@@ -180,6 +180,12 @@ function Choice(props: ChoiceProps) {
 />
 ;<Choice kind="b" count={1} data-id="b" onClick={(event) => void event.pointerType} />
 
+// Open props still type their listeners.
+function Badge({ label = "" }: { label?: string; [key: string]: unknown } = {}) {
+  return <span>{label}</span>
+}
+;<Badge label="x" onClick={(event) => void event.type} onRowSelect={(event) => void event} />
+
 // @ts-expect-error a declared prop keeps its type
 ;<Row label={1} />
 
