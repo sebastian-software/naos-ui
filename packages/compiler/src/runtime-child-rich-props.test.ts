@@ -272,12 +272,22 @@ describe("rich props from a Naos parent", () => {
       await view.click(".dupe")
       const texts = () => view.rows().map((row) => row.shadowRoot!.textContent)
       expect(texts()).toEqual(["row1:r1:loose:0", "row2:r2:loose:0", "row1:d1|d2:loose:0"])
-      expect(view.rows()[2]!.hasAttribute("tag-items")).toBe(false)
+      const duplicate = view.rows()[2]!
+      expect(duplicate.hasAttribute("tag-items")).toBe(false)
 
       // The next update rebuilds the duplicate row; it gets its props again.
       await view.click(".retag")
       expect(texts()).toEqual(["row1:r1:loose:0", "row2:r2|more:loose:0", "row1:d1|d2:loose:0"])
-      view.rows()[2]!.shadowRoot!.querySelector("button")!.click()
+      const rebuilt = view.rows()[2]!
+      expect(rebuilt).not.toBe(duplicate)
+      expect(duplicate.isConnected).toBe(false)
+      expect(rebuilt.hasAttribute("tag-items")).toBe(false)
+
+      // The released row's listener is gone; the rebuilt row has its own.
+      logs.log.length = 0
+      duplicate.shadowRoot!.querySelector("button")!.click()
+      expect(logs.log).not.toContain("selected row1")
+      rebuilt.shadowRoot!.querySelector("button")!.click()
       expect(logs.log.at(-1)).toBe("selected row1")
     } finally {
       warn.mockRestore()
