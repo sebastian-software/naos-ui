@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { renderDeclarativeShadowDom, transformComponent } from "./index.js"
 
@@ -94,6 +94,12 @@ export function RichParent() {
         onClick={() => rows.set(rows().map((row) => (row.id === 2 ? { id: 2, tags: ["r2", "more"] } : row)))}
       >
         retag
+      </button>
+      <button
+        class="dupe"
+        onClick={() => rows.set([...rows(), { id: 1, tags: ["d1", "d2"] }])}
+      >
+        dupe
       </button>
       <ul>
         <For each={rows()}>
@@ -257,6 +263,25 @@ describe("rich props from a Naos parent", () => {
 
     second!.shadowRoot!.querySelector("button")!.click()
     expect(logs.log.at(-1)).toBe("selected row2")
+  })
+
+  it("passes rich props to a row whose key repeats", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const view = await mountParent()
+      await view.click(".dupe")
+      const texts = () => view.rows().map((row) => row.shadowRoot!.textContent)
+      expect(texts()).toEqual(["row1:r1:loose:0", "row2:r2:loose:0", "row1:d1|d2:loose:0"])
+      expect(view.rows()[2]!.hasAttribute("tag-items")).toBe(false)
+
+      // The next update rebuilds the duplicate row; it gets its props again.
+      await view.click(".retag")
+      expect(texts()).toEqual(["row1:r1:loose:0", "row2:r2|more:loose:0", "row1:d1|d2:loose:0"])
+      view.rows()[2]!.shadowRoot!.querySelector("button")!.click()
+      expect(logs.log.at(-1)).toBe("selected row1")
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it("keeps a rich `value` prop instead of writing it as a string", async () => {
