@@ -176,6 +176,41 @@ synchronously. A user activation emits one `naos-change` with
 `{ checked: boolean }` on the switch or `{ pressed: boolean }` on the toggle.
 Property writes and form resets are silent.
 
+## Live `value` and `open`
+
+The other elements whose state changes through interaction follow the same
+rule. Once connected, `.value` returns the current value of combobox, date
+picker, editable, number input, pin input, radio group, rating group,
+segmented control, select and slider, and `.open` returns whether collapsible,
+context menu, dialog, dropdown, hover card, menu, popover and tooltip are
+open. Writing the property applies it without firing `naos-change`,
+`naos-input`, `naos-open-change` or `naos-complete`, the way a script write
+to a native control fires no `input` or `change` event. The attribute keeps
+supplying the initial and reset value. A value the control can't hold is
+adjusted the way user input would be: number input and slider clamp and snap
+it, and pin input drops characters its pattern doesn't allow. A disabled
+slider or date picker ignores `.value` writes.
+
+## Events bubble
+
+Every event a primitive dispatches bubbles and is composed, so it crosses
+shadow roots, and many elements share names such as `naos-change` and
+`naos-open-change`. A listener on a `<naos-dialog>` also hears the
+`naos-change` of a `<naos-select>` inside it, and a listener on an outer
+`<naos-popover>` hears the `naos-open-change` of a nested one. Check the
+target when a listener should only react to its own element:
+
+```ts
+dialog.addEventListener("naos-open-change", (event) => {
+  if (event.target !== event.currentTarget) return
+  console.log("dialog open:", event.detail.open)
+})
+```
+
+A primitive dispatches its events from its host element. An event from
+inside another component's shadow root reaches the listener retargeted to that
+component's host, so the check only passes for the element's own events.
+
 ## Menu choices
 
 Menu items default to actions: activating one emits `naos-select` on the menu

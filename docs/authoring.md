@@ -566,6 +566,13 @@ host dispatches a bubbling, composed `naos-error` event whose detail is
 `{ error }`, then forwards the same value to the platform `reportError()`
 channel. The event is observational and is not cancelable.
 
+An effect that writes state it also reads, such as
+`effect(() => count.set(count() + 1))`, would schedule a new update from every
+update. After 100 such update turns in a row, the host stops scheduling and
+reports `Error("Naos: effect update loop stopped")` the same way. The state
+that changed stays marked and renders with the next update. A turn that
+leaves nothing scheduled resets the count, so separate cascades don't add up.
+
 Errors thrown by native event handlers follow the browser's native event error
 path. They do not run inside the generated update scope, so they cannot leave
 `host().update()` pending. Naos does not currently expose an authoring-level

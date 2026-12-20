@@ -146,13 +146,18 @@ config that runs the code, or move authoring calls into the component file.
 
 Thrown in development when a component hydrates Declarative Shadow DOM that
 doesn't match its compiled template. The reason names the marker:
-`missing [data-naos-node="…"]`, `missing [data-naos-text="…"]`, or
-`expected text for [data-naos-text="…"]`.
+`missing [data-naos-node="…"]`, `missing [data-naos-text="…"]`,
+`expected text for [data-naos-text="…"]`, or
+`expected one text child in <…>` for a text-only element such as
+`<textarea>` or `<style>`.
 
 Common causes are prerendered HTML built from an older version of the
-component, HTML that something rewrote between prerender and hydration (a
-minifier, a CMS, or a script that edits the shadow root), or prerendering with
-props whose markup differs from what the client renders.
+component or with another compiler version, HTML that something rewrote
+between prerender and hydration (a minifier, a CMS, or a script that edits the
+shadow root), or prerendering with props whose markup differs from what the
+client renders. The prerender only marks the nodes the client reads after
+mount, so HTML and client code from different compiler versions can disagree
+about which nodes carry a marker.
 
 Rebuild the prerendered HTML with the same component build that the page
 loads. Production builds don't throw: they discard the shadow root content and
@@ -169,6 +174,35 @@ Deduplicate the package so the page loads one version, for example with your
 package manager's `dedupe` command or an override. See
 [Authoring](authoring.md#function-components) for how tags and registration
 work.
+
+### `Naos: effect update loop stopped`
+
+Reported through the host's `naos-error` event and the platform
+`reportError()` (so it shows up in the console as an uncaught error) when
+an `effect()` keeps scheduling another update: more than 100 update turns in a
+row each left a new one queued. The usual cause is an effect that writes state
+it also reads, such as `effect(() => count.set(count() + 1))`, or a loop
+through `host().queueTask()`. Naos stops scheduling instead of freezing the
+page; the state that changed stays marked and renders with the next update.
+
+Make the write conditional, so it stops once the value is settled, or derive
+the value with `computed()` instead of writing it from an effect. See
+[Runtime errors](authoring.md#runtime-errors).
+
+### `Naos form submitted before its action was ready`
+
+An uncaught error in the console when someone submits a prerendered
+`<form action={…}>` before its component upgraded, for example while its
+script is still loading. The prerender gives such forms a guard
+`javascript:` action so a native submit sends nothing; this message is that
+guard firing. On a page whose Content Security Policy blocks inline script,
+the browser reports a blocked `javascript:` URL instead. Either way, no data
+was sent.
+
+Load the component module earlier, or give the form a string action with
+`method="post"` and a server endpoint if it has to work before the upgrade.
+See
+[Actions: Before the element upgrades](actions.md#before-the-element-upgrades).
 
 ### `Naos could not initialize a template. If this application enforces Trusted Types, call configureTemplateHtmlPolicy() with an application-owned policy that uses verifyTemplateHtml before connecting template-backend components.`
 

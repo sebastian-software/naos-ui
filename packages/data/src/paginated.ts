@@ -156,6 +156,28 @@ function disabledPaginatedResource<Item, Error = unknown>(): NaosPaginatedResour
  * Creates an explicit cursor-based paginated resource supporting bidirectional
  * infinite scrolling (`loadMore` and `loadPrevious`), abort-on-dispose/refetch,
  * optional initial debounce, retry, and item deduplication.
+ *
+ * The key only identifies the resource: pages live in the resource itself, not
+ * in `NaosResourceCache`, so two resources with the same key fetch on their
+ * own.
+ *
+ * @example
+ * ```ts
+ * const feed = paginatedResource(
+ *   ["events", topic],
+ *   async ([, topic], { cursor, direction, signal }) => {
+ *     const response = await fetch(
+ *       `/api/events?topic=${topic}&cursor=${cursor ?? ""}&dir=${direction}`,
+ *       { signal },
+ *     )
+ *     return response.json() as Promise<NaosPageResult<EventItem>>
+ *   },
+ *   { dedupeBy: (item) => item.id },
+ * )
+ * effect(() => bindResource(feed, (state) => events.set(state.items)))
+ * // Later, for example from <For virtual={{ onRangeChange }}>:
+ * void feed.loadMore()
+ * ```
  */
 export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = string>(
   key: Key,

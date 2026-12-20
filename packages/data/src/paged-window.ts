@@ -164,8 +164,32 @@ function disabledPagedWindowResource<Item, Error = unknown>(
  * Creates a sparse offset-paged window resource for server-backed tables and
  * grids with a known `totalCount`. Consumes `{ start, end }` from
  * `<For virtual={{ onRangeChange }}>`, aborts skipped
- * in-flight page fetches during rapid scrollbar flings, bounds memory with an
- * LRU page cache, and exposes zero-allocation `rowAt(index)` / `slice()` views.
+ * in-flight page fetches during rapid scrollbar flings, and bounds memory with
+ * an LRU page cache instead of a dense `totalCount`-length array.
+ *
+ * `snapshot().rowAt(index)` and `snapshot().slice(start, end)` read the live
+ * page cache: each call returns a new row object (or array), and an older
+ * snapshot shows pages that loaded or were evicted after it was taken. The key
+ * only identifies the resource; pages aren't shared through
+ * `NaosResourceCache`.
+ *
+ * @example
+ * ```ts
+ * const orders = pagedWindowResource(
+ *   ["orders", sort],
+ *   async ([, sort], { offset, limit, signal }) => {
+ *     const response = await fetch(
+ *       `/api/orders?sort=${sort}&offset=${offset}&limit=${limit}`,
+ *       { signal },
+ *     )
+ *     return response.json() as Promise<NaosPagedWindowPageResult<Order>>
+ *   },
+ *   { totalCount: 50_000, pageSize: 100 },
+ * )
+ * // Feed it the visible rows, for example from <For virtual={{ onRangeChange }}>:
+ * orders.setRange({ start: 34_000, end: 34_040 })
+ * effect(() => bindResource(orders, (state) => rows.set(state.slice(34_000, 34_040))))
+ * ```
  */
 export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   key: Key,
