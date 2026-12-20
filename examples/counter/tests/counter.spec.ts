@@ -226,9 +226,12 @@ test("autoLayout continues an interrupted move from where the row is", async ({ 
       await Promise.resolve()
       const after = row.getBoundingClientRect()
       return {
+        // Engines serialize the end keyframe differently (`translate(0px)` in
+        // Firefox), so compare the matrix it parses to.
         ends: row.getAnimations().map((animation) => {
           const keyframes = (animation.effect as KeyframeEffect).getKeyframes()
-          return String(keyframes.at(-1)?.transform)
+          const end = String(keyframes.at(-1)?.transform)
+          return new DOMMatrixReadOnly(end).isIdentity ? "identity" : end
         }),
         jump: Math.hypot(after.left - before.left, after.top - before.top),
         running: running.length,
@@ -240,7 +243,7 @@ test("autoLayout continues an interrupted move from where the row is", async ({ 
   // #345: the second pass started from the previous layout rect, so the row
   // jumped toward its old slot in one frame.
   expect(result.jump).toBeLessThan(1)
-  expect(result.ends).toEqual(["translate(0px, 0px)"])
+  expect(result.ends).toEqual(["identity"])
 })
 
 test("autoLayout keeps DOM updates without animation under reduced motion", async ({ page }) => {
@@ -662,9 +665,12 @@ test("compiled keyed For FLIP continues an interrupted reorder from where the ro
       await Promise.resolve()
       const after = row.getBoundingClientRect()
       return {
+        // Engines serialize the end keyframe differently (`translate(0px)` in
+        // Firefox), so compare the matrix it parses to.
         ends: row.getAnimations().map((animation) => {
           const keyframes = (animation.effect as KeyframeEffect).getKeyframes()
-          return String(keyframes.at(-1)?.transform)
+          const end = String(keyframes.at(-1)?.transform)
+          return new DOMMatrixReadOnly(end).isIdentity ? "identity" : end
         }),
         jump: Math.hypot(after.left - before.left, after.top - before.top),
         running: running.length,
@@ -674,7 +680,7 @@ test("compiled keyed For FLIP continues an interrupted reorder from where the ro
 
   expect(result.running).toBeGreaterThan(0)
   expect(result.jump).toBeLessThan(1)
-  expect(result.ends).toEqual(["translate(0px, 0px)"])
+  expect(result.ends).toEqual(["identity"])
 })
 
 test("compiled keyed For FLIP respects reduced motion", async ({ page }) => {
