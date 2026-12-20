@@ -17,6 +17,21 @@ const hydrationSubRoutes = ["hydration/metrics", "hydration/checklist"].map(
   (route) => `${hydrationBase}${route}`,
 )
 
+// GitHub Pages and the Vite servers also serve this page at /hydration, without
+// the extension. The router only knows /hydration.html, so switch the address
+// to that before it boots; otherwise no route matches and hydration stalls.
+function canonicalizeExtensionlessUrl(): void {
+  const { pathname, search, hash } = window.location
+  if (pathname !== `${hydrationBase}hydration`) return
+  window.history.replaceState(
+    window.history.state,
+    "",
+    `${hydrationBase}hydration.html${search}${hash}`,
+  )
+}
+
+canonicalizeExtensionlessUrl()
+
 function restoreHydrationDeepLink(): boolean {
   if (!restorePagesRedirect(hydrationBase)) return false
   const pathname = window.location.pathname.replace(/\/+$/u, "")

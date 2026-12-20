@@ -106,6 +106,26 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
     expect(pageErrors).toEqual([])
   })
 
+  // Pages serves hydration.html at /showcase/hydration too; the router only
+  // matches the .html path, so the page has to switch to it before booting.
+  test("the hydration page also works without the .html suffix", async ({ page }) => {
+    const pageErrors = collectPageErrors(page)
+    await page.goto("/showcase/hydration?ref=docs#timeline")
+
+    await expect(page).toHaveURL(`${origin}/showcase/hydration.html?ref=docs#timeline`)
+    await page.locator("[data-boot-router-btn]").click()
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-host-preserved",
+      "true",
+    )
+    await expect(page.locator("[data-boot-router-btn]")).toHaveText("Hydrated in-place")
+    await expect(page.locator("[data-hydration-route='overview']")).toHaveAttribute(
+      "aria-current",
+      "page",
+    )
+    expect(pageErrors).toEqual([])
+  })
+
   test("the fallback ignores paths outside the app and off-site targets", async ({ page }) => {
     const response = await page.goto("/not-an-app/page")
     expect(response?.status()).toBe(404)
