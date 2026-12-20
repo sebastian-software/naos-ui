@@ -5,6 +5,13 @@ learning path if you are new; use the reference pages once you know the
 workflow. Pages under [Historical and planning documents](#historical-and-planning-documents)
 record past plans and are not a description of current behavior.
 
+The docs site publishes some of these pages unchanged: data, actions,
+accessibility, CLI, troubleshooting, compiler diagnostics, compiler
+limitations, platform support, security, and the router README.
+`sites/docs/scripts/mirror-docs.mjs` copies them into the site on every docs
+build, so edit them here. Their relative links have to point at files that
+exist, or the docs build fails.
+
 ## Learning Path
 
 1. [Introduction](../README.md)

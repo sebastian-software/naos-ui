@@ -68,6 +68,15 @@ therefore can't end its element, or any element the HTML parser reads around
 it. Component CSS is written into a `<style>` element the same way, so CSS
 syntax such as `>` stays intact.
 
+A `<form action={…}>` whose action the prerender can't read as a string
+literal, such as a form action object, gets
+`action="javascript:throw new Error('Naos form submitted before its action was ready')"`
+(plus `method="post"` when you wrote no method), so a submit before the
+element upgrades sends no field values anywhere. Under a Content Security
+Policy that blocks inline script, the browser blocks that URL instead, with
+the same result. See
+[Actions](actions.md#before-the-element-upgrades).
+
 ## Server Rendering With the Router
 
 `renderApp()` returns `serializedSnapshot`, which is
@@ -91,13 +100,14 @@ see [App rendering](app-rendering.md).
 ## Router Redirects and Metadata
 
 - `redirect()` targets, `canEnter` redirects and `navigate()` arguments are
-  resolved with `new URL(to, location.href)`. The router doesn't check their
-  scheme or origin. It changes the URL only through
-  `history.pushState()`/`replaceState()`, never by assigning `location`, so
-  the browser refuses cross-origin targets and a `javascript:` URL is never
-  run. It still follows any same-origin path, so validate redirect targets
-  taken from user input, such as a `?next=` parameter, against your own
-  routes.
+  resolved against the current URL (plain app paths get the `basePath` in
+  front). Same-origin URLs under `basePath` stay in the app. Any other
+  `http:` or `https:` URL is handed to the browser with `location.assign()`
+  (or `location.replace()`), so a redirect can leave the site. Other
+  schemes, such as `javascript:` and `data:`, are refused with an error and
+  never run, and `router.submit()` only posts to the page's own origin.
+  Validate redirect targets taken from user input, such as a `?next=`
+  parameter, against your own routes or origin before navigating.
 - Link and form interception only handles same-origin URLs under `basePath`;
   everything else stays with the browser.
 - Route `meta` is applied with `document.title` and `setAttribute()` on new

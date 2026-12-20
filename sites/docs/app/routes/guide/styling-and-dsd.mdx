@@ -24,9 +24,10 @@ constructable `CSSStyleSheet` per component module from those strings, and every
 client-mounted instance adopts it through `adoptedStyleSheets`, so the browser
 parses the CSS once per component rather than once per instance. Prerendered
 Declarative Shadow DOM serializes the CSS as an inline `<style>` element,
-because static HTML cannot express a constructable stylesheet. The serializer
-currently HTML-escapes that text, which breaks `>`, `&`, and `<` in prerendered
-CSS ([#316](https://github.com/sebastian-software/naos-ui/issues/316)).
+because static HTML cannot express a constructable stylesheet. The CSS is
+written as raw text, so selectors such as `a > b` stay intact. Only `</`
+before a letter and `<!--` are escaped, so the CSS can't end the element
+early.
 
 ## Theming
 
@@ -56,7 +57,9 @@ evaluates static expressions: text that comes from `computed()`, effects, or
 event handlers stays empty until the element hydrates. Render values such as
 `{label}: {count()}` directly in the template when the static HTML should show
 them. Visible `data-naos-*` markers are internal hydration markers and are not
-semver-protected.
+semver-protected. Only the nodes the client reads after mount carry one, so
+build the prerendered HTML and the client module with the same compiler
+version.
 
 A `<form action={...}>` whose value the prerender cannot read as a string,
 such as a `formAction()`, gets a guard `javascript:` action, plus

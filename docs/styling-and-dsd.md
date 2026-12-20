@@ -127,7 +127,9 @@ so every entry is listed without DSD.
 ## Hydration Markers
 
 Visible `data-naos-*` attributes in prerendered HTML are internal hydration
-markers. Do not style or query them as public selectors. Development builds
+markers. Do not style or query them as public selectors. Only the nodes the
+client reads after mount carry a marker, so prerendered HTML and the client
+module have to come from the same compiler version. Development builds
 throw a plain `Error` (`Naos hydration mismatch for <tag>: …`) rather than a
 structured compiler diagnostic; production builds remount imperatively when a
 stale prerendered structure cannot be hydrated. Generated code checks
