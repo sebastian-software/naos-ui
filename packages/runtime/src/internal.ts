@@ -1740,14 +1740,16 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
 
   reconcileKeyedNodesByCursor(container, nodes)
 
+  // Hand the duplicates over before any dispose callback runs, so a throwing
+  // one cannot leave them untracked.
+  const stale = keyedDuplicates.get(container) as Record[] | undefined
+  if (duplicates && dispose) keyedDuplicates.set(container, duplicates)
+  else keyedDuplicates.delete(container)
   if (dispose) {
     for (const [key, record] of records) {
       if (!nextRecords.has(key)) dispose(record)
     }
-    const stale = keyedDuplicates.get(container) as Record[] | undefined
     if (stale) for (const record of stale) dispose(record)
-    if (duplicates) keyedDuplicates.set(container, duplicates)
-    else keyedDuplicates.delete(container)
   }
   return nextRecords
 }

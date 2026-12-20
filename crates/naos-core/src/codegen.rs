@@ -3643,11 +3643,13 @@ impl<'a> CodeGenerator<'a> {
             // compare the new keys with the previous order first and measure
             // every row only then (#454). An update that just patches rows
             // (a text change, say) reads no layout and starts no animation.
-            // Index keys never reorder: only a length change moves rows.
+            // Index keys never reorder: only a length change moves rows. The
+            // length is the previous row count, duplicate-key rows (#236)
+            // included, so dropping a duplicate measures the rows too.
             let flip_keys_variable = format!("{field}FlipKeys");
             update_lines.push(format!("let {flip_rects_variable};"));
             update_lines.push(format!(
-                "let {flip_keys_variable} = {items_variable}.length !== this.#{records_field}.size ? undefined : this.#{records_field}.keys();"
+                "let {flip_keys_variable} = {items_variable}.length !== this.#{order_field}.length ? undefined : this.#{records_field}.keys();"
             ));
             if let TemplateListKind::ItemKeyed { key } = &renderer.kind {
                 let key_expression = list_key_expression(key);

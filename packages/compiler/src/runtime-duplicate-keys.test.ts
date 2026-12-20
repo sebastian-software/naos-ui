@@ -24,14 +24,15 @@ export function keepSignal(signal) { signals.push(signal) }
 `
 
 const motionModule = `
-export function flipMovedElements() {}
+export const flips = []
+export function flipMovedElements(rects) { flips.push(rects.size) }
 `
 
-const listSource = (forProps: string) => `
+const listSource = (name: string, forProps: string) => `
 import { For, state } from "@naos-ui/core"
 import { keepSignal, record } from "./log.js"
 
-export function List() {
+export function ${name}() {
   const rows = state([
     { id: 1, label: "a" },
     { id: 1, label: "b" },
@@ -82,6 +83,7 @@ type Kernel = { keyedBindings: Map<string, Map<unknown, unknown>> }
 
 let directory = ""
 let logs: LogModule
+let motion: { flips: number[] }
 let kernelSymbol: symbol
 const tags = {} as Record<Variant, string>
 const codes = {} as Record<Variant, string>
@@ -113,12 +115,18 @@ beforeAll(async () => {
   writeFileSync(join(directory, "log.js"), logModule)
   writeFileSync(join(directory, "motion.js"), motionModule)
   for (const variant of variantNames) {
-    const result = compile(`duplicate-${variant}`, listSource(variants[variant]))
+    // Each variant needs its own component name, and so its own tag.
+    const name = `${variant[0]!.toUpperCase()}${variant.slice(1)}DuplicateList`
+    const result = compile(`duplicate-${variant}`, listSource(name, variants[variant]))
     tags[variant] = result.tagName
     codes[variant] = result.code
   }
   logs = (await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as LogModule
+  motion = (await import(/* @vite-ignore */ fileUrl(join(directory, "motion.js")))) as {
+    flips: number[]
+  }
   kernelSymbol = ((await import(/* @vite-ignore */ fileUrl(runtimeEntry))) as { K: symbol }).K
+  expect(new Set(Object.values(tags)).size).toBe(variantNames.length)
   for (const variant of variantNames) {
     await import(/* @vite-ignore */ fileUrl(join(directory, `duplicate-${variant}.gen.js`)))
   }
@@ -135,6 +143,7 @@ beforeEach(() => {
   document.body.replaceChildren()
   logs.log.length = 0
   logs.signals.length = 0
+  motion.flips.length = 0
   warn = vi.spyOn(console, "warn").mockImplementation(() => {})
 })
 
@@ -223,6 +232,15 @@ describe.each(variantNames)("duplicate list keys (%s)", (variant) => {
     expect(logs.signals.map((signal) => signal.aborted)).toEqual([false])
     await view.click(".unique")
     expect(logs.signals.map((signal) => signal.aborted)).toEqual([true])
+  })
+
+  it("measures the rows when a duplicate row goes away", async () => {
+    const view = await mount(variant)
+    motion.flips.length = 0
+    await view.click(".unique")
+    expect(view.labels()).toEqual(["a", "c"])
+    // Same key order as the records map, but a row was dropped.
+    expect(motion.flips).toEqual(variant === "flip" ? [2] : [])
   })
 
   it("warns once per list in development builds", async () => {
