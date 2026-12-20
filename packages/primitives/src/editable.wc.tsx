@@ -8,12 +8,32 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { bindEditable } from "./internal/behavior/editable.js"
+import { fillText } from "./internal/behavior/i18n.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { syncRequiredValidity } from "./internal/behavior/validity.js"
 import css from "./editable.wc.css?inline"
 
+/** Text an editable renders, for an app in another language (#307). */
+export type NaosEditableI18n = {
+  /** The edit button's text. Default `"Edit"`. */
+  edit: string
+  /** The save button's text. Default `"Save"`. */
+  save: string
+  /** The cancel button's text. Default `"Cancel"`. */
+  cancel: string
+  /** The preview's and edit button's accessible name; `{label}` is the label. Default `"Edit {label}"`. */
+  editLabel: string
+  /** The save button's accessible name; `{label}` is the label. Default `"Save {label}"`. */
+  saveLabel: string
+  /** The cancel button's accessible name; `{label}` is the label. Default `"Cancel {label}"`. */
+  cancelLabel: string
+  /** The message a required, empty editable reports. Default `"Please fill out this field."`. */
+  valueMissing: string
+}
+
 export type NaosEditableProps = {
   disabled?: boolean
+  i18n?: Partial<NaosEditableI18n>
   label?: string
   maxLength?: number
   name?: string
@@ -30,6 +50,7 @@ export const options = {
 
 export function NaosEditable({
   disabled = false,
+  i18n,
   label = "Editable",
   maxLength = 120,
   name = "",
@@ -54,7 +75,7 @@ export function NaosEditable({
       syncRequiredValidity(
         internals,
         required && !readOnly && current() === "",
-        "Please fill out this field.",
+        i18n?.valueMissing ?? "Please fill out this field.",
         host().root.querySelector(editing() ? "[part~='input']" : "[part~='preview']"),
       ),
     disabled,
@@ -131,7 +152,7 @@ export function NaosEditable({
         <span
           data-scope="editable"
           data-part="preview"
-          aria-label={`Edit ${label}`}
+          aria-label={fillText(i18n?.editLabel ?? "Edit {label}", label)}
           aria-disabled={disabled || undefined}
           aria-readonly={readOnly || undefined}
           tabindex={disabled || readOnly ? undefined : 0}
@@ -160,34 +181,34 @@ export function NaosEditable({
           data-scope="editable"
           data-part="edit-trigger"
           type="button"
-          aria-label={`Edit ${label}`}
+          aria-label={fillText(i18n?.editLabel ?? "Edit {label}", label)}
           hidden={editing()}
           disabled={disabled || readOnly}
           part="edit"
         >
-          Edit
+          {i18n?.edit ?? "Edit"}
         </button>
         <button
           data-scope="editable"
           data-part="submit-trigger"
           type="button"
-          aria-label={`Save ${label}`}
+          aria-label={fillText(i18n?.saveLabel ?? "Save {label}", label)}
           hidden={!editing()}
           disabled={disabled || readOnly}
           part="submit"
         >
-          Save
+          {i18n?.save ?? "Save"}
         </button>
         <button
           data-scope="editable"
           data-part="cancel-trigger"
           type="button"
-          aria-label={`Cancel ${label}`}
+          aria-label={fillText(i18n?.cancelLabel ?? "Cancel {label}", label)}
           hidden={!editing()}
           disabled={disabled || readOnly}
           part="cancel"
         >
-          Cancel
+          {i18n?.cancel ?? "Cancel"}
         </button>
       </div>
     </section>

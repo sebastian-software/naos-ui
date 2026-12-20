@@ -69,7 +69,8 @@ dispatches. `packages/primitives/src/api-reference.test.ts` compares the
 tables with the props and events the compiler reads from each component, so
 a renamed attribute or a new event fails the primitives tests until this page
 is updated. Properties that take rich values (arrays, functions) have no
-attribute and are named in the notes.
+attribute and are named in the notes. The `i18n` property that replaces an
+element's built-in text is described in [Language and text](#language-and-text).
 
 ### Actions And Structure
 
@@ -139,6 +140,38 @@ attribute and are named in the notes.
 | `<naos-avatar>` | `src`, `alt`, `fallback` | `naos-status-change` | Image loading state with fallback content. |
 | `<naos-toast>` | `title`, `description`, `type`, `duration`, `closable`, `label` | `naos-create` | Declarative trigger that creates a toast in the package toast store. |
 | `<naos-toast-root>` | `label`, `placement` | `naos-status-change` | Minimal notification region that renders store toasts and owns their lifecycle cleanup. |
+
+### Language and text
+
+Elements that format dates or numbers (`<naos-date-picker>`, `<naos-progress>`
+and the file sizes in `<naos-file-upload>`) use their `locale` attribute when
+it is set. Without it they read the nearest `lang` attribute when they connect,
+looking out through shadow roots, then fall back to the browser's language and
+finally `en-US`. `<naos-date-picker>`'s `placeholder` defaults to the locale's
+date format, such as `mm/dd/yyyy` in American English or `tt.mm.jjjj` in German.
+
+Built-in text is English by default. Each element below has an `i18n`
+property that takes an object of replacements. Keys you leave out keep their
+English text. In a value, a `{label}`, `{file}` or `{tag}` placeholder stands
+for the element's label, the file name or the tag. `i18n` is a property, not
+an attribute, so set it from script or through a framework's property binding:
+
+```js
+picker.i18n = { trigger: "Wählen", clear: "Leeren", chooseDate: "Datum wählen" }
+```
+
+The keys and their English defaults:
+
+- `<naos-date-picker>`: `trigger` ("Pick"), `clear` ("Clear"), `previous` ("Prev"), `next` ("Next"), `chooseDate` (the trigger's accessible name, followed by the picked date; "Choose date"), `previousMonth` ("Previous month"), `nextMonth` ("Next month"), `valueMissing` ("Please enter a date.")
+- `<naos-editable>`: `edit` ("Edit"), `save` ("Save"), `cancel` ("Cancel"), `editLabel` ("Edit {label}"), `saveLabel` ("Save {label}"), `cancelLabel` ("Cancel {label}"), `valueMissing` ("Please fill out this field.")
+- `<naos-file-upload>`: `dropzone` ("Choose a file or drop it here"), `dropzoneMultiple` ("Choose files or drop them here"), `browse` ("Browse"), `remove` ("Remove"), `removeFile` ("Remove {file}"), `clear` ("Clear")
+- `<naos-number-input>`: `decrement` ("Decrease {label}"), `increment` ("Increase {label}")
+- `<naos-tags-input>`: `deleteTag` ("Delete tag {tag}"), `editTag` ("Edit tag {tag}"), `clear` ("Clear"), `clearTags` ("Clear tags"), `tagSelected` ("Tag {tag} selected. Press Backspace to delete it."), `tagDeleted` ("Tag {tag} deleted.")
+- `<naos-combobox>`: `loading` ("Loading…"), `empty` ("No matching options")
+- `<naos-select>`, `<naos-listbox>`: `loading` ("Loading…")
+- `<naos-progress>`: `indeterminate` ("in progress")
+- `<naos-toast>`: `dismiss` (the close button's text; "Dismiss")
+- `<naos-toast-root>`: `close` (each toast's close button accessible name; "Dismiss notification")
 
 Each component exposes stable `part` names, `data-*` state attributes, and
 `--naos-*` CSS custom properties for styling. Declarative Shadow DOM output is

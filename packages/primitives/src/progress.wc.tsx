@@ -1,7 +1,15 @@
-import { computed, event, type ComponentOptions } from "@naos-ui/core"
+import { computed, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
+import { hostLocale } from "./internal/behavior/i18n.js"
 import css from "./progress.wc.css?inline"
 
+/** Text a progress bar renders, for an app in another language (#307). */
+export type NaosProgressI18n = {
+  /** The value text while indeterminate, after the label. Default `"in progress"`. */
+  indeterminate: string
+}
+
 export type NaosProgressProps = {
+  i18n?: Partial<NaosProgressI18n>
   indeterminate?: boolean
   label?: string
   locale?: string
@@ -16,9 +24,10 @@ export const options = {
 } satisfies ComponentOptions
 
 export function NaosProgress({
+  i18n,
   indeterminate = false,
   label = "Progress",
-  locale = "en-US",
+  locale = "",
   max = 100,
   min = 0,
   orientation = "horizontal",
@@ -26,6 +35,9 @@ export function NaosProgress({
 }: NaosProgressProps = {}) {
   const changed = event<{ value: number | null }>("naos-change")
   void changed
+  // An empty `locale` follows the page's `lang` once connected (#307).
+  const pageLocale = state("")
+  onConnected(() => pageLocale.set(hostLocale(host().element)))
 
   const current = computed(() =>
     indeterminate ? null : Math.min(Math.max(Number.isFinite(value) ? value : min, min), max),
@@ -34,12 +46,14 @@ export function NaosProgress({
     max === min ? 0 : (((current() ?? min) - min) / (max - min)) * 100,
   )
   const percentText = computed(() =>
-    new Intl.NumberFormat(locale, { style: "percent" }).format(percent() / 100),
+    new Intl.NumberFormat(locale || pageLocale() || "en-US", { style: "percent" }).format(
+      percent() / 100,
+    ),
   )
-  const valueText = computed(() =>
-    indeterminate ? `${label}: in progress` : `${label}: ${percentText()}`,
+  const valueText = computed(
+    () => `${label}: ${indeterminate ? (i18n?.indeterminate ?? "in progress") : percentText()}`,
   )
-  const state = computed(() =>
+  const status = computed(() =>
     indeterminate ? "indeterminate" : current() === max ? "complete" : "loading",
   )
 
@@ -51,7 +65,7 @@ export function NaosProgress({
       part="root"
       data-scope="progress"
       data-part="root"
-      data-state={state()}
+      data-state={status()}
       data-max={max}
       data-value={current() == null ? undefined : String(current())}
       data-orientation={orientation}
@@ -79,14 +93,14 @@ export function NaosProgress({
         data-part="track"
         data-max={max}
         data-orientation={orientation}
-        data-state={state()}
+        data-state={status()}
       >
         <div
           part="range"
           data-scope="progress"
           data-part="range"
           data-orientation={orientation}
-          data-state={state()}
+          data-state={status()}
           style={{
             width: indeterminate || orientation !== "horizontal" ? undefined : `${percent()}%`,
             height: indeterminate || orientation !== "vertical" ? undefined : `${percent()}%`,

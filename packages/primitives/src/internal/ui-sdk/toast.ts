@@ -10,12 +10,13 @@ export const maxVisibleToasts = 4
 
 export function createNaosToast({
   closable,
+  dismissLabel = "Dismiss",
   ...options
-}: ToastOptions<string> & { closable: boolean }) {
+}: ToastOptions<string> & { closable: boolean; dismissLabel?: string }) {
   return notifications({
     ...options,
     dismissible: closable,
-    cancel: closable ? { label: "Dismiss" } : undefined,
+    cancel: closable ? { label: dismissLabel } : undefined,
   })
 }
 
@@ -23,6 +24,7 @@ export function bindToastRegion(
   region: UiToastRegionElement,
   update: (count: number) => void,
   status: (id: string, state: string) => void,
+  closeLabel: () => string,
 ) {
   region.renderToast = (toast, element) => {
     element.setAttribute("part", "toast")
@@ -32,7 +34,7 @@ export function bindToastRegion(
     element.querySelector("ui-toast-description")?.setAttribute("part", "description")
     const close = element.querySelector("ui-toast-close button")
     close?.setAttribute("part", "close")
-    close?.setAttribute("aria-label", "Dismiss notification")
+    close?.setAttribute("aria-label", closeLabel())
   }
   region.toaster = notifications
   let visible = new Set<string>()

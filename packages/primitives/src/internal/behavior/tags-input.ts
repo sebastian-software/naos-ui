@@ -1,3 +1,5 @@
+import { fillText } from "./i18n.js"
+
 export function tagsInputValueArray(value: string, delimiter: string): string[] {
   return (delimiter ? value.split(delimiter) : [value]).map((item) => item.trim()).filter(Boolean)
 }
@@ -5,7 +7,13 @@ export function tagsInputValueArray(value: string, delimiter: string): string[] 
 type TagsInputOptions = {
   root: ParentNode
   signal: AbortSignal
-  settings(): { allowDuplicates?: boolean; delimiter?: string; disabled?: boolean; max?: number }
+  settings(): {
+    allowDuplicates?: boolean
+    delimiter?: string
+    disabled?: boolean
+    max?: number
+    i18n?: { tagSelected?: string; tagDeleted?: string }
+  }
   values(): string[]
   write(values: string[]): void
   input(next: string): void
@@ -38,7 +46,15 @@ export function bindTagsInput(options: TagsInputOptions) {
     const value = index === null ? null : (options.values()[index] ?? null)
     options.highlight(index, value)
     // Clearing on unhighlight lets the same message be announced again.
-    announce(value === null ? "" : `Tag ${value} selected. Press Backspace to delete it.`)
+    announce(
+      value === null
+        ? ""
+        : fillText(
+            options.settings().i18n?.tagSelected ??
+              "Tag {tag} selected. Press Backspace to delete it.",
+            value,
+          ),
+    )
   }
   const clearDraft = () => {
     if (input.value === "") return
@@ -73,7 +89,8 @@ export function bindTagsInput(options: TagsInputOptions) {
     const value = options.values()[index]
     setHighlight(null)
     commit(options.values().filter((_, position) => position !== index))
-    if (value !== undefined) announce(`Tag ${value} deleted.`)
+    if (value !== undefined)
+      announce(fillText(options.settings().i18n?.tagDeleted ?? "Tag {tag} deleted.", value))
     input.focus()
   }
   const editInput = () =>

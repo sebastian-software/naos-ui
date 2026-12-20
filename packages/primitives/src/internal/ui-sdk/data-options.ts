@@ -134,6 +134,7 @@ export function createDataOptionView({
   let loading = false
   let hasMore = false
   let emptyText = ""
+  let loadingText: string | undefined
   let mounted = false
   let destroyed = false
 
@@ -287,7 +288,7 @@ export function createDataOptionView({
   function syncStatus(): void {
     if (loading) {
       list.setAttribute("aria-busy", "true")
-      statusNode.textContent = "Loading…"
+      statusNode.textContent = loadingText ?? "Loading…"
       statusNode.hidden = false
     } else if (items.length === 0 && emptyText) {
       list.removeAttribute("aria-busy")
@@ -408,6 +409,7 @@ export function createDataOptionView({
       hasMore?: boolean
       renderItem?: NaosRenderItem
       emptyText?: string
+      loadingText?: string
     }): void {
       if (destroyed) return
       if (next.items === undefined) {
@@ -425,6 +427,7 @@ export function createDataOptionView({
       hasMore = Boolean(next.hasMore)
       renderItem = next.renderItem
       emptyText = next.emptyText ?? ""
+      loadingText = next.loadingText
       mountDom()
       renderNow()
     },

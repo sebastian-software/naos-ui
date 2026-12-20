@@ -85,10 +85,10 @@ export function bindFileUpload(input: HTMLInputElement, options: FileInputOption
   }
 }
 
-export function formatFileSize(bytes: number) {
+export function formatFileSize(bytes: number, locale?: string) {
   const units = ["byte", "kilobyte", "megabyte", "gigabyte", "terabyte"]
   const exponent = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes || 1) / 3)))
-  return new Intl.NumberFormat(undefined, {
+  return new Intl.NumberFormat(locale, {
     style: "unit",
     unit: units[exponent],
     maximumFractionDigits: 1,

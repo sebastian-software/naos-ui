@@ -205,7 +205,7 @@ modes:
 | --- | --- | --- |
 | `items` | `listbox`, `select`, `combobox` | Array of `{ value, label, description?, disabled?, keywords?, group? }` objects. The generated element typings declare it as `unknown`, so define the item type in your app. |
 | `virtual` | `listbox`, `select`, `combobox` | `true \| { size?: number; estimate?: number; overscan?: number }` to window option DOM nodes. `estimate` switches to measured, variable-height rows. |
-| `loading` | `listbox`, `select`, `combobox` | Sets `aria-busy="true"` and renders a `"Loading…"` status row. |
+| `loading` | `listbox`, `select`, `combobox` | Sets `aria-busy="true"` and renders a `"Loading…"` status row. The `i18n` property's `loading` key replaces the text. |
 | `hasMore` | `listbox`, `select`, `combobox` | Enables `naos-load-more` near the end of the scrolled window or via keyboard `End`. |
 | `selectedLabel` | `select`, `combobox` | Fallback label when the selected value is outside the currently loaded page. |
 | `filter` | `combobox` | `"contains"` (default), `"startsWith"`, custom `(item, query) => boolean \| number`, or `false` for server-side filtering. |

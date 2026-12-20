@@ -33,6 +33,15 @@ export type DataCollectionSync = {
   readonly hasMore?: boolean
   readonly renderItem?: NaosRenderItem
   readonly selectedLabel?: string
+  readonly i18n?: NaosOptionsI18n
+}
+
+/** Status text an option list shows (#307). */
+export type NaosOptionsI18n = {
+  /** Shown while `loading`. Default `"Loading…"`. */
+  loading?: string
+  /** Shown when a combobox query matches nothing. Default `"No matching options"`. */
+  empty?: string
 }
 
 type BindOptions = {
@@ -48,6 +57,7 @@ type BindOptions = {
   hasMore?: boolean
   renderItem?: NaosRenderItem
   selectedLabel?: string
+  i18n?: NaosOptionsI18n
   onValue(values: string[]): void
   onLabel?(label: string): void
   onInput?(input: string): void
@@ -78,6 +88,7 @@ export function bindOptions({
   hasMore: initialHasMore = false,
   renderItem: initialRenderItem,
   selectedLabel: initialSelectedLabel = "",
+  i18n: initialI18n,
   onValue,
   onLabel,
   onInput,
@@ -117,6 +128,7 @@ export function bindOptions({
   let dataHasMore = Boolean(initialHasMore)
   let dataRenderItem: NaosRenderItem | undefined = initialRenderItem
   let externalSelectedLabel = initialSelectedLabel
+  let i18n = initialI18n
   let activeQuery = ""
   let lastLoadMoreCount = -1
   let observingLightDom = false
@@ -302,7 +314,7 @@ export function bindOptions({
       list.append(lightDomStatus)
     }
     lightDomStatus.hidden = !empty
-    lightDomStatus.textContent = empty ? "No matching options" : ""
+    lightDomStatus.textContent = empty ? (i18n?.empty ?? "No matching options") : ""
   }
 
   function syncLabelsAfterRefresh() {
@@ -390,7 +402,11 @@ export function bindOptions({
       loading: dataLoading,
       hasMore: dataHasMore,
       renderItem: dataRenderItem,
-      emptyText: kind === "combobox" && activeQuery.trim() !== "" ? "No matching options" : "",
+      loadingText: i18n?.loading,
+      emptyText:
+        kind === "combobox" && activeQuery.trim() !== ""
+          ? (i18n?.empty ?? "No matching options")
+          : "",
     })
   }
 
@@ -404,6 +420,7 @@ export function bindOptions({
     dataHasMore = Boolean(next.hasMore)
     dataRenderItem = next.renderItem
     externalSelectedLabel = next.selectedLabel ?? ""
+    i18n = next.i18n
 
     if (dataItems !== undefined) {
       ensureLightDomObserver(false)
