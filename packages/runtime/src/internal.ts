@@ -1691,6 +1691,9 @@ export function createRowRef<T extends Element>(kernel: Kernel, node: T) {
   }
 }
 
+/** Records of duplicate keys from the last `reconcileKeyed()` call per container. */
+const keyedDuplicates = new WeakMap<Node, readonly unknown[]>()
+
 /** Reorders keyed DOM nodes in the compiler-provided order. */
 export function reconcileKeyed(container: Node, nodes: readonly Node[]): void
 /** Reconciles keyed records; record construction and patching remain generated. */
@@ -1720,13 +1723,18 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
   const records = recordsOrNodes as ReadonlyMap<Key, Record>
   const nextRecords = new Map<Key, Record>()
   const nodes: Node[] = []
+  let duplicates: Record[] | undefined
 
   for (let index = 0; index < items!.length; index += 1) {
     const item = items![index]!
     const key = keyOf!(item, index)
-    const record = records.get(key) ?? build!(item, index)
+    // A key an earlier item already used gets a record of its own, kept out
+    // of the map and released by the next call (#236).
+    const duplicate = nextRecords.has(key)
+    const record = (duplicate ? undefined : records.get(key)) ?? build!(item, index)
     patch!(record, item, index)
-    nextRecords.set(key, record)
+    if (duplicate) (duplicates ??= []).push(record)
+    else nextRecords.set(key, record)
     nodes.push(record.node)
   }
 
@@ -1736,8 +1744,26 @@ export function reconcileKeyed<Item, Key, Record extends { node: Node }>(
     for (const [key, record] of records) {
       if (!nextRecords.has(key)) dispose(record)
     }
+    const stale = keyedDuplicates.get(container) as Record[] | undefined
+    if (stale) for (const record of stale) dispose(record)
+    if (duplicates) keyedDuplicates.set(container, duplicates)
+    else keyedDuplicates.delete(container)
   }
   return nextRecords
+}
+
+const duplicateKeyWarnings = new WeakSet<Node>()
+
+/**
+ * Development builds of generated lists call this for a key that an earlier
+ * row of the same update already used. Warns once per list container.
+ */
+export function warnDuplicateKey(container: Node, tagName: string, key: unknown): void {
+  if (duplicateKeyWarnings.has(container)) return
+  duplicateKeyWarnings.add(container)
+  console.warn(
+    `naos-ui: <${tagName}> rendered a list with the duplicate key ${String(key)}. Give every row a unique key; rows with a repeated key are recreated on every update.`,
+  )
 }
 
 let sharedInertDocument: Document | undefined

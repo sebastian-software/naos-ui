@@ -1994,9 +1994,10 @@ mod tests {
             .split_once("__naosReconcileKeyedNodes(this.")
             .expect("generated list reconciliation");
         // Row refs are created once per record and released for stale records
-        // before the reconciliation removes their rows.
+        // and the previous update's duplicate-key rows (#236) before the
+        // reconciliation removes their rows.
         assert_eq!(result.code.matches("__naosCreateRowRef(this[").count(), 2);
-        assert_eq!(before.matches("Ref();").count(), 2);
+        assert_eq!(before.matches("Ref();").count(), 4);
         assert_contains(before, "if (__naosDirty_items || __naosDirty_selected) {");
         assert_contains(after, "Ref(isSelected(item.id) ? item.bind : undefined)");
         assert_contains(after, "Ref((node) => item.observe(node))");
@@ -2700,14 +2701,36 @@ mod tests {
         assert!(result.code.contains("#node2Records = new Map();"));
         assert!(result.code.contains("#node1Order = [];"));
         assert_contains(&result.code, "const node1Previous = this.#node1Records;");
+        // A key an earlier row already used gets a record of its own (#236);
+        // index keys never repeat.
         assert_contains(
             &result.code,
-            "let node1Record = node1Previous.get(for1Key);",
+            "const node1Duplicate = node1NextRecords.has(for1Key);",
         );
+        assert_contains(
+            &result.code,
+            "let node1Record = node1Duplicate ? undefined : node1Previous.get(for1Key);",
+        );
+        assert_contains(&result.code, "(node1Duplicates ??= []).push(node1Record);");
+        assert_contains(
+            &result.code,
+            "if (this.#isDevelopment()) __naosWarnDuplicateKey(this.#node1, this.localName, for1Key);",
+        );
+        assert_contains(
+            &result.code,
+            "} else node1NextRecords.set(for1Key, node1Record);",
+        );
+        assert_contains(
+            &result.code,
+            "for (const node1StaleRecord of this.#node1Duplicates ?? []) {",
+        );
+        assert_contains(&result.code, "this.#node1Duplicates = node1Duplicates;");
         assert_contains(
             &result.code,
             "let node2Record = node2Previous.get(for2Key);",
         );
+        assert_not_contains(&result.code, "node2Duplicate");
+        assert_contains(&result.code, "node2NextRecords.set(for2Key, node2Record);");
         assert_contains(&result.code, "node2Record.item = () => node2Record.value;");
         assert_contains(&result.code, "const name = node2Record.item;");
         assert!(
@@ -2817,10 +2840,7 @@ mod tests {
             "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
         );
         let flip_check = result.code.find("let node1FlipKeys").unwrap_or(usize::MAX);
-        let patch_loop = result
-            .code
-            .find("let node1Record = node1Previous.get(")
-            .unwrap_or(0);
+        let patch_loop = result.code.find("node1Previous.get(").unwrap_or(0);
         assert!(flip_check < patch_loop, "{}", result.code);
     }
 
