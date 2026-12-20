@@ -99,9 +99,11 @@ export class StackSafeParser extends Parser {
         } catch (error) {
           if (!isStackOverflow(error)) throw error
           onOverflow()
+          // A tree's length counts from the start of the parsed ranges.
+          const start = ranges[0]?.from ?? 0
           const end = ranges.at(-1)?.to ?? input.length
-          fallbackEnd = Math.min(end, parse.stoppedAt ?? end)
-          return new Tree(topNode, [], [], fallbackEnd)
+          fallbackEnd = Math.max(start, Math.min(end, parse.stoppedAt ?? end))
+          return new Tree(topNode, [], [], fallbackEnd - start)
         }
       },
       get parsedPos() {

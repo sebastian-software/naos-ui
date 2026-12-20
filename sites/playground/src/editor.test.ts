@@ -75,6 +75,12 @@ describe("stack-safe TSX parsing", () => {
     const parse = parser.startParse("x".repeat(40))
     expect(parse.advance()?.length).toBe(10)
     expect(parse.parsedPos).toBe(10)
+
+    const ranged = parser.startParse("x".repeat(40), [], [{ from: 5, to: 30 }])
+    expect(ranged.advance()?.length).toBe(5)
+    expect(ranged.parsedPos).toBe(10)
+    const whole = new StackSafeParser(new ThrowingParser(new RangeError("call stack")), topNode)
+    expect(whole.parse("x".repeat(40), [], [{ from: 5, to: 30 }]).length).toBe(25)
   })
 
   it("lets other errors through", () => {
