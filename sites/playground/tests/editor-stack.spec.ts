@@ -21,7 +21,9 @@ test("keeps editing when the editor's parser runs out of stack", async ({ page }
   const preview = page.frameLocator(ACTIVE_FRAME)
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
 
-  const depth = 1600
+  // Below Lezer's 2500-level cutoff (deeper trees are built flat), and deep
+  // enough to overflow even after V8 has optimized the tree builder.
+  const depth = 2400
   const editor = page.locator(".cm-content")
   await editor.fill(
     `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`,
@@ -32,7 +34,7 @@ test("keeps editing when the editor's parser runs out of stack", async ({ page }
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#diagnostics")).toContainText(/NAOS_(?:NESTING_TOO_DEEP|WASM_TRAP)/)
   // The guard did catch an overflow; otherwise this test proves nothing.
-  expect(warnings).toContainEqual(expect.stringContaining("ran out of stack"))
+  await expect.poll(() => warnings).toContainEqual(expect.stringContaining("ran out of stack"))
 
   // Highlighting comes back once the document is shallow again.
   await editor.fill("export function Shallow() {\n  return <p>shallow</p>\n}\n")
