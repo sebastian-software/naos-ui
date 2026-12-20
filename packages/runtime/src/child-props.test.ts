@@ -600,6 +600,90 @@ describe("child component props", () => {
     expect(card.element.getAttribute("checked")).toBeNull()
   })
 
+  it("assigns a declared rich prop as a property, batched with attribute props (#230)", () => {
+    const card = mounted()
+    const items = ["a", "b"]
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "items", items)
+      setChildAttr(card.element as unknown as Element, "label", "Card")
+    })
+
+    flushSync(host)
+
+    expect(card.kernel.props.items).toBe(items)
+    expect(card.element.getAttribute("items")).toBeNull()
+    expect(card.passes).toEqual([new Set(["items", "label"])])
+  })
+
+  it("flushes a rich prop on every assignment, also of the same mutated array", () => {
+    const card = mounted()
+    const items = ["a"]
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "items", items))
+
+    flushSync(host)
+    items.push("b")
+    markDirty(host, "items")
+    flushSync(host)
+
+    expect(card.kernel.props.items).toBe(items)
+    expect(card.passes).toEqual([new Set(["items"]), new Set(["items"])])
+  })
+
+  it("finds a rich prop by its authored name and restores its default for null", () => {
+    class RichChild extends FakeElement {}
+    const richSpec = {
+      shadow: false,
+      defaults: { todoItems: ["default"] },
+      props: {
+        todoItems: { attribute: "todo-items", coerce: (value: unknown) => value, reflect: false },
+      },
+      attrs: {},
+    } satisfies Partial<KernelSpec>
+    defineProps(RichChild as unknown as CustomElementConstructor, richSpec)
+    const element = new RichChild()
+    const passes: unknown[] = []
+    const kernel = createKernel(element as unknown as HTMLElement, {
+      ...richSpec,
+      update: () => passes.push(kernel.props.todoItems),
+    })
+    ;(element as unknown as { [K]: Kernel })[K] = kernel
+    connect(kernel)
+    passes.length = 0
+    const items = ["a"]
+    let next: unknown = items
+    const host = parent(() =>
+      setChildAttr(element as unknown as Element, "todo-items", next, true, "todoItems"),
+    )
+
+    flushSync(host)
+    expect(passes).toEqual([items])
+    expect(element.getAttribute("todo-items")).toBeNull()
+
+    next = null
+    markDirty(host, "items")
+    flushSync(host)
+    expect(kernel.props.todoItems).toEqual(["default"])
+    expect(kernel.props.todoItems).not.toBe(richSpec.defaults.todoItems)
+  })
+
+  it("keeps attribute writes for names the Naos child does not declare as rich props", () => {
+    const card = mounted()
+    // Like a real element, only observed attributes react.
+    const observed = card.element.observed!
+    card.element.observed = (name, oldValue, newValue) => {
+      if (Object.hasOwn(childSpec.attrs, name)) observed(name, oldValue, newValue)
+    }
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "title", ["a", "b"])
+      setChildAttr(card.element as unknown as Element, "constructor", ["c"])
+    })
+
+    flushSync(host)
+
+    expect(card.element.getAttribute("title")).toBe("a,b")
+    expect(card.element.getAttribute("constructor")).toBe("c")
+  })
+
   it("assigns plain properties on elements without a Naos kernel", () => {
     const plain = new FakeElement() as FakeElement & { value?: string }
     const host = parent(() => setChildProp(plain as unknown as Element, "value", "next"))

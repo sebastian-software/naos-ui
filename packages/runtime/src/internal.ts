@@ -569,16 +569,41 @@ export function flushPropChange(kernel: Kernel): void {
  * the absent attribute parses to, so it turns off a boolean prop that defaults
  * to `true`. `null` and `undefined` restore the declared default, like leaving
  * the attribute out of the markup and like a JS default parameter.
+ *
+ * A rich prop the Naos child declares (`prop`, the authored name, defaults to
+ * `name`) has no observed attribute, so it is assigned as a property and
+ * flushes on every write (#230). Before the upgrade an array, object or
+ * function waits as an own property that the first connect adopts.
  */
 export function setChildAttr(
   element: Element,
   name: string,
   value: unknown,
   removeFalse = true,
+  prop = name,
 ): void {
+  const kernel = (element as KernelElement)[K]
+  const spec = kernel?.spec
+  if (
+    spec?.props
+      ? Object.hasOwn(spec.props, prop) && !spec.attrs?.[spec.props[prop]!.attribute ?? ""]
+      : kernel === undefined &&
+        (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+        isPendingCustomElement(element)
+  ) {
+    const previous = deferredFlushElement
+    if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
+    try {
+      writeCustomElementProperty(element as StyleTarget, prop, value)
+    } finally {
+      deferredFlushElement = previous
+    }
+    return
+  }
+  // A cleared rich value must not be adopted by a later upgrade.
+  if (kernel === undefined && value == null) deleteOwnDataProperty(element, prop)
   const next = value == null || (removeFalse && value === false) ? null : String(value)
   const restoresDefault = value == null
-  const kernel = (element as KernelElement)[K]
   if (kernel === undefined) {
     // A child that upgrades later applies a `false` when it does; it starts
     // from its defaults anyway.

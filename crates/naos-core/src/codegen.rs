@@ -29,7 +29,7 @@ use crate::model::{
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
-    kebab_case_identifier,
+    is_valid_custom_element_name, kebab_case_identifier,
 };
 use crate::parse::analyze_component_module;
 use crate::source_map::source_map_for_transform;
@@ -4100,13 +4100,34 @@ impl<'a> CodeGenerator<'a> {
         target: &str,
         target_key: &str,
         name: &str,
+        prop: &str,
         expression: &str,
     ) -> String {
         self.uses_set_child_attr = true;
         if name == "disabled" || name == "value" {
             self.uses_set_child_prop = true;
         }
-        dynamic_child_attribute_update(target, target_key, name, expression)
+        dynamic_child_attribute_update(target, target_key, name, prop, expression)
+    }
+
+    /// Whether a dynamic attribute takes the batched child writer: on a
+    /// compiler-known child component, or on a custom element written as a
+    /// lowercase tag (#231). `setChildAttr()` detects Naos elements at runtime
+    /// and writes a plain attribute on any other element. Enumerated keyword
+    /// attributes, namespaced attributes and `native_only` writes (such as on
+    /// an element with a spread) keep the native writers.
+    fn uses_child_writer(
+        &self,
+        is_component_element: bool,
+        element_tag: &str,
+        attribute_name: &str,
+        native_only: bool,
+    ) -> bool {
+        is_component_element
+            || (!native_only
+                && !self.foreign_attribute_owner
+                && is_valid_custom_element_name(element_tag)
+                && enumerated_boolean_keywords(attribute_name).is_none())
     }
 
     fn push_list_row_binding(
@@ -4597,13 +4618,20 @@ impl<'a> CodeGenerator<'a> {
                         .attributes
                         .iter()
                         .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }));
+                let child_writer = self.uses_child_writer(
+                    is_component_element,
+                    &element.tag_name,
+                    &attribute_name,
+                    has_spread_attribute(element),
+                );
                 let write = if reapplied {
                     let target = format!("{record}.{variable}");
-                    ListRowWrite::Statement(if is_component_element {
+                    ListRowWrite::Statement(if child_writer {
                         self.child_component_attribute_update(
                             &target,
                             &variable,
                             &attribute_name,
+                            name,
                             expression,
                         )
                     } else {
@@ -4629,16 +4657,17 @@ impl<'a> CodeGenerator<'a> {
                     // A Naos child receives the cached value through
                     // `setChildAttr()`, so its flush is batched to the end of
                     // the parent's update pass.
-                    if is_component_element {
+                    if child_writer {
                         self.uses_set_child_attr = true;
                     }
                     ListRowWrite::Attribute {
                         target: variable,
                         name: attribute_name.clone(),
+                        prop: (child_writer && attribute_name != *name).then(|| name.clone()),
                         expression: expression.clone(),
                         remove_false: !attribute_name.starts_with("aria-"),
                         initially_present,
-                        child_component: is_component_element,
+                        child_component: child_writer,
                         namespace,
                     }
                 };
@@ -4923,11 +4952,22 @@ impl<'a> CodeGenerator<'a> {
                 // live DOM, so external edits are still overwritten as before.
                 // Spreads may rewrite the same attribute, so they keep plain
                 // writes.
-                let line = if is_component_element {
+                // A custom element binding that reruns on every flush keeps
+                // the diffed native write below, so a third-party element
+                // does not observe the unchanged value each time.
+                let child_writer = self.uses_child_writer(
+                    is_component_element,
+                    element_tag,
+                    &attribute_name,
+                    self.element_has_spread
+                        || (!is_component_element && dependencies == ReactiveDependencies::Unknown),
+                );
+                let line = if child_writer {
                     self.child_component_attribute_update(
                         field_reference,
                         field_name,
                         &attribute_name,
+                        name,
                         expression,
                     )
                 } else {
@@ -5934,6 +5974,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             AttributeValue::Expression(expression) => {
                 if let Some(value) = evaluate_expression(expression, &self.context) {
                     if is_component_element {
+                        // An array or object is a rich prop, which no
+                        // attribute carries; the client's first update after
+                        // hydration assigns it as a property (#230).
+                        if matches!(value, StaticValue::Array(_) | StaticValue::Object(_)) {
+                            return Ok(());
+                        }
                         push_serialized_dynamic_attribute(output, &attribute_name, &value, false);
                     } else {
                         push_native_element_attribute(output, &attribute_name, &value);
@@ -7014,8 +7060,12 @@ enum ListRowWrite {
         expression: String,
         remove_false: bool,
         initially_present: bool,
-        /// A compiler-known child component, written through `setChildAttr()`.
+        /// A compiler-known child component or a custom element, written
+        /// through `setChildAttr()`.
         child_component: bool,
+        /// The authored prop name when it differs from `name`, so the child
+        /// writer can find a rich prop (#230).
+        prop: Option<String>,
         /// Namespace of an `xlink:*` or `xml:*` attribute on an SVG or
         /// MathML element, written with `setAttributeNS()`.
         namespace: Option<&'static str>,
@@ -7074,6 +7124,7 @@ impl ListRowBinding {
             ListRowWrite::Attribute {
                 target,
                 name,
+                prop,
                 expression,
                 remove_false,
                 initially_present,
@@ -7095,8 +7146,9 @@ impl ListRowBinding {
                     // a Naos child that never had the attribute, which is how
                     // a boolean prop that defaults to `true` gets `false` (#287).
                     lines.push(format!(
-                        "__naosSetChildAttr({element}, \"{}\", {cache});",
-                        escape_js_string(name)
+                        "__naosSetChildAttr({element}, \"{}\", {cache}{});",
+                        escape_js_string(name),
+                        child_prop_argument(prop.as_deref())
                     ));
                 } else if *initially_present {
                     let remove = remove_attribute_statement(&element, name, *namespace);
@@ -7123,6 +7175,7 @@ impl ListRowBinding {
             ListRowWrite::Attribute {
                 target,
                 name,
+                prop,
                 expression,
                 remove_false,
                 child_component,
@@ -7139,8 +7192,9 @@ impl ListRowBinding {
                 let element = format!("{record}.{target}");
                 let write = if *child_component {
                     format!(
-                        "  __naosSetChildAttr({element}, \"{}\", {cache});",
-                        escape_js_string(name)
+                        "  __naosSetChildAttr({element}, \"{}\", {cache}{});",
+                        escape_js_string(name),
+                        child_prop_argument(prop.as_deref())
                     )
                 } else {
                     format!(
@@ -7180,8 +7234,10 @@ fn list_row_attribute_value_lines(
         )
     } else if remove_false && child_component {
         // A Naos child tells `false` (set the prop false) from `null` and
-        // `undefined` (restore its default), so the cache keeps `false`.
-        format!("{cache}Raw == null ? null : {cache}Raw === false ? false : String({cache}Raw)")
+        // `undefined` (restore its default), so the cache keeps `false`. It
+        // also keeps arrays, objects and functions for rich props (#230), so
+        // a new value is written and the same one is not.
+        format!("{cache}Raw ?? null")
     } else if remove_false {
         format!("{cache}Raw == null || {cache}Raw === false ? null : String({cache}Raw)")
     } else {
@@ -7719,10 +7775,18 @@ fn diffed_attribute_update(
 }
 
 /// Mirrors `dynamic_attribute_update()` for compiler-known child components.
+/// The trailing `setChildAttr()` arguments naming the authored prop when it
+/// differs from the attribute name, such as `todoItems` for `todo-items`.
+fn child_prop_argument(prop: Option<&str>) -> String {
+    prop.map(|prop| format!(", true, \"{}\"", escape_js_string(prop)))
+        .unwrap_or_default()
+}
+
 fn dynamic_child_attribute_update(
     target: &str,
     target_key: &str,
     name: &str,
+    prop: &str,
     expression: &str,
 ) -> String {
     let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
@@ -7744,7 +7808,8 @@ fn dynamic_child_attribute_update(
         );
     }
     format!(
-        "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable});"
+        "const {value_variable} = {expression}; __naosSetChildAttr({target}, \"{name}\", {value_variable}{});",
+        child_prop_argument((prop != name).then_some(prop))
     )
 }
 
