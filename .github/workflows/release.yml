@@ -254,7 +254,8 @@ jobs:
         with:
           node-version: 26.13.1
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
+          # No registry-url: it would set a dummy NODE_AUTH_TOKEN that npm falls
+          # back to (with a misleading error) when the OIDC exchange fails.
 
       - name: Download release tarballs
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -266,10 +267,9 @@ jobs:
       - name: Check release tarballs
         run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
 
+      # Authenticates through Trusted Publishing (OIDC); no npm token.
       - name: Publish packages
         run: node scripts/publish-release.mjs release-tarballs
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Same steps as publish, without credentials: a dry run can't publish even if
   # a script change drops --dry-run.

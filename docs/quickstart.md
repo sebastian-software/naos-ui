@@ -3,21 +3,22 @@
 This quickstart takes a new package consumer from install to a compiled Custom
 Element. Repository contributors should also run the local native build step.
 
-## Create a Project (fastest)
+## Create a Project With Your Agent (fastest)
 
-The `create-naos` starter scaffolds a ready-to-run Vite project — tsconfig
-JSX settings, the Vite plugin, a sample component, and a primitives import
-are pre-wired:
+Ask your coding agent (Claude Code, Codex, Cursor, or any other) to set it up:
 
-```sh
-npm create naos@latest my-app
-cd my-app
-npm install   # or: pnpm install
-npm run dev   # or: pnpm dev
+```text
+Create a Naos project in my-app. Follow https://naos-ui.dev/agents.md
 ```
 
-The generated project builds with `pnpm build` and type-checks with
-`pnpm type-check`. The manual steps below show what the starter sets up, for
+The [agent setup guide](agents.md) walks the agent through a ready-to-run
+Vite project: tsconfig JSX settings, the Vite plugin, a sample component, and
+a primitives import. It lists every file with its contents, installs the
+dependencies, and checks that the project type-checks with `pnpm type-check`
+and builds with `pnpm build`. Start it with `pnpm dev`.
+
+The guide works just as well by hand: create the files it lists and run the
+same commands. The manual steps below show what the starter sets up, for
 adding Naos to an existing project.
 
 ## Install Packages
