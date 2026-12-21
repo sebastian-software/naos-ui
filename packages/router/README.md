@@ -203,10 +203,10 @@ only when its URL matches a route; otherwise the browser submits it.
 
 These are known gaps. Each links to its tracking issue where there is one.
 
-* `router.navigate()` to a URL that matches no route, without a `notFound`
-  route, and `router.submit()` with POST to such a URL do nothing; they end
-  with `naos:navigationabort` and reason `"not-found"`. Only clicks and form
-  submissions fall back to the browser.
+* Programmatic calls to a URL that matches no route do nothing: `navigate()`
+  and GET `submit()` when there is no `notFound` route, and POST `submit()`
+  even when there is one. They end with `naos:navigationabort` and reason
+  `"not-found"`. Only clicks and form submissions fall back to the browser.
 * Content in closed shadow roots is never intercepted.
 
 ## Server Rendering

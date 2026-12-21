@@ -323,10 +323,11 @@ export function createDataOptionView({
       driver.setLength(totalCount)
       const highlighted = getHighlightedValue()
       const index = highlighted === null ? undefined : virtualIndices?.get(highlighted)
-      const active = index === undefined ? undefined : items[index]
-      // Keep the referenced option in the DOM without widening the visible window.
+      // Keep the highlighted option in the DOM without widening the visible
+      // window. It stays while the list is disabled too, so re-enabling finds
+      // it for aria-activedescendant without waiting for another render.
       const segments = driver.segments(
-        index !== undefined && active && getState(active).highlighted ? [index] : undefined,
+        index !== undefined && items[index]?.value === highlighted ? [index] : undefined,
       )
       const prevSpacerCount = spacerCount
       for (const segment of segments) {
@@ -434,7 +435,11 @@ export function createDataOptionView({
       if (!next.virtual) {
         virtualIndices = undefined
       } else if (!virtualIndices || items !== next.items) {
-        virtualIndices = new Map(next.items.map((item, index) => [item.value, index]))
+        // First match wins, like the highlight lookup in options.ts.
+        virtualIndices = new Map()
+        for (const [index, item] of next.items.entries()) {
+          if (!virtualIndices.has(item.value)) virtualIndices.set(item.value, index)
+        }
       }
       items = next.items
       virtual = next.virtual
