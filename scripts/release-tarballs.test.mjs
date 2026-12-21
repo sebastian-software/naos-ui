@@ -4,9 +4,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
-import { gzipSync } from "node:zlib"
+import { gunzipSync, gzipSync } from "node:zlib"
+import { spawnSync } from "node:child_process"
 import { validateReleaseSet, validateReleaseToolchain } from "./check-release-set.mjs"
 import { readTarball, validateReleaseTarballs } from "./check-release-tarballs.mjs"
+import { quoteForCmd } from "./pack-release.mjs"
 import { isPublished, publishRelease } from "./publish-release.mjs"
 import { javaScriptPackages, nativeTargets, publicPackages } from "./release-set.mjs"
 
@@ -14,18 +16,26 @@ const rootDir = fileURLToPath(new URL("..", import.meta.url))
 const version = "9.8.7"
 
 // Minimal ustar writer, enough to build fixtures like `pnpm pack` output.
+// `{ type, name, prefix }` objects as values write special headers.
 function tarGz(entries) {
   const blocks = []
-  for (const [path, content] of Object.entries(entries)) {
+  for (const [path, value] of Object.entries(entries)) {
+    const {
+      content = value,
+      type = "0",
+      name = path,
+      prefix = "",
+    } = typeof value === "object" && !Buffer.isBuffer(value) ? value : {}
     const body = Buffer.from(content)
     const header = Buffer.alloc(512)
-    header.write(path, 0, 100, "utf8")
+    header.write(name, 0, 100, "utf8")
+    header.write(prefix, 345, 155, "utf8")
     header.write("0000644\0", 100)
     header.write("0000000\0", 108)
     header.write("0000000\0", 116)
     header.write(`${body.length.toString(8).padStart(11, "0")}\0`, 124)
     header.write("00000000000\0", 136)
-    header.write("0", 156)
+    header.write(type, 156)
     header.write("ustar\0", 257)
     header.write("00", 263)
     header.fill(" ", 148, 156)
@@ -92,6 +102,42 @@ test("readTarball reads ustar entries", () => {
   assert.equal(entries.get("package/b/c.json").toString(), "{}")
 })
 
+function paxRecord(key, value) {
+  const text = ` ${key}=${value}\n`
+  let length = Buffer.byteLength(text)
+  length += String(length).length
+  if (String(length).length !== String(length - String(length).length).length) {
+    length += 1
+  }
+  return `${length}${text}`
+}
+
+test("readTarball follows pax paths with multi-byte values, GNU long names, and ustar prefixes", () => {
+  const longName = `package/${"d/".repeat(60)}file.js`
+  const entries = readTarball(
+    tarGz({
+      pax: {
+        type: "x",
+        content: paxRecord("uname", "Jürgen") + paxRecord("path", "package/ünï.js"),
+      },
+      a: { name: "package/truncated-name", content: "pax" },
+      gnu: { type: "L", content: `${longName}\0` },
+      b: { name: "package/truncated", content: "gnu" },
+      c: { name: "index.js", prefix: "package/lib", content: "prefix" },
+    }),
+  )
+  assert.equal(entries.get("package/ünï.js")?.toString(), "pax")
+  assert.equal(entries.get(longName)?.toString(), "gnu")
+  assert.equal(entries.get("package/lib/index.js")?.toString(), "prefix")
+})
+
+test("readTarball rejects truncated archives and unsupported size fields", () => {
+  const archive = Buffer.from(gunzipSync(tarGz({ "package/a.txt": "x".repeat(2000) })))
+  assert.throws(() => readTarball(gzipSync(archive.subarray(0, 1024))), /truncated tar entry/)
+  archive.write("\x80bad", 124)
+  assert.throws(() => readTarball(gzipSync(archive)), /unsupported tar size field/)
+})
+
 test("tarball check accepts a complete, clean release set", () => {
   withTarballs(fullReleaseSet(), (directory) => {
     const { errors, tarballs } = validateReleaseTarballs(directory, { expect: "all", version })
@@ -133,6 +179,37 @@ test("tarball check rejects missing entry points, wrong versions, and unknown pa
     assert.ok(errors.some((error) => error.includes(`version must be ${version}`)))
     assert.ok(errors.some((error) => error.includes("left-pad is not in the public release set")))
   })
+})
+
+test("tarball check requires every non-glob files entry, such as the wasm binary", () => {
+  const manifest = manifestFor("@naos-ui/compiler-wasm", {
+    files: ["dist/", "native/naos-compiler.wasm", "src/**/*.ts"],
+  })
+  const files = { "wasm.tgz": tarballFor("@naos-ui/compiler-wasm", { manifest }) }
+  withTarballs(files, (directory) => {
+    const { errors } = validateReleaseTarballs(directory, { version })
+    assert.deepEqual(
+      errors.map((error) => error.replace(/^.*?: /, "")),
+      ['"files" entry native/naos-compiler.wasm is missing from the tarball'],
+    )
+  })
+})
+
+test("tarball check CLI fails on a flag without a value", () => {
+  const result = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("check-release-tarballs.mjs", import.meta.url)), ".", "--expect"],
+    { encoding: "utf8" },
+  )
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /--expect needs a value/)
+})
+
+test("quoteForCmd quotes Windows arguments with spaces or shell characters", () => {
+  assert.equal(quoteForCmd("D:\\a\\naos-ui\\release-tarballs"), "D:\\a\\naos-ui\\release-tarballs")
+  assert.equal(quoteForCmd("C:\\Users\\Ada Lovelace\\Temp"), '"C:\\Users\\Ada Lovelace\\Temp"')
+  assert.equal(quoteForCmd("a&b"), '"a&b"')
+  assert.equal(quoteForCmd('say "hi"'), '"say ""hi"""')
 })
 
 test("tarball check requires every package of the expected subset exactly once", () => {
@@ -303,6 +380,28 @@ test("release validation rejects workflow-wide id-token permission (#350)", () =
     ),
   )
   assert.ok(errors.some((error) => error.includes("publish job only")))
+})
+
+test("release validation keeps credentials in the publish job (#350)", () => {
+  const moved = validateWithWorkflow((content) =>
+    content
+      .replace("      id-token: write\n", "")
+      .replace("  js:\n", "  js:\n    permissions:\n      id-token: write\n"),
+  )
+  assert.ok(moved.some((error) => error.includes("publish job only")))
+
+  const workflowEnv = validateWithWorkflow((content) =>
+    content.replace("\njobs:", "\nenv:\n  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n\njobs:"),
+  )
+  assert.ok(workflowEnv.some((error) => error.includes("secrets (the npm token)")))
+
+  const dryRunToken = validateWithWorkflow((content) =>
+    content.replace(
+      "        run: node scripts/publish-release.mjs release-tarballs --dry-run\n",
+      "        run: node scripts/publish-release.mjs release-tarballs --dry-run\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n",
+    ),
+  )
+  assert.ok(dryRunToken.some((error) => error.includes("dry runs must publish from a job without")))
 })
 
 test("release validation requires Node 24 engines", () => {

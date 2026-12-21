@@ -18,16 +18,10 @@ const rootDir = resolve(fileURLToPath(new URL("..", import.meta.url)))
  */
 export function packReleasePackage(packagePath, destination, { cwd = rootDir } = {}) {
   mkdirSync(destination, { recursive: true })
-  const result = spawnSync(
+  const result = runTool(
     "pnpm",
     ["--dir", resolve(cwd, packagePath), "pack", "--pack-destination", destination, "--json"],
-    {
-      cwd,
-      encoding: "utf8",
-      // pnpm is a .cmd shim on Windows, which needs a shell to run.
-      shell: process.platform === "win32",
-      stdio: ["ignore", "pipe", "inherit"],
-    },
+    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] },
   )
   if (result.error) {
     throw result.error
@@ -37,6 +31,22 @@ export function packReleasePackage(packagePath, destination, { cwd = rootDir } =
   }
   const { filename } = parsePackOutput(result.stdout, packagePath)
   return resolve(destination, filename)
+}
+
+/**
+ * Runs pnpm or npm. On Windows both are .cmd shims that only start through a
+ * shell, and Node doesn't quote an argument array for the shell (DEP0190), so
+ * build the quoted command line here.
+ */
+export function runTool(command, args, options = {}) {
+  if (process.platform !== "win32") {
+    return spawnSync(command, args, options)
+  }
+  return spawnSync([command, ...args].map(quoteForCmd).join(" "), { ...options, shell: true })
+}
+
+export function quoteForCmd(argument) {
+  return /^[\w\-.:\\/=@]+$/.test(argument) ? argument : `"${argument.replaceAll('"', '""')}"`
 }
 
 function parsePackOutput(stdout, packagePath) {

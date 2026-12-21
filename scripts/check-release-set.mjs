@@ -243,15 +243,27 @@ export function validateReleaseSet({
     errors,
   )
   const [workflowHeader, workflowJobs = ""] = releaseWorkflow.split(/^jobs:/m)
+  const jobSections = splitJobs(workflowJobs)
+  const jobsWith = (pattern) =>
+    [...jobSections].filter(([, text]) => pattern.test(text)).map(([name]) => name)
   check(
-    !workflowHeader.includes("id-token: write") &&
-      (workflowJobs.match(/id-token: write/g) ?? []).length === 1,
+    !/id-token:\s*write/.test(workflowHeader) &&
+      arrayEquals(jobsWith(/id-token:\s*write/), ["publish"]),
     "release workflow must grant npm OIDC (id-token: write) to the publish job only",
     errors,
   )
   check(
-    (workflowJobs.match(/secrets\.NPM_TOKEN/g) ?? []).length <= 1,
-    "release workflow must expose the npm token to the publish step only",
+    !workflowHeader.includes("secrets.") &&
+      jobsWith(/secrets\./).every((name) => name === "publish"),
+    "release workflow must expose secrets (the npm token) to the publish job only",
+    errors,
+  )
+  check(
+    !/id-token|secrets\./.test(jobSections.get("publish-dry-run") ?? "") &&
+      (jobSections.get("publish-dry-run") ?? "").includes(
+        "node scripts/publish-release.mjs release-tarballs --dry-run",
+      ),
+    "release workflow dry runs must publish from a job without credentials",
     errors,
   )
   check(
@@ -360,6 +372,22 @@ function check(condition, message, errors) {
   if (!condition) {
     errors.push(message)
   }
+}
+
+// Splits the text after `jobs:` into job id -> job body (two-space job keys).
+function splitJobs(jobsText) {
+  const sections = new Map()
+  let current
+  for (const line of jobsText.split("\n")) {
+    const match = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line)
+    if (match) {
+      current = match[1]
+      sections.set(current, "")
+    } else if (current) {
+      sections.set(current, `${sections.get(current)}${line}\n`)
+    }
+  }
+  return sections
 }
 
 function arrayEquals(left, right) {

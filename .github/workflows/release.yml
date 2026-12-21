@@ -38,6 +38,12 @@ jobs:
     outputs:
       native_matrix: ${{ steps.inventory.outputs.native_matrix }}
     steps:
+      - name: Require main for manual publishes
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Manual publishes run from main only. Dispatch on main, or use dry_run=true."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -208,17 +214,12 @@ jobs:
   publish:
     name: Publish to npm
     needs: [validate, native, js]
+    if: github.event_name == 'release' || inputs.dry_run == 'false'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       id-token: write
     steps:
-      - name: Require main for manual publishes
-        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && github.ref != 'refs/heads/main'
-        run: |
-          echo "::error::Manual publishes run from main only. Dispatch on main, or use dry_run=true."
-          exit 1
-
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -242,13 +243,38 @@ jobs:
         run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
 
       - name: Publish packages
-        shell: bash
-        run: |
-          args=(release-tarballs)
-          if [[ "$DRY_RUN" == "true" ]]; then
-            args+=(--dry-run)
-          fi
-          node scripts/publish-release.mjs "${args[@]}"
+        run: node scripts/publish-release.mjs release-tarballs
         env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run != 'false' }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Same steps as publish, without credentials: a dry run can't publish even if
+  # a script change drops --dry-run.
+  publish-dry-run:
+    name: Publish to npm (dry run)
+    needs: [validate, native, js]
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+
+      - name: Download release tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-tarball-*
+          path: release-tarballs
+          merge-multiple: true
+
+      - name: Check release tarballs
+        run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
+
+      - name: Dry-run publish
+        run: node scripts/publish-release.mjs release-tarballs --dry-run

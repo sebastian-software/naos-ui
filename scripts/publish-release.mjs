@@ -12,11 +12,11 @@
 // - skips every package whose version is already on npm, so rerunning the
 //   workflow after a partial publish finishes the release instead of failing.
 
-import { spawnSync } from "node:child_process"
 import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { validateReleaseToolchain } from "./check-release-set.mjs"
 import { validateReleaseTarballs } from "./check-release-tarballs.mjs"
+import { runTool } from "./pack-release.mjs"
 import { javaScriptPackages, nativeTargets } from "./release-set.mjs"
 
 const publishOrder = [...nativeTargets, ...javaScriptPackages].map(({ name }) => name)
@@ -94,10 +94,8 @@ export function isPublished(spec, run = runNpm) {
 }
 
 function runNpm(args, { inherit = false } = {}) {
-  const result = spawnSync("npm", args, {
+  const result = runTool("npm", args, {
     encoding: "utf8",
-    // npm is a .cmd shim on Windows, which needs a shell to run.
-    shell: process.platform === "win32",
     stdio: inherit ? "inherit" : ["ignore", "pipe", "pipe"],
   })
   if (result.error) {

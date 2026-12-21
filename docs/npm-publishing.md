@@ -56,17 +56,20 @@ or on a manual dispatch. Nothing is published until everything else has passed:
    and packs it.
 3. `js` builds the JavaScript packages and packs them.
 4. `publish` waits for all of the above, checks the complete tarball set, and
-   publishes it with `node scripts/publish-release.mjs`.
+   publishes it with `node scripts/publish-release.mjs`. A dry run runs
+   `publish-dry-run` instead, which does the same with `--dry-run`.
 
-The build jobs have no publish credentials. Only `publish` gets
-`id-token: write` and the `NPM_TOKEN` secret.
+Only `publish` gets `id-token: write` and the `NPM_TOKEN` secret. The build
+jobs and `publish-dry-run` have no publish credentials, so a dry run can't
+publish even if a script change drops `--dry-run`.
 
 Every package is packed with `node scripts/pack-release.mjs`, which runs
 `pnpm pack`. pnpm replaces `workspace:` dependency specs with real versions and
 adds the root `LICENSE`; `npm pack` and `npm publish` from a package directory
 do neither. `node scripts/check-release-tarballs.mjs` unpacks every tarball and
 fails on a `workspace:` or `catalog:` spec, a missing `LICENSE`, a missing
-entry point, a wrong version, or a missing or duplicate package.
+entry point or `files` entry, a wrong version, or a missing or duplicate
+package.
 `pnpm verify:fresh-project` packs with the same script.
 
 `scripts/publish-release.mjs` publishes the native packages first, then the
@@ -132,15 +135,15 @@ Dry run:
 1. Dispatch `.github/workflows/release.yml` with `dry_run=true`, on main or on
    the branch you want to test.
 2. Confirm `validate`, every `native` job, and `js` pass.
-3. Confirm `publish` lists every package as `dry-run publish` (or `skip` for
-   versions already on npm).
+3. Confirm `publish-dry-run` lists every package as `dry-run publish` (or
+   `skip` for versions already on npm).
 
 Publish:
 
 * A published `naos-ui-v<version>` GitHub Release starts the workflow on its
   own.
 * To publish by hand, dispatch the workflow on main with `dry_run=false`. The
-  publish job refuses a manual publish from any other branch. It publishes the
+  workflow's first job fails a manual publish from any other branch. It publishes the
   version in main's `package.json` files, built from main's current commit.
 
 Afterwards, check that every package has the new version:

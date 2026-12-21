@@ -41,9 +41,17 @@ export function readTarball(buffer) {
     if (header.every((byte) => byte === 0)) {
       break
     }
-    const size = Number.parseInt(readString(header, 124, 12).trim() || "0", 8)
+    const sizeField = readString(header, 124, 12).trim()
+    if (!/^[0-7]*$/.test(sizeField)) {
+      throw new Error(`unsupported tar size field at offset ${offset}`)
+    }
+    const size = Number.parseInt(sizeField || "0", 8)
+    const bodyEnd = offset + 512 + size
+    if (bodyEnd > archive.length) {
+      throw new Error(`truncated tar entry at offset ${offset}`)
+    }
     const type = String.fromCharCode(header[156] || 48)
-    const body = archive.subarray(offset + 512, offset + 512 + size)
+    const body = archive.subarray(offset + 512, bodyEnd)
     offset += 512 + Math.ceil(size / 512) * 512
 
     if (type === "x") {
@@ -62,7 +70,7 @@ export function readTarball(buffer) {
     const prefix = readString(header, 345, 155)
     const path = pendingPath ?? (prefix ? `${prefix}/${name}` : name)
     pendingPath = undefined
-    if (type === "0" || type === "\0" || type === "7") {
+    if (type === "0" || type === "7") {
       entries.set(path, Buffer.from(body))
     }
   }
@@ -76,19 +84,20 @@ function readString(buffer, start, length) {
     .replace(/\0.*$/s, "")
 }
 
+// Pax records are "<length> <key>=<value>\n", where <length> counts bytes, so
+// walk the buffer rather than a decoded string.
 function readPaxPath(body) {
-  const text = body.toString("utf8")
   let index = 0
-  while (index < text.length) {
-    const space = text.indexOf(" ", index)
+  while (index < body.length) {
+    const space = body.indexOf(0x20, index)
     if (space === -1) {
       break
     }
-    const length = Number.parseInt(text.slice(index, space), 10)
-    if (!Number.isFinite(length) || length <= 0) {
+    const length = Number.parseInt(body.subarray(index, space).toString("ascii"), 10)
+    if (!Number.isFinite(length) || length <= 0 || index + length > body.length) {
       break
     }
-    const record = text.slice(space + 1, index + length - 1)
+    const record = body.subarray(space + 1, index + length - 1).toString("utf8")
     if (record.startsWith("path=")) {
       return record.slice("path=".length)
     }
@@ -137,6 +146,20 @@ export function validateTarballEntries(entries, { file, version }) {
       ) {
         errors.push(`${label}: ${field}.${dependency} uses the pnpm-only spec "${spec}"`)
       }
+    }
+  }
+
+  for (const entry of manifest.files ?? []) {
+    if (typeof entry !== "string" || /[*?[{!]/.test(entry)) {
+      continue
+    }
+    const normalized = entry.replace(/^\.\//, "")
+    const present = normalized.endsWith("/")
+      ? [...entries.keys()].some((path) => path.startsWith(`package/${normalized}`))
+      : entries.has(`package/${normalized}`) ||
+        [...entries.keys()].some((path) => path.startsWith(`package/${normalized}/`))
+    if (!present) {
+      errors.push(`${label}: "files" entry ${entry} is missing from the tarball`)
     }
   }
 
@@ -251,10 +274,12 @@ function parseArguments(argv) {
   const options = { directory: undefined, expect: "any", version: undefined }
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
-    if (argument === "--expect") {
-      options.expect = argv[++index]
-    } else if (argument === "--version") {
-      options.version = argv[++index]
+    if (argument === "--expect" || argument === "--version") {
+      const value = argv[++index]
+      if (!value || value.startsWith("--")) {
+        throw new Error(`${argument} needs a value`)
+      }
+      options[argument.slice(2)] = value
     } else if (!options.directory) {
       options.directory = argument
     } else {
