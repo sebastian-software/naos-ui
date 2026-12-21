@@ -16,7 +16,10 @@ const rootDir = resolve(fileURLToPath(new URL("..", import.meta.url)))
 /**
  * Packs one workspace package into `destination` and returns the tarball path.
  */
-export function packReleasePackage(packagePath, destination, { cwd = rootDir } = {}) {
+export function packReleasePackage(packagePath, packDestination, { cwd = rootDir } = {}) {
+  // pnpm resolves a relative --pack-destination against --dir, so pass an
+  // absolute path.
+  const destination = resolve(cwd, packDestination)
   mkdirSync(destination, { recursive: true })
   const result = runTool(
     "pnpm",
@@ -46,7 +49,12 @@ export function runTool(command, args, options = {}) {
 }
 
 export function quoteForCmd(argument) {
-  return /^[\w\-.:\\/=@]+$/.test(argument) ? argument : `"${argument.replaceAll('"', '""')}"`
+  if (/^[\w\-.:\\/=@]+$/.test(argument)) {
+    return argument
+  }
+  // Double trailing backslashes so they don't escape the closing quote.
+  const escaped = argument.replaceAll('"', '""').replace(/(\\+)$/, "$1$1")
+  return `"${escaped}"`
 }
 
 function parsePackOutput(stdout, packagePath) {

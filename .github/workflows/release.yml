@@ -61,6 +61,8 @@ jobs:
 
   validate:
     name: Validate Release
+    # After release-set, so its main-only guard stops a bad dispatch first.
+    needs: release-set
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     steps:
@@ -164,6 +166,8 @@ jobs:
 
   js:
     name: JavaScript Packages
+    # After release-set, so its main-only guard stops a bad dispatch first.
+    needs: release-set
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     steps:

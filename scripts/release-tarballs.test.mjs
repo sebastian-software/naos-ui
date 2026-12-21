@@ -209,6 +209,7 @@ test("quoteForCmd quotes Windows arguments with spaces or shell characters", () 
   assert.equal(quoteForCmd("D:\\a\\naos-ui\\release-tarballs"), "D:\\a\\naos-ui\\release-tarballs")
   assert.equal(quoteForCmd("C:\\Users\\Ada Lovelace\\Temp"), '"C:\\Users\\Ada Lovelace\\Temp"')
   assert.equal(quoteForCmd("a&b"), '"a&b"')
+  assert.equal(quoteForCmd("C:\\My Dir\\"), '"C:\\My Dir\\\\"')
   assert.equal(quoteForCmd('say "hi"'), '"say ""hi"""')
 })
 
