@@ -13,18 +13,18 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
+import { checkAgentGuide, starterDir } from "./agent-guide.mjs"
 import { validateReleaseTarballs } from "./check-release-tarballs.mjs"
 import { packReleasePackage } from "./pack-release.mjs"
 import { javaScriptPackages, nativeTargets, publicPackages } from "./release-set.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, "..")
-const starterDir = join(root, "templates", "starter")
 const args = new Set(process.argv.slice(2))
 const keep = args.has("--keep")
 const smokePackageName = "naos-fresh-project-smoke"
-// The project is copied from templates/starter, so the smoke component is the
-// starter's counter.
+// The project is copied from templates/starter, the project docs/agents.md
+// walks coding agents through, so the smoke component is the starter's counter.
 const smokeTagName = "app-counter"
 
 const workspace = await mkdtemp(join(tmpdir(), "naos-fresh-project-"))
@@ -33,6 +33,17 @@ const unbuiltArtifactsDir = join(workspace, "artifacts-unbuilt")
 const appDir = join(workspace, "app")
 
 try {
+  await phase("check the agent guide matches the starter", async () => {
+    // The guide shows every starter file; this run proves the starter itself.
+    const { errors, upToDate } = checkAgentGuide()
+    if (errors.length > 0) throw new Error(errors.join("\n"))
+    if (!upToDate) {
+      throw new Error(
+        "docs/agents.md is out of date with templates/starter; run pnpm sync:agent-guide",
+      )
+    }
+  })
+
   await phase("build workspace packages", async () => {
     await run("pnpm", ["build"], { cwd: root })
   })
@@ -173,7 +184,7 @@ try {
     await run("pnpm", ["run", "build"], { cwd: appDir })
     if ((await readFile(declarationPath, "utf8")) !== shippedDeclaration) {
       throw new Error(
-        "vite build rewrote src/app-counter.wc.tsx.d.ts; regenerate templates/starter's copy",
+        "vite build rewrote src/app-counter.wc.tsx.d.ts; regenerate templates/starter's copy and run pnpm sync:agent-guide",
       )
     }
   })

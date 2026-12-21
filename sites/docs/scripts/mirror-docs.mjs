@@ -16,6 +16,16 @@ const github = "https://github.com/sebastian-software/naos-ui"
 /** Mirrored pages. `route` is the URL path below the site root. */
 export const mirroredPages = [
   {
+    // Ardo also publishes this page's Markdown at /agents.md and lists it in
+    // /llms.txt, the URL the quickstart tells people to give their agent.
+    source: "docs/agents.md",
+    route: "agents",
+    title: "Create a Naos Project",
+    description:
+      "Step-by-step setup guide for coding agents: every file, command and check for a new Naos + Vite project.",
+    order: 0,
+  },
+  {
     source: "packages/router/README.md",
     route: "guide/router",
     title: "Router",
