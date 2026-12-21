@@ -15,6 +15,7 @@
       "matchPackageNames": [
         "@naos-ui/core",
         "@naos-ui/primitives",
+        "@naos-ui/runtime",
         "@naos-ui/vite"
       ],
       "enabled": false

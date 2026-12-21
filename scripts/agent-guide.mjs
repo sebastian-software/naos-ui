@@ -14,8 +14,19 @@ const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 export const starterDir = join(rootDir, "templates", "starter")
 export const guidePath = join(rootDir, "docs", "agents.md")
 
-// What a local install or build leaves in the starter; never part of the guide.
+// What a local install, build or file browser leaves in the starter; never
+// part of the guide or of a copied project.
 const ignoredDirectories = new Set(["node_modules", "dist"])
+const ignoredFiles = new Set([".DS_Store", "package-lock.json", "pnpm-lock.yaml", "Thumbs.db"])
+
+/** Whether a POSIX path relative to the starter belongs to the starter project. */
+export function isStarterPath(path) {
+  const segments = path.split("/")
+  return (
+    !segments.some((segment) => ignoredDirectories.has(segment)) &&
+    !ignoredFiles.has(segments.at(-1))
+  )
+}
 
 const fenceLanguages = new Map([
   [".css", "css"],
@@ -31,7 +42,7 @@ export function readStarterFiles(dir = starterDir) {
   const entries = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join("/"))
-    .filter((path) => !path.split("/").some((segment) => ignoredDirectories.has(segment)))
+    .filter(isStarterPath)
     .toSorted()
   for (const path of entries) {
     files.set(path, readFileSync(join(dir, path), "utf8").replace(/\r\n/g, "\n"))
@@ -46,7 +57,6 @@ export function fenceLanguage(path) {
 }
 
 const FILE_HEADING = /^### `([^`]+)`$/
-const FENCE_OPEN = /^(`{3,}|~{3,})/
 
 /**
  * Rewrites each file block in `guide` from `files` and reports guide headings
@@ -62,10 +72,22 @@ export function renderAgentGuide(guide, files) {
   const output = []
   const errors = []
   const seen = new Set()
+  // A fenced block outside the file blocks, such as a shell snippet; a
+  // heading-like line inside it is code, not a file heading.
+  let proseFence = null
 
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
     output.push(line)
+    if (proseFence) {
+      if (isClosingFence(line, proseFence)) proseFence = null
+      continue
+    }
+    const opening = openingFence(line)
+    if (opening) {
+      proseFence = opening
+      continue
+    }
     const heading = FILE_HEADING.exec(line)
     if (!heading) continue
 
@@ -76,7 +98,7 @@ export function renderAgentGuide(guide, files) {
     // The block must follow the heading, after blank lines only.
     let open = index + 1
     while (open < lines.length && lines[open].trim() === "") open += 1
-    const fence = FENCE_OPEN.exec(lines[open] ?? "")?.[1]
+    const fence = openingFence(lines[open] ?? "")
     if (!fence) {
       errors.push(`docs/agents.md: the heading for ${path} is not followed by a code block`)
       continue
@@ -84,8 +106,10 @@ export function renderAgentGuide(guide, files) {
     let close = open + 1
     while (close < lines.length && !isClosingFence(lines[close], fence)) close += 1
     if (close >= lines.length) {
+      // Everything after an unclosed fence is code; nothing more to match.
       errors.push(`docs/agents.md: the code block for ${path} is never closed`)
-      continue
+      output.push(...lines.slice(index + 1))
+      break
     }
 
     const contents = files.get(path)
@@ -93,10 +117,15 @@ export function renderAgentGuide(guide, files) {
       errors.push(`docs/agents.md shows ${path}, which templates/starter does not have`)
       output.push(...lines.slice(index + 1, close + 1))
     } else {
-      const body = contents.replace(/\n$/, "")
+      const normalized = contents.replace(/\r\n/g, "\n")
+      const body = normalized.replace(/\n$/, "")
       const marker = fence[0].repeat(Math.max(3, longestRun(body, fence[0]) + 1))
       output.push(...lines.slice(index + 1, open))
-      output.push(`${marker}${fenceLanguage(path)}`, ...body.split("\n"), marker)
+      output.push(
+        `${marker}${fenceLanguage(path)}`,
+        ...(normalized === "" ? [] : body.split("\n")),
+        marker,
+      )
     }
     index = close
   }
@@ -109,6 +138,14 @@ export function renderAgentGuide(guide, files) {
     }
   }
   return { text: output.join("\n"), errors }
+}
+
+/** The fence marker a line opens, following CommonMark, or undefined. */
+function openingFence(line) {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+  // A backtick fence's info string can't contain backticks.
+  if (!match || (match[1][0] === "`" && match[2].includes("`"))) return undefined
+  return match[1]
 }
 
 function isClosingFence(line, fence) {

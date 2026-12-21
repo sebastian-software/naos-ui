@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
-import { checkAgentGuide, starterDir } from "./agent-guide.mjs"
+import { checkAgentGuide, isStarterPath, starterDir } from "./agent-guide.mjs"
 import { validateReleaseTarballs } from "./check-release-tarballs.mjs"
 import { packReleasePackage } from "./pack-release.mjs"
 import { javaScriptPackages, nativeTargets, publicPackages } from "./release-set.mjs"
@@ -68,13 +68,10 @@ try {
   })
 
   await phase("copy the starter project", async () => {
-    // A local install or build in the starter must not leak into the copy.
+    // A local install, build or .DS_Store in the starter must not leak into the copy.
     await cp(starterDir, appDir, {
       recursive: true,
-      filter: (source) =>
-        !relative(starterDir, source)
-          .split(sep)
-          .some((segment) => segment === "node_modules" || segment === "dist"),
+      filter: (source) => isStarterPath(relative(starterDir, source).split(sep).join("/")),
     })
     await writeVerifierOverlay(appDir, tarballs)
   })
