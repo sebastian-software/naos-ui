@@ -5,9 +5,9 @@ learning path if you are new; use the reference pages once you know the
 workflow. Pages under [Historical and planning documents](#historical-and-planning-documents)
 record past plans and are not a description of current behavior.
 
-The docs site publishes some of these pages unchanged: data, actions,
-accessibility, CLI, troubleshooting, compiler diagnostics, compiler
-limitations, platform support, security, and the router README.
+The docs site publishes some of these pages unchanged: the agent setup guide,
+data, actions, accessibility, CLI, troubleshooting, compiler diagnostics,
+compiler limitations, platform support, security, and the router README.
 `sites/docs/scripts/mirror-docs.mjs` copies them into the site on every docs
 build, so edit them here. Their relative links have to point at files that
 exist, or the docs build fails.
@@ -18,7 +18,9 @@ exist, or the docs build fails.
    Explains what Naos is, where it fits, and why the compiler stays narrow.
 2. [Quickstart](quickstart.md)
    Installs the packages, configures TypeScript and Vite, writes a component,
-   and points to the demo commands.
+   and points to the demo commands. The [agent setup guide](agents.md) has the
+   same starter as a step-by-step guide that coding agents can follow, served
+   at <https://naos-ui.dev/agents.md>.
 3. [Authoring](authoring.md)
    Defines component files, props, state, computed values, effects, events,
    host helpers, control flow, keyed lists, slots, parts, and primitive

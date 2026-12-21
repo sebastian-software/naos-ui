@@ -31,7 +31,6 @@ come from the TSDoc on each export.
 | `@naos-ui/vite`          | Preview      | Vite transform and build manifest plugin.                                          |
 | `@naos-ui/unplugin`      | Experimental | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack.         |
 | `@naos-ui/cli`           | Preview      | `naos compile`, `naos prerender`, and `naos info`.                                 |
-| `create-naos`            | Experimental | Starter project scaffolder (`npm create naos@latest`).                             |
 
 ## `@naos-ui/core`
 
@@ -429,10 +428,3 @@ and the client snapshot restore.
 
 `runCli(argv?, io?)` runs the same commands programmatically and resolves to
 the exit code. See [CLI](cli.md) for options and examples.
-
-## `create-naos`
-
-`npm create naos@latest <dir>` copies the starter template. The package also
-exports `scaffoldNaosProject(targetDir)`, which does the same from code and
-resolves to `{ projectName, targetDir }`. The target directory must be empty
-or absent.
