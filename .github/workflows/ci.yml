@@ -145,6 +145,7 @@ jobs:
   native:
     name: Native Build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:

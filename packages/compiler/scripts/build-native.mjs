@@ -90,8 +90,25 @@ if (profile === "release") {
   cargoArgs.push("--release")
 }
 
+const cargoEnv = { ...process.env }
+
+// musl targets link statically by default, and a static binary can't be a
+// cdylib. Link musl dynamically so rustc emits the Node addon. Cargo ignores
+// RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set, so extend whichever is in use.
+if (target.libc === "musl") {
+  const crtFlags = ["-C", "target-feature=-crt-static"]
+  if (process.env.CARGO_ENCODED_RUSTFLAGS !== undefined) {
+    cargoEnv.CARGO_ENCODED_RUSTFLAGS = [process.env.CARGO_ENCODED_RUSTFLAGS, ...crtFlags]
+      .filter(Boolean)
+      .join("\x1f")
+  } else {
+    cargoEnv.RUSTFLAGS = [process.env.RUSTFLAGS, ...crtFlags].filter(Boolean).join(" ")
+  }
+}
+
 execFileSync(cargoExecutable, cargoArgs, {
   cwd: repoRoot,
+  env: cargoEnv,
   stdio: "inherit",
 })
 

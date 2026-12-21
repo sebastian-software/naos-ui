@@ -53,11 +53,20 @@ or on a manual dispatch. Nothing is published until everything else has passed:
 1. `validate` runs `pnpm check-release-set`, `pnpm check-native-types`,
    `pnpm check`, and `pnpm test`.
 2. `native` builds each native package on its target runner, smoke-tests it,
-   and packs it.
+   and packs it. The musl packages are cross-linked with `cargo zigbuild` and
+   smoke-tested in a `node:<release version>-alpine` container, because a musl
+   binary doesn't load on the glibc runner.
 3. `js` builds the JavaScript packages and packs them.
 4. `publish` waits for all of the above, checks the complete tarball set, and
    publishes it with `node scripts/publish-release.mjs`. A dry run runs
    `publish-dry-run` instead, which does the same with `--dry-run`.
+
+Every job sets `timeout-minutes`, so a hung build fails the run instead of
+holding the `npm-release` concurrency group. A timeout only counts once a runner
+picks the job up: a job on a runner label GitHub has retired can still sit in
+the queue for a day. `pnpm check-release-set` rejects the retired labels it
+knows about (`macos-13` and `macos-14` among them), and the two macOS packages
+build on `macos-latest` (arm64) and `macos-26-intel` (x64).
 
 Only `publish` gets `id-token: write` and the `NPM_TOKEN` secret. The build
 jobs and `publish-dry-run` have no publish credentials, so a dry run can't

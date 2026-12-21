@@ -8,7 +8,7 @@ import {
   nativeTargets,
   publicPackages,
 } from "./release-set.mjs"
-import { validateReleaseSet } from "./check-release-set.mjs"
+import { retiredRunnerLabels, validateReleaseSet } from "./check-release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
@@ -107,4 +107,51 @@ test("release validation rejects declaration maps in published builds", () => {
   })
 
   assert.ok(errors.some((error) => error.includes("packages/cli tsconfig.build.json")))
+})
+
+test("native release targets avoid retired runner labels", () => {
+  for (const { name, runner } of nativeTargets) {
+    assert.ok(!retiredRunnerLabels.includes(runner), `${name} uses retired runner ${runner}`)
+  }
+})
+
+const validateWithReleaseWorkflow = (edit) =>
+  validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      return path.replaceAll("\\", "/").endsWith(".github/workflows/release.yml")
+        ? edit(content)
+        : content
+    },
+  })
+
+test("release validation rejects a release job without a timeout", () => {
+  const errors = validateWithReleaseWorkflow((content) =>
+    content.replace(/(name: JavaScript Packages[\s\S]*?)\n {4}timeout-minutes: \d+/, "$1"),
+  )
+
+  assert.ok(errors.some((error) => error.includes("timeout-minutes: js")))
+})
+
+for (const [label, image] of [
+  ["another Node version", "node:22.0.0-alpine"],
+  ["another Node version with an Alpine release", "node:22.0.0-alpine3.21"],
+  ["a floating tag", "node:alpine"],
+]) {
+  test(`release validation rejects an Alpine smoke-test image on ${label}`, () => {
+    const errors = validateWithReleaseWorkflow((content) =>
+      content.replace(/node:[\d.]+-alpine/, image),
+    )
+
+    assert.ok(errors.some((error) => error.includes("Alpine smoke-test image")))
+  })
+}
+
+test("release validation rejects a retired runner label on a release job", () => {
+  const errors = validateWithReleaseWorkflow((content) =>
+    content.replace(/(name: JavaScript Packages[\s\S]*?runs-on: )ubuntu-latest/, "$1ubuntu-20.04"),
+  )
+
+  assert.ok(errors.some((error) => error.includes("release.yml (ubuntu-20.04)")))
 })
