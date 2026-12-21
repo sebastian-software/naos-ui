@@ -55,8 +55,8 @@ export function validateReleaseSet({
     errors,
   )
   check(
-    readJson("packages/create-naos/template/package.json").engines?.node === minimumNodeEngine,
-    `create-naos starter template must require Node ${minimumNodeEngine}`,
+    readJson("templates/starter/package.json").engines?.node === minimumNodeEngine,
+    `templates/starter must require Node ${minimumNodeEngine}`,
     errors,
   )
 

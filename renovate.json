@@ -10,11 +10,12 @@
         "npm"
       ],
       "matchFileNames": [
-        "packages/create-naos/template/package.json"
+        "templates/starter/package.json"
       ],
       "matchPackageNames": [
         "@naos-ui/core",
         "@naos-ui/primitives",
+        "@naos-ui/runtime",
         "@naos-ui/vite"
       ],
       "enabled": false

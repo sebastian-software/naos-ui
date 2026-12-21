@@ -58,7 +58,8 @@ your sources.
 | `pnpm lint` | oxlint, Prettier check, clippy |
 | `pnpm format` | write Prettier formatting |
 | `pnpm build` | build every package |
-| `pnpm verify:fresh-project` | scaffold with `create-naos`, install packed tarballs, build |
+| `pnpm verify:fresh-project` | copy `templates/starter`, install packed tarballs, type-check, build |
+| `pnpm sync:agent-guide` | rewrite the file blocks in `docs/agents.md` from `templates/starter` |
 
 Browser tests live in the examples:
 `pnpm --filter @naos-ui/example-counter test`.

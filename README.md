@@ -119,7 +119,17 @@ It is not trying to be:
 
 ## Quick Start
 
-For package consumers, install the public packages:
+To start a new project, ask your coding agent:
+
+```text
+Create a Naos project. Follow https://naos-ui.dev/agents.md
+```
+
+The [agent setup guide](docs/agents.md) lists every file and command for a
+Naos + Vite starter and how to check that it builds. You can follow it by hand
+too.
+
+To add Naos to an existing project, install the public packages:
 
 ```sh
 pnpm add @naos-ui/core @naos-ui/runtime
@@ -312,7 +322,6 @@ Optional layers and adapters
   @naos-ui/unplugin      Bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
   @naos-ui/cli           Minimal compile, prerender, and info commands
   @naos-ui/data-convex   Convex adapter for Naos data primitives
-  create-naos            Starter project scaffolder
 ```
 
 ```text
@@ -320,7 +329,7 @@ Applications and examples
           |
           v
 Optional layers and adapters
-  primitives, testing, router, vite, unplugin, cli, data-convex, create-naos
+  primitives, testing, router, vite, unplugin, cli, data-convex
           |
           v
 Foundations
@@ -447,7 +456,7 @@ Workspace layout:
   elements, the app-shell router, and component test helpers
 - `packages/vite`: Vite plugin and build manifest integration
 - `packages/unplugin`: bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
-- `packages/create-naos`: starter project scaffolder
+- `templates/starter`: the starter project that the [agent setup guide](docs/agents.md) shows file by file
 - `examples/counter`: browser smoke-test example and static DSD output
 - `examples/tasks`: task board example app
 - `sites/docs`: Ardo documentation site for v0.1 docs and API content
