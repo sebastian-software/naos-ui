@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.2.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.2.0...naos-ui-v1.2.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **release:** build every native package on a live runner, fix musl jobs ([#528](https://github.com/sebastian-software/naos-ui/issues/528)) ([0ac27d7](https://github.com/sebastian-software/naos-ui/commit/0ac27d7bdafc2799b893e1b348c8b4726c1a640e))
+* **release:** publish pnpm-packed tarballs from one gated job, require Node 24 ([#526](https://github.com/sebastian-software/naos-ui/issues/526)) ([94d1243](https://github.com/sebastian-software/naos-ui/commit/94d124343391ce9b6f37a337df0caadb718024c4))
+
 ## [1.2.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.1.0...naos-ui-v1.2.0) (2026-12-21)
 
 
