@@ -32,10 +32,9 @@ set -euo pipefail
 readonly repo="sebastian-software/naos-ui"
 readonly workflow="release.yml"
 readonly placeholder_version="0.0.0"
-skip_list="${NAOS_BOOTSTRAP_SKIP-}"
 
 apply=false
-packages=()
+requested=()
 for arg in "$@"; do
   case "$arg" in
     --apply) apply=true ;;
@@ -47,7 +46,7 @@ for arg in "$@"; do
       echo "Unknown option: $arg" >&2
       exit 2
       ;;
-    *) packages+=("$arg") ;;
+    *) requested+=("$arg") ;;
   esac
 done
 
@@ -63,27 +62,48 @@ if ! node -e '
   exit 1
 fi
 
+# The release set decides which names may be published; a typo on the command
+# line must not reserve a new name on npm.
+release_set="$(
+  node --input-type=module -e '
+    const { publicPackages } = await import("./scripts/release-set.mjs")
+    for (const { name } of publicPackages) console.log(name)
+  '
+)"
+packages=()
+while IFS= read -r name; do
+  [ -n "$name" ] && packages+=("$name")
+done <<<"$release_set"
+if [ "${#packages[@]}" -eq 0 ]; then
+  echo "scripts/release-set.mjs listed no packages." >&2
+  exit 1
+fi
+if [ "${#requested[@]}" -gt 0 ]; then
+  for name in "${requested[@]}"; do
+    if ! grep -qxF -- "$name" <<<"$release_set"; then
+      echo "$name is not in the release set (scripts/release-set.mjs)." >&2
+      exit 2
+    fi
+  done
+  packages=("${requested[@]}")
+fi
+
+skipped=()
+read -r -a skipped <<<"${NAOS_BOOTSTRAP_SKIP-}" || true
+
 if ! user="$(npm whoami 2>/dev/null)"; then
   echo "Not logged in to npm. Run \`npm login\` first." >&2
   exit 1
 fi
 
-if [ "${#packages[@]}" -eq 0 ]; then
-  while IFS= read -r name; do packages+=("$name"); done < <(
-    node --input-type=module -e '
-      const { publicPackages } = await import("./scripts/release-set.mjs")
-      for (const { name } of publicPackages) console.log(name)
-    '
-  )
-fi
-
 is_skipped() {
   local name
-  for name in $skip_list; do [ "$name" = "$1" ] && return 0; done
+  [ "${#skipped[@]}" -gt 0 ] || return 1
+  for name in "${skipped[@]}"; do [ "$name" = "$1" ] && return 0; done
   return 1
 }
 
-# Prints "yes" or "no"; any error other than 404 stops the script.
+# Prints "yes" or "no"; any error other than a 404 stops the script.
 package_exists() {
   local output
   if output="$(npm view "$1" name 2>&1)"; then
@@ -97,48 +117,75 @@ package_exists() {
   fi
 }
 
-# Prints "yes" or "no" for an existing package.
-has_trusted_publisher() {
-  local output
-  output="$(npm trust list "$1" --json 2>/dev/null || true)"
+# Prints "yes" when the package has this repo's release.yml as its trusted
+# publisher, "no" when it has none, and "other:<details>" when it has a
+# different one. Any other error stops the script.
+trusted_publisher_state() {
+  local output errors status=0 result=0
+  errors="$(mktemp)"
+  output="$(npm trust list "$1" --json 2>"$errors")" || status=$?
   node -e '
-    let data
-    try { data = JSON.parse(process.argv[1] || "null") } catch { data = null }
-    if (data && data.error) {
-      // A package without a trusted publisher may answer 404.
-      if (/\b404\b/.test(data.error.summary ?? "")) {
+    const [text, name, status, errors, repo, workflow] = process.argv.slice(1)
+    let configs
+    try {
+      // One JSON value, or (with several publishers) objects one after another.
+      const trimmed = text.trim()
+      configs = trimmed === "" ? [] : JSON.parse(
+        trimmed.startsWith("[") ? trimmed : `[${trimmed.replace(/\}\s*\{/g, "},{")}]`,
+      )
+    } catch {
+      configs = undefined
+    }
+    if (configs && configs.length === 1 && configs[0]?.error) {
+      const { code, summary } = configs[0].error
+      if (code === "E404") {
         console.log("no")
         process.exit(0)
       }
-      console.error(`npm trust list ${process.argv[2]} failed: ${data.error.summary}`)
+      if (code === "EOTP") {
+        console.error(`npm trust list ${name} needs 2FA. Run it once in this terminal, then rerun the script.`)
+        process.exit(1)
+      }
+      console.error(`npm trust list ${name} failed: ${code} ${summary}`)
       process.exit(1)
     }
-    const list = Array.isArray(data) ? data : data ? [data] : []
-    console.log(list.length > 0 ? "yes" : "no")
-  ' "$output" "$1"
+    if (!configs || status !== "0") {
+      console.error(`npm trust list ${name} failed (exit ${status}):\n${errors || text}`)
+      process.exit(1)
+    }
+    if (configs.length === 0) {
+      console.log("no")
+    } else {
+      const text = JSON.stringify(configs)
+      console.log(text.includes(repo) && text.includes(workflow) ? "yes" : `other:${text}`)
+    }
+  ' "$output" "$1" "$status" "$(cat "$errors")" "$repo" "$workflow" || result=1
+  rm -f -- "$errors"
+  return "$result"
 }
 
 publish_placeholder() {
   local name="$1" dir status=0
-  dir="$(mktemp -d)"
+  dir="$(mktemp -d)" || return 1
+  if [ -z "$dir" ] || [ ! -d "$dir" ]; then return 1; fi
   (
-    cd "$dir"
-    node -e '
-      const [name, version, repo] = process.argv.slice(1)
-      const manifest = {
-        name,
-        version,
-        description: "Placeholder that reserves this name for Naos UI. Install a later version.",
-        license: "Apache-2.0",
-        repository: { type: "git", url: `git+https://github.com/${repo}.git` },
-      }
-      require("node:fs").writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n")
-    ' "$name" "$placeholder_version" "$repo"
-    printf '# %s\n\nPlaceholder for [Naos UI](https://github.com/%s). Install a later version.\n' \
-      "$name" "$repo" >README.md
-    npm publish --access public
+    cd "$dir" &&
+      node -e '
+        const [name, version, repo] = process.argv.slice(1)
+        const manifest = {
+          name,
+          version,
+          description: "Placeholder that reserves this name for Naos UI. Install a later version.",
+          license: "Apache-2.0",
+          repository: { type: "git", url: `git+https://github.com/${repo}.git` },
+        }
+        require("node:fs").writeFileSync("package.json", JSON.stringify(manifest, null, 2) + "\n")
+      ' "$name" "$placeholder_version" "$repo" &&
+      printf '# %s\n\nPlaceholder for [Naos UI](https://github.com/%s). Install a later version.\n' \
+        "$name" "$repo" >README.md &&
+      npm publish --access public --provenance=false
   ) || status=$?
-  rm -rf "$dir"
+  rm -rf -- "$dir"
   return "$status"
 }
 
@@ -169,13 +216,23 @@ for name in "${packages[@]}"; do
       continue
     fi
     sleep 2
+    # Just created, so it has no trusted publisher yet.
+    state=no
+  else
+    state="$(trusted_publisher_state "$name")"
   fi
 
-  trusted="$(has_trusted_publisher "$name")"
-  if [ "$trusted" = yes ]; then
-    echo "$name: trusted publisher already configured"
-    continue
-  fi
+  case "$state" in
+    yes)
+      echo "$name: trusted publisher already configured"
+      continue
+      ;;
+    other:*)
+      echo "$name: has a different trusted publisher, left as is: ${state#other:}" >&2
+      failed+=("$name (different trusted publisher; check npm trust list $name)")
+      continue
+      ;;
+  esac
   if ! $apply; then
     echo "$name: would add the trusted publisher ($repo, $workflow)"
     continue
