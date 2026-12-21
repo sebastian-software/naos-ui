@@ -13,7 +13,7 @@
     "build": "node ../compiler/scripts/build-native.mjs"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=24.0.0"
   },
   "repository": {
     "type": "git",

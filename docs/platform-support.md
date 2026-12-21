@@ -6,9 +6,9 @@ target against it.
 
 ## Build Tools
 
-- **Node.js 22 or newer.** Every published package declares
-  `"engines": { "node": ">=22.0.0" }`. CI runs the package tests on Node.js 22,
-  24 and 26.
+- **Node.js 24 or newer.** Every published package declares
+  `"engines": { "node": ">=24.0.0" }`. CI runs the package tests on Node.js
+  24.0.0 (the minimum), the latest Node.js 24 release, and Node.js 26.
 - **Native compiler.** `@naos-ui/compiler` loads a prebuilt binding for macOS
   (arm64, x64), Linux (arm64, x64; glibc and musl) and Windows (arm64, x64).
   Other platforms can install `@naos-ui/compiler-wasm`, a slower WebAssembly

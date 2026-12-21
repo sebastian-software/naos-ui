@@ -1,10 +1,19 @@
 name: Release
 
+# Every check and every package build runs before anything is published. The
+# build jobs have no publish credentials; they pack tarballs with pnpm and hand
+# them to the single publish job as artifacts. The publish job skips versions
+# that are already on npm, so rerunning a failed run finishes the release.
+#
+# A `release: published` event runs this file as it was at the tag's commit. To
+# publish a version whose tag predates a workflow fix, dispatch this workflow on
+# main with dry_run=false (see docs/npm-publishing.md).
+
 on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Run npm publish as a dry run"
+        description: "Dry run: build, check, and pack everything, but publish nothing"
         required: true
         default: "true"
         type: choice
@@ -16,7 +25,10 @@ on:
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: npm-release
+  cancel-in-progress: false
 
 jobs:
   release-set:
@@ -26,13 +38,21 @@ jobs:
     outputs:
       native_matrix: ${{ steps.inventory.outputs.native_matrix }}
     steps:
+      - name: Require main for manual publishes
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Manual publishes run from main only. Dispatch on main, or use dry_run=true."
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.18.0
+          node-version: 26.13.1
           package-manager-cache: false
 
       - name: Resolve native matrix
@@ -40,12 +60,16 @@ jobs:
         run: node scripts/release-set.mjs --github-output
 
   validate:
-    name: Validate Release Set
+    name: Validate Release
+    # After release-set, so its main-only guard stops a bad dispatch first.
+    needs: release-set
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -55,12 +79,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.18.0
+          node-version: 26.13.1
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: wasm32-unknown-unknown
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -71,9 +96,15 @@ jobs:
       - name: Check native types
         run: pnpm check-native-types
 
+      - name: Build local native binding
+        run: pnpm build:native
+
+      - name: Verify
+        run: pnpm check && pnpm test
+
   native:
     name: Native Package (${{ matrix.package }})
-    needs: [validate, release-set]
+    needs: release-set
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -82,6 +113,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -91,9 +124,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.18.0
+          node-version: 26.13.1
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -118,29 +150,31 @@ jobs:
       - name: Smoke test native package
         run: node -e "const native = require('./${{ matrix.path }}'); console.log(native.getNativeInfo())"
 
-      - name: Publish native package
-        shell: bash
-        run: |
-          args=(--access public --provenance)
-          should_dry_run=true
-          if [[ "${{ github.event_name }}" == "release" || "${{ inputs.dry_run }}" == "false" ]]; then
-            should_dry_run=false
-          fi
-          if [[ "$should_dry_run" == "true" ]]; then
-            args+=(--dry-run)
-          fi
-          npm publish "${args[@]}"
-        working-directory: ${{ matrix.path }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - name: Pack native package
+        run: node scripts/pack-release.mjs --out release-tarballs ${{ matrix.path }}
+
+      - name: Check native tarball
+        run: node scripts/check-release-tarballs.mjs release-tarballs
+
+      - name: Upload native tarball
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: release-tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 7
 
   js:
     name: JavaScript Packages
-    needs: native
+    # After release-set, so its main-only guard stops a bad dispatch first.
+    needs: release-set
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
@@ -150,9 +184,8 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.18.0
+          node-version: 26.13.1
           package-manager-cache: false
-          registry-url: https://registry.npmjs.org
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -165,25 +198,87 @@ jobs:
       - name: Build local native binding
         run: pnpm build:native
 
-      - name: Verify
-        run: pnpm check && pnpm test
-
       - name: Build packages
         run: pnpm build
 
-      - name: Publish JavaScript packages
-        shell: bash
-        run: |
-          args=(--access public --provenance)
-          should_dry_run=true
-          if [[ "${{ github.event_name }}" == "release" || "${{ inputs.dry_run }}" == "false" ]]; then
-            should_dry_run=false
-          fi
-          if [[ "$should_dry_run" == "true" ]]; then
-            args+=(--dry-run)
-          fi
-          while IFS= read -r package_path; do
-            npm publish "$package_path" "${args[@]}"
-          done < <(node scripts/release-set.mjs --js-paths)
+      - name: Pack JavaScript packages
+        run: node scripts/pack-release.mjs --out release-tarballs --js
+
+      - name: Check JavaScript tarballs
+        run: node scripts/check-release-tarballs.mjs release-tarballs --expect js
+
+      - name: Upload JavaScript tarballs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-tarball-js
+          path: release-tarballs/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to npm
+    needs: [validate, native, js]
+    if: github.event_name == 'release' || inputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+
+      - name: Download release tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-tarball-*
+          path: release-tarballs
+          merge-multiple: true
+
+      - name: Check release tarballs
+        run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
+
+      - name: Publish packages
+        run: node scripts/publish-release.mjs release-tarballs
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # Same steps as publish, without credentials: a dry run can't publish even if
+  # a script change drops --dry-run.
+  publish-dry-run:
+    name: Publish to npm (dry run)
+    needs: [validate, native, js]
+    if: github.event_name == 'workflow_dispatch' && inputs.dry_run != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.13.1
+          package-manager-cache: false
+
+      - name: Download release tarballs
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-tarball-*
+          path: release-tarballs
+          merge-multiple: true
+
+      - name: Check release tarballs
+        run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
+
+      - name: Dry-run publish
+        run: node scripts/publish-release.mjs release-tarballs --dry-run

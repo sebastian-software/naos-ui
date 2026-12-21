@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process"
 import {
   access,
-  mkdir,
   mkdtemp,
   readdir,
   readFile,
@@ -13,7 +12,9 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { publicPackagePaths, publicPackages, javaScriptPackages } from "./release-set.mjs"
+import { validateReleaseTarballs } from "./check-release-tarballs.mjs"
+import { packReleasePackage } from "./pack-release.mjs"
+import { javaScriptPackages, nativeTargets, publicPackages } from "./release-set.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, "..")
@@ -26,6 +27,7 @@ const smokeTagName = "app-counter"
 
 const workspace = await mkdtemp(join(tmpdir(), "naos-fresh-project-"))
 const artifactsDir = join(workspace, "artifacts")
+const unbuiltArtifactsDir = join(workspace, "artifacts-unbuilt")
 const appDir = join(workspace, "app")
 
 try {
@@ -34,24 +36,20 @@ try {
   })
 
   const tarballs = await phase("pack workspace packages", async () => {
-    await mkdir(artifactsDir, { recursive: true })
+    // Same command the release workflow publishes from (#378).
     const packed = new Map()
-    for (const packagePath of publicPackagePaths) {
-      const packageJson = JSON.parse(
-        await readFile(join(root, packagePath, "package.json"), "utf8"),
-      )
-      const before = new Set(await files(artifactsDir))
-      await run(
-        "pnpm",
-        ["--dir", join(root, packagePath), "pack", "--pack-destination", artifactsDir],
-        { cwd: root },
-      )
-      const after = await files(artifactsDir)
-      const created = after.find((file) => file.endsWith(".tgz") && !before.has(file))
-      if (!created) {
-        throw new Error(`Could not find tarball created for ${packageJson.name}.`)
-      }
-      packed.set(packageJson.name, join(artifactsDir, created))
+    const hostNative = currentNativePackageName()
+    for (const { name, path } of publicPackages) {
+      // Native packages for other platforms have no binary on this host, so
+      // they're packed aside and left out of the tarball check.
+      const isOtherNative =
+        nativeTargets.some((target) => target.name === name) && name !== hostNative
+      const destination = isOtherNative ? unbuiltArtifactsDir : artifactsDir
+      packed.set(name, packReleasePackage(path, destination, { cwd: root }))
+    }
+    const { errors } = validateReleaseTarballs(artifactsDir)
+    if (errors.length > 0) {
+      throw new Error(`packed tarballs failed the release check:\n${errors.join("\n")}`)
     }
     return packed
   })
@@ -330,14 +328,6 @@ async function recursiveFiles(dir) {
     }
   }
   return result
-}
-
-async function files(dir) {
-  try {
-    return await readdir(dir)
-  } catch {
-    return []
-  }
 }
 
 function currentNativePackageName() {

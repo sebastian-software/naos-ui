@@ -97,12 +97,12 @@ jobs:
       - name: Build docs
         run: pnpm build:docs
 
-      - name: Setup Node.js 22 for package tests
+      - name: Setup Node.js 24.0.0 (minimum supported) for package tests
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
-          node-version: 22.18.0
+          node-version: 24.0.0
 
-      - name: Test packages on Node.js 22
+      - name: Test packages on Node.js 24.0.0
         run: pnpm test:packages
 
       - name: Setup Node.js 24 for package tests
