@@ -72,7 +72,7 @@ release_set="$(
 )"
 packages=()
 while IFS= read -r name; do
-  [ -n "$name" ] && packages+=("$name")
+  if [ -n "$name" ]; then packages+=("$name"); fi
 done <<<"$release_set"
 if [ "${#packages[@]}" -eq 0 ]; then
   echo "scripts/release-set.mjs listed no packages." >&2
@@ -80,7 +80,11 @@ if [ "${#packages[@]}" -eq 0 ]; then
 fi
 if [ "${#requested[@]}" -gt 0 ]; then
   for name in "${requested[@]}"; do
-    if ! grep -qxF -- "$name" <<<"$release_set"; then
+    known=false
+    for candidate in "${packages[@]}"; do
+      if [ "$candidate" = "$name" ]; then known=true; fi
+    done
+    if ! $known; then
       echo "$name is not in the release set (scripts/release-set.mjs)." >&2
       exit 2
     fi
@@ -153,12 +157,21 @@ trusted_publisher_state() {
       console.error(`npm trust list ${name} failed (exit ${status}):\n${errors || text}`)
       process.exit(1)
     }
-    if (configs.length === 0) {
-      console.log("no")
-    } else {
-      const text = JSON.stringify(configs)
-      console.log(text.includes(repo) && text.includes(workflow) ? "yes" : `other:${text}`)
-    }
+    // The release job runs without an environment and needs `npm publish`.
+    const matches = configs.some((config) => {
+      if (!config || typeof config !== "object") return false
+      const permissions = config.permissions
+      return (
+        config.type === "github" &&
+        (config.repository ?? config.claims?.repository) === repo &&
+        (config.file ?? config.claims?.workflow_ref?.file) === workflow &&
+        !(config.environment ?? config.claims?.environment) &&
+        (!Array.isArray(permissions) || permissions.includes("createPackage"))
+      )
+    })
+    console.log(
+      configs.length === 0 ? "no" : matches ? "yes" : `other:${JSON.stringify(configs)}`,
+    )
   ' "$output" "$1" "$status" "$(cat "$errors")" "$repo" "$workflow" || result=1
   rm -f -- "$errors"
   return "$result"
@@ -231,6 +244,11 @@ for name in "${packages[@]}"; do
       echo "$name: has a different trusted publisher, left as is: ${state#other:}" >&2
       failed+=("$name (different trusted publisher; check npm trust list $name)")
       continue
+      ;;
+    no) ;;
+    *)
+      echo "Unexpected trusted publisher state for $name: $state" >&2
+      exit 1
       ;;
   esac
   if ! $apply; then
