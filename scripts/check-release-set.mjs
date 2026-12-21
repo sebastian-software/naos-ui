@@ -253,18 +253,26 @@ export function validateReleaseSet({
     "release workflow must disable package-manager cache",
     errors,
   )
-  const alpineNodeVersions = [...releaseWorkflow.matchAll(/node:(\S+?)-alpine\b/g)].map(
-    ([, version]) => version,
-  )
+  // Matches node:<version>-alpine and node:<version>-alpine3.24, digest or not.
+  const alpineNodeVersions = [
+    ...releaseWorkflow.matchAll(/node:([^\s@:]*?)-alpine[\d.]*[@\s]/g),
+  ].map(([, version]) => version)
   check(
-    alpineNodeVersions.every((version) => releaseNodeVersions.includes(version)),
+    alpineNodeVersions.length > 0 &&
+      alpineNodeVersions.every((version) => releaseNodeVersions.includes(version)),
     "release workflow Alpine smoke-test image must use the pinned release Node version",
     errors,
   )
-  const retiredRunners = nativeTargets.filter(({ runner }) => retiredRunnerLabels.includes(runner))
+  const retiredRunners = [
+    ...nativeTargets.map(({ name, runner }) => ({ name, runner })),
+    ...[...releaseWorkflow.matchAll(/^\s+runs-on:\s*(\S+)/gm)].map(([, runner]) => ({
+      name: "release.yml",
+      runner,
+    })),
+  ].filter(({ runner }) => retiredRunnerLabels.includes(runner))
   check(
     retiredRunners.length === 0,
-    `native release targets must not use retired runner labels: ${retiredRunners
+    `release jobs must not use retired runner labels: ${retiredRunners
       .map(({ name, runner }) => `${name} (${runner})`)
       .join(", ")}`,
     errors,
