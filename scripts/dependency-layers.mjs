@@ -21,7 +21,6 @@ export const outwardPackageNames = freeze([
   "@naos-ui/unplugin",
   "@naos-ui/cli",
   "@naos-ui/data-convex",
-  "create-naos",
 ])
 
 export const dependencyFields = freeze([

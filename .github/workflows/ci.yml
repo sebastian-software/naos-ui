@@ -114,6 +114,9 @@ jobs:
         run: pnpm test:packages
 
   fresh-project:
+    # The name is a required status check, so it keeps the retired package's
+    # name. The job now copies templates/starter, the project docs/agents.md
+    # walks coding agents through.
     name: Fresh Project (create-naos)
     runs-on: ubuntu-latest
     steps:
@@ -139,7 +142,7 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify scaffolded project
+      - name: Verify the starter project
         run: pnpm verify:fresh-project
 
   native:

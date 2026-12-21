@@ -10,7 +10,7 @@
         "npm"
       ],
       "matchFileNames": [
-        "packages/create-naos/template/package.json"
+        "templates/starter/package.json"
       ],
       "matchPackageNames": [
         "@naos-ui/core",

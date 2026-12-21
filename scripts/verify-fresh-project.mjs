@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import {
   access,
+  cp,
   mkdtemp,
   readdir,
   readFile,
@@ -10,19 +11,20 @@ import {
   writeFile,
 } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { dirname, join, relative, resolve, sep } from "node:path"
+import { fileURLToPath } from "node:url"
 import { validateReleaseTarballs } from "./check-release-tarballs.mjs"
 import { packReleasePackage } from "./pack-release.mjs"
 import { javaScriptPackages, nativeTargets, publicPackages } from "./release-set.mjs"
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const root = resolve(__dirname, "..")
+const starterDir = join(root, "templates", "starter")
 const args = new Set(process.argv.slice(2))
 const keep = args.has("--keep")
 const smokePackageName = "naos-fresh-project-smoke"
-// The project is scaffolded by create-naos, so the smoke component is the
-// starter template's counter.
+// The project is copied from templates/starter, so the smoke component is the
+// starter's counter.
 const smokeTagName = "app-counter"
 
 const workspace = await mkdtemp(join(tmpdir(), "naos-fresh-project-"))
@@ -54,11 +56,15 @@ try {
     return packed
   })
 
-  await phase("scaffold project with create-naos", async () => {
-    const { scaffoldNaosProject } = await import(
-      pathToFileURL(join(root, "packages", "create-naos", "dist", "index.mjs")).href
-    )
-    await scaffoldNaosProject(appDir)
+  await phase("copy the starter project", async () => {
+    // A local install or build in the starter must not leak into the copy.
+    await cp(starterDir, appDir, {
+      recursive: true,
+      filter: (source) =>
+        !relative(starterDir, source)
+          .split(sep)
+          .some((segment) => segment === "node_modules" || segment === "dist"),
+    })
     await writeVerifierOverlay(appDir, tarballs)
   })
 
@@ -159,7 +165,7 @@ try {
   })
 
   await phase("build temporary Vite project", async () => {
-    // The template ships the declaration naos({ dts: true }) writes, so a
+    // The starter ships the declaration naos({ dts: true }) writes, so a
     // fresh checkout type-checks before its first build. The build must
     // leave it unchanged.
     const declarationPath = join(appDir, "src", "app-counter.wc.tsx.d.ts")
@@ -167,7 +173,7 @@ try {
     await run("pnpm", ["run", "build"], { cwd: appDir })
     if ((await readFile(declarationPath, "utf8")) !== shippedDeclaration) {
       throw new Error(
-        "vite build rewrote src/app-counter.wc.tsx.d.ts; regenerate the create-naos template's copy",
+        "vite build rewrote src/app-counter.wc.tsx.d.ts; regenerate templates/starter's copy",
       )
     }
   })
@@ -209,11 +215,11 @@ async function phase(name, action) {
 }
 
 async function writeVerifierOverlay(projectDir, tarballs) {
-  // The scaffolded template declares registry versions; the verifier points
-  // the template's own Naos dependencies at the freshly packed tarballs (also
+  // The starter declares registry versions; the verifier points the
+  // starter's own Naos dependencies at the freshly packed tarballs (also
   // enforced for transitive dependencies via pnpm overrides) and adds only the
   // CLI, the compiler, and the native binding for its extra checks. It must not
-  // add other packages directly: pnpm's strict layout then catches template
+  // add other packages directly: pnpm's strict layout then catches starter
   // dependencies that only resolve by accident through hoisting (#338).
   const packageJsonPath = join(projectDir, "package.json")
   const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"))
