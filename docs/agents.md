@@ -297,9 +297,11 @@ Don't create a new directory. Instead:
 1. Install `@naos-ui/core` and `@naos-ui/runtime` as dependencies and
    `@naos-ui/vite` as a dev dependency, plus `@naos-ui/primitives` if the
    project uses primitives.
-2. Add `"jsx": "react-jsx"`, `"jsxImportSource": "@naos-ui/core"` and
-   `"allowImportingTsExtensions": true` to `compilerOptions` in
-   `tsconfig.json`. If the project already uses JSX for another framework, ask
+2. Add `"jsx": "react-jsx"`, `"jsxImportSource": "@naos-ui/core"`,
+   `"allowImportingTsExtensions": true` and `"noEmit": true` to
+   `compilerOptions` in `tsconfig.json`. TypeScript rejects
+   `allowImportingTsExtensions` unless `noEmit` (or `emitDeclarationOnly`) is
+   set; Vite does the bundling. If the project already uses JSX for another framework, ask
    the user first: one `tsconfig.json` can only set one `jsxImportSource`.
 3. Add `naos({ dts: true })` from `@naos-ui/vite` to the Vite `plugins`.
 4. Add `"naos": { "tagPrefix": "<prefix>" }` to `package.json`, with a short
