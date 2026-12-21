@@ -35,7 +35,7 @@
     "test": "vitest run --globals --environment happy-dom --root ../.. packages/router/src tests/app-render.test.ts"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=24.0.0"
   },
   "publishConfig": {
     "access": "public"

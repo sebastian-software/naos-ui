@@ -11,6 +11,11 @@ import {
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const documentationStart = "<!-- release-set:start -->"
 const documentationEnd = "<!-- release-set:end -->"
+const minimumNodeEngine = ">=24.0.0"
+// Trusted Publishing (npm OIDC) needs npm 11.5.1 or newer. Node 24.5.0 is the
+// first Node 24 release that bundles it, and every later Node release does too.
+const minimumReleaseNode = "24.5.0"
+const minimumReleaseNpm = "11.5.1"
 
 export function validateReleaseSet({
   rootDir: validationRoot = rootDir,
@@ -33,6 +38,16 @@ export function validateReleaseSet({
     `root product version must be ${expectedVersion}`,
     errors,
   )
+  check(
+    rootPackageJson.engines?.node === minimumNodeEngine,
+    `root package.json must require Node ${minimumNodeEngine}`,
+    errors,
+  )
+  check(
+    readJson("packages/create-naos/template/package.json").engines?.node === minimumNodeEngine,
+    `create-naos starter template must require Node ${minimumNodeEngine}`,
+    errors,
+  )
 
   for (const packagePath of publicPackagePaths) {
     const packageJson = packageJsonByPath.get(packagePath)
@@ -42,7 +57,11 @@ export function validateReleaseSet({
       errors,
     )
     check(packageJson?.license === "Apache-2.0", `${packagePath} must use Apache-2.0`, errors)
-    check(packageJson?.engines?.node === ">=22.0.0", `${packagePath} must require Node 22+`, errors)
+    check(
+      packageJson?.engines?.node === minimumNodeEngine,
+      `${packagePath} must require Node ${minimumNodeEngine}`,
+      errors,
+    )
     check(
       packageJson?.publishConfig?.access === "public",
       `${packagePath} must publish publicly`,
@@ -206,9 +225,16 @@ export function validateReleaseSet({
   )
 
   const releaseWorkflow = read(".github/workflows/release.yml")
+  const releaseNodeVersions = [...releaseWorkflow.matchAll(/node-version:\s*(\S+)/g)].map(
+    ([, version]) => version,
+  )
   check(
-    releaseWorkflow.includes("node-version: 22.18.0"),
-    "release workflow must use Node 22.18.0",
+    releaseNodeVersions.length > 0 &&
+      releaseNodeVersions.every(
+        (version) =>
+          /^\d+\.\d+\.\d+$/.test(version) && compareVersions(version, minimumReleaseNode) >= 0,
+      ),
+    `release workflow must pin exact Node versions >= ${minimumReleaseNode} (npm >= ${minimumReleaseNpm} for Trusted Publishing)`,
     errors,
   )
   check(
@@ -216,7 +242,18 @@ export function validateReleaseSet({
     "release workflow must disable package-manager cache",
     errors,
   )
-  check(releaseWorkflow.includes("id-token: write"), "release workflow must allow npm OIDC", errors)
+  const [workflowHeader, workflowJobs = ""] = releaseWorkflow.split(/^jobs:/m)
+  check(
+    !workflowHeader.includes("id-token: write") &&
+      (workflowJobs.match(/id-token: write/g) ?? []).length === 1,
+    "release workflow must grant npm OIDC (id-token: write) to the publish job only",
+    errors,
+  )
+  check(
+    (workflowJobs.match(/secrets\.NPM_TOKEN/g) ?? []).length <= 1,
+    "release workflow must expose the npm token to the publish step only",
+    errors,
+  )
   check(
     releaseWorkflow.includes("startsWith(github.event.release.tag_name, 'naos-ui-v')"),
     "release workflow must publish only coordinated naos-ui releases",
@@ -238,8 +275,23 @@ export function validateReleaseSet({
     errors,
   )
   check(
-    releaseWorkflow.includes("node scripts/release-set.mjs --js-paths"),
-    "release workflow JavaScript publish loop must consume the release inventory",
+    releaseWorkflow.includes("node scripts/pack-release.mjs --out release-tarballs --js"),
+    "release workflow must pack the JavaScript packages from the release inventory",
+    errors,
+  )
+  check(
+    releaseWorkflow.includes("node scripts/check-release-tarballs.mjs"),
+    "release workflow must check the packed release tarballs",
+    errors,
+  )
+  check(
+    releaseWorkflow.includes("node scripts/publish-release.mjs"),
+    "release workflow must publish through scripts/publish-release.mjs",
+    errors,
+  )
+  check(
+    !/\bnpm publish\b/.test(releaseWorkflow),
+    "release workflow must not run npm publish directly (it ships workspace: specs and no LICENSE)",
     errors,
   )
   check(
@@ -263,6 +315,41 @@ export function validateReleaseSet({
   )
 
   return errors
+}
+
+/**
+ * Checks the Node and npm that will run `npm publish`. Trusted Publishing needs
+ * npm 11.5.1 or newer (#337); the packages themselves require Node 24.
+ */
+export function validateReleaseToolchain({ nodeVersion, npmVersion }) {
+  const errors = []
+  check(
+    compareVersions(nodeVersion, "24.0.0") >= 0,
+    `release publishing needs Node 24 or newer, found ${nodeVersion}`,
+    errors,
+  )
+  check(
+    compareVersions(npmVersion, minimumReleaseNpm) >= 0,
+    `release publishing needs npm ${minimumReleaseNpm} or newer for Trusted Publishing, found ${npmVersion}`,
+    errors,
+  )
+  return errors
+}
+
+export function compareVersions(left, right) {
+  const parse = (version) =>
+    String(version)
+      .replace(/^v/, "")
+      .split("-")[0]
+      .split(".")
+      .map((part) => Number.parseInt(part, 10) || 0)
+  const [a, b] = [parse(left), parse(right)]
+  for (let index = 0; index < 3; index += 1) {
+    if ((a[index] ?? 0) !== (b[index] ?? 0)) {
+      return (a[index] ?? 0) - (b[index] ?? 0)
+    }
+  }
+  return 0
 }
 
 function readFile(path) {

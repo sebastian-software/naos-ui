@@ -97,7 +97,14 @@ export const javaScriptPackagePaths = Object.freeze(javaScriptPackages.map(({ pa
 export const nativePackageNames = Object.freeze(nativeTargets.map(({ name }) => name))
 export const nativeReleaseMatrix = Object.freeze(
   nativeTargets.map(({ name, path, runner, rustTarget }) =>
-    freezeRecord({ package: name, path, os: runner, rust_target: rustTarget }),
+    freezeRecord({
+      // Artifact names can't contain "/" or "@", so use the directory name.
+      artifact: `release-tarball-${path.split("/").at(-1)}`,
+      package: name,
+      path,
+      os: runner,
+      rust_target: rustTarget,
+    }),
   ),
 )
 

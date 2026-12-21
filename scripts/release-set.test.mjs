@@ -30,12 +30,15 @@ test("release validation rejects a workflow that bypasses the JavaScript invento
     readText: (path) => {
       const content = readFileSync(path, "utf8")
       return path.endsWith(".github/workflows/release.yml")
-        ? content.replace("node scripts/release-set.mjs --js-paths", "printf 'packages/core\\n'")
+        ? content.replace(
+            "node scripts/pack-release.mjs --out release-tarballs --js",
+            "node scripts/pack-release.mjs --out release-tarballs packages/core",
+          )
         : content
     },
   })
 
-  assert.ok(errors.some((error) => error.includes("JavaScript publish loop")))
+  assert.ok(errors.some((error) => error.includes("pack the JavaScript packages")))
 })
 
 test("release validation rejects stale generated publishing documentation", () => {

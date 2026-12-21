@@ -7,7 +7,7 @@
   "type": "module",
   "packageManager": "pnpm@11.28.13",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "build": "pnpm -r --filter './packages/**' --if-present build",
@@ -35,7 +35,7 @@
     "test:packages": "pnpm -r --filter './packages/**' --if-present test",
     "test:playground": "vitest run sites/playground/src/*.test.ts",
     "test:showcase": "vitest run sites/showcase/src/*.test.ts",
-    "test:repo": "node --test scripts/release-set.test.mjs scripts/dependency-boundaries.test.mjs scripts/api-conventions.test.mjs scripts/pages-spa-fallback.test.mjs scripts/pages-output.test.mjs scripts/docs-accuracy.test.mjs sites/docs/api-descriptions.test.mjs benchmarks/runner/report.test.mjs",
+    "test:repo": "node --test scripts/release-set.test.mjs scripts/release-tarballs.test.mjs scripts/dependency-boundaries.test.mjs scripts/api-conventions.test.mjs scripts/pages-spa-fallback.test.mjs scripts/pages-output.test.mjs scripts/docs-accuracy.test.mjs sites/docs/api-descriptions.test.mjs benchmarks/runner/report.test.mjs",
     "test:rust": "cargo test --workspace",
     "verify:fresh-project": "node scripts/verify-fresh-project.mjs",
     "format": "prettier --write \"**/*.{ts,tsx,mts,js,mjs,cjs}\"",
