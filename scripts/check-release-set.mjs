@@ -16,6 +16,17 @@ const minimumNodeEngine = ">=24.0.0"
 // first Node 24 release that bundles it, and every later Node release does too.
 const minimumReleaseNode = "24.5.0"
 const minimumReleaseNpm = "11.5.1"
+// GitHub-hosted labels that no longer get a runner. A job on one of them either
+// fails as "not supported" or waits in the queue for a day (#332).
+export const retiredRunnerLabels = Object.freeze([
+  "macos-11",
+  "macos-12",
+  "macos-13",
+  "macos-14",
+  "ubuntu-18.04",
+  "ubuntu-20.04",
+  "windows-2019",
+])
 
 export function validateReleaseSet({
   rootDir: validationRoot = rootDir,
@@ -242,8 +253,32 @@ export function validateReleaseSet({
     "release workflow must disable package-manager cache",
     errors,
   )
+  const alpineNodeVersions = [...releaseWorkflow.matchAll(/node:(\S+?)-alpine\b/g)].map(
+    ([, version]) => version,
+  )
+  check(
+    alpineNodeVersions.every((version) => releaseNodeVersions.includes(version)),
+    "release workflow Alpine smoke-test image must use the pinned release Node version",
+    errors,
+  )
+  const retiredRunners = nativeTargets.filter(({ runner }) => retiredRunnerLabels.includes(runner))
+  check(
+    retiredRunners.length === 0,
+    `native release targets must not use retired runner labels: ${retiredRunners
+      .map(({ name, runner }) => `${name} (${runner})`)
+      .join(", ")}`,
+    errors,
+  )
   const [workflowHeader, workflowJobs = ""] = releaseWorkflow.split(/^jobs:/m)
   const jobSections = splitJobs(workflowJobs)
+  const jobsWithoutTimeout = [...jobSections]
+    .filter(([, text]) => !/^ {4}timeout-minutes:\s*\d+/m.test(text))
+    .map(([name]) => name)
+  check(
+    jobsWithoutTimeout.length === 0,
+    `release workflow jobs must set timeout-minutes: ${jobsWithoutTimeout.join(", ")}`,
+    errors,
+  )
   const jobsWith = (pattern) =>
     [...jobSections].filter(([, text]) => pattern.test(text)).map(([name]) => name)
   check(

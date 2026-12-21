@@ -62,7 +62,8 @@ export const nativeTargets = Object.freeze([
     name: "@naos-ui/compiler-darwin-x64",
     os: "darwin",
     path: "packages/compiler-darwin-x64",
-    runner: "macos-13",
+    // GitHub has no "latest" Intel macOS label; macos-13 and macos-14 are retired.
+    runner: "macos-26-intel",
     rustTarget: "x86_64-apple-darwin",
   }),
   freezeRecord({
@@ -70,7 +71,7 @@ export const nativeTargets = Object.freeze([
     name: "@naos-ui/compiler-darwin-arm64",
     os: "darwin",
     path: "packages/compiler-darwin-arm64",
-    runner: "macos-14",
+    runner: "macos-latest",
     rustTarget: "aarch64-apple-darwin",
   }),
   freezeRecord({

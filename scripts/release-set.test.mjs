@@ -8,7 +8,7 @@ import {
   nativeTargets,
   publicPackages,
 } from "./release-set.mjs"
-import { validateReleaseSet } from "./check-release-set.mjs"
+import { retiredRunnerLabels, validateReleaseSet } from "./check-release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
@@ -107,4 +107,35 @@ test("release validation rejects declaration maps in published builds", () => {
   })
 
   assert.ok(errors.some((error) => error.includes("packages/cli tsconfig.build.json")))
+})
+
+test("native release targets avoid retired runner labels", () => {
+  for (const { name, runner } of nativeTargets) {
+    assert.ok(!retiredRunnerLabels.includes(runner), `${name} uses retired runner ${runner}`)
+  }
+})
+
+const validateWithReleaseWorkflow = (edit) =>
+  validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      return path.endsWith(".github/workflows/release.yml") ? edit(content) : content
+    },
+  })
+
+test("release validation rejects a release job without a timeout", () => {
+  const errors = validateWithReleaseWorkflow((content) =>
+    content.replace(/(name: JavaScript Packages[\s\S]*?)\n {4}timeout-minutes: \d+/, "$1"),
+  )
+
+  assert.ok(errors.some((error) => error.includes("timeout-minutes: js")))
+})
+
+test("release validation rejects an Alpine smoke test on another Node version", () => {
+  const errors = validateWithReleaseWorkflow((content) =>
+    content.replace(/node:[\d.]+-alpine/, "node:22.0.0-alpine"),
+  )
+
+  assert.ok(errors.some((error) => error.includes("Alpine smoke-test image")))
 })
