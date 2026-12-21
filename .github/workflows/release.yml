@@ -266,10 +266,9 @@ jobs:
       - name: Check release tarballs
         run: node scripts/check-release-tarballs.mjs release-tarballs --expect all
 
+      # Authenticates through Trusted Publishing (OIDC); no npm token.
       - name: Publish packages
         run: node scripts/publish-release.mjs release-tarballs
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # Same steps as publish, without credentials: a dry run can't publish even if
   # a script change drops --dry-run.

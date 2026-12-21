@@ -85,11 +85,6 @@
         },
         {
           "type": "json",
-          "path": "packages/create-naos/package.json",
-          "jsonpath": "$.version"
-        },
-        {
-          "type": "json",
           "path": "packages/compiler-linux-x64-gnu/package.json",
           "jsonpath": "$.version"
         },
