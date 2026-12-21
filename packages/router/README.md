@@ -184,30 +184,30 @@ A click is routed only when all of these hold:
   `preventDefault()` first;
 * the anchor has no `target`, no `download`, and no `rel="external"`;
 * the URL is same-origin and under `basePath`;
+* the URL matches a route, or the router has a `notFound` route;
 * it isn't a same-page fragment link.
 
-Add `rel="external"` to a same-origin link that the server should handle, such
-as a file download or a server-side logout:
+A same-origin link that matches no route, such as `/invoices/42.pdf` or a
+server-side `/logout`, therefore navigates natively unless `notFound` is
+configured. To hand a link to the server even then, add `rel="external"`:
 
 ```html
 <a href="/invoices/42.pdf" rel="external">Download invoice</a>
 ```
 
 Forms are handled only when they carry `data-naos-action`; other forms submit
-natively.
+natively. A GET form follows the same rules as a link. A POST form is handled
+only when its URL matches a route; otherwise the browser submits it.
 
 ## Current Limits
 
 These are known gaps. Each links to its tracking issue where there is one.
 
-* An intercepted link or GET `data-naos-action` form whose URL matches no
-  route does nothing when no `notFound` route is configured (#416); the
-  navigation ends with `naos:navigationabort` and reason `"not-found"`.
-  Configure `notFound`, or mark such links `rel="external"`.
-* A POST `data-naos-action` form (or `router.submit()`) to a URL that matches
-  no route does nothing even when `notFound` is configured; it also ends with
-  reason `"not-found"` (#416). Point action forms at a route with an `action`,
-  or leave out `data-naos-action` so the browser submits them.
+* Programmatic calls to a URL that matches no route do nothing: `navigate()`
+  and GET `submit()` when there is no `notFound` route, and `submit()` with any
+  other method even when there is one. They end with `naos:navigationabort`
+  and reason `"not-found"`. Only clicks and form submissions fall back to the
+  browser.
 * Content in closed shadow roots is never intercepted.
 
 ## Server Rendering

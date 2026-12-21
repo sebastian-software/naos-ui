@@ -49,6 +49,7 @@ export type DataOptionState = {
 export type DataOptionViewConfig = {
   readonly list: HTMLElement
   readonly getOptionId: (value: string) => string
+  readonly getHighlightedValue: () => string | null
   readonly getState: (item: NaosCollectionItem) => DataOptionState
   readonly onNearEnd: (loadedCount: number) => void
   /** Called once rows render after the virtual driver finished loading. */
@@ -112,6 +113,7 @@ function renderDefaultOptionContent(node: HTMLDivElement, item: NaosCollectionIt
 export function createDataOptionView({
   list,
   getOptionId,
+  getHighlightedValue,
   getState,
   onNearEnd,
   onVirtualReady,
@@ -128,6 +130,7 @@ export function createDataOptionView({
   const slot = list.querySelector<HTMLSlotElement>('slot[name="item"]')
 
   let items: readonly NaosCollectionItem[] = []
+  let virtualIndices: Map<string, number> | undefined
   let renderItem: NaosRenderItem | undefined
   let virtual: boolean | NaosPrimitiveVirtualOptions | undefined
   let currentVirtualKey = "off"
@@ -318,7 +321,14 @@ export function createDataOptionView({
 
     if (driver) {
       driver.setLength(totalCount)
-      const segments = driver.segments()
+      const highlighted = getHighlightedValue()
+      const index = highlighted === null ? undefined : virtualIndices?.get(highlighted)
+      // Keep the highlighted option in the DOM without widening the visible
+      // window. It stays while the list is disabled too, so re-enabling finds
+      // it for aria-activedescendant without waiting for another render.
+      const segments = driver.segments(
+        index !== undefined && items[index]?.value === highlighted ? [index] : undefined,
+      )
       const prevSpacerCount = spacerCount
       for (const segment of segments) {
         if (segment.kind === "spacer") {
@@ -414,12 +424,22 @@ export function createDataOptionView({
       if (destroyed) return
       if (next.items === undefined) {
         items = []
+        virtualIndices = undefined
         lastNotifiedEndCount = -1
         unmountDom()
         return
       }
       if (next.items.length !== items.length) {
         lastNotifiedEndCount = -1
+      }
+      if (!next.virtual) {
+        virtualIndices = undefined
+      } else if (!virtualIndices || items !== next.items) {
+        // First match wins, like the highlight lookup in options.ts.
+        virtualIndices = new Map()
+        for (const [index, item] of next.items.entries()) {
+          if (!virtualIndices.has(item.value)) virtualIndices.set(item.value, index)
+        }
       }
       items = next.items
       virtual = next.virtual
