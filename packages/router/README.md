@@ -64,13 +64,6 @@ button can override the destination, method and browsing context with
 `formaction`, `formmethod` and `formtarget`. Submissions to other browsing
 contexts or origins stay with the browser.
 
-Same-origin anchors and `data-naos-action` forms are only intercepted when
-their URL matches a route or the router has a `notFound` route. Otherwise they
-stay with the browser: a link such as `/report.pdf` or `/logout` navigates
-natively and an unmatched form submits natively. Add `rel="external"` to an
-anchor (or give it a `target`) to opt out of router interception even when the
-URL matches a route.
-
 The router defaults to browser-native app navigation behavior: new route commits
 scroll to the top or hash target, back/forward restores the previous scroll
 position, and focus moves to the route `focusTarget`, then `[autofocus]`, `main`,
@@ -191,30 +184,29 @@ A click is routed only when all of these hold:
   `preventDefault()` first;
 * the anchor has no `target`, no `download`, and no `rel="external"`;
 * the URL is same-origin and under `basePath`;
+* the URL matches a route, or the router has a `notFound` route;
 * it isn't a same-page fragment link.
 
-Add `rel="external"` to a same-origin link that the server should handle, such
-as a file download or a server-side logout:
+A same-origin link that matches no route, such as `/invoices/42.pdf` or a
+server-side `/logout`, therefore navigates natively unless `notFound` is
+configured. To hand a link to the server even then, add `rel="external"`:
 
 ```html
 <a href="/invoices/42.pdf" rel="external">Download invoice</a>
 ```
 
 Forms are handled only when they carry `data-naos-action`; other forms submit
-natively.
+natively. A GET form follows the same rules as a link. A POST form is handled
+only when its URL matches a route; otherwise the browser submits it.
 
 ## Current Limits
 
 These are known gaps. Each links to its tracking issue where there is one.
 
-* An intercepted link or GET `data-naos-action` form whose URL matches no
-  route does nothing when no `notFound` route is configured (#416); the
-  navigation ends with `naos:navigationabort` and reason `"not-found"`.
-  Configure `notFound`, or mark such links `rel="external"`.
-* A POST `data-naos-action` form (or `router.submit()`) to a URL that matches
-  no route does nothing even when `notFound` is configured; it also ends with
-  reason `"not-found"` (#416). Point action forms at a route with an `action`,
-  or leave out `data-naos-action` so the browser submits them.
+* `router.navigate()` to a URL that matches no route, without a `notFound`
+  route, and `router.submit()` with POST to such a URL do nothing; they end
+  with `naos:navigationabort` and reason `"not-found"`. Only clicks and form
+  submissions fall back to the browser.
 * Content in closed shadow roots is never intercepted.
 
 ## Server Rendering

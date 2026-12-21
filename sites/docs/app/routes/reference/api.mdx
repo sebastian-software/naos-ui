@@ -57,7 +57,8 @@ signal. Route records may define `loader` and `action`; native forms opt into
 action handling with `data-naos-action`. The router intercepts only same-origin
 anchors and explicit action forms under its `basePath`, and falls back to
 ordinary browser behavior for external links, downloads, targets,
-`rel="external"`, and modified clicks.
+`rel="external"`, modified clicks, and URLs that match no route (unless
+`notFound` is configured; POST forms always need a matching route).
 
 `createRouter()` options:
 

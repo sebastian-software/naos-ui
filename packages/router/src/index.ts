@@ -1048,9 +1048,10 @@ export class NaosRouter<
     }
     if (this.#destinationOf(url) !== "app") return
 
-    // Same fallback as links: an unmatched action form with no `notFound`
-    // route submits natively instead of being swallowed.
-    if (!this.#findRoute(url) && !this.#notFound) return
+    // A form the router can't handle submits natively instead of being
+    // swallowed. GET renders `notFound` like a link; POST needs a real route,
+    // since `notFound` has no action to run.
+    if (!this.#findRoute(url) && (method === "POST" || !this.#notFound)) return
 
     const formData = formDataFromForm(form, submitter)
     event.preventDefault()

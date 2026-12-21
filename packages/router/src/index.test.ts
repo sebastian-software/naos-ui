@@ -653,6 +653,51 @@ describe("NaosRouter", () => {
     }
   })
 
+  it("intercepts unmatched GET action forms for notFound but leaves unmatched POST forms native", () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <form data-naos-action action="https://naos.test/search" method="get"></form>
+        <form data-naos-action action="https://naos.test/logout" method="post"></form>
+        <main data-outlet></main>
+      </section>
+    `
+
+    class AppHome extends HTMLElement {}
+    class AppNotFound extends HTMLElement {}
+    if (!customElements.get("app-unmatched-post-home"))
+      customElements.define("app-unmatched-post-home", AppHome)
+    if (!customElements.get("app-unmatched-post-not-found"))
+      customElements.define("app-unmatched-post-not-found", AppNotFound)
+
+    const outlet = document.querySelector("[data-outlet]")
+    const linkRoot = document.querySelector("[data-root]")
+    const [getForm, postForm] = document.querySelectorAll("form")
+    if (!outlet || !linkRoot || !getForm || !postForm) throw new Error("Missing test form setup.")
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      linkRoot,
+      notFound: { tag: "app-unmatched-post-not-found" },
+      outlet,
+      routes: defineRoutes([{ path: "/", tag: "app-unmatched-post-home" }] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    try {
+      const getEvent = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      getForm.dispatchEvent(getEvent)
+      expect(getEvent.defaultPrevented).toBe(true)
+
+      // `notFound` has no action, so the server has to handle the POST.
+      const postEvent = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+      postForm.dispatchEvent(postEvent)
+      expect(postEvent.defaultPrevented).toBe(false)
+    } finally {
+      router.stop()
+    }
+  })
+
   it("restores scroll positions when traversing history entries", async () => {
     document.body.innerHTML = `<main data-outlet></main>`
 
