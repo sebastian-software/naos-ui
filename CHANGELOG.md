@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.3.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.2.1...naos-ui-v1.3.0) (2026-12-22)
+
+
+### Features
+
+* **data,router,vite,primitives:** tighten mutate() types, add nested route(), drop wasted DSD render, emit primitive types & CEM ([#557](https://github.com/sebastian-software/naos-ui/issues/557)) ([b6807b1](https://github.com/sebastian-software/naos-ui/commit/b6807b186e5dda98c749837285650f9be8f2ea10))
+
+
+### Bug Fixes
+
+* **deps:** update dependency parse5 to v8 [security] ([#550](https://github.com/sebastian-software/naos-ui/issues/550)) ([7d0cb57](https://github.com/sebastian-software/naos-ui/commit/7d0cb57f67671db61c772f9976a7c0371e2ff4cb))
+* **deps:** update dependency vite to v8.1.7 [security] ([#548](https://github.com/sebastian-software/naos-ui/issues/548)) ([7def39b](https://github.com/sebastian-software/naos-ui/commit/7def39b5aa858622837205e292c005f004e3a246))
+
+
+### Performance Improvements
+
+* **compiler:** strip DSD text wrappers, hoist static subtrees, widen template backend ([#556](https://github.com/sebastian-software/naos-ui/issues/556)) ([19881ca](https://github.com/sebastian-software/naos-ui/commit/19881cacfe0a8883d4d257c9489e6bcea87941cb)), closes [#452](https://github.com/sebastian-software/naos-ui/issues/452) [#453](https://github.com/sebastian-software/naos-ui/issues/453)
+
 ## [1.2.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.2.0...naos-ui-v1.2.1) (2026-12-21)
 
 
