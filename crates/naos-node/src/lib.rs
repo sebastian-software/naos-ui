@@ -1,6 +1,10 @@
 #![warn(missing_docs, rustdoc::broken_intra_doc_links)]
 //! Node.js binding surface for the Naos compiler.
 
+use std::collections::VecDeque;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError, mpsc};
+
+use napi::bindgen_prelude::{Object, ToNapiValue};
 use napi_derive::napi;
 
 const DIAGNOSTIC_REASON_PREFIX: &str = "NAOS_COMPILER_DIAGNOSTICS:";
@@ -12,6 +16,191 @@ const DIAGNOSTIC_CODE_INTERNAL_ERROR: &str = "NAOS_INTERNAL_ERROR";
 /// few thousand nested levels, which would kill the whole Node process. Thread
 /// stacks are reserved address space and only committed as they are used.
 const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
+
+/// Upper bound on persistent large-stack workers. Keeps virtual address space
+/// reservations modest on high-core hosts while saturating multi-core builds.
+const MAX_POOL_WORKERS: usize = 16;
+
+type PoolJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct PoolState {
+    queue: VecDeque<PoolJob>,
+    idle_workers: usize,
+    live_workers: usize,
+    starting_workers: usize,
+    shutdown: bool,
+}
+
+struct PoolInner {
+    max_workers: usize,
+    stack_size: usize,
+    state: Mutex<PoolState>,
+    available: Condvar,
+}
+
+struct CompilePool {
+    inner: Arc<PoolInner>,
+}
+
+impl CompilePool {
+    fn new(max_workers: usize, stack_size: usize) -> Self {
+        Self {
+            inner: Arc::new(PoolInner {
+                max_workers,
+                stack_size,
+                state: Mutex::new(PoolState {
+                    queue: VecDeque::new(),
+                    idle_workers: 0,
+                    live_workers: 0,
+                    starting_workers: 0,
+                    shutdown: false,
+                }),
+                available: Condvar::new(),
+            }),
+        }
+    }
+
+    /// Enqueues `job` on a persistent large-stack worker, spawning workers on
+    /// demand up to `max_workers`. Returns `Err(job)` when no worker can be
+    /// spawned so the caller can fall back to running inline.
+    fn submit(&self, job: PoolJob) -> Result<(), PoolJob> {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        loop {
+            if state.shutdown {
+                return Err(job);
+            }
+
+            let should_spawn = state.live_workers + state.starting_workers < self.inner.max_workers
+                && state.queue.len() >= state.idle_workers;
+            if should_spawn {
+                state.starting_workers += 1;
+                drop(state);
+
+                let worker_inner = Arc::clone(&self.inner);
+                let spawned = std::thread::Builder::new()
+                    .name("naos-compile".to_owned())
+                    .stack_size(self.inner.stack_size)
+                    .spawn(move || worker_loop(&worker_inner));
+
+                let mut state = self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                state.starting_workers -= 1;
+                match spawned {
+                    Ok(_) => {
+                        state.live_workers += 1;
+                        if state.shutdown {
+                            self.inner.available.notify_all();
+                            return Err(job);
+                        }
+                        state.queue.push_back(job);
+                        self.inner.available.notify_all();
+                        return Ok(());
+                    }
+                    Err(_) => {
+                        if state.live_workers == 0 || state.shutdown {
+                            self.inner.available.notify_all();
+                            return Err(job);
+                        }
+                        state.queue.push_back(job);
+                        self.inner.available.notify_one();
+                        return Ok(());
+                    }
+                }
+            }
+
+            if state.live_workers > 0 {
+                state.queue.push_back(job);
+                self.inner.available.notify_one();
+                return Ok(());
+            }
+
+            if state.starting_workers > 0 {
+                state = self
+                    .inner
+                    .available
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+
+            return Err(job);
+        }
+    }
+
+    fn run_guarded<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let job: PoolJob = Box::new(move || {
+            let outcome = catch_compile_panic(work);
+            let _ = tx.send(outcome);
+        });
+        if let Err(inline_job) = self.submit(job) {
+            inline_job();
+        }
+        rx.recv()
+            .unwrap_or_else(|_| Err("the compile did not run".to_owned()))
+    }
+}
+
+impl Drop for CompilePool {
+    fn drop(&mut self) {
+        let mut state = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.shutdown = true;
+        self.inner.available.notify_all();
+    }
+}
+
+fn worker_loop(inner: &PoolInner) {
+    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+    loop {
+        if let Some(job) = state.queue.pop_front() {
+            drop(state);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+            state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        } else if state.shutdown {
+            state.live_workers = state.live_workers.saturating_sub(1);
+            return;
+        } else {
+            state.idle_workers += 1;
+            state = inner
+                .available
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+            state.idle_workers -= 1;
+        }
+    }
+}
+
+fn default_pool_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .clamp(1, MAX_POOL_WORKERS)
+}
+
+fn compile_pool() -> &'static CompilePool {
+    static POOL: OnceLock<CompilePool> = OnceLock::new();
+    POOL.get_or_init(|| CompilePool::new(default_pool_workers(), COMPILE_STACK_BYTES))
+}
+
+fn catch_compile_panic<T>(work: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .map_err(|panic| panic_message(panic.as_ref()))
+}
 
 fn to_napi_error(error: &naos_core::CompilerError, filename: &str, source: &str) -> napi::Error {
     diagnostics_error(
@@ -28,42 +217,43 @@ fn diagnostics_error(message: &str, diagnostics: &[naos_core::CompilerDiagnostic
     napi::Error::from_reason(format!("{DIAGNOSTIC_REASON_PREFIX}{payload}"))
 }
 
-/// Runs one compile on a dedicated thread with a large stack and turns a
+/// Runs one compile on the persistent large-stack worker pool and turns a
 /// panic into a `NAOS_INTERNAL_ERROR` diagnostic. A panic that unwinds into
 /// the N-API callback, or a stack overflow on the JS thread, would otherwise
 /// abort the process that hosts the compiler, such as a Vite dev server.
-fn run_compile<T: Send>(
+fn run_compile<T: Send + 'static>(
     filename: &str,
-    compile: impl FnOnce() -> napi::Result<T> + Send,
+    compile: impl FnOnce() -> napi::Result<T> + Send + 'static,
 ) -> napi::Result<T> {
     run_guarded(compile).unwrap_or_else(|detail| Err(internal_error(filename, &detail)))
 }
 
-/// Runs `work` on a large-stack thread, or on the calling thread if the OS
-/// refuses that stack, and returns a panic as its message.
-fn run_guarded<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, String> {
-    // The slot lets the calling thread run the work itself when the thread
-    // cannot be spawned.
-    let slot = std::sync::Mutex::new(Some(work));
-    let take = || slot.lock().ok().and_then(|mut slot| slot.take());
-    let spawned = std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("naos-compile".to_owned())
-            .stack_size(COMPILE_STACK_BYTES)
-            .spawn_scoped(scope, || take().map(|work| work()))
-            .map(std::thread::ScopedJoinHandle::join)
-    });
-    let outcome = match spawned {
-        Ok(joined) => joined,
-        Err(_) => {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take().map(|work| work())))
+/// Dispatches one compile asynchronously onto the persistent large-stack
+/// worker pool and resolves or rejects a JS Promise directly from the worker.
+fn run_compile_async<'env, T: ToNapiValue + Send + 'static>(
+    env: &'env napi::Env,
+    filename: String,
+    compile: impl FnOnce() -> napi::Result<T> + Send + 'static,
+) -> napi::Result<Object<'env>> {
+    let (deferred, promise) = env.create_deferred()?;
+    let job: PoolJob = Box::new(move || {
+        let outcome = catch_compile_panic(compile)
+            .unwrap_or_else(|detail| Err(internal_error(&filename, &detail)));
+        match outcome {
+            Ok(value) => deferred.resolve(move |_env| Ok(value)),
+            Err(error) => deferred.reject(error),
         }
-    };
-    match outcome {
-        Ok(Some(result)) => Ok(result),
-        Ok(None) => Err("the compile did not run".to_owned()),
-        Err(panic) => Err(panic_message(panic.as_ref())),
+    });
+    if let Err(inline_job) = compile_pool().submit(job) {
+        inline_job();
     }
+    Ok(promise)
+}
+
+/// Runs `work` on the persistent large-stack pool, or on the calling thread if
+/// the OS refuses that stack, and returns a panic as its message.
+fn run_guarded<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    compile_pool().run_guarded(work)
 }
 
 fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
@@ -287,6 +477,24 @@ pub fn transform_component(request: NativeTransformRequest) -> napi::Result<Nati
     run_compile(&filename, move || transform_component_on_thread(request))
 }
 
+/// Asynchronously transforms an Naos component module on the persistent
+/// large-stack worker pool.
+///
+/// # Errors
+///
+/// Rejects the returned Promise when parsing, analysis, or code generation fails.
+#[napi(ts_return_type = "Promise<NativeTransformResult>")]
+#[allow(clippy::needless_pass_by_value)]
+pub fn transform_component_async(
+    env: &napi::Env,
+    request: NativeTransformRequest,
+) -> napi::Result<Object<'_>> {
+    let filename = request.filename.clone();
+    run_compile_async(env, filename, move || {
+        transform_component_on_thread(request)
+    })
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn transform_component_on_thread(
     request: NativeTransformRequest,
@@ -363,6 +571,24 @@ pub fn render_declarative_shadow_dom(
     })
 }
 
+/// Asynchronously prerenders an Naos component module as Declarative Shadow DOM
+/// host HTML on the persistent large-stack worker pool.
+///
+/// # Errors
+///
+/// Rejects the returned Promise when parsing, analysis, or serialization fails.
+#[napi(ts_return_type = "Promise<NativeDeclarativeShadowDomResult>")]
+#[allow(clippy::needless_pass_by_value)]
+pub fn render_declarative_shadow_dom_async(
+    env: &napi::Env,
+    request: NativeDeclarativeShadowDomRequest,
+) -> napi::Result<Object<'_>> {
+    let filename = request.filename.clone();
+    run_compile_async(env, filename, move || {
+        render_declarative_shadow_dom_on_thread(request)
+    })
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn render_declarative_shadow_dom_on_thread(
     request: NativeDeclarativeShadowDomRequest,
@@ -421,5 +647,58 @@ mod tests {
         }
         // About 50 MiB of frames: overflows a default 2 MiB test thread.
         assert_eq!(run_guarded(|| depth(100_000)), Ok(100_000));
+    }
+
+    #[test]
+    fn compile_pool_reuses_workers_across_sequential_calls_and_recovers_from_panics() {
+        let pool = CompilePool::new(2, 4 * 1024 * 1024);
+        let first_id = pool.run_guarded(|| std::thread::current().id());
+        let panicked = pool.run_guarded::<()>(|| panic!("boom"));
+        let second_id = pool.run_guarded(|| std::thread::current().id());
+
+        assert_eq!(panicked, Err("boom".to_owned()));
+        assert!(first_id.is_ok());
+        assert_eq!(first_id, second_id);
+    }
+
+    #[test]
+    fn compile_pool_runs_concurrent_jobs_in_parallel_across_workers() {
+        let pool = Arc::new(CompilePool::new(2, 4 * 1024 * 1024));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+
+        let pool_a = Arc::clone(&pool);
+        let barrier_a = Arc::clone(&barrier);
+        let handle_a = std::thread::spawn(move || {
+            pool_a.run_guarded(move || {
+                barrier_a.wait();
+                std::thread::current().id()
+            })
+        });
+
+        let pool_b = Arc::clone(&pool);
+        let barrier_b = Arc::clone(&barrier);
+        let handle_b = std::thread::spawn(move || {
+            pool_b.run_guarded(move || {
+                barrier_b.wait();
+                std::thread::current().id()
+            })
+        });
+
+        let id_a = handle_a.join().ok().and_then(Result::ok);
+        let id_b = handle_b.join().ok().and_then(Result::ok);
+        assert!(id_a.is_some());
+        assert!(id_b.is_some());
+        assert_ne!(id_a, id_b);
+    }
+
+    #[test]
+    fn compile_pool_falls_back_inline_when_no_workers_are_configured() {
+        let pool = CompilePool::new(0, 4 * 1024 * 1024);
+        let caller = std::thread::current().id();
+        assert_eq!(pool.run_guarded(|| std::thread::current().id()), Ok(caller));
+        assert_eq!(
+            pool.run_guarded::<()>(|| panic!("inline panic")),
+            Err("inline panic".to_owned())
+        );
     }
 }

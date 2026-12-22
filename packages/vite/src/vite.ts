@@ -1,13 +1,15 @@
 import { readFile, writeFile } from "node:fs/promises"
+import { basename } from "node:path"
 
 import {
   createNaosManifest,
+  createNaosPackageContextCache,
   formatNaosCodeFrame,
   isNaosCompilerError,
   renderDeclarativeShadowDom,
   renderNaosElementDeclaration,
   serializeNaosManifest,
-  transformComponent,
+  transformComponentAsync,
   type NaosDiagnostic,
   type NaosManifest,
   type NaosManifestComponent,
@@ -78,10 +80,19 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
       )
     : null
   const manifest = new Map<string, NaosManifestComponentInput>()
+  const packageContextCache = createNaosPackageContextCache()
 
   return {
     name: "naos:transform",
     enforce: "pre",
+    buildStart() {
+      packageContextCache.clear()
+    },
+    watchChange(id) {
+      if (basename(stripQuery(id)) === "package.json") {
+        packageContextCache.clear()
+      }
+    },
     async transform(code, id) {
       const filename = stripQuery(id)
       if (!filter(filename) || hasAssetQuery(id)) {
@@ -89,9 +100,11 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
       }
 
       try {
-        const result = transformComponent({
+        const packageContext = packageContextCache.resolve(filename)
+        const result = await transformComponentAsync({
           domBackend: options.domBackend,
           filename,
+          packageContext,
           source: code,
         })
 
@@ -146,10 +159,14 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
       }
     },
     handleHotUpdate(context) {
+      const changedFile = stripQuery(context.file)
+      if (basename(changedFile) === "package.json") {
+        packageContextCache.clear()
+      }
       // Custom element tags cannot be re-registered, so a component module
       // only picks up an edit, to itself or to a dependency such as its
       // `?inline` CSS or a helper, through a full page reload.
-      if (!filter(stripQuery(context.file)) && !updateReachesComponent(context.modules, filter)) {
+      if (!filter(changedFile) && !updateReachesComponent(context.modules, filter)) {
         return
       }
 

@@ -14,14 +14,21 @@ function generateSource() {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), "naos-napi-types-"))
 
   try {
-    execFileSync("cargo", ["build", "--package", "naos-node"], {
-      cwd: repoRoot,
-      env: {
-        ...process.env,
-        NAPI_TYPE_DEF_TMP_FOLDER: tempRoot,
-      },
-      stdio: "pipe",
-    })
+    try {
+      execFileSync("cargo", ["build", "--package", "naos-node"], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          NAPI_TYPE_DEF_TMP_FOLDER: tempRoot,
+        },
+        stdio: "pipe",
+      })
+    } catch (error) {
+      if (mode === "check" && isMissingCargoError(error)) {
+        return null
+      }
+      throw error
+    }
 
     const typeDefPath = path.join(tempRoot, "naos-node")
     const entries = readFileSync(typeDefPath, "utf8")
@@ -106,7 +113,16 @@ function renderStringEnum(name, definition) {
   return `export type ${name} = ${members.join(" | ")}`
 }
 
+function isMissingCargoError(error) {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT")
+}
+
 const source = generateSource()
+
+if (source === null) {
+  console.warn("[check-native-types] cargo not found - skipping native type regeneration check.")
+  process.exit(0)
+}
 
 if (mode === "check") {
   const existing = readFileSync(outputPath, "utf8")

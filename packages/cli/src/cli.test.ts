@@ -392,6 +392,163 @@ describe("@naos-ui/cli", () => {
     }
   })
 
+  it("extracts ?inline styles during prerender without calling transformComponent", async () => {
+    const root = await createProjectRoot()
+    try {
+      await writeFile(
+        join(root, "counter.wc.tsx"),
+        'import css from "./counter.css?inline"\nexport const options = { styles: [css] }\n',
+      )
+      await writeFile(join(root, "counter.css"), ":host { color: green; }")
+      let transformCalls = 0
+      let inlineStylesJson: string | undefined
+
+      setNativeBindingsForTesting({
+        getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+        renderDeclarativeShadowDom: (request) => {
+          inlineStylesJson = request.inlineStylesJson
+          return {
+            ...nativeMetadata,
+            html: "<example-counter-counter></example-counter-counter>",
+            templateHtml: '<template shadowrootmode="open"></template>',
+            usesDeclarativeShadowDom: true,
+          }
+        },
+        transformComponent: () => {
+          transformCalls += 1
+          throw new Error("prerender should not run transformComponent")
+        },
+      })
+
+      const io = createIo(root)
+      await expect(runCli(["prerender", "counter.wc.tsx"], io)).resolves.toBe(0)
+      expect(transformCalls).toBe(0)
+      expect(inlineStylesJson).toBe('{"css":":host { color: green; }"}')
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  it("compiles multiple files in parallel with --out-dir, --dts, and --json", async () => {
+    const root = await createProjectRoot()
+    try {
+      await mkdir(join(root, "src", "nested"), { recursive: true })
+      await writeFile(join(root, "src", "alpha.wc.tsx"), "alpha-source")
+      await writeFile(join(root, "src", "nested", "beta.wc.tsx"), "beta-source")
+
+      let asyncCalls = 0
+      setNativeBindingsForTesting({
+        getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+        renderDeclarativeShadowDom: () => ({
+          ...nativeMetadata,
+          html: "",
+          templateHtml: "",
+          usesDeclarativeShadowDom: true,
+        }),
+        transformComponent: () => {
+          throw new Error("batch compile should use transformComponentAsync")
+        },
+        transformComponentAsync: async (request) => {
+          asyncCalls += 1
+          return {
+            ...nativeMetadata,
+            code: `compiled:${request.source}`,
+            events: [],
+            formAssociated: false,
+            hasChanged: true,
+            map: {
+              file: request.filename,
+              mappings: "AAAA",
+              names: [],
+              sources: [request.filename],
+              sourcesContent: [request.source],
+              version: 3,
+            },
+            props: [],
+            styleImports: [],
+          }
+        },
+      })
+
+      const io = createIo(root)
+      await expect(
+        runCli(
+          [
+            "compile",
+            "src/alpha.wc.tsx",
+            "src/nested/beta.wc.tsx",
+            "--out-dir",
+            "dist",
+            "--dts",
+            "--json",
+          ],
+          io,
+        ),
+      ).resolves.toBe(0)
+
+      expect(asyncCalls).toBe(2)
+      expect(await readFile(join(root, "dist", "alpha.js"), "utf8")).toBe(
+        "compiled:alpha-source\n//# sourceMappingURL=alpha.js.map\n",
+      )
+      expect(await readFile(join(root, "dist", "nested", "beta.js"), "utf8")).toBe(
+        "compiled:beta-source\n//# sourceMappingURL=beta.js.map\n",
+      )
+      expect(existsSync(join(root, "dist", "alpha.d.ts"))).toBe(true)
+      expect(existsSync(join(root, "dist", "nested", "beta.d.ts"))).toBe(true)
+
+      const summary = JSON.parse(io.stdoutText()) as {
+        command: string
+        outDir: string
+        files: Array<{ input: string; output: string; dts: string }>
+      }
+      expect(summary.command).toBe("compile")
+      expect(summary.outDir).toBe(join(root, "dist"))
+      expect(summary.files.map((entry) => entry.output)).toEqual([
+        join(root, "dist", "alpha.js"),
+        join(root, "dist", "nested", "beta.js"),
+      ])
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
+  it("validates batch --out-dir flags and detects output path collisions", async () => {
+    const root = await createProjectRoot()
+    try {
+      await writeFile(join(root, "a.wc.tsx"), "a")
+      await writeFile(join(root, "b.wc.tsx"), "b")
+      await writeFile(join(root, "a.tsx"), "a-collision")
+
+      const multiWithoutOutDir = createIo(root)
+      await expect(runCli(["compile", "a.wc.tsx", "b.wc.tsx"], multiWithoutOutDir)).resolves.toBe(1)
+      expect(multiWithoutOutDir.stderrText()).toMatch(/^Multiple input files require --out-dir\n/)
+
+      const bothOutAndOutDir = createIo(root)
+      await expect(
+        runCli(["compile", "a.wc.tsx", "-o", "a.js", "--out-dir", "dist"], bothOutAndOutDir),
+      ).resolves.toBe(1)
+      expect(bothOutAndOutDir.stderrText()).toMatch(
+        /^naos compile cannot combine -o\/--output with --out-dir\n/,
+      )
+
+      const outDirWithStdout = createIo(root)
+      await expect(
+        runCli(["compile", "a.wc.tsx", "--out-dir", "dist", "--stdout"], outDirWithStdout),
+      ).resolves.toBe(1)
+      expect(outDirWithStdout.stderrText()).toMatch(
+        /^naos compile cannot combine --out-dir with --stdout\n/,
+      )
+
+      const collision = createIo(root)
+      await expect(
+        runCli(["compile", "a.wc.tsx", "a.tsx", "--out-dir", "dist"], collision),
+      ).resolves.toBe(1)
+      expect(collision.stderrText()).toContain("Output path collision:")
+    } finally {
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+
   it("writes prerender JSON summaries when output is file-backed", async () => {
     const root = await createProjectRoot()
     try {

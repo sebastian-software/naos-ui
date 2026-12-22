@@ -239,7 +239,9 @@ See [Testing](testing.md).
 | Export                                                  | Stability | Purpose                                                                                                |
 | ------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
 | `transformComponent(request)`                           | Preview   | Compile one `.wc.tsx` module. Returns code, source map, style imports, props, events and metadata.     |
+| `transformComponentAsync(request)`                      | Preview   | Asynchronously compile one `.wc.tsx` module on the native compiler's persistent worker pool.           |
 | `renderDeclarativeShadowDom(request)`                   | Preview   | Render a component's host HTML with a Declarative Shadow DOM template.                                 |
+| `renderDeclarativeShadowDomAsync(request)`              | Preview   | Asynchronously render a component's host HTML with a Declarative Shadow DOM template.                  |
 | `NaosCompilerError`                                     | Preview   | Error thrown for compile failures, with structured `diagnostics[]`.                                    |
 | `isNaosCompilerError(error)`                            | Preview   | Type guard for `NaosCompilerError`.                                                                    |
 | `formatNaosCodeFrame(source, loc)`                      | Preview   | Source lines around a diagnostic location with a `^` marker, for terminal output.                      |
@@ -249,6 +251,7 @@ See [Testing](testing.md).
 | `createNaosManifest(entries)`                           | Preview   | Build a `naos-manifest.json` object for the components of one package.                                 |
 | `serializeNaosManifest(manifest)`                       | Preview   | Serialize that manifest as formatted JSON.                                                             |
 | `resolveNaosPackageContext(filename, packageJsonPath?)` | Preview   | Find the owning package and resolve its tag prefix.                                                    |
+| `createNaosPackageContextCache()`                       | Preview   | Create a per-directory cache for `resolveNaosPackageContext()` lookups across multi-file builds.       |
 | `normalizePackageName(name)`                            | Preview   | Turn a package name into a tag prefix (`@acme/MyWidgets` → `acme-my-widgets`).                         |
 | `setNativeBindingsForTesting(bindings)`                 | Internal  | Replace the native bindings with a stub in tests; `null` restores them.                                |
 
@@ -259,6 +262,8 @@ type TransformComponentRequest = {
   domBackend?: "auto" | "imperative" | "template"
   // Owning package.json for virtual sources without one next to `filename`.
   packageJsonPath?: string
+  // Pre-resolved package context to skip walking the filesystem for package.json.
+  packageContext?: NaosPackageContext
 }
 
 type TransformComponentResult = {
@@ -286,13 +291,14 @@ records only the component identity. `domBackend` defaults to `"imperative"`; `"
 whole-component parser-safe shape, while `"auto"` selects templates only when
 the raw generated module is at least 5% smaller.
 
-```ts
+```ts snippet
 type RenderDeclarativeShadowDomRequest = {
   filename: string
   source: string
   props?: Record<string, unknown>
   inlineStyles?: Record<string, string>
   packageJsonPath?: string
+  packageContext?: NaosPackageContext
 }
 ```
 
@@ -305,8 +311,9 @@ line/column `loc`, and optional hint. See [Compiler diagnostics](compiler-diagno
 
 ## `@naos-ui/compiler-wasm`
 
-Exports `transformComponent`, `renderDeclarativeShadowDom` and `getNativeInfo`
-with the native binding's request and result shapes. `@naos-ui/compiler` loads
+Exports `transformComponent`, `transformComponentAsync`,
+`renderDeclarativeShadowDom`, `renderDeclarativeShadowDomAsync`, and
+`getNativeInfo` with the native binding's request and result shapes. `@naos-ui/compiler` loads
 it automatically as a last resort once it is installed; apps don't call it
 directly. See [Native distribution](native-distribution.md).
 

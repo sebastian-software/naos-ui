@@ -1,5 +1,6 @@
 import { NaosCompilerError, setNativeBindingsForTesting } from "@naos-ui/compiler"
-import { readFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -435,6 +436,95 @@ describe("naos", () => {
       expect(calls.transform).toBe(1)
     },
   )
+
+  it("uses transformComponentAsync and caches package.json lookups until buildStart or package.json changes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "naos-vite-pkg-cache-"))
+    try {
+      const srcDir = join(root, "src")
+      mkdirSync(srcDir, { recursive: true })
+      const packageJsonPath = join(root, "package.json")
+      writeFileSync(
+        packageJsonPath,
+        JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "first" }, version: "1.0.0" }),
+      )
+
+      const seenPrefixes: string[] = []
+      setNativeBindingsForTesting({
+        getNativeInfo: () => ({ coreVersion: "test" }),
+        renderDeclarativeShadowDom: () => ({
+          ...nativeMetadata,
+          html: "",
+          templateHtml: "",
+          usesDeclarativeShadowDom: true,
+        }),
+        transformComponent: () => {
+          throw new Error("Vite transform should use transformComponentAsync")
+        },
+        transformComponentAsync: async (request) => {
+          seenPrefixes.push(request.tagPrefix)
+          return {
+            ...nativeMetadata,
+            code: `compiled:${request.tagPrefix}`,
+            events: [],
+            formAssociated: false,
+            hasChanged: true,
+            props: [],
+            styleImports: [],
+            tagPrefix: request.tagPrefix,
+          }
+        },
+      })
+
+      const plugin = naos({ prerender: false })
+      const transform = plugin.transform
+      const buildStart = plugin.buildStart
+      const watchChange = plugin.watchChange
+      const handleHotUpdate = plugin.handleHotUpdate
+      if (
+        typeof transform !== "function" ||
+        typeof buildStart !== "function" ||
+        typeof watchChange !== "function" ||
+        typeof handleHotUpdate !== "function"
+      ) {
+        throw new Error("Expected transform, buildStart, watchChange, and handleHotUpdate hooks")
+      }
+
+      const fileA = join(srcDir, "a.wc.tsx")
+      const fileB = join(srcDir, "b.wc.tsx")
+
+      await transform.call(mockPluginContext(), "source", fileA)
+      // Update package.json without invalidating: cache stays warm.
+      writeFileSync(
+        packageJsonPath,
+        JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "second" }, version: "1.0.0" }),
+      )
+      await transform.call(mockPluginContext(), "source", fileB)
+
+      // buildStart invalidates the cache.
+      await buildStart.call(mockPluginContext(), {} as never)
+      await transform.call(mockPluginContext(), "source", fileA)
+
+      // watchChange on package.json invalidates the cache.
+      writeFileSync(
+        packageJsonPath,
+        JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "third" }, version: "1.0.0" }),
+      )
+      await watchChange.call(mockPluginContext(), packageJsonPath, { event: "update" })
+      await transform.call(mockPluginContext(), "source", fileA)
+
+      // handleHotUpdate on package.json invalidates the cache.
+      writeFileSync(
+        packageJsonPath,
+        JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "fourth" }, version: "1.0.0" }),
+      )
+      await handleHotUpdate.call(mockPluginContext(), mockHotContext(packageJsonPath, vi.fn()))
+      await transform.call(mockPluginContext(), "source", fileA)
+
+      expect(seenPrefixes).toEqual(["first", "first", "second", "third", "fourth"])
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
+  })
 })
 
 function mockPluginContext(warnings?: string[]) {
