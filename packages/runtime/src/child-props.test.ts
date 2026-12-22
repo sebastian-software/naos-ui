@@ -812,6 +812,149 @@ describe("prop writes", () => {
   })
 })
 
+describe("inbound attribute writes (#575)", () => {
+  const unreflectedSpec = {
+    defaults: { label: "fallback" },
+    props: { label: { ...childSpec.props.label, reflect: false } },
+    attrs: {
+      label: { prop: "label", parse: (value: string | null) => value ?? "fallback" },
+    },
+  } satisfies Partial<KernelSpec>
+
+  /** The class accessors come from `childSpec`, so write like a property would. */
+  const writeLabel = (card: Child, value: unknown) =>
+    setProp(card.kernel, "label", unreflectedSpec.props.label, value)
+
+  it("applies an attribute write that repeats the attribute's value", () => {
+    const card = mounted(unreflectedSpec)
+    card.element.setAttribute("label", "A")
+    writeLabel(card, "B")
+    expect(card.element.getAttribute("label")).toBe("A")
+    card.passes.length = 0
+
+    card.element.setAttribute("label", "A")
+    expect(card.kernel.props.label).toBe("A")
+    expect(card.passes).toEqual([new Set(["label"])])
+
+    card.element.setAttribute("label", "A")
+    expect(card.passes).toHaveLength(1)
+  })
+
+  it("follows an attribute that is removed and added again", () => {
+    const card = mounted(unreflectedSpec)
+    card.element.setAttribute("label", "A")
+    writeLabel(card, "B")
+    card.element.removeAttribute("label")
+    expect(card.kernel.props.label).toBe("fallback")
+    writeLabel(card, "B")
+    card.element.setAttribute("label", "A")
+    expect(card.kernel.props.label).toBe("A")
+  })
+
+  it("still ignores a stale reaction", () => {
+    const card = mounted(unreflectedSpec)
+    card.element.setAttribute("label", "new")
+    attrChanged(card.kernel, "label", "old", "old")
+    expect(card.kernel.props.label).toBe("new")
+  })
+})
+
+describe("reflected parent writes of an unchanged value (#575)", () => {
+  const defaultedSpec = {
+    defaults: { ...childSpec.defaults, label: "def" },
+    attrs: {
+      ...childSpec.attrs,
+      label: { prop: "label", parse: (value: string | null) => value ?? "def" },
+    },
+  } satisfies Partial<KernelSpec>
+
+  it("reflects a value equal to the default without flushing", () => {
+    const card = mounted(defaultedSpec)
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "label", "def"))
+
+    flushSync(host)
+    expect(card.element.getAttribute("label")).toBe("def")
+    flushSync(host)
+
+    expect(card.element.writes).toEqual(["label=def"])
+    expect(card.passes).toEqual([])
+    expect(card.kernel.dirtyMask).toBe(0)
+  })
+
+  it("removes a present attribute for null when the prop already holds its default", () => {
+    const card = mounted(defaultedSpec)
+    card.element.setAttribute("label", "def")
+    card.element.writes.length = 0
+    const host = parent(() => setChildAttr(card.element as unknown as Element, "label", null))
+
+    flushSync(host)
+    expect(card.element.getAttribute("label")).toBeNull()
+    flushSync(host)
+
+    expect(card.element.writes).toEqual(["-label"])
+    expect(card.kernel.props.label).toBe("def")
+    expect(card.passes).toEqual([])
+  })
+
+  it("does not remove an absent attribute for an unchanged false", () => {
+    const card = mounted()
+    const remove = vi.spyOn(card.element, "removeAttribute")
+    flushSync(parent(() => setChildAttr(card.element as unknown as Element, "active", false)))
+    expect(remove).not.toHaveBeenCalled()
+  })
+})
+
+describe("live accessors on the class prototype (#575)", () => {
+  function liveChild() {
+    class LiveElement extends FakeElement {}
+    defineProps(LiveElement as unknown as CustomElementConstructor, childSpec)
+    const create = () => {
+      const element = new LiveElement() as FakeElement & Record<string, unknown>
+      const kernel = createKernel(element as unknown as HTMLElement, childSpec)
+      ;(element as unknown as { [K]: Kernel })[K] = kernel
+      return { element: element as unknown as Element, kernel }
+    }
+    const writes: unknown[] = []
+    const get = Object.assign(() => writes.at(-1), { __naosLive: true })
+    Object.defineProperty(LiveElement.prototype, "label", {
+      configurable: true,
+      get,
+      set(value) {
+        writes.push(value)
+      },
+    })
+    return { create, writes }
+  }
+
+  it("receive a parent's dynamic writes once the child is mounted", () => {
+    const { create, writes } = liveChild()
+    const { element, kernel } = create()
+    const write = (value: unknown) => {
+      setChildAttr(element, "label", value)
+      setChildProp(element, "label", value, "")
+    }
+
+    write("A")
+    expect(writes).toEqual([])
+    connect(kernel)
+    write("B")
+    write(null)
+
+    expect(writes).toEqual(["B"])
+    expect(kernel.props.label).toBe("")
+  })
+
+  it("skips the generated prop accessor, which already has the value", () => {
+    const card = mounted()
+    const element = card.element as unknown as Element
+    setChildAttr(element, "count", 7)
+    card.passes.length = 0
+    setChildProp(element, "count", "8", "")
+    expect(card.kernel.props.count).toBe(7)
+    expect(card.passes).toEqual([])
+  })
+})
+
 describe("child prop batching edge cases", () => {
   it("still flushes the other written children when one child's update throws", () => {
     const report = vi.fn()
@@ -936,9 +1079,8 @@ describe("child text", () => {
 })
 
 describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
-  it("makes zero DOM calls on unchanged props and avoids getAttribute/attrChanged round-trips on changed props", () => {
+  it("makes zero DOM writes on unchanged props and avoids attrChanged round-trips on changed props", () => {
     const card = mounted()
-    const getAttrSpy = vi.spyOn(card.element, "getAttribute")
     const setAttrSpy = vi.spyOn(card.element, "setAttribute")
     const removeAttrSpy = vi.spyOn(card.element, "removeAttribute")
     let attrChangedCalls = 0
@@ -947,7 +1089,7 @@ describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
       attrChanged(card.kernel, name, oldValue, newValue)
     }
 
-    // First write changes label & count & active: zero getAttribute, one direct reflect each,
+    // First write changes label & count & active: one reflect each,
     // and attrChanged sees reflecting flag (no re-parse or duplicate update pass).
     const host1 = parent(() => {
       setChildAttr(card.element as unknown as Element, "label", "Hello")
@@ -955,7 +1097,6 @@ describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
       setChildAttr(card.element as unknown as Element, "active", true)
     })
     flushSync(host1)
-    expect(getAttrSpy).toHaveBeenCalledTimes(0)
     expect(setAttrSpy).toHaveBeenCalledTimes(3)
     expect(removeAttrSpy).toHaveBeenCalledTimes(0)
     expect(card.element.attributes.get("label")).toBe("Hello")
@@ -965,8 +1106,7 @@ describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
     expect(card.passes).toEqual([new Set(["label", "count", "active"])])
     expect(attrChangedCalls).toBe(3)
 
-    // Unchanged writes make ZERO DOM calls (getAttribute, setAttribute, removeAttribute) and 0 passes.
-    getAttrSpy.mockClear()
+    // Unchanged writes make ZERO DOM writes (setAttribute, removeAttribute) and 0 passes.
     setAttrSpy.mockClear()
     removeAttrSpy.mockClear()
     card.passes.length = 0
@@ -977,7 +1117,6 @@ describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
       setChildAttr(card.element as unknown as Element, "active", true)
     })
     flushSync(host2)
-    expect(getAttrSpy).toHaveBeenCalledTimes(0)
     expect(setAttrSpy).toHaveBeenCalledTimes(0)
     expect(removeAttrSpy).toHaveBeenCalledTimes(0)
     expect(attrChangedCalls).toBe(0)
@@ -990,7 +1129,6 @@ describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
       setChildAttr(card.element as unknown as Element, "active", false)
     })
     flushSync(host3)
-    expect(getAttrSpy).toHaveBeenCalledTimes(0)
     expect(removeAttrSpy).toHaveBeenCalledTimes(2) // label (removed on null), active (removed on false)
     expect(setAttrSpy).toHaveBeenCalledTimes(1) // count coerced NaN -> default 0 reflected as "0"
     expect(card.kernel.props).toMatchObject({ label: "", count: 0, active: false })

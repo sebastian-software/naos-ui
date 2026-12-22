@@ -69,9 +69,22 @@ pub(super) struct LoweringUsage {
     pub(super) uses_host_escaped: bool,
     pub(super) uses_clx: bool,
     pub(super) uses_form_control: bool,
+    /// Fragments lowered so far. It lives with the recorded usage because a
+    /// cached fragment records none: its accesses are already in this record.
+    lowered: BTreeMap<LoweringKey, (LoweredCode, BTreeSet<String>)>,
+}
+
+/// Everything besides the environment that decides how a fragment is lowered.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct LoweringKey {
+    source: String,
+    extra_shadowed: Vec<String>,
+    /// `None` without capture analysis, otherwise its `is_callback_wrapper`.
+    captures: Option<bool>,
 }
 
 /// Output of lowering a single expression or callback source string.
+#[derive(Debug, Clone)]
 pub(super) struct LoweredCode {
     pub(super) code: String,
     /// True when at least one binding was accessed inside a non-arrow
@@ -153,27 +166,70 @@ impl LoweringEnv {
         extra_shadowed: &[&str],
         usage: &RefCell<LoweringUsage>,
     ) -> LoweredCode {
-        if self.bindings.is_empty() || source.trim().is_empty() {
-            return LoweredCode {
+        self.lower_cached(source, extra_shadowed, None, usage).0
+    }
+
+    /// Lowers `source` like [`Self::lower`], keeping the props its nested
+    /// functions capture as plain names, and returns those names. See
+    /// [`Self::props_captured_by_nested_functions`] for what counts.
+    pub(super) fn lower_capturing(
+        &self,
+        source: &str,
+        extra_shadowed: &[&str],
+        is_callback_wrapper: bool,
+        usage: &RefCell<LoweringUsage>,
+    ) -> (LoweredCode, BTreeSet<String>) {
+        self.lower_cached(source, extra_shadowed, Some(is_callback_wrapper), usage)
+    }
+
+    /// Parses each distinct fragment once per code generation pass (#579).
+    /// Component bodies are lowered before the module is emitted, to know the
+    /// members they use, and again when they are written out.
+    fn lower_cached(
+        &self,
+        source: &str,
+        extra_shadowed: &[&str],
+        captures: Option<bool>,
+        usage: &RefCell<LoweringUsage>,
+    ) -> (LoweredCode, BTreeSet<String>) {
+        let unchanged = || {
+            let code = LoweredCode {
                 code: source.to_owned(),
                 uses_self_alias: false,
             };
+            (code, BTreeSet::new())
+        };
+        if self.bindings.is_empty() || source.trim().is_empty() {
+            return unchanged();
+        }
+        let key = LoweringKey {
+            source: source.to_owned(),
+            extra_shadowed: extra_shadowed.iter().map(|s| (*s).to_owned()).collect(),
+            captures,
+        };
+        if let Some(lowered) = usage.borrow().lowered.get(&key) {
+            return lowered.clone();
         }
         let allocator = Allocator::default();
         let Some(parsed) = parse_js_source(&allocator, source) else {
-            return LoweredCode {
-                code: source.to_owned(),
-                uses_self_alias: false,
-            };
+            return unchanged();
         };
 
-        let mut visitor = LoweringVisitor::new(self, source, extra_shadowed, usage);
+        let captured = captures.map_or_else(BTreeSet::new, |is_callback_wrapper| {
+            self.captured_props(&parsed, extra_shadowed, is_callback_wrapper)
+        });
+        let mut shadowed = extra_shadowed.to_vec();
+        shadowed.extend(captured.iter().map(String::as_str));
+        let mut visitor = LoweringVisitor::new(self, source, &shadowed, usage);
         parsed.visit(&mut visitor);
         let code = apply_edits(source, visitor.edits, &visitor.asi_guarded_starts);
-        LoweredCode {
+        let lowered = LoweredCode {
             code,
             uses_self_alias: visitor.uses_self_alias,
-        }
+        };
+        let result = (lowered, captured);
+        usage.borrow_mut().lowered.insert(key, result.clone());
+        result
     }
 
     /// Collects the prop local names referenced inside any nested function of
@@ -194,6 +250,15 @@ impl LoweringEnv {
         let Some(parsed) = parse_js_source(&allocator, source) else {
             return BTreeSet::new();
         };
+        self.captured_props(&parsed, extra_shadowed, is_callback_wrapper)
+    }
+
+    fn captured_props(
+        &self,
+        parsed: &ParsedJs<'_>,
+        extra_shadowed: &[&str],
+        is_callback_wrapper: bool,
+    ) -> BTreeSet<String> {
         let mut visitor = PropCaptureVisitor::new(self, extra_shadowed, is_callback_wrapper);
         parsed.visit(&mut visitor);
         visitor.captured
@@ -214,7 +279,15 @@ impl<'a> ParsedJs<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Fragments parsed on this thread, to test that repeated lowering does not.
+    static PARSED_FRAGMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn parse_js_source<'a>(allocator: &'a Allocator, source: &'a str) -> Option<ParsedJs<'a>> {
+    #[cfg(test)]
+    PARSED_FRAGMENTS.set(PARSED_FRAGMENTS.get() + 1);
     if let Ok(expression) = Parser::new(allocator, source, SourceType::tsx()).parse_expression()
         && source[expression.span().end as usize..].trim().is_empty()
     {
@@ -1272,5 +1345,46 @@ mod tests {
             "unexpected lowered output:\n{}",
             lowered.code
         );
+    }
+
+    #[test]
+    fn parses_a_fragment_once_per_pass_with_its_captures() {
+        let env = sample_env(
+            r#"
+            import { effect, state } from "@naos-ui/core";
+            export function Probe({ label = "x" }: { label?: string }) {
+              const count = state(0);
+              effect(() => { count(); });
+              return <p>{label}{count()}</p>;
+            }
+            "#,
+        );
+        let source = "() => { const read = () => label; count.set(read().length); }";
+        let usage = RefCell::new(LoweringUsage::default());
+        let parsed_before = PARSED_FRAGMENTS.get();
+
+        let (first, captured) = env.lower_capturing(source, &[], true, &usage);
+        let (again, captured_again) = env.lower_capturing(source, &[], true, &usage);
+
+        assert_eq!(PARSED_FRAGMENTS.get() - parsed_before, 1);
+        assert_eq!(captured, BTreeSet::from(["label".to_owned()]));
+        assert_eq!(captured, captured_again);
+        assert!(first.code.contains("const read = () => label;"));
+        assert_eq!(first.code, again.code);
+        assert_eq!(usage.borrow().states_set, BTreeSet::from([0]));
+
+        // Another scope or a plain lowering is another result.
+        assert_eq!(
+            env.lower(source, &["count"], &usage)
+                .code
+                .matches("count.set")
+                .count(),
+            1
+        );
+        assert!(!env.lower(source, &[], &usage).code.contains("=> label"));
+        // A fresh pass records its own usage instead of reusing the other one's.
+        let next = RefCell::new(LoweringUsage::default());
+        let _ = env.lower_capturing(source, &[], true, &next);
+        assert_eq!(next.borrow().states_set, BTreeSet::from([0]));
     }
 }

@@ -21,7 +21,7 @@ export type NaosToggleProps = {
 }
 
 export const options = {
-  reflect: ["disabled", "name"],
+  reflect: ["disabled", "name", "pressed"],
   styles: [css],
 } satisfies ComponentOptions
 

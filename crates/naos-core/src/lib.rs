@@ -4336,6 +4336,25 @@ mod tests {
     }
 
     #[test]
+    fn attribute_parsing_should_keep_a_default_that_contains_new_value() {
+        let result = transform_component_module(
+            r#"
+            export function Probe({ mode = "newValue", hint = "a newValue b" }: { mode?: string; hint?: string }) {
+              return <p title={hint}>{mode}</p>;
+            }
+            "#,
+            "probe.wc.tsx",
+        )
+        .expect("component should transform");
+
+        assert_contains(
+            &result.code,
+            "\"mode\": { prop: \"mode\", bit: 1, parse: (value) => value ?? \"newValue\" }",
+        );
+        assert_contains(&result.code, "parse: (value) => value ?? \"a newValue b\"");
+    }
+
+    #[test]
     fn number_props_should_parse_missing_and_blank_attributes_as_the_default() {
         let source = r#"
             export function Delay({ delay = 300 }: { delay?: number } = {}) {

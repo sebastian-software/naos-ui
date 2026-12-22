@@ -381,6 +381,8 @@ export type KeyedListBinding<Rec = unknown> = {
   update(record: Rec): void
   keyOf?: (record: Rec) => unknown
   active?: () => boolean
+  /** Rows by key, per rendered row array; `null` marks an array seen once. */
+  index?: WeakMap<object, Map<unknown, unknown> | null>
 }
 
 type KeyedListRegistry = Map<string, KeyedListBinding[]>
@@ -406,7 +408,12 @@ let flushQueueScheduled = false
 let flushQueueCurrentDepth = -1
 let flushQueueMaxDepth = -1
 let flushQueuePendingNext = false
-let flushLoopCount = 0
+/**
+ * Flushes per kernel over consecutive turns that each left another one queued,
+ * or `null` between such runs. It finds the kernel an endless effect loop goes
+ * through, while a long chain through distinct kernels may finish (#579).
+ */
+let flushCounts: Map<Kernel, number> | null = null
 let enqueueScheduled: ((kernel: Kernel) => void) | undefined
 let abortLifecycleHook: ((cold: KernelCold) => void) | undefined
 let abortEventsHook: ((cold: KernelCold) => void) | undefined
@@ -578,9 +585,8 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
 
 /**
  * Reflects a prop. The attribute carries the value just applied; its observed
- * callback would only re-parse it and flush a second time. When `direct` is
- * true (from a confirmed change in `setChildAttr`), skips the `getAttribute`
- * pre-check and writes directly.
+ * callback would only re-parse it and flush a second time. An attribute that
+ * already matches is not written.
  */
 function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void {
   const previous = reflectingElement
@@ -622,6 +628,15 @@ function adoptUpgradeProps(kernel: Kernel): void {
 }
 
 /**
+ * Whether a component replaced the generated accessor of a prop on its class
+ * prototype with one for its live state, such as a select's current `value`.
+ */
+function hasLiveAccessor(element: Element, name: string): boolean | undefined {
+  const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), name)?.get
+  return (get as { __naosLive?: boolean } | undefined)?.__naosLive
+}
+
+/**
  * Reflects adopted props after the `onConnected()` callbacks. A component
  * that installed its own instance property for a prop there owns it, such as
  * a checkbox whose `checked` property is live state while its attribute stays
@@ -630,15 +645,8 @@ function adoptUpgradeProps(kernel: Kernel): void {
 function reflectAdoptedProps(kernel: Kernel, cold: KernelCold): void {
   const names = cold.adoptedReflections!
   cold.adoptedReflections = null
-  const proto = Object.getPrototypeOf(kernel.element) as object | null
   for (const name of names) {
-    if (
-      Object.hasOwn(kernel.element, name) ||
-      (proto &&
-        (Object.getOwnPropertyDescriptor(proto, name)?.get as { __naosLive?: boolean } | undefined)
-          ?.__naosLive)
-    )
-      continue
+    if (Object.hasOwn(kernel.element, name) || hasLiveAccessor(kernel.element, name)) continue
     const definition = kernel.spec.props![name]!
     reflectQuietly(kernel, definition.attribute!, kernel.props[definition.source ?? name])
   }
@@ -648,20 +656,28 @@ function reflectAdoptedProps(kernel: Kernel, cold: KernelCold): void {
 export function attrChanged(
   kernel: Kernel,
   name: string,
-  oldValue: string | null,
+  _oldValue: string | null,
   newValue: string | null,
 ): void {
   // A reaction queued before the attribute changed again is stale, such as the
-  // upgrade's initial one after an adopted pre-upgrade prop reflected.
-  if (
-    oldValue === newValue ||
-    kernel.element === reflectingElement ||
-    newValue !== kernel.element.getAttribute(name)
-  ) {
+  // upgrade's initial one after an adopted pre-upgrade prop reflected. A write
+  // that repeats the attribute's value still counts: the prop may have changed
+  // since without reflecting (#575). `applyAttr()` skips an unchanged prop.
+  if (kernel.element === reflectingElement || newValue !== kernel.element.getAttribute(name)) {
     return
   }
 
   applyAttr(kernel, name, newValue)
+}
+
+/** Forgets a pending adopted value that an attribute or parent write replaced. */
+function dropAdoptedReflection(kernel: Kernel, attribute: string): void {
+  const cold = kernel.cold
+  if (cold?.adoptedReflections) {
+    cold.adoptedReflections = cold.adoptedReflections.filter(
+      (prop) => kernel.spec.props![prop]!.attribute !== attribute,
+    )
+  }
 }
 
 /**
@@ -677,13 +693,7 @@ function applyAttr(
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
-  // The attribute is newer than a pending adopted value.
-  const cold = kernel.cold
-  if (cold?.adoptedReflections) {
-    cold.adoptedReflections = cold.adoptedReflections.filter(
-      (prop) => kernel.spec.props![prop]!.attribute !== name,
-    )
-  }
+  dropAdoptedReflection(kernel, name)
   const nextValue = restoreDefault
     ? freshDefault(kernel.spec.defaults?.[definition.prop])
     : definition.parse(value)
@@ -722,7 +732,8 @@ export function flushPropChange(kernel: Kernel): void {
 
 /**
  * Writes a dynamic attribute of a compiler-known child component with
- * `setAttr()` semantics. An upgraded Naos child skips an unchanged value;
+ * `setAttr()` semantics. An upgraded Naos child does not flush for an unchanged
+ * value, though a reflected prop's attribute is still brought in step;
  * inside an update pass the child flushes once after the pass instead of once
  * per written attribute. Other elements get a plain attribute write.
  *
@@ -782,31 +793,16 @@ export function setChildAttr(
         if (!(kernel.flags & F_MOUNTED) && Object.hasOwn(element, prop)) {
           deleteOwnDataProperty(element, prop)
         }
-        if (Object.is(kernel.props[source], nextValue)) return
-        const cold = kernel.cold
-        if (cold?.adoptedReflections) {
-          cold.adoptedReflections = cold.adoptedReflections.filter(
-            (adopted) => spec!.props![adopted]!.attribute !== attrName,
-          )
+        dropAdoptedReflection(kernel, attrName)
+        const changed = !Object.is(kernel.props[source], nextValue)
+        if (changed) {
+          kernel.props[source] = nextValue
+          markDirty(kernel, propDef.bit || source, propDef.cMask)
         }
-        kernel.props[source] = nextValue
-        markDirty(kernel, propDef.bit || source, propDef.cMask)
-        if (propDef.reflect) {
-          const prevReflect = reflectingElement
-          reflectingElement = kernel.element
-          try {
-            const reflected = isRemoved ? null : nextValue
-            if (reflected == null || typeof reflected === "boolean") {
-              if (!reflected) kernel.element.removeAttribute(attrName)
-              else kernel.element.setAttribute(attrName, "")
-            } else {
-              kernel.element.setAttribute(attrName, String(reflected))
-            }
-          } finally {
-            reflectingElement = prevReflect
-          }
-        }
-        flushPropChange(kernel)
+        // Like `setProp()`: the attribute can be out of step with an unchanged
+        // prop, such as one that still holds its default (#575).
+        if (propDef.reflect) reflectQuietly(kernel, attrName, isRemoved ? null : nextValue)
+        if (changed) flushPropChange(kernel)
         return
       }
     } else if (
@@ -900,8 +896,14 @@ export function setChildProp(
   if (kernel?.spec.attrs?.[name] !== undefined) {
     // A component that installed its own accessor for the prop, such as a
     // live `value` that the prop only initializes, still gets the write.
+    // The accessor sits on the instance or, shared by all of them, on the class
+    // prototype (#575). Before the first connect a shared one has no live
+    // state for this element yet.
     const own = Object.getOwnPropertyDescriptor(element, name)
-    if (value == null || own === undefined || "value" in own) {
+    const live = own
+      ? !("value" in own)
+      : kernel.flags & F_MOUNTED && hasLiveAccessor(element, name)
+    if (value == null || !live) {
       // The first connect adopts a pre-upgrade write over the attribute, so
       // an older one must not survive this write.
       if (!(kernel.flags & F_MOUNTED)) deleteOwnDataProperty(element, name)
@@ -1168,8 +1170,6 @@ function enqueueAtDepth(kernel: Kernel): void {
 function drainFlushQueue(): void {
   flushQueueScheduled = false
   flushQueuePendingNext = false
-  let ran = false
-  let last: Kernel | null = null
   try {
     for (let depth = 0; depth <= flushQueueMaxDepth; depth += 1) {
       flushQueueCurrentDepth = depth
@@ -1188,8 +1188,18 @@ function drainFlushQueue(): void {
           continue
         }
         kernel.flags &= ~F_FLUSH_SCHEDULED
-        ran = true
-        last = kernel
+        if (flushCounts) {
+          // An effect that writes state it reads, like `n.set(n() + 1)`, would
+          // queue a flush from every flush and never yield. Skip a kernel after
+          // 100 flushes in a row; its dirty sources stay marked for the next
+          // update, and other kernels go on (#345, #534).
+          const count = (flushCounts.get(kernel) ?? 0) + 1
+          flushCounts.set(kernel, count)
+          if (count > 100) {
+            if (count === 101) reportError(kernel, new Error("Naos: effect update loop stopped"))
+            continue
+          }
+        }
         flush(kernel)
       }
     }
@@ -1197,28 +1207,9 @@ function drainFlushQueue(): void {
     flushQueueCurrentDepth = -1
     if (!flushQueuePendingNext) {
       flushQueueMaxDepth = -1
-      flushLoopCount = 0
-    } else if (ran && ++flushLoopCount > 100) {
-      // An effect that writes state it reads, like `n.set(n() + 1)`, would
-      // queue a flush from every flush and never yield. Stop after 100 turns
-      // in a row; dirty sources stay marked for the next update (#345, #534).
-      flushLoopCount = 0
-      for (let depth = 0; depth <= flushQueueMaxDepth; depth += 1) {
-        const bucket = flushQueue[depth]
-        if (!bucket) continue
-        flushQueue[depth] = undefined
-        for (const queued of bucket) {
-          if (queued.depth === depth) queued.flags &= ~F_IN_QUEUE
-          if (queued.flags & F_FLUSH_SCHEDULED) {
-            queued.flags &= ~F_FLUSH_SCHEDULED
-            last = queued
-          }
-        }
-      }
-      flushQueueMaxDepth = -1
-      if (last) reportError(last, new Error("Naos: effect update loop stopped"))
+      flushCounts = null
     } else {
-      if (!ran) flushLoopCount = 0
+      flushCounts ??= new Map()
       if (!flushQueueScheduled) {
         flushQueueScheduled = true
         scheduleNaosUpdate(drainFlushQueue)
@@ -2868,13 +2859,10 @@ function requiredKernel(element: KernelElement): Kernel {
 }
 
 function reflectProp(element: HTMLElement, name: string, value: unknown): void {
-  if (value == null || typeof value === "boolean") {
-    if (!value) element.removeAttribute(name)
-    else if (element.getAttribute(name) !== "") element.setAttribute(name, "")
-    return
-  }
-  const next = String(value)
-  if (element.getAttribute(name) !== next) element.setAttribute(name, next)
+  const next = value == null || value === false ? null : value === true ? "" : String(value)
+  if (element.getAttribute(name) === next) return
+  if (next === null) element.removeAttribute(name)
+  else element.setAttribute(name, next)
 }
 
 function adoptStyles(kernel: Kernel): void {
@@ -2889,8 +2877,11 @@ function adoptStyles(kernel: Kernel): void {
     if (kernel.flags & F_DECLARATIVE_ROOT) {
       for (let node = kernel.root.firstChild, next: ChildNode | null; node; node = next) {
         next = node.nextSibling
-        if (node.nodeType === 1 && (node as Element).getAttribute("data-naos-style") !== null) {
-          ;(node as Element).remove()
+        if (
+          (node as Element).localName === "style" &&
+          (node as Element).getAttribute("data-naos-style") !== null
+        ) {
+          node.remove()
         }
       }
     }
@@ -3083,43 +3074,62 @@ function runKeyedBindings(kernel: Kernel): void {
   const lists = cold.keyedLists
   if (!lists || lists.size === 0) return
 
-  // Common case: one selector transition produces 2 pairs `[sel, prev, sel, next]`.
-  if (pending.length === 4 && pending[0] === pending[2]) {
-    const entries = lists.get(pending[0] as string)
-    if (!entries) return
-    const prevKey = pending[1]
-    const nextKey = pending[3]
-    for (const entry of entries) {
-      if (entry.active && !entry.active()) continue
-      const keyOf = entry.keyOf
-      for (const record of entry.rows()) {
-        const key = keyOf ? keyOf(record) : (record as KeyedListRecord).key
-        if (sameKey(key, prevKey) || sameKey(key, nextKey)) entry.update(record)
-      }
-    }
-    return
-  }
-
   const keysBySelector = new Map<string, Set<unknown>>()
   for (let index = 0; index < pending.length; index += 2) {
     const selector = pending[index] as string
     let keys = keysBySelector.get(selector)
-    if (!keys) {
-      keys = new Set()
-      keysBySelector.set(selector, keys)
-    }
+    if (!keys) keysBySelector.set(selector, (keys = new Set()))
     keys.add(pending[index + 1])
   }
   for (const [selector, keys] of keysBySelector) {
-    const entries = lists.get(selector)
-    if (!entries) continue
-    for (const entry of entries) {
-      if (entry.active && !entry.active()) continue
-      const keyOf = entry.keyOf
-      for (const record of entry.rows()) {
-        const key = keyOf ? keyOf(record) : (record as KeyedListRecord).key
-        if (keys.has(key)) entry.update(record)
-      }
+    for (const entry of lists.get(selector) ?? []) {
+      if (!entry.active || entry.active()) updateKeyedRows(entry, keys)
     }
   }
+}
+
+/** Rows from which a keyed list is worth indexing instead of scanning. */
+const KEYED_INDEX_MIN_ROWS = 64
+
+/** Updates the rows of one list whose selector key is in `keys`. */
+function updateKeyedRows(entry: KeyedListBinding, keys: ReadonlySet<unknown>): void {
+  const { keyOf = (record) => (record as KeyedListRecord).key, update } = entry
+  const rows = entry.rows()
+  let byKey: Map<unknown, unknown> | null | undefined
+  // `reconcileKeyedList()` returns a new array for every render, so an index
+  // of its keyed records stays valid as long as the array is the same, and is
+  // collected with it. `<Index>` rows have no `key` and are patched in place,
+  // and virtual lists pass an iterator over few rows; both are scanned.
+  if (Array.isArray(rows) && rows.length >= KEYED_INDEX_MIN_ROWS && "key" in rows[0]) {
+    const cache = (entry.index ??= new WeakMap())
+    byKey = cache.get(rows)
+    // Rows replaced with every selector change never pay for an index.
+    if (byKey === undefined) cache.set(rows, null)
+    else if (byKey === null) cache.set(rows, (byKey = indexRows(rows, keyOf)))
+  }
+  if (byKey) {
+    for (const key of keys) {
+      const match = byKey.get(key)
+      if (Array.isArray(match)) for (const record of match) update(record)
+      else if (match !== undefined) update(match)
+    }
+    return
+  }
+  for (const record of rows) if (keys.has(keyOf(record))) update(record)
+}
+
+/** Rows by key. Rows that share a key are kept in an array, in list order. */
+function indexRows(
+  rows: readonly unknown[],
+  keyOf: (record: unknown) => unknown,
+): Map<unknown, unknown> {
+  const byKey = new Map<unknown, unknown>()
+  for (const record of rows) {
+    const key = keyOf(record)
+    const match = byKey.get(key)
+    if (match === undefined) byKey.set(key, record)
+    else if (Array.isArray(match)) match.push(record)
+    else byKey.set(key, [match, record])
+  }
+  return byKey
 }
