@@ -268,3 +268,11 @@ test("every package entry value export is in the API reference and has TSDoc", (
   assert.deepEqual(unlisted, [], "add these exports to docs/api-reference.md")
   assert.deepEqual(undocumented, [], "add TSDoc to these exports")
 })
+
+test("agent guide troubleshooting names the starter's major version", () => {
+  const starter = JSON.parse(read("templates/starter/package.json"))
+  const major = starter.dependencies["@naos-ui/core"].match(/^\^(\d+)\./)?.[1]
+  const documented = read("docs/agents.md").match(/must print a (\d+)\.x version/)?.[1]
+  assert.ok(major, "the starter needs a caret range for @naos-ui/core")
+  assert.equal(documented, major)
+})

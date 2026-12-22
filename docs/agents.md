@@ -76,12 +76,12 @@ How the pieces fit together:
     "tagPrefix": "app"
   },
   "dependencies": {
-    "@naos-ui/core": "^1.0.0",
-    "@naos-ui/primitives": "^1.0.0",
-    "@naos-ui/runtime": "^1.0.0"
+    "@naos-ui/core": "^2.0.0",
+    "@naos-ui/primitives": "^2.0.0",
+    "@naos-ui/runtime": "^2.0.0"
   },
   "devDependencies": {
-    "@naos-ui/vite": "^1.0.0",
+    "@naos-ui/vite": "^2.0.0",
     "@types/node": "^25.0.0",
     "typescript": "^6.0.3",
     "vite": "^8.0.16"
@@ -312,7 +312,7 @@ Don't create a new directory. Instead:
 ## Troubleshooting
 
 - **No matching version for `@naos-ui/...`**: run `npm view @naos-ui/core
-  version`. It must print a 1.x version. If the package manager holds back
+  version`. It must print a 2.x version. If the package manager holds back
   newly published versions (for example pnpm's `minimumReleaseAge` setting),
   wait or ask the user before changing that setting.
 - **The native compiler fails to load**: the error names the platform and the

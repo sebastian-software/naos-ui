@@ -5,7 +5,8 @@ TypeScript packages provide authoring types, JSX runtime types, runtime helpers,
 and Vite integration. Compiler semantics live in Rust and are exposed to Node
 through the native `@naos-ui/compiler` wrapper.
 
-This guide describes the Naos 1.x authoring model. The authoring functions are
+This guide describes the Naos 2.x authoring model. Coming from 1.x, start with
+the [migration guide](migration-2.md). The authoring functions are
 compile-time APIs. They throw if a `.wc.tsx` source file is executed without the
 compiler transform.
 
@@ -362,10 +363,13 @@ property of that name (as the checkbox primitive does for its live `checked`
 property); that component then owns the property and its attribute stays as
 authored.
 
-A parent component passes the props of a PascalCase child component as
-attributes. The parent skips attributes whose value did not change, and a
-child that receives several changed props during one parent update pass
-renders once, at the end of that pass and before the parent's effects run.
+A parent component sets the props of a PascalCase child component directly. It
+skips a prop whose value did not change, and a child that receives several
+changed props during one parent update pass renders once, after that pass,
+instead of once per prop. In a scheduled update the child renders after the
+parent's effects, because Naos flushes parents before their children; with
+`host().flushSync()` it renders before them. A parent effect that reads a
+child's rendered output should therefore wait for the child's own update.
 Dynamic attributes of a custom element written as a lowercase tag, such as
 `<naos-button label={label()}>`, take the same path; an element that is not a
 Naos component gets plain attribute writes.
@@ -373,7 +377,9 @@ Naos component gets plain attribute writes.
 Rich props (arrays, objects, functions) reach the child as properties, since
 no attribute can carry them. Each assignment re-renders the child, so a parent
 that reassigns a mutated array still updates it. A list row assigns a rich
-prop again only when its value is a different object. A child that upgrades
+prop again only when its value is a different object; see
+[list rows](#list-rows-and-their-container) for what that means for values
+other code writes. A child that upgrades
 later picks the value up on its first connect. Declarative Shadow DOM
 prerendering leaves rich props out of the markup; the first update after
 hydration assigns them.
@@ -401,6 +407,18 @@ State writes use `Object.is` equality. Writing the current value is a no-op: it
 does not invalidate computed values, schedule an update pass, mutate the DOM,
 or rerun effects. Changed values trigger an update pass for generated text,
 dynamic attributes, control-flow containers, and effects.
+
+An update pass leaves out these writes, so a `MutationObserver` on the rendered
+output gets no record for them:
+
+* a binding none of whose sources changed does not run;
+* a list row writes only text and attributes whose value changed, a style
+  object only the properties that changed, and a child component only the props
+  that changed.
+
+A native element's attribute or text outside a list is written whenever one of
+its sources changed, also when the expression gives the same result. Don't use
+mutation records to count updates; use an effect or an event.
 
 State can be initialized from props:
 
@@ -559,7 +577,11 @@ effect after its cleanup, and the rest of the teardown is skipped. Keyed lists
 move rows with `Element.moveBefore()` where the browser supports it. A
 component without connection-scoped work (no effects, lifecycle callbacks,
 `host()` helpers, form controls, row refs, or handlers that read their abort
-signal) stays connected through such a move. Moving a host
+signal) stays connected through such a move. A handler counts as reading its
+signal when it declares a second parameter, or could reach it: a handler passed
+by reference, one with rest parameters, or a `function` whose body uses
+`arguments` or a direct `eval()`. A plain `function (event) {}` handler does not
+count, so it doesn't prevent such a move. Moving a host
 between documents also preserves its state; Naos does not currently expose an
 authoring-level `adoptedCallback`, and connection setup resumes when the host is
 inserted into its destination document.
@@ -641,6 +663,12 @@ The JSX attribute owns the DOM event name: `onClick` compiles to `click`,
 `AbortSignal` or native `addEventListener()` options such as `capture`,
 `passive`, or `once`. The signal aborts when the same listener runs again or
 the host disconnects.
+
+Every signal Naos aborts (handler signals, `host().signal` and the signal from
+`host().update()`) carries the same `AbortError` object as its `reason`. Check
+`signal.aborted` or `signal.reason.name === "AbortError"`. The object's identity,
+message and stack don't tell you which signal aborted or why, so don't compare
+reasons to tell aborts apart and don't add properties to one.
 
 ```tsx snippet
 <button
@@ -733,6 +761,29 @@ Reconnecting the host registers its current rows again. An inline arrow creates
 a fresh callback when the list updates. Use a stable callback on the item for
 a registration that should survive updates. The same rules apply to keyed
 `.map()` and position-keyed `<Index>` rows.
+
+### List rows and their container
+
+A keyed list owns the element it renders its rows into. When the list is its
+parent element's only child, that is the parent element itself, such as the
+`<ul>` around a `<For>`. Naos remembers the rows it placed there and does not
+read the DOM again before it changes them. Don't add, remove or reorder
+children of that element from outside. A row removed that way makes the next
+list update throw, and an added node has no defined position. Put
+other content next to the container, and change the list through its items.
+
+A row is built once per key and then patched. Two things follow:
+
+* Its event listeners are installed once, when the row is created, and read the
+  row's current item and index when they run. Updating or moving the row does
+  not install them again. A `once` listener therefore fires once for as long as
+  the row exists, not once per update or reconnect, and an update doesn't abort
+  the signal of a handler that is still running. That signal aborts when
+  the listener runs again, the row is removed, or the host disconnects.
+* It compares each new value with the one it last wrote, not with the DOM. If
+  other code changes an attribute of the row or a prop of a child component in
+  it, that change stays until the value the parent passes changes. To put the
+  parent in charge again, change the item, or change its key to build a new row.
 
 PascalCase child components are rewritten to inferred Custom Element tags.
 Direct `.wc` imports are preserved as side-effect imports so the generated child

@@ -57,7 +57,7 @@ The exported component function is not a React-style render function and is not
 called again during updates. The closest comparison points are setup-once and
 compiler-oriented systems such as Solid and Svelte, not runtime rerendering.
 Factory render callbacks such as `return () => <JSX>` are not part of Naos's
-1.x component shape. Generated state writes, prop changes, effects, and host
+2.x component shape. Generated state writes, prop changes, effects, and host
 updates drive the DOM patch code instead.
 
 The single JSX return can still describe multiple visual states. Loading,

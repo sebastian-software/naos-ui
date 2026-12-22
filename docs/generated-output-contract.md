@@ -6,7 +6,8 @@ host pages can use generated elements without a framework adapter.
 
 ## Public Contract
 
-The following generated behavior is user-facing in 1.x:
+The following generated behavior is user-facing in 2.x. The
+[migration guide](migration-2.md) lists what changed from 1.x:
 
 - the generated module is plain JavaScript (ESM): TypeScript copied from
   handler, effect, and callback bodies is erased in place, type-only imports
@@ -56,9 +57,27 @@ The following generated behavior is user-facing in 1.x:
   (effects, lifecycle callbacks, `host()` helpers, form controls, row refs, or
   handlers that can read their abort signal) declares an empty
   `connectedMoveCallback()`, so such a move keeps it connected instead of
-  running a disconnect/connect pair;
+  running a disconnect/connect pair. A `function (event) {}` handler without
+  `arguments` or a direct `eval()` can't read its abort signal and qualifies
+  like an arrow function;
+- a keyed list owns its container element: only the list may add, remove or
+  reorder that element's children;
 - list row event handlers are installed once per row and read the row's
-  current item and index when they run;
+  current item and index when they run. Updating a row neither re-arms a `once`
+  listener nor aborts a running handler's signal;
+- a list row compares new values with the value it last wrote, not with the
+  DOM, so a value other code writes to a row's attribute or child component
+  stays until the parent's value changes;
+- an update pass skips bindings whose sources did not change, and list rows,
+  style objects and child component props skip values that did not change, so
+  no mutation is recorded for them. A native attribute or text outside a list
+  may be rewritten with an equal value when one of its sources changed;
+- a child component whose props change during a parent's update pass renders
+  once after that pass, not once per prop. Scheduled updates flush from parents
+  to children, so the child renders after the parent's effects;
+  `host().flushSync()` renders it before them;
+- every signal Naos aborts has an `AbortError` as its reason. All of them share
+  one object, so its identity, message and stack carry no information;
 - virtualized `<For virtual>` / `<For virtual={{ size | estimate, ... }}>` lists
   render only the active viewport window plus any persisted (focused or
   explicitly pinned) rows, separated in normal flow by `aria-hidden="true"`
@@ -75,9 +94,11 @@ The following generated behavior is user-facing in 1.x:
   remains imperative while rollout measurements are collected;
 - the template backend passes its static HTML to the runtime as a tagged
   template literal without substitutions; the runtime rejects plain strings;
+- the imperative backend uses the same mechanism for static subtrees of three
+  or more elements;
 - applications enforcing Trusted Types must configure an application-owned
-  policy through `configureTemplateHtmlPolicy()` before connecting a template
-  backend component, using `verifyTemplateHtml` as its `createHTML` so the
+  policy through `configureTemplateHtmlPolicy()` before connecting a component
+  with such a template, from either backend, using `verifyTemplateHtml` as its `createHTML` so the
   policy accepts only the HTML Naos is initializing; Naos never creates a
   policy itself;
 - compiled components carry their form association, prop and event metadata in the transform
@@ -113,7 +134,8 @@ Generated implementation details are not semver-protected selectors:
 - virtual list driver wiring, `data-naos-virtual-spacer` markers, and
   `Symbol.for("naos.virtual")` internals;
 - the exact template HTML string and clone-hole paths used by the optional
-  template DOM backend.
+  template DOM backend, and which static subtrees the imperative backend turns
+  into templates.
 
 Tests may assert internal markers only to protect hydration behavior. User
 docs, demos, and consumer examples must not ask application code to select or

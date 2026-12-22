@@ -87,6 +87,46 @@ export function ItemList() {
 IR and rejects unsupported block bodies, arbitrary list expressions, unkeyed
 maps, and non-JSX map returns.
 
+A keyed list owns its container element, and each row is built once per key and
+then patched:
+
+- Don't add, remove or reorder the container's children from outside.
+- Row listeners are installed once, so a `once` listener fires once per row, and
+  an update doesn't abort a handler that is still running.
+- A row compares new values with the ones it last wrote. A value other code writes
+  to a row's attribute or child component stays until the parent's value changes.
+
+## Props And Attributes
+
+HTML attributes always update `string`, `number` and `boolean` props. The other
+direction is opt-in: a property write or a parent's update changes the host
+attribute only for props listed in `options.reflect`.
+
+```tsx
+import type { ComponentOptions } from "@naos-ui/core"
+
+export const options = { reflect: ["open"] } satisfies ComponentOptions
+
+export function InfoPanel({ open = false }: { open?: boolean } = {}) {
+  return <section hidden={!open}><slot /></section>
+}
+```
+
+Reflect a prop when CSS (`:host([open])`, `info-panel[open]`), a DOM query or an
+attribute observer depends on it. `reflect: true` reflects every primitive prop.
+In Naos 1.x this was the default; see
+[Migrating from 1.x to 2.0](/guide/migration-2/).
+
+## Updates And Signals
+
+State changes made together are rendered in one pass. A child component that gets
+several new props renders once, after the parent's pass and, in a scheduled
+update, after the parent's effects. Values that didn't change are mostly not
+written again, so don't count updates with a `MutationObserver`.
+
+Every signal Naos aborts carries the same `AbortError` as its reason. Check
+`signal.aborted`, not the identity of `signal.reason`.
+
 ## Component Composition
 
 Imported PascalCase component references compile to native kebab-case Custom

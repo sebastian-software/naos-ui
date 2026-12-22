@@ -125,8 +125,10 @@ see [App rendering](app-rendering.md).
 
 ## Trusted Types
 
-Components compiled with the template DOM backend parse their static template
-once with `template.innerHTML`. Generated code passes that HTML to
+Some compiled components parse static HTML once with `template.innerHTML`:
+every component built with the template DOM backend, and, with the default
+imperative backend, every component with a static subtree of three or more
+elements. Generated code passes that HTML to
 `createTemplate()` as a tagged template literal without substitutions, and the
 runtime rejects plain strings, so runtime data can't reach the parser this
 way. Dynamic values fill holes later as text nodes or attributes.
