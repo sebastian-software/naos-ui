@@ -966,19 +966,13 @@ impl<'a> CodeGenerator<'a> {
             let _ = env.lower(&state.initial_value, &[], &self.lowering_usage);
         }
         for callback in &self.module.connected_callbacks {
-            let captured = env.props_captured_by_nested_functions(&callback.callback, &[], true);
-            let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
-            let _ = env.lower(&callback.callback, &shadowed, &self.lowering_usage);
+            let _ = env.lower_capturing(&callback.callback, &[], true, &self.lowering_usage);
         }
         for callback in &self.module.disconnected_callbacks {
-            let captured = env.props_captured_by_nested_functions(&callback.callback, &[], true);
-            let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
-            let _ = env.lower(&callback.callback, &shadowed, &self.lowering_usage);
+            let _ = env.lower_capturing(&callback.callback, &[], true, &self.lowering_usage);
         }
         for effect in &self.module.effects {
-            let captured = env.props_captured_by_nested_functions(&effect.callback, &[], true);
-            let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
-            let _ = env.lower(&effect.callback, &shadowed, &self.lowering_usage);
+            let _ = env.lower_capturing(&effect.callback, &[], true, &self.lowering_usage);
         }
         if let Some(form) = self.module.form_controls.first() {
             let _ = env.lower(&form.value_expression, &[], &self.lowering_usage);
@@ -994,9 +988,7 @@ impl<'a> CodeGenerator<'a> {
             .into_iter()
             .flatten()
             {
-                let captured = env.props_captured_by_nested_functions(cb, &[], true);
-                let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
-                let _ = env.lower(cb, &shadowed, &self.lowering_usage);
+                let _ = env.lower_capturing(cb, &[], true, &self.lowering_usage);
             }
         }
         // Any keyed selector used in a list registration reads its source state.
@@ -1063,17 +1055,17 @@ impl<'a> CodeGenerator<'a> {
         let Some(env) = self.lowering_env.as_ref() else {
             return source.to_owned();
         };
-        let captured = env.props_captured_by_nested_functions(source, &[], false);
+        let (lowered, captured) = env.lower_capturing(source, &[], false, &self.lowering_usage);
+        self.update_uses_self_alias |= lowered.uses_self_alias;
         if captured.is_empty() {
-            let lowered = env.lower(source, &[], &self.lowering_usage);
-            self.update_uses_self_alias |= lowered.uses_self_alias;
             return lowered.code;
         }
-        let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
-        let lowered = env.lower(source, &shadowed, &self.lowering_usage);
-        self.update_uses_self_alias |= lowered.uses_self_alias;
-        let params = shadowed.join(", ");
-        let args = shadowed
+        let params = captured
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let args = captured
             .iter()
             .map(|name| env.prop_read_expression(name, "this"))
             .collect::<Vec<_>>()
@@ -1091,17 +1083,17 @@ impl<'a> CodeGenerator<'a> {
         let Some(env) = self.lowering_env.as_ref() else {
             return (source.to_owned(), Vec::new(), false);
         };
-        let captured = env.props_captured_by_nested_functions(source, extra_shadowed, true);
-        let mut shadowed: Vec<&str> = extra_shadowed.to_vec();
-        let mut snapshots = Vec::new();
-        for prop_name in &captured {
-            shadowed.push(prop_name.as_str());
-            snapshots.push(format!(
-                "const {prop_name} = {};",
-                env.prop_read_expression(prop_name, "this")
-            ));
-        }
-        let lowered = env.lower(source, &shadowed, &self.lowering_usage);
+        let (lowered, captured) =
+            env.lower_capturing(source, extra_shadowed, true, &self.lowering_usage);
+        let snapshots = captured
+            .iter()
+            .map(|prop_name| {
+                format!(
+                    "const {prop_name} = {};",
+                    env.prop_read_expression(prop_name, "this")
+                )
+            })
+            .collect();
         (lowered.code, snapshots, lowered.uses_self_alias)
     }
 
@@ -2254,7 +2246,7 @@ impl<'a> CodeGenerator<'a> {
                 "    \"{}\": {{ prop: \"{}\",{bit_part}{c_mask_part} parse: (value) => {} }},",
                 prop.attribute_name,
                 prop.local_name,
-                attr_parse_expression(prop).replace("newValue", "value")
+                attr_parse_expression(prop, "value")
             )
             .map_err(format_error)?;
         }
@@ -8571,24 +8563,27 @@ fn escape_raw_text(value: &str, tag_name: &str) -> String {
     output
 }
 
-fn attr_parse_expression(prop: &PropDefinition) -> String {
+/// Parses the attribute value held by the generated variable `value`. The name
+/// is interpolated instead of replaced afterwards, so an authored default that
+/// contains it stays as written (#579).
+fn attr_parse_expression(prop: &PropDefinition, value: &str) -> String {
     match prop.kind {
         PropKind::String => {
-            format!("newValue ?? {}", default_value_for_prop(prop))
+            format!("{value} ?? {}", default_value_for_prop(prop))
         }
         // Presence means true, but `"false"` means false, so HTML can turn
         // off a boolean prop that defaults to `true` (#287).
-        PropKind::Boolean => "newValue !== null && newValue !== \"false\"".to_owned(),
+        PropKind::Boolean => format!("{value} !== null && {value} !== \"false\""),
         // A missing or blank attribute falls back to the default instead of
         // `Number(null)` and `Number("")`, which are both 0.
         PropKind::Number => {
             let default_value = default_value_for_prop(prop);
             format!(
-                "newValue !== null && newValue.trim() !== \"\" && Number.isFinite(Number(newValue)) ? Number(newValue) : {default_value}"
+                "{value} !== null && {value}.trim() !== \"\" && Number.isFinite(Number({value})) ? Number({value}) : {default_value}"
             )
         }
         // Rich props are property-only and never observe attributes.
-        PropKind::Rich => "newValue".to_owned(),
+        PropKind::Rich => value.to_owned(),
     }
 }
 

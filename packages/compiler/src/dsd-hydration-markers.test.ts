@@ -496,6 +496,27 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(root.querySelector("x-custom-badge")!.getAttribute("data-label")).toBe("Updated")
   })
 
+  it("keeps an authored element that carries data-naos-style (#579)", async () => {
+    const { code, html, tagName } = compile(
+      `
+      export const options = { styles: [":host { display: block; }"] }
+
+      export function MarkedCard({ label = "Marked" }: { label?: string } = {}) {
+        return <section data-naos-style="card">{label}</section>
+      }
+    `,
+      "marked-dsd",
+    )
+    expect(html).toContain("<style data-naos-style>")
+
+    const { errors, root } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+    expect(root.querySelector("style")).toBeNull()
+    const section = root.querySelector("section")
+    expect(section?.getAttribute("data-naos-style")).toBe("card")
+    expect(section?.textContent).toBe("Marked")
+  })
+
   it("tags prerendered DSD styles with data-naos-style and removes them after adopting constructable sheets (#536)", async () => {
     const styledSource = `
       import { state } from "@naos-ui/core"

@@ -229,6 +229,18 @@ describe("explicit options.reflect prop-to-attribute reflection (#532)", () => {
     expect(card.shadowRoot!.textContent).toBe("Attr:1:false:0")
   })
 
+  it("restores a prop when its attribute is set to the same value again (#575)", async () => {
+    const card = document.createElement(defaultCardTag) as HTMLElement & { label: string }
+    document.body.append(card)
+    card.setAttribute("label", "A")
+    card.label = "B"
+    expect(card.getAttribute("label")).toBe("A")
+    card.setAttribute("label", "A")
+    await tick()
+    expect(card.label).toBe("A")
+    expect(card.shadowRoot!.textContent).toBe("A:1:false:0")
+  })
+
   it("performs zero setAttribute calls on non-reflected child hosts during parent updates", async () => {
     const host = document.createElement(parentHostTag)
     document.body.append(host)

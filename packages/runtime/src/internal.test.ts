@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   type HydrationMarkers,
@@ -3362,6 +3362,191 @@ describe("reconcileKeyedList & registerKeyedList (#533)", () => {
     markStateKeyedDirty(k, 2, 0, ["grp"], "g2", "g1")
     flushSync(k)
     expect(groupRuns).toEqual([])
+  })
+})
+
+describe("keyed list index (#579)", () => {
+  type Row = { key: unknown; id: unknown }
+
+  function keyedList(rows: () => Iterable<Row>, custom = false) {
+    const k = createKernel(new FakeElement() as unknown as HTMLElement, {
+      shadow: false,
+      bitmask: true,
+    })
+    const updated: Row[] = []
+    let reads = 0
+    registerKeyedList<Row>(
+      k,
+      "sel",
+      rows,
+      (row) => updated.push(row),
+      (row) => {
+        reads += 1
+        return custom ? row.id : row.key
+      },
+    )
+    connect(k)
+    return {
+      select(previous: unknown, next: unknown) {
+        reads = 0
+        updated.length = 0
+        markStateKeyedDirty(k, 1, 0, ["sel"], previous, next)
+        flushSync(k)
+        return { reads, updated: updated.slice() }
+      },
+    }
+  }
+  const makeRows = (count: number): Row[] =>
+    Array.from({ length: count }, (_, index) => ({ key: index, id: `id-${index}` }))
+
+  it("reads no row keys once a large list is indexed", () => {
+    const rows = makeRows(5000)
+    const list = keyedList(() => rows)
+    // The first change scans; the second one on the same rows builds the index.
+    expect(list.select(0, 1).updated).toEqual([rows[0], rows[1]])
+    expect(list.select(1, 2)).toEqual({ reads: 5000, updated: [rows[1], rows[2]] })
+
+    for (let index = 2; index < 50; index += 1) {
+      expect(list.select(index, index + 1)).toEqual({
+        reads: 0,
+        updated: [rows[index], rows[index + 1]],
+      })
+    }
+    expect(list.select(50, 50).updated).toEqual([rows[50]])
+    expect(list.select("missing", undefined)).toEqual({ reads: 0, updated: [] })
+  })
+
+  it("follows a reconciled array with changed, removed and added keys", () => {
+    let rows = makeRows(100)
+    const list = keyedList(() => rows)
+    list.select(0, 1)
+    list.select(1, 2)
+    expect(list.select(2, 3).reads).toBe(0)
+
+    // Row 3 unmounts, row 4 takes the key 500, a new row takes over key 2.
+    const removed = rows[3]
+    rows = rows.filter((row) => row !== removed && row.key !== 2)
+    rows[2]!.key = 500
+    rows.push({ key: 2, id: "new" })
+    for (let round = 0; round < 3; round += 1) {
+      expect(list.select(3, 500).updated).toEqual([rows[2]])
+      expect(list.select(2, 4).updated).toEqual([rows.at(-1)])
+    }
+  })
+
+  it("updates every row of a duplicate or custom key", () => {
+    const rows = makeRows(100)
+    rows[7]!.key = 5
+    rows[9]!.key = 5
+    rows[11]!.key = Number.NaN
+    const list = keyedList(() => rows)
+    for (let round = 0; round < 3; round += 1) {
+      expect(list.select(5, Number.NaN).updated).toEqual([rows[5], rows[7], rows[9], rows[11]])
+    }
+    const custom = keyedList(() => rows, true)
+    for (let round = 0; round < 3; round += 1) {
+      expect(custom.select("id-1", "id-2").updated).toEqual([rows[1], rows[2]])
+    }
+  })
+
+  it("scans rows that are patched in place, like those of <Index>", () => {
+    // Index rows have no `key` and stay in one array while their item changes.
+    const rows = makeRows(100).map(({ id }) => ({ id })) as Row[]
+    const list = keyedList(() => rows, true)
+    for (let round = 0; round < 3; round += 1) list.select("id-1", "id-2")
+    rows[1]!.id = "moved"
+    expect(list.select("id-1", "moved").updated).toEqual([rows[1]])
+  })
+
+  it("scans the iterator of a virtual list", () => {
+    const rows = new Map(makeRows(100).map((row) => [row.key, row]))
+    const list = keyedList(() => rows.values())
+    for (let round = 0; round < 3; round += 1) {
+      expect(list.select(1, 2).updated).toEqual([rows.get(1), rows.get(2)])
+    }
+  })
+})
+
+describe("effect loop limit per kernel (#579)", () => {
+  /** Kernels whose flush runs `next`, which may schedule other kernels. */
+  function linked(count: number, next: (index: number, all: Kernel[]) => void) {
+    const flushes = Array.from({ length: count }, () => 0)
+    const all: Kernel[] = []
+    for (let index = 0; index < count; index += 1) {
+      all.push(
+        createKernel(new FakeElement() as unknown as HTMLElement, {
+          shadow: false,
+          bitmask: true,
+          update: () => {
+            flushes[index]! += 1
+            next(index, all)
+          },
+        }),
+      )
+    }
+    return { all, flushes }
+  }
+
+  async function settle(turns: number) {
+    for (let turn = 0; turn < turns; turn += 1) await Promise.resolve()
+  }
+
+  let reporter: ReturnType<typeof vi.fn<(error: unknown) => void>>
+  beforeEach(() => {
+    reporter = vi.fn<(error: unknown) => void>()
+    vi.stubGlobal("reportError", reporter)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("finishes a chain through 120 distinct kernels", async () => {
+    let started = false
+    const { all, flushes } = linked(120, (index, kernels) => {
+      if (started && index + 1 < kernels.length) markStateDirty(kernels[index + 1]!, 1)
+    })
+    for (const k of all) connect(k)
+    flushes.fill(0)
+    started = true
+
+    markStateDirty(all[0]!, 1)
+    await settle(200)
+
+    expect(flushes).toEqual(all.map(() => 1))
+    expect(reporter).not.toHaveBeenCalled()
+  })
+
+  it("stops and reports a cycle once while unrelated kernels go on", async () => {
+    let started = false
+    const { all, flushes } = linked(123, (index, kernels) => {
+      if (!started) return
+      // Kernels 0 to 2 are a cycle, the others a finite chain.
+      if (index < 3) markStateDirty(kernels[(index + 1) % 3]!, 1)
+      else if (index + 1 < kernels.length) markStateDirty(kernels[index + 1]!, 1)
+    })
+    for (const k of all) connect(k)
+    flushes.fill(0)
+    started = true
+
+    markStateDirty(all[0]!, 1)
+    markStateDirty(all[3]!, 1)
+    await settle(600)
+
+    expect(flushes.slice(3)).toEqual(all.slice(3).map(() => 1))
+    expect(reporter).toHaveBeenCalledOnce()
+    expect(String(reporter.mock.calls[0]![0])).toMatch(/effect update loop/)
+    const stopped = flushes.slice(0, 3)
+    expect(Math.max(...stopped)).toBeLessThanOrEqual(102)
+    await settle(20)
+    expect(flushes.slice(0, 3)).toEqual(stopped)
+
+    // The skipped kernel kept its dirty source and gets a full budget again.
+    started = false
+    const pending = all.slice(0, 3).filter((k) => k.dirtyMask !== 0)
+    expect(pending).toHaveLength(1)
+    markStateDirty(pending[0]!, 2)
+    await settle(5)
+    expect(pending[0]!.dirtyMask).toBe(0)
   })
 })
 

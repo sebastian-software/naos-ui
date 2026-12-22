@@ -22,7 +22,7 @@ export type NaosSwitchProps = {
 }
 
 export const options = {
-  reflect: ["disabled", "name"],
+  reflect: ["checked", "disabled", "name"],
   styles: [css],
 } satisfies ComponentOptions
 
