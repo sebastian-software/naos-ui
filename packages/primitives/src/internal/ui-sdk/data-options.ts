@@ -59,37 +59,68 @@ export type DataOptionViewConfig = {
 
 type RowRecord = {
   node: HTMLDivElement
-  renderedItem: NaosCollectionItem | undefined
-  renderedFn: NaosRenderItem | undefined
-  setSize: number
-  posInSet: number
-  optionId: string
+  item?: NaosCollectionItem
+  fn?: NaosRenderItem
+  size: number
+  pos: number
+  id: string
+  state: number
+  label?: HTMLSpanElement
+  description?: HTMLSpanElement
 }
 
 const DEFAULT_ROW_SIZE = 36
 const DEFAULT_OVERSCAN = 4
+const MAX_RECYCLED_ROWS = 64
+
+export function setChangedAttribute(element: Element, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value)
+}
+
+export function syncOptionAttrs(
+  node: Element,
+  checked: boolean,
+  highlighted: boolean,
+  blocked: boolean,
+  diff = 7,
+): void {
+  if (diff & 1) {
+    setChangedAttribute(node, "aria-selected", String(checked))
+    setChangedAttribute(node, "data-state", checked ? "checked" : "unchecked")
+  }
+  if (diff & 2) node.toggleAttribute("data-highlighted", highlighted)
+  if (diff & 4) {
+    node.toggleAttribute("data-disabled", blocked)
+    if (blocked) setChangedAttribute(node, "aria-disabled", "true")
+    else node.removeAttribute("aria-disabled")
+  }
+}
+
+export function indexCollectionItems(items: readonly NaosCollectionItem[]): Map<string, number> {
+  const map = new Map<string, number>()
+  for (let i = 0; i < items.length; i += 1) {
+    const val = items[i]!.value
+    if (!map.has(val)) map.set(val, i)
+  }
+  return map
+}
 
 function virtualConfigKey(virtual: boolean | NaosPrimitiveVirtualOptions | undefined): string {
-  if (!virtual) return "off"
-  if (virtual === true) return `fixed:${DEFAULT_ROW_SIZE}:${DEFAULT_OVERSCAN}`
-  if (virtual.estimate !== undefined) {
-    return `measured:${virtual.estimate}:${virtual.overscan ?? DEFAULT_OVERSCAN}`
-  }
-  return `fixed:${virtual.size ?? DEFAULT_ROW_SIZE}:${virtual.overscan ?? DEFAULT_OVERSCAN}`
+  if (!virtual) return ""
+  const opts = virtual === true ? undefined : virtual
+  return `${opts?.estimate !== undefined ? `m:${opts.estimate}` : `f:${opts?.size ?? DEFAULT_ROW_SIZE}`}:${resolveOverscan(virtual)}`
 }
 
 function createVirtualLayout(
   { fixedLayout, measuredLayout }: NaosVirtualModule,
   virtual: true | NaosPrimitiveVirtualOptions,
 ): NaosVirtualLayout {
-  if (virtual === true) return fixedLayout(DEFAULT_ROW_SIZE)
-  if (virtual.estimate !== undefined) return measuredLayout(virtual.estimate)
-  return fixedLayout(virtual.size ?? DEFAULT_ROW_SIZE)
+  if (virtual !== true && virtual.estimate !== undefined) return measuredLayout(virtual.estimate)
+  return fixedLayout(virtual === true ? DEFAULT_ROW_SIZE : (virtual.size ?? DEFAULT_ROW_SIZE))
 }
 
 function resolveOverscan(virtual: boolean | NaosPrimitiveVirtualOptions | undefined): number {
-  if (!virtual || virtual === true) return DEFAULT_OVERSCAN
-  return virtual.overscan ?? DEFAULT_OVERSCAN
+  return typeof virtual === "object" ? (virtual.overscan ?? DEFAULT_OVERSCAN) : DEFAULT_OVERSCAN
 }
 
 function reportLoadError(error: unknown): void {
@@ -97,17 +128,30 @@ function reportLoadError(error: unknown): void {
   else console.error(error)
 }
 
-function renderDefaultOptionContent(node: HTMLDivElement, item: NaosCollectionItem): void {
-  const label = document.createElement("span")
-  label.setAttribute("part", "option-label")
+export function createPartElement<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  part?: string,
+  role?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag)
+  if (part) node.setAttribute("part", part)
+  if (role) node.setAttribute("role", role)
+  return node
+}
+
+function updateDefaultOptionContent(record: RowRecord, item: NaosCollectionItem): void {
+  let { label, description } = record
+  if (!label) {
+    label = record.label = createPartElement("span", "option-label")
+    record.node.replaceChildren(label)
+  }
   label.textContent = item.label
   if (item.description) {
-    const description = document.createElement("span")
-    description.setAttribute("part", "option-description")
+    description ??= record.description = createPartElement("span", "option-description")
     description.textContent = item.description
-    node.replaceChildren(label, description)
-  } else {
-    node.replaceChildren(label)
+    if (description.parentNode !== record.node) record.node.append(description)
+  } else if (description?.parentNode === record.node) {
+    description.remove()
   }
 }
 
@@ -119,13 +163,10 @@ export function createDataOptionView({
   onNearEnd,
   onVirtualReady,
 }: DataOptionViewConfig) {
-  const container = document.createElement("div")
+  const container = createPartElement("div", "", "presentation")
   container.setAttribute("data-naos-data-list", "")
-  container.setAttribute("role", "presentation")
 
-  const statusNode = document.createElement("div")
-  statusNode.setAttribute("part", "status")
-  statusNode.setAttribute("role", "status")
+  const statusNode = createPartElement("div", "status", "status")
   statusNode.hidden = true
 
   const slot = list.querySelector<HTMLSlotElement>('slot[name="item"]')
@@ -134,7 +175,7 @@ export function createDataOptionView({
   let virtualIndices: Map<string, number> | undefined
   let renderItem: NaosRenderItem | undefined
   let virtual: boolean | NaosPrimitiveVirtualOptions | undefined
-  let currentVirtualKey = "off"
+  let currentVirtualKey = ""
   let loading = false
   let hasMore = false
   let emptyText = ""
@@ -146,6 +187,7 @@ export function createDataOptionView({
   let driverAbort: AbortController | undefined
   let isMeasured = false
   let records = new Map<string, RowRecord>()
+  const recycledRows: RowRecord[] = []
   let order: Node[] | undefined = []
   let spacers: HTMLElement[] = []
   let spacerCount = 0
@@ -153,6 +195,8 @@ export function createDataOptionView({
   let lastNotifiedEndCount = -1
   // A scroll request made while the virtual driver was still loading.
   let pendingScrollIndex: number | undefined
+  let lastHighlighted: string | null = null
+  let lastStateKey: number | undefined
 
   function mountDom(): void {
     if (mounted) return
@@ -162,14 +206,14 @@ export function createDataOptionView({
   }
 
   function unmountDom(): void {
-    pendingScrollIndex = undefined
+    pendingScrollIndex = lastStateKey = undefined
+    lastHighlighted = null
     if (!mounted) return
     mounted = false
     destroyDriver()
     records.clear()
+    recycledRows.length = 0
     order = []
-    spacers = []
-    spacerCount = 0
     container.replaceChildren()
     container.remove()
     statusNode.remove()
@@ -180,18 +224,17 @@ export function createDataOptionView({
 
   function destroyDriver(): void {
     driverAbort?.abort()
-    driverAbort = undefined
     driver?.destroy()
-    driver = undefined
+    driverAbort = driver = undefined
     isMeasured = false
-    currentVirtualKey = "off"
+    currentVirtualKey = ""
     spacers = []
     spacerCount = 0
   }
 
   /** `false` while the virtual driver this list asks for is still loading. */
   function ensureDriver(): boolean {
-    list.toggleAttribute("data-virtual", Boolean(virtual))
+    list.toggleAttribute("data-virtual", !!virtual)
     const nextKey = virtualConfigKey(virtual)
     if (nextKey === currentVirtualKey) return true
     destroyDriver()
@@ -208,7 +251,7 @@ export function createDataOptionView({
     currentVirtualKey = nextKey
 
     const layout = createVirtualLayout(loaded, virtual)
-    isMeasured = Boolean(layout.measured)
+    isMeasured = !!layout.measured
     driverAbort = new AbortController()
     driver = loaded.containerDriver(container, {
       layout,
@@ -220,67 +263,57 @@ export function createDataOptionView({
     return true
   }
 
-  function applyRowState(record: RowRecord, item: NaosCollectionItem): void {
-    const state = getState(item)
-    const { node } = record
-    node.setAttribute("aria-selected", String(state.checked))
-    node.setAttribute("data-state", state.checked ? "checked" : "unchecked")
-    node.toggleAttribute("data-highlighted", state.highlighted)
-    node.toggleAttribute("data-disabled", state.blocked)
-    if (state.blocked) node.setAttribute("aria-disabled", "true")
-    else node.removeAttribute("aria-disabled")
+  function applyRowState(record: RowRecord, item: NaosCollectionItem): boolean {
+    const { checked, highlighted, blocked } = getState(item)
+    const next = (checked ? 1 : 0) | (highlighted ? 2 : 0) | (blocked ? 4 : 0)
+    const diff = record.state < 0 ? 7 : record.state ^ next
+    if (diff) {
+      syncOptionAttrs(record.node, checked, highlighted, blocked, diff)
+      record.state = next
+    }
+    return highlighted
   }
 
   function buildOrUpdateRow(
     item: NaosCollectionItem,
     index: number,
     totalCount: number,
-    isVirtual: boolean,
   ): RowRecord {
     let record = records.get(item.value)
     if (!record) {
-      const node = document.createElement("div")
-      node.setAttribute("part", "option")
-      node.setAttribute("role", "option")
-      node.setAttribute("data-value", item.value)
-      record = {
-        node,
-        renderedItem: undefined,
-        renderedFn: undefined,
-        setSize: -1,
-        posInSet: -1,
-        optionId: "",
+      record = (!renderItem && recycledRows.pop()) || {
+        node: createPartElement("div", "option", "option"),
+        size: -1,
+        pos: -1,
+        id: "",
+        state: -1,
       }
+      record.node.setAttribute("data-value", item.value)
     }
 
     const optionId = getOptionId(item.value)
-    if (record.optionId !== optionId) {
-      record.optionId = optionId
-      record.node.id = optionId
-    }
+    if (record.id !== optionId) record.node.id = record.id = optionId
 
-    if (record.renderedItem !== item || record.renderedFn !== renderItem) {
+    if (record.item !== item || record.fn !== renderItem) {
       if (renderItem) {
+        record.label = record.description = undefined
         record.node.replaceChildren(renderItem(item))
       } else {
-        renderDefaultOptionContent(record.node, item)
+        updateDefaultOptionContent(record, item)
       }
-      record.renderedItem = item
-      record.renderedFn = renderItem
+      record.item = item
+      record.fn = renderItem
     }
 
-    if (isVirtual) {
-      if (record.setSize !== totalCount) {
-        record.setSize = totalCount
-        record.node.setAttribute("aria-setsize", String(totalCount))
+    if (driver) {
+      if (record.size !== totalCount) {
+        record.node.setAttribute("aria-setsize", String((record.size = totalCount)))
       }
-      if (record.posInSet !== index) {
-        record.posInSet = index
-        record.node.setAttribute("aria-posinset", String(index + 1))
+      if (record.pos !== index) {
+        record.node.setAttribute("aria-posinset", String((record.pos = index) + 1))
       }
-    } else if (record.setSize !== -1) {
-      record.setSize = -1
-      record.posInSet = -1
+    } else if (record.size !== -1) {
+      record.size = record.pos = -1
       record.node.removeAttribute("aria-setsize")
       record.node.removeAttribute("aria-posinset")
     }
@@ -290,18 +323,26 @@ export function createDataOptionView({
   }
 
   function syncStatus(): void {
-    if (loading) {
-      list.setAttribute("aria-busy", "true")
-      statusNode.textContent = loadingText ?? "Loading…"
-      statusNode.hidden = false
-    } else if (items.length === 0 && emptyText) {
-      list.removeAttribute("aria-busy")
-      statusNode.textContent = emptyText
-      statusNode.hidden = false
-    } else {
-      list.removeAttribute("aria-busy")
-      statusNode.textContent = ""
-      statusNode.hidden = true
+    const text = loading ? (loadingText ?? "Loading…") : items.length === 0 ? emptyText : ""
+    if (loading) list.setAttribute("aria-busy", "true")
+    else list.removeAttribute("aria-busy")
+    statusNode.textContent = text
+    statusNode.hidden = !loading && !text
+  }
+
+  function maybeNotifyNearEnd(totalCount: number): void {
+    if (
+      driver &&
+      hasMore &&
+      !loading &&
+      totalCount > 0 &&
+      driver.end >= totalCount - resolveOverscan(virtual) &&
+      lastNotifiedEndCount !== totalCount
+    ) {
+      lastNotifiedEndCount = totalCount
+      queueMicrotask(() => {
+        if (!destroyed && hasMore && !loading) onNearEnd(totalCount)
+      })
     }
   }
 
@@ -314,11 +355,22 @@ export function createDataOptionView({
     if (!ensureDriver()) return
 
     const totalCount = items.length
+    const prevRecords = records
     const nextRecords = new Map<string, RowRecord>()
     const nodes: Node[] = []
     let retained = 0
     let retainedSpacers = 0
     let nextSpacerCount = 0
+
+    const addRow = (i: number) => {
+      const item = items[i]
+      if (!item) return
+      if (prevRecords.has(item.value)) retained += 1
+      const record = buildOrUpdateRow(item, i, totalCount)
+      if (isMeasured) driver!.observeRow(record.node, i)
+      nextRecords.set(item.value, record)
+      nodes.push(record.node)
+    }
 
     if (driver) {
       driver.setLength(totalCount)
@@ -343,48 +395,12 @@ export function createDataOptionView({
           nodes.push(spacer)
           continue
         }
-        for (let i = segment.start; i < segment.end; i += 1) {
-          const item = items[i]
-          if (!item) continue
-          const existed = records.has(item.value)
-          const record = buildOrUpdateRow(item, i, totalCount, true)
-          if (existed) retained += 1
-          if (isMeasured) driver.observeRow(record.node, i)
-          nextRecords.set(item.value, record)
-          nodes.push(record.node)
-        }
+        for (let i = segment.start; i < segment.end; i += 1) addRow(i)
       }
       spacerCount = nextSpacerCount
-      if (isMeasured) {
-        for (const [key, stale] of records) {
-          if (nextRecords.get(key) !== stale) {
-            driver.unobserveRow(stale.node)
-          }
-        }
-      }
-
-      if (
-        hasMore &&
-        !loading &&
-        totalCount > 0 &&
-        driver.end >= totalCount - resolveOverscan(virtual) &&
-        lastNotifiedEndCount !== totalCount
-      ) {
-        lastNotifiedEndCount = totalCount
-        queueMicrotask(() => {
-          if (!destroyed && hasMore && !loading) onNearEnd(totalCount)
-        })
-      }
+      maybeNotifyNearEnd(totalCount)
     } else {
-      for (let i = 0; i < totalCount; i += 1) {
-        const item = items[i]
-        if (!item) continue
-        const existed = records.has(item.value)
-        const record = buildOrUpdateRow(item, i, totalCount, false)
-        if (existed) retained += 1
-        nextRecords.set(item.value, record)
-        nodes.push(record.node)
-      }
+      for (let i = 0; i < totalCount; i += 1) addRow(i)
     }
 
     records = nextRecords
@@ -395,6 +411,19 @@ export function createDataOptionView({
       reconcileKeyedNodes(container, nodes)
       order = undefined
     }
+
+    // Reclaim leaving default rows only after reconciliation detaches them,
+    // so retained/pinned rows keep their DOM identity and focus.
+    for (const [key, stale] of prevRecords) {
+      if (nextRecords.get(key) !== stale) {
+        if (isMeasured) driver?.unobserveRow(stale.node)
+        if (!renderItem && stale.label && recycledRows.length < MAX_RECYCLED_ROWS) {
+          recycledRows.push(stale)
+        }
+      }
+    }
+
+    lastHighlighted = getHighlightedValue()
 
     // A scroll requested while the driver loaded needs its length and
     // spacers in place first, so it runs after this first render.
@@ -409,19 +438,25 @@ export function createDataOptionView({
   function scheduleRender(): void {
     if (flushScheduled || destroyed || !mounted) return
     flushScheduled = true
-    queueMicrotask(renderNow)
+    queueMicrotask(() => {
+      if (flushScheduled) renderNow()
+    })
   }
 
   return {
-    update(next: {
-      items: readonly NaosCollectionItem[] | undefined
-      virtual?: boolean | NaosPrimitiveVirtualOptions
-      loading?: boolean
-      hasMore?: boolean
-      renderItem?: NaosRenderItem
-      emptyText?: string
-      loadingText?: string
-    }): void {
+    update(
+      next: {
+        items: readonly NaosCollectionItem[] | undefined
+        virtual?: boolean | NaosPrimitiveVirtualOptions
+        indices?: Map<string, number>
+        loading?: boolean
+        hasMore?: boolean
+        renderItem?: NaosRenderItem
+        emptyText?: string
+        loadingText?: string
+      },
+      measure = false,
+    ): void {
       if (destroyed) return
       if (next.items === undefined) {
         items = []
@@ -430,56 +465,79 @@ export function createDataOptionView({
         unmountDom()
         return
       }
+      const itemsChanged = next.items !== items
+      const virtualChanged = virtualConfigKey(next.virtual) !== currentVirtualKey
+      let shouldRender =
+        !mounted ||
+        itemsChanged ||
+        next.renderItem !== renderItem ||
+        virtualChanged ||
+        !!(next.virtual && !driver)
       if (next.items.length !== items.length) {
         lastNotifiedEndCount = -1
       }
-      if (!next.virtual) {
-        virtualIndices = undefined
-      } else if (!virtualIndices || items !== next.items) {
-        // First match wins, like the highlight lookup in options.ts.
-        virtualIndices = new Map()
-        for (const [index, item] of next.items.entries()) {
-          if (!virtualIndices.has(item.value)) virtualIndices.set(item.value, index)
-        }
-      }
+      virtualIndices = !next.virtual
+        ? undefined
+        : (next.indices ??
+          (!virtualIndices || itemsChanged ? indexCollectionItems(next.items) : virtualIndices))
+      if (next.renderItem && next.renderItem !== renderItem) recycledRows.length = 0
       items = next.items
       virtual = next.virtual
-      loading = Boolean(next.loading)
-      hasMore = Boolean(next.hasMore)
+      loading = !!next.loading
+      hasMore = !!next.hasMore
       renderItem = next.renderItem
       emptyText = next.emptyText ?? ""
       loadingText = next.loadingText
       mountDom()
-      renderNow()
-    },
-    measure(): void {
-      if (!mounted || destroyed) return
-      driver?.measure()
-      renderNow()
-    },
-    syncStates(): HTMLDivElement | undefined {
-      if (!mounted) return undefined
-      let active: HTMLDivElement | undefined
-      for (const record of records.values()) {
-        if (!record.renderedItem) continue
-        const state = getState(record.renderedItem)
-        applyRowState(record, record.renderedItem)
-        if (state.highlighted) active = record.node
+      if (measure && driver && !virtualChanged) {
+        const { start, end } = driver
+        driver.measure()
+        if (driver.start !== start || driver.end !== end) shouldRender = true
       }
-      return active
+      if (shouldRender) renderNow()
+      else {
+        syncStatus()
+        maybeNotifyNearEnd(items.length)
+      }
     },
-    scrollToIndex(index: number): void {
-      if (!mounted || index < 0 || index >= items.length) return
+    syncStates(stateKey?: number): HTMLDivElement | undefined {
+      if (!mounted) return undefined
+      const nextHighlighted = getHighlightedValue()
+      if (stateKey === undefined || stateKey !== lastStateKey) {
+        let active: HTMLDivElement | undefined
+        for (const record of records.values()) {
+          if (record.item && applyRowState(record, record.item)) active = record.node
+        }
+        lastHighlighted = nextHighlighted
+        lastStateKey = stateKey
+        return active
+      }
+      if (lastHighlighted !== nextHighlighted) {
+        const prev = lastHighlighted !== null ? records.get(lastHighlighted) : undefined
+        if (prev?.item) applyRowState(prev, prev.item)
+        lastHighlighted = nextHighlighted
+      }
+      const next = nextHighlighted !== null ? records.get(nextHighlighted) : undefined
+      return next?.item && applyRowState(next, next.item) ? next.node : undefined
+    },
+    scrollToIndex(index: number): boolean {
+      if (!mounted || index < 0 || index >= items.length) return false
+      const item = items[index]
       if (driver) {
+        const wasMounted = item !== undefined && records.has(item.value)
+        const { start, end } = driver
         driver.scrollToIndex(index, { align: "nearest" })
-        renderNow()
+        if (!wasMounted) {
+          renderNow()
+          return true
+        }
+        if (driver.start !== start || driver.end !== end) scheduleRender()
       } else if (virtual) {
         pendingScrollIndex = index
       } else {
-        const item = items[index]
-        const node = item ? records.get(item.value)?.node : undefined
-        node?.scrollIntoView?.({ block: "nearest" })
+        records.get(item?.value ?? "")?.node.scrollIntoView?.({ block: "nearest" })
       }
+      return false
     },
     optionValueFromEvent(event: Event): string | undefined {
       if (!mounted) return undefined

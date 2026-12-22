@@ -171,4 +171,127 @@ describe("naos-combobox data-backed virtualized collection", () => {
 
     component.unmount()
   })
+
+  it("opens naos-select with O(1) selected highlight, typeahead skips disabled items, and selectedLabel updates skip re-indexing (#541)", async () => {
+    let valueReads = 0
+    const items: NaosCollectionItem[] = Array.from({ length: 400 }, (_, idx) => ({
+      get value() {
+        valueReads += 1
+        return `opt-${idx}`
+      },
+      label: idx === 1 ? "Banana" : idx === 2 ? "Berry" : `Option ${idx + 1}`,
+      disabled: idx === 1,
+    }))
+
+    const component = await mount("naos-select", {
+      props: {
+        value: "opt-2",
+        items,
+        virtual: { size: 36, overscan: 3 },
+      },
+    })
+    await Promise.resolve()
+    const readsAfterMount = valueReads
+
+    // Updating selectedLabel alone must not rebuild item indices.
+    await component.setProps({ selectedLabel: "Fallback" })
+    expect(valueReads).toBe(readsAfterMount)
+
+    const trigger = component.queryPart<HTMLButtonElement>("trigger")!
+    const list = component.queryPart<HTMLElement>("list")!
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 252 })
+
+    // Opening highlights selected opt-2 in O(1) without scanning all items.
+    trigger.click()
+    await Promise.resolve()
+    const opt2 = list.querySelector<HTMLElement>('[data-value="opt-2"]')!
+    expect(opt2.hasAttribute("data-highlighted")).toBe(true)
+    expect(trigger.getAttribute("aria-activedescendant")).toBe(opt2.id)
+
+    // Closed typeahead "b" skips disabled "Banana" (opt-1) and selects "Berry" (opt-2).
+    trigger.click()
+    await component.setProps({ value: "opt-0" })
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }))
+    await Promise.resolve()
+    expect(component.queryPart<HTMLElement>("value")?.textContent).toBe("Berry")
+
+    component.unmount()
+  })
+
+  it("mutates only the 2 affected light-DOM options on highlight moves (#541)", async () => {
+    const select = document.createElement("naos-select")
+    select.innerHTML = Array.from(
+      { length: 40 },
+      (_, idx) => `<naos-select-item value="v${idx}" label="Item ${idx}"></naos-select-item>`,
+    ).join("")
+    const component = await mount(select)
+    const trigger = component.queryPart<HTMLButtonElement>("trigger")!
+    trigger.click()
+    await Promise.resolve()
+
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    await Promise.resolve()
+    const first = select.querySelector<HTMLElement>('naos-select-item[value="v0"]')!
+    const second = select.querySelector<HTMLElement>('naos-select-item[value="v1"]')!
+    expect(first.hasAttribute("data-highlighted")).toBe(true)
+
+    const mutations: MutationRecord[] = []
+    const observer = new MutationObserver((records) => mutations.push(...records))
+    observer.observe(select, { attributes: true, subtree: true })
+
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    await Promise.resolve()
+    mutations.push(...observer.takeRecords())
+    observer.disconnect()
+
+    expect(second.hasAttribute("data-highlighted")).toBe(true)
+    expect(new Set(mutations.map((r) => r.target))).toEqual(new Set([first, second]))
+
+    component.unmount()
+  })
+
+  it("combobox filtering skips disabled prefix matches, shows empty status, and resets filter on close (#541)", async () => {
+    const items: NaosCollectionItem[] = [
+      { value: "x", label: "Extra Alpha" },
+      { value: "a1", label: "Alpha Disabled", disabled: true },
+      { value: "a2", label: "Alpha Active" },
+      { value: "b", label: "Beta" },
+    ]
+    const component = await mount("naos-combobox", {
+      props: {
+        items,
+        virtual: { size: 36, overscan: 2 },
+      },
+    })
+    const input = component.queryPart<HTMLInputElement>("input")!
+    const list = component.queryPart<HTMLElement>("list")!
+    Object.defineProperty(list, "clientHeight", { configurable: true, value: 180 })
+
+    // "alpha" matches Extra Alpha (contains), Alpha Disabled (disabled), and Alpha Active (prefix).
+    // Prefix match on enabled "Alpha Active" wins over "Extra Alpha" and skips disabled "Alpha Disabled".
+    input.value = "alpha"
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    await Promise.resolve()
+
+    const active = list.querySelector<HTMLElement>('[data-value="a2"]')!
+    expect(active.hasAttribute("data-highlighted")).toBe(true)
+    expect(input.getAttribute("aria-activedescendant")).toBe(active.id)
+
+    // Non-matching query shows empty status and clears aria-activedescendant.
+    input.value = "zzzzz"
+    input.dispatchEvent(new Event("input", { bubbles: true }))
+    await Promise.resolve()
+    expect(list.querySelectorAll('[role="option"]').length).toBe(0)
+    expect(list.querySelector<HTMLElement>('[part="status"]')?.hidden).toBe(false)
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false)
+
+    // Closing and reopening clears the filter and restores all 4 items.
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }))
+    await Promise.resolve()
+    input.click()
+    await Promise.resolve()
+    expect(list.querySelectorAll('[role="option"]').length).toBe(4)
+
+    component.unmount()
+  })
 })

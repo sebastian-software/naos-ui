@@ -155,4 +155,133 @@ describe("naos-listbox data-backed virtualized collection", () => {
 
     component.unmount()
   })
+
+  it("mutates only the 2 affected option rows on keyboard and pointer highlight moves (#541)", async () => {
+    const component = await mount("naos-listbox", {
+      props: {
+        items: makeItems(200),
+        virtual: { size: 36, overscan: 4 },
+      },
+    })
+    const content = component.queryPart<HTMLElement>("content")!
+    Object.defineProperty(content, "clientHeight", { configurable: true, value: 360 })
+    await component.setProps({ virtual: { size: 36, overscan: 5 } })
+
+    // Highlight item-0 first.
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    await Promise.resolve()
+    const row0 = content.querySelector<HTMLElement>('[data-value="item-0"]')!
+    const row2 = content.querySelector<HTMLElement>('[data-value="item-2"]')!
+    const row3 = content.querySelector<HTMLElement>('[data-value="item-3"]')!
+    expect(row0.hasAttribute("data-highlighted")).toBe(true)
+
+    const mutations: MutationRecord[] = []
+    const observer = new MutationObserver((records) => mutations.push(...records))
+    observer.observe(content, { attributes: true, childList: true, subtree: true })
+
+    // ArrowDown skips disabled item-1 and moves highlight to item-2 (already visible).
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }))
+    await Promise.resolve()
+    mutations.push(...observer.takeRecords())
+
+    const optionMutations = mutations.filter(
+      (record) =>
+        record.target instanceof HTMLElement && record.target.getAttribute("role") === "option",
+    )
+    expect(new Set(optionMutations.map((r) => r.target))).toEqual(new Set([row0, row2]))
+    expect(mutations.filter((r) => r.type === "childList")).toHaveLength(0)
+    expect(content.getAttribute("aria-activedescendant")).toBe(row2.id)
+
+    // Pointer hover to item-3 mutates only row2 and row3 and never scrolls.
+    mutations.length = 0
+    row3.dispatchEvent(new Event("pointermove", { bubbles: true, composed: true }))
+    await Promise.resolve()
+    mutations.push(...observer.takeRecords())
+    observer.disconnect()
+
+    const hoverOptionMutations = mutations.filter(
+      (record) =>
+        record.target instanceof HTMLElement && record.target.getAttribute("role") === "option",
+    )
+    expect(new Set(hoverOptionMutations.map((r) => r.target))).toEqual(new Set([row2, row3]))
+    expect(row3.hasAttribute("data-highlighted")).toBe(true)
+    expect(content.getAttribute("aria-activedescendant")).toBe(row3.id)
+
+    component.unmount()
+  })
+
+  it("does not rebuild item index maps when only loading, hasMore, or i18n props change (#541)", async () => {
+    let valueReads = 0
+    const items: NaosCollectionItem[] = Array.from({ length: 300 }, (_, idx) => ({
+      get value() {
+        valueReads += 1
+        return `item-${idx}`
+      },
+      label: `Option ${idx + 1}`,
+    }))
+
+    const component = await mount("naos-listbox", {
+      props: {
+        items,
+        virtual: { size: 36, overscan: 2 },
+        hasMore: true,
+        loading: false,
+      },
+    })
+    await Promise.resolve()
+    const readsAfterMount = valueReads
+    expect(readsAfterMount).toBeGreaterThan(0)
+
+    await component.setProps({ loading: true })
+    await component.setProps({ i18n: { loading: "Lade…" } })
+    await component.setProps({ hasMore: false, loading: false })
+
+    // Updating metadata props with the same items reference must not scan all N items.
+    expect(valueReads).toBe(readsAfterMount)
+
+    component.unmount()
+  })
+
+  it("supports multi-select toggle and typeahead navigation on data-backed naos-listbox (#541)", async () => {
+    const items: NaosCollectionItem[] = [
+      { value: "alpha", label: "Alpha" },
+      { value: "bravo", label: "Bravo", disabled: true },
+      { value: "beta", label: "Beta" },
+      { value: "gamma", label: "Gamma" },
+    ]
+    const component = await mount("naos-listbox", {
+      attrs: { multiple: "" },
+      props: { items, value: "alpha gamma" },
+    })
+    const changes = component.capture<{ value: string[] }>("naos-change")
+    const content = component.queryPart<HTMLElement>("content")!
+
+    expect(content.getAttribute("aria-multiselectable")).toBe("true")
+    expect(content.querySelector('[data-value="alpha"]')?.getAttribute("aria-selected")).toBe(
+      "true",
+    )
+    expect(content.querySelector('[data-value="beta"]')?.getAttribute("aria-selected")).toBe(
+      "false",
+    )
+    expect(content.querySelector('[data-value="gamma"]')?.getAttribute("aria-selected")).toBe(
+      "true",
+    )
+
+    // Typeahead "b" skips disabled "Bravo" and highlights "Beta".
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "b", bubbles: true }))
+    const beta = content.querySelector<HTMLElement>('[data-value="beta"]')!
+    expect(beta.hasAttribute("data-highlighted")).toBe(true)
+    expect(content.getAttribute("aria-activedescendant")).toBe(beta.id)
+
+    // Enter adds "beta" to selection; second Enter removes it.
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    expect(changes.last?.detail.value).toEqual(["alpha", "gamma", "beta"])
+    expect(beta.getAttribute("aria-selected")).toBe("true")
+
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))
+    expect(changes.last?.detail.value).toEqual(["alpha", "gamma"])
+    expect(beta.getAttribute("aria-selected")).toBe("false")
+
+    component.unmount()
+  })
 })
