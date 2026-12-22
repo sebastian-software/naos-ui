@@ -506,6 +506,17 @@ function checkExportTypes(exports, packagePath, errors) {
   }
 
   for (const [exportName, exportValue] of Object.entries(exports)) {
+    if (exportName.endsWith(".json")) {
+      check(
+        typeof exportValue === "string" &&
+          exportValue.startsWith("./dist/") &&
+          exportValue.endsWith(".json"),
+        `${packagePath} export ${exportName} must point at a dist .json file`,
+        errors,
+      )
+      continue
+    }
+
     if (!exportValue || typeof exportValue !== "object" || Array.isArray(exportValue)) {
       errors.push(`${packagePath} export ${exportName} must be an object`)
       continue

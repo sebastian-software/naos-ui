@@ -322,6 +322,32 @@ describe("@naos-ui/primitives build output", () => {
         const label: string = queried.label
         void label
       }
+
+      const select = document.createElement("naos-select")
+      select.items = [{ value: "a", label: "Alpha" }]
+      select.items = undefined
+      select.renderItem = (item) => item.label
+      select.virtual = true
+      select.virtual = { size: 40, overscan: 6 }
+      // @ts-expect-error - items must be NaosCollectionItem[]
+      select.items = ["not-an-item"]
+      // @ts-expect-error - virtual must be boolean or virtual options
+      select.virtual = "always"
+
+      const combobox = document.createElement("naos-combobox")
+      combobox.items = [{ value: "b", label: "Beta", keywords: ["second"] }]
+      combobox.filter = (item, query) => item.label.includes(query)
+      combobox.renderItem = (item) => document.createTextNode(item.value)
+      combobox.virtual = { estimate: 36 }
+      // @ts-expect-error - filter must be a valid NaosCollectionFilter
+      combobox.filter = 42
+
+      const listbox = document.createElement("naos-listbox")
+      listbox.items = [{ value: "c", label: "Gamma", disabled: true }]
+      listbox.renderItem = (item) => item.label
+      listbox.virtual = false
+      // @ts-expect-error - renderItem must return Node | string
+      listbox.renderItem = () => 123
     `
 
     // index.d.mts only re-exports "./*.mjs" specifiers, which do not resolve
@@ -351,5 +377,111 @@ describe("@naos-ui/primitives build output", () => {
     )
 
     expect(messages).toEqual([])
+  })
+
+  it("emits concrete prop types instead of unknown for select, combobox, listbox, and all primitives (#349)", () => {
+    const declarationFiles = readdirSync(distRoot).filter(
+      (file) => file.endsWith(".d.mts") && file !== "index.d.mts",
+    )
+    expect(declarationFiles.length).toBeGreaterThanOrEqual(44)
+    for (const file of declarationFiles) {
+      const content = readFileSync(join(distRoot, file), "utf8")
+      expect(content, file).not.toMatch(/:\s*unknown;/)
+    }
+
+    for (const name of ["select", "combobox", "listbox"]) {
+      const content = readFileSync(join(distRoot, `${name}.d.mts`), "utf8")
+      expect(content, name).toContain("items: readonly NaosCollectionItem[] | undefined;")
+      expect(content, name).toContain("renderItem: NaosRenderItem | undefined;")
+      expect(content, name).toContain("virtual: boolean | NaosPrimitiveVirtualOptions;")
+    }
+  })
+
+  it("ships a valid Custom Elements Manifest and exports both manifests in package.json (#349)", () => {
+    const pkg = JSON.parse(
+      readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"),
+    ) as {
+      customElements?: string
+      exports: Record<string, unknown>
+      files: string[]
+    }
+    expect(pkg.customElements).toBe("./dist/custom-elements.json")
+    expect(pkg.exports["./custom-elements.json"]).toBe("./dist/custom-elements.json")
+    expect(pkg.exports["./naos-manifest.json"]).toBe("./dist/naos-manifest.json")
+    expect(pkg.files).toContain("dist/")
+
+    const resolvedCem = import.meta.resolve("@naos-ui/primitives/custom-elements.json")
+    const resolvedNaosManifest = import.meta.resolve("@naos-ui/primitives/naos-manifest.json")
+    expect(resolvedCem).toContain("custom-elements.json")
+    expect(resolvedNaosManifest).toContain("naos-manifest.json")
+
+    const cem = JSON.parse(readFileSync(new URL(resolvedCem), "utf8")) as {
+      schemaVersion: string
+      modules: Array<{
+        kind: string
+        path: string
+        declarations: Array<{
+          kind: string
+          name: string
+          tagName: string
+          customElement: boolean
+          members?: Array<{ name: string; type?: { text: string } }>
+          attributes?: Array<{ name: string; fieldName: string }>
+          events?: Array<{ name: string; type?: { text: string } }>
+          slots?: Array<{ name: string }>
+          cssParts?: Array<{ name: string }>
+          cssProperties?: Array<{ name: string }>
+        }>
+        exports: Array<{ kind: string; name: string }>
+      }>
+    }
+    const naosManifest = JSON.parse(readFileSync(new URL(resolvedNaosManifest), "utf8")) as {
+      schemaVersion: number
+      components: Array<{ tagName: string }>
+    }
+
+    expect(cem.schemaVersion).toBe("1.0.0")
+    expect(cem.modules).toHaveLength(naosManifest.components.length)
+
+    const selectModule = cem.modules.find((mod) => mod.path === "dist/select.mjs")
+    expect(selectModule).toBeDefined()
+    const selectDecl = selectModule?.declarations[0]
+    expect(selectDecl).toMatchObject({
+      kind: "class",
+      name: "NaosSelectElement",
+      tagName: "naos-select",
+      customElement: true,
+    })
+    expect(selectDecl?.members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "items",
+          type: { text: "readonly NaosCollectionItem[] | undefined" },
+        }),
+        expect.objectContaining({
+          name: "renderItem",
+          type: { text: "NaosRenderItem | undefined" },
+        }),
+        expect.objectContaining({
+          name: "virtual",
+          type: { text: "boolean | NaosPrimitiveVirtualOptions" },
+        }),
+      ]),
+    )
+    expect(selectDecl?.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "naos-change" }),
+        expect.objectContaining({ name: "naos-open-change" }),
+      ]),
+    )
+    expect(selectDecl?.slots).toEqual(expect.arrayContaining([{ name: "item" }]))
+    expect(selectDecl?.cssParts).toEqual(
+      expect.arrayContaining([{ name: "trigger" }, { name: "list" }]),
+    )
+    expect(selectModule?.exports).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "custom-element-definition", name: "naos-select" }),
+      ]),
+    )
   })
 })

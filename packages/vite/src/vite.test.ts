@@ -1,7 +1,5 @@
 import { NaosCompilerError, setNativeBindingsForTesting } from "@naos-ui/compiler"
 import { readFileSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
@@ -257,26 +255,30 @@ describe("naos", () => {
     expect(frame).toContain("^^^^^^^^^^")
   })
 
-  it("emits a DSD manifest by default", async () => {
+  it("emits a DSD manifest by default without running a full DSD render", async () => {
     const emitted: unknown[] = []
+    let prerenderCalls = 0
     setNativeBindingsForTesting({
       getNativeInfo: () => ({ coreVersion: "test" }),
-      renderDeclarativeShadowDom: () => ({
-        ...nativeMetadata,
-        className: "CounterElement",
-        exportName: "Counter",
-        html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
-        shadow: true,
-        tagName: "naos-ui-vite-counter",
-        templateHtml: '<template shadowrootmode="open"></template>',
-        usesDeclarativeShadowDom: true,
-      }),
+      renderDeclarativeShadowDom: () => {
+        prerenderCalls += 1
+        return {
+          ...nativeMetadata,
+          className: "CounterElement",
+          exportName: "Counter",
+          html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
+          shadow: true,
+          tagName: "naos-ui-vite-counter",
+          templateHtml: '<template shadowrootmode="open"></template>',
+          usesDeclarativeShadowDom: true,
+        }
+      },
       transformComponent: () => ({
         ...nativeMetadata,
         code: "compiled",
         formAssociated: false,
         hasChanged: true,
-        styleImports: [],
+        styleImports: [{ localName: "css", source: "./counter.css?inline" }],
         props: [],
         events: [],
       }),
@@ -302,6 +304,7 @@ describe("naos", () => {
       false,
     )
 
+    expect(prerenderCalls).toBe(0)
     expect(emitted).toEqual([
       {
         fileName: "naos-manifest.json",
@@ -367,110 +370,32 @@ describe("naos", () => {
     )
   })
 
-  it("passes resolved inline CSS imports to DSD prerendering", async () => {
-    const root = await mkdtemp(join(tmpdir(), "naos-vite-"))
-    try {
-      const filename = join(root, "counter.wc.tsx")
-      await writeFile(join(root, "package.json"), '{"name":"@example/counter","version":"1.0.0"}\n')
-      await writeFile(join(root, "counter.css"), ":host { display: block; }\n")
-      let inlineStylesJson: string | undefined
+  it("records usesDeclarativeShadowDom as false for light-DOM components", async () => {
+    const calls = stubNativeBindings([], { shadow: false })
+    const plugin = naos()
+    const transform = plugin.transform
+    if (typeof transform !== "function") throw new Error("Expected transform hook")
 
-      setNativeBindingsForTesting({
-        getNativeInfo: () => ({ coreVersion: "test" }),
-        renderDeclarativeShadowDom: (request) => {
-          inlineStylesJson = request.inlineStylesJson
-          return {
-            ...nativeMetadata,
-            className: "CounterElement",
-            exportName: "Counter",
-            html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
-            shadow: true,
-            tagName: "naos-ui-vite-counter",
-            templateHtml: '<template shadowrootmode="open"></template>',
-            usesDeclarativeShadowDom: true,
-          }
-        },
-        transformComponent: () => ({
-          ...nativeMetadata,
-          code: "compiled",
-          formAssociated: false,
-          hasChanged: true,
-          styleImports: [{ localName: "css", source: "./counter.css?inline" }],
-          props: [],
-          events: [],
-        }),
-      })
+    await transform.call(mockPluginContext(), "source", fixtureFilename)
 
-      const plugin = naos()
-      const transform = plugin.transform
-      if (typeof transform !== "function") {
-        throw new Error("Expected transform hook")
-      }
-
-      await transform.call(
-        mockPluginContext(),
-        'import css from "./counter.css?inline";\nexport const options = { styles: [css] }',
-        filename,
-      )
-
-      expect(inlineStylesJson).toBe('{"css":":host { display: block; }\\n"}')
-    } finally {
-      await rm(root, { force: true, recursive: true })
-    }
+    expect(calls.transform).toBe(1)
+    expect(calls.prerender).toBe(0)
+    const manifest = await emitManifest(plugin)
+    expect(manifest).toContain('"shadow": false')
+    expect(manifest).toContain('"usesDeclarativeShadowDom": false')
   })
 
-  it("registers resolved inline CSS files as watch dependencies", async () => {
-    const root = await mkdtemp(join(tmpdir(), "naos-vite-"))
-    try {
-      const filename = join(root, "counter.wc.tsx")
-      await writeFile(join(root, "package.json"), '{"name":"@example/counter","version":"1.0.0"}\n')
-      await writeFile(join(root, "counter.css"), ":host { display: block; }\n")
+  it("respects prerender include/exclude filters without running DSD rendering", async () => {
+    const calls = stubNativeBindings([{ localName: "css", source: "./counter.css?inline" }])
+    const plugin = naos({ prerender: { exclude: /counter\.wc\.tsx$/ } })
+    const transform = plugin.transform
+    if (typeof transform !== "function") throw new Error("Expected transform hook")
 
-      setNativeBindingsForTesting({
-        getNativeInfo: () => ({ coreVersion: "test" }),
-        renderDeclarativeShadowDom: () => ({
-          ...nativeMetadata,
-          html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
-          templateHtml: '<template shadowrootmode="open"></template>',
-          usesDeclarativeShadowDom: true,
-        }),
-        transformComponent: () => ({
-          ...nativeMetadata,
-          code: "compiled",
-          formAssociated: false,
-          hasChanged: true,
-          styleImports: [{ localName: "css", source: "./counter.css?inline" }],
-          props: [],
-          events: [],
-        }),
-      })
+    await transform.call(mockPluginContext(), "source", fixtureFilename)
 
-      const plugin = naos()
-      const transform = plugin.transform
-      if (typeof transform !== "function") {
-        throw new Error("Expected transform hook")
-      }
-
-      const addWatchFile = vi.fn()
-      await transform.call(
-        {
-          addWatchFile,
-          error(error: string): never {
-            throw new Error(error)
-          },
-          resolve: resolveRelative,
-          warn(warning: string) {
-            throw new Error(`unexpected warning: ${warning}`)
-          },
-        } as never,
-        'import css from "./counter.css?inline";\nexport const options = { styles: [css] }',
-        filename,
-      )
-
-      expect(addWatchFile).toHaveBeenCalledWith(join(root, "counter.css"))
-    } finally {
-      await rm(root, { force: true, recursive: true })
-    }
+    expect(calls.transform).toBe(1)
+    expect(calls.prerender).toBe(0)
+    expect(await emitManifest(plugin)).toContain('"usesDeclarativeShadowDom": false')
   })
 
   it.each(["raw", "url", "inline", "worker", "sharedworker", "import&raw", "url&v=1"])(
@@ -510,76 +435,6 @@ describe("naos", () => {
       expect(calls.transform).toBe(1)
     },
   )
-
-  it("resolves inline CSS imports through Vite's resolver", async () => {
-    const root = await mkdtemp(join(tmpdir(), "naos-vite-"))
-    try {
-      const cssPath = join(root, "styles", "card.css")
-      await writeFile(join(root, "package.json"), '{"name":"@example/card","version":"1.0.0"}\n')
-      await mkdir(dirname(cssPath))
-      await writeFile(cssPath, ":host { color: red; }\n")
-      stubNativeBindings([{ localName: "css", source: "@/styles/card.css?inline" }])
-      const requests: [string, string][] = []
-
-      const plugin = naos()
-      const transform = plugin.transform
-      if (typeof transform !== "function") throw new Error("Expected transform hook")
-      const addWatchFile = vi.fn()
-      await transform.call(
-        {
-          ...(mockPluginContext() as object),
-          addWatchFile,
-          async resolve(source: string, importer: string) {
-            requests.push([source, importer])
-            return { id: `${cssPath}?inline` }
-          },
-        } as never,
-        "source",
-        join(root, "src", "card.wc.tsx"),
-      )
-
-      expect(requests).toEqual([["@/styles/card.css?inline", join(root, "src", "card.wc.tsx")]])
-      expect(addWatchFile).toHaveBeenCalledWith(cssPath)
-      expect(await emitManifest(plugin)).toContain('"usesDeclarativeShadowDom": true')
-    } finally {
-      await rm(root, { force: true, recursive: true })
-    }
-  })
-
-  it("downgrades prerender failures to warnings", async () => {
-    const calls = stubNativeBindings([{ localName: "css", source: "missing-pkg/card.css?inline" }])
-    const plugin = naos()
-    const transform = plugin.transform
-    if (typeof transform !== "function") throw new Error("Expected transform hook")
-
-    const warnings: string[] = []
-    const result = await transform.call(mockPluginContext(warnings), "source", fixtureFilename)
-
-    expect(result).toEqual({ code: "compiled", map: null })
-    expect(calls.prerender).toBe(0)
-    expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain(fixtureFilename)
-    expect(warnings[0]).toContain(
-      'Cannot resolve inline style import "missing-pkg/card.css?inline"',
-    )
-    expect(await emitManifest(plugin)).toContain('"usesDeclarativeShadowDom": false')
-  })
-
-  it("skips DSD prerendering during vite serve", async () => {
-    const calls = stubNativeBindings([{ localName: "css", source: "@/missing.css?inline" }])
-    const plugin = naos()
-    const { configResolved, transform } = plugin
-    if (typeof configResolved !== "function" || typeof transform !== "function") {
-      throw new Error("Expected configResolved and transform hooks")
-    }
-
-    await configResolved.call({} as never, { command: "serve" } as never)
-    const result = await transform.call(mockPluginContext(), "source", fixtureFilename)
-
-    expect(result).toEqual({ code: "compiled", map: null })
-    expect(calls.transform).toBe(1)
-    expect(calls.prerender).toBe(0)
-  })
 })
 
 function mockPluginContext(warnings?: string[]) {
@@ -600,23 +455,29 @@ async function resolveRelative(source: string, importer: string) {
   return source.startsWith(".") ? { id: resolve(dirname(importer), source) } : null
 }
 
-function stubNativeBindings(styleImports: { localName: string; source: string }[] = []) {
+function stubNativeBindings(
+  styleImports: { localName: string; source: string }[] = [],
+  overrides: { shadow?: boolean } = {},
+) {
   const calls = { prerender: 0, transform: 0 }
+  const shadow = overrides.shadow ?? nativeMetadata.shadow
   setNativeBindingsForTesting({
     getNativeInfo: () => ({ coreVersion: "test" }),
     renderDeclarativeShadowDom: () => {
       calls.prerender += 1
       return {
         ...nativeMetadata,
+        shadow,
         html: "<naos-ui-vite-counter></naos-ui-vite-counter>",
         templateHtml: '<template shadowrootmode="open"></template>',
-        usesDeclarativeShadowDom: true,
+        usesDeclarativeShadowDom: shadow,
       }
     },
     transformComponent: () => {
       calls.transform += 1
       return {
         ...nativeMetadata,
+        shadow,
         code: "compiled",
         formAssociated: false,
         hasChanged: true,

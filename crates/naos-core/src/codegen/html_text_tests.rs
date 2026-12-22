@@ -235,25 +235,26 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
     // the text-only parents, so the paragraph marker is text5. The static
     // textarea and the paragraph are never read after mount: no node marker.
     assert!(
-        html.contains(r#"<p><span style="display: contents" data-naos-text="text5">"#),
+        html.contains(r#"<p><!--naos:text5-->&lt;b&gt;a &amp; b&lt;/b&gt;<!--/--></p>"#),
         "{html}"
     );
     assert!(
         html.contains("<textarea>static &amp; text</textarea>"),
         "{html}"
     );
-    assert_eq!(html.matches("data-naos-text").count(), 1, "{html}");
+    assert_eq!(html.matches("<!--naos:text").count(), 1, "{html}");
+    assert!(!html.contains("data-naos-text"), "{html}");
 }
 
 #[test]
 fn client_should_hydrate_text_only_children_through_their_parent() {
     let code = transform(TEXT_ONLY);
     assert!(
-        code.contains("this.#text0 = __naosHydrationText(markers, this.#node1);"),
+        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node1);"),
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = __naosHydrationText(markers, this.#node2);"),
+        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node2);"),
         "{code}"
     );
     // The static textarea text is never updated: no field, no lookup.
@@ -363,7 +364,7 @@ fn dsd_static_show_fallback_text_should_keep_text_markers_aligned() {
         "{html}"
     );
     assert!(
-        html.contains(r#"data-naos-text="text2">Hi</span></p>"#),
+        html.contains(r#"<p><!--naos:text2-->Hi<!--/--></p>"#),
         "{html}"
     );
     let code = transform(source);
@@ -389,7 +390,7 @@ fn dsd_text_only_elements_with_element_children_should_be_rejected() {
 }
 
 #[test]
-fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
+fn dsd_svg_text_should_use_comment_markers_and_keep_siblings_inside_svg() {
     let source = r#"
         export function A({ label = "Hi" }: { label?: string } = {}) {
           return (
@@ -407,7 +408,7 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
     "#;
     let html = render(source, None).template_html;
     assert!(
-        html.contains(r#"<text x="1" y="5"><tspan data-naos-text="text0">Hi</tspan></text>"#),
+        html.contains(r#"<text x="1" y="5"><!--naos:text0-->Hi<!--/--></text>"#),
         "{html}"
     );
     assert!(html.contains(r#"<circle r="1"></circle>"#), "{html}");
@@ -415,18 +416,18 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
         html.contains(r#"<style data-naos-node="node4">text &gt; tspan { fill: red }</style>"#),
         "{html}"
     );
-    // HTML content inside foreignObject and after the svg keeps span markers.
+    // HTML content inside foreignObject and after the svg uses comment markers too,
+    // with zero wrapper elements anywhere.
     assert!(
-        html.contains(r#"<p><span style="display: contents" data-naos-text="text2">Hi</span></p>"#),
+        html.contains(r#"<p><!--naos:text2-->Hi<!--/--></p>"#),
         "{html}"
     );
     assert!(
-        html.contains(
-            r#"<span><span style="display: contents" data-naos-text="text3">Hi</span></span>"#
-        ),
+        html.contains(r#"<span><!--naos:text3-->Hi<!--/--></span>"#),
         "{html}"
     );
-    assert!(!html.contains("<tspan style"), "{html}");
+    assert!(!html.contains("<tspan"), "{html}");
+    assert!(!html.contains("data-naos-text"), "{html}");
 
     let code = transform(source);
     assert!(
@@ -434,7 +435,7 @@ fn dsd_svg_text_should_use_tspan_markers_and_keep_siblings_inside_svg() {
         "{code}"
     );
     assert!(
-        code.contains("this.#text1 = __naosHydrationText(markers, this.#node4);"),
+        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node4);"),
         "{code}"
     );
 }
@@ -481,13 +482,11 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         "{html}"
     );
     assert!(
-        html.contains(
-            r#"<title><span style="display: contents" data-naos-text="text1">Hi</span></title>"#
-        ),
+        html.contains(r#"<title><!--naos:text1-->Hi<!--/--></title>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<tspan data-naos-text="text2">Hi</tspan>"#),
+        html.contains(r#"<text><!--naos:text2-->Hi<!--/--></text>"#),
         "{html}"
     );
 
@@ -497,7 +496,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         "{code}"
     );
     assert!(
-        code.contains("this.#text0 = __naosHydrationText(markers, this.#node2);"),
+        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node2);"),
         "{code}"
     );
 
@@ -550,9 +549,7 @@ fn mixed_case_svg_should_match_between_server_and_client() {
     "#;
     let html = render(source, None).template_html;
     assert!(
-        html.contains(
-            r#"<span style="display: contents" data-naos-text="text0">Hi</span></title>"#
-        ),
+        html.contains(r#"<!--naos:text0-->Hi<!--/--></title>"#),
         "{html}"
     );
     let code = transform(source);
@@ -565,7 +562,7 @@ fn mixed_case_svg_should_match_between_server_and_client() {
         "{code}"
     );
     assert!(
-        !code.contains("__naosHydrationText(markers, this.#"),
+        !code.contains("__naosHydrationChildText(markers, this.#"),
         "{code}"
     );
 }
@@ -968,10 +965,10 @@ fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
     for text in [
         r#"document.createTextNode(" ")"#,
         r#"document.createTextNode(" left")"#,
-        r#"document.createTextNode("Create 1,000 rows")"#,
-        r#"document.createTextNode("  a  b  ")"#,
-        r#"document.createTextNode("first line second line")"#,
-        "document.createTextNode(\"\u{a0}x \")",
+        "<button>Create 1,000 rows</button>",
+        "<span>  a  b  </span>",
+        "<em>first line second line</em>",
+        "<i>\u{a0}x </i>",
     ] {
         assert!(code.contains(text), "missing {text}:\n{code}");
     }
@@ -983,7 +980,7 @@ fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
     let html = render(source, None).template_html;
     assert!(
         html.contains(
-            r#"<strong><span style="display: contents" data-naos-text="text0">3</span></strong> <span style="display: contents" data-naos-text="text2">items</span> left</p>"#
+            r#"<strong><!--naos:text0-->3<!--/--></strong> <!--naos:text2-->items<!--/--> left</p>"#
         ),
         "{html}"
     );

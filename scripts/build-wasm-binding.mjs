@@ -48,10 +48,17 @@ export function buildWasmBinding({
   exit = process.exit,
 } = {}) {
   const cargoProbe = spawn("cargo", ["--version"], { stdio: "ignore" })
-  if (cargoProbe.error || cargoProbe.status !== 0) {
+  if (cargoProbe.error?.code === "ENOENT") {
     warn(
       "[wasm-binding] cargo not found - skipping the wasm compiler build. @naos-ui/compiler-wasm will report the missing module when loaded.",
     )
+    return false
+  }
+  if (cargoProbe.error || cargoProbe.status !== 0) {
+    error(
+      `[wasm-binding] cargo probe failed (${cargoProbe.error?.message ?? `exit ${cargoProbe.status}`}).`,
+    )
+    exit(1)
     return false
   }
 

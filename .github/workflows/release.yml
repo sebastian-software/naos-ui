@@ -108,6 +108,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: Install dependencies
@@ -155,6 +156,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: ${{ matrix.rust_target }}
 
       - name: Install dependencies
@@ -232,6 +234,7 @@ jobs:
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: Install dependencies

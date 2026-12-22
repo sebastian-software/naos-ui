@@ -20,6 +20,7 @@ const entries: Record<string, string> = {
   data: "data/dist/index.mjs",
 }
 for (const [subpath, target] of Object.entries(primitives.exports)) {
+  if (typeof target === "string") continue
   const name = subpath === "." ? "primitives" : "primitives" + subpath.slice(1)
   entries[name] = "primitives/" + target.import.slice(2)
 }
