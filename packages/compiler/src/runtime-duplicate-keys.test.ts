@@ -272,6 +272,9 @@ describe.each(variantNames)("duplicate list keys (%s)", (variant) => {
     const message = String(warn.mock.calls[0]![0])
     expect(message).toContain("duplicate key 1")
     expect(message).toContain(`<${tags[variant]}>`)
-    expect(codes[variant]).toMatch(/this\.#isDevelopment\(\)[\s\S]*__naosWarnDuplicateKey\(/)
+    expect(codes[variant]).not.toContain("#isDevelopment")
+    expect(codes[variant]).toMatch(
+      /import\.meta\.env\?\.DEV \?\? true[\s\S]*__naosWarnDuplicateKey\(/,
+    )
   })
 })

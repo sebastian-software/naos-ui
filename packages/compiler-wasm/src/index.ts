@@ -23,6 +23,7 @@ export type NativeTransformRequest = {
   source: string
   filename: string
   domBackend?: "auto" | "imperative" | "template"
+  mode?: "development" | "production" | "auto"
   sourcemap?: boolean
   packageName: string
   packageVersion?: string
@@ -165,6 +166,8 @@ type WasmExports = {
 
 let cachedModule: WebAssembly.Module | null = null
 let cachedExports: WasmExports | null = null
+const textEncoder = new TextEncoder()
+const textDecoder = new TextDecoder()
 
 function wasmModulePath(): string {
   return fileURLToPath(new URL("../native/naos-compiler.wasm", import.meta.url))
@@ -177,7 +180,9 @@ function loadModule(): WebAssembly.Module {
   const modulePath = wasmModulePath()
   let bytes: Uint8Array<ArrayBuffer>
   try {
-    bytes = new Uint8Array(readFileSync(modulePath))
+    // readFileSync returns a non-shared Buffer view; narrow the TS 6 type
+    // without allocating a second Uint8Array copy of the .wasm binary.
+    bytes = readFileSync(modulePath) as Uint8Array<ArrayBuffer>
   } catch (error) {
     throw new Error(
       `@naos-ui/compiler-wasm is missing its WebAssembly module at ${modulePath}. ` +
@@ -249,7 +254,7 @@ const WASM_TRAP_DOCS_URL =
 
 function readAndFree(exports: WasmExports, ptr: number, len: number): string {
   try {
-    return new TextDecoder().decode(new Uint8Array(exports.memory.buffer, ptr, len))
+    return textDecoder.decode(new Uint8Array(exports.memory.buffer, ptr, len))
   } finally {
     exports.naos_free(ptr, len)
   }
@@ -259,7 +264,7 @@ function callJson<Result>(
   entry: "naos_transform" | "naos_render_dsd",
   request: NativeTransformRequest,
 ): WireResponse<Result> {
-  const requestBytes = new TextEncoder().encode(JSON.stringify(request))
+  const requestBytes = textEncoder.encode(JSON.stringify(request))
   // No try/finally around the frees: they only fail after a trap, and then
   // withInstance discards the whole instance anyway.
   const responseText = withInstance(request.filename, (exports) => {

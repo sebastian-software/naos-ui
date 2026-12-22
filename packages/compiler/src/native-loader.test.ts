@@ -137,6 +137,112 @@ describe("native compiler loader", () => {
     expect(reportCalls).toBe(0)
   })
 
+  it("skips process.report.getReport() on Linux when one optional package resolves", () => {
+    const original = process.report.getReport
+    let reportCalls = 0
+    process.report.getReport = ((...args: Parameters<typeof original>) => {
+      reportCalls += 1
+      return original.apply(process.report, args)
+    }) as typeof original
+
+    const attempts: string[] = []
+    try {
+      const bindings = createBindings()
+      const loaded = loadNativeBindingsWithContext({
+        arch: "x64",
+        platform: "linux",
+        requireBinding: (specifier) => {
+          attempts.push(specifier)
+          return bindings
+        },
+        resolveBinding: (specifier) => {
+          if (specifier === "@naos-ui/compiler-linux-x64-musl") {
+            return "/node_modules/@naos-ui/compiler-linux-x64-musl/index.js"
+          }
+          throw new Error("MODULE_NOT_FOUND")
+        },
+      })
+
+      expect(loaded).toBe(bindings)
+      expect(attempts).toEqual(["@naos-ui/compiler-linux-x64-musl"])
+    } finally {
+      process.report.getReport = original
+    }
+
+    expect(reportCalls).toBe(0)
+  })
+
+  it("skips process.report.getReport() on Linux when /proc/self/maps identifies libc", () => {
+    const original = process.report.getReport
+    let reportCalls = 0
+    process.report.getReport = ((...args: Parameters<typeof original>) => {
+      reportCalls += 1
+      return original.apply(process.report, args)
+    }) as typeof original
+
+    const attempts: string[] = []
+    try {
+      loadNativeBindingsWithContext({
+        arch: "x64",
+        platform: "linux",
+        readProcMaps: () =>
+          "7f0000000000-7f0000100000 r-xp 00000000 08:01 123 /lib/x86_64-linux-gnu/libc.so.6\n",
+        requireBinding: (specifier) => {
+          attempts.push(specifier)
+          return createBindings()
+        },
+      })
+      loadNativeBindingsWithContext({
+        arch: "arm64",
+        platform: "linux",
+        readProcMaps: () =>
+          "7f0000000000-7f0000100000 r-xp 00000000 08:01 123 /lib/ld-musl-aarch64.so.1\n",
+        requireBinding: (specifier) => {
+          attempts.push(specifier)
+          return createBindings()
+        },
+      })
+    } finally {
+      process.report.getReport = original
+    }
+
+    expect(attempts).toEqual([
+      "@naos-ui/compiler-linux-x64-gnu",
+      "@naos-ui/compiler-linux-arm64-musl",
+    ])
+    expect(reportCalls).toBe(0)
+  })
+
+  it("falls back to process.report.getReport() on Linux when cheaper probes are inconclusive", () => {
+    const original = process.report.getReport
+    let reportCalls = 0
+    process.report.getReport = (() => {
+      reportCalls += 1
+      return { header: { glibcVersionRuntime: "2.39" } }
+    }) as unknown as typeof original
+
+    const attempts: string[] = []
+    try {
+      loadNativeBindingsWithContext({
+        arch: "x64",
+        platform: "linux",
+        readProcMaps: () => undefined,
+        requireBinding: (specifier) => {
+          attempts.push(specifier)
+          return createBindings()
+        },
+        resolveBinding: () => {
+          throw new Error("MODULE_NOT_FOUND")
+        },
+      })
+    } finally {
+      process.report.getReport = original
+    }
+
+    expect(attempts).toEqual(["@naos-ui/compiler-linux-x64-gnu"])
+    expect(reportCalls).toBe(1)
+  })
+
   it("resolves Linux package names with libc as part of the target", () => {
     expect(
       resolveNativeTarget({

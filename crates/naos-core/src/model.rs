@@ -532,6 +532,21 @@ pub struct SourceMap {
     pub mappings: String,
 }
 
+/// Compilation mode controlling dev-only checks, tracing, and warnings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CompileMode {
+    /// Emit direct development paths without runtime environment checks.
+    Development,
+    /// Omit dev-only checks, `inspect()` logs, and duplicate-key warnings.
+    Production,
+    /// Emit a bundler-foldable environment check so downstream bundlers can
+    /// tree-shake dev branches in production builds while remaining safe
+    /// when `import.meta.env` is undefined.
+    #[default]
+    Auto,
+}
+
 /// Request options for transforming a component module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformRequest {
@@ -547,6 +562,9 @@ pub struct TransformRequest {
     /// Whether to emit a line-level source map (`true` when omitted).
     #[serde(default)]
     pub sourcemap: Option<bool>,
+    /// Optional compilation mode (`"development"`, `"production"`, or `"auto"`).
+    #[serde(default)]
+    pub mode: Option<CompileMode>,
 }
 
 /// Result of transforming a source module.

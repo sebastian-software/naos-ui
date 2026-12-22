@@ -7,6 +7,7 @@ import {
   isNaosCompilerError,
   renderNaosElementDeclaration,
   transformComponentAsync,
+  type CompileMode,
   type DomBackend,
   type NaosDiagnostic,
 } from "@naos-ui/compiler"
@@ -17,6 +18,8 @@ import {
   type UnpluginInstance,
 } from "unplugin"
 
+import { minifyInlineCss, type CssTransformFn } from "./minify-css.js"
+
 /** Options for the bundler-agnostic Naos plugin. */
 export type NaosUnpluginOptions = {
   /** DOM backend forwarded to each component transform. Defaults to `imperative`. */
@@ -26,17 +29,26 @@ export type NaosUnpluginOptions = {
   /** Files never transformed. Defaults to `node_modules`. */
   readonly exclude?: RegExp
   /**
-   * Whether components are built in development mode, which decides if a
-   * hydration mismatch throws (development) or falls back to a client
-   * render (production), and if `inspect()` logs.
+   * Compilation mode forwarded to the compiler: `"development"`,
+   * `"production"`, or `"auto"`.
    *
    * Defaults to the bundler's own mode: webpack/Rspack `mode` (production
    * when unset), esbuild's `process.env.NODE_ENV` define or minification
-   * (as esbuild itself decides it), and otherwise
-   * `process.env.NODE_ENV !== "production"`. Under Vite the generated code
-   * keeps reading `import.meta.env.DEV` unless this is set.
+   * (as esbuild itself decides it), `"auto"` under Vite (so Vite's
+   * `import.meta.env.DEV` replacement folds dev branches), and otherwise
+   * `"production"` when `process.env.NODE_ENV === "production"`.
+   */
+  readonly mode?: CompileMode
+  /**
+   * Shorthand for `mode: "development"` (`true`) or `mode: "production"`
+   * (`false`). Ignored when `mode` is set explicitly.
    */
   readonly dev?: boolean
+  /**
+   * Whether to minify `?inline` CSS imports loaded by this plugin. Defaults to
+   * `true` in production mode and `false` otherwise.
+   */
+  readonly minifyCss?: boolean
   /**
    * Write a `<component>.wc.tsx.d.ts` declaration next to each component:
    * the element class with typed properties and events, and its
@@ -51,9 +63,14 @@ const INLINE_CSS_QUERY = ".css?inline"
 const PLUGIN_NAME = "naos:unplugin"
 
 /** The CSS file as a JS module exporting its text; `null` if there is no such file. */
-async function readInlineCssModule(path: string): Promise<string | null> {
+async function readInlineCssModule(
+  path: string,
+  options: { minify: boolean; transformCss?: CssTransformFn },
+): Promise<string | null> {
   try {
-    return `export default ${JSON.stringify(await readFile(path, "utf8"))};\n`
+    const rawCss = await readFile(path, "utf8")
+    const css = options.minify ? await minifyInlineCss(rawCss, options.transformCss) : rawCss
+    return `export default ${JSON.stringify(css)};\n`
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null
@@ -73,21 +90,45 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   // them resolved and loaded by this plugin.
   const handleInlineCss = meta.framework !== "vite"
   const packageContextCache = createNaosPackageContextCache()
-  // Read per transform from the build that runs it, so one plugin instance
-  // can serve several builds with different modes.
-  function resolveDev(context: UnpluginBuildContext): boolean | undefined {
-    if (options.dev !== undefined) {
-      return options.dev
+
+  function resolveModeFromDev(dev: boolean | undefined): CompileMode {
+    if (dev !== undefined) {
+      return dev ? "development" : "production"
     }
-    const bundlerDev = nativeBuildDev(context)
-    if (bundlerDev !== undefined) {
-      return bundlerDev
-    }
-    // Vite defines `import.meta.env.DEV`, which the generated code reads.
+    // Vite defines `import.meta.env.DEV`, which `"auto"` folds directly.
     if (meta.framework === "vite") {
-      return undefined
+      return "auto"
     }
-    return process.env.NODE_ENV !== "production"
+    return process.env.NODE_ENV === "production" ? "production" : "development"
+  }
+
+  // Read per transform/load from the build that runs it, so one plugin
+  // instance can serve several builds with different modes.
+  function resolveMode(context: UnpluginBuildContext): CompileMode {
+    if (options.mode !== undefined) {
+      return options.mode
+    }
+    if (options.dev !== undefined) {
+      return options.dev ? "development" : "production"
+    }
+    return resolveModeFromDev(nativeBuildDev(context))
+  }
+
+  function resolveEsbuildMode(esbuildOptions: EsbuildDevOptions): CompileMode {
+    if (options.mode !== undefined) {
+      return options.mode
+    }
+    if (options.dev !== undefined) {
+      return options.dev ? "development" : "production"
+    }
+    return resolveModeFromDev(esbuildDev(esbuildOptions))
+  }
+
+  function shouldMinifyCss(mode: CompileMode): boolean {
+    if (options.minifyCss !== undefined) {
+      return options.minifyCss
+    }
+    return mode === "production"
   }
 
   return {
@@ -121,15 +162,19 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       // plugin resolved, and files esbuild resolved with an `?inline` suffix.
       // Paths in any other plugin's namespace stay with that plugin.
       setup(build) {
+        const cssOptions = () => ({
+          minify: shouldMinifyCss(resolveEsbuildMode(build.initialOptions)),
+          transformCss: build.esbuild?.transform as CssTransformFn | undefined,
+        })
         build.onLoad({ filter: /\.css\?inline$/, namespace: PLUGIN_NAME }, async (args) => {
-          const contents = await readInlineCssModule(stripQuery(args.path))
+          const contents = await readInlineCssModule(stripQuery(args.path), cssOptions())
           return contents === null ? undefined : { contents, loader: "js" }
         })
         // Other resolvers may keep `?inline` in the path or split it into the
         // suffix; both count.
         build.onLoad({ filter: /\.css(\?inline)?$/, namespace: "file" }, async (args) => {
           if (!args.path.endsWith(INLINE_CSS_QUERY) && args.suffix !== "?inline") return undefined
-          const contents = await readInlineCssModule(stripQuery(args.path))
+          const contents = await readInlineCssModule(stripQuery(args.path), cssOptions())
           return contents === null ? undefined : { contents, loader: "js" }
         })
       },
@@ -145,7 +190,9 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       ) {
         return null
       }
-      const code = await readInlineCssModule(stripQuery(id))
+      const code = await readInlineCssModule(stripQuery(id), {
+        minify: shouldMinifyCss(resolveMode(this)),
+      })
       return code === null ? null : { code, map: null }
     },
     // Filtering here rather than in transform() matters for esbuild, where a
@@ -163,6 +210,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
         const result = await transformComponentAsync({
           domBackend: options.domBackend,
           filename,
+          mode: resolveMode(this),
           packageContext,
           source: code,
           sourcemap: options.sourcemap ?? true,
@@ -176,9 +224,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
             `${DECLARATION_HEADER}${renderNaosElementDeclaration(result)}`,
           )
         }
-        const dev = resolveDev(this)
-        const output = dev === undefined ? result.code : setDevelopmentMode(result.code, dev)
-        return { code: output, map: result.map ?? null }
+        return { code: result.code, map: result.map ?? null }
       } catch (error) {
         if (isNaosCompilerError(error)) {
           const loc = error.diagnostics[0]?.loc
@@ -191,18 +237,6 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       }
     },
   }
-}
-
-/**
- * The generated `#isDevelopment()` check. It reads `import.meta.env.DEV`,
- * which only Vite defines, and falls back to development everywhere else.
- * Replacing it with a constant keeps production bundles in production mode.
- * Only the expression changes, so line numbers in the source map hold.
- */
-const DEVELOPMENT_CHECK = /(#isDevelopment\(\) \{\s*return )import\.meta\.env\?\.DEV \?\? true;/
-
-function setDevelopmentMode(code: string, dev: boolean): string {
-  return code.replace(DEVELOPMENT_CHECK, `$1${dev};`)
 }
 
 function nativeBuildDev(context: UnpluginBuildContext): boolean | undefined {
@@ -225,19 +259,21 @@ function modeDev(mode: string | undefined): boolean | undefined {
   return mode === "development" ? true : undefined
 }
 
-/**
- * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
- * esbuild defines it for the browser platform as `production` when all
- * minification is on and `development` when it is not.
- */
-function esbuildDev(options: {
+type EsbuildDevOptions = {
   define?: Record<string, string>
   minify?: boolean
   minifyIdentifiers?: boolean
   minifySyntax?: boolean
   minifyWhitespace?: boolean
   platform?: string
-}): boolean | undefined {
+}
+
+/**
+ * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
+ * esbuild defines it for the browser platform as `production` when all
+ * minification is on and `development` when it is not.
+ */
+function esbuildDev(options: EsbuildDevOptions): boolean | undefined {
   const nodeEnv = options.define?.["process.env.NODE_ENV"]
   if (nodeEnv !== undefined) {
     const literal = /^\s*(["'`])(.*)\1\s*$/.exec(nodeEnv)

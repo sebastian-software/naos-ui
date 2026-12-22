@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import webpack from "webpack"
 
 import { naosPlugin, naosUnpluginFactory } from "./index.js"
+import { minifyCssFallback } from "./minify-css.js"
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
 const counterEntry = join(repoRoot, "examples", "counter", "src", "counter.wc.tsx")
@@ -136,10 +137,13 @@ async function rspackCode(
   }
 }
 
-/** The constant the generated `#isDevelopment()` returns, if it is one. */
-function developmentConstant(output: string): string | undefined {
-  expect(output).toContain("#isDevelopment()")
-  return /#isDevelopment\(\)\s*\{\s*return ([^;}]+)/.exec(output)?.[1]?.trim()
+/** Detects which compile mode produced `output` from hydration codegen. */
+function compiledMode(output: string): "development" | "production" | "auto" {
+  expect(output).not.toContain("#isDevelopment")
+  if (output.includes("import.meta.env")) {
+    return "auto"
+  }
+  return output.includes("#remount()") ? "production" : "development"
 }
 
 function assertCompiledCounter(output: string) {
@@ -331,7 +335,7 @@ export function Field() {
   })
 
   describe("development mode", () => {
-    it("builds production code when esbuild minifies", async () => {
+    it("builds production code without #isDevelopment when esbuild minifies", async () => {
       outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-esbuild-prod-"))
       const outfile = join(outDir, "counter.js")
 
@@ -347,10 +351,10 @@ export function Field() {
 
       const output = await readFile(outfile, "utf8")
       expect(output).not.toContain("import.meta.env")
-      // The minifier renames #isDevelopment(); hydration still calls it.
-      expect(output).toMatch(/catch\(\w+\)\{if\(this\.(#\w+)\(\)\)throw \w+;/)
-      const method = /catch\(\w+\)\{if\(this\.(#\w+)\(\)\)/.exec(output)?.[1]
-      expect(output).toContain(`${method}(){return!1}`)
+      expect(output).not.toContain("#isDevelopment")
+      // Production hydration catches and remounts directly without a dev throw branch.
+      expect(output).toMatch(/catch\{this\.#\w+\(\)\}/)
+      expect(output).not.toMatch(/catch\(\w+\)\{if\(/)
     })
 
     it("follows esbuild's process.env.NODE_ENV define", async () => {
@@ -367,7 +371,7 @@ export function Field() {
         plugins: [naosPlugin.esbuild()],
       })
 
-      expect(developmentConstant(await readFile(outfile, "utf8"))).toBe("false")
+      expect(compiledMode(await readFile(outfile, "utf8"))).toBe("production")
     })
 
     it("accepts any quoting of esbuild's NODE_ENV define", async () => {
@@ -384,7 +388,7 @@ export function Field() {
         plugins: [naosPlugin.esbuild()],
       })
 
-      expect(developmentConstant(await readFile(outfile, "utf8"))).toBe("false")
+      expect(compiledMode(await readFile(outfile, "utf8"))).toBe("production")
     })
 
     it("follows each esbuild build when one plugin instance serves several", async () => {
@@ -413,8 +417,10 @@ export function Field() {
           await production.rebuild(),
           await development.rebuild(),
         ]
-        expect(productionResult.outputFiles?.[0]?.text).toMatch(/\(\)\{return!1\}/)
-        expect(developmentConstant(developmentResult.outputFiles?.[0]?.text ?? "")).toBe("true")
+        const prodOutput = productionResult.outputFiles?.[0]?.text ?? ""
+        expect(prodOutput).toMatch(/catch\{this\.#\w+\(\)\}/)
+        expect(prodOutput).not.toContain("import.meta.env")
+        expect(compiledMode(developmentResult.outputFiles?.[0]?.text ?? "")).toBe("development")
       } finally {
         await production.dispose()
         await development.dispose()
@@ -434,11 +440,11 @@ export function Field() {
           plugins: [naosPlugin.esbuild()],
           write: false,
         })
-        return developmentConstant(result.outputFiles[0]?.text ?? "")
+        return compiledMode(result.outputFiles[0]?.text ?? "")
       }
 
-      expect(await build("neutral")).toBe("false")
-      expect(await build("node")).toBe("false")
+      expect(await build("neutral")).toBe("production")
+      expect(await build("node")).toBe("production")
     })
 
     it("treats webpack's unset mode as production", async () => {
@@ -458,38 +464,42 @@ export function Field() {
         )
         const code = result && typeof result === "object" ? result.code : undefined
         if (typeof code !== "string") throw new Error("Expected transformed code")
-        return developmentConstant(code)
+        return compiledMode(code)
       }
 
-      expect(await transformWithMode(undefined)).toBe("false")
-      expect(await transformWithMode("production")).toBe("false")
-      expect(await transformWithMode("development")).toBe("true")
+      expect(await transformWithMode(undefined)).toBe("production")
+      expect(await transformWithMode("production")).toBe("production")
+      expect(await transformWithMode("development")).toBe("development")
       // `none` leaves the decision to NODE_ENV.
-      expect(await transformWithMode("none")).toBe("true")
+      expect(await transformWithMode("none")).toBe("development")
     })
 
     it("follows webpack and Rspack build modes", async () => {
       vi.stubEnv("NODE_ENV", "development")
-      expect(developmentConstant(await webpackCode(counterEntry, {}, "production"))).toBe("false")
-      expect(developmentConstant(await webpackCode(counterEntry, {}, "development"))).toBe("true")
-      expect(developmentConstant(await rspackCode(counterEntry, {}, "production"))).toBe("false")
-      expect(developmentConstant(await rspackCode(counterEntry, {}, "development"))).toBe("true")
+      expect(compiledMode(await webpackCode(counterEntry, {}, "production"))).toBe("production")
+      expect(compiledMode(await webpackCode(counterEntry, {}, "development"))).toBe("development")
+      expect(compiledMode(await rspackCode(counterEntry, {}, "production"))).toBe("production")
+      expect(compiledMode(await rspackCode(counterEntry, {}, "development"))).toBe("development")
     })
 
     it("reads NODE_ENV for Rollup", async () => {
       vi.stubEnv("NODE_ENV", "production")
-      expect(developmentConstant(await rollupCode(counterEntry))).toBe("false")
+      expect(compiledMode(await rollupCode(counterEntry))).toBe("production")
       vi.stubEnv("NODE_ENV", "development")
-      expect(developmentConstant(await rollupCode(counterEntry))).toBe("true")
+      expect(compiledMode(await rollupCode(counterEntry))).toBe("development")
     })
 
-    it("lets the dev option override the environment", async () => {
+    it("lets mode and dev options override the environment", async () => {
       vi.stubEnv("NODE_ENV", "production")
-      expect(developmentConstant(await rollupCode(counterEntry, { dev: true }))).toBe("true")
+      expect(compiledMode(await rollupCode(counterEntry, { dev: true }))).toBe("development")
+      expect(compiledMode(await rollupCode(counterEntry, { mode: "auto" }))).toBe("auto")
+      expect(
+        compiledMode(await rollupCode(counterEntry, { dev: false, mode: "development" })),
+      ).toBe("development")
     })
 
-    it("keeps reading import.meta.env under Vite unless dev is set", async () => {
-      const viteTransform = async (options?: { dev?: boolean }) => {
+    it("keeps reading import.meta.env under Vite unless mode or dev is set", async () => {
+      const viteTransform = async (options?: Parameters<typeof naosPlugin.vite>[0]) => {
         const plugin = naosPlugin.vite(options)
         const hook = (Array.isArray(plugin) ? plugin[0] : plugin)?.transform
         const handler = typeof hook === "function" ? hook : hook?.handler
@@ -504,8 +514,129 @@ export function Field() {
         return code
       }
 
-      expect(await viteTransform()).toContain("import.meta.env?.DEV ?? true")
-      expect(developmentConstant(await viteTransform({ dev: false }))).toBe("false")
+      const defaultOutput = await viteTransform()
+      expect(defaultOutput).not.toContain("#isDevelopment")
+      expect(defaultOutput).toContain("import.meta.env?.DEV ?? true")
+      expect(compiledMode(await viteTransform({ dev: false }))).toBe("production")
+      expect(compiledMode(await viteTransform({ mode: "production" }))).toBe("production")
+    })
+
+    it("eliminates warnDuplicateKey, inspect, and #isDevelopment and minifies ?inline CSS across production bundlers", async () => {
+      outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-prod-dce-"))
+      const root = outDir
+      const shadowCss = `/* Shadow DOM component stylesheet */
+:host {
+  display: block;
+  --naos-gap: 1rem;
+  padding: calc(var(--naos-gap) - 4px);
+}
+:host([open]) {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+}
+.card {
+  & > ::slotted(span) {
+    color: var(--text, red);
+  }
+  &::part(label) {
+    font-weight: 600;
+  }
+}
+`
+      await writeFiles(root, {
+        "package.json": '{"name":"prod-dce-app","version":"1.0.0","naos":{"tagPrefix":"dce"}}\n',
+        "src/list.css": shadowCss,
+        "src/list.wc.tsx": `import { For, inspect, state } from "@naos-ui/core"
+import css from "./list.css?inline"
+
+export const options = { styles: [css] }
+
+export function List() {
+  const items = state([{ id: "1", name: "Alpha" }])
+  inspect(items())
+  return (
+    <ul class="card">
+      <For each={items()}>{(item) => <li key={item.id} part="label">{item.name}</li>}</For>
+    </ul>
+  )
+}
+`,
+      })
+      const entry = join(root, "src", "list.wc.tsx")
+
+      const assertProdDceAndMinifiedCss = (bundleCode: string, label: string) => {
+        expect(bundleCode, `${label}: #isDevelopment`).not.toContain("#isDevelopment")
+        expect(bundleCode, `${label}: warnDuplicateKey`).not.toContain("warnDuplicateKey")
+        expect(bundleCode, `${label}: console.debug`).not.toContain("console.debug")
+        expect(bundleCode, `${label}: import.meta.env`).not.toContain("import.meta.env")
+        expect(bundleCode, `${label}: CSS comment stripped`).not.toContain(
+          "Shadow DOM component stylesheet",
+        )
+        expect(bundleCode, `${label}: :host minified`).toContain(":host{")
+        expect(bundleCode, `${label}: ::part preserved`).toContain("::part(label)")
+        expect(bundleCode, `${label}: ::slotted preserved`).toContain("::slotted(span)")
+        expect(bundleCode, `${label}: @starting-style preserved`).toContain("@starting-style")
+        expect(bundleCode, `${label}: custom prop preserved`).toContain("--naos-gap")
+        expect(bundleCode, `${label}: calc preserved`).toContain("calc(var(--naos-gap) - 4px)")
+      }
+
+      // esbuild (minified production build)
+      const esbResult = await esbuildBuild({
+        bundle: true,
+        entryPoints: [entry],
+        external: ["@naos-ui/*"],
+        format: "esm",
+        minify: true,
+        plugins: [naosPlugin.esbuild()],
+        write: false,
+      })
+      assertProdDceAndMinifiedCss(esbResult.outputFiles[0]?.text ?? "", "esbuild")
+
+      // Rollup (production via NODE_ENV)
+      vi.stubEnv("NODE_ENV", "production")
+      assertProdDceAndMinifiedCss(await rollupCode(entry), "rollup")
+
+      // webpack (production mode)
+      vi.stubEnv("NODE_ENV", "development")
+      assertProdDceAndMinifiedCss(await webpackCode(entry, {}, "production"), "webpack")
+
+      // Rspack (production mode)
+      assertProdDceAndMinifiedCss(await rspackCode(entry, {}, "production"), "rspack")
+
+      // Explicit minifyCss: false keeps comments/whitespace in production mode
+      const unminified = await rollupCode(entry, { minifyCss: false, mode: "production" })
+      expect(unminified).toContain("Shadow DOM component stylesheet")
+      expect(unminified).not.toContain("warnDuplicateKey")
+    })
+
+    it("fallback CSS minifier preserves Shadow DOM selectors, calc(), nesting, strings, and url()", () => {
+      const input = `
+        /* Leading comment */
+        :host([open]) {
+          --gap: 1rem;
+          content: "a /* not a comment */ b";
+          background: url(https://example.test/a.svg?x=1&y=2) no-repeat;
+          width: calc(100% - 2rem);
+          @starting-style {
+            opacity: 0;
+          }
+        }
+        .card :where(a) > ::slotted(span),
+        .card::part(label) {
+          color: var(--ink, black);
+        }
+      `
+      const minified = minifyCssFallback(input)
+      expect(minified).not.toContain("Leading comment")
+      expect(minified).toContain('content:"a /* not a comment */ b"')
+      expect(minified).toContain("url(https://example.test/a.svg?x=1&y=2)")
+      expect(minified).toContain("calc(100% - 2rem)")
+      expect(minified).toContain("@starting-style{opacity:0}")
+      expect(minified).toContain(".card :where(a)>::slotted(span),.card::part(label)")
+      expect(minified).toContain("--gap:1rem")
+      expect(minified).not.toContain(";}")
     })
   })
 

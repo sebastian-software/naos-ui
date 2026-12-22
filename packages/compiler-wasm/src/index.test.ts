@@ -106,6 +106,38 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
     expect(disabled.code).toBe(enabled.code)
   })
 
+  it("forwards compile mode and matches native production/development output", () => {
+    const source = `import { For, inspect, state } from "@naos-ui/core"
+export function List() {
+  const items = state([{ id: 1, name: "a" }])
+  inspect(items())
+  return <ul><For each={items()}>{(item) => <li key={item.id}>{item.name}</li>}</For></ul>
+}
+`
+    const prod = transformComponent({ ...baseRequest, mode: "production", source })
+    const dev = transformComponent({ ...baseRequest, mode: "development", source })
+
+    expect(prod.code).not.toContain("#isDevelopment")
+    expect(prod.code).not.toContain("warnDuplicateKey")
+    expect(prod.code).not.toContain("console.debug")
+    expect(dev.code).toContain("warnDuplicateKey")
+    expect(dev.code).toContain("console.debug")
+    expect(dev.code).not.toContain("import.meta.env")
+
+    if (nativeBindingAvailable) {
+      const nativeRequire = createRequire(import.meta.url)
+      const native = nativeRequire(nativeBindingPath) as {
+        transformComponent: (request: object) => { code: string }
+      }
+      expect(prod.code).toBe(
+        native.transformComponent({ ...baseRequest, mode: "production", source }).code,
+      )
+      expect(dev.code).toBe(
+        native.transformComponent({ ...baseRequest, mode: "development", source }).code,
+      )
+    }
+  })
+
   it("throws the shared diagnostics reason payload on compile errors", () => {
     let thrown: Error | null = null
     try {
