@@ -192,42 +192,37 @@ test("checkbox consumes a pending default before same-task input and reset", asy
   })
 })
 
-test("checkbox disconnects its default observer on every removal", async ({ page }) => {
+test("checkbox syncs defaults across removals without allocating a MutationObserver (#542)", async ({
+  page,
+}) => {
   await page.goto("/")
-  const counts = await page.evaluate(() => {
+  const result = await page.evaluate(async () => {
     const NativeObserver = window.MutationObserver
     let attached = 0
-    let detached = 0
     window.MutationObserver = class extends NativeObserver {
-      private tracked = false
       override observe(target: Node, options?: MutationObserverInit) {
         if (
           options?.attributeFilter?.includes("checked") &&
           options.attributeFilter.includes("indeterminate")
         ) {
-          this.tracked = true
           attached++
         }
         super.observe(target, options)
       }
-      override disconnect() {
-        if (this.tracked) {
-          detached++
-          this.tracked = false
-        }
-        super.disconnect()
-      }
     }
     try {
-      const box = document.createElement("naos-checkbox")
+      const box = document.createElement("naos-checkbox") as HTMLElement & { checked: boolean }
       document.body.append(box)
       box.remove()
       document.body.append(box)
+      box.setAttribute("checked", "")
+      await Promise.resolve()
+      const checkedAfterReconnect = box.checked
       box.remove()
-      return { attached, detached }
+      return { attached, checkedAfterReconnect }
     } finally {
       window.MutationObserver = NativeObserver
     }
   })
-  expect(counts).toEqual({ attached: 2, detached: 2 })
+  expect(result).toEqual({ attached: 0, checkedAfterReconnect: true })
 })
