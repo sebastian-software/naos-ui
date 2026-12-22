@@ -18,6 +18,8 @@ export interface NativeTransformRequest {
   tagPrefix: string;
   /** DOM construction backend: `auto`, `imperative`, or `template`. */
   domBackend?: string;
+  /** Whether to generate a source map (`true` when omitted). */
+  sourcemap?: boolean;
 }
 export interface NativeSourceMap {
   /** Source map version. */

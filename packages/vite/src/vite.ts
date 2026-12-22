@@ -81,10 +81,14 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
     : null
   const manifest = new Map<string, NaosManifestComponentInput>()
   const packageContextCache = createNaosPackageContextCache()
+  let sourcemap = true
 
   return {
     name: "naos:transform",
     enforce: "pre",
+    configResolved(config) {
+      sourcemap = config.command === "serve" ? true : Boolean(config.build.sourcemap)
+    },
     buildStart() {
       packageContextCache.clear()
     },
@@ -106,6 +110,7 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
           filename,
           packageContext,
           source: code,
+          sourcemap,
         })
 
         if (!result.hasChanged) {

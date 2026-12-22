@@ -311,4 +311,108 @@ describe("@naos-ui/compiler wrapper", () => {
     expect(dsd.usesDeclarativeShadowDom).toBe(true)
     expect(dsd.html).toContain("<naos-test-item0")
   })
+
+  it("forwards sourcemap option and omits map when sourcemap is false", async () => {
+    const seen: Array<boolean | undefined> = []
+    setNativeBindingsForTesting({
+      getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+      renderDeclarativeShadowDom: () => ({
+        ...nativeMetadata,
+        html: "",
+        templateHtml: "",
+        usesDeclarativeShadowDom: true,
+      }),
+      transformComponent: (request) => {
+        seen.push(request.sourcemap)
+        return {
+          ...nativeMetadata,
+          code: "compiled",
+          events: [],
+          formAssociated: false,
+          hasChanged: true,
+          ...(request.sourcemap === false
+            ? {}
+            : {
+                map: {
+                  file: request.filename,
+                  mappings: "AAAA",
+                  names: [],
+                  sources: [request.filename],
+                  sourcesContent: [request.source],
+                  version: 3,
+                },
+              }),
+          props: [],
+          styleImports: [],
+        }
+      },
+    })
+
+    const syncDisabled = transformComponent({
+      filename: "counter.wc.tsx",
+      source: "source",
+      sourcemap: false,
+    })
+    const asyncDisabled = await transformComponentAsync({
+      filename: "counter.wc.tsx",
+      source: "source",
+      sourcemap: false,
+    })
+    const syncEnabled = transformComponent({
+      filename: "counter.wc.tsx",
+      source: "source",
+      sourcemap: true,
+    })
+    const defaultEnabled = transformComponent({
+      filename: "counter.wc.tsx",
+      source: "source",
+    })
+
+    expect(seen).toEqual([false, false, true, undefined])
+    expect(syncDisabled.map).toBeUndefined()
+    expect(asyncDisabled.map).toBeUndefined()
+    expect(syncEnabled.map?.mappings).toBe("AAAA")
+    expect(defaultEnabled.map?.mappings).toBe("AAAA")
+  })
+
+  it("skips source map generation in the real native compiler when sourcemap is false", async () => {
+    const packageContext = {
+      name: "@naos-ui/compiler",
+      packageJsonPath: `${process.cwd()}/package.json`,
+      tagPrefix: "naos-test",
+      version: packageVersion,
+    }
+    const source = `export function Counter() { return <button>Click</button> }\n`
+
+    const withDefault = transformComponent({
+      filename: "counter.wc.tsx",
+      packageContext,
+      source,
+    })
+    const withTrue = transformComponent({
+      filename: "counter.wc.tsx",
+      packageContext,
+      source,
+      sourcemap: true,
+    })
+    const withFalse = transformComponent({
+      filename: "counter.wc.tsx",
+      packageContext,
+      source,
+      sourcemap: false,
+    })
+    const asyncWithFalse = await transformComponentAsync({
+      filename: "counter.wc.tsx",
+      packageContext,
+      source,
+      sourcemap: false,
+    })
+
+    expect(withDefault.map?.mappings.length).toBeGreaterThan(0)
+    expect(withTrue.map).toEqual(withDefault.map)
+    expect(withFalse.map).toBeUndefined()
+    expect(asyncWithFalse.map).toBeUndefined()
+    expect(withFalse.code).toBe(withDefault.code)
+    expect(asyncWithFalse.code).toBe(withDefault.code)
+  })
 })

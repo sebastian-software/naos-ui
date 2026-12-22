@@ -840,4 +840,31 @@ export function Greeting({ name = "Naos" }: { name?: string } = {}) {
     await watchChange.call({} as never, packageJsonPath, { event: "update" })
     expect(await runTransform(componentA)).toContain('"third-alpha"')
   })
+
+  it("defaults sourcemap to true and skips source map generation when sourcemap is false", async () => {
+    const source = readFileSync(counterEntry, "utf8")
+    const runTransform = async (options?: Parameters<typeof naosUnpluginFactory>[0]) => {
+      const raw = naosUnpluginFactory(options, { framework: "rollup" } as never)
+      const plugin = Array.isArray(raw) ? raw[0] : raw
+      const transform =
+        typeof plugin?.transform === "function" ? plugin.transform : plugin?.transform?.handler
+      if (typeof transform !== "function") throw new Error("Expected transform hook")
+      return transform.call({} as never, source, counterEntry)
+    }
+
+    const withDefault = await runTransform()
+    const withTrue = await runTransform({ sourcemap: true })
+    const withFalse = await runTransform({ sourcemap: false })
+
+    expect(withDefault && typeof withDefault === "object" ? withDefault.map : null).toMatchObject({
+      version: 3,
+    })
+    expect(withTrue && typeof withTrue === "object" ? withTrue.map : null).toMatchObject({
+      version: 3,
+    })
+    expect(withFalse && typeof withFalse === "object" ? withFalse.map : undefined).toBeNull()
+    expect(withFalse && typeof withFalse === "object" ? withFalse.code : "").toBe(
+      withDefault && typeof withDefault === "object" ? withDefault.code : "",
+    )
+  })
 })

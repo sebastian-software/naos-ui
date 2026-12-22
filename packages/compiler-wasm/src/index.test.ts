@@ -75,10 +75,35 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
   it.skipIf(!nativeBindingAvailable)("matches the native binding output", () => {
     const nativeRequire = createRequire(import.meta.url)
     const native = nativeRequire(nativeBindingPath) as {
-      transformComponent: (request: object) => { code: string }
+      transformComponent: (request: object) => { code: string; map?: unknown }
     }
     const request = { ...baseRequest, source: counterSource }
     expect(transformComponent(request).code).toBe(native.transformComponent(request).code)
+
+    const noMapRequest = { ...request, sourcemap: false }
+    const wasmNoMap = transformComponent(noMapRequest)
+    const nativeNoMap = native.transformComponent(noMapRequest)
+    expect(wasmNoMap.code).toBe(nativeNoMap.code)
+    expect(wasmNoMap.map).toBeUndefined()
+    expect(nativeNoMap.map).toBeUndefined()
+  })
+
+  it("skips source map generation when sourcemap is false", () => {
+    const disabled = transformComponent({
+      ...baseRequest,
+      source: counterSource,
+      sourcemap: false,
+    })
+    const enabled = transformComponent({
+      ...baseRequest,
+      source: counterSource,
+      sourcemap: true,
+    })
+
+    expect(disabled.map).toBeUndefined()
+    expect("map" in disabled).toBe(false)
+    expect(enabled.map?.mappings.length).toBeGreaterThan(0)
+    expect(disabled.code).toBe(enabled.code)
   })
 
   it("throws the shared diagnostics reason payload on compile errors", () => {

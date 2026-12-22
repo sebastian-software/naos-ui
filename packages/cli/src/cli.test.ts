@@ -194,6 +194,7 @@ describe("@naos-ui/cli", () => {
     try {
       await writeFile(join(root, "counter.wc.tsx"), "source")
       let domBackend: string | undefined
+      let sourcemap: boolean | undefined
       setNativeBindingsForTesting({
         getNativeInfo: () => ({ coreVersion: "1.2.3" }),
         renderDeclarativeShadowDom: () => ({
@@ -207,6 +208,7 @@ describe("@naos-ui/cli", () => {
         }),
         transformComponent: (request) => {
           domBackend = request.domBackend
+          sourcemap = request.sourcemap
           return {
             ...nativeMetadata,
             code: `compiled:${request.filename}:${request.source}`,
@@ -225,6 +227,7 @@ describe("@naos-ui/cli", () => {
       ).resolves.toBe(0)
       expect(io.stdoutText()).toBe(`compiled:${join(root, "counter.wc.tsx")}:source\n`)
       expect(domBackend).toBe("auto")
+      expect(sourcemap).toBe(false)
     } finally {
       await rm(root, { force: true, recursive: true })
     }
@@ -234,6 +237,7 @@ describe("@naos-ui/cli", () => {
     const root = await createProjectRoot()
     try {
       await writeFile(join(root, "counter.wc.tsx"), "source")
+      let sourcemap: boolean | undefined
       setNativeBindingsForTesting({
         getNativeInfo: () => ({ coreVersion: "1.2.3" }),
         renderDeclarativeShadowDom: () => ({
@@ -245,27 +249,31 @@ describe("@naos-ui/cli", () => {
           templateHtml: "",
           usesDeclarativeShadowDom: true,
         }),
-        transformComponent: (request) => ({
-          ...nativeMetadata,
-          code: "compiled",
-          formAssociated: false,
-          hasChanged: true,
-          map: {
-            file: request.filename,
-            mappings: "AAAA",
-            names: [],
-            sources: [request.filename],
-            sourcesContent: [request.source],
-            version: 3,
-          },
-          styleImports: [],
-          props: [],
-          events: [],
-        }),
+        transformComponent: (request) => {
+          sourcemap = request.sourcemap
+          return {
+            ...nativeMetadata,
+            code: "compiled",
+            formAssociated: false,
+            hasChanged: true,
+            map: {
+              file: request.filename,
+              mappings: "AAAA",
+              names: [],
+              sources: [request.filename],
+              sourcesContent: [request.source],
+              version: 3,
+            },
+            styleImports: [],
+            props: [],
+            events: [],
+          }
+        },
       })
       const io = createIo(root)
 
       await expect(runCli(["compile", "counter.wc.tsx", "-o", "counter.js"], io)).resolves.toBe(0)
+      expect(sourcemap).toBe(true)
       expect(await readFile(join(root, "counter.js"), "utf8")).toBe(
         "compiled\n//# sourceMappingURL=counter.js.map\n",
       )

@@ -23,6 +23,7 @@ export type NativeTransformRequest = {
   source: string
   filename: string
   domBackend?: "auto" | "imperative" | "template"
+  sourcemap?: boolean
   packageName: string
   packageVersion?: string
   tagPrefix: string
@@ -324,9 +325,10 @@ export function getNativeInfo(): NativeInfo {
 /** Transforms a component module, mirroring the N-API binding surface. */
 export function transformComponent(request: NativeTransformRequest): NativeTransformResult {
   const result = unwrap(callJson<WireTransformResult>("naos_transform", request))
+  const map = toNativeSourceMap(result.map)
   return {
     code: result.code,
-    map: toNativeSourceMap(result.map),
+    ...(map ? { map } : {}),
     hasChanged: result.has_changed,
     styleImports: result.style_imports.map((styleImport) => ({
       localName: styleImport.local_name,

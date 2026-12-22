@@ -37,6 +37,7 @@ export function ${name}() {
 
 async function buildFixture(
   entry: string,
+  options: { sourcemap?: boolean | "inline" | "hidden" } = {},
 ): Promise<{ assets: Map<string, string>; code: string; warnings: string[] }> {
   if (!root) throw new Error("Missing fixture root.")
   const warnings: string[] = []
@@ -50,6 +51,7 @@ async function buildFixture(
           warnings.push(warning.message)
         },
       },
+      sourcemap: options.sourcemap,
       write: false,
     },
     configFile: false,
@@ -117,5 +119,24 @@ describe("naos in a Vite build", () => {
 
     expect(code).toContain(JSON.stringify(source).slice(1, 40))
     expect(code).not.toContain("defineComponent")
+  })
+
+  it("emits source maps only when Vite build.sourcemap is enabled", async () => {
+    root = await mkdtemp(join(tmpdir(), "naos-vite-sourcemap-"))
+    await writeFiles(root, {
+      "package.json": '{"name":"@fixture/cards","version":"1.0.0","type":"module"}\n',
+      "src/x-card.css": ":host { display: block; }\n",
+      "src/x-card.wc.tsx": component("XCard", "./x-card.css?inline"),
+      "src/main.ts": 'export * from "./x-card.wc"\n',
+    })
+
+    const withoutMap = await buildFixture("src/main.ts", { sourcemap: false })
+    expect([...withoutMap.assets.keys()].some((file) => file.endsWith(".map"))).toBe(false)
+
+    const withMap = await buildFixture("src/main.ts", { sourcemap: true })
+    const mapAsset = [...withMap.assets.entries()].find(([file]) => file.endsWith(".map"))
+    expect(mapAsset).toBeDefined()
+    const parsedMap = JSON.parse(mapAsset?.[1] ?? "{}") as { sources?: string[] }
+    expect(parsedMap.sources?.some((source) => source.endsWith("x-card.wc.tsx"))).toBe(true)
   })
 })

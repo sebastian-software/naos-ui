@@ -16,8 +16,8 @@
 //! response buffer must be released with [`naos_free`].
 
 use naos_core::{
-    DomBackend, PackageContext, render_declarative_shadow_dom_module_with_inline_styles,
-    transform_component_module_with_dom_backend,
+    PackageContext, TransformRequest as CoreTransformRequest,
+    render_declarative_shadow_dom_module_with_inline_styles, transform_component_request,
 };
 use serde::Deserialize;
 
@@ -37,6 +37,8 @@ struct TransformRequest {
     tag_prefix: String,
     /// DOM construction backend: `auto`, `imperative`, or `template`.
     dom_backend: Option<String>,
+    /// Whether to generate a source map (`true` when omitted).
+    sourcemap: Option<bool>,
 }
 
 /// Declarative Shadow DOM render request crossing the WASM boundary as JSON.
@@ -188,29 +190,18 @@ fn transform_response(request_bytes: &[u8]) -> String {
         }
     };
 
-    let package = PackageContext {
-        name: request.package_name,
-        version: request.package_version,
-        tag_prefix: request.tag_prefix,
+    let core_request = CoreTransformRequest {
+        source: request.source,
+        filename: request.filename,
+        package: PackageContext {
+            name: request.package_name,
+            version: request.package_version,
+            tag_prefix: request.tag_prefix,
+        },
+        dom_backend: request.dom_backend,
+        sourcemap: request.sourcemap,
     };
-    let dom_backend = match DomBackend::parse(request.dom_backend.as_deref()) {
-        Ok(dom_backend) => dom_backend,
-        Err(error) => {
-            return error_response_json(
-                core_version,
-                &error.to_string(),
-                &serde_json::json!(
-                    error.diagnostics_with_source(&request.filename, Some(&request.source))
-                ),
-            );
-        }
-    };
-    match transform_component_module_with_dom_backend(
-        &request.source,
-        &request.filename,
-        &package,
-        dom_backend,
-    ) {
+    match transform_component_request(&core_request) {
         Ok(result) => serde_json::json!({
             "ok": true,
             "coreVersion": core_version,
@@ -221,7 +212,7 @@ fn transform_response(request_bytes: &[u8]) -> String {
             core_version,
             &error.to_string(),
             &serde_json::json!(
-                error.diagnostics_with_source(&request.filename, Some(&request.source))
+                error.diagnostics_with_source(&core_request.filename, Some(&core_request.source))
             ),
         ),
     }
@@ -349,6 +340,33 @@ mod tests {
             .as_str()
             .expect("code should be a string");
         assert!(code.contains("content.cloneNode(true)"));
+    }
+
+    #[test]
+    fn transform_skips_source_maps_when_sourcemap_is_false() {
+        let disabled = call_transform(&serde_json::json!({
+            "source": "export function Panel() { return <section>Hi</section>; }\n",
+            "filename": "panel.wc.tsx",
+            "packageName": "@naos-ui/playground",
+            "packageVersion": "0.0.0",
+            "tagPrefix": "play1",
+            "sourcemap": false,
+        }));
+
+        assert_eq!(disabled["ok"], true);
+        assert!(disabled["result"]["map"].is_null());
+
+        let enabled = call_transform(&serde_json::json!({
+            "source": "export function Panel() { return <section>Hi</section>; }\n",
+            "filename": "panel.wc.tsx",
+            "packageName": "@naos-ui/playground",
+            "packageVersion": "0.0.0",
+            "tagPrefix": "play1",
+            "sourcemap": true,
+        }));
+
+        assert_eq!(enabled["ok"], true);
+        assert!(enabled["result"]["map"].is_object());
     }
 
     #[test]
