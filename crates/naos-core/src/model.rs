@@ -532,6 +532,23 @@ pub struct SourceMap {
     pub mappings: String,
 }
 
+/// Request options for transforming a component module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransformRequest {
+    /// Original TypeScript/TSX source.
+    pub source: String,
+    /// Filename used for parser source-type detection and diagnostics.
+    pub filename: String,
+    /// Package identity that owns this component.
+    pub package: PackageContext,
+    /// Optional DOM construction backend (`"auto"`, `"imperative"`, or `"template"`).
+    #[serde(default)]
+    pub dom_backend: Option<String>,
+    /// Whether to emit a line-level source map (`true` when omitted).
+    #[serde(default)]
+    pub sourcemap: Option<bool>,
+}
+
 /// Result of transforming a source module.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransformResult {
