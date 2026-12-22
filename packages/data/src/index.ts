@@ -2,6 +2,9 @@ import type { NaosPaginatedResource, NaosPaginatedState } from "./paginated.js"
 import type { NaosPagedWindowResource, NaosPagedWindowState } from "./paged-window.js"
 import { notifyListeners, reportListenerError } from "./notify.js"
 import { runWithRetry } from "./retry.js"
+import { isPlainObject, replaceEqualDeep } from "./structural-sharing.js"
+
+export { replaceEqualDeep } from "./structural-sharing.js"
 
 export {
   paginatedResource,
@@ -198,6 +201,12 @@ export type NaosResourceFetchOptions<Data> = {
   revalidateIfStale?: boolean
   /** Retry failed fetches. */
   retry?: NaosResourceRetryOptions
+  /**
+   * Reuse unchanged sub-object and array references across refetches via
+   * {@link replaceEqualDeep}. Defaults to the cache's `structuralSharing`
+   * setting (`true`).
+   */
+  structuralSharing?: boolean
 }
 
 /** Options for {@link fetchResource}. */
@@ -236,6 +245,29 @@ export type NaosResourceSubscriber<Data, Key extends NaosEnabledResourceKey, Err
   context: NaosResourceSubscriptionContext<Data, Error>,
 ) => () => void
 
+/** Options for {@link NaosResourceCache.attachSubscription}. */
+export type NaosResourceSubscriptionOptions = {
+  /**
+   * Overrides the cache's `subscriptionKeepAlive` (in milliseconds) for this
+   * subscription. `0` tears down immediately when the last handle disposes.
+   */
+  subscriptionKeepAlive?: number
+  /**
+   * Reuse unchanged sub-object and array references across subscription pushes
+   * via {@link replaceEqualDeep}. Defaults to the cache's `structuralSharing`
+   * setting (`true`).
+   */
+  structuralSharing?: boolean
+}
+
+/** Options for {@link subscriptionResource}. */
+export type NaosSubscriptionResourceOptions<Data> = NaosResourceSubscriptionOptions & {
+  /** Cache to use. Defaults to {@link defaultNaosResourceCache}; pass a request cache on the server. */
+  cache?: NaosResourceCache
+  /** Data to show before the first push arrives. */
+  initialData?: Data
+}
+
 /** Options for {@link NaosResourceCache}. */
 export type NaosResourceCacheOptions = {
   /**
@@ -245,15 +277,32 @@ export type NaosResourceCacheOptions = {
    * Defaults to five minutes.
    */
   keepAlive?: number
+  /**
+   * How long (in milliseconds) a push subscription stays open after its last
+   * handle is disposed before tearing down the upstream subscription.
+   * Re-attaching to the same key within this window reuses the live
+   * subscription without churning the transport. `0` tears down immediately;
+   * `Number.POSITIVE_INFINITY` keeps it open until `delete()`, `clear()`, or
+   * `dispose()`. Defaults to `500` ms (capped at `keepAlive` when `keepAlive`
+   * is shorter).
+   */
+  subscriptionKeepAlive?: number
+  /**
+   * Reuse unchanged sub-object and array references across refetches and
+   * subscription updates via {@link replaceEqualDeep}. Set to `false` if
+   * callers mutate cached objects in place. Defaults to `true`.
+   */
+  structuralSharing?: boolean
 }
 
 const defaultKeepAlive = 300_000
+const defaultSubscriptionKeepAlive = 500
+const MAX_TIMEOUT_MS = 2_147_483_647
 
 type CacheEntry<Data, Error> = {
   state: NaosResourceState<Data, Error>
   listeners: Set<() => void>
   retains: number
-  evictionTimer?: ReturnType<typeof setTimeout>
   /** Bumped by `delete()`, so mutations started before it never write. */
   epoch: number
   pendingMutations: number
@@ -278,6 +327,7 @@ type ActiveSubscription = {
   controller: AbortController
   dispose: () => void
   references: number
+  teardownTimer?: ReturnType<typeof setTimeout>
 }
 
 type OptimisticMutation = {
@@ -298,13 +348,24 @@ export class NaosResourceCache {
   readonly #superseded = new Map<string, Set<InflightFetch<unknown>>>()
   readonly #subscriptions = new Map<string, ActiveSubscription>()
   readonly #optimistic = new Map<string, OptimisticMutation[]>()
+  // Insertion-ordered idle eviction deadlines (all entries share `#keepAlive`).
+  readonly #evictions = new Map<string, number>()
+  #evictionTimer: ReturnType<typeof setTimeout> | undefined
   readonly #keepAlive: number
+  readonly #subscriptionKeepAlive: number
+  readonly #structuralSharing: boolean
   // Logical clock ordering fetch starts, mutation starts and commits.
   #clock = 0
 
   constructor(options: NaosResourceCacheOptions = {}) {
     const keepAlive = options.keepAlive ?? defaultKeepAlive
     this.#keepAlive = Number.isNaN(keepAlive) ? defaultKeepAlive : Math.max(0, keepAlive)
+    const fallbackSubscriptionKeepAlive = Math.min(defaultSubscriptionKeepAlive, this.#keepAlive)
+    const subscriptionKeepAlive = options.subscriptionKeepAlive ?? fallbackSubscriptionKeepAlive
+    this.#subscriptionKeepAlive = Number.isNaN(subscriptionKeepAlive)
+      ? fallbackSubscriptionKeepAlive
+      : Math.max(0, subscriptionKeepAlive)
+    this.#structuralSharing = options.structuralSharing ?? true
   }
 
   /** Export settled successful entries for an app hydration snapshot. */
@@ -345,15 +406,37 @@ export class NaosResourceCache {
 
   /** Replace the state of a key and notify its listeners. */
   set<Data, Error = unknown>(key: string, state: NaosResourceState<Data, Error>): void {
-    this.#optimistic.delete(key)
-    this.#restored.delete(key)
-    this.#write(key, state)
+    this.#set(key, state, this.#structuralSharing)
   }
 
-  #write<Data, Error = unknown>(key: string, state: NaosResourceState<Data, Error>): void {
+  #set<Data, Error = unknown>(
+    key: string,
+    state: NaosResourceState<Data, Error>,
+    structuralSharing: boolean,
+  ): void {
+    this.#optimistic.delete(key)
+    this.#restored.delete(key)
+    this.#write(key, state, structuralSharing)
+  }
+
+  #write<Data, Error = unknown>(
+    key: string,
+    state: NaosResourceState<Data, Error>,
+    structuralSharing = this.#structuralSharing,
+  ): void {
     this.#restored.delete(key)
     const entry = this.#entry<Data, Error>(key)
-    entry.state = state
+    let nextState = state
+    if (structuralSharing && state.data !== undefined && entry.state.data !== undefined) {
+      const sharedData = replaceEqualDeep(entry.state.data, state.data)
+      if (!Object.is(sharedData, state.data)) {
+        nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
+      }
+    }
+    if (statesEqual(entry.state, nextState)) {
+      return
+    }
+    entry.state = nextState
     notifyListeners(entry.listeners)
   }
 
@@ -405,10 +488,11 @@ export class NaosResourceCache {
 
     const entry = this.#entries.get(key)
     if (!entry) {
+      this.#cancelEviction(key)
       return
     }
 
-    this.#cancelEviction(entry)
+    this.#cancelEviction(key)
     // Mutations started before the delete no longer count for this entry.
     entry.epoch += 1
     entry.pendingMutations = 0
@@ -421,8 +505,10 @@ export class NaosResourceCache {
     notifyListeners(entry.listeners)
   }
 
-  /** {@link NaosResourceCache.delete | Delete} every key. */
+  /** {@link NaosResourceCache.delete | Delete} every key and cancel pending timers. */
   clear(): void {
+    this.#evictions.clear()
+    this.#clearEvictionTimer()
     const keys = new Set([
       ...this.#entries.keys(),
       ...this.#fetches.keys(),
@@ -432,6 +518,11 @@ export class NaosResourceCache {
     for (const key of keys) {
       this.delete(key)
     }
+  }
+
+  /** Release every entry, in-flight fetch, active subscription, and pending timer. */
+  dispose(): void {
+    this.clear()
   }
 
   /**
@@ -474,7 +565,7 @@ export class NaosResourceCache {
     // again once the mutation ends; one only the cache API ever wrote doesn't.
     const managed =
       existing !== undefined &&
-      (existing.evictionTimer !== undefined || existing.listeners.size > 0 || existing.retains > 0)
+      (this.#evictions.has(key) || existing.listeners.size > 0 || existing.retains > 0)
     const entry = this.#entry(key)
     const epoch = entry.epoch
     const sequence = ++this.#clock
@@ -689,6 +780,7 @@ export class NaosResourceCache {
       this.#committedSince(key, record.startedAt)
     const keepsNewerData = () =>
       overlapsMutation() && stateData(this.snapshot<Data, Error>(key)) !== undefined
+    const structuralSharing = options.structuralSharing ?? this.#structuralSharing
     const run = controller.signal.aborted
       ? Promise.reject(new DOMException("The fetch was aborted before it started.", "AbortError"))
       : runWithRetry(
@@ -703,7 +795,7 @@ export class NaosResourceCache {
           if (keepsNewerData()) {
             this.#settleOutdated(key, record.startedAt, () => ({ data, status: "success" }))
           } else {
-            this.set<Data, Error>(key, { data, status: "success" })
+            this.#set<Data, Error>(key, { data, status: "success" }, structuralSharing)
           }
         }
         return data
@@ -720,6 +812,7 @@ export class NaosResourceCache {
           this.#write<Data, Error>(
             key,
             data === undefined ? { error, status: "error" } : { data, error, status: "error" },
+            structuralSharing,
           )
         }
         throw error
@@ -744,11 +837,18 @@ export class NaosResourceCache {
     key: string,
     argument: Key,
     subscriber: NaosResourceSubscriber<Data, Key, Error>,
+    options: NaosResourceSubscriptionOptions = {},
   ): () => void {
+    const keepAlive = this.#resolveSubscriptionKeepAlive(options.subscriptionKeepAlive)
+    const structuralSharing = options.structuralSharing ?? this.#structuralSharing
     const existing = this.#subscriptions.get(key)
     if (existing) {
+      if (existing.teardownTimer !== undefined) {
+        clearTimeout(existing.teardownTimer)
+        existing.teardownTimer = undefined
+      }
       existing.references += 1
-      return once(() => this.#releaseSubscription(key, existing))
+      return once(() => this.#releaseSubscription(key, existing, keepAlive))
     }
 
     // Each connection attempt gets its own signal, so a failed attempt's
@@ -767,21 +867,26 @@ export class NaosResourceCache {
             previousData === undefined
               ? { error, status: "error" }
               : { data: previousData, error, status: "error" },
+            structuralSharing,
           )
           return
         }
 
         if (typeof data === "function") {
           const previousData = stateData(this.snapshot<Data, Error>(key))
-          this.set<Data, Error>(key, {
-            data: (data as (current: Data | undefined) => Data)(previousData),
-            status: "success",
-          })
+          this.#set<Data, Error>(
+            key,
+            {
+              data: (data as (current: Data | undefined) => Data)(previousData),
+              status: "success",
+            },
+            structuralSharing,
+          )
           return
         }
 
         if (data !== undefined) {
-          this.set<Data, Error>(key, { data, status: "success" })
+          this.#set<Data, Error>(key, { data, status: "success" }, structuralSharing)
         }
       }
 
@@ -839,7 +944,14 @@ export class NaosResourceCache {
       }
       throw error
     }
-    return once(() => this.#releaseSubscription(key, record))
+    return once(() => this.#releaseSubscription(key, record, keepAlive))
+  }
+
+  #resolveSubscriptionKeepAlive(override: number | undefined): number {
+    if (override === undefined || Number.isNaN(override)) {
+      return this.#subscriptionKeepAlive
+    }
+    return Math.max(0, override)
   }
 
   #entry<Data, Error = unknown>(key: string): CacheEntry<Data, Error> {
@@ -856,7 +968,7 @@ export class NaosResourceCache {
       }
       this.#entries.set(key, entry)
     }
-    this.#cancelEviction(entry)
+    this.#cancelEviction(key)
     return entry as CacheEntry<Data, Error>
   }
 
@@ -882,14 +994,46 @@ export class NaosResourceCache {
     this.#scheduleEviction(key)
   }
 
-  #releaseSubscription(key: string, record: ActiveSubscription): void {
+  #releaseSubscription(key: string, record: ActiveSubscription, keepAlive: number): void {
     const subscription = this.#subscriptions.get(key)
     if (subscription === record) {
       subscription.references -= 1
       if (subscription.references > 0) {
         return
       }
-      this.#abortSubscription(key)
+      if (keepAlive === 0) {
+        this.#abortSubscription(key)
+        this.#scheduleEviction(key)
+        return
+      }
+      if (!Number.isFinite(keepAlive)) {
+        return
+      }
+      if (subscription.teardownTimer !== undefined) {
+        clearTimeout(subscription.teardownTimer)
+      }
+      const expiresAt = Date.now() + keepAlive
+      const scheduleTeardown = (waitMs: number): void => {
+        const timer = setTimeout(() => {
+          if (subscription.teardownTimer === timer) {
+            subscription.teardownTimer = undefined
+          }
+          if (subscription.references !== 0 || this.#subscriptions.get(key) !== subscription) {
+            return
+          }
+          const remaining = expiresAt - Date.now()
+          if (remaining > 0) {
+            scheduleTeardown(Math.min(MAX_TIMEOUT_MS, remaining))
+            return
+          }
+          this.#abortSubscription(key)
+          this.#scheduleEviction(key)
+        }, waitMs)
+        unrefTimer(timer)
+        subscription.teardownTimer = timer
+      }
+      scheduleTeardown(Math.min(MAX_TIMEOUT_MS, keepAlive))
+      return
     }
     this.#scheduleEviction(key)
   }
@@ -951,6 +1095,10 @@ export class NaosResourceCache {
     if (!subscription) {
       return
     }
+    if (subscription.teardownTimer !== undefined) {
+      clearTimeout(subscription.teardownTimer)
+      subscription.teardownTimer = undefined
+    }
     this.#subscriptions.delete(key)
     subscription.controller.abort()
     subscription.dispose()
@@ -969,38 +1117,83 @@ export class NaosResourceCache {
     }
 
     if (this.#keepAlive === 0) {
+      this.#cancelEviction(key)
       this.#optimistic.delete(key)
       this.#entries.delete(key)
       this.#restored.delete(key)
       return
     }
 
-    if (!Number.isFinite(this.#keepAlive) || entry.evictionTimer !== undefined) {
+    if (!Number.isFinite(this.#keepAlive) || this.#evictions.has(key)) {
       return
     }
 
+    const wasEmpty = this.#evictions.size === 0
+    this.#evictions.set(key, Date.now() + this.#keepAlive)
+    if (wasEmpty) {
+      this.#armEvictionTimer()
+    }
+  }
+
+  #cancelEviction(key: string): void {
+    if (!this.#evictions.has(key)) {
+      return
+    }
+    const wasHead = this.#evictions.keys().next().value === key
+    this.#evictions.delete(key)
+    if (this.#evictions.size === 0) {
+      this.#clearEvictionTimer()
+    } else if (wasHead) {
+      this.#armEvictionTimer()
+    }
+  }
+
+  #clearEvictionTimer(): void {
+    if (this.#evictionTimer !== undefined) {
+      clearTimeout(this.#evictionTimer)
+      this.#evictionTimer = undefined
+    }
+  }
+
+  #armEvictionTimer(): void {
+    this.#clearEvictionTimer()
+    const head = this.#evictions.entries().next()
+    if (head.done) {
+      return
+    }
+    const delay = Math.min(MAX_TIMEOUT_MS, Math.max(0, head.value[1] - Date.now()))
     const timer = setTimeout(() => {
-      entry.evictionTimer = undefined
+      if (this.#evictionTimer === timer) {
+        this.#evictionTimer = undefined
+      }
+      this.#flushEvictions()
+    }, delay)
+    unrefTimer(timer)
+    this.#evictionTimer = timer
+  }
+
+  #flushEvictions(): void {
+    const now = Date.now()
+    for (const [key, expiresAt] of this.#evictions) {
+      if (expiresAt > now) {
+        break
+      }
+      this.#evictions.delete(key)
+      const entry = this.#entries.get(key)
       if (
+        entry &&
         entry.listeners.size === 0 &&
         entry.retains === 0 &&
         !this.#fetches.has(key) &&
-        !this.#subscriptions.has(key) &&
-        this.#entries.get(key) === entry
+        !this.#subscriptions.has(key)
       ) {
         this.#optimistic.delete(key)
         this.#entries.delete(key)
         this.#restored.delete(key)
       }
-    }, this.#keepAlive)
-    unrefTimer(timer)
-    entry.evictionTimer = timer
-  }
-
-  #cancelEviction(entry: CacheEntry<unknown, unknown>): void {
-    if (entry.evictionTimer !== undefined) {
-      clearTimeout(entry.evictionTimer)
-      entry.evictionTimer = undefined
+    }
+    if (this.#evictions.size > 0) {
+      this.#armEvictionTimer()
     }
   }
 }
@@ -1257,7 +1450,7 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
     Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
     Error
   >,
-  options: { cache?: NaosResourceCache; initialData?: Data } = {},
+  options: NaosSubscriptionResourceOptions<Data> = {},
 ): NaosResource<Data, Error> {
   const normalized = normalizeResourceKey(key)
   if (normalized.disabled) {
@@ -1282,6 +1475,10 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
       normalized.key,
       normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
       subscriber,
+      {
+        structuralSharing: options.structuralSharing,
+        subscriptionKeepAlive: options.subscriptionKeepAlive,
+      },
     )
   } catch (error) {
     // No handle is returned, so nothing else could ever release the entry.
@@ -1344,6 +1541,19 @@ function once(callback: () => void): () => void {
 
 function stateData<Data>(state: NaosResourceState<Data>): Data | undefined {
   return state.data
+}
+
+function statesEqual<Data, Error>(
+  prev: NaosResourceState<Data, Error>,
+  next: NaosResourceState<Data, Error>,
+): boolean {
+  return (
+    prev.status === next.status &&
+    prev.stale === next.stale &&
+    prev.fetching === next.fetching &&
+    Object.is(prev.error, next.error) &&
+    Object.is(prev.data, next.data)
+  )
 }
 
 function unrefTimer(timer: ReturnType<typeof setTimeout>): void {
@@ -1456,15 +1666,4 @@ function isArrayBuffer(value: object): value is ArrayBuffer {
 function binaryType(value: ArrayBuffer | ArrayBufferView): string {
   if (isArrayBuffer(value)) return "ArrayBuffer"
   return (typedArrayTag?.call(value) as string | undefined) ?? "DataView"
-}
-
-// Plain objects include those from another realm, whose prototype is that
-// realm's Object.prototype.
-function isPlainObject(value: object): boolean {
-  const prototype = Object.getPrototypeOf(value) as object | null
-  return (
-    prototype === null ||
-    prototype === Object.prototype ||
-    Object.getPrototypeOf(prototype) === null
-  )
 }

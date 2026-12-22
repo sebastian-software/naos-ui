@@ -390,8 +390,10 @@ export function bindOptions(options: BindOptions) {
       item.setAttribute("data-value", itemKey)
       const props = {
         value: itemKey,
-        label: label(item),
-        // Read live, so keyboard navigation skips an item the author hides later.
+        // Read live so rich option edits and hidden states stay in sync.
+        get label() {
+          return label(item)
+        },
         get disabled() {
           return isItemDisabled(item) || authorHidden(item)
         },
@@ -401,7 +403,7 @@ export function bindOptions(options: BindOptions) {
         existing.option.props = props
       } else {
         const option = { key: itemKey, props }
-        if (!item.id) item.id = api.attrs(navigation.get(), option).id
+        if (!item.id) item.id = optionIdFor(itemKey)
         bindings.set(item, { option, release: api.bind(item, option) })
       }
     }
@@ -414,23 +416,16 @@ export function bindOptions(options: BindOptions) {
   }
 
   const observer = new MutationObserver((records) => {
-    if (touchesItems(records, itemTag)) {
-      refreshLightDom()
-      return
-    }
-    let labelChanged = false
-    for (const record of records) {
-      const target = record.target instanceof Element ? record.target : record.target.parentElement
-      const item = target?.closest<HTMLElement>(itemTag)
-      const binding = item && !item.hasAttribute("label") ? bindings.get(item) : undefined
-      if (!binding) continue
-      const nextLabel = label(item!)
-      if (binding.option.props.label !== nextLabel) {
-        binding.option.props.label = nextLabel
-        labelChanged = true
-      }
-    }
-    if (labelChanged) syncLabelsAfterRefresh()
+    if (touchesItems(records, itemTag)) refreshLightDom()
+    else if (
+      records.some((r) => {
+        const item = (
+          r.target instanceof Element ? r.target : r.target.parentElement
+        )?.closest<HTMLElement>(itemTag)
+        return item != null && !item.hasAttribute("label") && bindings.has(item)
+      })
+    )
+      syncLabelsAfterRefresh()
   })
   function ensureLightDomObserver(active: boolean) {
     if (active === observingLightDom) return
@@ -552,8 +547,7 @@ export function bindOptions(options: BindOptions) {
     trigger.setAttribute("aria-expanded", String(next))
     stopLayer?.()
     stopPosition?.()
-    stopLayer = undefined
-    stopPosition = undefined
+    stopLayer = stopPosition = undefined
     const positioner = part("positioner")
     if (next) {
       const control = part("control")

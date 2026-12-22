@@ -66,6 +66,17 @@ export type NaosConvexResourceOptions<Data> = {
   initialData?: Data
   /** Cache key. Defaults to `convexQueryKey(query, args)`. */
   key?: NaosResourceKey
+  /**
+   * Overrides the cache's `subscriptionKeepAlive` grace period (in
+   * milliseconds) before unsubscribing from Convex after the last handle
+   * disposes. `0` unsubscribes immediately.
+   */
+  subscriptionKeepAlive?: number
+  /**
+   * Reuse unchanged sub-object and array references across live query updates
+   * via `replaceEqualDeep`. Defaults to the cache setting (`true`).
+   */
+  structuralSharing?: boolean
 }
 
 /** Optimistic update of a query resource while a mutation runs. */
@@ -103,6 +114,17 @@ export type NaosConvexConnectionResourceOptions = {
   initialData?: ConnectionState
   /** Cache key. Defaults to `"convex:connection"`. */
   key?: NaosResourceKey
+  /**
+   * Overrides the cache's `subscriptionKeepAlive` grace period (in
+   * milliseconds) before unsubscribing after the last handle disposes. `0`
+   * unsubscribes immediately.
+   */
+  subscriptionKeepAlive?: number
+  /**
+   * Reuse unchanged sub-object and array references across connection state
+   * updates via `replaceEqualDeep`. Defaults to the cache setting (`true`).
+   */
+  structuralSharing?: boolean
 }
 
 /**
@@ -154,6 +176,8 @@ export function convexResource<Query extends FunctionReference<"query">>(
     {
       cache: options.cache,
       initialData: options.initialData,
+      structuralSharing: options.structuralSharing,
+      subscriptionKeepAlive: options.subscriptionKeepAlive,
     },
   )
 }
@@ -239,6 +263,8 @@ export function convexConnectionResource(
     {
       cache,
       initialData: options.initialData,
+      structuralSharing: options.structuralSharing,
+      subscriptionKeepAlive: options.subscriptionKeepAlive,
     },
   )
 }

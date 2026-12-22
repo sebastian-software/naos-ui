@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   K,
+  KERNEL_EFFECTS_CONNECTED,
+  KERNEL_MOUNTED,
+  KERNEL_PROP_FLUSH_QUEUED,
   type Kernel,
   type KernelSpec,
   attrChanged,
@@ -127,7 +130,7 @@ function parent(write: () => void): Kernel {
     shadow: false,
     update: () => write(),
   })
-  kernel.mounted = true
+  kernel.flags |= KERNEL_MOUNTED
   return kernel
 }
 
@@ -158,8 +161,7 @@ describe("child component props", () => {
       update: () => setChildAttr(card.element as unknown as Element, "label", "x"),
       effects: () => order.push(`effects after ${card.passes.length} child pass`),
     })
-    host.mounted = true
-    host.effectsConnected = true
+    host.flags |= KERNEL_MOUNTED | KERNEL_EFFECTS_CONNECTED
 
     flushSync(host)
 
@@ -351,7 +353,7 @@ describe("child component props", () => {
 
     flushSync(host)
     expect(card.passes).toEqual([])
-    expect(card.kernel.propFlushQueued).toBe(false)
+    expect((card.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
 
     connect(card.kernel)
     expect(card.passes).toEqual([null])
@@ -381,8 +383,8 @@ describe("child component props", () => {
     flushSync(host)
 
     expect(leaf.passes).toEqual([new Set(["count"])])
-    expect(leaf.kernel.propFlushQueued).toBe(false)
-    expect(middle.kernel.propFlushQueued).toBe(false)
+    expect((leaf.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
+    expect((middle.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
   })
 
   it("flushes written children even when the parent pass throws", () => {
@@ -829,8 +831,8 @@ describe("child prop batching edge cases", () => {
 
     expect(report).toHaveBeenCalledTimes(1)
     expect(healthy.passes).toEqual([new Set(["label"])])
-    expect(failing.kernel.propFlushQueued).toBe(false)
-    expect(healthy.kernel.propFlushQueued).toBe(false)
+    expect((failing.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
+    expect((healthy.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
     vi.unstubAllGlobals()
   })
 
@@ -849,7 +851,7 @@ describe("child prop batching edge cases", () => {
 
     // A disconnected child does not run effects with the deferred value.
     expect(effects).toEqual([])
-    expect(card.kernel.propFlushQueued).toBe(false)
+    expect((card.kernel.flags & KERNEL_PROP_FLUSH_QUEUED) !== 0).toBe(false)
 
     connect(card.kernel)
     expect(effects).toEqual(["gone"])
@@ -902,7 +904,7 @@ describe("child prop batching edge cases", () => {
         }
       },
     })
-    card.kernel.effectsConnected = true
+    card.kernel.flags |= KERNEL_EFFECTS_CONNECTED
     const host = parent(() => setChildAttr(card.element as unknown as Element, "label", "derive"))
 
     flushSync(host)

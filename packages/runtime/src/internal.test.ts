@@ -3,13 +3,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   type HydrationMarkers,
   K,
-  type Kernel,
+  KERNEL_EFFECTS_CONNECTED,
+  KERNEL_FLUSH_SCHEDULED,
+  KERNEL_MOUNTED,
+  Kernel,
+  KernelCold,
   applySpreadAttributes,
   applyStyleValue,
   attrChanged,
   clx,
   computedAccessor,
   connect,
+  connectedMove,
   createKernel,
   createRowRef,
   defineComponent,
@@ -22,6 +27,7 @@ import {
   hydrationMarkers,
   hydrationText,
   hostApi,
+  lazySheet,
   lifecycleSignal,
   listen,
   markAllDirty,
@@ -42,6 +48,7 @@ import {
   resolveTemplateHoles,
   runEffect,
   setAttr,
+  setChildAttr,
   setStyleProp,
   shouldUpdate,
   stateAccessor,
@@ -937,30 +944,34 @@ describe("shared runtime kernel", () => {
     const element = new FakeElement()
     const instanceKernel = kernel()
     instanceKernel.element = element as unknown as HTMLElement
+    instanceKernel.flags |= KERNEL_EFFECTS_CONNECTED
     lifecycleSignal(instanceKernel).addEventListener("abort", () => {
       element.setAttribute("data-effect", "aborted")
     })
-    ;(instanceKernel.effectCleanups ??= []).push(() => element.removeAttribute("data-effect"))
+    runEffect(instanceKernel, 0, null, null, () => () => element.removeAttribute("data-effect"))
 
     disconnect(instanceKernel)
 
     expect(element.getAttribute("data-effect")).toBeNull()
-    expect(instanceKernel.effectCleanups).toEqual([undefined])
+    expect(instanceKernel.cold?.effectCleanups).toEqual([undefined])
   })
 
   it("cancels a queued flush when disconnecting", async () => {
     const update = vi.fn()
     const instanceKernel = kernel({ update })
-    instanceKernel.mounted = true
-    instanceKernel.state.count = 0
+    instanceKernel.flags |= KERNEL_MOUNTED
+    const count = stateAccessor<number>(instanceKernel, "count")
+    count.set(0)
+    flushSync(instanceKernel)
+    update.mockClear()
 
-    stateAccessor<number>(instanceKernel, "count").set(1)
-    expect(instanceKernel.flushScheduled).toBe(true)
+    count.set(1)
+    expect((instanceKernel.flags & KERNEL_FLUSH_SCHEDULED) !== 0).toBe(true)
 
     disconnect(instanceKernel)
     await Promise.resolve()
 
-    expect(instanceKernel.flushScheduled).toBe(false)
+    expect((instanceKernel.flags & KERNEL_FLUSH_SCHEDULED) !== 0).toBe(false)
     expect(update).not.toHaveBeenCalled()
   })
 
@@ -969,11 +980,11 @@ describe("shared runtime kernel", () => {
     const instanceKernel = kernel({
       update: (_kernel, dirty) => updates.push(dirty),
     })
-    instanceKernel.mounted = true
+    instanceKernel.flags |= KERNEL_MOUNTED
     const count = stateAccessor<number>(instanceKernel, "count")
     const doubled = computedAccessor(instanceKernel, "doubled", () => count() * 2)
 
-    instanceKernel.state.count = 1
+    instanceKernel.cold!.state!.count = 1
     expect(doubled()).toBe(2)
     count.set(3)
     expect(doubled()).toBe(6)
@@ -991,9 +1002,10 @@ describe("shared runtime kernel", () => {
     const instanceKernel = kernel({
       keyedSelectors: { selected: ["isSelected"] },
     })
-    instanceKernel.mounted = true
+    instanceKernel.flags |= KERNEL_MOUNTED
     instanceKernel.dirtyMask = 0
-    instanceKernel.state.selected = "a"
+    const selected = stateAccessor<string>(instanceKernel, "selected")
+    instanceKernel.cold!.state!.selected = "a"
     const updates: string[] = []
     const updateA = () => {
       updates.push("a")
@@ -1008,15 +1020,15 @@ describe("shared runtime kernel", () => {
     registerKeyedBinding(instanceKernel, "isSelected", "b", updateB)
     registerKeyedBinding(instanceKernel, "isSelected", "c", updateC)
 
-    stateAccessor<string>(instanceKernel, "selected").set("b")
+    selected.set("b")
     flushSync(instanceKernel)
 
     expect(updates).toEqual(["a", "b"])
-    expect(instanceKernel.keyedPending).toBeUndefined()
+    expect(instanceKernel.cold?.keyedPending).toBeNull()
     unregisterKeyedBinding(instanceKernel, "isSelected", "a", updateA)
     unregisterKeyedBinding(instanceKernel, "isSelected", "b", updateB)
     unregisterKeyedBinding(instanceKernel, "isSelected", "c", updateC)
-    expect(instanceKernel.keyedBindings?.size ?? 0).toBe(0)
+    expect(instanceKernel.cold?.keyedBindings?.size ?? 0).toBe(0)
   })
 
   it("keeps several keyed bindings per key and runs selector changes queued while rendering", () => {
@@ -1025,14 +1037,15 @@ describe("shared runtime kernel", () => {
       keyedSelectors: { selected: ["isSelected"] },
       update: () => {
         // A render that moves the selection queues its rows for the same flush.
-        if (instanceKernel.state.selected === "a") {
+        if (instanceKernel.cold?.state?.selected === "a") {
           stateAccessor<string>(instanceKernel, "selected").set("b")
         }
       },
     })
-    instanceKernel.mounted = true
+    instanceKernel.flags |= KERNEL_MOUNTED
     instanceKernel.dirtyMask = -1
-    instanceKernel.state.selected = "a"
+    const selected = stateAccessor<string>(instanceKernel, "selected")
+    instanceKernel.cold!.state!.selected = "a"
     const first = () => updates.push("b1")
     const second = () => updates.push("b2")
     registerKeyedBinding(instanceKernel, "isSelected", "b", first)
@@ -1042,11 +1055,11 @@ describe("shared runtime kernel", () => {
     expect(updates).toEqual(["b1", "b2"])
 
     unregisterKeyedBinding(instanceKernel, "isSelected", "b", first)
-    stateAccessor<string>(instanceKernel, "selected").set("c")
+    selected.set("c")
     flushSync(instanceKernel)
     expect(updates).toEqual(["b1", "b2", "b2"])
     unregisterKeyedBinding(instanceKernel, "isSelected", "b", second)
-    expect(instanceKernel.keyedBindings?.size ?? 0).toBe(0)
+    expect(instanceKernel.cold?.keyedBindings?.size ?? 0).toBe(0)
   })
 
   it("matches selector keys by identity and keeps queued changes across a failed flush", () => {
@@ -1058,18 +1071,19 @@ describe("shared runtime kernel", () => {
         if (failing) throw new Error("render failure")
       },
     })
-    instanceKernel.mounted = true
+    instanceKernel.flags |= KERNEL_MOUNTED
     instanceKernel.dirtyMask = 0
     const first = { id: 1 }
     const twin = { id: 1 }
-    instanceKernel.state.selected = null
+    const selected = stateAccessor<unknown>(instanceKernel, "selected")
+    instanceKernel.cold!.state!.selected = null
     registerKeyedBinding(instanceKernel, "isSelected", first, () => updates.push("first"))
     registerKeyedBinding(instanceKernel, "isSelected", twin, () => updates.push("twin"))
     registerKeyedBinding(instanceKernel, "isSelected", Number.NaN, () => updates.push("nan"))
     const reporter = vi.fn()
     vi.stubGlobal("reportError", reporter)
 
-    stateAccessor<unknown>(instanceKernel, "selected").set(first)
+    selected.set(first)
     flushSync(instanceKernel)
     expect(reporter).toHaveBeenCalledOnce()
     expect(updates).toEqual([])
@@ -1079,7 +1093,7 @@ describe("shared runtime kernel", () => {
     flushSync(instanceKernel)
     expect(updates).toEqual(["first"])
 
-    stateAccessor<unknown>(instanceKernel, "selected").set(Number.NaN)
+    selected.set(Number.NaN)
     flushSync(instanceKernel)
     expect(updates).toEqual(["first", "first", "nan"])
     vi.unstubAllGlobals()
@@ -1087,7 +1101,7 @@ describe("shared runtime kernel", () => {
 
   it("keeps host update scopes, queued tasks, and failures kernel-owned", async () => {
     const instanceKernel = kernel()
-    instanceKernel.mounted = true
+    instanceKernel.flags |= KERNEL_MOUNTED
     const reporter = vi.fn()
     vi.stubGlobal("reportError", reporter)
     const api = hostApi(instanceKernel)()
@@ -1099,7 +1113,7 @@ describe("shared runtime kernel", () => {
 
     flushSync(instanceKernel)
 
-    await expect(update).resolves.toBe(instanceKernel.updateAbort?.signal)
+    await expect(update).resolves.toBe(instanceKernel.cold?.updateAbort?.signal)
     expect(task).toHaveBeenCalledOnce()
     expect(reporter).toHaveBeenCalledWith(expect.any(Error))
     vi.unstubAllGlobals()
@@ -1134,7 +1148,7 @@ describe("shared runtime kernel", () => {
     target.dispatchEvent(new Event("change"))
     expect(handler).toHaveBeenCalledTimes(2)
     expect(handler.mock.calls[0]).toHaveLength(1)
-    expect(instanceKernel.eventAbortControllers).toBeNull()
+    expect(instanceKernel.cold).toBeNull()
 
     disconnect(instanceKernel)
     target.dispatchEvent(new Event("change"))
@@ -1153,33 +1167,30 @@ describe("shared runtime kernel", () => {
     })
 
     target.dispatchEvent(new Event("change"))
-    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    expect(instanceKernel.cold?.eventAbortControllers?.size).toBe(1)
     target.dispatchEvent(new Event("change"))
-    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    expect(instanceKernel.cold?.eventAbortControllers?.size).toBe(1)
     disconnect(instanceKernel)
 
     expect(signals.map((signal) => signal.aborted)).toEqual([true, true])
     const reason: unknown = signals[1]?.reason
     expect(reason).toBeInstanceOf(DOMException)
     expect((reason as DOMException).name).toBe("AbortError")
-    expect(instanceKernel.eventAbortControllers).toBeNull()
+    expect(instanceKernel.cold?.eventAbortControllers).toBeNull()
   })
 
   it("creates lifecycle and update controllers only when a signal is requested", async () => {
     const update = vi.fn()
     const instanceKernel = kernel({ update })
-    expect(instanceKernel.lifecycleAbort).toBeNull()
-    expect(instanceKernel.updateAbort).toBeNull()
+    expect(instanceKernel.cold).toBeNull()
 
     connect(instanceKernel)
     flushSync(instanceKernel)
     disconnect(instanceKernel)
     expect(update).toHaveBeenCalledTimes(2)
-    // A disconnect without a requested signal shares one pre-aborted controller.
-    const disconnectedAbort = instanceKernel.lifecycleAbort
-    expect(disconnectedAbort?.signal.aborted).toBe(true)
-    expect(kernel().lifecycleAbort).toBeNull()
-    expect(instanceKernel.updateAbort).toBeNull()
+    // A disconnect without a requested signal never allocates cold state.
+    expect(instanceKernel.cold).toBeNull()
+    expect(kernel().cold).toBeNull()
 
     connect(instanceKernel)
     const api = hostApi(instanceKernel)
@@ -1191,7 +1202,7 @@ describe("shared runtime kernel", () => {
     expect(updateSignal.aborted).toBe(false)
     flushSync(instanceKernel)
     expect(updateSignal.aborted).toBe(true)
-    expect(instanceKernel.updateAbort).toBeNull()
+    expect(instanceKernel.cold?.updateAbort).toBeNull()
 
     disconnect(instanceKernel)
     expect(firstSignal.aborted).toBe(true)
@@ -1234,8 +1245,8 @@ describe("shared runtime kernel", () => {
 
     const signal = await pending
     expect(signal.aborted).toBe(true)
-    expect(instanceKernel.pendingUpdateResolvers).toBeNull()
-    expect(instanceKernel.updateAbort).toBeNull()
+    expect(instanceKernel.cold?.pendingUpdateResolvers).toBeNull()
+    expect(instanceKernel.cold?.updateAbort).toBeNull()
   })
 
   it("lets effect cleanups observe an aborted host signal on disconnect", () => {
@@ -1266,7 +1277,7 @@ describe("shared runtime kernel", () => {
     void host().signal
     void host().element
     expect(getRootNode).not.toHaveBeenCalled()
-    expect(lazy.hostId).toBe("")
+    expect(lazy.cold?.hostId ?? "").toBe("")
 
     expect(host().id).toBe("x-kernel-1")
     expect(host().id).toBe("x-kernel-1")
@@ -1279,7 +1290,7 @@ describe("shared runtime kernel", () => {
     connect(detached)
     disconnect(detached)
     expect(hostApi(detached)().id).toBe("")
-    expect(detached.hostId).toBe("")
+    expect(detached.cold?.hostId ?? "").toBe("")
     connect(detached)
     expect(hostApi(detached)().id).toBe("x-kernel-1")
 
@@ -1297,7 +1308,7 @@ describe("shared runtime kernel", () => {
       hostId: false,
     })
     connect(withoutId)
-    expect(withoutId.hostId).toBe("")
+    expect(withoutId.cold).toBeNull()
   })
 
   it("connects many hosts in one root without an order scan per host", () => {
@@ -1414,8 +1425,8 @@ describe("shared runtime kernel", () => {
       state,
     )
     expect(instanceKernel.props).toBe(props)
-    expect(instanceKernel.state).toBe(state)
-    expect(instanceKernel.computed).toBeNull()
+    expect(instanceKernel.cold?.state).toBe(state)
+    expect(instanceKernel.cold?.computed).toBeUndefined()
     expect(kernel({ defaults: { label: "x" } }).props).toEqual({ label: "x" })
   })
 
@@ -1435,11 +1446,11 @@ describe("shared runtime kernel", () => {
     connect(instanceKernel)
     target.dispatchEvent(new Event("change"))
     expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false])
-    expect(instanceKernel.eventAbortControllers?.size).toBe(1)
+    expect(instanceKernel.cold?.eventAbortControllers?.size).toBe(1)
 
     dispose()
     expect(signals[2]?.aborted).toBe(true)
-    expect(instanceKernel.eventAbortControllers?.size).toBe(0)
+    expect(instanceKernel.cold?.eventAbortControllers?.size).toBe(0)
     target.dispatchEvent(new Event("change"))
     expect(signals).toHaveLength(3)
   })
@@ -1496,7 +1507,7 @@ describe("shared runtime kernel", () => {
     const signal = await pending
     expect(signal.aborted).toBe(true)
     expect(order).toEqual([])
-    expect(instanceKernel.queuedHostTasks).toBeNull()
+    expect(instanceKernel.cold?.queuedHostTasks).toBeNull()
   })
 
   it("runs host tasks queued during an update pass in the same pass", () => {
@@ -1512,7 +1523,7 @@ describe("shared runtime kernel", () => {
     connect(instanceKernel)
 
     expect(order).toEqual(["update", "task"])
-    expect(instanceKernel.queuedHostTasks).toBeNull()
+    expect(instanceKernel.cold?.queuedHostTasks).toBeNull()
   })
 
   it("runs dependency-gated effects and replaces their cleanup", () => {
@@ -1596,7 +1607,7 @@ describe("shared runtime kernel", () => {
 
         expect(reporter).toHaveBeenCalledOnce()
         expect(String(reporter.mock.calls[0]?.[0])).toMatch(/effect update loop/)
-        expect(instanceKernel.flushScheduled).toBe(false)
+        expect((instanceKernel.flags & KERNEL_FLUSH_SCHEDULED) !== 0).toBe(false)
         const settledRuns = runs
         expect(settledRuns).toBeLessThanOrEqual(102)
         for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
@@ -1625,14 +1636,14 @@ describe("shared runtime kernel", () => {
       })
       connect(instanceKernel)
       for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
-      expect(instanceKernel.state.n).toBe(90)
+      expect(instanceKernel.cold?.state?.n).toBe(90)
 
       // A second cascade later gets the full budget again.
       target = 180
       markDirty(instanceKernel, "n")
       flushSync(instanceKernel)
       for (let turn = 0; turn < 120; turn += 1) await Promise.resolve()
-      expect(instanceKernel.state.n).toBe(180)
+      expect(instanceKernel.cold?.state?.n).toBe(180)
       expect(reporter).not.toHaveBeenCalled()
     } finally {
       vi.unstubAllGlobals()
@@ -1659,8 +1670,8 @@ describe("shared runtime kernel", () => {
       }
       await Promise.resolve()
       expect(reporter).not.toHaveBeenCalled()
-      expect(instanceKernel.state.seen).toBe(150)
-      expect(instanceKernel.flushScheduled).toBe(false)
+      expect(instanceKernel.cold?.state?.seen).toBe(150)
+      expect((instanceKernel.flags & KERNEL_FLUSH_SCHEDULED) !== 0).toBe(false)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -1674,7 +1685,7 @@ describe("shared runtime kernel", () => {
       const instanceKernel = kernel({
         effects: (owner, dirty) => {
           runEffect(owner, 0, dirty, ["a"], () => {
-            stateAccessor<unknown>(owner, "b").set(owner.state.a)
+            stateAccessor<unknown>(owner, "b").set(owner.cold?.state?.a)
           })
         },
       })
@@ -1688,7 +1699,7 @@ describe("shared runtime kernel", () => {
         for (let turn = 0; turn < 3; turn += 1) await Promise.resolve()
       }
       expect(reporter).not.toHaveBeenCalled()
-      expect(instanceKernel.state.b).toBe(150)
+      expect(instanceKernel.cold?.state?.b).toBe(150)
     } finally {
       vi.unstubAllGlobals()
     }
@@ -1717,7 +1728,7 @@ describe("shared runtime kernel", () => {
         const settledRuns = runs
         for (let turn = 0; turn < 10; turn += 1) await Promise.resolve()
         expect(runs).toBe(settledRuns)
-        expect(instanceKernel.flushScheduled).toBe(false)
+        expect((instanceKernel.flags & KERNEL_FLUSH_SCHEDULED) !== 0).toBe(false)
       } finally {
         disconnect(instanceKernel)
       }
@@ -1841,7 +1852,9 @@ describe("shared runtime kernel", () => {
     markAllDirty(instanceKernel)
     flushSync(instanceKernel)
     expect(calls).toEqual(["cleanup A", "A", "cleanup B", "cleanup A"])
-    expect(instanceKernel.effectCleanups?.every((cleanup) => cleanup === undefined)).toBe(true)
+    expect(instanceKernel.cold?.effectCleanups?.every((cleanup) => cleanup === undefined)).toBe(
+      true,
+    )
   })
 
   it("does not rerun an effect whose previous cleanup disconnected the host", () => {
@@ -1863,7 +1876,7 @@ describe("shared runtime kernel", () => {
     markAllDirty(instanceKernel)
     flushSync(instanceKernel)
     expect(calls).toEqual(["run", "cleanup"])
-    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+    expect(instanceKernel.cold?.effectCleanups?.[0]).toBeUndefined()
   })
 
   it("keeps the newer cleanup when an effect reconnects its host", () => {
@@ -1924,7 +1937,7 @@ describe("shared runtime kernel", () => {
     // Pass 2 reconnects; pass 3 is the reconnect's. Pass 2 runs nothing after
     // A and releases A's stale cleanup, and pass 3's B cleanup survives.
     expect(calls).toEqual(["cleanup A1", "A2", "cleanup B1", "A3", "B3", "cleanup A2"])
-    expect(instanceKernel.effectCleanups?.[0]).toBeUndefined()
+    expect(instanceKernel.cold?.effectCleanups?.[0]).toBeUndefined()
 
     calls.length = 0
     disconnect(instanceKernel)
@@ -1966,12 +1979,12 @@ describe("shared runtime kernel", () => {
         expect(signal.aborted).toBe(true)
         expect(calls).toEqual(["cleanup A", "cleanup B", "B"])
       }
-      expect(instanceKernel.effectsConnected).toBe(true)
+      expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(true)
       expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
       expect(calls.at(-1)).toBe("B")
-      expect(instanceKernel.effectCleanups?.every((cleanup) => typeof cleanup === "function")).toBe(
-        true,
-      )
+      expect(
+        instanceKernel.cold?.effectCleanups?.every((cleanup) => typeof cleanup === "function"),
+      ).toBe(true)
     }
   })
 
@@ -1994,7 +2007,7 @@ describe("shared runtime kernel", () => {
     const pending = host().update()
     reconnect = true
     disconnect(instanceKernel)
-    expect(instanceKernel.effectsConnected).toBe(true)
+    expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(true)
     expect(host().signal.aborted).toBe(false)
     // The reconnect's flush resolved the update; the outer teardown left it alone.
     return expect(pending.then((signal) => signal.aborted)).resolves.toBe(false)
@@ -2008,7 +2021,7 @@ describe("shared runtime kernel", () => {
     })
     connect(instanceKernel)
     expect(instanceKernel.mounted).toBe(true)
-    expect(instanceKernel.effectsConnected).toBe(false)
+    expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(false)
     expect(effect).not.toHaveBeenCalled()
 
     connect(instanceKernel)
@@ -2070,7 +2083,7 @@ describe("shared runtime kernel", () => {
     // onDisconnected reinserts the host; the old signal's listener removes it again.
     reinsert = true
     disconnect(instanceKernel)
-    expect(instanceKernel.effectsConnected).toBe(false)
+    expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(false)
     expect(host().signal.aborted).toBe(true)
     expect(effect).not.toHaveBeenCalled()
     target.dispatchEvent(new Event("resize"))
@@ -2107,7 +2120,7 @@ describe("shared runtime kernel", () => {
     const mountSignal = host().signal
     connect(instanceKernel)
     expect(mountSignal.aborted).toBe(true)
-    expect(instanceKernel.effectsConnected).toBe(true)
+    expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(true)
     expect(host().signal.aborted).toBe(false)
     target.dispatchEvent(new Event("resize"))
     expect(handler).toHaveBeenCalledOnce()
@@ -2130,7 +2143,7 @@ describe("shared runtime kernel", () => {
     connect(instanceKernel)
     expect(mount).toHaveBeenCalledOnce()
     expect(effect).toHaveBeenCalledOnce()
-    expect(instanceKernel.effectsConnected).toBe(true)
+    expect((instanceKernel.flags & KERNEL_EFFECTS_CONNECTED) !== 0).toBe(true)
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
@@ -2979,10 +2992,11 @@ describe("markStructuralDirty", () => {
       shadow: false,
       hostId: false,
       initState(k) {
-        k.state.count = 1
+        const count = stateAccessor<number>(k, "count")
+        k.cold!.state!.count = 1
         readDerived = computedAccessor(k, "derived", () => {
           computeRuns += 1
-          return (k.state.count as number) * 10
+          return count() * 10
         })
       },
       update(_k, dirty) {
@@ -3003,14 +3017,14 @@ describe("markStructuralDirty", () => {
 
     // Mixed structural + data invalidation in the same turn must invalidate computed.
     markStructuralDirty(kernel, "#vlist:node0")
-    kernel.state.count = 2
+    kernel.cold!.state!.count = 2
     markDirty(kernel, "count")
     flushSync(kernel)
     expect(computeRuns).toBe(2)
     expect(readDerived()).toBe(20)
 
     // Reverse order (markDirty first, then markStructuralDirty) must also invalidate computed.
-    kernel.state.count = 3
+    kernel.cold!.state!.count = 3
     markDirty(kernel, "count")
     markStructuralDirty(kernel, "#vlist:node0")
     flushSync(kernel)
@@ -3039,14 +3053,14 @@ describe("bitmask dirty tracking & overflow (#531)", () => {
     connect(k)
     expect(passes).toEqual([{ mask: -1, overflow: null, cValid: 0 }])
     expect(k.dirtyMask).toBe(0)
-    expect(k.dirtyOverflow).toBeNull()
+    expect(k.cold).toBeNull()
 
     // Mark computed slots 0 and 1 valid (cValid = 0b11).
     k.cValid = 0b11
     // Source bit 1 (mask 2) invalidates only computed bit 0 (cMask 1), keeping bit 1 valid!
     markStateDirty(k, 2, 1)
     expect(k.cValid).toBe(0b10)
-    expect(k.dirtyOverflow).toBeNull()
+    expect(k.cold).toBeNull()
     flushSync(k)
     expect(passes.at(-1)).toEqual({ mask: 2, overflow: null, cValid: 0b10 })
 
@@ -3056,7 +3070,7 @@ describe("bitmask dirty tracking & overflow (#531)", () => {
     expect(k.cValid).toBe(0b011)
     flushSync(k)
     expect(passes.at(-1)).toEqual({ mask: 0, overflow: ["s31"], cValid: 0b011 })
-    expect(k.dirtyOverflow).toBeNull()
+    expect(k.cold?.dirtyOverflow).toBeNull()
 
     // Structural numeric bit preserves cValid.
     k.cValid = 0b111
@@ -3262,8 +3276,8 @@ describe("reconcileKeyedList & registerKeyedList (#533)", () => {
     )
 
     connect(k)
-    expect(k.keyedBindings).toBeNull()
-    expect(k.keyedLists?.size).toBe(2)
+    expect(k.cold?.keyedBindings).toBeUndefined()
+    expect(k.cold?.keyedLists?.size).toBe(2)
 
     // Changing sel from "a" -> "c" patches ONLY "a" and "c" (skips "b").
     markStateKeyedDirty(k, 1, 0, ["sel"], "a", "c")
@@ -3281,5 +3295,282 @@ describe("reconcileKeyedList & registerKeyedList (#533)", () => {
     markStateKeyedDirty(k, 2, 0, ["grp"], "g2", "g1")
     flushSync(k)
     expect(groupRuns).toEqual([])
+  })
+})
+
+describe("depth-ordered global scheduler (#534)", () => {
+  it("schedules only one microtask when many siblings become dirty in the same turn", async () => {
+    const queueSpy = vi.spyOn(globalThis, "queueMicrotask")
+    try {
+      const flushes: number[] = []
+      const siblings = Array.from({ length: 25 }, (_, i) => {
+        const k = createKernel(new FakeElement() as unknown as HTMLElement, {
+          shadow: false,
+          bitmask: true,
+          update: () => flushes.push(i),
+        })
+        connect(k)
+        return k
+      })
+      flushes.length = 0
+      queueSpy.mockClear()
+
+      for (const sibling of siblings) markStateDirty(sibling, 1)
+
+      expect(queueSpy).toHaveBeenCalledOnce()
+      expect(flushes).toEqual([])
+
+      await Promise.resolve()
+      expect(flushes).toHaveLength(25)
+    } finally {
+      queueSpy.mockRestore()
+    }
+  })
+
+  it("flushes parent before child once when both are dirtied in the same turn (child first)", async () => {
+    const parentEl = new FakeElement() as FakeElement & {
+      parentNode: Node | null
+      [K]?: Kernel
+    }
+    const childEl = new FakeElement() as FakeElement & {
+      parentNode: Node | null
+      [K]?: Kernel
+    }
+    parentEl.parentNode = null
+    childEl.parentNode = parentEl as unknown as Node
+
+    const order: string[] = []
+    let parentVal = "v1"
+    let childVal = "c1"
+    const childSpec = {
+      shadow: false,
+      bitmask: true,
+      defaults: { label: "" },
+      props: {
+        label: {
+          attribute: "label",
+          bit: 1,
+          coerce: (v: unknown) => String(v ?? ""),
+          reflect: true,
+        },
+      },
+      attrs: {
+        label: { prop: "label", bit: 1, parse: (v: string | null) => v ?? "" },
+      },
+      update: (k: Kernel) => order.push(`child:${String(k.props.label)}:${childVal}`),
+    }
+
+    const parentKernel = createKernel(parentEl as unknown as HTMLElement, {
+      shadow: false,
+      bitmask: true,
+      update: () => {
+        order.push(`parent:${parentVal}`)
+        setChildAttr(childEl as unknown as Element, "label", parentVal)
+      },
+    })
+    parentEl[K] = parentKernel
+
+    const childKernel = createKernel(childEl as unknown as HTMLElement, childSpec)
+    childEl[K] = childKernel
+
+    connect(parentKernel)
+    connect(childKernel)
+    expect(parentKernel.depth).toBe(0)
+    expect(childKernel.depth).toBe(1)
+    order.length = 0
+
+    // Dirty child FIRST, then parent in the same turn.
+    childVal = "c2"
+    markStateDirty(childKernel, 2)
+    parentVal = "v2"
+    markStateDirty(parentKernel, 1)
+
+    await Promise.resolve()
+
+    // Parent flushed first, passed final prop "v2", and child flushed ONCE.
+    expect(order).toEqual(["parent:v2", "child:v2:c2"])
+  })
+
+  it("refreshes depth on connectedMove and reconnect", async () => {
+    const rootEl = new FakeElement() as FakeElement & { parentNode: Node | null; [K]?: Kernel }
+    const midEl = new FakeElement() as FakeElement & { parentNode: Node | null; [K]?: Kernel }
+    const leafEl = new FakeElement() as FakeElement & { parentNode: Node | null; [K]?: Kernel }
+    rootEl.parentNode = null
+    midEl.parentNode = rootEl as unknown as Node
+    leafEl.parentNode = null
+
+    const order: string[] = []
+    const rootK = createKernel(rootEl as unknown as HTMLElement, {
+      shadow: false,
+      bitmask: true,
+      update: () => order.push("root"),
+    })
+    const midK = createKernel(midEl as unknown as HTMLElement, {
+      shadow: false,
+      bitmask: true,
+      update: () => order.push("mid"),
+    })
+    const leafK = createKernel(leafEl as unknown as HTMLElement, {
+      shadow: false,
+      bitmask: true,
+      update: () => order.push("leaf"),
+    })
+    rootEl[K] = rootK
+    midEl[K] = midK
+    leafEl[K] = leafK
+
+    connect(rootK)
+    connect(midK)
+    connect(leafK)
+    expect(rootK.depth).toBe(0)
+    expect(midK.depth).toBe(1)
+    expect(leafK.depth).toBe(0)
+
+    // Schedule leaf while at depth 0, then move it under mid via connectedMove.
+    order.length = 0
+    markStateDirty(leafK, 1)
+    leafEl.parentNode = midEl as unknown as Node
+    connectedMove(leafK)
+    expect(leafK.depth).toBe(2)
+
+    markStateDirty(midK, 1)
+    markStateDirty(rootK, 1)
+
+    await Promise.resolve()
+    expect(order).toEqual(["root", "mid", "leaf"])
+
+    // Disconnect and reconnect leaf back at root level.
+    disconnect(leafK)
+    leafEl.parentNode = null
+    connect(leafK)
+    expect(leafK.depth).toBe(0)
+  })
+
+  it("keeps external imperative prop setters synchronous outside a parent update pass", () => {
+    class SyncHost extends FakeElement {}
+    const spec = {
+      shadow: false,
+      bitmask: true,
+      defaults: { count: 0 },
+      props: {
+        count: {
+          attribute: "count",
+          bit: 1,
+          coerce: (v: unknown) => Number(v),
+          reflect: true,
+        },
+      },
+      attrs: {
+        count: { prop: "count", bit: 1, parse: (v: string | null) => Number(v ?? 0) },
+      },
+    }
+    defineProps(SyncHost as unknown as CustomElementConstructor, spec)
+    const el = new SyncHost() as SyncHost & { count: number; [K]?: Kernel }
+    const seen: number[] = []
+    const k = createKernel(el as unknown as HTMLElement, {
+      ...spec,
+      update: (owner) => seen.push(Number(owner.props.count)),
+    })
+    el[K] = k
+    connect(k)
+    seen.length = 0
+
+    el.count = 42
+    // Updated synchronously before any microtask.
+    expect(seen).toEqual([42])
+    expect(el.getAttribute("count")).toBe("42")
+  })
+})
+
+describe("monomorphic Kernel, lazy KernelCold, and cached sheets (#535)", () => {
+  it("keeps a fixed monomorphic shape and cold === null for simple leaf components", () => {
+    const el = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(el, {
+      shadow: false,
+      bitmask: true,
+      hostId: false,
+      update: () => undefined,
+    })
+
+    expect(k).toBeInstanceOf(Kernel)
+    const initialKeys = Object.keys(k)
+    expect(initialKeys).toEqual([
+      "element",
+      "spec",
+      "root",
+      "flags",
+      "dirtyMask",
+      "connection",
+      "depth",
+      "props",
+      "cValid",
+      "cold",
+    ])
+    expect(k.cold).toBeNull()
+
+    connect(k)
+    expect(k.cold).toBeNull()
+    expect(Object.keys(k)).toEqual(initialKeys)
+
+    markStateDirty(k, 1)
+    flushSync(k)
+    expect(k.cold).toBeNull()
+    expect(Object.keys(k)).toEqual(initialKeys)
+
+    disconnect(k)
+    expect(k.cold).toBeNull()
+    expect(Object.keys(k)).toEqual(initialKeys)
+
+    // Cold bag allocates only when a cold feature is used.
+    void lifecycleSignal(k)
+    expect(k.cold).toBeInstanceOf(KernelCold)
+    expect(Object.keys(k)).toEqual(initialKeys)
+  })
+
+  it("caches the 1-element stylesheet array in lazySheet() across mounts", () => {
+    class FakeSheet {
+      css = ""
+      replaceSync(text: string) {
+        this.css = text
+      }
+    }
+    class FakeShadowRoot {
+      adoptedStyleSheets: unknown[] = []
+      querySelectorAll() {
+        return []
+      }
+    }
+    vi.stubGlobal("CSSStyleSheet", FakeSheet)
+    vi.stubGlobal("ShadowRoot", FakeShadowRoot)
+    try {
+      const getSheets = lazySheet([":host { display: block; }"])
+      const first = getSheets()
+      const second = getSheets()
+      expect(Array.isArray(first)).toBe(true)
+      expect(first).toHaveLength(1)
+      expect(second).toBe(first)
+
+      const makeHost = () => {
+        const root = new FakeShadowRoot()
+        const host = new FakeElement()
+        host.attachShadow = () => {
+          host.shadowRoot = root as unknown as ShadowRoot
+          return root as unknown as ShadowRoot
+        }
+        const k = createKernel(host as unknown as HTMLElement, {
+          shadow: true,
+          styles: getSheets,
+        })
+        connect(k)
+        return root
+      }
+
+      const rootA = makeHost()
+      const rootB = makeHost()
+      expect(rootA.adoptedStyleSheets).toBe(first)
+      expect(rootB.adoptedStyleSheets).toBe(first)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

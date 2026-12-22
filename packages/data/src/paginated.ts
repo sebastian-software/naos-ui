@@ -93,34 +93,41 @@ function mergePageItems<Item>(
   incoming: readonly Item[],
   direction: NaosPageDirection,
   dedupeBy: ((item: Item) => unknown) | undefined,
+  seenKeys: Set<unknown> | undefined,
 ): readonly Item[] {
-  if (!dedupeBy) {
+  if (!dedupeBy || !seenKeys) {
     if (direction === "initial") return incoming.slice()
     if (incoming.length === 0) return existing
     return direction === "next" ? [...existing, ...incoming] : [...incoming, ...existing]
   }
 
-  const seen = new Set<unknown>()
   if (direction === "initial") {
+    const nextSeen = new Set<unknown>()
     const result: Item[] = []
     for (const item of incoming) {
       const k = dedupeBy(item)
-      if (seen.has(k)) continue
-      seen.add(k)
+      if (nextSeen.has(k)) continue
+      nextSeen.add(k)
       result.push(item)
     }
+    seenKeys.clear()
+    for (const k of nextSeen) seenKeys.add(k)
     return result
   }
 
-  for (const item of existing) {
-    seen.add(dedupeBy(item))
-  }
   const uniqueIncoming: Item[] = []
-  for (const item of incoming) {
-    const k = dedupeBy(item)
-    if (seen.has(k)) continue
-    seen.add(k)
-    uniqueIncoming.push(item)
+  const addedKeys: unknown[] = []
+  try {
+    for (const item of incoming) {
+      const k = dedupeBy(item)
+      if (seenKeys.has(k)) continue
+      seenKeys.add(k)
+      addedKeys.push(k)
+      uniqueIncoming.push(item)
+    }
+  } catch (error) {
+    for (const k of addedKeys) seenKeys.delete(k)
+    throw error
   }
   if (uniqueIncoming.length === 0) return existing
   return direction === "next" ? [...existing, ...uniqueIncoming] : [...uniqueIncoming, ...existing]
@@ -197,6 +204,7 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
   const resourceArgument = normalized.argument as Exclude<Key, NaosDisabledResourceKey> &
     NaosEnabledResourceKey
   const listeners = new Set<() => void>()
+  const seenKeys = options.dedupeBy ? new Set<unknown>() : undefined
   const debounceMs = Math.max(0, options.debounce ?? 0)
 
   let state: NaosPaginatedState<Item> = {
@@ -272,7 +280,13 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
         initialController = undefined
         nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
         prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
-        const merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy)
+        const merged = mergePageItems(
+          EMPTY_ITEMS,
+          result.items,
+          "initial",
+          options.dedupeBy,
+          seenKeys,
+        )
         setState({
           status: "success",
           items: merged,
@@ -334,7 +348,7 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
         nextController = undefined
         nextPromise = undefined
         nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
-        const merged = mergePageItems(state.items, result.items, "next", options.dedupeBy)
+        const merged = mergePageItems(state.items, result.items, "next", options.dedupeBy, seenKeys)
         setState({
           status: "success",
           items: merged,
@@ -383,7 +397,13 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
         prevController = undefined
         prevPromise = undefined
         prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
-        const merged = mergePageItems(state.items, result.items, "previous", options.dedupeBy)
+        const merged = mergePageItems(
+          state.items,
+          result.items,
+          "previous",
+          options.dedupeBy,
+          seenKeys,
+        )
         setState({
           status: "success",
           items: merged,
@@ -439,6 +459,7 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       if (disposed) return
       disposed = true
       abortAll()
+      seenKeys?.clear()
       listeners.clear()
     },
   }

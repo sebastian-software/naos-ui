@@ -1128,8 +1128,12 @@ export function CitySearch() {
 
         await expect(runCli(["prerender", "box.wc.tsx"], io)).resolves.toBe(0)
         expect(io.stderrText()).toBe("")
-        expect(io.stdoutText()).toContain("<style>:host { color: rebeccapurple; }</style>")
-        expect(io.stdoutText()).toContain("<style>:host { display: block; }</style>")
+        expect(io.stdoutText()).toContain(
+          "<style data-naos-style>:host { color: rebeccapurple; }</style>",
+        )
+        expect(io.stdoutText()).toContain(
+          "<style data-naos-style>:host { display: block; }</style>",
+        )
       } finally {
         await rm(root, { force: true, recursive: true })
       }
@@ -1153,7 +1157,7 @@ export function CitySearch() {
         const io = createIo(root)
 
         await expect(runCli(["prerender", "box.wc.tsx"], io)).resolves.toBe(0)
-        expect(io.stdoutText()).toContain("<style>:host { color: teal; }</style>")
+        expect(io.stdoutText()).toContain("<style data-naos-style>:host { color: teal; }</style>")
       } finally {
         await rm(root, { force: true, recursive: true })
       }

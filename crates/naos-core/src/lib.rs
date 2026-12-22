@@ -243,7 +243,10 @@ mod tests {
         assert!(!result.code.contains("__naosCreateTemplate("));
         assert!(result.code.contains("panel"));
         assert!(result.code.contains("content.cloneNode(true)"));
-        assert!(result.code.contains("__naosResolveTemplateHoles(fragment"));
+        assert!(!result.code.contains("resolveTemplateHoles"));
+        assert!(!result.code.contains("childNodes"));
+        assert!(result.code.contains("firstChild"));
+        assert!(result.code.contains("nextSibling"));
         assert!(result.code.contains("<!--naos-hole-->"));
         assert!(result.code.contains("this.#node2"));
         assert!(!result.code.contains("this.#node0;"));
@@ -310,7 +313,7 @@ mod tests {
             .expect("generated component should include mount and hydration methods");
 
         let hole_assignment = mount
-            .find("this.#node1 = holes[0];")
+            .find("this.#node1 = n0.firstChild;")
             .expect("the spread element should receive a template hole");
         let class_override = mount
             .find("this.#node1.setAttribute(\"class\", \"chip\");")
@@ -3165,7 +3168,10 @@ mod tests {
         "#;
         let result = transform_component_module(plain, "plain.wc.tsx")
             .expect("plain component should compile");
-        assert_contains(&result.code, "connectedMoveCallback() {}");
+        assert_contains(
+            &result.code,
+            "connectedMoveCallback() { __naosConnectedMove(this[__naosKernel]); }",
+        );
 
         let with_signal = r#"
             import { state } from "@naos-ui/core";
@@ -4220,7 +4226,7 @@ mod tests {
         assert!(
             result
                 .template_html
-                .contains("<style>:host { display: inline-block; }</style>")
+                .contains("<style data-naos-style>:host { display: inline-block; }</style>")
         );
         assert!(result.template_html.contains("data-naos-root=\"\""));
         assert!(result.template_html.contains("data-naos-node=\"node0\""));
@@ -4371,7 +4377,7 @@ mod tests {
         assert!(
             result
                 .template_html
-                .contains("<style>:host { display: block; }</style>")
+                .contains("<style data-naos-style>:host { display: block; }</style>")
         );
     }
 
@@ -4597,7 +4603,7 @@ mod tests {
         assert_contains(&result.template_html, "<template shadowrootmode=\"open\">");
         assert_contains(
             &result.template_html,
-            "<style>:host { display: inline-block; }</style>",
+            "<style data-naos-style>:host { display: inline-block; }</style>",
         );
         assert_contains(&result.template_html, "part=\"root control\"");
         assert_contains(&result.template_html, "data-state=\"off\"");
@@ -5031,7 +5037,7 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
             "if (this.#node1Persisted.delete(key)) { this.#node1PersistedSource = undefined;"
         ));
         // Components with virtual lists have connection-scoped observers and must not skip reconnect.
-        assert!(!js.contains("connectedMoveCallback() {}"));
+        assert!(!js.contains("connectedMoveCallback"));
     }
 
     #[test]
@@ -6134,5 +6140,38 @@ export function BadMaxSize() {
         assert_contains(&custom.code, "__naosInertDocument()");
         assert_contains(&custom.code, "document.importNode(");
         assert_not_contains(&custom.code, ".cloneNode(true);");
+    }
+
+    #[test]
+    fn template_backend_should_emit_direct_sibling_walks_and_cursor_loops() {
+        let wide_source = r#"
+            import { state } from "@naos-ui/core";
+            export function WidePanel() {
+              const a = state("x");
+              const b = state("y");
+              return (
+                <section>
+                  <div>0</div>
+                  <div>1</div>
+                  <div>2</div>
+                  <div>3</div>
+                  <div>4</div>
+                  <div>5</div>
+                  <div>6</div>
+                  <div>{a()}{b()}</div>
+                </section>
+              );
+            }
+        "#;
+        let result = transform_component_module_with_dom_backend(
+            wide_source,
+            "wide-panel.wc.tsx",
+            DomBackend::Template,
+        )
+        .expect("wide template component should compile");
+        assert_not_contains(&result.code, "resolveTemplateHoles");
+        assert_not_contains(&result.code, "childNodes");
+        assert_contains(&result.code, "for (let i = 0; i < 7; i++)");
+        assert_contains(&result.code, "<!--naos-hole--><!--naos-hole-->");
     }
 }

@@ -316,9 +316,11 @@ describe("dynamic spreads onto a compiled Naos element", () => {
 })
 
 describe("template-backend output", () => {
-  it("passes its static HTML as a tagged template literal", () => {
+  it("passes its static HTML as a tagged template literal without resolveTemplateHoles or childNodes (#536)", () => {
     expect(templateCode).toContain("__naosCreateTemplate`<section")
     expect(templateCode).not.toContain("__naosCreateTemplate(")
+    expect(templateCode).not.toContain("resolveTemplateHoles")
+    expect(templateCode).not.toContain("childNodes")
   })
 
   it("initializes through a policy that accepts only the HTML Naos is creating", async () => {
@@ -335,6 +337,123 @@ describe("template-backend output", () => {
       expect(() => createHTML("<img src=x onerror=alert(1)>")).toThrow(TypeError)
     } finally {
       template.configureTemplateHtmlPolicy(undefined)
+    }
+  })
+
+  it("clones adjacent text holes and wide sibling runs independently across mounts (#536)", async () => {
+    const wideAdjacentSource = `
+import { state } from "@naos-ui/core"
+
+export function WideAdjacent() {
+  const first = state("A")
+  const second = state("B")
+  return (
+    <section>
+      <div>0</div>
+      <div>1</div>
+      <div>2</div>
+      <div>3</div>
+      <div>4</div>
+      <div>5</div>
+      <div class="pair">{first()}{second()}</div>
+      <button class="flip" onClick={() => { first.set(first() + "!"); second.set(second() + "?") }}>Flip</button>
+    </section>
+  )
+}
+`
+    const compiled = compile("wide-adjacent", wideAdjacentSource, "template")
+    expect(compiled.code).not.toContain("resolveTemplateHoles")
+    expect(compiled.code).not.toContain("childNodes")
+    expect(compiled.code).toContain("for (let i = 0; i < 6; i++)")
+    await import(/* @vite-ignore */ fileUrl(join(directory, "wide-adjacent.gen.js")))
+
+    const firstView = await mount(compiled.tagName)
+    const secondView = await mount(compiled.tagName)
+    expect(firstView.root.querySelector(".pair")!.textContent).toBe("AB")
+    expect(secondView.root.querySelector(".pair")!.textContent).toBe("AB")
+    // Both clones have two separate Text nodes (not merged, not Comment placeholders).
+    const pairNodes = [...firstView.root.querySelector(".pair")!.childNodes]
+    expect(pairNodes).toHaveLength(2)
+    expect(pairNodes.every((node) => node.nodeType === 3)).toBe(true)
+
+    await firstView.click(".flip")
+    expect(firstView.root.querySelector(".pair")!.textContent).toBe("A!B?")
+    expect(secondView.root.querySelector(".pair")!.textContent).toBe("AB")
+  })
+
+  it("flushes compiled parent before child once, keeps external prop writes sync, and keeps leaf cold === null (#534, #535)", async () => {
+    const childRenderLog: string[] = []
+    ;(globalThis as unknown as { __naosWave3aLog?: string[] }).__naosWave3aLog = childRenderLog
+    try {
+      const leafSource = `
+import { computed, state } from "@naos-ui/core"
+
+function recordLeaf(text: string): string {
+  ;(globalThis as { __naosWave3aLog?: string[] }).__naosWave3aLog?.push(text)
+  return text
+}
+
+export function WaveLeaf({ label = "init" }: { label?: string } = {}) {
+  const local = state(0)
+  const out = computed(() => recordLeaf(\`\${label}:\${local()}\`))
+  return (
+    <div class="leaf">
+      <span class="out">{out()}</span>
+      <button class="inc" onClick={() => local.set(local() + 1)}>+</button>
+    </div>
+  )
+}
+`
+      const leaf = compile("wave-leaf", leafSource, "template")
+      const parentSource = `
+import { state } from "@naos-ui/core"
+
+export function WaveParent() {
+  const label = state("p0")
+  return (
+    <section>
+      <${leaf.tagName} class="child" label={label()} />
+      <button class="rename" onClick={() => label.set("p1")}>Rename</button>
+    </section>
+  )
+}
+`
+      const parent = compile("wave-parent", parentSource)
+      await import(/* @vite-ignore */ fileUrl(join(directory, "wave-leaf.gen.js")))
+      await import(/* @vite-ignore */ fileUrl(join(directory, "wave-parent.gen.js")))
+
+      const { K } = (await import(/* @vite-ignore */ fileUrl(runtimeInternalEntry))) as {
+        K: symbol
+      }
+      const host = document.createElement(parent.tagName)
+      document.body.append(host)
+      await tick()
+
+      const childEl = host.shadowRoot!.querySelector<HTMLElement & { label: string }>(leaf.tagName)!
+      const parentKernel = (host as unknown as Record<symbol, { depth: number; cold: unknown }>)[K]!
+      const childKernel = (childEl as unknown as Record<symbol, { depth: number; cold: unknown }>)[
+        K
+      ]!
+      expect(parentKernel.depth).toBe(0)
+      expect(childKernel.depth).toBe(1)
+      // Simple leaf component without effects/host()/keyed selectors keeps cold === null.
+      expect(childKernel.cold).toBeNull()
+
+      // Dirty child FIRST, then parent in the same synchronous turn.
+      childRenderLog.length = 0
+      childEl.shadowRoot!.querySelector<HTMLButtonElement>("button.inc")!.click()
+      host.shadowRoot!.querySelector<HTMLButtonElement>("button.rename")!.click()
+      await Promise.resolve()
+
+      // Child flushed ONCE with both the parent's final prop "p1" and its own state 1.
+      expect(childRenderLog).toEqual(["p1:1"])
+      expect(childEl.shadowRoot!.querySelector(".out")!.textContent).toBe("p1:1")
+
+      // External imperative prop write flushes synchronously.
+      childEl.label = "sync"
+      expect(childEl.shadowRoot!.querySelector(".out")!.textContent).toBe("sync:1")
+    } finally {
+      delete (globalThis as unknown as { __naosWave3aLog?: string[] }).__naosWave3aLog
     }
   })
 })

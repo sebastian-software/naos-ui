@@ -314,3 +314,87 @@ describe("paginatedResource listener isolation", () => {
     }
   })
 })
+
+describe("paginatedResource persistent seenKeys deduplication", () => {
+  it("calls dedupeBy O(P) times across many pages instead of O(P^2)", async () => {
+    const totalPages = 40
+    const pageSize = 10
+    const dedupeBy = vi.fn((row: Row) => row.id)
+
+    const resource = paginatedResource<Row, string, number>(
+      "linear-dedupe",
+      async (_key, { cursor }) => {
+        const page = cursor ?? 0
+        const items = Array.from({ length: pageSize }, (_, i) => ({
+          id: page * pageSize + i,
+          label: `Row ${page * pageSize + i}`,
+        }))
+        return {
+          items,
+          nextCursor: page + 1 < totalPages ? page + 1 : null,
+        }
+      },
+      { lazy: false, dedupeBy },
+    )
+
+    await vi.waitFor(() => expect(resource.snapshot().status).toBe("success"))
+    for (let p = 1; p < totalPages; p += 1) {
+      await resource.loadMore()
+    }
+
+    expect(resource.snapshot().items).toHaveLength(totalPages * pageSize)
+    // Strictly linear: once per fetched item, never re-hashing earlier pages.
+    expect(dedupeBy).toHaveBeenCalledTimes(totalPages * pageSize)
+    resource.dispose()
+  })
+
+  it("resets seenKeys on refetch and preserves them when a refetch fails", async () => {
+    let version = 1
+    let failInitial = false
+    const resource = paginatedResource<Row, string, number>(
+      "refetch-seen-keys",
+      async (_key, { direction }) => {
+        if (direction === "initial") {
+          if (failInitial) throw new Error("offline")
+          return {
+            items: [{ id: 1, label: `v${version}-one` }],
+            nextCursor: 2,
+          }
+        }
+        return {
+          items: [
+            { id: 1, label: `v${version}-one-dup` },
+            { id: 2, label: `v${version}-two` },
+          ],
+          nextCursor: null,
+        }
+      },
+      { lazy: false, dedupeBy: (row) => row.id },
+    )
+
+    await vi.waitFor(() => expect(resource.snapshot().status).toBe("success"))
+
+    // A failed refetch keeps previous items and seenKeys intact for subsequent loadMore.
+    failInitial = true
+    await resource.refetch()
+    expect(resource.snapshot().status).toBe("error")
+    await resource.loadMore()
+    expect(resource.snapshot().items).toEqual([
+      { id: 1, label: "v1-one" },
+      { id: 2, label: "v1-two" },
+    ])
+
+    // A successful refetch resets seenKeys so the new generation's id=1 is accepted.
+    failInitial = false
+    version = 2
+    await resource.refetch()
+    expect(resource.snapshot().items).toEqual([{ id: 1, label: "v2-one" }])
+    await resource.loadMore()
+    expect(resource.snapshot().items).toEqual([
+      { id: 1, label: "v2-one" },
+      { id: 2, label: "v2-two" },
+    ])
+
+    resource.dispose()
+  })
+})

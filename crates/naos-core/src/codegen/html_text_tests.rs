@@ -336,8 +336,15 @@ fn template_backend_should_merge_adjacent_static_text_in_hole_paths() {
         Err(error) => panic!("transform failed: {error}"),
     };
     // "Write " and "{label}" parse as one text node, so the hole is child 1
-    // and the span child 2.
-    assert!(code.contains("[[0, 1], [0, 2, 0]]"), "{code}");
+    // (`.firstChild.nextSibling`) and the span child 2 (`n1.nextSibling`).
+    assert!(
+        code.contains("const n1 = n0.firstChild.nextSibling;"),
+        "{code}"
+    );
+    assert!(code.contains("this.#text2 = n1;"), "{code}");
+    assert!(code.contains("const n2 = n1.nextSibling;"), "{code}");
+    assert!(code.contains("this.#text3 = n2.firstChild;"), "{code}");
+    assert!(!code.contains("resolveTemplateHoles"), "{code}");
 }
 
 #[test]

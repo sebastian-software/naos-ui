@@ -86,9 +86,12 @@ export type NaosAutoLayoutOptions = {
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const DEFAULT_ANIMATION_TIMEOUT = 4000
 const DEFAULT_SPRING_SAMPLE_COUNT = 24
-const SPRING_STEP_SECONDS = 1 / 1000
+const SPRING_CACHE_LIMIT = 64
+const VIEWPORT_CULL_MARGIN = 64
+const CRITICAL_DAMPING_EPSILON = 1e-6
 
 const springPresetTimings = new Map<NaosSpringPreset, NaosSpringTiming>()
+const springCustomTimings = new Map<string, NaosSpringTiming>()
 const warnedSpringOptions = new Set<string>()
 // The FLIP animation each element is currently running, so a later FLIP pass
 // can cancel it before measuring instead of baking its transform in.
@@ -200,24 +203,62 @@ export function spring(options: NaosSpringOptions | NaosSpringPreset = "smooth")
     }
     return { ...timing }
   }
-  return computeSpringTiming(resolveSpringOptions(options))
+
+  const resolved = resolveSpringOptions(options)
+  const key = springCacheKey(resolved)
+  const cached = springCustomTimings.get(key)
+  if (cached != null) {
+    // Refresh entry order so eviction follows LRU.
+    springCustomTimings.delete(key)
+    springCustomTimings.set(key, cached)
+    return { ...cached }
+  }
+
+  const timing = computeSpringTiming(resolved)
+  if (springCustomTimings.size >= SPRING_CACHE_LIMIT) {
+    const oldestKey = springCustomTimings.keys().next().value
+    if (oldestKey !== undefined) springCustomTimings.delete(oldestKey)
+  }
+  springCustomTimings.set(key, timing)
+  return { ...timing }
+}
+
+function springCacheKey(resolved: RequiredSpringOptions) {
+  return [
+    resolved.stiffness,
+    resolved.damping,
+    resolved.mass,
+    resolved.initialVelocity,
+    resolved.maxDuration,
+    resolved.restDelta,
+    resolved.restSpeed,
+    clampSampleCount(resolved.sampleCount),
+  ].join("|")
 }
 
 function computeSpringTiming(resolved: RequiredSpringOptions): NaosSpringTiming {
-  const duration = springDuration(resolved)
+  const solver = createSpringSolver(resolved)
+  if (solver == null) {
+    warnSpringOption("spring options are numerically unstable; using the defaults")
+    return computeSpringTiming(resolveSpringOptions({}))
+  }
+
+  const duration = springDuration(resolved, solver)
   const sampleCount = clampSampleCount(resolved.sampleCount)
-  const samples = Array.from({ length: sampleCount }, (_, index) =>
-    springValueAt(resolved, duration * (index / (sampleCount - 1))),
-  )
-  // Valid options can still be too stiff for the fixed-step simulation (for
-  // example a tiny mass): it diverges and can overflow to NaN, which makes
-  // animate() throw. A damped spring never gains energy, so its distance from
-  // the target can't exceed sqrt(1 + m·v0²/k); anything well past that is
-  // numerical blow-up, not a real overshoot.
+  const samples = Array.from({ length: sampleCount }, (_, index) => {
+    const seconds = duration * (index / (sampleCount - 1))
+    return 1 + solver(seconds).displacement
+  })
+
+  // Guard against extreme floating-point overflow (for example huge stiffness
+  // over tiny mass producing non-finite intermediate values). A damped spring
+  // never gains energy, so its distance from the target can't exceed
+  // sqrt(1 + m·v0²/k).
   const maxDistance =
-    1.5 * Math.sqrt(1 + (resolved.mass * resolved.initialVelocity ** 2) / resolved.stiffness)
+    1.5 * Math.hypot(1, Math.sqrt(resolved.mass / resolved.stiffness) * resolved.initialVelocity)
   if (
     !Number.isFinite(duration) ||
+    !Number.isFinite(maxDistance) ||
     !samples.every((sample) => Number.isFinite(sample) && Math.abs(sample - 1) <= maxDistance)
   ) {
     warnSpringOption("spring options are numerically unstable; using the defaults")
@@ -300,7 +341,16 @@ export function flipMovedElements(
 ): Animation[] {
   if (shouldSkipMotion(options.reducedMotion)) return []
 
-  type Move = { deltaX: number; deltaY: number; element: Element; firstRect: NaosFlipRect }
+  const visibleRect = getViewportRect(VIEWPORT_CULL_MARGIN)
+
+  type Move = {
+    deltaX: number
+    deltaY: number
+    element: Element
+    firstRect: NaosFlipRect
+    lastRect: NaosFlipRect
+    liveMeasured: boolean
+  }
   const moves: Move[] = []
   const interrupted: Move[] = []
 
@@ -314,15 +364,18 @@ export function flipMovedElements(
       continue
     }
 
+    const liveMeasured = providedLastRect == null
     const lastRect = providedLastRect ?? element.getBoundingClientRect()
-    const move = {
+    const move: Move = {
       deltaX: firstRect.left - lastRect.left,
       deltaY: firstRect.top - lastRect.top,
       element,
       firstRect,
+      lastRect,
+      liveMeasured,
     }
     if (isMoved(move)) moves.push(move)
-    if (providedLastRect == null && isRunning(runningFlipAnimations.get(element))) {
+    if (liveMeasured && isRunning(runningFlipAnimations.get(element))) {
       interrupted.push(move)
     }
   }
@@ -337,13 +390,19 @@ export function flipMovedElements(
   }
   for (const move of remeasure) {
     const lastRect = move.element.getBoundingClientRect()
+    move.lastRect = lastRect
     move.deltaX = move.firstRect.left - lastRect.left
     move.deltaY = move.firstRect.top - lastRect.top
   }
 
-  const baseTransforms = moves.map((move) =>
-    isMoved(move) ? transformForElement(move.element) : "",
-  )
+  const visibleMoves = moves.filter((move) => {
+    if (!isMoved(move)) return false
+    if (!move.liveMeasured || visibleRect == null) return true
+    return isMoveVisible(move.firstRect, move.lastRect, visibleRect)
+  })
+  if (visibleMoves.length === 0) return []
+
+  const baseTransforms = visibleMoves.map((move) => transformForElement(move.element))
 
   const timing = options.duration == null || options.easing == null ? spring("snappy") : undefined
   const duration = options.duration ?? timing?.duration
@@ -351,8 +410,7 @@ export function flipMovedElements(
   const animations: Animation[] = []
 
   // Write pass.
-  moves.forEach(({ deltaX, deltaY, element }, index) => {
-    if (!isMoved({ deltaX, deltaY })) return
+  visibleMoves.forEach(({ deltaX, deltaY, element }, index) => {
     const baseTransform = baseTransforms[index]!
     const fromTransform = transformWithOffset(baseTransform, deltaX, deltaY)
     const toTransform = baseTransform === "none" ? "translate(0px, 0px)" : baseTransform
@@ -403,9 +461,10 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
   const positions = new Map<Element, NaosFlipRect>()
   // Viewport rects too: a child that stayed put on screen (a sticky header in
   // a scrolled container) didn't visibly move, whatever its content position.
-  const viewportPositions = new Map<Element, NaosFlipRect>()
+  const viewportPositions = new Map<Element, BoundingBox>()
   const running = new Map<Animation, Element | null | undefined>()
   let disposed = false
+  let mediaQuery: MediaQueryList | null = null
 
   const track = (animation: Animation, element: Element | null | undefined) => {
     running.set(animation, element)
@@ -418,20 +477,45 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     running.clear()
   }
 
-  const measureChildren = () => {
+  const measureChildren = (): DOMRectReadOnly | undefined => {
     positions.clear()
     viewportPositions.clear()
-    const origin = contentOrigin(container)
+    const { origin, rect: containerRect } = measureContainerOrigin(container)
     for (const child of container.children) {
       if (typeof child.getBoundingClientRect !== "function") continue
       const rect = child.getBoundingClientRect()
       positions.set(child, { left: rect.left - origin.left, top: rect.top - origin.top })
-      viewportPositions.set(child, { left: rect.left, top: rect.top })
+      viewportPositions.set(child, toBoundingBox(rect))
     }
+    return containerRect
+  }
+
+  const onReducedMotionChange = (event?: { matches?: boolean }) => {
+    if (disposed) return
+    const reduced =
+      typeof event?.matches === "boolean"
+        ? event.matches
+        : (mediaQuery?.matches ?? prefersReducedMotion())
+    if (reduced) {
+      if (running.size > 0) cancelRunning()
+      positions.clear()
+      viewportPositions.clear()
+      return
+    }
+    measureChildren()
   }
 
   const pass = (records: MutationRecord[]) => {
     if (disposed) return
+    if (shouldSkipMotion(options.reducedMotion)) {
+      if (running.size > 0) cancelRunning()
+      if (positions.size > 0) {
+        positions.clear()
+        viewportPositions.clear()
+      }
+      return
+    }
+
     const previous = new Map(positions)
     const previousViewport = new Map(viewportPositions)
     // A child still moving is on screen at its new layout position plus the
@@ -451,8 +535,8 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
       }
     }
     cancelRunning()
-    measureChildren()
-    if (shouldSkipMotion(options.reducedMotion)) return
+    const containerRect = measureChildren()
+    const visibleRect = getVisibleRect(container, containerRect)
 
     const added = new Set<Element>()
     for (const record of records) {
@@ -488,7 +572,37 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
           top: firstRect.top + visual.top - now.top,
         }
       }
+      const lastRect = positions.get(child)
+      if (lastRect != null) {
+        const deltaX = firstRect.left - lastRect.left
+        const deltaY = firstRect.top - lastRect.top
+        if (!isMoved({ deltaX, deltaY })) continue
+        if (visibleRect != null && now != null) {
+          const startBox = offsetBoundingBox(now, deltaX, deltaY)
+          if (!rectsIntersect(startBox, visibleRect) && !rectsIntersect(now, visibleRect)) {
+            continue
+          }
+        }
+      }
       firstRects.set(child, firstRect)
+    }
+
+    // Batch enter transform reads before flipMovedElements() starts any
+    // animate() writes, preventing interleaved style recalculations.
+    const enter = options.enter ?? false
+    const enterTargets: Array<{ baseTransform: string; element: Element }> = []
+    if (enter !== false && added.size > 0) {
+      for (const element of added) {
+        if (element.parentElement !== container || typeof element.animate !== "function") continue
+        if (visibleRect != null) {
+          const now = viewportPositions.get(element)
+          if (now != null && !rectsIntersect(now, visibleRect)) continue
+        }
+        enterTargets.push({
+          baseTransform: enter === "fade-scale" ? transformForElement(element) : "none",
+          element,
+        })
+      }
     }
 
     for (const animation of flipMovedElements(firstRects, {
@@ -501,12 +615,10 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
       track(animation, (animation.effect as KeyframeEffect | null)?.target)
     }
 
-    const enter = options.enter ?? false
     if (enter === false) return
-    for (const element of added) {
-      if (element.parentElement !== container || typeof element.animate !== "function") continue
+    for (const { baseTransform, element } of enterTargets) {
       track(
-        element.animate(enterKeyframes(element, enter), {
+        element.animate(enterKeyframes(enter, baseTransform), {
           duration: timing.duration,
           easing: timing.easing,
         }),
@@ -520,6 +632,14 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     if (disposed) return
     disposed = true
     observer.disconnect()
+    if (mediaQuery != null) {
+      if (typeof mediaQuery.removeEventListener === "function") {
+        mediaQuery.removeEventListener("change", onReducedMotionChange)
+      } else if (typeof mediaQuery.removeListener === "function") {
+        mediaQuery.removeListener(onReducedMotionChange)
+      }
+      mediaQuery = null
+    }
     cancelRunning()
     positions.clear()
     viewportPositions.clear()
@@ -531,20 +651,39 @@ export function autoLayout(container: Element, options: NaosAutoLayoutOptions = 
     return dispose
   }
 
-  measureChildren()
+  if ((options.reducedMotion ?? "media") === "media") {
+    mediaQuery = getReducedMotionMediaQuery()
+    if (mediaQuery != null) {
+      if (typeof mediaQuery.addEventListener === "function") {
+        mediaQuery.addEventListener("change", onReducedMotionChange)
+      } else if (typeof mediaQuery.addListener === "function") {
+        mediaQuery.addListener(onReducedMotionChange)
+      }
+    }
+  }
+
+  const initiallyReduced =
+    options.reducedMotion === true ||
+    (options.reducedMotion !== false && (mediaQuery?.matches ?? false))
+  if (!initiallyReduced) {
+    measureChildren()
+  }
   observer.observe(container, { childList: true })
   options.signal?.addEventListener("abort", dispose, { once: true })
   return dispose
 }
 
 /**
- * Viewport position of the container's scroll content origin. Child rects
- * minus this origin don't change when the page, an ancestor or the container
- * itself scrolls. Scroll offsets are in the container's own CSS pixels, so
- * they're scaled to viewport pixels when the container or an ancestor is
- * scaled.
+ * Viewport position of the container's scroll content origin plus the measured
+ * container rect. Child rects minus this origin don't change when the page, an
+ * ancestor or the container itself scrolls. Scroll offsets are in the
+ * container's own CSS pixels, so they're scaled to viewport pixels when the
+ * container or an ancestor is scaled.
  */
-function contentOrigin(container: Element): NaosFlipRect {
+function measureContainerOrigin(container: Element): {
+  origin: NaosFlipRect
+  rect: DOMRectReadOnly | undefined
+} {
   const rect =
     typeof container.getBoundingClientRect === "function"
       ? container.getBoundingClientRect()
@@ -553,9 +692,150 @@ function contentOrigin(container: Element): NaosFlipRect {
   const scaleX = renderedScale(rect?.width, offsetWidth)
   const scaleY = renderedScale(rect?.height, offsetHeight)
   return {
-    left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
-    top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
+    origin: {
+      left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
+      top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
+    },
+    rect,
   }
+}
+
+function getReducedMotionMediaQuery(): MediaQueryList | null {
+  if (typeof globalThis.matchMedia !== "function") return null
+  try {
+    return globalThis.matchMedia(REDUCED_MOTION_QUERY)
+  } catch {
+    return null
+  }
+}
+
+function getViewportRect(margin = 0): BoundingBox | null {
+  const win =
+    typeof globalThis.window === "object" && globalThis.window != null
+      ? globalThis.window
+      : (globalThis as { innerHeight?: unknown; innerWidth?: unknown })
+  const width = typeof win.innerWidth === "number" ? win.innerWidth : 0
+  const height = typeof win.innerHeight === "number" ? win.innerHeight : 0
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null
+  }
+  return {
+    bottom: height + margin,
+    left: -margin,
+    right: width + margin,
+    top: -margin,
+  }
+}
+
+function getVisibleRect(
+  container: Element,
+  containerRect: DOMRectReadOnly | undefined,
+): BoundingBox | null {
+  let visible = getViewportRect(VIEWPORT_CULL_MARGIN)
+
+  if (containerRect != null && typeof globalThis.getComputedStyle === "function") {
+    const dim = rectDimensions(containerRect)
+    if (dim.width > 0 && dim.height > 0) {
+      let style: CSSStyleDeclaration | undefined
+      try {
+        style = globalThis.getComputedStyle(container)
+      } catch {
+        style = undefined
+      }
+      if (style != null) {
+        const clipsX = isClippingOverflow(style.overflowX || style.overflow)
+        const clipsY = isClippingOverflow(style.overflowY || style.overflow)
+        if (clipsX || clipsY) {
+          const clipLeft = clipsX ? containerRect.left - VIEWPORT_CULL_MARGIN : -Infinity
+          const clipRight = clipsX
+            ? containerRect.left + dim.width + VIEWPORT_CULL_MARGIN
+            : Infinity
+          const clipTop = clipsY ? containerRect.top - VIEWPORT_CULL_MARGIN : -Infinity
+          const clipBottom = clipsY
+            ? containerRect.top + dim.height + VIEWPORT_CULL_MARGIN
+            : Infinity
+          visible =
+            visible == null
+              ? { bottom: clipBottom, left: clipLeft, right: clipRight, top: clipTop }
+              : {
+                  bottom: Math.min(visible.bottom, clipBottom),
+                  left: Math.max(visible.left, clipLeft),
+                  right: Math.min(visible.right, clipRight),
+                  top: Math.max(visible.top, clipTop),
+                }
+        }
+      }
+    }
+  }
+
+  return visible
+}
+
+function isClippingOverflow(value: string | undefined) {
+  return value === "hidden" || value === "clip" || value === "scroll" || value === "auto"
+}
+
+function rectDimensions(rect: RectLike) {
+  const hasWidth =
+    (typeof rect.width === "number" && Number.isFinite(rect.width)) ||
+    (typeof rect.right === "number" && Number.isFinite(rect.right))
+  const hasHeight =
+    (typeof rect.height === "number" && Number.isFinite(rect.height)) ||
+    (typeof rect.bottom === "number" && Number.isFinite(rect.bottom))
+  const width =
+    typeof rect.width === "number" && Number.isFinite(rect.width)
+      ? Math.max(0, rect.width)
+      : typeof rect.right === "number" && Number.isFinite(rect.right)
+        ? Math.max(0, rect.right - rect.left)
+        : 0
+  const height =
+    typeof rect.height === "number" && Number.isFinite(rect.height)
+      ? Math.max(0, rect.height)
+      : typeof rect.bottom === "number" && Number.isFinite(rect.bottom)
+        ? Math.max(0, rect.bottom - rect.top)
+        : 0
+  return { hasHeight, hasWidth, height, width }
+}
+
+function toBoundingBox(rect: RectLike): BoundingBox {
+  const { height, width } = rectDimensions(rect)
+  return {
+    bottom: rect.top + height,
+    left: rect.left,
+    right: rect.left + width,
+    top: rect.top,
+  }
+}
+
+function offsetBoundingBox(box: BoundingBox, deltaX: number, deltaY: number): BoundingBox {
+  return {
+    bottom: box.bottom + deltaY,
+    left: box.left + deltaX,
+    right: box.right + deltaX,
+    top: box.top + deltaY,
+  }
+}
+
+function rectsIntersect(a: BoundingBox, b: BoundingBox) {
+  return a.right >= b.left && a.left <= b.right && a.bottom >= b.top && a.top <= b.bottom
+}
+
+function isMoveVisible(firstRect: RectLike, lastRect: RectLike, visibleRect: BoundingBox): boolean {
+  const firstDim = rectDimensions(firstRect)
+  const lastDim = rectDimensions(lastRect)
+  const firstBox: BoundingBox = {
+    bottom: firstRect.top + (firstDim.hasHeight ? firstDim.height : lastDim.height),
+    left: firstRect.left,
+    right: firstRect.left + (firstDim.hasWidth ? firstDim.width : lastDim.width),
+    top: firstRect.top,
+  }
+  const lastBox: BoundingBox = {
+    bottom: lastRect.top + (lastDim.hasHeight ? lastDim.height : firstDim.height),
+    left: lastRect.left,
+    right: lastRect.left + (lastDim.hasWidth ? lastDim.width : firstDim.width),
+    top: lastRect.top,
+  }
+  return rectsIntersect(firstBox, visibleRect) || rectsIntersect(lastBox, visibleRect)
 }
 
 /**
@@ -574,11 +854,10 @@ function isElementNode(node: Node): node is Element {
   return node.nodeType === 1
 }
 
-function enterKeyframes(element: Element, preset: NaosAutoLayoutEnterPreset): Keyframe[] {
+function enterKeyframes(preset: NaosAutoLayoutEnterPreset, baseTransform = "none"): Keyframe[] {
   if (preset === "fade") {
     return [{ opacity: 0 }, { opacity: 1 }]
   }
-  const baseTransform = transformForElement(element)
   const fromTransform = baseTransform === "none" ? "scale(0.96)" : `scale(0.96) ${baseTransform}`
   const toTransform = baseTransform === "none" ? "scale(1)" : baseTransform
   return [
@@ -744,38 +1023,189 @@ function hashMotionTokenSignature(signature: string) {
   return (hash >>> 0).toString(36)
 }
 
-function springDuration(options: RequiredSpringOptions) {
-  let value = 0
-  let velocity = options.initialVelocity
-  const maxDurationSeconds = options.maxDuration / 1000
+type SpringState = {
+  displacement: number
+  velocity: number
+}
 
-  for (let elapsed = 0; elapsed <= maxDurationSeconds; elapsed += SPRING_STEP_SECONDS) {
-    if (Math.abs(1 - value) <= options.restDelta && Math.abs(velocity) <= options.restSpeed) {
-      return elapsed
+type SpringSolver = (seconds: number) => SpringState
+
+/**
+ * Closed-form analytical solution for `m·x'' + c·x' + k·x = 0` with
+ * `x(0) = -1` (displacement from target 1) and `x'(0) = initialVelocity`.
+ * Evaluates both displacement and velocity at any time `t` in O(1).
+ */
+function createSpringSolver(options: RequiredSpringOptions): SpringSolver | null {
+  const { damping, initialVelocity, mass, stiffness } = options
+  const sqrtStiffness = Math.sqrt(stiffness)
+  const sqrtMass = Math.sqrt(mass)
+  const omega0 = sqrtStiffness / sqrtMass
+  const dampingDenom = 2 * sqrtStiffness * sqrtMass
+  if (
+    !Number.isFinite(omega0) ||
+    omega0 <= 0 ||
+    !Number.isFinite(dampingDenom) ||
+    dampingDenom <= 0
+  ) {
+    return null
+  }
+  const zeta = damping / dampingDenom
+  if (!Number.isFinite(zeta) || zeta < 0) {
+    return null
+  }
+
+  if (Math.abs(zeta - 1) <= CRITICAL_DAMPING_EPSILON) {
+    // Critically damped: x(t) = e^(-ω₀·t) · (-1 + (v₀ - ω₀)·t)
+    const coeffB = initialVelocity - omega0
+    const velSlope = omega0 * coeffB
+    if (!Number.isFinite(coeffB) || !Number.isFinite(velSlope)) return null
+    return (seconds) => {
+      const decay = Math.exp(-omega0 * seconds)
+      return {
+        displacement: decay * (-1 + coeffB * seconds),
+        velocity: decay * (initialVelocity - velSlope * seconds),
+      }
     }
+  }
 
-    const acceleration =
-      (-options.stiffness * (value - 1) - options.damping * velocity) / options.mass
-    velocity += acceleration * SPRING_STEP_SECONDS
-    value += velocity * SPRING_STEP_SECONDS
+  if (zeta < 1) {
+    // Underdamped (including undamped ζ = 0):
+    // x(t) = e^(-α·t) · (-cos(ω_d·t) + B·sin(ω_d·t))
+    const alpha = zeta * omega0
+    const omegaD = omega0 * Math.sqrt(1 - zeta * zeta)
+    const coeffB = (initialVelocity - alpha) / omegaD
+    const velSin = (omega0 * omega0 - alpha * initialVelocity) / omegaD
+    if (
+      !Number.isFinite(omegaD) ||
+      omegaD <= 0 ||
+      !Number.isFinite(coeffB) ||
+      !Number.isFinite(velSin)
+    ) {
+      return null
+    }
+    return (seconds) => {
+      const decay = Math.exp(-alpha * seconds)
+      const cos = Math.cos(omegaD * seconds)
+      const sin = Math.sin(omegaD * seconds)
+      return {
+        displacement: decay * (-cos + coeffB * sin),
+        velocity: decay * (initialVelocity * cos + velSin * sin),
+      }
+    }
+  }
+
+  // Overdamped: x(t) = C₁·e^(r₁·t) + C₂·e^(r₂·t), r₁ < 0, r₂ < 0.
+  // Use r₁ = -ω₀ / (ζ + √(ζ² - 1)) to avoid cancellation for large ζ.
+  const rootTerm = zeta > 1e8 ? zeta : Math.sqrt(zeta * zeta - 1)
+  const gamma = omega0 * rootTerm
+  const r1 = -omega0 / (zeta + rootTerm)
+  const r2 = -omega0 * (zeta + rootTerm)
+  const c1 = (initialVelocity + r2) / (2 * gamma)
+  const c2 = (-initialVelocity - r1) / (2 * gamma)
+  if (
+    !Number.isFinite(r1) ||
+    !Number.isFinite(r2) ||
+    !Number.isFinite(c1) ||
+    !Number.isFinite(c2)
+  ) {
+    return null
+  }
+  return (seconds) => {
+    const e1 = Math.exp(r1 * seconds)
+    const e2 = Math.exp(r2 * seconds)
+    return {
+      displacement: c1 * e1 + c2 * e2,
+      velocity: r1 * c1 * e1 + r2 * c2 * e2,
+    }
+  }
+}
+
+function springDuration(options: RequiredSpringOptions, solver: SpringSolver) {
+  const maxDurationSeconds = options.maxDuration / 1000
+  const isAtRest = (seconds: number) => {
+    const state = solver(seconds)
+    return (
+      Math.abs(state.displacement) <= options.restDelta &&
+      Math.abs(state.velocity) <= options.restSpeed
+    )
+  }
+
+  if (isAtRest(0)) return 0
+
+  // Mechanical energy E(t) = k·x² + m·v² (scaled by max(k, m) to prevent
+  // intermediate overflow) is monotonically non-increasing for every damped
+  // spring (E'(t) = -2c·v² <= 0).
+  // - Before E(t) <= k·restDelta² + m·restSpeed², resting is impossible.
+  // - Once E(t) <= min(k·restDelta², m·restSpeed²), resting is guaranteed.
+  const energyScale = Math.max(options.stiffness, options.mass)
+  const kNorm = options.stiffness / energyScale
+  const mNorm = options.mass / energyScale
+  const energy = (seconds: number) => {
+    const state = solver(seconds)
+    return kNorm * state.displacement * state.displacement + mNorm * state.velocity * state.velocity
+  }
+  const restEnergyUpper =
+    kNorm * options.restDelta * options.restDelta + mNorm * options.restSpeed * options.restSpeed
+  const endEnergy = energy(maxDurationSeconds)
+  if (!Number.isFinite(endEnergy) || endEnergy > restEnergyUpper) {
+    return maxDurationSeconds
+  }
+
+  let low = 0
+  let high = maxDurationSeconds
+  for (let iteration = 0; iteration < 24; iteration += 1) {
+    const mid = (low + high) / 2
+    if (energy(mid) <= restEnergyUpper) high = mid
+    else low = mid
+  }
+  const searchStart = low
+
+  const restEnergyLower = Math.min(
+    kNorm * options.restDelta * options.restDelta,
+    mNorm * options.restSpeed * options.restSpeed,
+  )
+  let searchEnd = maxDurationSeconds
+  if (restEnergyLower > 0 && endEnergy <= restEnergyLower) {
+    let gLow = searchStart
+    let gHigh = maxDurationSeconds
+    for (let iteration = 0; iteration < 24; iteration += 1) {
+      const mid = (gLow + gHigh) / 2
+      if (energy(mid) <= restEnergyLower) gHigh = mid
+      else gLow = mid
+    }
+    searchEnd = gHigh
+  }
+
+  const startMs = Math.floor(searchStart * 1000)
+  const endMs = Math.min(Math.ceil(searchEnd * 1000), Math.ceil(maxDurationSeconds * 1000))
+  const spanMs = endMs - startMs
+  if (spanMs <= 2000) {
+    for (let ms = startMs; ms <= endMs; ms += 1) {
+      const seconds = Math.min(ms / 1000, maxDurationSeconds)
+      if (isAtRest(seconds)) return seconds
+    }
+    return maxDurationSeconds
+  }
+
+  // Fallback for huge spans (e.g. very large maxDuration with restDelta = 0):
+  // bounded coarse scan followed by 1ms refinement.
+  const coarseStep = spanMs / 1000
+  let prev = searchStart
+  for (let index = 1; index <= 1000; index += 1) {
+    const next = Math.min((startMs + coarseStep * index) / 1000, maxDurationSeconds)
+    if (isAtRest(next)) {
+      const refineStart = Math.floor(prev * 1000)
+      const refineEnd = Math.ceil(next * 1000)
+      for (let ms = refineStart; ms <= refineEnd; ms += 1) {
+        const seconds = Math.min(ms / 1000, maxDurationSeconds)
+        if (isAtRest(seconds)) return seconds
+      }
+      return next
+    }
+    prev = next
   }
 
   return maxDurationSeconds
-}
-
-function springValueAt(options: RequiredSpringOptions, seconds: number) {
-  let value = 0
-  let velocity = options.initialVelocity
-
-  for (let elapsed = 0; elapsed < seconds; elapsed += SPRING_STEP_SECONDS) {
-    const step = Math.min(SPRING_STEP_SECONDS, seconds - elapsed)
-    const acceleration =
-      (-options.stiffness * (value - 1) - options.damping * velocity) / options.mass
-    velocity += acceleration * step
-    value += velocity * step
-  }
-
-  return value
 }
 
 function formatProgress(value: number) {
@@ -799,6 +1229,16 @@ function transformWithOffset(baseTransform: string, deltaX: number, deltaY: numb
   const offset = `translate(${formatPx(deltaX)}, ${formatPx(deltaY)})`
   return baseTransform === "none" ? offset : `${offset} ${baseTransform}`
 }
+
+type BoundingBox = {
+  bottom: number
+  left: number
+  right: number
+  top: number
+}
+
+type RectLike = NaosFlipRect &
+  Partial<Pick<DOMRectReadOnly, "bottom" | "height" | "right" | "width">>
 
 type RequiredSpringOptions = Required<Omit<NaosSpringOptions, "sampleCount">> &
   Pick<NaosSpringOptions, "sampleCount">
