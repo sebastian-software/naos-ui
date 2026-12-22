@@ -209,6 +209,28 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain("export { AcmeSameElement };")
     expect(declaration).not.toContain("export type { AcmeSameElement };")
   })
+
+  it("emits preamble declarations and concrete prop type overrides", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeListElement",
+      exportName: "AcmeList",
+      tagName: "acme-list",
+      preamble: "type AcmeItem = { readonly value: string; readonly label: string }",
+      props: [
+        { propName: "items", attributeName: "items", kind: "rich", defaultValue: "undefined" },
+        { propName: "label", attributeName: "label", kind: "string", defaultValue: '""' },
+      ],
+      propTypes: {
+        items: "readonly AcmeItem[] | undefined",
+      },
+    })
+
+    expect(declaration).toContain(
+      "type AcmeItem = { readonly value: string; readonly label: string }\n\ndeclare class AcmeListElement",
+    )
+    expect(declaration).toContain("  items: readonly AcmeItem[] | undefined;")
+    expect(declaration).toContain("  label: string;")
+  })
 })
 
 describe("renderNaosElementDeclaration output", () => {
