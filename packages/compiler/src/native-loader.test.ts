@@ -19,31 +19,35 @@ const { version: compilerPackageVersion } = JSON.parse(
 ) as { version: string }
 
 function createBindings(coreVersion = compilerPackageVersion): NativeBindings {
+  const renderDeclarativeShadowDom: NativeBindings["renderDeclarativeShadowDom"] = () => ({
+    className: "CounterElement",
+    html: "",
+    packageName: "@naos-ui/test",
+    shadow: true,
+    tagName: "x-counter",
+    tagPrefix: "x",
+    templateHtml: "",
+    usesDeclarativeShadowDom: true,
+  })
+  const transformComponent: NativeBindings["transformComponent"] = () => ({
+    className: "CounterElement",
+    code: "",
+    formAssociated: false,
+    hasChanged: false,
+    packageName: "@naos-ui/test",
+    shadow: true,
+    styleImports: [],
+    props: [],
+    events: [],
+    tagName: "x-counter",
+    tagPrefix: "x",
+  })
   return {
     getNativeInfo: () => ({ coreVersion }),
-    renderDeclarativeShadowDom: () => ({
-      className: "CounterElement",
-      html: "",
-      packageName: "@naos-ui/test",
-      shadow: true,
-      tagName: "x-counter",
-      tagPrefix: "x",
-      templateHtml: "",
-      usesDeclarativeShadowDom: true,
-    }),
-    transformComponent: () => ({
-      className: "CounterElement",
-      code: "",
-      formAssociated: false,
-      hasChanged: false,
-      packageName: "@naos-ui/test",
-      shadow: true,
-      styleImports: [],
-      props: [],
-      events: [],
-      tagName: "x-counter",
-      tagPrefix: "x",
-    }),
+    renderDeclarativeShadowDom,
+    renderDeclarativeShadowDomAsync: async (request) => renderDeclarativeShadowDom(request),
+    transformComponent,
+    transformComponentAsync: async (request) => transformComponent(request),
   }
 }
 

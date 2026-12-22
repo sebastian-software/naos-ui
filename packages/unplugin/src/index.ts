@@ -1,11 +1,12 @@
 import { readFile, writeFile } from "node:fs/promises"
-import { dirname, isAbsolute, resolve } from "node:path"
+import { basename, dirname, isAbsolute, resolve } from "node:path"
 
 import {
+  createNaosPackageContextCache,
   formatNaosCodeFrame,
   isNaosCompilerError,
   renderNaosElementDeclaration,
-  transformComponent,
+  transformComponentAsync,
   type DomBackend,
   type NaosDiagnostic,
 } from "@naos-ui/compiler"
@@ -69,6 +70,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   // Vite understands `?inline` CSS imports natively; every other bundler gets
   // them resolved and loaded by this plugin.
   const handleInlineCss = meta.framework !== "vite"
+  const packageContextCache = createNaosPackageContextCache()
   // Read per transform from the build that runs it, so one plugin instance
   // can serve several builds with different modes.
   function resolveDev(context: UnpluginBuildContext): boolean | undefined {
@@ -89,6 +91,14 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   return {
     name: PLUGIN_NAME,
     enforce: "pre",
+    buildStart() {
+      packageContextCache.clear()
+    },
+    watchChange(id) {
+      if (basename(stripQuery(id)) === "package.json") {
+        packageContextCache.clear()
+      }
+    },
     async resolveId(id, importer) {
       if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY)) {
         return null
@@ -147,9 +157,11 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       const filename = stripQuery(id)
 
       try {
-        const result = transformComponent({
+        const packageContext = packageContextCache.resolve(filename)
+        const result = await transformComponentAsync({
           domBackend: options.domBackend,
           filename,
+          packageContext,
           source: code,
         })
         if (!result.hasChanged) {

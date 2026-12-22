@@ -23,8 +23,12 @@ export {
   renderNaosElementDeclaration,
   type NaosElementDeclarationInput,
 } from "./element-declaration.js"
-export { normalizePackageName, resolveNaosPackageContext } from "./package-context.js"
-export type { NaosPackageContext }
+export {
+  createNaosPackageContextCache,
+  normalizePackageName,
+  resolveNaosPackageContext,
+} from "./package-context.js"
+export type { NaosPackageContext, NaosPackageContextCache } from "./package-context.js"
 
 /** Version of the compiler core in the loaded native (or WebAssembly) binding. */
 export type NativeInfo = GeneratedNativeInfo
@@ -83,7 +87,7 @@ export class NaosCompilerError extends Error {
   }
 }
 
-/** Input of {@link transformComponent}. */
+/** Input of {@link transformComponent} and {@link transformComponentAsync}. */
 export type TransformComponentRequest = {
   /** The `.wc.tsx` module source. */
   source: string
@@ -93,6 +97,8 @@ export type TransformComponentRequest = {
   domBackend?: DomBackend
   /** Owning `package.json` for virtual sources without one next to `filename`. */
   packageJsonPath?: string
+  /** Pre-resolved package context to avoid walking the filesystem for `package.json`. */
+  packageContext?: NaosPackageContext
 }
 
 /** Component identity returned by transforms and DSD renders. */
@@ -119,7 +125,7 @@ export type TransformComponentResult = Omit<
 /** Prop values for a DSD render, serialized as JSON. */
 export type DeclarativeShadowDomProps = Record<string, unknown>
 
-/** Input of {@link renderDeclarativeShadowDom}. */
+/** Input of {@link renderDeclarativeShadowDom} and {@link renderDeclarativeShadowDomAsync}. */
 export type RenderDeclarativeShadowDomRequest = {
   /** The `.wc.tsx` module source. */
   source: string
@@ -131,6 +137,8 @@ export type RenderDeclarativeShadowDomRequest = {
   inlineStyles?: Record<string, string>
   /** Owning `package.json` for virtual sources without one next to `filename`. */
   packageJsonPath?: string
+  /** Pre-resolved package context to avoid walking the filesystem for `package.json`. */
+  packageContext?: NaosPackageContext
 }
 
 /** Output of {@link renderDeclarativeShadowDom}: the host HTML plus component metadata. */
@@ -162,24 +170,38 @@ export function getNativeInfo(): NativeInfo {
  * ```
  */
 export function transformComponent(request: TransformComponentRequest): TransformComponentResult {
-  const packageContext = resolveNaosPackageContext(request.filename, request.packageJsonPath)
+  const packageContext =
+    request.packageContext ?? resolveNaosPackageContext(request.filename, request.packageJsonPath)
   const result = withNativeDiagnostics(() =>
-    loadNativeBindings().transformComponent({
-      domBackend: request.domBackend,
-      filename: request.filename,
-      packageName: packageContext.name,
-      packageVersion: packageContext.version ?? undefined,
-      source: request.source,
-      tagPrefix: packageContext.tagPrefix,
-    }),
+    loadNativeBindings().transformComponent(buildNativeTransformRequest(request, packageContext)),
   )
-  const {
-    packageName: _packageName,
-    packageVersion: _packageVersion,
-    tagPrefix: _tagPrefix,
-    ...metadata
-  } = result
-  return { ...metadata, package: packageContext }
+  return formatTransformResult(result, packageContext)
+}
+
+/**
+ * Asynchronously compile one `.wc.tsx` module into a Custom Element module on
+ * the native compiler's persistent worker pool.
+ *
+ * @throws {@link NaosCompilerError} with `diagnostics` when the source can't be compiled.
+ * @example
+ * ```ts
+ * const { code, map, tagName } = await transformComponentAsync({ filename, source })
+ * ```
+ */
+export async function transformComponentAsync(
+  request: TransformComponentRequest,
+): Promise<TransformComponentResult> {
+  const packageContext =
+    request.packageContext ?? resolveNaosPackageContext(request.filename, request.packageJsonPath)
+  const nativeRequest = buildNativeTransformRequest(request, packageContext)
+  const result = await withNativeDiagnosticsAsync(async () => {
+    const bindings = loadNativeBindings()
+    if (typeof bindings.transformComponentAsync === "function") {
+      return bindings.transformComponentAsync(nativeRequest)
+    }
+    return bindings.transformComponent(nativeRequest)
+  })
+  return formatTransformResult(result, packageContext)
 }
 
 /**
@@ -191,18 +213,84 @@ export function transformComponent(request: TransformComponentRequest): Transfor
 export function renderDeclarativeShadowDom(
   request: RenderDeclarativeShadowDomRequest,
 ): RenderDeclarativeShadowDomResult {
-  const packageContext = resolveNaosPackageContext(request.filename, request.packageJsonPath)
+  const packageContext =
+    request.packageContext ?? resolveNaosPackageContext(request.filename, request.packageJsonPath)
   const result = withNativeDiagnostics(() =>
-    loadNativeBindings().renderDeclarativeShadowDom({
-      filename: request.filename,
-      inlineStylesJson: request.inlineStyles ? JSON.stringify(request.inlineStyles) : undefined,
-      propsJson: request.props ? JSON.stringify(request.props) : undefined,
-      packageName: packageContext.name,
-      packageVersion: packageContext.version ?? undefined,
-      source: request.source,
-      tagPrefix: packageContext.tagPrefix,
-    }),
+    loadNativeBindings().renderDeclarativeShadowDom(
+      buildNativeDeclarativeShadowDomRequest(request, packageContext),
+    ),
   )
+  return formatDeclarativeShadowDomResult(result, packageContext)
+}
+
+/**
+ * Asynchronously render a component's host element with a Declarative Shadow
+ * DOM template on the native compiler's persistent worker pool.
+ *
+ * @throws {@link NaosCompilerError} when the component can't be prerendered.
+ */
+export async function renderDeclarativeShadowDomAsync(
+  request: RenderDeclarativeShadowDomRequest,
+): Promise<RenderDeclarativeShadowDomResult> {
+  const packageContext =
+    request.packageContext ?? resolveNaosPackageContext(request.filename, request.packageJsonPath)
+  const nativeRequest = buildNativeDeclarativeShadowDomRequest(request, packageContext)
+  const result = await withNativeDiagnosticsAsync(async () => {
+    const bindings = loadNativeBindings()
+    if (typeof bindings.renderDeclarativeShadowDomAsync === "function") {
+      return bindings.renderDeclarativeShadowDomAsync(nativeRequest)
+    }
+    return bindings.renderDeclarativeShadowDom(nativeRequest)
+  })
+  return formatDeclarativeShadowDomResult(result, packageContext)
+}
+
+function buildNativeTransformRequest(
+  request: TransformComponentRequest,
+  packageContext: NaosPackageContext,
+): NativeTransformRequest {
+  return {
+    domBackend: request.domBackend,
+    filename: request.filename,
+    packageName: packageContext.name,
+    packageVersion: packageContext.version ?? undefined,
+    source: request.source,
+    tagPrefix: packageContext.tagPrefix,
+  }
+}
+
+function formatTransformResult(
+  result: NativeTransformResult,
+  packageContext: NaosPackageContext,
+): TransformComponentResult {
+  const {
+    packageName: _packageName,
+    packageVersion: _packageVersion,
+    tagPrefix: _tagPrefix,
+    ...metadata
+  } = result
+  return { ...metadata, package: packageContext }
+}
+
+function buildNativeDeclarativeShadowDomRequest(
+  request: RenderDeclarativeShadowDomRequest,
+  packageContext: NaosPackageContext,
+): NativeDeclarativeShadowDomRequest {
+  return {
+    filename: request.filename,
+    inlineStylesJson: request.inlineStyles ? JSON.stringify(request.inlineStyles) : undefined,
+    packageName: packageContext.name,
+    packageVersion: packageContext.version ?? undefined,
+    propsJson: request.props ? JSON.stringify(request.props) : undefined,
+    source: request.source,
+    tagPrefix: packageContext.tagPrefix,
+  }
+}
+
+function formatDeclarativeShadowDomResult(
+  result: NativeDeclarativeShadowDomResult,
+  packageContext: NaosPackageContext,
+): RenderDeclarativeShadowDomResult {
   const {
     packageName: _packageName,
     packageVersion: _packageVersion,
@@ -223,6 +311,14 @@ const DIAGNOSTIC_REASON_PREFIX = "NAOS_COMPILER_DIAGNOSTICS:"
 function withNativeDiagnostics<T>(operation: () => T): T {
   try {
     return operation()
+  } catch (error) {
+    throw normalizeNativeError(error)
+  }
+}
+
+async function withNativeDiagnosticsAsync<T>(operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation()
   } catch (error) {
     throw normalizeNativeError(error)
   }

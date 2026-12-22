@@ -789,4 +789,55 @@ export function Greeting({ name = "Naos" }: { name?: string } = {}) {
     expect(declaration).toContain("name: string;")
     expect(declaration).toContain('"greet": CustomEvent<string>;')
   })
+
+  it("caches package.json lookups across transforms and clears on buildStart or package.json watchChange", async () => {
+    outDir = await mkdtemp(join(tmpdir(), "naos-unplugin-pkg-cache-"))
+    const packageJsonPath = join(outDir, "package.json")
+    const componentA = join(outDir, "src", "alpha.wc.tsx")
+    const componentB = join(outDir, "src", "beta.wc.tsx")
+    await writeFiles(outDir, {
+      "package.json": '{"name":"cache-app","version":"1.0.0","naos":{"tagPrefix":"first"}}\n',
+      "src/alpha.wc.tsx": "export function Alpha() { return <p>a</p> }\n",
+      "src/beta.wc.tsx": "export function Beta() { return <p>b</p> }\n",
+    })
+
+    const raw = naosUnpluginFactory({}, { framework: "rollup" } as never)
+    const plugin = Array.isArray(raw) ? raw[0] : raw
+    const transform =
+      typeof plugin?.transform === "function" ? plugin.transform : plugin?.transform?.handler
+    const buildStart = plugin?.buildStart
+    const watchChange = plugin?.watchChange
+    if (
+      typeof transform !== "function" ||
+      typeof buildStart !== "function" ||
+      typeof watchChange !== "function"
+    ) {
+      throw new Error("Expected transform, buildStart, and watchChange hooks")
+    }
+
+    const runTransform = async (file: string) => {
+      const result = await transform.call({} as never, await readFile(file, "utf8"), file)
+      return result && typeof result === "object" ? result.code : ""
+    }
+
+    expect(await runTransform(componentA)).toContain('"first-alpha"')
+    // Mutating package.json without invalidating keeps the cached prefix.
+    await writeFile(
+      packageJsonPath,
+      '{"name":"cache-app","version":"1.0.0","naos":{"tagPrefix":"second"}}\n',
+    )
+    expect(await runTransform(componentB)).toContain('"first-beta"')
+
+    // buildStart clears the cache.
+    await buildStart.call({} as never)
+    expect(await runTransform(componentB)).toContain('"second-beta"')
+
+    // watchChange on package.json clears the cache.
+    await writeFile(
+      packageJsonPath,
+      '{"name":"cache-app","version":"1.0.0","naos":{"tagPrefix":"third"}}\n',
+    )
+    await watchChange.call({} as never, packageJsonPath, { event: "update" })
+    expect(await runTransform(componentA)).toContain('"third-alpha"')
+  })
 })

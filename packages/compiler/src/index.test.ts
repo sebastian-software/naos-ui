@@ -5,8 +5,10 @@ import {
   getNativeInfo,
   NaosCompilerError,
   renderDeclarativeShadowDom,
+  renderDeclarativeShadowDomAsync,
   setNativeBindingsForTesting,
   transformComponent,
+  transformComponentAsync,
 } from "./index.js"
 
 const nativeMetadata = {
@@ -201,5 +203,112 @@ describe("@naos-ui/compiler wrapper", () => {
       templateHtml: '<template shadowrootmode="open"></template>',
       usesDeclarativeShadowDom: true,
     })
+  })
+
+  it("forwards async transform and DSD requests and normalizes rejected diagnostics", async () => {
+    let asyncTransformCalls = 0
+    let asyncDsdCalls = 0
+    setNativeBindingsForTesting({
+      getNativeInfo: () => ({ coreVersion: "1.2.3" }),
+      transformComponent: () => {
+        throw new Error("sync transform should not be called")
+      },
+      transformComponentAsync: async (request) => {
+        asyncTransformCalls += 1
+        if (request.filename === "broken.wc.tsx") {
+          throw new Error(
+            'NAOS_COMPILER_DIAGNOSTICS:{"message":"Unsupported JSX","diagnostics":[{"code":"NAOS_UNSUPPORTED_SYNTAX","severity":"error","message":"Unsupported JSX","filename":"broken.wc.tsx","span":null,"hint":"Use supported syntax."}]}',
+          )
+        }
+        return {
+          ...nativeMetadata,
+          code: `async:${request.filename}:${request.packageName}:${request.tagPrefix}`,
+          formAssociated: false,
+          hasChanged: true,
+          styleImports: [],
+          props: [],
+          events: [],
+        }
+      },
+      renderDeclarativeShadowDom: () => {
+        throw new Error("sync dsd should not be called")
+      },
+      renderDeclarativeShadowDomAsync: async (request) => {
+        asyncDsdCalls += 1
+        return {
+          ...nativeMetadata,
+          html: `async:${request.packageName}:${request.tagPrefix}`,
+          templateHtml: '<template shadowrootmode="open"></template>',
+          usesDeclarativeShadowDom: true,
+        }
+      },
+    })
+
+    const cachedContext = {
+      name: "@cached/pkg",
+      packageJsonPath: "/nonexistent/package.json",
+      tagPrefix: "cached",
+      version: "9.0.0",
+    }
+
+    const transformed = await transformComponentAsync({
+      filename: "/nonexistent/dir/counter.wc.tsx",
+      packageContext: cachedContext,
+      source: "source",
+    })
+    expect(transformed.code).toBe("async:/nonexistent/dir/counter.wc.tsx:@cached/pkg:cached")
+    expect(transformed.package).toEqual(cachedContext)
+
+    const prerendered = await renderDeclarativeShadowDomAsync({
+      filename: "/nonexistent/dir/counter.wc.tsx",
+      packageContext: cachedContext,
+      source: "source",
+    })
+    expect(prerendered.html).toBe("async:@cached/pkg:cached")
+    expect(prerendered.package).toEqual(cachedContext)
+
+    await expect(
+      transformComponentAsync({
+        filename: "broken.wc.tsx",
+        packageContext: cachedContext,
+        source: "source",
+      }),
+    ).rejects.toBeInstanceOf(NaosCompilerError)
+
+    expect(asyncTransformCalls).toBe(2)
+    expect(asyncDsdCalls).toBe(1)
+  })
+
+  it("runs concurrent async compiles on the real native worker pool", async () => {
+    const packageContext = {
+      name: "@naos-ui/compiler",
+      packageJsonPath: `${process.cwd()}/package.json`,
+      tagPrefix: "naos-test",
+      version: packageVersion,
+    }
+    const source = (index: number) =>
+      `export function Item${index}() { return <div>item ${index}</div> }\n`
+
+    const results = await Promise.all(
+      Array.from({ length: 12 }, (_, index) =>
+        transformComponentAsync({
+          filename: `item-${index}.wc.tsx`,
+          packageContext,
+          source: source(index),
+        }),
+      ),
+    )
+
+    expect(results.map((entry) => entry.tagName)).toEqual(
+      Array.from({ length: 12 }, (_, index) => `naos-test-item${index}`),
+    )
+
+    const dsd = await renderDeclarativeShadowDomAsync({
+      filename: "item-0.wc.tsx",
+      packageContext,
+      source: source(0),
+    })
+    expect(dsd.usesDeclarativeShadowDom).toBe(true)
+    expect(dsd.html).toContain("<naos-test-item0")
   })
 })
