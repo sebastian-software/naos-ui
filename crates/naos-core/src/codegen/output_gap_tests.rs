@@ -53,16 +53,16 @@ fn child_expressions_should_render_nullish_and_boolean_values_as_nothing() {
     let code = transform(NULLISH_CHILDREN);
     assert!(code.contains("childText as __naosChildText"), "{code}");
     for expression in [
-        "__naosChildText(user()?.name)",
-        "__naosChildText(maybe)",
-        "__naosChildText(ok() && \"yes\")",
-        "__naosChildText(on())",
-        "__naosChildText(ok() && \"draft\")",
+        "__naosChildText(this.#s0?.name)",
+        "__naosChildText(this.#props.maybe)",
+        "__naosChildText(this.#s1 && \"yes\")",
+        "__naosChildText(this.#s2)",
+        "__naosChildText(this.#s1 && \"draft\")",
         "__naosChildText(row.note)",
     ] {
         assert!(code.contains(expression), "{expression}\n{code}");
     }
-    assert!(!code.contains("String(user()?.name)"), "{code}");
+    assert!(!code.contains("String(this.#s0?.name)"), "{code}");
 
     let template = transform_component_module_with_dom_backend(
         r#"
@@ -79,7 +79,7 @@ fn child_expressions_should_render_nullish_and_boolean_values_as_nothing() {
     .unwrap_or_else(|error| panic!("template transform failed: {error}"))
     .code;
     assert!(
-        template.contains("__naosChildText(ok() && \"yes\")"),
+        template.contains("__naosChildText(this.#s0 && \"yes\")"),
         "{template}"
     );
 
@@ -128,10 +128,10 @@ fn select_value_should_apply_after_its_list_options() {
         "#,
     );
     let list = code
-        .find("const node1Source = (options())")
+        .find("const node1Source = (this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("if (__naosDirty_choice || __naosDirty_options) {\n      const node0_value_value = choice();")
+        .find("if (dirty & 3) {\n      const node0_value_value = this.#s1;")
         .unwrap_or_else(|| panic!("select value should also run when the options change\n{code}"));
     assert!(
         list < value,
@@ -159,10 +159,10 @@ fn select_value_should_follow_options_nested_in_optgroups() {
         "#,
     );
     let list = code
-        .find("(options())")
+        .find("(this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("const node0_value_value = choice();")
+        .find("const node0_value_value = this.#s1;")
         .unwrap_or_else(|| panic!("select value missing\n{code}"));
     assert!(list < value, "{code}");
 }
@@ -261,7 +261,7 @@ fn select_value_should_keep_attribute_order_before_a_spread() {
         "#,
     );
     let value = code
-        .find("const node0_value_value = fallback();")
+        .find("const node0_value_value = this.#s1;")
         .unwrap_or_else(|| panic!("select value missing\n{code}"));
     let spread = code
         .find("__naosApplySpreadAttributes(")

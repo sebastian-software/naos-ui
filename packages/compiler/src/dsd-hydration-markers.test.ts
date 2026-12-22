@@ -450,7 +450,7 @@ describe("hydration markers for components with static rows (#452)", () => {
     const { code, html, tagName } = compile(richSource, "rich-template", "template")
     expect(code).toContain("__naosCreateTemplate`")
     expect(code).toContain("static formAssociated = true;")
-    expect(code).toContain("__naosReconcileKeyedNodes")
+    expect(code).toContain("__naosReconcileKeyedList")
     expect(html).not.toContain("data-naos-text")
 
     const { errors, host, root, walks } = await hydrate(code, html, tagName)

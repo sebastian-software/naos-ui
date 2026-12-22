@@ -133,6 +133,10 @@ export type KernelNode = Element | Text
 export type PropSpec = {
   attribute?: string
   source?: string
+  /** Compile-time SMI bit (`1 << index`) for sources 0..30. */
+  bit?: number
+  /** Compile-time bitmask of `computed()` slots invalidated by this prop. */
+  cMask?: number
   coerce(value: unknown): unknown
   parse?(value: string | null): unknown
   reflect?: boolean
@@ -223,17 +227,22 @@ export type KernelSpec = {
   hostId?: boolean
   defaults?: Record<string, unknown>
   props?: Record<string, PropSpec>
-  attrs?: Record<string, { prop: string; parse(value: string | null): unknown }>
+  attrs?: Record<
+    string,
+    { prop: string; bit?: number; cMask?: number; parse(value: string | null): unknown }
+  >
   /** Maps a state source to the keyed selectors that depend on it. */
   keyedSelectors?: Record<string, readonly string[]>
+  /** True when generated callbacks accept `(kernel, dirtyMask, dirtyOverflow)`. */
+  bitmask?: boolean
   styles?: LazyStyleSheet
   initState?(kernel: Kernel): void
   mount?(kernel: Kernel): void
   hydrate?(kernel: Kernel): void
   initFormActions?(kernel: Kernel): void
-  update?(kernel: Kernel, dirty: DirtySources): void
-  effects?(kernel: Kernel, dirty: DirtySources): void
-  syncFormValue?(kernel: Kernel, dirty: DirtySources): void
+  update?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
+  effects?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
+  syncFormValue?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
   connected?(kernel: Kernel): void
   disconnected?(kernel: Kernel): void
 }
@@ -247,8 +256,12 @@ export type Kernel = {
   /** Reflected props adopted from pre-upgrade writes, reflected after `onConnected()`. */
   adoptedReflections?: string[]
   mounted: boolean
-  dirty: Set<string>
-  needsFullUpdate: boolean
+  /** Compile-time SMI dirty bitmask (`-1` = full update, `0` = clean). */
+  dirtyMask: number
+  /** Overflow dirty sources when a component has > 31 sources or uses string sources. */
+  dirtyOverflow: Set<string> | null
+  /** Valid bitmask for compiled per-computed memoization slots `0..30`. */
+  cValid: number
   /** True while every pending dirty source since the last flush is structural-only. */
   structuralOnly?: boolean
   flushScheduled: boolean
@@ -263,7 +276,7 @@ export type Kernel = {
   /** Component-owned nodes and caches, keyed by compiler-stable field names. */
   nodes?: Record<string, unknown>
   refs?: Record<string, Element | null>
-  /** Computed-value cache, created on the first computed read. */
+  /** Computed-value cache for overflow or runtime `computedAccessor()` reads. */
   computed: Map<string, unknown> | null
   hostId: string
   /** Created on the first `host().signal` (or other lifecycle-signal) request. */
@@ -285,8 +298,12 @@ export type Kernel = {
   effectCleanups: Cleanup[] | null
   formEnhancements?: Array<() => () => void>
   stylesAdopted: boolean
-  /** Runtime-owned keyed row bindings, indexed by selector and key. */
-  keyedBindings: KeyedRegistry
+  /** Runtime-owned keyed row bindings, indexed by selector and key (lazy). */
+  keyedBindings: KeyedRegistry | null
+  /** List-level keyed-selector registrations, indexed by selector (lazy). */
+  keyedLists: KeyedListRegistry | null
+  /** Flusher callback installed on first keyed registration (tree-shakeable). */
+  runKeyed?: (kernel: Kernel) => void
   /** Selector/key pairs whose row bindings run in the next flush. */
   keyedPending?: unknown[]
   internals?: ElementInternals
@@ -304,7 +321,26 @@ type KeyedUpdate = () => void
 /** Keyed-selector row bindings by selector name, then by key. */
 type KeyedRegistry = Map<string, Map<unknown, KeyedUpdate | KeyedUpdate[]>>
 
+/** One list-level keyed-selector registration shared across all rows of a list. */
+export type KeyedListBinding<Rec = unknown> = {
+  rows(): Iterable<Rec>
+  update(record: Rec): void
+  keyOf?: (record: Rec) => unknown
+  active?: () => boolean
+}
+
+type KeyedListRegistry = Map<string, KeyedListBinding[]>
+
+const emptyDirtySet: ReadonlySet<string> = new Set()
+
 let registrationWarningEmitted = false
+
+/**
+ * Depth counter for compiler-owned post-upgrade DOM mounts (`mount()` and
+ * keyed list inserts). While positive, newly connected Naos elements were just
+ * created post-upgrade and cannot hold pre-upgrade own data properties.
+ */
+let postUpgradeMountDepth = 0
 
 /**
  * Child prop batching. A generated parent writes child component props during
@@ -345,8 +381,9 @@ export function createKernel(
     root,
     usesDeclarativeRoot: usesDeclarativeRoot ?? spec.usesDeclarativeRoot ?? Boolean(existingRoot),
     mounted: false,
-    dirty: new Set(),
-    needsFullUpdate: true,
+    dirtyMask: -1,
+    dirtyOverflow: null,
+    cValid: 0,
     flushScheduled: false,
     effectLoops: 0,
     propFlushQueued: false,
@@ -363,7 +400,8 @@ export function createKernel(
     connection: 0,
     effectCleanups: null,
     stylesAdopted: false,
-    keyedBindings: new Map(),
+    keyedBindings: null,
+    keyedLists: null,
   }
   applyPendingAttrRemovals(kernel)
   return kernel
@@ -450,7 +488,7 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
   const changed = !definition.reflect || !Object.is(kernel.props[name], nextValue)
   if (changed) {
     kernel.props[name] = nextValue
-    markDirty(kernel, name)
+    markDirty(kernel, definition.bit || name, definition.cMask)
   }
 
   if (definition.reflect && definition.attribute) {
@@ -462,7 +500,9 @@ export function setProp(kernel: Kernel, name: string, definition: PropSpec, valu
 
 /**
  * Reflects a prop. The attribute carries the value just applied; its observed
- * callback would only re-parse it and flush a second time.
+ * callback would only re-parse it and flush a second time. When `direct` is
+ * true (from a confirmed change in `setChildAttr`), skips the `getAttribute`
+ * pre-check and writes directly.
  */
 function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void {
   const previous = reflectingElement
@@ -481,12 +521,14 @@ function reflectQuietly(kernel: Kernel, attribute: string, value: unknown): void
  * write wins, and before the component state is initialized from the props.
  */
 function adoptUpgradeProps(kernel: Kernel): void {
+  const props = kernel.spec.props!
   const element = kernel.element as unknown as Record<string, unknown>
-  for (const name in kernel.spec.props) {
+  for (const name in props) {
+    if (!Object.hasOwn(element, name)) continue
     // Only a plain write is adopted, not an accessor a subclass installed.
     const descriptor = Object.getOwnPropertyDescriptor(element, name)
     if (!descriptor || !("value" in descriptor) || !descriptor.configurable) continue
-    const definition = kernel.spec.props[name]!
+    const definition = props[name]!
     const value = descriptor.value
     delete element[name]
     const source = definition.source ?? name
@@ -561,7 +603,7 @@ function applyAttr(
     : definition.parse(value)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
-  markDirty(kernel, definition.prop)
+  markDirty(kernel, definition.bit || definition.prop, definition.cMask)
   flushPropChange(kernel)
 }
 
@@ -612,19 +654,72 @@ export function setChildAttr(
   const previous = deferredFlushElement
   if (kernel !== undefined && updatePassDepth > 0) deferredFlushElement = element
   try {
-    if (
-      spec?.props
-        ? Object.hasOwn(spec.props, prop) && !spec.attrs?.[spec.props[prop]!.attribute ?? ""]
-        : kernel === undefined &&
-          (typeof value === "function" || (typeof value === "object" && value !== null)) &&
-          isPendingCustomElement(element)
+    if (kernel !== undefined) {
+      const props = spec?.props
+      const attrEntry = spec?.attrs?.[name]
+      const propDef = props
+        ? Object.hasOwn(props, prop)
+          ? props[prop]
+          : attrEntry && Object.hasOwn(props, attrEntry.prop)
+            ? props[attrEntry.prop]
+            : undefined
+        : undefined
+      if (propDef !== undefined) {
+        const attrName = propDef.attribute ?? name
+        if (!spec!.attrs?.[attrName]) {
+          writeCustomElementProperty(
+            element as StyleTarget,
+            Object.hasOwn(props!, prop) ? prop : attrEntry!.prop,
+            value,
+          )
+          return true
+        }
+        const source = propDef.source ?? prop
+        const isRemoved = value == null || (removeFalse && value === false)
+        const nextValue =
+          value == null
+            ? freshDefault(spec!.defaults?.[source])
+            : isRemoved
+              ? spec!.attrs![attrName]!.parse(null)
+              : propDef.coerce(value)
+        if (!kernel.mounted && Object.hasOwn(element, prop)) {
+          deleteOwnDataProperty(element, prop)
+        }
+        if (Object.is(kernel.props[source], nextValue)) return
+        if (kernel.adoptedReflections) {
+          kernel.adoptedReflections = kernel.adoptedReflections.filter(
+            (adopted) => spec!.props![adopted]!.attribute !== attrName,
+          )
+        }
+        kernel.props[source] = nextValue
+        markDirty(kernel, propDef.bit || source, propDef.cMask)
+        if (propDef.reflect) {
+          const prevReflect = reflectingElement
+          reflectingElement = kernel.element
+          try {
+            const reflected = isRemoved ? null : nextValue
+            if (reflected == null || typeof reflected === "boolean") {
+              if (!reflected) kernel.element.removeAttribute(attrName)
+              else kernel.element.setAttribute(attrName, "")
+            } else {
+              kernel.element.setAttribute(attrName, String(reflected))
+            }
+          } finally {
+            reflectingElement = prevReflect
+          }
+        }
+        flushPropChange(kernel)
+        return
+      }
+    } else if (
+      (typeof value === "function" || (typeof value === "object" && value !== null)) &&
+      isPendingCustomElement(element)
     ) {
       writeCustomElementProperty(element as StyleTarget, prop, value)
       return true
-    }
-    // A later upgrade must not adopt an earlier rich value over this write.
-    // Upgraded elements keep their own fields.
-    if (kernel === undefined && Object.hasOwn(element, prop) && isPendingCustomElement(element)) {
+    } else if (Object.hasOwn(element, prop) && isPendingCustomElement(element)) {
+      // A later upgrade must not adopt an earlier rich value over this write.
+      // Upgraded elements keep their own fields.
       deleteOwnDataProperty(element, prop)
     }
     const next = value == null || (removeFalse && value === false) ? null : String(value)
@@ -748,8 +843,13 @@ function prepareDom(kernel: Kernel): void {
     kernel.spec.initState?.(kernel)
     if (kernel.usesDeclarativeRoot) {
       kernel.spec.hydrate?.(kernel)
-    } else {
-      kernel.spec.mount?.(kernel)
+    } else if (kernel.spec.mount) {
+      postUpgradeMountDepth += 1
+      try {
+        kernel.spec.mount(kernel)
+      } finally {
+        postUpgradeMountDepth -= 1
+      }
     }
     // Hydration can remount before returning. Initialize against the final nodes.
     kernel.spec.initFormActions?.(kernel)
@@ -772,7 +872,7 @@ export function connect(kernel: Kernel): void {
   // Connects and disconnects alternate, so an odd count means connected.
   const connection = ++kernel.connection
   if (!kernel.mounted && kernel.domPrepared !== false) {
-    if (kernel.spec.props) adoptUpgradeProps(kernel)
+    if (kernel.spec.props && postUpgradeMountDepth === 0) adoptUpgradeProps(kernel)
     prepareDom(kernel)
     kernel.mounted = true
     // Mounting a child that removed this host left it disconnected.
@@ -850,29 +950,73 @@ export function runCallback(
   }
 }
 
-/** Marks a compiler source as dirty and invalidates computed values. */
-export function markDirty(kernel: Kernel, source: string): void {
-  kernel.dirty.add(source)
+/** Marks a compiler source as dirty and invalidates dependent computed values. */
+export function markDirty(kernel: Kernel, source: number | string, cMask?: number): void {
+  if (kernel.dirtyMask !== -1) {
+    if (typeof source === "number") {
+      if (source !== 0) kernel.dirtyMask |= source
+    } else {
+      ;(kernel.dirtyOverflow ??= new Set()).add(source)
+    }
+  }
   kernel.structuralOnly = false
-  kernel.computed?.clear()
+  if (cMask === undefined) {
+    kernel.cValid = 0
+    kernel.computed?.clear()
+  } else if (cMask !== 0) {
+    kernel.cValid &= ~cMask
+    if (cMask < 0) kernel.computed?.clear()
+  }
+}
+
+/** Marks a compiled state source dirty and schedules a coalesced flush. */
+export function markStateDirty(kernel: Kernel, source: number | string, cMask = 0): void {
+  markDirty(kernel, source, cMask)
+  scheduleFlush(kernel)
+}
+
+/** Marks a compiled state source dirty, queues its keyed selectors, and schedules a flush. */
+export function markStateKeyedDirty(
+  kernel: Kernel,
+  source: number | string,
+  cMask: number,
+  selectors: readonly string[],
+  previousValue: unknown,
+  nextValue: unknown,
+): void {
+  markDirty(kernel, source, cMask)
+  if (kernel.keyedBindings || kernel.keyedLists) {
+    const pending = (kernel.keyedPending ??= [])
+    for (const selector of selectors) {
+      pending.push(selector, previousValue, selector, nextValue)
+    }
+  }
+  scheduleFlush(kernel)
 }
 
 /**
  * Marks a structural source (such as a virtual list window change) dirty
  * without invalidating authored `computed()` caches.
  */
-export function markStructuralDirty(kernel: Kernel, source: string): void {
-  if (kernel.dirty.size === 0 && !kernel.needsFullUpdate && kernel.structuralOnly !== false) {
+export function markStructuralDirty(kernel: Kernel, source: number | string): void {
+  if (kernel.dirtyMask === 0 && kernel.dirtyOverflow === null && kernel.structuralOnly !== false) {
     kernel.structuralOnly = true
   }
-  kernel.dirty.add(source)
+  if (kernel.dirtyMask !== -1) {
+    if (typeof source === "number") {
+      if (source !== 0) kernel.dirtyMask |= source
+    } else {
+      ;(kernel.dirtyOverflow ??= new Set()).add(source)
+    }
+  }
 }
 
 /** Forces the next update pass to visit every generated binding. */
 export function markAllDirty(kernel: Kernel): void {
-  kernel.needsFullUpdate = true
-  kernel.dirty.clear()
+  kernel.dirtyMask = -1
+  kernel.dirtyOverflow = null
   kernel.structuralOnly = false
+  kernel.cValid = 0
   kernel.computed?.clear()
 }
 
@@ -920,18 +1064,28 @@ export function flush(kernel: Kernel): void {
   if (kernel.updateAbort) beginHostUpdateScope(kernel)
 
   try {
-    const structuralOnly = kernel.structuralOnly === true && !kernel.needsFullUpdate
+    const structuralOnly = kernel.structuralOnly === true && kernel.dirtyMask !== -1
     kernel.structuralOnly = undefined
-    const dirty = consumeDirtySources(kernel)
-    if (!structuralOnly) kernel.computed?.clear()
-    runUpdatePass(kernel, dirty)
-    kernel.spec.syncFormValue?.(kernel, dirty)
+    const mask = kernel.dirtyMask
+    const overflow = kernel.dirtyOverflow
+    kernel.dirtyMask = 0
+    kernel.dirtyOverflow = null
+    const bitmask = kernel.spec.bitmask === true
+    if (!structuralOnly && !bitmask) kernel.computed?.clear()
+    const dirty: DirtySources = bitmask
+      ? (mask as unknown as DirtySources)
+      : mask === -1
+        ? null
+        : (overflow ?? emptyDirtySet)
+    const extra = bitmask ? overflow : null
+    runUpdatePass(kernel, dirty, extra)
+    kernel.spec.syncFormValue?.(kernel, dirty, extra)
     // A host moved while rendering already ran its effects in the reconnect.
     if (kernel.effectsConnected && kernel.connection === connection) {
       const outerPass = kernel.effectPass
       kernel.effectPass = connection
       try {
-        kernel.spec.effects?.(kernel, dirty)
+        kernel.spec.effects?.(kernel, dirty, extra)
       } finally {
         kernel.effectPass = outerPass
       }
@@ -948,12 +1102,12 @@ export function flush(kernel: Kernel): void {
 }
 
 /** Runs the generated bindings, then flushes each child component they wrote once. */
-function runUpdatePass(kernel: Kernel, dirty: DirtySources): void {
+function runUpdatePass(kernel: Kernel, dirty: DirtySources, overflow: DirtySources = null): void {
   const deferredStart = deferredFlushes.length
   updatePassDepth += 1
   try {
-    kernel.spec.update?.(kernel, dirty)
-    runKeyedBindings(kernel, dirty)
+    kernel.spec.update?.(kernel, dirty, overflow)
+    if (kernel.keyedPending) kernel.runKeyed?.(kernel)
   } finally {
     updatePassDepth -= 1
     if (deferredFlushes.length > deferredStart) flushDeferredChildren(deferredStart)
@@ -997,19 +1151,43 @@ export function stateAccessor<Value>(kernel: Kernel, name: string): StateAccesso
   return read
 }
 
+/** Wraps compiled private state read/write callbacks as a first-class state accessor when it escapes. */
+export function makeStateAccessor<Value>(
+  get: () => Value,
+  set: (value: Value) => void,
+): StateAccessor<Value> {
+  const read = get as StateAccessor<Value>
+  read.set = set
+  read.update = (updater) => set(updater(read()))
+  return read
+}
+
 /** Returns a cached compiler-generated `computed()` accessor. */
 export function computedAccessor<Value>(
   kernel: Kernel,
   name: string,
   compute: () => Value,
 ): () => Value {
-  return () => {
-    const cache = (kernel.computed ??= new Map())
-    if (!cache.has(name)) {
-      cache.set(name, compute())
-    }
-    return cache.get(name) as Value
+  return () => computedGet(kernel, name, compute)
+}
+
+/** Reads or computes one cached overflow `computed()` slot on `kernel.computed`. */
+export function computedGet<Value>(kernel: Kernel, name: string, compute: () => Value): Value {
+  const cache = (kernel.computed ??= new Map())
+  if (!cache.has(name)) {
+    cache.set(name, compute())
   }
+  return cache.get(name) as Value
+}
+
+/** Dispatches one compiler-declared Custom Event directly without allocating an emitter object. */
+export function dispatchEmitter(
+  element: HTMLElement,
+  name: string,
+  detail: unknown,
+  options?: Readonly<EventInitOptions>,
+): void {
+  element.dispatchEvent(createNaosEvent(name, detail, options))
 }
 
 /**
@@ -2012,6 +2190,306 @@ function moveNode(
   container.insertBefore(node, reference)
 }
 
+export type KeyedListRecord = {
+  key: unknown
+  node: Node
+  /** Marked on a row whose key duplicated an earlier row in the same render. */
+  dup?: boolean
+}
+
+function sameKey(a: unknown, b: unknown): boolean {
+  return a === b || (a !== a && b !== b)
+}
+
+function removeAllRecords(container: Node, records: readonly KeyedListRecord[]): void {
+  if (
+    records.length > 0 &&
+    container.firstChild === records[0]!.node &&
+    container.lastChild === records[records.length - 1]!.node
+  ) {
+    container.textContent = ""
+    return
+  }
+  for (let index = 0; index < records.length; index += 1) {
+    container.removeChild(records[index]!.node)
+  }
+}
+
+/**
+ * Array-first two-ended keyed list reconciler (#533).
+ *
+ * Matches common prefix, common suffix, and two-ended swaps directly by key on
+ * the ordered `previous` record array before allocating any `Map`. Only the
+ * unmatched middle slice allocates one temporary `Map<Key, number>` and runs
+ * LIS directly on its indices in a single pass.
+ */
+export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
+  container: Node,
+  previous: Rec[],
+  items: readonly Item[],
+  keyOf: (item: Item, index: number) => unknown,
+  create: (item: Item, index: number, key: unknown) => Rec,
+  patch: (record: Rec, item: Item, index: number) => void,
+  dispose?: (record: Rec) => void,
+  warnDuplicate?: (key: unknown) => void,
+): Rec[] {
+  const prevLen = previous.length
+  const nextLen = items.length
+
+  if (nextLen === 0) {
+    if (prevLen === 0) return previous
+    removeAllRecords(container, previous)
+    if (dispose) {
+      for (let index = 0; index < prevLen; index += 1) dispose(previous[index]!)
+    }
+    return []
+  }
+
+  const next: Rec[] = []
+  next.length = nextLen
+  if (prevLen === 0) {
+    const seen = warnDuplicate ? new Set<unknown>() : undefined
+    postUpgradeMountDepth += 1
+    try {
+      for (let index = 0; index < nextLen; index += 1) {
+        const item = items[index]!
+        const key = keyOf(item, index)
+        const record = create(item, index, key)
+        if (seen) {
+          if (seen.has(key)) {
+            record.dup = true
+            warnDuplicate!(key)
+          } else {
+            seen.add(key)
+          }
+        }
+        next[index] = record
+        container.insertBefore(record.node, null)
+      }
+    } finally {
+      postUpgradeMountDepth -= 1
+    }
+    return next
+  }
+
+  const parent = container as MoveParent
+  const movable = typeof parent.moveBefore === "function" && container.isConnected
+  let prevStart = 0
+  let prevEnd = prevLen - 1
+  let nextStart = 0
+  let nextEnd = nextLen - 1
+  let nextStartKey = keyOf(items[0]!, 0)
+  let nextEndKey = nextLen > 1 ? keyOf(items[nextEnd]!, nextEnd) : nextStartKey
+
+  for (;;) {
+    while (prevStart <= prevEnd && nextStart <= nextEnd) {
+      const prev = previous[prevStart]!
+      if (prev.dup || !sameKey(prev.key, nextStartKey)) break
+      patch(prev, items[nextStart]!, nextStart)
+      next[nextStart] = prev
+      prevStart += 1
+      nextStart += 1
+      if (nextStart <= nextEnd) {
+        nextStartKey = nextStart === nextEnd ? nextEndKey : keyOf(items[nextStart]!, nextStart)
+      }
+    }
+    while (prevStart <= prevEnd && nextStart <= nextEnd) {
+      const prev = previous[prevEnd]!
+      if (prev.dup || !sameKey(prev.key, nextEndKey)) break
+      patch(prev, items[nextEnd]!, nextEnd)
+      next[nextEnd] = prev
+      prevEnd -= 1
+      nextEnd -= 1
+      if (nextStart <= nextEnd) {
+        nextEndKey = nextEnd === nextStart ? nextStartKey : keyOf(items[nextEnd]!, nextEnd)
+      }
+    }
+    if (prevStart > prevEnd || nextStart > nextEnd) break
+
+    const prevFirst = previous[prevStart]!
+    if (!prevFirst.dup && sameKey(prevFirst.key, nextEndKey)) {
+      patch(prevFirst, items[nextEnd]!, nextEnd)
+      next[nextEnd] = prevFirst
+      moveNode(
+        parent,
+        movable,
+        prevFirst.node,
+        nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null,
+      )
+      prevStart += 1
+      nextEnd -= 1
+      if (nextStart <= nextEnd) {
+        nextEndKey = nextEnd === nextStart ? nextStartKey : keyOf(items[nextEnd]!, nextEnd)
+      }
+      continue
+    }
+
+    const prevLast = previous[prevEnd]!
+    if (!prevLast.dup && sameKey(prevLast.key, nextStartKey)) {
+      patch(prevLast, items[nextStart]!, nextStart)
+      next[nextStart] = prevLast
+      moveNode(parent, movable, prevLast.node, prevFirst.node)
+      prevEnd -= 1
+      nextStart += 1
+      if (nextStart <= nextEnd) {
+        nextStartKey = nextStart === nextEnd ? nextEndKey : keyOf(items[nextStart]!, nextStart)
+      }
+      continue
+    }
+    break
+  }
+
+  if (prevStart > prevEnd) {
+    if (nextStart <= nextEnd) {
+      const reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
+      let seen: Set<unknown> | undefined
+      if (warnDuplicate) {
+        seen = new Set()
+        for (let index = 0; index < nextStart; index += 1) seen.add(next[index]!.key)
+        for (let index = nextEnd + 1; index < nextLen; index += 1) seen.add(next[index]!.key)
+      }
+      postUpgradeMountDepth += 1
+      try {
+        for (let index = nextStart; index <= nextEnd; index += 1) {
+          const item = items[index]!
+          const key =
+            index === nextStart ? nextStartKey : index === nextEnd ? nextEndKey : keyOf(item, index)
+          const record = create(item, index, key)
+          if (seen) {
+            if (seen.has(key)) {
+              record.dup = true
+              warnDuplicate!(key)
+            } else {
+              seen.add(key)
+            }
+          }
+          next[index] = record
+          container.insertBefore(record.node, reference)
+        }
+      } finally {
+        postUpgradeMountDepth -= 1
+      }
+    }
+    return next
+  }
+
+  if (nextStart > nextEnd) {
+    for (let index = prevStart; index <= prevEnd; index += 1) {
+      const stale = previous[index]!
+      container.removeChild(stale.node)
+      dispose?.(stale)
+    }
+    return next
+  }
+
+  // Unmatched middle slice: build one temporary Map<Key, number> and run LIS in one pass.
+  const count = nextEnd - nextStart + 1
+  const nextIndexByKey = new Map<unknown, number>()
+  if (warnDuplicate) {
+    for (let index = 0; index < nextStart; index += 1) nextIndexByKey.set(next[index]!.key, -1)
+    for (let index = nextEnd + 1; index < nextLen; index += 1) {
+      nextIndexByKey.set(next[index]!.key, -1)
+    }
+  }
+  const nextKeys: unknown[] = []
+  nextKeys.length = count
+  let isDup: Uint8Array | undefined
+  for (let offset = 0; offset < count; offset += 1) {
+    const nextIndex = nextStart + offset
+    const key =
+      offset === 0
+        ? nextStartKey
+        : offset === count - 1
+          ? nextEndKey
+          : keyOf(items[nextIndex]!, nextIndex)
+    nextKeys[offset] = key
+    if (nextIndexByKey.has(key)) {
+      ;(isDup ??= new Uint8Array(count))[offset] = 1
+      warnDuplicate?.(key)
+    } else {
+      nextIndexByKey.set(key, offset)
+    }
+  }
+
+  const sources = new Int32Array(count).fill(-1)
+  let deferRemove = prevStart === 0 && prevEnd === prevLen - 1
+  let moved = false
+  let lastPosition = -1
+
+  for (let index = prevStart; index <= prevEnd; index += 1) {
+    const prev = previous[index]!
+    const position = prev.dup ? undefined : nextIndexByKey.get(prev.key)
+    if (position === undefined || position < 0 || sources[position] !== -1) {
+      if (!deferRemove) {
+        container.removeChild(prev.node)
+        dispose?.(prev)
+      }
+      continue
+    }
+    if (deferRemove) {
+      deferRemove = false
+      for (let dropped = 0; dropped < index; dropped += 1) {
+        const stale = previous[dropped]!
+        container.removeChild(stale.node)
+        dispose?.(stale)
+      }
+    }
+    sources[position] = index
+    patch(prev, items[nextStart + position]!, nextStart + position)
+    next[nextStart + position] = prev
+    if (position < lastPosition) moved = true
+    else lastPosition = position
+  }
+
+  if (deferRemove) {
+    removeAllRecords(container, previous)
+    if (dispose) {
+      for (let index = 0; index < prevLen; index += 1) dispose(previous[index]!)
+    }
+    postUpgradeMountDepth += 1
+    try {
+      for (let offset = 0; offset < count; offset += 1) {
+        const nextIndex = nextStart + offset
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
+        if (isDup?.[offset]) record.dup = true
+        next[nextIndex] = record
+        container.insertBefore(record.node, null)
+      }
+    } finally {
+      postUpgradeMountDepth -= 1
+    }
+    return next
+  }
+
+  let keep: Uint8Array | undefined
+  if (moved) {
+    keep = new Uint8Array(count)
+    markLongestIncreasingRun(sources, keep)
+  }
+
+  let reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
+  postUpgradeMountDepth += 1
+  try {
+    for (let offset = count - 1; offset >= 0; offset -= 1) {
+      const nextIndex = nextStart + offset
+      if (sources[offset] === -1) {
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
+        if (isDup?.[offset]) record.dup = true
+        next[nextIndex] = record
+        container.insertBefore(record.node, reference)
+        reference = record.node
+      } else {
+        const record = next[nextIndex]!
+        if (keep && keep[offset] === 0) moveNode(parent, movable, record.node, reference)
+        reference = record.node
+      }
+    }
+  } finally {
+    postUpgradeMountDepth -= 1
+  }
+  return next
+}
+
 function insertNodes(
   container: Node,
   nodes: readonly Node[],
@@ -2021,8 +2499,13 @@ function insertNodes(
 ): void {
   // One insertion per node, like before: a connecting child component sees
   // the rows before it, not the whole batch.
-  for (let index = start; index <= end; index += 1) {
-    container.insertBefore(nodes[index]!, reference)
+  postUpgradeMountDepth += 1
+  try {
+    for (let index = start; index <= end; index += 1) {
+      container.insertBefore(nodes[index]!, reference)
+    }
+  } finally {
+    postUpgradeMountDepth -= 1
   }
 }
 
@@ -2052,6 +2535,28 @@ function reconcileKeyedNodesByCursor(container: Node, nodes: readonly Node[]): v
 }
 
 /**
+ * Registers one list-level keyed-selector binding shared by every row of a
+ * list (#533): zero per-row closures and zero duplicate `N`-entry `Map`s.
+ */
+export function registerKeyedList<Rec>(
+  kernel: Kernel,
+  selector: string,
+  rows: () => Iterable<Rec>,
+  update: (record: Rec) => void,
+  keyOf?: (record: Rec) => unknown,
+  active?: () => boolean,
+): void {
+  const registry = (kernel.keyedLists ??= new Map())
+  kernel.runKeyed = runKeyedBindings
+  let list = registry.get(selector)
+  if (!list) {
+    list = []
+    registry.set(selector, list)
+  }
+  list.push({ rows, update, keyOf, active } as KeyedListBinding)
+}
+
+/**
  * Registers one keyed-selector binding of a generated list row: `update` runs
  * when the selector's source moves to or away from `key`. A row registers once
  * and re-registers only when its key expression changes.
@@ -2062,7 +2567,8 @@ export function registerKeyedBinding(
   key: unknown,
   update: KeyedUpdate,
 ): void {
-  const registry = kernel.keyedBindings
+  const registry = (kernel.keyedBindings ??= new Map())
+  kernel.runKeyed = runKeyedBindings
   let bindings = registry.get(selector)
   if (!bindings) {
     bindings = new Map()
@@ -2082,6 +2588,7 @@ export function unregisterKeyedBinding(
   update: KeyedUpdate,
 ): void {
   const registry = kernel.keyedBindings
+  if (!registry) return
   const bindings = registry.get(selector)
   if (!bindings) return
   const entry = bindings.get(key)
@@ -2183,17 +2690,6 @@ function adoptStyles(kernel: Kernel): void {
       styleRoot.adoptedStyleSheets = [...styleRoot.adoptedStyleSheets, sheet]
     }
   }
-}
-
-function consumeDirtySources(kernel: Kernel): DirtySources {
-  if (kernel.needsFullUpdate) {
-    kernel.needsFullUpdate = false
-    kernel.dirty.clear()
-    return null
-  }
-  const dirty = kernel.dirty
-  kernel.dirty = new Set()
-  return dirty
 }
 
 /** Aborts the previous pass's update signal; the next one is created on request. */
@@ -2340,24 +2836,70 @@ function markKeyedSelectorsDirty(
 ): void {
   if (Object.is(previousValue, nextValue)) return
   const selectors = kernel.spec.keyedSelectors?.[source]
-  if (!selectors || kernel.keyedBindings.size === 0) return
+  if (!selectors || (!kernel.keyedBindings?.size && !kernel.keyedLists?.size)) return
   const pending = (kernel.keyedPending ??= [])
   for (const selector of selectors) {
     pending.push(selector, previousValue, selector, nextValue)
   }
 }
 
-function runKeyedBindings(kernel: Kernel, _dirty: DirtySources): void {
+function runKeyedBindings(kernel: Kernel): void {
   // Selector changes queued before or during this flush. A full update has
   // re-rendered every row already, but a change queued while rendering has not.
   const pending = kernel.keyedPending
   if (!pending || pending.length === 0) return
   kernel.keyedPending = undefined
+
   const registry = kernel.keyedBindings
+  if (registry && registry.size > 0) {
+    for (let index = 0; index < pending.length; index += 2) {
+      const entry = registry.get(pending[index] as string)?.get(pending[index + 1])
+      if (entry === undefined) continue
+      if (typeof entry === "function") entry()
+      else for (const update of entry.slice()) update()
+    }
+  }
+
+  const lists = kernel.keyedLists
+  if (!lists || lists.size === 0) return
+
+  // Common case: one selector transition produces 2 pairs `[sel, prev, sel, next]`.
+  if (pending.length === 4 && pending[0] === pending[2]) {
+    const entries = lists.get(pending[0] as string)
+    if (!entries) return
+    const prevKey = pending[1]
+    const nextKey = pending[3]
+    for (const entry of entries) {
+      if (entry.active && !entry.active()) continue
+      const keyOf = entry.keyOf
+      for (const record of entry.rows()) {
+        const key = keyOf ? keyOf(record) : (record as KeyedListRecord).key
+        if (sameKey(key, prevKey) || sameKey(key, nextKey)) entry.update(record)
+      }
+    }
+    return
+  }
+
+  const keysBySelector = new Map<string, Set<unknown>>()
   for (let index = 0; index < pending.length; index += 2) {
-    const entry = registry.get(pending[index] as string)?.get(pending[index + 1])
-    if (entry === undefined) continue
-    if (typeof entry === "function") entry()
-    else for (const update of entry.slice()) update()
+    const selector = pending[index] as string
+    let keys = keysBySelector.get(selector)
+    if (!keys) {
+      keys = new Set()
+      keysBySelector.set(selector, keys)
+    }
+    keys.add(pending[index + 1])
+  }
+  for (const [selector, keys] of keysBySelector) {
+    const entries = lists.get(selector)
+    if (!entries) continue
+    for (const entry of entries) {
+      if (entry.active && !entry.active()) continue
+      const keyOf = entry.keyOf
+      for (const record of entry.rows()) {
+        const key = keyOf ? keyOf(record) : (record as KeyedListRecord).key
+        if (keys.has(key)) entry.update(record)
+      }
+    }
   }
 }

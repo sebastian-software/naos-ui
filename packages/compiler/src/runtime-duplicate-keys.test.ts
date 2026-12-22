@@ -80,7 +80,14 @@ type Variant = keyof typeof variants
 const variantNames = Object.keys(variants) as Variant[]
 
 type LogModule = { log: string[]; signals: AbortSignal[] }
-type Kernel = { keyedBindings: Map<string, Map<unknown, unknown>> }
+type KeyedListEntry = {
+  rows(): Iterable<{ key?: unknown }>
+  keyOf?: (record: unknown) => unknown
+}
+type Kernel = {
+  keyedBindings: Map<string, Map<unknown, unknown>> | null
+  keyedLists: Map<string, KeyedListEntry[]> | null
+}
 
 let directory = ""
 let logs: LogModule
@@ -160,13 +167,15 @@ async function mount(variant: Variant) {
   const kernel = element[kernelSymbol]!
   const rows = () => [...root.querySelectorAll("li")]
   const labels = () => rows().map((row) => row.firstChild!.textContent)
-  // The key of every registered keyed-selector binding, once per binding.
+  // The key of every live row tracked by the list-level keyed-selector
+  // registration, with zero per-row closure registrations in `keyedBindings`.
   const registrations = () => {
+    expect(kernel.keyedBindings).toBeNull()
     const keys: unknown[] = []
-    for (const bindings of kernel.keyedBindings.values()) {
-      for (const [key, entry] of bindings) {
-        for (let count = Array.isArray(entry) ? entry.length : 1; count > 0; count -= 1) {
-          keys.push(key)
+    for (const entries of kernel.keyedLists?.values() ?? []) {
+      for (const entry of entries) {
+        for (const record of entry.rows()) {
+          keys.push(entry.keyOf ? entry.keyOf(record) : record.key)
         }
       }
     }
@@ -261,6 +270,6 @@ describe.each(variantNames)("duplicate list keys (%s)", (variant) => {
     const message = String(warn.mock.calls[0]![0])
     expect(message).toContain("duplicate key 1")
     expect(message).toContain(`<${tags[variant]}>`)
-    expect(codes[variant]).toMatch(/if \(this\.#isDevelopment\(\)\) __naosWarnDuplicateKey\(/)
+    expect(codes[variant]).toMatch(/this\.#isDevelopment\(\)[\s\S]*__naosWarnDuplicateKey\(/)
   })
 })

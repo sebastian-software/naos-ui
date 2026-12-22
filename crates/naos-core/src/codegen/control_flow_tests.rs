@@ -35,7 +35,7 @@ fn render(source: &str, props: Option<&str>) -> String {
 /// The generated `#update` method body.
 fn update_method(code: &str) -> &str {
     let start = code
-        .find("  #update(dirtySources) {")
+        .find("  #update(dirty")
         .expect("generated #update method");
     let end = code[start..]
         .find("\n  }\n")
@@ -63,23 +63,20 @@ fn show_should_evaluate_branch_bindings_only_while_the_branch_is_active() {
     let update = update_method(&code);
     // The condition is stored before the branches read it.
     let condition = update
-        .find("this.#node1Active = Boolean(user());")
+        .find("this.#node1Active = Boolean(this.#s0);")
         .unwrap_or_else(|| panic!("{update}"));
     let content = update
         .find("if (this.#node1Active) {")
         .unwrap_or_else(|| panic!("{update}"));
     assert!(condition < content, "{update}");
-    for binding in ["__naosChildText(user().name)", "user().name;"] {
+    for binding in ["__naosChildText(this.#s0.name)", "this.#s0.name;"] {
         let position = update.find(binding).unwrap_or_else(|| panic!("{update}"));
         assert!(position > content, "{binding}: {update}");
     }
     // The fallback is guarded the other way round and also reruns when the
-    // condition changes.
+    // condition changes (`user` = bit 1, `guest` = bit 2 => mask 3).
     assert!(update.contains("if (!this.#node1Active) {"), "{update}");
-    assert!(
-        update.contains("if (__naosDirty_guest || __naosDirty_user) {"),
-        "{update}"
-    );
+    assert!(update.contains("if (dirty & 3) {"), "{update}");
     assert!(code.contains("  #node1Active = false;"), "{code}");
 }
 
@@ -104,7 +101,7 @@ fn nested_show_branches_should_combine_their_guards() {
     let update = update_method(&update);
     assert!(
         update.contains(
-            "if (this.#node1Active) {\n        this.#node2Active = Boolean(user().address);"
+            "if (this.#node1Active) {\n        this.#node2Active = Boolean(this.#s0.address);"
         ),
         "{update}"
     );
@@ -134,11 +131,11 @@ fn switch_should_stop_at_the_first_match_and_guard_other_branches() {
     let code = transform(source);
     let update = update_method(&code);
     assert!(
-        update.contains("if (Boolean(item() === null)) node1Selected = 0;"),
+        update.contains("if (Boolean(this.#s0 === null)) node1Selected = 0;"),
         "{update}"
     );
     assert!(
-        update.contains("else if (Boolean(item().kind === \"a\")) node1Selected = 1;"),
+        update.contains("else if (Boolean(this.#s0.kind === \"a\")) node1Selected = 1;"),
         "{update}"
     );
     assert!(update.contains("else node1Selected = 2;"), "{update}");
@@ -147,7 +144,7 @@ fn switch_should_stop_at_the_first_match_and_guard_other_branches() {
         .unwrap_or_else(|| panic!("{update}"));
     assert!(
         update
-            .find("__naosChildText(item().kind)")
+            .find("__naosChildText(this.#s0.kind)")
             .is_some_and(|binding| binding > guard),
         "{update}"
     );
@@ -422,9 +419,9 @@ fn row_show_conditions_with_keyed_selectors_should_patch_the_list() {
     "#;
     let code = transform(source);
     let update = update_method(&code);
-    // The list reruns when the selection changes, so the guarded label is
-    // written once its branch becomes active.
-    assert!(update.contains("__naosDirty_selected"), "{update}");
+    // The list reruns when the selection changes (`rows` = bit 1, `selected` = bit 2 => mask 3),
+    // so the guarded label is written once its branch becomes active.
+    assert!(update.contains("if (dirty & 3)"), "{update}");
 }
 
 #[test]
@@ -449,16 +446,13 @@ fn keyed_row_bindings_should_check_the_branches_around_their_list() {
         }
     "#;
     let code = transform(source);
-    let binding = code
-        .find("Binding0 = () => {")
-        .unwrap_or_else(|| panic!("{code}"));
-    let guard = code[binding..]
-        .find("if (!(this.#node1Active)) return;")
-        .unwrap_or_else(|| panic!("{code}"));
-    let read = code[binding..]
-        .find("user().on")
-        .unwrap_or_else(|| panic!("{code}"));
-    assert!(guard < read, "{code}");
+    // List-level keyed selector registration passes the enclosing `<Show>` guard
+    // as its `active` predicate so hidden lists skip selector updates.
+    assert!(
+        code.contains("__naosRegisterKeyedList(kernel, \"isSelected\", () => this.#node3Records, (r) => this.#node3Keyed0(r), undefined, () => (this.#node1Active));"),
+        "{code}"
+    );
+    assert!(code.contains("this.#s0.on"), "{code}");
 }
 
 #[test]

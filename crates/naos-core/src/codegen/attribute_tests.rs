@@ -149,7 +149,10 @@ fn enumerated_attributes_should_write_keywords_for_booleans_on_the_client() {
         );
     }
     // A plain attribute keeps removing on `false`.
-    assert!(code.contains("const node1_title_value = on();"), "{code}");
+    assert!(
+        code.contains("const node1_title_value = this.#s0;"),
+        "{code}"
+    );
     // Keyed list rows map the keyword before caching it.
     assert!(
         code.contains(
@@ -473,7 +476,7 @@ fn bound_checked_and_selected_should_write_the_live_property() {
         assert_valid_module(&code);
         assert!(
             code.contains(
-                "const node1_checked_value = Boolean(done()); __naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = node1_checked_value;"
+                "const node1_checked_value = Boolean(this.#s0); __naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = node1_checked_value;"
             ),
             "{code}"
         );
