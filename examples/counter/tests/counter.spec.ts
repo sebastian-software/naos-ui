@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+import { transformComponent } from "@naos-ui/compiler"
 import { expect, type Page, test } from "@playwright/test"
 
 type PrimitiveEventRecord = {
@@ -2266,26 +2269,33 @@ test("declarative shadow dom remounts on production hydration mismatches", async
     element.shadowRoot?.querySelector("[data-naos-node='node0']")?.removeAttribute("data-naos-node")
   })
 
-  await page.evaluate(async () => {
+  const counterSourcePath = fileURLToPath(new URL("../src/counter.wc.tsx", import.meta.url))
+  const compiled = transformComponent({
+    filename: counterSourcePath,
+    mode: "production",
+    source: readFileSync(counterSourcePath, "utf8"),
+  })
+  expect(compiled.code).not.toContain("#isDevelopment")
+  expect(compiled.code).not.toContain("import.meta.env")
+
+  await page.evaluate(async (productionCode) => {
     const response = await fetch("/src/counter.wc.tsx")
-    let code = await response.text()
-    code = code.replace("return import.meta.env?.DEV ?? true;", "return false;")
-    code = code.replaceAll(
-      "/src/counter.wc.css?inline",
-      "data:text/javascript,export default %22%22",
-    )
-    code = code.replace(
-      /from "([^"]*packages\/runtime\/dist\/internal\.mjs)";/,
-      (_match, specifier: string) =>
-        `from ${JSON.stringify(new URL(specifier, window.location.href).href)};`,
-    )
+    const devCode = await response.text()
+    const runtimeMatch = devCode.match(/from "([^"]*packages\/runtime\/dist\/internal\.mjs)";/)
+    if (!runtimeMatch) {
+      throw new Error("Could not resolve @naos-ui/runtime/internal URL from Vite dev server")
+    }
+    const runtimeUrl = new URL(runtimeMatch[1]!, window.location.href).href
+    let code = productionCode
+    code = code.replaceAll("./counter.wc.css?inline", "data:text/javascript,export default %22%22")
+    code = code.replaceAll("@naos-ui/runtime/internal", runtimeUrl)
     const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }))
     try {
       await import(url)
     } finally {
       URL.revokeObjectURL(url)
     }
-  })
+  }, compiled.code)
 
   expect(pageErrors).toEqual([])
 
