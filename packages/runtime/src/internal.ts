@@ -616,8 +616,15 @@ function adoptUpgradeProps(kernel: Kernel): void {
 function reflectAdoptedProps(kernel: Kernel, cold: KernelCold): void {
   const names = cold.adoptedReflections!
   cold.adoptedReflections = null
+  const proto = Object.getPrototypeOf(kernel.element) as object | null
   for (const name of names) {
-    if (Object.hasOwn(kernel.element, name)) continue
+    if (
+      Object.hasOwn(kernel.element, name) ||
+      (proto &&
+        (Object.getOwnPropertyDescriptor(proto, name)?.get as { __naosLive?: boolean } | undefined)
+          ?.__naosLive)
+    )
+      continue
     const definition = kernel.spec.props![name]!
     reflectQuietly(kernel, definition.attribute!, kernel.props[definition.source ?? name])
   }

@@ -20,13 +20,16 @@ function getInstanceMap(proto: object, name: string): WeakMap<object, LiveProper
     current = Object.getPrototypeOf(current) as object | null
   }
 
+  const get = function (this: object) {
+    const live = instances.get(this)
+    return live ? live.get() : origDesc?.get?.call(this)
+  } as ((this: object) => unknown) & { __naosLive?: boolean }
+  get.__naosLive = true
+
   Object.defineProperty(proto, name, {
     configurable: true,
     enumerable: origDesc?.enumerable ?? true,
-    get(this: object) {
-      const live = instances.get(this)
-      return live ? live.get() : origDesc?.get?.call(this)
-    },
+    get,
     set(this: object, value: unknown) {
       const live = instances.get(this)
       if (live) live.set(value)
