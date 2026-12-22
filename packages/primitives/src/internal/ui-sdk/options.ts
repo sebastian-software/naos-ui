@@ -95,15 +95,22 @@ export function bindOptions(options: BindOptions) {
     onOpen,
     onLoadMore,
   } = options
+  const isListbox = kind === "listbox"
+  const isCombobox = kind === "combobox"
   const part = (name: string) => root.querySelector<HTMLElement>(`[part~="${name}"]`)!
   const content = part("content")
-  const trigger = kind === "listbox" ? content : part("trigger")
+  const trigger = isListbox ? content : part("trigger")
   const input = root.querySelector("input")
   const focusTarget = input ?? trigger
-  const list = kind === "listbox" ? content : part("list")
+  const list = isListbox ? content : part("list")
   const search = createTypeahead()
   const listeners = new AbortController()
   const signal = listeners.signal
+  const on = <K extends keyof HTMLElementEventMap>(
+    target: HTMLElement,
+    type: K,
+    fn: (event: HTMLElementEventMap[K]) => void,
+  ) => target.addEventListener(type, fn, { signal })
   const disabled = () => groupDisabled || disabledFromHost()
 
   let selected = value
@@ -127,7 +134,7 @@ export function bindOptions(options: BindOptions) {
   let typeaheadLabels: string[] | undefined
   const rememberedLabels = new Map<string, string>()
   let dataVirtual: boolean | NaosPrimitiveVirtualOptions | undefined
-  let dataFilter: NaosCollectionFilter = kind === "combobox" ? "contains" : false
+  let dataFilter: NaosCollectionFilter = isCombobox ? "contains" : false
   let dataLoading = false
   let dataHasMore = false
   let dataRenderItem: NaosRenderItem | undefined
@@ -141,7 +148,6 @@ export function bindOptions(options: BindOptions) {
     selected = next
     selectedSet = new Set(next)
     selectedVersion += 1
-    renderedLightState = -1
   }
 
   function getDataItem(val: string): NaosCollectionItem | undefined {
@@ -173,8 +179,8 @@ export function bindOptions(options: BindOptions) {
         key: "highlighted",
         focus: "virtual",
         items: () => dataItems as unknown as ListData<string>,
-        query: () => (kind === "combobox" ? activeQuery : ""),
-        filter: () => (kind === "combobox" ? dataFilter : false) as unknown as ListFilter<string>,
+        query: () => (isCombobox ? activeQuery : ""),
+        filter: () => (isCombobox ? dataFilter : false) as unknown as ListFilter<string>,
         onHighlight: (_key, { index, event }) => {
           if (dataItems !== undefined && index >= 0 && event?.type !== "pointermove") {
             if (dataView.scrollToIndex(index)) render()
@@ -192,7 +198,7 @@ export function bindOptions(options: BindOptions) {
 
   function visibleDataItems(): readonly NaosCollectionItem[] {
     if (dataItems === undefined) return []
-    if (kind !== "combobox" || dataFilter === false || !hasQuery()) {
+    if (!isCombobox || dataFilter === false || !hasQuery()) {
       return dataItems
     }
     return api.items() as unknown as readonly NaosCollectionItem[]
@@ -239,7 +245,7 @@ export function bindOptions(options: BindOptions) {
   // A combobox item the author hid isn't shown, so it isn't offered either. It
   // stays bound, so a selected one still provides its label.
   const authorHidden = (item: HTMLElement) =>
-    kind === "combobox" && item.hidden && !item.hasAttribute(FILTERED)
+    isCombobox && item.hidden && !item.hasAttribute(FILTERED)
   // Light-DOM options the combobox query leaves out (#305). The SDK listbox
   // already skips them in keyboard navigation; they are hidden here too.
   const filteredOut = (item: HTMLElement) => {
@@ -247,8 +253,8 @@ export function bindOptions(options: BindOptions) {
     const binding = bindings.get(item)
     return binding !== undefined && !api.shows(binding.option)
   }
-  const available = () =>
-    items.filter((item) => !item.hasAttribute("disabled") && !filteredOut(item))
+  const isItemDisabled = (item: Element) => item.hasAttribute("disabled")
+  const available = () => items.filter((item) => !isItemDisabled(item) && !filteredOut(item))
   // Read the path once, not once per item: this runs on every pointermove (#348).
   const itemFrom = (event: Event) => {
     const path = new Set(event.composedPath())
@@ -258,20 +264,20 @@ export function bindOptions(options: BindOptions) {
   const render = () => {
     const isData = dataItems !== undefined
     const hostBlocked = disabled()
+    const stateKey = selectedVersion * 2 + (hostBlocked ? 1 : 0)
     let active: HTMLElement | undefined
     if (isData) {
-      active = dataView.syncStates(selectedVersion * 2 + (hostBlocked ? 1 : 0))
+      active = dataView.syncStates(stateKey)
     } else {
       const highlightedKey = highlighted()
-      const nextLightState = hostBlocked ? 1 : 0
-      if (lightItemsByKey && renderedLightState === nextLightState) {
-        if (renderedLightHighlight !== highlightedKey && renderedLightHighlight !== null) {
+      if (lightItemsByKey && renderedLightState === stateKey) {
+        if (renderedLightHighlight && renderedLightHighlight !== highlightedKey) {
           lightItemsByKey.get(renderedLightHighlight)?.removeAttribute("data-highlighted")
         }
         renderedLightHighlight = highlightedKey
         const next = highlightedKey !== null ? lightItemsByKey.get(highlightedKey) : undefined
         if (next) {
-          const isHighlighted = !filteredOut(next) && !hostBlocked && !next.hasAttribute("disabled")
+          const isHighlighted = !filteredOut(next) && !hostBlocked && !isItemDisabled(next)
           next.toggleAttribute("data-highlighted", isHighlighted)
           if (isHighlighted) active = next
         }
@@ -290,13 +296,13 @@ export function bindOptions(options: BindOptions) {
           }
           if (!hide) shown++
           const checked = selectedSet.has(itemKey)
-          const blocked = hostBlocked || item.hasAttribute("disabled")
+          const blocked = hostBlocked || isItemDisabled(item)
           const isHighlighted = !hide && !blocked && highlightedKey === itemKey
           if (isHighlighted) active = item
           syncOptionAttrs(item, checked, isHighlighted, blocked)
         }
-        syncLightDomStatus(kind === "combobox" && hasQuery() && shown === 0)
-        renderedLightState = nextLightState
+        syncLightDomStatus(isCombobox && hasQuery() && shown === 0)
+        renderedLightState = stateKey
         renderedLightHighlight = highlightedKey
       }
     }
@@ -375,8 +381,9 @@ export function bindOptions(options: BindOptions) {
       if (!slotted.slot) slotted.slot = "item"
       const itemKey = key(item)
       if (lightItemsByKey) {
-        if (lightItemsByKey.has(itemKey)) lightItemsByKey = undefined
-        else lightItemsByKey.set(itemKey, item)
+        lightItemsByKey = lightItemsByKey.has(itemKey)
+          ? undefined
+          : lightItemsByKey.set(itemKey, item)
       }
       item.setAttribute("role", "option")
       item.setAttribute("data-value", itemKey)
@@ -385,7 +392,7 @@ export function bindOptions(options: BindOptions) {
         label: label(item),
         // Read live, so keyboard navigation skips an item the author hides later.
         get disabled() {
-          return item.hasAttribute("disabled") || authorHidden(item)
+          return isItemDisabled(item) || authorHidden(item)
         },
       }
       const existing = bindings.get(item)
@@ -434,7 +441,7 @@ export function bindOptions(options: BindOptions) {
         hasMore: dataHasMore,
         renderItem: dataRenderItem,
         loadingText: i18n?.loading,
-        emptyText: kind === "combobox" && hasQuery() ? emptyText() : "",
+        emptyText: isCombobox && hasQuery() ? emptyText() : "",
       },
       measure,
     )
@@ -447,7 +454,7 @@ export function bindOptions(options: BindOptions) {
     const wasLoading = dataLoading
     dataItems = next.items
     dataVirtual = next.virtual
-    dataFilter = next.filter ?? (kind === "combobox" ? "contains" : false)
+    dataFilter = next.filter ?? (isCombobox ? "contains" : false)
     dataLoading = !!next.loading
     dataHasMore = !!next.hasMore
     dataRenderItem = next.renderItem
@@ -519,7 +526,7 @@ export function bindOptions(options: BindOptions) {
   }
 
   function setOpen(next: boolean, restore = false, skipHighlight = false) {
-    if (kind === "listbox" || next === open || (disabled() && next)) return
+    if (isListbox || next === open || (disabled() && next)) return
     open = next
     content.hidden = !next
     focusTarget.setAttribute("aria-expanded", String(next))
@@ -538,16 +545,16 @@ export function bindOptions(options: BindOptions) {
       if (dataItems !== undefined) syncVisibleDataView(true)
       if (!skipHighlight) {
         const first = selected[0]
-        const item = first && dataItems !== undefined ? getDataItem(first) : undefined
-        const selectedHighlight = !first
-          ? null
-          : dataItems !== undefined
-            ? item && !item.disabled
-              ? item.value
-              : null
-            : (available()
-                .find((el) => selectedSet.has(key(el)))
-                ?.getAttribute("value") ?? null)
+        let selectedHighlight: string | null = null
+        if (first) {
+          if (dataItems !== undefined) {
+            const item = getDataItem(first)
+            if (item && !item.disabled) selectedHighlight = item.value
+          } else {
+            const el = available().find((el) => selectedSet.has(key(el)))
+            if (el) selectedHighlight = key(el)
+          }
+        }
         if (selectedHighlight !== null || highlighted() !== null) {
           api.highlight(selectedHighlight)
         }
@@ -585,16 +592,8 @@ export function bindOptions(options: BindOptions) {
     textDraft = false
     rememberedLabels.set(next, nextLabel)
     if (kind === "select") setOpen(false, true)
-    if (kind === "listbox" && element.hasAttribute("multiple")) {
-      if (selectedSet.has(next)) {
-        selectedSet.delete(next)
-        selected = selected.filter((v) => v !== next)
-      } else {
-        selectedSet.add(next)
-        selected = [...selected, next]
-      }
-      selectedVersion += 1
-      renderedLightState = -1
+    if (isListbox && element.hasAttribute("multiple")) {
+      setSelected(selectedSet.has(next) ? selected.filter((v) => v !== next) : [...selected, next])
       onValue(selected)
     } else if (selected[0] !== next) {
       setSelected([next])
@@ -603,14 +602,14 @@ export function bindOptions(options: BindOptions) {
     // A naos-change listener may have written another value; show its label.
     writeInput(selected[0] === next ? nextLabel : shownLabel())
     onLabel?.(selectedLabel())
-    if (kind === "listbox") api.highlight(next)
+    if (isListbox) api.highlight(next)
     setOpen(false, true)
     choosing = false
     render()
   }
 
   function choose(item: HTMLElement) {
-    chooseEntry(key(item), label(item), item.hasAttribute("disabled") || filteredOut(item))
+    chooseEntry(key(item), label(item), isItemDisabled(item) || filteredOut(item))
   }
 
   function chooseData(item: NaosCollectionItem) {
@@ -619,7 +618,8 @@ export function bindOptions(options: BindOptions) {
 
   function keydown(event: KeyboardEvent) {
     if (disabled() || event.isComposing || event.defaultPrevented) return
-    if (kind !== "listbox" && event.key === "Tab") {
+    const k = event.key
+    if (!isListbox && k === "Tab") {
       setOpen(false)
       return
     }
@@ -631,7 +631,7 @@ export function bindOptions(options: BindOptions) {
         : undefined
     const hasActive = dataItems !== undefined ? activeData !== undefined : active !== undefined
 
-    if (event.key === "Enter" || (!input && event.key === " " && !search.active())) {
+    if (k === "Enter" || (!input && k === " " && !search.active())) {
       if (freeText && input && !hasActive) {
         if (open) {
           event.preventDefault()
@@ -640,192 +640,155 @@ export function bindOptions(options: BindOptions) {
         return
       }
       event.preventDefault()
-      if (!open && kind !== "listbox") setOpen(true)
+      if (!open && !isListbox) setOpen(true)
       else if (activeData) chooseData(activeData)
       else if (active) choose(active)
       return
     }
-    if (event.key === "Home" || event.key === "End") {
+    if (k === "Home" || k === "End") {
       if (input && !open) return
       event.preventDefault()
       setOpen(true)
-      api.move(event.key === "Home" ? "first" : "last", event)
+      api.move(k === "Home" ? "first" : "last", event)
     } else if (!input && isTypeaheadKey(event)) {
-      const currentData = dataItems
-      const enabled = currentData ? undefined : available()
+      const enabled = dataItems ? undefined : available()
       const idx = search(
-        event.key,
-        currentData
-          ? (typeaheadLabels ??= currentData.map((i) => (i.disabled ? "" : i.label)))
+        k,
+        dataItems
+          ? (typeaheadLabels ??= dataItems.map((i) => (i.disabled ? "" : i.label)))
           : enabled!.map(label),
-        currentData
-          ? highlightedKey !== null
-            ? (dataIndex.get(highlightedKey) ?? -1)
-            : -1
+        dataItems
+          ? ((highlightedKey !== null ? dataIndex.get(highlightedKey) : undefined) ?? -1)
           : active
             ? enabled!.indexOf(active)
             : -1,
       )
       if (idx < 0) return
       event.preventDefault()
-      if (currentData) {
-        const match = currentData[idx]!
-        if (kind === "select" && !open) chooseData(match)
+      const selectClosed = kind === "select" && !open
+      if (dataItems) {
+        const match = dataItems[idx]!
+        if (selectClosed) chooseData(match)
         else api.highlight(match.value, { event })
-      } else if (kind === "select" && !open) {
-        choose(enabled![idx]!)
-      } else {
-        api.highlight(key(enabled![idx]!), { event })
-      }
-    } else if (kind === "listbox") {
+      } else if (selectClosed) choose(enabled![idx]!)
+      else api.highlight(key(enabled![idx]!), { event })
+    } else if (isListbox) {
       const orientation =
         element.getAttribute("orientation") === "horizontal" ? "horizontal" : "vertical"
-      const step = selectionArrowStep(event.key, orientation, focusTarget)
+      const step = selectionArrowStep(k, orientation, focusTarget)
       if (step) {
         event.preventDefault()
         api.move(step, event)
-      } else if (event.key === "PageUp" || event.key === "PageDown") {
+      } else if (k === "PageUp" || k === "PageDown") {
         api.keydown(event)
       }
-    } else if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+    } else if (!open && (k === "ArrowDown" || k === "ArrowUp")) {
       event.preventDefault()
       setOpen(true)
       if (!event.altKey && highlighted() === null) {
-        api.move(event.key === "ArrowDown" ? "first" : "last", event)
+        api.move(k === "ArrowDown" ? "first" : "last", event)
       }
-    } else if (["ArrowDown", "ArrowUp", "PageUp", "PageDown"].includes(event.key)) {
+    } else if (k === "ArrowDown" || k === "ArrowUp" || k === "PageUp" || k === "PageDown") {
       setOpen(true)
       api.keydown(event)
     }
   }
 
-  focusTarget.addEventListener("keydown", keydown, { signal })
+  on(focusTarget, "keydown", keydown)
 
   const dataItemFrom = (event: Event) => {
     const optionValue = dataView.optionValueFromEvent(event)
     return optionValue !== undefined ? getDataItem(optionValue) : undefined
   }
-  list.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (
-        dataItems !== undefined &&
-        kind !== "listbox" &&
-        dataView.optionValueFromEvent(event) !== undefined
-      ) {
-        event.preventDefault()
-      }
-    },
-    { signal },
-  )
-  list.addEventListener(
-    "click",
-    (event) => {
-      if (dataItems === undefined || event.defaultPrevented || (kind !== "listbox" && !open)) return
-      const item = dataItemFrom(event)
-      if (item) chooseData(item)
-    },
-    { signal },
-  )
-  list.addEventListener(
-    "pointermove",
-    (event) => {
-      if (dataItems === undefined || disabled() || (kind !== "listbox" && !open)) return
-      const item = dataItemFrom(event)
-      if (item && !item.disabled && highlighted() !== item.value) {
-        api.highlight(item.value, { event })
-      }
-    },
-    { signal },
-  )
+  on(list, "pointerdown", (event) => {
+    if (
+      dataItems !== undefined &&
+      !isListbox &&
+      dataView.optionValueFromEvent(event) !== undefined
+    ) {
+      event.preventDefault()
+    }
+  })
+  on(list, "click", (event) => {
+    if (dataItems === undefined || event.defaultPrevented || (!isListbox && !open)) return
+    const item = dataItemFrom(event)
+    if (item) chooseData(item)
+  })
+  on(list, "pointermove", (event) => {
+    if (dataItems === undefined || disabled() || (!isListbox && !open)) return
+    const item = dataItemFrom(event)
+    if (item && !item.disabled && highlighted() !== item.value) {
+      api.highlight(item.value, { event })
+    }
+  })
 
-  element.addEventListener(
-    "click",
-    (event) => {
-      if (dataItems !== undefined) return
-      const item = itemFrom(event)
-      if (item && !event.defaultPrevented && (kind === "listbox" || open)) choose(item)
-    },
-    { signal },
-  )
-  element.addEventListener(
-    "pointermove",
-    (event) => {
-      if (dataItems !== undefined) return
-      const item = itemFrom(event)
-      if (
-        item &&
-        (kind === "listbox" || open) &&
-        !disabled() &&
-        !item.hasAttribute("disabled") &&
-        !filteredOut(item)
-      )
-        api.highlight(key(item), { event })
-    },
-    { signal },
-  )
+  on(element, "click", (event) => {
+    if (dataItems !== undefined) return
+    const item = itemFrom(event)
+    if (item && !event.defaultPrevented && (isListbox || open)) choose(item)
+  })
+  on(element, "pointermove", (event) => {
+    if (dataItems !== undefined) return
+    const item = itemFrom(event)
+    if (item && (isListbox || open) && !disabled() && !isItemDisabled(item) && !filteredOut(item))
+      api.highlight(key(item), { event })
+  })
 
-  if (kind !== "listbox") {
-    trigger.addEventListener(
-      "click",
-      () => {
-        // Safari and macOS WebKit don't focus a button on click, so the keys
-        // would go to <body> after a mouse open. Move focus to the element
-        // that handles them (#308).
-        if (!disabled()) focusTarget.focus({ preventScroll: true })
-        setOpen(!open)
-      },
-      { signal },
-    )
+  if (!isListbox) {
+    on(trigger, "click", () => {
+      // Safari and macOS WebKit don't focus a button on click, so the keys
+      // would go to <body> after a mouse open. Move focus to the element
+      // that handles them (#308).
+      if (!disabled()) focusTarget.focus({ preventScroll: true })
+      setOpen(!open)
+    })
     focusTarget.setAttribute("aria-expanded", "false")
     content.hidden = true
   }
   if (input) {
-    input.addEventListener("click", () => setOpen(true), { signal })
-    input.addEventListener(
-      "input",
-      () => {
-        if (disabled()) return
-        if (freeText) {
-          if (selected.length > 0) setSelected([])
-          textDraft = true
-          onDraft?.(input.value)
-          render()
-        }
-        onInput?.(input.value)
-        const queryLower = input.value.toLocaleLowerCase()
-        if (dataItems !== undefined) {
-          activeQuery = input.value
-          if (!open) setOpen(true, false, true)
-          else syncVisibleDataView()
-          let match: NaosCollectionItem | undefined
-          for (const item of visibleDataItems()) {
-            if (item.disabled) continue
-            match ??= item
-            let lower = lowerLabels.get(item)
-            if (lower === undefined) lowerLabels.set(item, (lower = item.label.toLocaleLowerCase()))
-            if (lower.startsWith(queryLower)) {
-              match = item
-              break
-            }
-          }
-          api.highlight(match?.value ?? null)
-          return
-        }
-        setOpen(true)
-        if (kind === "combobox") {
-          activeQuery = input.value
-          renderedLightState = -1
-        }
-        const enabled = available()
-        const match =
-          enabled.find((item) => label(item).toLocaleLowerCase().startsWith(queryLower)) ??
-          (dataFilter !== false && hasQuery() ? enabled[0] : undefined)
-        api.highlight(match ? key(match) : null)
+    on(input, "click", () => setOpen(true))
+    on(input, "input", () => {
+      if (disabled()) return
+      const val = input.value
+      if (freeText) {
+        if (selected.length > 0) setSelected([])
+        textDraft = true
+        onDraft?.(val)
         render()
-      },
-      { signal },
-    )
+      }
+      onInput?.(val)
+      const lower = (s: string) => s.toLocaleLowerCase()
+      const queryLower = lower(val)
+      if (dataItems !== undefined) {
+        activeQuery = val
+        if (!open) setOpen(true, false, true)
+        else syncVisibleDataView()
+        let match: NaosCollectionItem | undefined
+        for (const item of visibleDataItems()) {
+          if (item.disabled) continue
+          match ??= item
+          let cached = lowerLabels.get(item)
+          if (cached === undefined) lowerLabels.set(item, (cached = lower(item.label)))
+          if (cached.startsWith(queryLower)) {
+            match = item
+            break
+          }
+        }
+        api.highlight(match?.value ?? null)
+        return
+      }
+      setOpen(true)
+      if (isCombobox) {
+        activeQuery = val
+        renderedLightState = -1
+      }
+      const enabled = available()
+      const match =
+        enabled.find((item) => lower(label(item)).startsWith(queryLower)) ??
+        (dataFilter !== false && hasQuery() ? enabled[0] : undefined)
+      api.highlight(match ? key(match) : null)
+      render()
+    })
   }
 
   const unsubscribe = navigation.subscribe(render)

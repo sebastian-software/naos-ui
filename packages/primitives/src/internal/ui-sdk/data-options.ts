@@ -107,24 +107,20 @@ export function indexCollectionItems(items: readonly NaosCollectionItem[]): Map<
 
 function virtualConfigKey(virtual: boolean | NaosPrimitiveVirtualOptions | undefined): string {
   if (!virtual) return ""
-  const overscan = resolveOverscan(virtual)
-  return virtual !== true && virtual.estimate !== undefined
-    ? `m:${virtual.estimate}:${overscan}`
-    : `f:${virtual === true ? DEFAULT_ROW_SIZE : (virtual.size ?? DEFAULT_ROW_SIZE)}:${overscan}`
+  const opts = virtual === true ? undefined : virtual
+  return `${opts?.estimate !== undefined ? `m:${opts.estimate}` : `f:${opts?.size ?? DEFAULT_ROW_SIZE}`}:${resolveOverscan(virtual)}`
 }
 
 function createVirtualLayout(
   { fixedLayout, measuredLayout }: NaosVirtualModule,
   virtual: true | NaosPrimitiveVirtualOptions,
 ): NaosVirtualLayout {
-  if (virtual === true) return fixedLayout(DEFAULT_ROW_SIZE)
-  if (virtual.estimate !== undefined) return measuredLayout(virtual.estimate)
-  return fixedLayout(virtual.size ?? DEFAULT_ROW_SIZE)
+  if (virtual !== true && virtual.estimate !== undefined) return measuredLayout(virtual.estimate)
+  return fixedLayout(virtual === true ? DEFAULT_ROW_SIZE : (virtual.size ?? DEFAULT_ROW_SIZE))
 }
 
 function resolveOverscan(virtual: boolean | NaosPrimitiveVirtualOptions | undefined): number {
-  if (!virtual || virtual === true) return DEFAULT_OVERSCAN
-  return virtual.overscan ?? DEFAULT_OVERSCAN
+  return typeof virtual === "object" ? (virtual.overscan ?? DEFAULT_OVERSCAN) : DEFAULT_OVERSCAN
 }
 
 function reportLoadError(error: unknown): void {
@@ -147,7 +143,6 @@ function updateDefaultOptionContent(record: RowRecord, item: NaosCollectionItem)
   let { label, description } = record
   if (!label) {
     label = record.label = createPartElement("span", "option-label")
-    record.description = description = undefined
     record.node.replaceChildren(label)
   }
   label.textContent = item.label
@@ -200,7 +195,7 @@ export function createDataOptionView({
   let lastNotifiedEndCount = -1
   // A scroll request made while the virtual driver was still loading.
   let pendingScrollIndex: number | undefined
-  let lastHighlighted: string | null | undefined
+  let lastHighlighted: string | null = null
   let lastStateKey: number | undefined
 
   function mountDom(): void {
@@ -211,7 +206,8 @@ export function createDataOptionView({
   }
 
   function unmountDom(): void {
-    pendingScrollIndex = lastHighlighted = lastStateKey = undefined
+    pendingScrollIndex = lastStateKey = undefined
+    lastHighlighted = null
     if (!mounted) return
     mounted = false
     destroyDriver()
@@ -228,9 +224,8 @@ export function createDataOptionView({
 
   function destroyDriver(): void {
     driverAbort?.abort()
-    driverAbort = undefined
     driver?.destroy()
-    driver = undefined
+    driverAbort = driver = undefined
     isMeasured = false
     currentVirtualKey = ""
     spacers = []
@@ -286,15 +281,13 @@ export function createDataOptionView({
   ): RowRecord {
     let record = records.get(item.value)
     if (!record) {
-      record = !renderItem ? recycledRows.pop() : undefined
-      if (!record) {
-        const node = createPartElement("div", "option", "option")
-        node.setAttribute("data-value", item.value)
-        record = { node, size: -1, pos: -1, id: "", state: -1 }
+      record = (!renderItem && recycledRows.pop()) || {
+        node: createPartElement("div", "option", "option"),
+        size: -1,
+        pos: -1,
+        id: "",
+        state: -1,
       }
-    }
-
-    if (record.item && record.item.value !== item.value) {
       record.node.setAttribute("data-value", item.value)
     }
 
@@ -474,7 +467,7 @@ export function createDataOptionView({
       }
       const itemsChanged = next.items !== items
       const virtualChanged = virtualConfigKey(next.virtual) !== currentVirtualKey
-      const needsRender =
+      let shouldRender =
         !mounted ||
         itemsChanged ||
         next.renderItem !== renderItem ||
@@ -483,14 +476,10 @@ export function createDataOptionView({
       if (next.items.length !== items.length) {
         lastNotifiedEndCount = -1
       }
-      if (!next.virtual) {
-        virtualIndices = undefined
-      } else if (next.indices) {
-        virtualIndices = next.indices
-      } else if (!virtualIndices || itemsChanged) {
-        // First match wins, like the highlight lookup in options.ts.
-        virtualIndices = indexCollectionItems(next.items)
-      }
+      virtualIndices = !next.virtual
+        ? undefined
+        : (next.indices ??
+          (!virtualIndices || itemsChanged ? indexCollectionItems(next.items) : virtualIndices))
       if (next.renderItem && next.renderItem !== renderItem) recycledRows.length = 0
       items = next.items
       virtual = next.virtual
@@ -500,7 +489,6 @@ export function createDataOptionView({
       emptyText = next.emptyText ?? ""
       loadingText = next.loadingText
       mountDom()
-      let shouldRender = needsRender
       if (measure && driver && !virtualChanged) {
         const { start, end } = driver
         driver.measure()
@@ -525,7 +513,7 @@ export function createDataOptionView({
         return active
       }
       if (lastHighlighted !== nextHighlighted) {
-        const prev = lastHighlighted != null ? records.get(lastHighlighted) : undefined
+        const prev = lastHighlighted !== null ? records.get(lastHighlighted) : undefined
         if (prev?.item) applyRowState(prev, prev.item)
         lastHighlighted = nextHighlighted
       }
