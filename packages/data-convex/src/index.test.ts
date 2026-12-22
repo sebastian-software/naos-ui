@@ -60,8 +60,8 @@ describe("convexResource", () => {
     resource.dispose()
   })
 
-  it("reports a failed cached result as an error and keeps the subscription closable", () => {
-    const cache = new NaosResourceCache()
+  it("keeps the subscription closable after a failed cached result", () => {
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const failure = new Error("[CONVEX Q(messages:list)] Server Error")
     const client = new FakeConvexClient()
     client.failCurrentValue(failure)
@@ -120,13 +120,13 @@ describe("convexResource", () => {
     expect(resource.snapshot()).toEqual({ data: ["cached"], error, status: "error" })
   })
 
-  it("unsubscribes when disposed", () => {
+  it("unsubscribes immediately when subscriptionKeepAlive is 0", () => {
     const client = new FakeConvexClient()
     const resource = convexResource(
       client,
       messagesQuery,
       { channel: "general" },
-      { cache: new NaosResourceCache() },
+      { cache: new NaosResourceCache(), subscriptionKeepAlive: 0 },
     )
 
     expect(client.listenerCount()).toBe(1)
@@ -134,6 +134,69 @@ describe("convexResource", () => {
     resource.dispose()
 
     expect(client.listenerCount()).toBe(0)
+  })
+
+  it("reuses a live Convex subscription across quick dispose/remount within the grace period", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache()
+      const client = new FakeConvexClient(["hello"])
+      const onUpdateSpy = vi.spyOn(client, "onUpdate")
+
+      const first = convexResource(client, messagesQuery, { channel: "general" }, { cache })
+      expect(onUpdateSpy).toHaveBeenCalledTimes(1)
+      expect(client.listenerCount()).toBe(1)
+
+      first.dispose()
+      vi.advanceTimersByTime(499)
+      expect(client.listenerCount()).toBe(1)
+
+      // Remounting before the 500ms grace period expires reuses the live query.
+      const second = convexResource(client, messagesQuery, { channel: "general" }, { cache })
+      expect(onUpdateSpy).toHaveBeenCalledTimes(1)
+      expect(client.listenerCount()).toBe(1)
+
+      second.dispose()
+      vi.advanceTimersByTime(500)
+      expect(client.listenerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("structurally shares Convex re-emissions and skips redundant listener notifications", () => {
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
+    const client = new FakeConvexClient(["a", "b"])
+    const resource = convexResource(client, messagesQuery, { channel: "general" }, { cache })
+    const initialRef = resource.snapshot().data
+    const listener = vi.fn()
+    const unsub = resource.subscribe(listener)
+
+    // Deeply identical re-emission keeps reference and triggers zero notifications.
+    client.emit(["a", "b"])
+    expect(resource.snapshot().data).toBe(initialRef)
+    expect(listener).not.toHaveBeenCalled()
+
+    // Opting out of structural sharing delivers the fresh array reference.
+    const noShareCache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
+    const noShareClient = new FakeConvexClient(["a", "b"])
+    const noShare = convexResource(
+      noShareClient,
+      messagesQuery,
+      { channel: "general" },
+      { cache: noShareCache, structuralSharing: false },
+    )
+    const noShareListener = vi.fn()
+    const noShareUnsub = noShare.subscribe(noShareListener)
+    const nextValue = ["a", "b"]
+    noShareClient.emit(nextValue)
+    expect(noShare.snapshot().data).toBe(nextValue)
+    expect(noShareListener).toHaveBeenCalledTimes(1)
+
+    unsub()
+    resource.dispose()
+    noShareUnsub()
+    noShare.dispose()
   })
 
   it("does not subscribe when args are skipped", () => {
@@ -271,6 +334,38 @@ describe("convexConnectionResource", () => {
     client.emitConnectionState(connectedState)
 
     expect(resource.snapshot()).toEqual({ data: connectedState, status: "success" })
+  })
+
+  it("forwards subscriptionKeepAlive and structuralSharing options", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache()
+      const client = new FakeConvexClient()
+      const subSpy = vi.spyOn(client, "subscribeToConnectionState")
+      const resource = convexConnectionResource(client, {
+        cache,
+        subscriptionKeepAlive: 250,
+      })
+      const initialRef = resource.snapshot().data
+      const listener = vi.fn()
+      const unsub = resource.subscribe(listener)
+
+      client.emitConnectionState({ ...disconnectedState })
+      expect(resource.snapshot().data).toBe(initialRef)
+      expect(listener).not.toHaveBeenCalled()
+
+      unsub()
+      resource.dispose()
+      vi.advanceTimersByTime(200)
+      const remounted = convexConnectionResource(client, { cache, subscriptionKeepAlive: 250 })
+      expect(subSpy).toHaveBeenCalledTimes(1)
+
+      remounted.dispose()
+      cache.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
