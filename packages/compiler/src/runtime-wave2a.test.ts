@@ -387,13 +387,13 @@ describe("Wave 2A compiled runtime behavior (#531, #533)", () => {
     const kernel = (
       el as unknown as Record<
         symbol,
-        { keyedBindings: unknown; keyedLists: Map<string, unknown[]> | null }
+        { cold: { keyedBindings: unknown; keyedLists: Map<string, unknown[]> | null } | null }
       >
     )[kernelSymbol]!
 
     // Zero per-row closures in keyedBindings; 2 list-level entries in keyedLists.
-    expect(kernel.keyedBindings).toBeNull()
-    expect(kernel.keyedLists?.size).toBe(2)
+    expect(kernel.cold?.keyedBindings).toBeUndefined()
+    expect(kernel.cold?.keyedLists?.size).toBe(2)
 
     const items = () => [...root.querySelectorAll("li")]
     expect(items().map((li) => li.textContent)).toEqual(["[Alpha]", "[Beta]", "[Gamma]"])

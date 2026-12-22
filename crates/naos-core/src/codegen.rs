@@ -596,7 +596,73 @@ impl UpdateStep {
 struct TemplateHole {
     field: String,
     path: Vec<usize>,
-    is_text: bool,
+}
+
+#[derive(Default)]
+struct TemplateWalkNode {
+    children: BTreeMap<usize, TemplateWalkNode>,
+    fields: Vec<String>,
+}
+
+const TEMPLATE_WALK_INLINE_MAX_STEP: usize = 4;
+
+fn emit_template_walk_node(
+    node: &TemplateWalkNode,
+    parent_expr: &str,
+    next_var: &mut usize,
+    lines: &mut Vec<String>,
+) {
+    let total = node.children.len();
+    let mut previous: Option<(usize, String)> = None;
+    for (order, (&child_index, child)) in node.children.iter().enumerate() {
+        let is_last = order + 1 == total;
+        let step = match &previous {
+            Some((prev_index, _)) => child_index - prev_index,
+            None => child_index,
+        };
+        let inline_expr = if step <= TEMPLATE_WALK_INLINE_MAX_STEP {
+            Some(match &previous {
+                Some((_, prev_var)) => format!("{prev_var}{}", ".nextSibling".repeat(step)),
+                None => format!("{parent_expr}.firstChild{}", ".nextSibling".repeat(step)),
+            })
+        } else {
+            None
+        };
+
+        if let Some(expr) = inline_expr {
+            if is_last && child.children.is_empty() && child.fields.len() == 1 {
+                lines.push(format!("this.#{} = {expr};", child.fields[0]));
+            } else {
+                let var = format!("n{}", *next_var);
+                *next_var += 1;
+                lines.push(format!("const {var} = {expr};"));
+                for field in &child.fields {
+                    lines.push(format!("this.#{field} = {var};"));
+                }
+                emit_template_walk_node(child, &var, next_var, lines);
+                previous = Some((child_index, var));
+            }
+        } else {
+            let var = format!("n{}", *next_var);
+            *next_var += 1;
+            match &previous {
+                Some((_, prev_var)) => {
+                    lines.push(format!("let {var} = {prev_var};"));
+                }
+                None => {
+                    lines.push(format!("let {var} = {parent_expr}.firstChild;"));
+                }
+            }
+            lines.push(format!(
+                "for (let i = 0; i < {step}; i++) {var} = {var}.nextSibling;"
+            ));
+            for field in &child.fields {
+                lines.push(format!("this.#{field} = {var};"));
+            }
+            emit_template_walk_node(child, &var, next_var, lines);
+            previous = Some((child_index, var));
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1317,49 +1383,14 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_template_root(&mut self, root: &TemplateElement) -> CompilerResult<()> {
         // Attribute emission can add mount lines for static values that follow
-        // a spread. Keep those lines aside while serializing so every template
-        // hole has been assigned before a generated field is dereferenced.
+        // a spread. Keep those lines in `self.mount_lines`; `#mount()` emits
+        // the clone and direct firstChild/nextSibling hole walk ahead of them.
         let mount_lines_before_template = std::mem::take(&mut self.mount_lines);
         let mut plan = TemplatePlan::default();
         self.serialize_template_element(root, vec![0], &mut plan)?;
         let template_attribute_mount_lines = std::mem::take(&mut self.mount_lines);
         self.mount_lines = mount_lines_before_template;
-
-        self.mount_lines
-            .push("const fragment = __naosGetTemplate().content.cloneNode(true);".to_owned());
-        if !plan.holes.is_empty() {
-            let paths = plan
-                .holes
-                .iter()
-                .map(|hole| {
-                    let path = hole
-                        .path
-                        .iter()
-                        .map(usize::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!("[{path}]")
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let text_hole_indexes = plan
-                .holes
-                .iter()
-                .enumerate()
-                .filter_map(|(index, hole)| hole.is_text.then_some(index.to_string()))
-                .collect::<Vec<_>>()
-                .join(", ");
-            self.mount_lines.push(format!(
-                "const holes = __naosResolveTemplateHoles(fragment, [{paths}], [{text_hole_indexes}]);"
-            ));
-            for (index, hole) in plan.holes.iter().enumerate() {
-                self.mount_lines
-                    .push(format!("this.#{} = holes[{index}];", hole.field));
-            }
-        }
         self.mount_lines.extend(template_attribute_mount_lines);
-        self.mount_lines
-            .push("this.#root.append(fragment);".to_owned());
         self.template_plan = Some(plan);
         Ok(())
     }
@@ -1405,7 +1436,6 @@ impl<'a> CodeGenerator<'a> {
             plan.holes.push(TemplateHole {
                 field: field.clone(),
                 path: path.clone(),
-                is_text: false,
             });
         }
 
@@ -1532,11 +1562,7 @@ impl<'a> CodeGenerator<'a> {
         let field = format!("node{index}");
         plan.html
             .push_str("<span style=\"display: contents\" data-naos-control=\"for\"></span>");
-        plan.holes.push(TemplateHole {
-            field,
-            path,
-            is_text: false,
-        });
+        plan.holes.push(TemplateHole { field, path });
         self.emit_list_control(renderer, ListMountTarget::TemplateSpanHole)?;
         Ok(())
     }
@@ -1627,7 +1653,6 @@ impl<'a> CodeGenerator<'a> {
         plan.holes.push(TemplateHole {
             field: field.clone(),
             path,
-            is_text: true,
         });
         self.mark_field_read(&field);
         let line = format!("this.#{field}.data = {expression};");
@@ -1887,6 +1912,9 @@ impl<'a> CodeGenerator<'a> {
             "createKernel as __naosCreateKernel",
             "disconnect as __naosDisconnect",
         ];
+        if self.moves_without_lifecycle() {
+            kernel_helpers.push("connectedMove as __naosConnectedMove");
+        }
         if self.module.options.define {
             kernel_helpers.push("defineComponent as __naosDefineComponent");
         }
@@ -2006,13 +2034,6 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.template_plan.is_some() || !self.static_templates.is_empty() {
             kernel_helpers.push("createTemplate as __naosCreateTemplate");
-        }
-        if self
-            .template_plan
-            .as_ref()
-            .is_some_and(|plan| !plan.holes.is_empty())
-        {
-            kernel_helpers.push("resolveTemplateHoles as __naosResolveTemplateHoles");
         }
         if !self.module.form_controls.is_empty() {
             kernel_helpers.push("flushSync as __naosFlushSync");
@@ -2522,8 +2543,12 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  }}").map_err(format_error)?;
         if self.moves_without_lifecycle() {
             // `moveBefore()` (keyed list reorders) keeps this element connected;
-            // nothing it renders depends on a disconnect/connect pair.
-            writeln!(code, "  connectedMoveCallback() {{}}").map_err(format_error)?;
+            // refresh cached scheduler depth without a disconnect/connect pair (#534).
+            writeln!(
+                code,
+                "  connectedMoveCallback() {{ __naosConnectedMove(this[__naosKernel]); }}"
+            )
+            .map_err(format_error)?;
         }
         if self.has_observed_attributes() {
             writeln!(
@@ -2927,13 +2952,47 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_mount(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #mount() {{").map_err(format_error)?;
-        for line in &self.mount_lines {
-            if let Some(field) = Self::mount_field_write(line)
-                && self.is_elided(field)
-            {
-                continue;
+        if let Some(plan) = &self.template_plan {
+            writeln!(
+                code,
+                "    const fragment = __naosGetTemplate().content.cloneNode(true);"
+            )
+            .map_err(format_error)?;
+            let mut root_walk = TemplateWalkNode::default();
+            for hole in &plan.holes {
+                if self.is_elided(&hole.field) {
+                    continue;
+                }
+                let mut cursor = &mut root_walk;
+                for &index in &hole.path {
+                    cursor = cursor.children.entry(index).or_default();
+                }
+                cursor.fields.push(hole.field.clone());
             }
-            writeln!(code, "    {line}").map_err(format_error)?;
+            let mut walk_lines = Vec::new();
+            let mut next_var = 0usize;
+            emit_template_walk_node(&root_walk, "fragment", &mut next_var, &mut walk_lines);
+            for line in walk_lines {
+                writeln!(code, "    {line}").map_err(format_error)?;
+            }
+            for line in &self.mount_lines {
+                if let Some(field) = Self::mount_field_write(line)
+                    && self.is_elided(field)
+                {
+                    continue;
+                }
+                writeln!(code, "    {line}").map_err(format_error)?;
+            }
+            writeln!(code, "    this.#root.append(fragment);").map_err(format_error)?;
+        } else {
+            for line in &self.mount_lines {
+                if let Some(field) = Self::mount_field_write(line)
+                    && self.is_elided(field)
+                {
+                    continue;
+                }
+                writeln!(code, "    {line}").map_err(format_error)?;
+            }
         }
         if !self.ref_lines.is_empty() {
             writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
@@ -7225,10 +7284,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 {
                     // <style> is a raw-text element: the parser does not
                     // decode entities in it, so the CSS is written as-is and
-                    // only a closing `</style` is neutralized.
+                    // only a closing `</style` is neutralized. Tag with
+                    // `data-naos-style` so `adoptStyles()` removes the inline
+                    // copy right after attaching `adoptedStyleSheets` (#536).
                     write!(
                         template_html,
-                        "<style>{}</style>",
+                        "<style data-naos-style>{}</style>",
                         escape_raw_text(&css, "style")
                     )
                     .map_err(format_error)?;
@@ -8482,7 +8543,7 @@ enum ListMountTarget<'a> {
     /// Sole child of an element: render rows directly into the parent element.
     ExistingParent(&'a ListContainer),
     /// Template backend non-sole list: the template already holds the anchor
-    /// span and `resolveTemplateHoles` assigns `this.#nodeN`.
+    /// span and `#mount()` walks directly to `this.#nodeN`.
     TemplateSpanHole,
 }
 
