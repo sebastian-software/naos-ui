@@ -264,8 +264,9 @@ export function windowDriver(
     if (count === 0) return
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align: NaosVirtualScrollAlign = scrollOptions?.align ?? "nearest"
+    refreshOffset()
     const target = targetOffsetForIndex(clamped, align)
-    if (target === null) return
+    if (target === null) return syncRange(true)
 
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
@@ -273,10 +274,8 @@ export function windowDriver(
 
     scrollWindowTo(target, behavior)
     measurer?.onScrollTo(clamped, align, behavior === "smooth")
-    if (behavior !== "smooth") {
-      lastScrollY = win?.scrollY || target
-      syncRange(true)
-    }
+    if (behavior !== "smooth") lastScrollY = win?.scrollY || target
+    syncRange(true)
   }
 
   return {

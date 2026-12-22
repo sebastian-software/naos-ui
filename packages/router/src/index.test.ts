@@ -6577,51 +6577,6 @@ describe("router performance optimizations (#543)", () => {
     expect(signals.loader?.aborted).toBe(true)
   })
 
-  it("runs load() and action() concurrently during submit and aborts action when load() rejects", async () => {
-    document.body.innerHTML = `<main data-outlet></main>`
-    const outlet = document.querySelector("[data-outlet]")
-    if (!outlet) throw new Error("Missing test outlet.")
-
-    const starts: string[] = []
-    let rejectLoad = (_error: Error) => {}
-    const signals: { action?: AbortSignal } = {}
-
-    const platform = setupPlatform("https://naos.test/")
-    const router = createRouter({
-      outlet,
-      routes: defineRoutes([
-        {
-          path: "/submit-parallel",
-          tag: "app-submit-parallel",
-          load() {
-            starts.push("load")
-            return new Promise<void>((_resolve, reject) => {
-              rejectLoad = reject
-            })
-          },
-          action({ navigation }) {
-            starts.push("action")
-            signals.action = navigation.signal
-            return new Promise<string>((_resolve, reject) => {
-              navigation.signal.addEventListener("abort", () => reject(new Error("aborted")), {
-                once: true,
-              })
-            })
-          },
-        },
-      ] as const),
-      ...({ platform: platform.routerPlatform } as { platform: unknown }),
-    })
-
-    const submitting = router.submit("/submit-parallel", { formData: {}, method: "post" })
-    expect(starts).toEqual(["load", "action"])
-    expect(signals.action?.aborted).toBe(false)
-
-    rejectLoad(new Error("action chunk failed"))
-    await expect(submitting).rejects.toThrow("action chunk failed")
-    expect(signals.action?.aborted).toBe(true)
-  })
-
   it("runs load() and loader() concurrently in renderApp and aborts loader when load() rejects", async () => {
     class MemoryCache {
       dehydrate(): ReadonlyArray<readonly [string, unknown]> {
@@ -7026,5 +6981,196 @@ describe("router performance optimizations (#543)", () => {
       else delete (document as { visibilityState?: string }).visibilityState
       router.stop()
     }
+  })
+})
+
+describe("route actions wait for modules and drop prefetches (#576)", () => {
+  function setupActionRouter(
+    save: Pick<NaosRoute<"/save">, "action" | "load" | "loader">,
+    options: { itemsLoader?: () => unknown } = {},
+  ) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const platform = setupPlatform("https://naos.test/")
+    return createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/items", tag: "app-576-items", loader: options.itemsLoader ?? (() => "items") },
+        { path: "/save", tag: "app-576-save", ...save },
+      ]),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+  }
+
+  const post = { formData: {}, method: "post" } as const
+
+  it("does not start the action before every module of the chain loaded", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const events: string[] = []
+    let resolveLayout = () => {}
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/shop",
+          createElement: () => {
+            const element = document.createElement("section")
+            element.innerHTML = `<div data-naos-router-outlet></div>`
+            return element
+          },
+          load: () => {
+            events.push("layout:load")
+            return new Promise<void>((resolve) => {
+              resolveLayout = resolve
+            })
+          },
+          children: [
+            {
+              path: "save",
+              tag: "app-576-save",
+              load: () => void events.push("leaf:load"),
+              action: () => {
+                events.push("action")
+                return "saved"
+              },
+              loader: () => void events.push("loader"),
+            },
+          ],
+        },
+      ]),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const submitting = router.submit("/shop/save", post)
+    await waitForRouterWork()
+    expect(events).toEqual(["layout:load", "leaf:load"])
+
+    resolveLayout()
+    expect((await submitting)?.actionData).toBe("saved")
+    expect(events).toEqual(["layout:load", "leaf:load", "action", "loader"])
+  })
+
+  it("does not run the action when a route module fails to load", async () => {
+    const action = vi.fn()
+    const itemsLoader = vi.fn(() => "items")
+    const router = setupActionRouter(
+      { load: () => Promise.reject(new Error("chunk failed")), action },
+      { itemsLoader },
+    )
+    const errors = vi.fn()
+    router.addEventListener("naos:actionerror", errors)
+
+    await router.prefetch("/items")
+    await expect(router.submit("/save", post)).rejects.toThrow("chunk failed")
+
+    expect(action).not.toHaveBeenCalled()
+    expect(errors).toHaveBeenCalledTimes(1)
+    // Nothing was mutated, so the prefetched data is still good.
+    await router.navigate("/items")
+    expect(itemsLoader).toHaveBeenCalledTimes(1)
+  })
+
+  it("does not run the action of a submission superseded while its module loads", async () => {
+    const action = vi.fn()
+    let resolveLoad = () => {}
+    const router = setupActionRouter({
+      load: () =>
+        new Promise<void>((resolve) => {
+          resolveLoad = resolve
+        }),
+      action,
+    })
+
+    const submitting = router.submit("/save", post)
+    await router.navigate("/items")
+    resolveLoad()
+
+    await expect(submitting).resolves.toBeNull()
+    expect(action).not.toHaveBeenCalled()
+  })
+
+  it("drops prefetched data when an action fails after it changed something", async () => {
+    for (const sync of [true, false]) {
+      let count = 0
+      const router = setupActionRouter(
+        {
+          action: () => {
+            count += 1
+            if (sync) throw new Error("mail failed")
+            return Promise.reject(new Error("mail failed"))
+          },
+        },
+        { itemsLoader: () => count },
+      )
+
+      await router.prefetch("/items")
+      await expect(router.submit("/save", post)).rejects.toThrow("mail failed")
+      await router.prefetch("/items")
+      expect((await router.navigate("/items"))?.data).toBe(1)
+    }
+  })
+
+  it("drops prefetched data when revalidation fails after the action", async () => {
+    let count = 0
+    const router = setupActionRouter(
+      {
+        load: () => Promise.resolve(),
+        action: () => {
+          count += 1
+        },
+        loader: () => Promise.reject(new Error("revalidation failed")),
+      },
+      { itemsLoader: () => count },
+    )
+
+    await router.prefetch("/items")
+    await expect(router.submit("/save", post)).rejects.toThrow("revalidation failed")
+    expect((await router.navigate("/items"))?.data).toBe(1)
+  })
+
+  it("drops data prefetched while the action was running", async () => {
+    let count = 0
+    let finish = () => {}
+    const router = setupActionRouter(
+      {
+        action: async () => {
+          await new Promise<void>((resolve) => {
+            finish = resolve
+          })
+          count += 1
+        },
+      },
+      { itemsLoader: () => count },
+    )
+
+    const submitting = router.submit("/save", post)
+    await waitForRouterWork()
+    await router.prefetch("/items")
+    finish()
+    await submitting
+    expect((await router.navigate("/items"))?.data).toBe(1)
+  })
+
+  it("does not reuse earlier prefetches for a navigation that supersedes a running action", async () => {
+    let count = 0
+    const router = setupActionRouter(
+      {
+        action: () => {
+          count += 1
+          return new Promise(() => {})
+        },
+      },
+      { itemsLoader: () => count },
+    )
+
+    await router.prefetch("/items")
+    void router.submit("/save", post)
+    await waitForRouterWork()
+    expect(count).toBe(1)
+    expect((await router.navigate("/items"))?.data).toBe(1)
   })
 })

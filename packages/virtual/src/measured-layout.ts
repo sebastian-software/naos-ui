@@ -168,24 +168,20 @@ export function measuredLayout(
 
   function setSize(index: number, rawPx: number): number {
     if (index < 0 || index >= count || !Number.isFinite(rawPx)) return 0
-    const nextPx = rawPx > 0 ? rawPx : 0
-    const prevRaw = sizes[index]!
-    const prevEffective = prevRaw === UNMEASURED ? estimate : prevRaw
-    const delta = nextPx - prevEffective
+    const prevPx = size(index)
+    let nextPx = rawPx > 0 ? rawPx : 0
+    // Keep the size the tree holds, so skipped changes add up until they count.
+    if (Math.abs(nextPx - prevPx) <= SIZE_EPSILON) nextPx = prevPx
+    const delta = nextPx - prevPx
 
-    if (prevRaw === UNMEASURED) {
+    if (sizes[index] === UNMEASURED) {
       measuredCount += 1
-      measuredSum += nextPx
-    } else {
-      measuredSum += nextPx - prevRaw
+      measuredSum += prevPx
     }
+    measuredSum += delta
     sizes[index] = nextPx
-
-    if (Math.abs(delta) > SIZE_EPSILON) {
-      bitAdd(index, delta)
-      return delta
-    }
-    return 0
+    if (delta) bitAdd(index, delta)
+    return delta
   }
 
   /** Forgets the measured size at `index` so it falls back to the estimate. */

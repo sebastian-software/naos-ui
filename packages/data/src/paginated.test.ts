@@ -397,4 +397,74 @@ describe("paginatedResource persistent seenKeys deduplication", () => {
 
     resource.dispose()
   })
+
+  it("records a throwing dedupeBy for every direction and retries from the same cursor", async () => {
+    const error = new Error("dedupe failed")
+    let failing = true
+    const fetcher = vi.fn(
+      async (
+        _key: string,
+        { cursor, direction }: { cursor: string | undefined; direction: string },
+      ): Promise<NaosPageResult<Row>> => {
+        if (direction === "initial") {
+          return { items: [{ id: 5, label: "five" }], nextCursor: "n1", prevCursor: "p1" }
+        }
+        const id = cursor === "n1" ? 6 : 4
+        return {
+          // The first row dedupes fine; the second one throws while failing.
+          items: [
+            { id, label: "page" },
+            { id: id * 10, label: "bad" },
+          ],
+          nextCursor: "n2",
+          prevCursor: "p2",
+        }
+      },
+    )
+    const resource = paginatedResource("throwing-dedupe", fetcher, {
+      dedupeBy: (row) => {
+        if (failing && (row.label === "bad" || row.id === 5)) throw error
+        return row.id
+      },
+    })
+    const cursors = () => fetcher.mock.calls.map(([, context]) => context.cursor)
+
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "error", fetching: false, error })
+    expect(resource.snapshot().items).toEqual([])
+    expect(resource.snapshot().hasMore).toBe(false)
+
+    failing = false
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "success", error: undefined })
+
+    failing = true
+    await resource.loadMore()
+    expect(resource.snapshot()).toMatchObject({
+      status: "error",
+      fetchingMore: false,
+      hasMore: true,
+      error,
+    })
+    await resource.loadPrevious()
+    expect(resource.snapshot()).toMatchObject({
+      status: "error",
+      fetchingPrevious: false,
+      hasPrevious: true,
+      error,
+    })
+    expect(resource.snapshot().items.map((row) => row.id)).toEqual([5])
+
+    // A failed refetch keeps the loaded pages and their cursors.
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "error", hasMore: true, error })
+
+    failing = false
+    await resource.loadMore()
+    await resource.loadPrevious()
+    expect(resource.snapshot()).toMatchObject({ status: "success", error: undefined })
+    expect(resource.snapshot().items.map((row) => row.id)).toEqual([4, 40, 5, 6, 60])
+    expect(cursors()).toEqual([undefined, undefined, "n1", "p1", undefined, "n1", "p1"])
+    resource.dispose()
+  })
 })

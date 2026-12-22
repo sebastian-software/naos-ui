@@ -1964,49 +1964,28 @@ export class NaosRouter<
         throw new Error(`Route "${route.path}" does not define an action.`)
       }
 
-      const hasLoad = matched.chain.some((level) => level.load)
+      // Aborting can't undo a mutation, so an action only starts once every
+      // route module loaded and the submission is still the current one.
+      if (matched.chain.some((level) => level.load)) {
+        await this.#loadRoutes(matched.chain, navigation)
+        if (!this.#isCurrent(navigation)) return null
+      }
+
+      // An action may change what any loader returns (shared layouts
+      // included), so data prefetched before or during it is no longer
+      // trustworthy: not for a navigation that supersedes the running action,
+      // and not after an action that failed partway.
+      this.#dropPrefetchedData()
       let actionData: unknown
-      if (!hasLoad) {
+      try {
         actionData = await route.action({
           ...this.#loaderArgs(route, matchWithoutData),
           request: createActionRequest(url, navigation, submission),
           ...submission,
         })
-      } else {
-        const linked = createLinkedAbortController(navigation.signal)
-        const actionNavigation: NaosNavigation = {
-          ...navigation,
-          signal: linked.controller.signal,
-        }
-        const actionMatch = {
-          ...matchWithoutData,
-          navigation: actionNavigation,
-        } satisfies NaosRouteMatch<Routes[number]>
-        // Start route module loads synchronously before the action so call-start
-        // order is preserved while async network I/O overlaps.
-        const loadPromise = this.#loadRoutes(matched.chain, navigation).catch((error: unknown) => {
-          linked.controller.abort(error)
-          throw error
-        })
-        const actionFn = route.action
-        const actionPromise = new Promise((resolve) =>
-          resolve(
-            actionFn({
-              ...this.#loaderArgs(route, actionMatch),
-              request: createActionRequest(url, actionNavigation, submission),
-              ...submission,
-            }),
-          ),
-        )
-        try {
-          ;[, actionData] = await Promise.all([loadPromise, actionPromise])
-        } finally {
-          linked.dispose()
-        }
+      } finally {
+        this.#dropPrefetchedData()
       }
-      // An action may change what any loader returns (shared layouts
-      // included), so prefetched loader data is no longer trustworthy.
-      this.#dropPrefetchedData()
       if (!this.#isCurrent(navigation)) return null
 
       if (isRedirect(actionData)) {

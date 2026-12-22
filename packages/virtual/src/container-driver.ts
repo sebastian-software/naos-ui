@@ -327,27 +327,29 @@ export function containerDriver(
     if (count === 0) return
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align = scrollOptions?.align ?? "nearest"
+    // Content above the list can change without a scroll or resize event.
+    refreshOffset()
     const nextTop = targetOffsetForIndex(clamped, align)
-    if (nextTop === null) return
+    if (nextTop !== null) {
+      const requested = scrollOptions?.behavior ?? "auto"
+      const behavior: ScrollBehavior =
+        requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY)?.matches
+          ? "auto"
+          : requested
 
-    const requested = scrollOptions?.behavior ?? "auto"
-    const behavior: ScrollBehavior =
-      requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY)?.matches
-        ? "auto"
-        : requested
+      // Without `Element.scrollTo` (jsdom), jump.
+      if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
+      else scroller.scrollTop = nextTop
+      measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
-    // Without `Element.scrollTo` (jsdom), jump.
-    if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
-    else scroller.scrollTop = nextTop
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
-
-    if (behavior !== "smooth") {
-      lastScrollTop = getTop() || nextTop
-      if (isEnd && viewportSize > 0) {
-        pinnedToEnd = isAtEnd(lastScrollTop)
+      if (behavior !== "smooth") {
+        lastScrollTop = getTop() || nextTop
+        if (isEnd && viewportSize > 0) {
+          pinnedToEnd = isAtEnd(lastScrollTop)
+        }
       }
-      syncRange(true)
     }
+    syncRange(true)
   }
 
   return {
