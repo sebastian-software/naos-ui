@@ -167,9 +167,9 @@ impl LoweringEnv {
             };
         };
 
-        let mut visitor = LoweringVisitor::new(self, extra_shadowed, usage);
+        let mut visitor = LoweringVisitor::new(self, source, extra_shadowed, usage);
         parsed.visit(&mut visitor);
-        let code = apply_edits(source, visitor.edits);
+        let code = apply_edits(source, visitor.edits, &visitor.asi_guarded_starts);
         LoweredCode {
             code,
             uses_self_alias: visitor.uses_self_alias,
@@ -239,7 +239,18 @@ struct TextEdit {
     replacement: String,
 }
 
-fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> String {
+fn needs_asi_semicolon(replacement: &str) -> bool {
+    matches!(
+        replacement.as_bytes().first(),
+        Some(b'(' | b'[' | b'`' | b'/' | b'+' | b'-')
+    )
+}
+
+fn apply_edits(
+    source: &str,
+    mut edits: Vec<TextEdit>,
+    asi_guarded_starts: &BTreeSet<usize>,
+) -> String {
     if edits.is_empty() {
         return source.to_owned();
     }
@@ -251,6 +262,9 @@ fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> String {
             continue;
         }
         out.push_str(&source[cursor..edit.start]);
+        if asi_guarded_starts.contains(&edit.start) && needs_asi_semicolon(&edit.replacement) {
+            out.push(';');
+        }
         out.push_str(&edit.replacement);
         cursor = edit.end;
     }
@@ -260,27 +274,55 @@ fn apply_edits(source: &str, mut edits: Vec<TextEdit>) -> String {
 
 struct LoweringVisitor<'e> {
     env: &'e LoweringEnv,
+    source: &'e str,
     usage: &'e RefCell<LoweringUsage>,
     scopes: Vec<BTreeSet<String>>,
     non_arrow_depth: usize,
     uses_self_alias: bool,
     edits: Vec<TextEdit>,
+    asi_guarded_starts: BTreeSet<usize>,
 }
 
 impl<'e> LoweringVisitor<'e> {
     fn new(
         env: &'e LoweringEnv,
+        source: &'e str,
         extra_shadowed: &[&str],
         usage: &'e RefCell<LoweringUsage>,
     ) -> Self {
         let initial = extra_shadowed.iter().map(|s| (*s).to_owned()).collect();
         Self {
             env,
+            source,
             usage,
             scopes: vec![initial],
             non_arrow_depth: 0,
             uses_self_alias: false,
             edits: Vec::new(),
+            asi_guarded_starts: BTreeSet::new(),
+        }
+    }
+
+    /// Marks the start byte of every `ExpressionStatement` that follows a
+    /// previous statement lacking an explicit trailing `;`. If lowering replaces
+    /// the leading identifier of that statement with text starting with `(`,
+    /// `[`, `` ` ``, `/`, `+`, or `-` (for example `(this.#refs.dialog ?? null)`
+    /// or `(0, this.#props.onSelect)`), `apply_edits` prepends `;` so ASI does
+    /// not merge it into the preceding statement.
+    fn record_asi_guarded_starts(&mut self, statements: &[Statement<'_>]) {
+        for pair in statements.windows(2) {
+            let prev_end = pair[0].span().end as usize;
+            if self
+                .source
+                .get(..prev_end)
+                .is_some_and(|s| s.ends_with(';'))
+            {
+                continue;
+            }
+            if let Statement::ExpressionStatement(expr_stmt) = &pair[1] {
+                self.asi_guarded_starts
+                    .insert(expr_stmt.span.start as usize);
+            }
         }
     }
 
@@ -353,6 +395,7 @@ impl<'e> LoweringVisitor<'e> {
 
 impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     fn visit_program(&mut self, program: &Program<'a>) {
+        self.record_asi_guarded_starts(&program.body);
         let mut names = block_declared_names(&program.body);
         collect_var_names_in_statements(&program.body, &mut names);
         self.push_scope(names);
@@ -361,6 +404,7 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     }
 
     fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.record_asi_guarded_starts(&block.body);
         let names = block_declared_names(&block.body);
         self.push_scope(names);
         walk::walk_block_statement(self, block);
@@ -368,6 +412,7 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     }
 
     fn visit_function_body(&mut self, body: &FunctionBody<'a>) {
+        self.record_asi_guarded_starts(&body.statements);
         let mut names = block_declared_names(&body.statements);
         collect_var_names_in_statements(&body.statements, &mut names);
         self.push_scope(names);
@@ -383,6 +428,7 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
         }
         self.push_scope(names);
         for case in &statement.cases {
+            self.record_asi_guarded_starts(&case.consequent);
             self.visit_switch_case(case);
         }
         self.pop_scope();
@@ -443,6 +489,7 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     }
 
     fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.record_asi_guarded_starts(&block.body);
         let mut names = block_declared_names(&block.body);
         collect_var_names_in_statements(&block.body, &mut names);
         self.push_scope(names);
@@ -1169,5 +1216,61 @@ mod tests {
         assert!(usage.states_escaped.contains(&0));
         assert!(usage.events_escaped.contains(&0));
         assert!(usage.computeds_escaped.is_empty());
+    }
+
+    #[test]
+    fn guards_asi_when_parenthesized_lowering_starts_a_semicolonless_statement() {
+        let package = PackageContext {
+            name: "@naos-ui/test".to_owned(),
+            version: Some("1.0.0".to_owned()),
+            tag_prefix: "x".to_owned(),
+        };
+        let module = analyze_component_module(
+            r#"
+            export function Probe({ onSelect }: { onSelect?: (x: number) => void } = {}) {
+              let dialog = null as HTMLDialogElement | null
+              return <dialog ref={dialog} />
+            }
+            "#,
+            "asi-probe.wc.tsx",
+            &package,
+        )
+        .expect("sample component should analyze");
+        let env = LoweringEnv::new(&module, &[String::from("dialog")]);
+        let usage = RefCell::new(LoweringUsage::default());
+        let lowered = env.lower(
+            "(event) => {\n\
+                event.preventDefault()\n\
+                dialog.requestClose()\n\
+                const x = { a: 1 }\n\
+                onSelect?.(x.a)\n\
+                if (x.a) onSelect?.(2)\n\
+            }",
+            &[],
+            &usage,
+        );
+        // Preceding statements without `;` must not merge with leading `(`.
+        assert!(
+            lowered
+                .code
+                .contains("event.preventDefault()\n;(this.#refs.dialog ?? null).requestClose()"),
+            "unexpected lowered output:\n{}",
+            lowered.code
+        );
+        assert!(
+            lowered
+                .code
+                .contains("const x = { a: 1 }\n;(0, this.#props.onSelect)?.(x.a)"),
+            "unexpected lowered output:\n{}",
+            lowered.code
+        );
+        // Single-statement `if` consequent must NOT get a stray leading `;`.
+        assert!(
+            lowered
+                .code
+                .contains("if (x.a) (0, this.#props.onSelect)?.(2)"),
+            "unexpected lowered output:\n{}",
+            lowered.code
+        );
     }
 }
