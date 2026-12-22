@@ -201,6 +201,54 @@ active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot()
 resolve items or `{ kind: "placeholder", index }` without the resource
 allocating a dense `totalCount`-length array.
 
+To pair `pagedWindowResource()` with `<For virtual>` without materializing a
+dense `totalCount`-length array, wrap the snapshot in a tiny `Proxy` over `[]`
+that serves `length` from `snap.totalCount` and resolves numeric indices lazily
+through `snap.rowAt(index)` (see
+`examples/counter/src/virtual-window-demo.wc.tsx` for the full component and
+browser test):
+
+```tsx
+function createPagedWindowView<Item>(
+  snap: NaosPagedWindowState<Item>,
+): readonly NaosPagedWindowRow<Item>[] {
+  const cache = new Map<number, NaosPagedWindowRow<Item>>()
+  return new Proxy<NaosPagedWindowRow<Item>[]>([], {
+    get(target, prop, receiver) {
+      if (prop === "length") return snap.totalCount
+      if (typeof prop === "string" && /^\d+$/u.test(prop)) {
+        const index = Number(prop)
+        let row = cache.get(index)
+        if (!row) {
+          row = snap.rowAt(index)
+          cache.set(index, row)
+        }
+        return row
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+}
+
+// Inside a component:
+const rows = state<readonly NaosPagedWindowRow<OrderRow>[]>(
+  createPagedWindowView(table.snapshot()),
+)
+effect(() => bindResource(table, (snap) => rows.set(createPagedWindowView(snap))))
+
+// In JSX:
+<For
+  each={rows()}
+  virtual={{ size: 38, overscan: 4, scroller: "self", onRangeChange: ({ start, end }) => table.setRange({ start, end }) }}
+>
+  {(row) => (
+    <li key={row.index}>
+      {row.kind === "item" ? row.item.title : `Loading #${row.index + 1}…`}
+    </li>
+  )}
+</For>
+```
+
 Two things to keep in mind about the snapshot views:
 
 * `rowAt()` returns a new row object on each call and `slice()` builds a new

@@ -19,6 +19,7 @@ import "./virtual-chat-demo.wc.tsx"
 import "./virtual-combobox-demo.wc.tsx"
 import "./virtual-list-demo.wc.tsx"
 import "./virtual-paged-demo.wc.tsx"
+import "./virtual-window-demo.wc.tsx"
 import { restorePagesRedirect } from "./pages-redirect.ts"
 
 // Before the router reads the URL: restore a deep link from the Pages 404 fallback.
