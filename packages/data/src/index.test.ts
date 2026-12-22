@@ -7,6 +7,7 @@ import {
   bindResource,
   fetchResource,
   normalizeResourceKey,
+  replaceEqualDeep,
   subscriptionResource,
   type NaosResource,
 } from "./index.js"
@@ -1829,7 +1830,7 @@ describe("cache eviction", () => {
 
 describe("subscriptionResource", () => {
   it("shares one subscription for equivalent keys", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const dispose = vi.fn()
     const subscribe = vi.fn(() => dispose)
 
@@ -1968,7 +1969,7 @@ describe("handle ownership", () => {
   })
 
   it("does not tear down a newer subscription when an old handle is disposed after clear", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     let active = 0
     const subscriber = vi.fn(() => {
       active += 1
@@ -2114,7 +2115,7 @@ describe("handle ownership", () => {
   })
 
   it("joins the subscription when a listener opens another during a synchronous emit", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     let active = 0
     let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
     const subscriber = (_key: string, { next }: { next: (e: null, d: string) => void }) => {
@@ -2159,7 +2160,7 @@ describe("handle ownership", () => {
   })
 
   it("does not leave a record behind when the subscriber throws", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const failure = new Error("cannot connect")
     expect(() =>
       subscriptionResource(
@@ -2180,7 +2181,7 @@ describe("handle ownership", () => {
   })
 
   it("keeps a subscription opened during startup when the original subscriber throws", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const failure = new Error("cannot finish connecting")
     let active = 0
     let calls = 0
@@ -2215,7 +2216,7 @@ describe("handle ownership", () => {
     const reportError = vi.fn()
     vi.stubGlobal("reportError", reportError)
     try {
-      const cache = new NaosResourceCache()
+      const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
       const failure = new Error("cannot connect")
       const retryFailure = new Error("still cannot connect")
       let calls = 0
@@ -2246,7 +2247,7 @@ describe("handle ownership", () => {
   })
 
   it("cuts off a failed attempt before reconnecting for joined consumers", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const failure = new Error("half open")
     const attempts: Array<{ next: (e: null, d: string) => void; signal: AbortSignal }> = []
     let nested: ReturnType<typeof subscriptionResource<string, string>> | undefined
@@ -2275,7 +2276,7 @@ describe("handle ownership", () => {
   })
 
   it("starts a fresh subscription when an abort handler of a failed attempt opens a fallback", () => {
-    const cache = new NaosResourceCache()
+    const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const failure = new Error("cannot connect")
     let calls = 0
     let inAbortHandler = false
@@ -2496,6 +2497,410 @@ describe("listener isolation", () => {
       expect(reportError).toHaveBeenCalledWith(failure)
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe("subscriptionKeepAlive grace period", () => {
+  it("reuses a 0-reference subscription during the default 500ms grace period without re-subscribing", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache()
+      const dispose = vi.fn()
+      let push!: (value: string) => void
+      const subscriber = vi.fn((_key: string, { next }: { next: (e: null, v: string) => void }) => {
+        push = (value) => next(null, value)
+        next(null, "initial")
+        return dispose
+      })
+
+      const first = subscriptionResource<string, string>("feed", subscriber, { cache })
+      expect(subscriber).toHaveBeenCalledTimes(1)
+      first.dispose()
+
+      // Still alive during the 500ms grace period.
+      vi.advanceTimersByTime(499)
+      expect(dispose).not.toHaveBeenCalled()
+
+      // Updates arriving during the grace period keep the cached data fresh.
+      push("updated-while-idle")
+
+      // Re-attaching before expiry cancels teardown and reuses the upstream.
+      const second = subscriptionResource<string, string>("feed", subscriber, { cache })
+      expect(subscriber).toHaveBeenCalledTimes(1)
+      expect(second.snapshot()).toEqual({ data: "updated-while-idle", status: "success" })
+
+      // Advancing past the original deadline does not tear down the active handle.
+      vi.advanceTimersByTime(1000)
+      expect(dispose).not.toHaveBeenCalled()
+
+      // Disposing the second handle starts a fresh 500ms grace window.
+      second.dispose()
+      vi.advanceTimersByTime(499)
+      expect(dispose).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(dispose).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("supports per-resource subscriptionKeepAlive overrides including 0 and Infinity", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ subscriptionKeepAlive: 1000 })
+      const immediateDispose = vi.fn()
+      const immediate = subscriptionResource("immediate", () => immediateDispose, {
+        cache,
+        subscriptionKeepAlive: 0,
+      })
+      immediate.dispose()
+      expect(immediateDispose).toHaveBeenCalledTimes(1)
+
+      const stickyDispose = vi.fn()
+      const sticky = subscriptionResource("sticky", () => stickyDispose, {
+        cache,
+        subscriptionKeepAlive: Number.POSITIVE_INFINITY,
+      })
+      sticky.dispose()
+      vi.advanceTimersByTime(60_000)
+      expect(stickyDispose).not.toHaveBeenCalled()
+
+      cache.delete("sticky")
+      expect(stickyDispose).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("immediately aborts grace-period subscriptions and clears timers on cache.clear() and cache.dispose()", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ subscriptionKeepAlive: 5_000 })
+      const disposeA = vi.fn()
+      const disposeB = vi.fn()
+      const a = subscriptionResource("a", () => disposeA, { cache })
+      const b = subscriptionResource("b", () => disposeB, { cache })
+      a.dispose()
+      b.dispose()
+
+      expect(disposeA).not.toHaveBeenCalled()
+      expect(disposeB).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(2)
+
+      cache.dispose()
+      expect(disposeA).toHaveBeenCalledTimes(1)
+      expect(disposeB).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+
+      // Advancing timers later does not double-dispose anything.
+      vi.advanceTimersByTime(10_000)
+      expect(disposeA).toHaveBeenCalledTimes(1)
+      expect(disposeB).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts the cache entry after both subscriptionKeepAlive and keepAlive expire", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 200, subscriptionKeepAlive: 500 })
+      const dispose = vi.fn()
+      const res = subscriptionResource<string, string>(
+        "evict-after-grace",
+        (_key, { next }) => {
+          next(null, "live")
+          return dispose
+        },
+        { cache },
+      )
+      res.dispose()
+
+      vi.advanceTimersByTime(499)
+      expect(dispose).not.toHaveBeenCalled()
+      expect(cache.snapshot("evict-after-grace")).toEqual({ data: "live", status: "success" })
+
+      vi.advanceTimersByTime(1)
+      expect(dispose).toHaveBeenCalledTimes(1)
+      expect(cache.snapshot("evict-after-grace")).toEqual({ data: "live", status: "success" })
+
+      vi.advanceTimersByTime(199)
+      expect(cache.snapshot("evict-after-grace")).toEqual({ data: "live", status: "success" })
+
+      vi.advanceTimersByTime(1)
+      expect(cache.snapshot("evict-after-grace")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("structural sharing and equality bail-out", () => {
+  it("preserves unchanged subtrees and root references in replaceEqualDeep", () => {
+    const prev = {
+      meta: { total: 2, page: 1 },
+      items: [
+        { id: 1, title: "Alpha" },
+        { id: 2, title: "Beta" },
+      ],
+    }
+    const equalNext = {
+      meta: { total: 2, page: 1 },
+      items: [
+        { id: 1, title: "Alpha" },
+        { id: 2, title: "Beta" },
+      ],
+    }
+    expect(replaceEqualDeep(prev, equalNext)).toBe(prev)
+
+    const partialNext = {
+      meta: { total: 2, page: 1 },
+      items: [
+        { id: 1, title: "Alpha" },
+        { id: 2, title: "Beta edited" },
+      ],
+    }
+    const shared = replaceEqualDeep(prev, partialNext)
+    expect(shared).not.toBe(prev)
+    expect(shared.meta).toBe(prev.meta)
+    expect(shared.items).not.toBe(prev.items)
+    expect(shared.items[0]).toBe(prev.items[0])
+    expect(shared.items[1]).toEqual({ id: 2, title: "Beta edited" })
+  })
+
+  it("bails out cleanly on non-plain objects, symbol properties, and prototype mismatches", () => {
+    class Box {
+      constructor(readonly value: number) {}
+    }
+    const customNullProto = Object.create(null) as object
+    const customProtoA = Object.assign(Object.create(customNullProto) as Record<string, number>, {
+      value: 1,
+    })
+    const customProtoB = Object.assign(Object.create(customNullProto) as Record<string, number>, {
+      value: 1,
+    })
+
+    const cases: Array<[unknown, unknown]> = [
+      [new Date(1000), new Date(1000)],
+      [/abc/g, /abc/g],
+      [new Map([["a", 1]]), new Map([["a", 1]])],
+      [new Set([1, 2]), new Set([1, 2])],
+      [new ArrayBuffer(4), new ArrayBuffer(4)],
+      [new Uint8Array([1, 2]), new Uint8Array([1, 2])],
+      [new Box(1), new Box(1)],
+      [customProtoA, customProtoB],
+      [Object.assign(Object.create(null) as Record<string, number>, { a: 1 }), { a: 1 }],
+    ]
+    for (const [prev, next] of cases) {
+      expect(replaceEqualDeep(prev, next)).toBe(next)
+    }
+
+    // Null-prototype objects with identical shape share identity.
+    const nullPrev = Object.assign(Object.create(null) as Record<string, number>, { a: 1 })
+    const nullNext = Object.assign(Object.create(null) as Record<string, number>, { a: 1 })
+    expect(replaceEqualDeep(nullPrev, nullNext)).toBe(nullPrev)
+
+    // Cross-realm plain objects from the same realm share identity.
+    const realmPair = runInNewContext("[{ a: 1 }, { a: 1 }]") as [
+      Record<string, number>,
+      Record<string, number>,
+    ]
+    expect(replaceEqualDeep(realmPair[0], realmPair[1])).toBe(realmPair[0])
+
+    // Objects with symbol properties bail out cleanly.
+    const sym = Symbol("k")
+    const symPrev = { a: 1, [sym]: 1 }
+    const symNext = { a: 1, [sym]: 2 }
+    expect(replaceEqualDeep(symPrev, symNext)).toBe(symNext)
+
+    // Own __proto__ property is preserved safely without mutating Object.prototype.
+    const protoPrev = JSON.parse('{"__proto__":{"a":1},"x":1}') as Record<string, unknown>
+    const protoNext = JSON.parse('{"__proto__":{"a":1},"x":2}') as Record<string, unknown>
+    const protoResult = replaceEqualDeep(protoPrev, protoNext)
+    expect(Object.prototype.hasOwnProperty.call(protoResult, "__proto__")).toBe(true)
+    expect(protoResult.__proto__).toBe(protoPrev.__proto__)
+  })
+
+  it("handles circular and shared references without overflowing the stack", () => {
+    type Node = { value: number; self?: Node; unchanged?: { label: string } }
+    const a: Node = { value: 1, unchanged: { label: "keep" } }
+    a.self = a
+    const b: Node = { value: 1, unchanged: { label: "keep" } }
+    b.self = b
+
+    const result = replaceEqualDeep(a, b)
+    expect(result.unchanged).toBe(a.unchanged)
+    expect(result.self).toBe(b)
+
+    // Shared DAG references are not treated as cycles.
+    const shared = { id: 1 }
+    const prevDag = [shared, shared]
+    const nextDag = [{ id: 1 }, { id: 1 }]
+    expect(replaceEqualDeep(prevDag, nextDag)).toBe(prevDag)
+  })
+
+  it("preserves unchanged references across SWR refetches and skips identical write notifications", async () => {
+    const cache = new NaosResourceCache()
+    let calls = 0
+    const resource = fetchResource(
+      "profile",
+      async () => {
+        calls += 1
+        return {
+          user: { name: "Ada" },
+          stats: { count: calls === 1 ? 1 : 1 },
+        }
+      },
+      { cache, lazy: false },
+    )
+    await waitForSnapshot(resource, {
+      status: "success",
+      data: { user: { name: "Ada" }, stats: { count: 1 } },
+    })
+    const initialData = resource.snapshot().data!
+
+    await resource.refetch!()
+    expect(resource.snapshot().data).toBe(initialData)
+
+    // Direct set / subscription pushes with deeply equal payloads skip notifications.
+    const listener = vi.fn()
+    const unsub = resource.subscribe(listener)
+    cache.set("profile", {
+      status: "success",
+      data: { user: { name: "Ada" }, stats: { count: 1 } },
+    })
+    expect(listener).not.toHaveBeenCalled()
+    expect(resource.snapshot().data).toBe(initialData)
+
+    // Partial update notifies once and keeps unchanged sub-objects identical.
+    cache.set("profile", {
+      status: "success",
+      data: { user: { name: "Ada" }, stats: { count: 2 } },
+    })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot().data?.user).toBe(initialData.user)
+    expect(resource.snapshot().data?.stats).toEqual({ count: 2 })
+
+    unsub()
+    resource.dispose()
+  })
+
+  it("allows opting out of structural sharing on the cache or per resource", async () => {
+    const cacheNoShare = new NaosResourceCache({ structuralSharing: false })
+    const listener = vi.fn()
+    cacheNoShare.set("k", { status: "success", data: { a: 1 } })
+    const firstRef = cacheNoShare.snapshot<{ a: number }>("k").data
+    cacheNoShare.subscribe("k", listener)
+
+    const nextObj = { a: 1 }
+    cacheNoShare.set("k", { status: "success", data: nextObj })
+    expect(cacheNoShare.snapshot("k").data).toBe(nextObj)
+    expect(cacheNoShare.snapshot("k").data).not.toBe(firstRef)
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    // Per-resource opt-out overrides a cache with structuralSharing enabled.
+    const sharedCache = new NaosResourceCache()
+    const freshA = { count: 1 }
+    const freshB = { count: 1 }
+    let attempt = 0
+    const res = fetchResource(
+      "opt-out",
+      async () => {
+        attempt += 1
+        return attempt === 1 ? freshA : freshB
+      },
+      { cache: sharedCache, lazy: false, structuralSharing: false },
+    )
+    await waitForSnapshot(res, { status: "success", data: { count: 1 } })
+    expect(res.snapshot().data).toBe(freshA)
+
+    await res.refetch!()
+    expect(res.snapshot().data).toBe(freshB)
+    res.dispose()
+  })
+})
+
+describe("single shared eviction timer", () => {
+  it("uses at most one active setTimeout across hundreds of idle cache entries", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 100 })
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout")
+
+      for (let i = 0; i < 200; i += 1) {
+        const release = cache.retain(`key-${i}`)
+        cache.set(`key-${i}`, { status: "success", data: i })
+        release()
+      }
+
+      expect(vi.getTimerCount()).toBe(1)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(99)
+      expect(cache.snapshot("key-0")).toEqual({ status: "success", data: 0 })
+      expect(cache.snapshot("key-199")).toEqual({ status: "success", data: 199 })
+
+      vi.advanceTimersByTime(1)
+      expect(cache.snapshot("key-0")).toEqual({ status: "pending" })
+      expect(cache.snapshot("key-199")).toEqual({ status: "pending" })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts staggered entries in FIFO order and re-arms only when the head is cancelled", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 100 })
+      const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout")
+
+      const releaseA = cache.retain("a")
+      cache.set("a", { status: "success", data: "a" })
+      releaseA()
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+
+      vi.advanceTimersByTime(30)
+      const releaseB = cache.retain("b")
+      cache.set("b", { status: "success", data: "b" })
+      releaseB()
+
+      vi.advanceTimersByTime(30)
+      const releaseC = cache.retain("c")
+      cache.set("c", { status: "success", data: "c" })
+      releaseC()
+      // Still only the single head timer.
+      expect(vi.getTimerCount()).toBe(1)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+
+      // Cancelling non-head entry "b" does not re-arm the head timer.
+      const unsubB = cache.subscribe("b", () => {})
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+
+      // Cancelling head entry "a" re-arms the single timer for new head "c" (at t=160).
+      const unsubA = cache.subscribe("a", () => {})
+      expect(vi.getTimerCount()).toBe(1)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(2)
+
+      vi.advanceTimersByTime(99) // t = 159
+      expect(cache.snapshot("c")).toEqual({ status: "success", data: "c" })
+
+      vi.advanceTimersByTime(1) // t = 160
+      expect(cache.snapshot("c")).toEqual({ status: "pending" })
+      expect(cache.snapshot("a")).toEqual({ status: "success", data: "a" })
+      expect(cache.snapshot("b")).toEqual({ status: "success", data: "b" })
+      expect(vi.getTimerCount()).toBe(0)
+
+      unsubA()
+      unsubB()
+      expect(vi.getTimerCount()).toBe(1)
+      cache.dispose()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
     }
   })
 })

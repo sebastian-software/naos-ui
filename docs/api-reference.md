@@ -151,16 +151,21 @@ const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
 | `pagedWindowResource(key, fetcher, options)`      | Experimental | Sparse offset paging for a known `totalCount`: fetches the pages of the visible `setRange()` window.          |
 | `subscriptionResource(key, subscriber, options?)` | Experimental | Create a ref-counted resource from a push subscription source.                                                |
 | `bindResource(resource, onChange)`                | Experimental | Deliver a resource's snapshots to a callback and return the cleanup; use it inside `effect()`.                |
-| `NaosResourceCache`                               | Experimental | Scope resource cache, in-flight fetches, and active subscriptions; `dehydrate()`/`hydrate()` for snapshots.   |
+| `NaosResourceCache`                               | Experimental | Scope resource cache, in-flight fetches, and active subscriptions; `dehydrate()`/`hydrate()`/`dispose()`.     |
 | `defaultNaosResourceCache`                        | Experimental | Shared default cache for simple apps. Resources refuse it while `renderApp()` runs.                           |
 | `normalizeResourceKey(key)`                       | Experimental | Convert string, tuple, or object keys into stable cache keys.                                                 |
+| `replaceEqualDeep(prev, next)`                    | Experimental | Structurally share unchanged plain object and array subtrees between snapshots.                               |
 
 `null`, `undefined`, and `false` keys disable a resource. Fetchers receive an
 `AbortSignal`; equivalent in-flight keys are deduped; cached data is retained as
 stale while revalidation runs. Subscription resources share equivalent upstream
-subscriptions until the final consumer is disposed. `mutate(next, options?)`
-writes optimistic data and rolls it back on failure unless `rollbackOnError`
-is `false`.
+subscriptions and keep idle subscriptions alive for `subscriptionKeepAlive` ms
+(defaults to `500` ms, capped at `keepAlive`; pass `0` for immediate teardown)
+so rapid unmount/remount cycles avoid re-subscribing. Cache writes apply
+`structuralSharing` by default (pass `structuralSharing: false` on the cache or
+resource to opt out) and skip listener notifications when state and `data` are
+unchanged. `mutate(next, options?)` writes optimistic data and rolls it back on
+failure unless `rollbackOnError` is `false`.
 `@naos-ui/data` intentionally has no provider SDK dependencies; provider-specific
 adapters such as Convex should live in separate optional packages.
 
@@ -178,6 +183,8 @@ See [Data Resources](data.md) for examples and the Convex adapter direction.
 
 `@naos-ui/data-convex` depends on `@naos-ui/data` and declares `convex` as a peer
 dependency. It should be installed only by apps that use Convex.
+`convexResource()` and `convexConnectionResource()` accept `subscriptionKeepAlive`
+and `structuralSharing` options, inheriting the cache defaults when omitted.
 
 ## `@naos-ui/actions`
 

@@ -808,3 +808,109 @@ describe("pagedWindowResource listener isolation", () => {
     }
   })
 })
+
+describe("pagedWindowResource single-emit setRange and cached row wrappers", () => {
+  it("emits once synchronously when setRange crosses page boundaries and starts/aborts fetches", async () => {
+    const resolvers = new Map<number, () => void>()
+    const resource = pagedWindowResource(
+      "single-emit",
+      (_key, { pageIndex }) =>
+        new Promise<NaosPagedWindowPageResult<Row>>((resolve) => {
+          resolvers.set(pageIndex, () => resolve({ items: makePage(pageIndex, 100, 10_000) }))
+        }),
+      { totalCount: 10_000, pageSize: 100, prefetchPages: 1, lazy: false },
+    )
+
+    const listener = vi.fn()
+    const unsub = resource.subscribe(listener)
+
+    // Scroll to a new page band: aborts pages 0..1, starts pages 49..51, and emits ONCE.
+    resource.setRange({ start: 5_000, end: 5_025 })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot().range).toEqual({ start: 5_000, end: 5_025 })
+    expect(resource.snapshot().fetchingPages).toEqual([49, 50, 51])
+
+    // Resolve page 50 and scroll to page 60 (evicting/aborting and starting new fetches).
+    resolvers.get(50)?.()
+    await flushMicrotasks()
+    listener.mockClear()
+
+    resource.setRange({ start: 6_000, end: 6_025 })
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot().range).toEqual({ start: 6_000, end: 6_025 })
+    expect(resource.snapshot().fetchingPages).toEqual([59, 60, 61])
+
+    unsub()
+    resource.dispose()
+  })
+
+  it("caches rowAt and slice wrapper references and invalidates on page reload or totalCount shrink", async () => {
+    let serverTotal = 25
+    let version = 0
+    const resource = pagedWindowResource(
+      "cached-wrappers",
+      async (_key, { offset, limit }) => {
+        const count = Math.max(0, Math.min(serverTotal, offset + limit) - offset)
+        return {
+          items: Array.from({ length: count }, (_, i) => ({
+            id: offset + i,
+            label: `v${version} #${offset + i}`,
+          })),
+          totalCount: serverTotal,
+        }
+      },
+      { totalCount: 25, pageSize: 10, prefetchPages: 0, initialRange: { start: 0, end: 10 } },
+    )
+
+    // Unloaded placeholders keep stable identity across calls.
+    const ph1 = resource.snapshot().rowAt(12)
+    const ph2 = resource.snapshot().rowAt(12)
+    expect(ph1).toEqual({ kind: "placeholder", index: 12 })
+    expect(ph2).toBe(ph1)
+
+    const unsub = resource.subscribe(() => {})
+    await flushMicrotasks()
+
+    // Loaded item wrappers keep stable identity across rowAt(), slice(), and later snapshots.
+    const snap1 = resource.snapshot()
+    const row3a = snap1.rowAt(3)
+    const row3b = snap1.rowAt(3)
+    const sliced = snap1.slice(0, 5)
+    expect(row3a).toEqual({ kind: "item", index: 3, item: { id: 3, label: "v0 #3" } })
+    expect(row3b).toBe(row3a)
+    expect(sliced[3]).toBe(row3a)
+
+    // Moving range to load page 1 preserves cached wrappers for page 0.
+    resource.setRange({ start: 10, end: 20 })
+    await flushMicrotasks()
+    const snap2 = resource.snapshot()
+    expect(snap2.rowAt(3)).toBe(row3a)
+    const row12 = snap2.rowAt(12)
+    expect(row12).toEqual({ kind: "item", index: 12, item: { id: 12, label: "v0 #12" } })
+    expect(snap2.rowAt(12)).toBe(row12)
+    // Previously cached placeholder for index 12 was replaced by the loaded item wrapper.
+    expect(row12).not.toBe(ph1)
+
+    // Invalidating and reloading page 0 produces fresh row wrappers for page 0.
+    version = 1
+    resource.setRange({ start: 0, end: 10 })
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    const row3Reloaded = resource.snapshot().rowAt(3)
+    expect(row3Reloaded).not.toBe(row3a)
+    expect(row3Reloaded).toEqual({ kind: "item", index: 3, item: { id: 3, label: "v1 #3" } })
+    expect(resource.snapshot().rowAt(3)).toBe(row3Reloaded)
+
+    // Shrinking totalCount past page 1 invalidates rows beyond the new count
+    // while keeping unaffected rows in page 1 stable.
+    serverTotal = 15
+    resource.invalidatePage(0)
+    await flushMicrotasks()
+    const snapShrunk = resource.snapshot()
+    expect(snapShrunk.rowAt(12)).toBe(row12)
+    expect(snapShrunk.rowAt(18)).toEqual({ kind: "placeholder", index: 18 })
+
+    unsub()
+    resource.dispose()
+  })
+})
