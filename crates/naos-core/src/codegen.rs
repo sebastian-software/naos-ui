@@ -4,13 +4,14 @@ use std::fmt::Write as _;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, CallExpression, ChainElement, Expression, Function,
-    IdentifierReference, ObjectPropertyKind, PropertyKey, PropertyKind,
+    IdentifierReference, JSXExpression, ObjectPropertyKind, PropertyKey, PropertyKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
+use crate::ast::{AnalysisMode, AstMetadata};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_INVALID_DOM_BACKEND,
     DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
@@ -31,8 +32,9 @@ use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
     is_valid_custom_element_name, kebab_case_identifier,
 };
-use crate::parse::analyze_component_module;
-use crate::source_map::source_map_for_transform;
+use crate::parse::analyze_component_module_with_metadata;
+use crate::source_map::source_map_for_transform_with_spans;
+use crate::strip_types::TypeErasurePlan;
 use serde_json::Value as JsonValue;
 
 mod dependencies;
@@ -41,9 +43,15 @@ mod static_eval;
 #[cfg(test)]
 use dependencies::identifier_uses;
 use dependencies::{
-    DependencyCache, expression_dependencies, expression_dependencies_without_keyed_selectors,
+    DependencyCache, effect_dependencies, expression_dependencies,
+    expression_dependencies_without_keyed_selectors,
 };
-use static_eval::{StaticValue, evaluate_expression};
+pub(crate) use dependencies::{
+    IdentifierUse, identifier_uses_from_arguments, identifier_uses_from_expression,
+    identifier_uses_from_statements,
+};
+pub(crate) use static_eval::{StaticExpr, lower_static_expr};
+use static_eval::{StaticValue, evaluate_expression_with_metadata};
 
 /// Transforms a TSX module into a native Custom Element JavaScript module.
 ///
@@ -105,30 +113,74 @@ pub fn transform_component_module_with_dom_backend(
     package: &PackageContext,
     dom_backend: DomBackend,
 ) -> CompilerResult<TransformResult> {
-    let module = analyze_component_module(source, filename, package)?;
-    let mut imperative_generator = CodeGenerator::new(&module);
-    let imperative_code = imperative_generator.generate(&module.template)?;
+    transform_component_module_with_options(source, filename, package, dom_backend, true)
+}
+
+/// Transforms a TSX module with explicit DOM backend and source-map controls.
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when analysis fails, the requested backend is not
+/// eligible for the complete component, code generation fails, or component
+/// code uses non-erasable TypeScript syntax.
+pub fn transform_component_module_with_options(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    dom_backend: DomBackend,
+    sourcemap: bool,
+) -> CompilerResult<TransformResult> {
+    let analyzed = analyze_component_module_with_metadata(
+        source,
+        filename,
+        package,
+        AnalysisMode::Codegen { sourcemap },
+    )?;
+    let module = &analyzed.module;
+    let metadata = Some(&analyzed.metadata);
     let code = match dom_backend {
-        DomBackend::Imperative => imperative_code,
+        DomBackend::Imperative => {
+            let mut imperative_generator = CodeGenerator::new(module, metadata);
+            imperative_generator.generate(&module.template)?
+        }
         DomBackend::Template => {
-            template_backend_eligibility(&module)?;
-            let mut template_generator = CodeGenerator::with_template_backend(&module);
+            template_backend_eligibility(module, metadata)?;
+            let mut template_generator = CodeGenerator::with_template_backend(module, metadata);
             template_generator.generate(&module.template)?
         }
-        DomBackend::Auto => match template_backend_eligibility(&module) {
-            Ok(()) => {
-                let mut template_generator = CodeGenerator::with_template_backend(&module);
-                let template_code = template_generator.generate(&module.template)?;
-                if template_code.len() * 100 <= imperative_code.len() * 95 {
-                    template_code
-                } else {
-                    imperative_code
+        DomBackend::Auto => {
+            let mut imperative_generator = CodeGenerator::new(module, metadata);
+            let imperative_code = imperative_generator.generate(&module.template)?;
+            match template_backend_eligibility(module, metadata) {
+                Ok(()) => {
+                    let mut template_generator = CodeGenerator::with_template_backend_and_cache(
+                        module,
+                        metadata,
+                        imperative_generator.dependency_cache,
+                    );
+                    let template_code = template_generator.generate(&module.template)?;
+                    if template_code.len() * 100 <= imperative_code.len() * 95 {
+                        template_code
+                    } else {
+                        imperative_code
+                    }
                 }
+                Err(_) => imperative_code,
             }
-            Err(_) => imperative_code,
-        },
+        }
     };
-    let map = Some(source_map_for_transform(source, filename, &code));
+    if let Some(error) = analyzed.metadata.type_erasure.unsupported_error() {
+        return Err(error);
+    }
+    let map = sourcemap.then(|| {
+        source_map_for_transform_with_spans(
+            source,
+            filename,
+            &code,
+            &analyzed.metadata.jsx_expression_spans,
+            &analyzed.metadata.type_erasure,
+        )
+    });
     let has_changed = code != source;
     Ok(TransformResult {
         code,
@@ -188,27 +240,299 @@ pub fn render_declarative_shadow_dom_module_with_inline_styles(
     props_json: Option<&str>,
     inline_styles_json: Option<&str>,
 ) -> CompilerResult<DeclarativeShadowDomRenderResult> {
-    let module = analyze_component_module(source, filename, package)?;
+    let analyzed =
+        analyze_component_module_with_metadata(source, filename, package, AnalysisMode::Prerender)?;
     let props = parse_prerender_props(props_json)?;
     let inline_styles = parse_inline_styles(inline_styles_json)?;
-    let mut renderer = DeclarativeShadowDomRenderer::new(&module, props, inline_styles)?;
-    renderer.hydrated_fields = hydrated_fields(&module);
-    renderer.render(&module.template)
+    let mut renderer = DeclarativeShadowDomRenderer::new(
+        &analyzed.module,
+        Some(&analyzed.metadata),
+        props,
+        inline_styles,
+    )?;
+    renderer.hydrated_fields = hydrated_fields(&analyzed.module);
+    renderer.render(&analyzed.module.template)
 }
 
 /// The node and text fields a client build of `module` resolves during
 /// hydration, with either DOM backend: the prerender marks only these.
-/// `None` (the client output cannot be generated) marks every node.
+/// Computed in a direct `O(nodes)` walk over `module.template` instead of
+/// running full client JS code generation.
 fn hydrated_fields(module: &ComponentModule) -> Option<BTreeSet<String>> {
-    let mut imperative = CodeGenerator::new(module);
-    imperative.generate(&module.template).ok()?;
-    let mut fields: BTreeSet<String> = imperative.hydrated_fields().cloned().collect();
-    if template_backend_eligibility(module).is_ok() {
-        let mut template = CodeGenerator::with_template_backend(module);
-        template.generate(&module.template).ok()?;
-        fields.extend(template.hydrated_fields().cloned());
+    let mut collector = HydratedFieldsCollector::new(module);
+    collector.visit_element(&module.template).ok()?;
+    Some(collector.fields)
+}
+
+struct HydratedFieldsCollector<'a> {
+    module: &'a ComponentModule,
+    next_node_index: usize,
+    next_text_index: usize,
+    svg_children: bool,
+    ancestors: Vec<HydratedAncestor>,
+    fields: BTreeSet<String>,
+}
+
+struct HydratedAncestor {
+    tag_name: String,
+    field: String,
+    static_role: Option<String>,
+    has_aria_rowcount: bool,
+}
+
+impl<'a> HydratedFieldsCollector<'a> {
+    fn new(module: &'a ComponentModule) -> Self {
+        Self {
+            module,
+            next_node_index: 0,
+            next_text_index: 0,
+            svg_children: false,
+            ancestors: Vec::new(),
+            fields: BTreeSet::new(),
+        }
     }
-    Some(fields)
+
+    fn mark_virtual_table_ancestor(&mut self, config: &TemplateListVirtual) {
+        let Some(parent) = self.ancestors.last() else {
+            return;
+        };
+        let parent_role = parent.static_role.as_deref();
+        let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
+            || matches!(
+                parent_role,
+                Some("grid" | "table" | "treegrid" | "rowgroup")
+            );
+        if !is_table_body_or_grid {
+            let _ = config;
+            return;
+        }
+        if let Some(table_ancestor) = self.ancestors.iter().rev().find(|ancestor| {
+            is_table_or_grid_container(&ancestor.tag_name, ancestor.static_role.as_deref())
+        }) && !table_ancestor.has_aria_rowcount
+        {
+            self.fields.insert(table_ancestor.field.clone());
+        }
+    }
+
+    fn visit_element(&mut self, element: &TemplateElement) -> CompilerResult<()> {
+        if element.tag_name == "Show" {
+            let _ = required_expression_attribute(element, "when")?;
+            let index = self.next_node_index;
+            self.next_node_index += 1;
+            self.fields.insert(format!("node{index}Content"));
+            self.fields.insert(format!("node{index}Fallback"));
+            for child in &element.children {
+                self.visit_child(child, element.span)?;
+            }
+            if let Some(fallback) = optional_attribute(element, "fallback") {
+                self.visit_show_fallback(fallback, element.span)?;
+            }
+            return Ok(());
+        }
+        if element.tag_name == "Switch" {
+            let matches = parse_switch_matches(element)?;
+            let index = self.next_node_index;
+            self.next_node_index += 1;
+            for (match_index, switch_match) in matches.iter().enumerate() {
+                self.fields.insert(format!("node{index}Match{match_index}"));
+                for child in &switch_match.children {
+                    self.visit_child(child, element.span)?;
+                }
+            }
+            return Ok(());
+        }
+        if element.tag_name == "Match" {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH,
+                "<Match> can only be used as a direct child of <Switch>.",
+                DIAGNOSTIC_HINT_SWITCH,
+                element.span,
+            ));
+        }
+        if element.tag_name == "For" {
+            let renderer = parse_for_renderer(element)?;
+            return self.visit_list(renderer, None);
+        }
+        if element.tag_name == "Index" {
+            let renderer = parse_index_renderer(element)?;
+            return self.visit_list(renderer, None);
+        }
+
+        let index = self.next_node_index;
+        self.next_node_index += 1;
+        let field = format!("node{index}");
+        let tag_name = component_element_tag_name(self.module, element)?;
+        if element
+            .attributes
+            .iter()
+            .any(template_attribute_requires_hole)
+        {
+            self.fields.insert(field.clone());
+        }
+
+        let lower_tag = tag_name.to_ascii_lowercase();
+        let static_role = static_string_attribute(element, "role");
+        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
+        self.ancestors.push(HydratedAncestor {
+            tag_name: lower_tag,
+            field: field.clone(),
+            static_role,
+            has_aria_rowcount,
+        });
+
+        let parent_svg = self.svg_children;
+        let is_svg_element = parent_svg || is_svg_root(&tag_name);
+        self.svg_children =
+            is_svg_root(&tag_name) || (parent_svg && !is_svg_html_integration_point(&tag_name));
+
+        let result = if let Some(list) = sole_list_child(element) {
+            self.visit_sole_list(list, &field)
+        } else if text_only_element_kind(&tag_name, is_svg_element).is_some()
+            && children_are_text_only(&element.children)
+        {
+            self.visit_text_only_children(&field, &element.children);
+            Ok(())
+        } else {
+            for child in &element.children {
+                self.visit_child(child, element.span)?;
+            }
+            Ok(())
+        };
+
+        self.svg_children = parent_svg;
+        self.ancestors.pop();
+        result
+    }
+
+    fn visit_sole_list(&mut self, child: &TemplateChild, parent_field: &str) -> CompilerResult<()> {
+        match child {
+            TemplateChild::List(renderer) => self.visit_list(renderer, Some(parent_field)),
+            TemplateChild::Element(element) if element.tag_name == "For" => {
+                let renderer = parse_for_renderer(element)?;
+                self.visit_list(renderer, Some(parent_field))
+            }
+            TemplateChild::Element(element) => {
+                let renderer = parse_index_renderer(element)?;
+                self.visit_list(renderer, Some(parent_field))
+            }
+            TemplateChild::Expression(_) | TemplateChild::Text(_) => Ok(()),
+        }
+    }
+
+    fn visit_list(
+        &mut self,
+        renderer: &TemplateList,
+        parent_alias: Option<&str>,
+    ) -> CompilerResult<()> {
+        let index = self.next_node_index;
+        self.next_node_index += 1;
+        let field = format!("node{index}");
+        self.fields.insert(field);
+        if let Some(parent_field) = parent_alias {
+            self.fields.insert(parent_field.to_owned());
+        }
+        if let Some(config) = renderer.r#virtual.as_deref() {
+            self.mark_virtual_table_ancestor(config);
+        }
+        Ok(())
+    }
+
+    fn visit_text_only_children(&mut self, parent_field: &str, children: &[TemplateChild]) {
+        let mut significant = false;
+        let mut has_dynamic = false;
+        for child in children {
+            match child {
+                TemplateChild::Text(text) => {
+                    if jsx_text_literal(text).is_some() {
+                        significant = true;
+                    }
+                }
+                TemplateChild::Expression(expression) => {
+                    if !expression.trim().is_empty() {
+                        significant = true;
+                        has_dynamic = true;
+                    }
+                }
+                TemplateChild::Element(_) | TemplateChild::List(_) => {}
+            }
+        }
+        if significant {
+            let index = self.next_text_index;
+            self.next_text_index += 1;
+            if has_dynamic {
+                self.fields.insert(format!("text{index}"));
+                self.fields.insert(parent_field.to_owned());
+            }
+        }
+    }
+
+    fn visit_show_fallback(
+        &mut self,
+        attribute: &TemplateAttribute,
+        span: Option<DiagnosticSpan>,
+    ) -> CompilerResult<()> {
+        let TemplateAttribute::Named { value, .. } = attribute else {
+            return Err(unsupported_at(
+                "Show fallback does not support JSX spread attributes.",
+                span,
+            ));
+        };
+        match value {
+            AttributeValue::Expression(expression) => {
+                if !expression.trim().is_empty() {
+                    let index = self.next_text_index;
+                    self.next_text_index += 1;
+                    self.fields.insert(format!("text{index}"));
+                }
+            }
+            AttributeValue::Element(fallback) => self.visit_element(fallback)?,
+            AttributeValue::Static(value) => {
+                if jsx_text_literal(value).is_some() {
+                    self.next_text_index += 1;
+                }
+            }
+            AttributeValue::Boolean => {
+                return Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
+                    "Show fallback must have a value.",
+                    DIAGNOSTIC_HINT_SHOW,
+                    span,
+                ));
+            }
+            AttributeValue::EventHandler(_) => {
+                return Err(unsupported_at(
+                    "Show fallback cannot be an event handler.",
+                    span,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_child(
+        &mut self,
+        child: &TemplateChild,
+        _parent_span: Option<DiagnosticSpan>,
+    ) -> CompilerResult<()> {
+        match child {
+            TemplateChild::Element(element) => self.visit_element(element),
+            TemplateChild::List(renderer) => self.visit_list(renderer, None),
+            TemplateChild::Expression(expression) => {
+                if !expression.trim().is_empty() {
+                    let index = self.next_text_index;
+                    self.next_text_index += 1;
+                    self.fields.insert(format!("text{index}"));
+                }
+                Ok(())
+            }
+            TemplateChild::Text(text) => {
+                if jsx_text_literal(text).is_some() {
+                    self.next_text_index += 1;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +582,7 @@ struct TemplatePlan {
 
 struct CodeGenerator<'a> {
     module: &'a ComponentModule,
+    metadata: Option<&'a AstMetadata>,
     template_backend: bool,
     svg_children: bool,
     /// How children of the current element are parsed inside `<math>`.
@@ -334,19 +659,27 @@ struct CodeGenerator<'a> {
     element_ancestors: Vec<ElementAncestor>,
     virtual_thead_row_index: Option<u32>,
     dependency_cache: DependencyCache,
-    /// Set while emitting the probe pass that finds the node and text fields
-    /// read after mount: field assignments in `#mount` and hydration lookups
-    /// are left out, so every remaining `.#field` is a real read.
-    hydration_probe: bool,
+    /// Node and text fields read after `#mount()`, recorded directly during
+    /// code generation so `generate()` emits the module only once.
+    read_fields: BTreeSet<String>,
     /// Node and text fields nothing reads after mount. They get no private
     /// field, no hydration lookup and no prerender marker (#452).
     elided_fields: BTreeSet<String>,
 }
 
 impl<'a> CodeGenerator<'a> {
-    fn new(module: &'a ComponentModule) -> Self {
+    fn new(module: &'a ComponentModule, metadata: Option<&'a AstMetadata>) -> Self {
+        Self::with_dependency_cache(module, metadata, DependencyCache::default())
+    }
+
+    fn with_dependency_cache(
+        module: &'a ComponentModule,
+        metadata: Option<&'a AstMetadata>,
+        dependency_cache: DependencyCache,
+    ) -> Self {
         Self {
             module,
+            metadata,
             template_backend: false,
             svg_children: false,
             math_children: MathChildren::Outside,
@@ -397,16 +730,33 @@ impl<'a> CodeGenerator<'a> {
             virtual_lists: Vec::new(),
             element_ancestors: Vec::new(),
             virtual_thead_row_index: None,
-            dependency_cache: DependencyCache::default(),
-            hydration_probe: false,
+            dependency_cache,
+            read_fields: BTreeSet::new(),
             elided_fields: BTreeSet::new(),
         }
     }
 
-    fn with_template_backend(module: &'a ComponentModule) -> Self {
-        let mut generator = Self::new(module);
+    fn with_template_backend(
+        module: &'a ComponentModule,
+        metadata: Option<&'a AstMetadata>,
+    ) -> Self {
+        let mut generator = Self::new(module, metadata);
         generator.template_backend = true;
         generator
+    }
+
+    fn with_template_backend_and_cache(
+        module: &'a ComponentModule,
+        metadata: Option<&'a AstMetadata>,
+        dependency_cache: DependencyCache,
+    ) -> Self {
+        let mut generator = Self::with_dependency_cache(module, metadata, dependency_cache);
+        generator.template_backend = true;
+        generator
+    }
+
+    fn mark_field_read(&mut self, field: &str) {
+        self.read_fields.insert(field.to_owned());
     }
 
     fn generate(&mut self, root: &TemplateElement) -> CompilerResult<String> {
@@ -432,18 +782,13 @@ impl<'a> CodeGenerator<'a> {
         }
         self.push_inspect_steps();
 
-        // Emit once without the field writes of `#mount` and the hydration
-        // lookups, then drop every node and text field that code never reads.
-        self.hydration_probe = true;
-        let probe = self.emit_module();
-        self.hydration_probe = false;
-        self.elided_fields = self.unread_node_fields(&probe?);
+        self.elided_fields = self.unread_node_fields();
         self.emit_module()
     }
 
     /// Node and text fields only `#mount` and `#hydrate` would write.
-    fn unread_node_fields(&self, probe: &str) -> BTreeSet<String> {
-        let mut read = referenced_private_fields(probe);
+    fn unread_node_fields(&self) -> BTreeSet<String> {
+        let mut read = self.read_fields.clone();
         // Hydration reads a list's container field for the list field, and a
         // text-only element's field for its text child.
         let mut changed = true;
@@ -892,7 +1237,7 @@ impl<'a> CodeGenerator<'a> {
                 if trimmed.is_empty() {
                     return Ok(false);
                 }
-                validate_child_expression(trimmed, parent_span)?;
+                validate_child_expression_with_metadata(trimmed, parent_span, self.metadata)?;
                 let text = self.child_text(trimmed);
                 self.serialize_template_dynamic_text(
                     path,
@@ -930,6 +1275,7 @@ impl<'a> CodeGenerator<'a> {
             path,
             is_text: true,
         });
+        self.mark_field_read(&field);
         self.push_update_line(format!("this.#{field}.data = {expression};"), dependencies);
     }
 
@@ -1004,7 +1350,12 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn dependencies_for_expression(&self, expression: &str) -> ReactiveDependencies {
-        expression_dependencies(expression, self.module, &self.dependency_cache)
+        expression_dependencies(
+            expression,
+            self.module,
+            &self.dependency_cache,
+            self.metadata,
+        )
     }
 
     fn binding_names(&self) -> Vec<String> {
@@ -1070,6 +1421,7 @@ impl<'a> CodeGenerator<'a> {
             expression,
             self.module,
             &self.dependency_cache,
+            self.metadata,
         )
     }
 
@@ -1147,7 +1499,7 @@ impl<'a> CodeGenerator<'a> {
             && self.module.form_controls.is_empty()
             && !self.uses_row_refs
             && self.virtual_lists.is_empty()
-            && !template_handlers_may_use_signal(&self.module.template)
+            && !template_handlers_may_use_signal(&self.module.template, self.metadata)
     }
 
     fn uses_keyed_selectors(&self) -> bool {
@@ -1970,8 +2322,13 @@ impl<'a> CodeGenerator<'a> {
         };
         writeln!(code, "  #syncFormValue(dirtySources) {{").map_err(format_error)?;
         self.emit_binding_declarations(code)?;
-        let value_deps =
-            dependencies_argument(&self.dependencies_for_expression(&format!("[{arguments}]")));
+        let mut value_dependencies =
+            self.dependencies_for_expression(&form_control.value_expression);
+        if let Some(state) = &form_control.state_expression {
+            value_dependencies =
+                merge_dependencies(value_dependencies, &self.dependencies_for_expression(state));
+        }
+        let value_deps = dependencies_argument(&value_dependencies);
         writeln!(
             code,
             "    if (__naosShouldUpdate({value_deps}, dirtySources)) {{"
@@ -2081,7 +2438,7 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  #mount() {{").map_err(format_error)?;
         for line in &self.mount_lines {
             if let Some(field) = Self::mount_field_write(line)
-                && (self.hydration_probe || self.is_elided(field))
+                && self.is_elided(field)
             {
                 continue;
             }
@@ -2109,9 +2466,7 @@ impl<'a> CodeGenerator<'a> {
     fn emit_hydration(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #hydrate() {{").map_err(format_error)?;
         writeln!(code, "    try {{").map_err(format_error)?;
-        if !self.hydration_probe {
-            self.emit_hydration_lookups(code)?;
-        }
+        self.emit_hydration_lookups(code)?;
         if !self.ref_lines.is_empty() {
             writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
         }
@@ -2212,33 +2567,29 @@ impl<'a> CodeGenerator<'a> {
 
     /// Whether `#hydrate()` resolves any field: it then builds the marker map.
     fn uses_hydration_markers(&self) -> bool {
-        !self.hydration_probe && self.hydrated_fields().next().is_some()
+        self.hydrated_fields().next().is_some()
     }
 
     fn uses_hydration_element(&self) -> bool {
-        !self.hydration_probe
-            && self.node_fields.iter().any(|field| {
-                !self.is_elided(field) && !self.node_aliases.iter().any(|(alias, _)| alias == field)
-            })
+        self.node_fields.iter().any(|field| {
+            !self.is_elided(field) && !self.node_aliases.iter().any(|(alias, _)| alias == field)
+        })
     }
 
     fn uses_hydration_text(&self) -> bool {
-        !self.hydration_probe
-            && self.text_fields.iter().any(|field| {
-                !self.is_elided(field)
-                    && !self
-                        .parent_text_fields
-                        .iter()
-                        .any(|(text_field, _)| text_field == field)
-            })
+        self.text_fields.iter().any(|field| {
+            !self.is_elided(field)
+                && !self
+                    .parent_text_fields
+                    .iter()
+                    .any(|(text_field, _)| text_field == field)
+        })
     }
 
     fn uses_hydration_child_text(&self) -> bool {
-        !self.hydration_probe
-            && self
-                .parent_text_fields
-                .iter()
-                .any(|(text_field, _)| !self.is_elided(text_field))
+        self.parent_text_fields
+            .iter()
+            .any(|(text_field, _)| !self.is_elided(text_field))
     }
 
     fn emit_form_enhancements(&self, code: &mut String) -> CompilerResult<()> {
@@ -2425,7 +2776,15 @@ impl<'a> CodeGenerator<'a> {
             .module
             .effects
             .iter()
-            .map(|effect| self.dependencies_for_expression(callback_body_source(&effect.callback)))
+            .map(|effect| {
+                effect_dependencies(
+                    &effect.callback,
+                    self.module,
+                    &self.dependency_cache,
+                    self.metadata,
+                    callback_body_source,
+                )
+            })
             .collect::<Vec<_>>();
         // Dirty checks are evaluated once per flush into locals; an effect
         // whose sources are clean costs one branch and allocates nothing.
@@ -3102,6 +3461,8 @@ impl<'a> CodeGenerator<'a> {
         self.node_fields.push(field.clone());
         self.node_fields.push(content_field.clone());
         self.node_fields.push(fallback_field.clone());
+        self.mark_field_read(&content_field);
+        self.mark_field_read(&fallback_field);
         self.control_state_fields
             .push((active_field.clone(), "false"));
         self.mount_lines
@@ -3249,6 +3610,7 @@ impl<'a> CodeGenerator<'a> {
             let branch_variable = format!("{variable}Match{match_index}");
             let branch_field = format!("{field}Match{match_index}");
             self.node_fields.push(branch_field.clone());
+            self.mark_field_read(&branch_field);
             self.mount_lines
                 .extend(container.create_lines(&branch_variable, None));
             self.mount_lines
@@ -3392,6 +3754,7 @@ impl<'a> CodeGenerator<'a> {
         }
 
         self.node_fields.push(field.clone());
+        self.mark_field_read(&field);
         self.list_record_fields.push(records_field.clone());
         self.list_order_fields.push(order_field.clone());
         match target {
@@ -3498,7 +3861,8 @@ impl<'a> CodeGenerator<'a> {
         for listener in &row_template.listeners {
             // A handler that cannot read the invocation signal gets a
             // one-parameter wrapper, so `listen()` installs a plain listener.
-            let takes_signal = handler_takes_signal(&listener.handler_expression);
+            let takes_signal =
+                handler_takes_signal_with_metadata(&listener.handler_expression, self.metadata);
             method.push(format!(
                 "  {record_variable}.{} = __naosListen(this[__naosKernel], {}, \"{}\", {} => {{",
                 listener.dispose_property,
@@ -3516,9 +3880,10 @@ impl<'a> CodeGenerator<'a> {
             // multi-line template literals inside the handler.
             method.push(format!(
                 "    {}",
-                handler_body(
+                handler_body_with_metadata(
                     &listener.handler_expression,
                     takes_signal.then_some("__naosEventSignal"),
+                    self.metadata,
                 )
             ));
             method.push(format!(
@@ -3620,6 +3985,7 @@ impl<'a> CodeGenerator<'a> {
                 ..
             } = aria_mode
             {
+                self.mark_field_read(target_field);
                 virtual_update_lines.push(format!(
                     "  this.#{target_field}.setAttribute(\"aria-rowcount\", String({header_rows} + {items_variable}.length));"
                 ));
@@ -3703,7 +4069,12 @@ impl<'a> CodeGenerator<'a> {
             let key_is_row_local = match &renderer.kind {
                 TemplateListKind::ItemKeyed {
                     key: TemplateListKey::Expression(key),
-                } => is_row_local_key(key, &renderer.item_name, &renderer.index_name),
+                } => is_row_local_key_with_metadata(
+                    key,
+                    &renderer.item_name,
+                    &renderer.index_name,
+                    self.metadata,
+                ),
                 _ => true,
             };
             let rescan_condition = if key_is_row_local {
@@ -4811,7 +5182,7 @@ impl<'a> CodeGenerator<'a> {
         if trimmed.is_empty() {
             return Ok(());
         }
-        validate_child_expression(trimmed, span)?;
+        validate_child_expression_with_metadata(trimmed, span, self.metadata)?;
         let text_node = list_row_text_node(build, node, parent, "");
         let target = build.nodes[text_node].variable.clone();
         list_row_target(build, text_node);
@@ -5277,6 +5648,7 @@ impl<'a> CodeGenerator<'a> {
                     ));
                 }
                 self.uses_spread_attributes = true;
+                self.mark_field_read(field_name);
                 let spread_field = format!("{field_name}Spread{}", self.spread_fields.len());
                 self.spread_fields.push(spread_field.clone());
                 self.push_update_line(
@@ -5292,6 +5664,7 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         if name == "ref" {
+            self.mark_field_read(field_name);
             self.emit_ref_binding(field_reference, value, span)?;
             return Ok(());
         }
@@ -5305,10 +5678,15 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             };
-            let takes_signal = handler_takes_signal(&event_handler.handler_expression);
-            let body = handler_body(
+            self.mark_field_read(field_name);
+            let takes_signal = handler_takes_signal_with_metadata(
+                &event_handler.handler_expression,
+                self.metadata,
+            );
+            let body = handler_body_with_metadata(
                 &event_handler.handler_expression,
                 takes_signal.then_some("__naosEventSignal"),
+                self.metadata,
             );
             if takes_signal {
                 self.uses_static_listen = true;
@@ -5347,6 +5725,7 @@ impl<'a> CodeGenerator<'a> {
             let AttributeValue::Expression(expression) = value else {
                 return Err(unsupported_at("Unreachable form action shape.", span));
             };
+            self.mark_field_read(field_name);
             // A braced form action dispatches at runtime: string values keep
             // native browser submission, Naos form actions (brand-checked via
             // Symbol.for so generated code needs no package import) enhance
@@ -5390,10 +5769,12 @@ impl<'a> CodeGenerator<'a> {
             let AttributeValue::Expression(expression) = value else {
                 return Err(unsupported_at("Unreachable style value shape.", span));
             };
+            self.mark_field_read(field_name);
             // An object literal with static keys applies each property
             // directly and writes only values that changed since the last pass.
             if !self.element_has_spread
-                && let Some(entries) = static_style_object_entries(expression)
+                && let Some(entries) =
+                    static_style_object_entries_with_metadata(expression, self.metadata)
             {
                 self.uses_style_props = true;
                 let mut values = Vec::new();
@@ -5449,6 +5830,7 @@ impl<'a> CodeGenerator<'a> {
                     namespace,
                 ));
                 if follows_spread {
+                    self.mark_field_read(field_name);
                     self.push_update_line(
                         set_attribute_statement(
                             field_reference,
@@ -5461,6 +5843,7 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
             AttributeValue::Expression(expression) => {
+                self.mark_field_read(field_name);
                 let dependencies = if follows_spread {
                     ReactiveDependencies::Unknown
                 } else {
@@ -5567,10 +5950,10 @@ impl<'a> CodeGenerator<'a> {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    validate_child_expression(trimmed, span)?;
+                    validate_child_expression_with_metadata(trimmed, span, self.metadata)?;
                     let text = self.child_text(trimmed);
                     parts.push(text);
-                    expressions.push(format!("({trimmed})"));
+                    expressions.push(trimmed);
                     is_static = false;
                 }
                 TemplateChild::Element(_) | TemplateChild::List(_) => {}
@@ -5605,8 +5988,12 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("this.#{field} = {variable};"));
         self.mount_lines
             .push(format!("{parent_variable}.append({variable});"));
-        let dependencies =
-            self.dependencies_for_expression(&format!("[{}]", expressions.join(", ")));
+        let dependencies = expressions
+            .into_iter()
+            .fold(ReactiveDependencies::Known(BTreeSet::new()), |acc, expr| {
+                merge_dependencies(acc, &self.dependencies_for_expression(expr))
+            });
+        self.mark_field_read(&field);
         self.push_update_line(
             dynamic_text_update(&field, &expression, &dependencies),
             dependencies,
@@ -5648,7 +6035,7 @@ impl<'a> CodeGenerator<'a> {
         if trimmed.is_empty() {
             return Ok(());
         }
-        validate_child_expression(trimmed, span)?;
+        validate_child_expression_with_metadata(trimmed, span, self.metadata)?;
         let index = self.next_text_index;
         self.next_text_index += 1;
         let variable = format!("text{index}");
@@ -5662,28 +6049,13 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("{parent_variable}.append({variable});"));
         let dependencies = self.dependencies_for_expression(trimmed);
         let text = self.child_text(trimmed);
+        self.mark_field_read(&field);
         self.push_update_line(
             dynamic_text_update(&field, &text, &dependencies),
             dependencies,
         );
         Ok(())
     }
-}
-
-/// Every private member name read through a receiver (`this.#node3`,
-/// `element.#text1`) in generated code.
-fn referenced_private_fields(code: &str) -> BTreeSet<String> {
-    let mut fields = BTreeSet::new();
-    let mut rest = code;
-    while let Some(position) = rest.find(".#") {
-        let after = &rest[position + 2..];
-        let end = after
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
-            .unwrap_or(after.len());
-        fields.insert(after[..end].to_owned());
-        rest = &after[end..];
-    }
-    fields
 }
 
 /// Local holding whether `source` is dirty in the current flush.
@@ -5967,6 +6339,38 @@ fn collect_keyed_selector_uses(
     }
 }
 
+fn is_row_local_key_with_metadata(
+    source: &str,
+    item_name: &str,
+    index_name: &str,
+    metadata: Option<&AstMetadata>,
+) -> bool {
+    if let Some(&local) = metadata.and_then(|meta| {
+        meta.row_local_keys.get(&(
+            source.to_owned(),
+            item_name.to_owned(),
+            index_name.to_owned(),
+        ))
+    }) {
+        return local;
+    }
+    is_row_local_key(source, item_name, index_name)
+}
+
+pub(crate) fn is_row_local_key_from_ast(
+    expression: &Expression<'_>,
+    item_name: &str,
+    index_name: &str,
+) -> bool {
+    let mut visitor = RowLocalKeyVisitor {
+        item_name,
+        index_name,
+        local: true,
+    };
+    visitor.visit_expression(expression);
+    visitor.local
+}
+
 /// Whether a list key expression reads only the row's item and index: property
 /// access, literals and operators over those two names. Calls (including methods on
 /// the item), `new`, tagged templates, `this`, `super`, `import.meta`, functions and
@@ -5980,13 +6384,7 @@ fn is_row_local_key(source: &str, item_name: &str, index_name: &str) -> bool {
     if !source[expression.span().end as usize..].trim().is_empty() {
         return false;
     }
-    let mut visitor = RowLocalKeyVisitor {
-        item_name,
-        index_name,
-        local: true,
-    };
-    visitor.visit_expression(&expression);
-    visitor.local
+    is_row_local_key_from_ast(&expression, item_name, index_name)
 }
 
 struct RowLocalKeyVisitor<'n> {
@@ -6073,6 +6471,7 @@ fn previous_non_whitespace(source: &str, index: usize) -> Option<char> {
 
 struct DeclarativeShadowDomRenderer<'a> {
     module: &'a ComponentModule,
+    metadata: Option<&'a AstMetadata>,
     context: StaticEvaluationContext,
     next_node_index: usize,
     next_text_index: usize,
@@ -6099,12 +6498,14 @@ struct DeclarativeShadowDomRenderer<'a> {
 impl<'a> DeclarativeShadowDomRenderer<'a> {
     fn new(
         module: &'a ComponentModule,
+        metadata: Option<&'a AstMetadata>,
         props: BTreeMap<String, StaticValue>,
         inline_styles: BTreeMap<String, StaticValue>,
     ) -> CompilerResult<Self> {
         Ok(Self {
             module,
-            context: StaticEvaluationContext::for_module(module, props, inline_styles)?,
+            metadata,
+            context: StaticEvaluationContext::for_module(module, metadata, props, inline_styles)?,
             next_node_index: 0,
             next_text_index: 0,
             svg_children: false,
@@ -6133,7 +6534,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 String::from("<template shadowrootmode=\"open\">")
             };
             for style in &self.module.options.styles {
-                if let Some(StaticValue::String(css)) = evaluate_expression(style, &self.context) {
+                if let Some(StaticValue::String(css)) =
+                    evaluate_expression_with_metadata(style, &self.context, self.metadata)
+                {
                     // <style> is a raw-text element: the parser does not
                     // decode entities in it, so the CSS is written as-is and
                     // only a closing `</style` is neutralized.
@@ -6186,8 +6589,12 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                     // The client evaluates the default in module scope, so
                     // only a self-contained constant counts; prop and state
                     // names must not shadow it.
-                    || evaluate_expression(&prop.default_value, &StaticEvaluationContext::default())
-                        .is_some_and(|default_value| !default_value.is_truthy());
+                    || evaluate_expression_with_metadata(
+                        &prop.default_value,
+                        &StaticEvaluationContext::default(),
+                        self.metadata,
+                    )
+                    .is_some_and(|default_value| !default_value.is_truthy());
                 if !defaults_to_false {
                     attributes.push(' ');
                     attributes.push_str(&prop.attribute_name);
@@ -6418,8 +6825,10 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                     if trimmed.is_empty() {
                         continue;
                     }
-                    validate_child_expression(trimmed, element.span)?;
-                    if let Some(result) = evaluate_expression(trimmed, &self.context) {
+                    validate_child_expression_with_metadata(trimmed, element.span, self.metadata)?;
+                    if let Some(result) =
+                        evaluate_expression_with_metadata(trimmed, &self.context, self.metadata)
+                    {
                         value.push_str(&result.to_child_text());
                     }
                     significant = true;
@@ -6510,7 +6919,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
                 .map_err(format_error)?;
             }
             AttributeValue::Expression(expression) => {
-                if let Some(value) = evaluate_expression(expression, &self.context) {
+                if let Some(value) =
+                    evaluate_expression_with_metadata(expression, &self.context, self.metadata)
+                {
                     // An array or object is a rich prop, which no attribute
                     // carries; the client's first update after hydration
                     // assigns it as a property (#230).
@@ -6557,9 +6968,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
     /// reads it in module scope, so a prop or state of the same name must not
     /// decide the prerendered action.
     fn render_form_action(&self, output: &mut String, element: &TemplateElement, expression: &str) {
-        if let Some(value @ StaticValue::String(_)) =
-            evaluate_expression(expression, &StaticEvaluationContext::default())
-        {
+        if let Some(value @ StaticValue::String(_)) = evaluate_expression_with_metadata(
+            expression,
+            &StaticEvaluationContext::default(),
+            self.metadata,
+        ) {
             push_native_element_attribute(output, "action", &value);
             return;
         }
@@ -6589,8 +7002,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         if trimmed.is_empty() {
             return Ok(String::new());
         }
-        validate_child_expression(trimmed, span)?;
-        let value = evaluate_expression(trimmed, &self.context)
+        validate_child_expression_with_metadata(trimmed, span, self.metadata)?;
+        let value = evaluate_expression_with_metadata(trimmed, &self.context, self.metadata)
             .map(|value| value.to_child_text())
             .unwrap_or_default();
         Ok(self.text_marker(&value))
@@ -6601,7 +7014,8 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         // Any static value decides, with the client's `Boolean(when)`. A
         // condition the prerender cannot evaluate shows neither branch until
         // hydration decides, instead of both at once (#372).
-        let is_visible = evaluate_expression(when, &self.context).map(|value| value.is_truthy());
+        let is_visible = evaluate_expression_with_metadata(when, &self.context, self.metadata)
+            .map(|value| value.is_truthy());
         let container_field = self.next_node_field();
         let content_field = format!("{container_field}Content");
         let fallback_field = format!("{container_field}Fallback");
@@ -6679,7 +7093,9 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             let is_visible = if decided {
                 false
             } else if let Some(when) = &switch_match.when {
-                match evaluate_expression(when, &self.context).map(|value| value.is_truthy()) {
+                match evaluate_expression_with_metadata(when, &self.context, self.metadata)
+                    .map(|value| value.is_truthy())
+                {
                     Some(true) => {
                         decided = true;
                         true
@@ -6766,14 +7182,16 @@ struct StaticEvaluationContext {
 impl StaticEvaluationContext {
     fn for_module(
         module: &ComponentModule,
+        metadata: Option<&AstMetadata>,
         props: BTreeMap<String, StaticValue>,
         inline_styles: BTreeMap<String, StaticValue>,
     ) -> CompilerResult<Self> {
         let mut context = Self::default();
         context.values.extend(inline_styles);
         for prop in &module.props {
-            let default_value = evaluate_expression(&prop.default_value, &context)
-                .unwrap_or_else(|| fallback_static_value_for_prop(prop));
+            let default_value =
+                evaluate_expression_with_metadata(&prop.default_value, &context, metadata)
+                    .unwrap_or_else(|| fallback_static_value_for_prop(prop));
             let value = props
                 .get(&prop.prop_name)
                 .or_else(|| props.get(&prop.attribute_name))
@@ -6786,7 +7204,9 @@ impl StaticEvaluationContext {
             context.values.insert(prop.local_name.clone(), value);
         }
         for state in &module.states {
-            if let Some(value) = evaluate_expression(&state.initial_value, &context) {
+            if let Some(value) =
+                evaluate_expression_with_metadata(&state.initial_value, &context, metadata)
+            {
                 context.values.insert(state.local_name.clone(), value);
             }
         }
@@ -8031,23 +8451,26 @@ fn sole_list_child(element: &TemplateElement) -> Option<&TemplateChild> {
 }
 
 /// Whether any JSX listener might use its invocation signal, which aborts on disconnect.
-fn template_handlers_may_use_signal(element: &TemplateElement) -> bool {
+fn template_handlers_may_use_signal(
+    element: &TemplateElement,
+    metadata: Option<&AstMetadata>,
+) -> bool {
     element.attributes.iter().any(|attribute| match attribute {
         TemplateAttribute::Named {
             value: AttributeValue::EventHandler(handler),
             ..
         } => {
             handler.options_expression.is_some()
-                || handler_takes_signal(&handler.handler_expression)
+                || handler_takes_signal_with_metadata(&handler.handler_expression, metadata)
         }
         TemplateAttribute::Named {
             value: AttributeValue::Element(fallback),
             ..
-        } => template_handlers_may_use_signal(fallback),
+        } => template_handlers_may_use_signal(fallback, metadata),
         TemplateAttribute::Named { .. } | TemplateAttribute::Spread { .. } => false,
     }) || element.children.iter().any(|child| match child {
-        TemplateChild::Element(child) => template_handlers_may_use_signal(child),
-        TemplateChild::List(list) => template_handlers_may_use_signal(&list.template),
+        TemplateChild::Element(child) => template_handlers_may_use_signal(child, metadata),
+        TemplateChild::List(list) => template_handlers_may_use_signal(&list.template, metadata),
         TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
     })
 }
@@ -8468,14 +8891,18 @@ fn dynamic_child_attribute_update(
 /// while 3+ elements shrink both generated JS and bundled output (#453).
 const IMPERATIVE_STATIC_TEMPLATE_MIN_ELEMENTS: usize = 3;
 
-fn template_backend_eligibility(module: &ComponentModule) -> CompilerResult<()> {
-    template_element_eligibility(module, &module.template, &[])
+fn template_backend_eligibility(
+    module: &ComponentModule,
+    metadata: Option<&AstMetadata>,
+) -> CompilerResult<()> {
+    template_element_eligibility(module, &module.template, &[], metadata)
 }
 
 fn template_element_eligibility(
     module: &ComponentModule,
     element: &TemplateElement,
     ancestors: &[String],
+    metadata: Option<&AstMetadata>,
 ) -> CompilerResult<()> {
     if element.tag_name == "For" || element.tag_name == "Index" {
         return validate_template_list_span_parent(ancestors, element.span);
@@ -8553,7 +8980,7 @@ fn template_element_eligibility(
     for child in &element.children {
         match child {
             TemplateChild::Element(child) => {
-                template_element_eligibility(module, child, &child_ancestors)?;
+                template_element_eligibility(module, child, &child_ancestors, metadata)?;
             }
             TemplateChild::List(_) => {
                 validate_template_list_span_parent(&child_ancestors, element.span)?;
@@ -8571,7 +8998,7 @@ fn template_element_eligibility(
                         element.span,
                     );
                 }
-                validate_child_expression(expression.trim(), element.span)?;
+                validate_child_expression_with_metadata(expression.trim(), element.span, metadata)?;
             }
             TemplateChild::Text(text) => {
                 if disallow_text_children && jsx_text_literal(text).is_some() {
@@ -9197,21 +9624,22 @@ fn template_attribute_is_key(attribute: &TemplateAttribute) -> bool {
     matches!(attribute, TemplateAttribute::Named { name, .. } if name == "key")
 }
 
-/// Splits `{ "--x": a, color: b }` into `(property, value source)` pairs when
-/// every key is static, unique and non-empty and there are no spreads,
-/// methods or accessors. Anything else keeps the generic runtime path.
-///
-/// Per-property writes skip unchanged values, so two standard properties
-/// that overlap (`border` and `borderColor`, `margin` and `marginInlineStart`,
-/// aliases) could resolve differently from re-applying the whole object in
-/// authored order. Custom properties never overlap, so at most one standard
-/// property may join them on this path.
-fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, expression, SourceType::tsx())
-        .parse_expression()
-        .ok()?;
-    let mut current = &parsed;
+fn static_style_object_entries_with_metadata(
+    expression: &str,
+    metadata: Option<&AstMetadata>,
+) -> Option<Vec<(String, String)>> {
+    if let Some(cached) = metadata.and_then(|meta| meta.style_entries.get(expression)) {
+        return cached.clone();
+    }
+    static_style_object_entries(expression)
+}
+
+pub(crate) fn static_style_object_entries_from_ast(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    expression: &Expression<'_>,
+) -> Option<Vec<(String, String)>> {
+    let mut current = expression;
     while let Expression::ParenthesizedExpression(inner) = current {
         current = &inner.expression;
     }
@@ -9235,14 +9663,36 @@ fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>
             return None;
         }
         let span = property.value.span();
-        let value = expression.get(span.start as usize..span.end as usize)?;
-        entries.push((key.to_owned(), value.to_owned()));
+        let start = span.start as usize;
+        let end = span.end as usize;
+        if end > source.len() || start > end {
+            return None;
+        }
+        let value = erasure.slice(source, start, end);
+        entries.push((key.to_owned(), value.into_owned()));
     }
     let standard_properties = entries
         .iter()
         .filter(|(property, _)| !property.starts_with("--"))
         .count();
     (!entries.is_empty() && standard_properties <= 1).then_some(entries)
+}
+
+/// Splits `{ "--x": a, color: b }` into `(property, value source)` pairs when
+/// every key is static, unique and non-empty and there are no spreads,
+/// methods or accessors. Anything else keeps the generic runtime path.
+///
+/// Per-property writes skip unchanged values, so two standard properties
+/// that overlap (`border` and `borderColor`, `margin` and `marginInlineStart`,
+/// aliases) could resolve differently from re-applying the whole object in
+/// authored order. Custom properties never overlap, so at most one standard
+/// property may join them on this path.
+fn static_style_object_entries(expression: &str) -> Option<Vec<(String, String)>> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, expression, SourceType::tsx())
+        .parse_expression()
+        .ok()?;
+    static_style_object_entries_from_ast(expression, &TypeErasurePlan::default(), &parsed)
 }
 
 /// The action a `<form action={...}>` holds until the client sets the real
@@ -9285,11 +9735,38 @@ fn has_spread_attribute(element: &TemplateElement) -> bool {
         .any(|attribute| matches!(attribute, TemplateAttribute::Spread { .. }))
 }
 
-pub(crate) fn validate_child_expression(
-    expression: &str,
+pub(crate) fn validate_child_expression_ast(
+    expression: &JSXExpression<'_>,
     span: Option<DiagnosticSpan>,
 ) -> CompilerResult<()> {
+    let Some(expr) = expression.as_expression() else {
+        return Ok(());
+    };
+    let mut shape = ChildExpressionJsxShape::default();
+    shape.visit_expression(expr);
+    validate_child_expression_shape(&shape, span)
+}
+
+fn validate_child_expression_with_metadata(
+    expression: &str,
+    span: Option<DiagnosticSpan>,
+    metadata: Option<&AstMetadata>,
+) -> CompilerResult<()> {
+    if metadata.is_some_and(|meta| meta.validated_child_expressions.contains(expression)) {
+        return Ok(());
+    }
+    validate_child_expression(expression, span)
+}
+
+fn validate_child_expression(expression: &str, span: Option<DiagnosticSpan>) -> CompilerResult<()> {
     let shape = child_expression_jsx_shape(expression);
+    validate_child_expression_shape(&shape, span)
+}
+
+fn validate_child_expression_shape(
+    shape: &ChildExpressionJsxShape,
+    span: Option<DiagnosticSpan>,
+) -> CompilerResult<()> {
     if !shape.contains_jsx {
         return Ok(());
     }
@@ -9448,23 +9925,54 @@ fn callback_body_source(callback: &str) -> &str {
         .unwrap_or(body)
 }
 
-fn handler_body(expression: &str, signal_argument: Option<&str>) -> String {
-    let trimmed = expression.trim();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HandlerMeta {
+    pub(crate) takes_signal: bool,
+    pub(crate) call_shape: HandlerCallShape,
+}
+
+pub(crate) fn handler_meta_from_ast(expression: &Expression<'_>) -> HandlerMeta {
+    HandlerMeta {
+        takes_signal: handler_takes_signal_from_ast(expression),
+        call_shape: handler_call_shape_from_ast(expression),
+    }
+}
+
+fn handler_body_with_metadata(
+    expression: &str,
+    signal_argument: Option<&str>,
+    metadata: Option<&AstMetadata>,
+) -> String {
     let arguments = signal_argument.map_or_else(
         || "__naosEvent".to_owned(),
         |signal| format!("__naosEvent, {signal}"),
     );
-    match handler_call_shape(trimmed) {
-        HandlerCallShape::Bare => format!("{trimmed}({arguments});"),
-        HandlerCallShape::WrappedCall => format!("({trimmed}({arguments}));"),
+    let shape = metadata
+        .and_then(|meta| {
+            meta.handler_meta
+                .get(expression)
+                .or_else(|| meta.handler_meta.get(expression.trim()))
+        })
+        .map_or_else(
+            || handler_call_shape(expression.trim()),
+            |meta| meta.call_shape,
+        );
+    let body_expr = if metadata.is_some() {
+        expression
+    } else {
+        expression.trim()
+    };
+    match shape {
+        HandlerCallShape::Bare => format!("{body_expr}({arguments});"),
+        HandlerCallShape::WrappedCall => format!("({body_expr}({arguments}));"),
         // Conditionals, logical operators, `async function`, `as` casts, and
         // every other expression must be evaluated before the call.
-        HandlerCallShape::WrappedCallee => format!("({trimmed})({arguments});"),
+        HandlerCallShape::WrappedCallee => format!("({body_expr})({arguments});"),
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HandlerCallShape {
+pub(crate) enum HandlerCallShape {
     /// `save(args);`
     Bare,
     /// `(function () {}.bind(null)(args));`
@@ -9473,24 +9981,8 @@ enum HandlerCallShape {
     WrappedCallee,
 }
 
-/// Decides how to call an authored handler expression.
-///
-/// Identifiers, member accesses, calls, optional chains, `!` assertions, and
-/// `<T>` instantiations take `(args)` appended as-is: the call binds to the
-/// whole expression and an optional chain keeps its short-circuit. When such
-/// a chain does not start with an identifier or `this` (for example
-/// `function () {}.bind(null)`), the whole call is parenthesized so the
-/// statement does not start with `function`, `class`, or `{`.
-fn handler_call_shape(expression: &str) -> HandlerCallShape {
-    let allocator = Allocator::default();
-    let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
-    else {
-        return HandlerCallShape::WrappedCallee;
-    };
-    if parsed.span().end as usize != expression.len() {
-        return HandlerCallShape::WrappedCallee;
-    }
-    let mut current = &parsed;
+fn handler_call_shape_from_ast(expression: &Expression<'_>) -> HandlerCallShape {
+    let mut current = expression;
     let mut appendable = false;
     loop {
         current = match current {
@@ -9517,23 +10009,39 @@ fn handler_call_shape(expression: &str) -> HandlerCallShape {
     }
 }
 
-/// Returns whether an authored event handler can observe the invocation-scoped
-/// abort signal that generated listeners pass as the second argument.
+/// Decides how to call an authored handler expression.
 ///
-/// Only inline arrow and function expressions with at most one parameter (and,
-/// for `function` bodies, no `arguments` or `eval` reference) are proven not to
-/// read it. Arrow functions have no own `arguments`, so the same check is not
-/// needed for them.
-/// Handler references such as `onClick={save}` keep the signal because their
-/// arity is unknown here.
-fn handler_takes_signal(expression: &str) -> bool {
+/// Identifiers, member accesses, calls, optional chains, `!` assertions, and
+/// `<T>` instantiations take `(args)` appended as-is: the call binds to the
+/// whole expression and an optional chain keeps its short-circuit. When such
+/// a chain does not start with an identifier or `this` (for example
+/// `function () {}.bind(null)`), the whole call is parenthesized so the
+/// statement does not start with `function`, `class`, or `{`.
+fn handler_call_shape(expression: &str) -> HandlerCallShape {
     let allocator = Allocator::default();
-    let Ok(expression) =
-        Parser::new(&allocator, expression.trim(), SourceType::tsx()).parse_expression()
+    let Ok(parsed) = Parser::new(&allocator, expression, SourceType::tsx()).parse_expression()
     else {
-        return true;
+        return HandlerCallShape::WrappedCallee;
     };
-    let mut expression = &expression;
+    if parsed.span().end as usize != expression.len() {
+        return HandlerCallShape::WrappedCallee;
+    }
+    handler_call_shape_from_ast(&parsed)
+}
+
+fn handler_takes_signal_with_metadata(expression: &str, metadata: Option<&AstMetadata>) -> bool {
+    if let Some(meta) = metadata.and_then(|meta| {
+        meta.handler_meta
+            .get(expression)
+            .or_else(|| meta.handler_meta.get(expression.trim()))
+    }) {
+        return meta.takes_signal;
+    }
+    handler_takes_signal(expression.trim())
+}
+
+fn handler_takes_signal_from_ast(expression: &Expression<'_>) -> bool {
+    let mut expression = expression;
     while let Expression::ParenthesizedExpression(parenthesized) = expression {
         expression = &parenthesized.expression;
     }
@@ -9551,6 +10059,25 @@ fn handler_takes_signal(expression: &str) -> bool {
         }
         _ => true,
     }
+}
+
+/// Returns whether an authored event handler can observe the invocation-scoped
+/// abort signal that generated listeners pass as the second argument.
+///
+/// Only inline arrow and function expressions with at most one parameter (and,
+/// for `function` bodies, no `arguments` or `eval` reference) are proven not to
+/// read it. Arrow functions have no own `arguments`, so the same check is not
+/// needed for them.
+/// Handler references such as `onClick={save}` keep the signal because their
+/// arity is unknown here.
+fn handler_takes_signal(expression: &str) -> bool {
+    let allocator = Allocator::default();
+    let Ok(expression) =
+        Parser::new(&allocator, expression.trim(), SourceType::tsx()).parse_expression()
+    else {
+        return true;
+    };
+    handler_takes_signal_from_ast(&expression)
 }
 
 #[derive(Default)]
@@ -9770,7 +10297,7 @@ mod dependency_tests {
         // The public v0.1 API rejects `shadow: false`; this exercises the
         // internal light-DOM branch so styles are never dropped silently.
         module.options.shadow = false;
-        let code = CodeGenerator::new(&module)
+        let code = CodeGenerator::new(&module, None)
             .generate(&module.template)
             .expect("light probe should generate");
 

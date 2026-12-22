@@ -129,5 +129,7 @@ export interface NativeDeclarativeShadowDomResult {
 export interface NativeBindings {
   getNativeInfo(): NativeInfo;
   transformComponent(request: NativeTransformRequest): NativeTransformResult;
+  transformComponentAsync(request: NativeTransformRequest): Promise<NativeTransformResult>;
   renderDeclarativeShadowDom(request: NativeDeclarativeShadowDomRequest): NativeDeclarativeShadowDomResult;
+  renderDeclarativeShadowDomAsync(request: NativeDeclarativeShadowDomRequest): Promise<NativeDeclarativeShadowDomResult>;
 }

@@ -1,19 +1,22 @@
 import { readFileSync } from "node:fs"
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
-import { basename, dirname, isAbsolute, resolve } from "node:path"
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 
 import {
+  createNaosPackageContextCache,
   getNativeInfo,
   isNaosCompilerError,
-  renderDeclarativeShadowDom,
+  renderDeclarativeShadowDomAsync,
   renderNaosElementDeclaration,
-  transformComponent,
+  transformComponentAsync,
   type DomBackend,
   type NaosDiagnostic,
+  type NaosPackageContextCache,
 } from "@naos-ui/compiler"
 
+import { extractInlineStyleImports } from "./inline-styles.js"
 import { relativizeSourceMap } from "./source-map.js"
 
 /** Working directory and output streams for {@link runCli}. */
@@ -27,8 +30,9 @@ type ParsedArgs = {
   domBackend?: DomBackend
   dts: boolean
   help: boolean
-  input?: string
+  inputs: string[]
   json: boolean
+  outDir?: string
   output?: string
   pretty: boolean
   props?: string
@@ -59,14 +63,16 @@ Examples:
 
 const compileHelpText = `Usage:
   naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--dts] [--stdout] [--json] [--pretty]
+  naos compile <input...> --out-dir <dir> [--dom-backend auto|imperative|template] [--dts] [--json] [--pretty]
 
-Compile one .wc.tsx module to JavaScript.
+Compile one or more .wc.tsx modules to JavaScript.
 
 Options:
   -o, --out, --output <file>  Write JavaScript to a file.
+  --out-dir <dir>             Write compiled files to a directory (batch mode).
   --dom-backend <backend>     DOM construction backend (default: imperative).
   --dts                       Also write the element's type declarations next to -o
-                              (counter.js -> counter.d.ts). Requires -o.
+                              (counter.js -> counter.d.ts). Requires -o or --out-dir.
   --stdout                    Print JavaScript to stdout. Cannot be combined with -o.
   --json                      Print a deterministic JSON summary. Requires -o.
   --pretty                    Pretty-print JSON output.
@@ -244,17 +250,37 @@ function readOwnPackageVersion(fromPath: string, packageName: string): string {
 }
 
 async function compileCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, "compile", { domBackend: true, dts: true, props: false })
+  const parsed = parseArgs(args, "compile", {
+    domBackend: true,
+    dts: true,
+    multipleInputs: true,
+    outDir: true,
+    props: false,
+  })
   if (parsed.help) {
     io.stdout.write(compileHelpText)
     return 0
   }
-  const input = requireInput(parsed, "compile")
-  const filename = resolve(cwd, input)
+  const inputs = requireInputs(parsed, "compile")
   validateOutputMode(parsed, "compile")
-  if (parsed.dts && !parsed.output) {
+  if (parsed.output && parsed.outDir) {
+    throw new CliUsageError("naos compile cannot combine -o/--output with --out-dir", "compile")
+  }
+  if (parsed.outDir && parsed.stdout) {
+    throw new CliUsageError("naos compile cannot combine --out-dir with --stdout", "compile")
+  }
+  if (inputs.length > 1 && !parsed.outDir) {
+    throw new CliUsageError("Multiple input files require --out-dir", "compile")
+  }
+  if (parsed.dts && !parsed.output && !parsed.outDir) {
     throw new CliUsageError("naos compile --dts requires -o or --output", "compile")
   }
+
+  if (parsed.outDir) {
+    return compileBatch(parsed, inputs, cwd, io)
+  }
+
+  const filename = resolve(cwd, inputs[0]!)
   const outputPath = parsed.output ? resolve(cwd, parsed.output) : undefined
   const dtsPath = outputPath && parsed.dts ? declarationPath(outputPath) : null
   if (outputPath) {
@@ -265,44 +291,12 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
     ])
   }
   const source = await readInputFile(filename)
-  const result = transformComponent({ domBackend: parsed.domBackend, filename, source })
+  const result = await transformComponentAsync({ domBackend: parsed.domBackend, filename, source })
 
   if (outputPath) {
-    const code = result.map
-      ? `${result.code}\n//# sourceMappingURL=${basename(outputPath)}.map\n`
-      : result.code
-    await mkdir(dirname(outputPath), { recursive: true })
-    await writeFile(outputPath, code)
-    let mapPath: string | null = null
-    if (result.map) {
-      mapPath = `${outputPath}.map`
-      const map = relativizeSourceMap(result.map, outputPath)
-      await writeFile(mapPath, `${JSON.stringify(map, null, 2)}\n`)
-    }
-    if (dtsPath) {
-      await writeFile(dtsPath, renderNaosElementDeclaration(result))
-    }
+    const summary = await writeCompiledOutputs(filename, outputPath, dtsPath, result)
     if (parsed.json) {
-      writeJson(
-        io,
-        {
-          className: result.className,
-          command: "compile",
-          ...(dtsPath ? { dts: dtsPath } : {}),
-          hasChanged: result.hasChanged,
-          input: filename,
-          map: mapPath,
-          output: outputPath,
-          package: {
-            name: result.package.name,
-            version: result.package.version,
-            tagPrefix: result.package.tagPrefix,
-          },
-          shadow: result.shadow,
-          tagName: result.tagName,
-        },
-        parsed.pretty,
-      )
+      writeJson(io, { command: "compile", ...summary }, parsed.pretty)
     }
     return 0
   }
@@ -314,8 +308,161 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
   return 0
 }
 
+type CompiledFileSummary = {
+  className: string
+  dts?: string
+  hasChanged: boolean
+  input: string
+  map: string | null
+  output: string
+  package: {
+    name: string
+    tagPrefix: string
+    version: string | null
+  }
+  shadow: boolean
+  tagName: string
+}
+
+async function compileBatch(
+  parsed: ParsedArgs,
+  inputs: readonly string[],
+  cwd: string,
+  io: CliIo,
+): Promise<number> {
+  const outDir = resolve(cwd, parsed.outDir!)
+  const resolvedInputs = inputs.map((input) => resolve(cwd, input))
+  const baseDir = commonAncestorDirectory(resolvedInputs.map((input) => dirname(input)))
+  const seenOutputs = new Map<string, string>()
+
+  const entries = resolvedInputs.map((input) => {
+    const rel = relative(baseDir, input)
+    const outputPath = resolve(outDir, toCompiledOutputPath(rel))
+    const existingInput = seenOutputs.get(outputPath)
+    if (existingInput) {
+      throw new Error(`Output path collision: ${outputPath} (from ${existingInput} and ${input})`)
+    }
+    seenOutputs.set(outputPath, input)
+    const dtsPath = parsed.dts ? declarationPath(outputPath) : null
+    return { dtsPath, input, outputPath }
+  })
+
+  for (const entry of entries) {
+    await assertOutputsDoNotOverwriteInput(entry.input, [
+      entry.outputPath,
+      `${entry.outputPath}.map`,
+      ...(entry.dtsPath ? [entry.dtsPath] : []),
+    ])
+  }
+
+  const packageContextCache: NaosPackageContextCache = createNaosPackageContextCache()
+  const summaries = await Promise.all(
+    entries.map(async (entry) => {
+      const source = await readInputFile(entry.input)
+      const packageContext = packageContextCache.resolve(entry.input)
+      const result = await transformComponentAsync({
+        domBackend: parsed.domBackend,
+        filename: entry.input,
+        packageContext,
+        source,
+      })
+      return writeCompiledOutputs(entry.input, entry.outputPath, entry.dtsPath, result)
+    }),
+  )
+
+  if (parsed.json) {
+    writeJson(
+      io,
+      {
+        command: "compile",
+        files: summaries,
+        outDir,
+      },
+      parsed.pretty,
+    )
+  }
+  return 0
+}
+
+async function writeCompiledOutputs(
+  filename: string,
+  outputPath: string,
+  dtsPath: string | null,
+  result: Awaited<ReturnType<typeof transformComponentAsync>>,
+): Promise<CompiledFileSummary> {
+  const code = result.map
+    ? `${result.code}\n//# sourceMappingURL=${basename(outputPath)}.map\n`
+    : result.code
+  await mkdir(dirname(outputPath), { recursive: true })
+  await writeFile(outputPath, code)
+  let mapPath: string | null = null
+  if (result.map) {
+    mapPath = `${outputPath}.map`
+    const map = relativizeSourceMap(result.map, outputPath)
+    await writeFile(mapPath, `${JSON.stringify(map, null, 2)}\n`)
+  }
+  if (dtsPath) {
+    await writeFile(dtsPath, renderNaosElementDeclaration(result))
+  }
+  return {
+    className: result.className,
+    ...(dtsPath ? { dts: dtsPath } : {}),
+    hasChanged: result.hasChanged,
+    input: filename,
+    map: mapPath,
+    output: outputPath,
+    package: {
+      name: result.package.name,
+      tagPrefix: result.package.tagPrefix,
+      version: result.package.version,
+    },
+    shadow: result.shadow,
+    tagName: result.tagName,
+  }
+}
+
+function commonAncestorDirectory(directories: readonly string[]): string {
+  const [first, ...rest] = directories
+  if (!first) {
+    return ""
+  }
+  let common = first
+  for (const directory of rest) {
+    while (
+      common !== directory &&
+      !directory.startsWith(`${common}${sep}`) &&
+      common !== dirname(common)
+    ) {
+      common = dirname(common)
+    }
+  }
+  return common
+}
+
+function toCompiledOutputPath(relativeInputPath: string): string {
+  if (/\.wc\.tsx?$/.test(relativeInputPath)) {
+    return relativeInputPath.replace(/\.wc\.tsx?$/, ".js")
+  }
+  if (relativeInputPath.endsWith(".mts")) {
+    return `${relativeInputPath.slice(0, -4)}.mjs`
+  }
+  if (relativeInputPath.endsWith(".cts")) {
+    return `${relativeInputPath.slice(0, -4)}.cjs`
+  }
+  if (/\.(?:tsx?|jsx)$/.test(relativeInputPath)) {
+    return relativeInputPath.replace(/\.(?:tsx?|jsx)$/, ".js")
+  }
+  return `${relativeInputPath}.js`
+}
+
 async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo): Promise<number> {
-  const parsed = parseArgs(args, "prerender", { domBackend: false, dts: false, props: true })
+  const parsed = parseArgs(args, "prerender", {
+    domBackend: false,
+    dts: false,
+    multipleInputs: false,
+    outDir: false,
+    props: true,
+  })
   if (parsed.help) {
     io.stdout.write(prerenderHelpText)
     return 0
@@ -330,7 +477,7 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
   const source = await readInputFile(filename)
   const props = parsed.props ? parseProps(parsed.props) : undefined
   const inlineStyles = await resolveInlineStyles(source, filename)
-  const result = renderDeclarativeShadowDom({
+  const result = await renderDeclarativeShadowDomAsync({
     filename,
     inlineStyles,
     props,
@@ -362,12 +509,18 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
 }
 
 function infoCommand(args: readonly string[], io: CliIo): number {
-  const parsed = parseArgs(args, "info", { domBackend: false, dts: false, props: false })
+  const parsed = parseArgs(args, "info", {
+    domBackend: false,
+    dts: false,
+    multipleInputs: false,
+    outDir: false,
+    props: false,
+  })
   if (parsed.help) {
     io.stdout.write(infoHelpText)
     return 0
   }
-  if (parsed.input || parsed.output || parsed.stdout) {
+  if (parsed.inputs.length > 0 || parsed.output || parsed.stdout) {
     throw new CliUsageError("naos info does not accept input, output, or --stdout", "info")
   }
   const native = getNativeInfo()
@@ -387,9 +540,22 @@ function infoCommand(args: readonly string[], io: CliIo): number {
 function parseArgs(
   args: readonly string[],
   command: CommandName,
-  options: { domBackend: boolean; dts: boolean; props: boolean },
+  options: {
+    domBackend: boolean
+    dts: boolean
+    multipleInputs: boolean
+    outDir: boolean
+    props: boolean
+  },
 ): ParsedArgs {
-  const parsed: ParsedArgs = { dts: false, help: false, json: false, pretty: false, stdout: false }
+  const parsed: ParsedArgs = {
+    dts: false,
+    help: false,
+    inputs: [],
+    json: false,
+    pretty: false,
+    stdout: false,
+  }
 
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]
@@ -399,6 +565,11 @@ function parseArgs(
     }
     if (arg === "-o" || arg === "--out" || arg === "--output") {
       parsed.output = readOptionValue(args, index, arg, command)
+      index += 1
+      continue
+    }
+    if (arg === "--out-dir" && options.outDir) {
+      parsed.outDir = readOptionValue(args, index, arg, command)
       index += 1
       continue
     }
@@ -431,10 +602,12 @@ function parseArgs(
     if (arg?.startsWith("-")) {
       throw new CliUsageError(`Unsupported option: ${arg}`, command)
     }
-    if (parsed.input) {
+    if (!options.multipleInputs && parsed.inputs.length > 0) {
       throw new CliUsageError(`Unexpected extra input: ${arg}`, command)
     }
-    parsed.input = arg
+    if (arg !== undefined) {
+      parsed.inputs.push(arg)
+    }
   }
 
   return parsed
@@ -461,7 +634,7 @@ function validateOutputMode(parsed: ParsedArgs, command: CommandName): void {
   if (parsed.stdout) {
     throw new CliUsageError(`naos ${command} --json cannot be combined with --stdout`, command)
   }
-  if (!parsed.output) {
+  if (!parsed.output && !parsed.outDir) {
     throw new CliUsageError(`naos ${command} --json requires -o or --output`, command)
   }
 }
@@ -522,10 +695,15 @@ function readOptionValue(
 }
 
 function requireInput(parsed: ParsedArgs, command: CommandName): string {
-  if (!parsed.input) {
+  const [input] = requireInputs(parsed, command)
+  return input!
+}
+
+function requireInputs(parsed: ParsedArgs, command: CommandName): readonly string[] {
+  if (parsed.inputs.length === 0) {
     throw new CliUsageError(`naos ${command} requires an input file`, command)
   }
-  return parsed.input
+  return parsed.inputs
 }
 
 function parseProps(source: string): Record<string, unknown> {
@@ -551,37 +729,39 @@ function parseDomBackend(value: string, command: CommandName): DomBackend {
 }
 
 /**
- * Reads the CSS behind the module's `?inline` style imports. The compiler
- * reports the imports from the parsed module, so commented-out or string
- * lookalikes are never picked up, and query forms such as `?v=1&inline` are.
- * Relative and absolute paths resolve directly; package specifiers use Node's
- * require resolution from the importing module (node_modules and package
- * `exports`, matching the `require`/`default` conditions).
+ * Reads the CSS behind the module's `?inline` style imports. Static imports
+ * are extracted directly from the module source (skipping comments, strings,
+ * and template/regex literals) so prerender avoids running a full component
+ * transform just to discover stylesheets, and all matched CSS files are read
+ * concurrently. Relative and absolute paths resolve directly; package
+ * specifiers use Node's require resolution from the importing module.
  */
 async function resolveInlineStyles(
   source: string,
   filename: string,
 ): Promise<Record<string, string> | undefined> {
-  const { styleImports } = transformComponent({ filename, source })
+  const styleImports = extractInlineStyleImports(source)
   if (styleImports.length === 0) {
     return undefined
   }
 
-  const inlineStyles: Record<string, string> = {}
-  for (const styleImport of styleImports) {
-    const cssPath = resolveStyleSpecifier(stripQuery(styleImport.source), filename)
-    try {
-      inlineStyles[styleImport.localName] = await readFile(cssPath, "utf8")
-    } catch (error) {
-      if (isNodeError(error) && error.code === "ENOENT") {
-        throw new Error(
-          `Inline CSS file not found: ${cssPath} (imported as "${styleImport.source}" from ${filename})`,
-        )
+  const entries = await Promise.all(
+    styleImports.map(async (styleImport) => {
+      const cssPath = resolveStyleSpecifier(stripQuery(styleImport.source), filename)
+      try {
+        const cssText = await readFile(cssPath, "utf8")
+        return [styleImport.localName, cssText] as const
+      } catch (error) {
+        if (isNodeError(error) && error.code === "ENOENT") {
+          throw new Error(
+            `Inline CSS file not found: ${cssPath} (imported as "${styleImport.source}" from ${filename})`,
+          )
+        }
+        throw error
       }
-      throw error
-    }
-  }
-  return inlineStyles
+    }),
+  )
+  return Object.fromEntries(entries)
 }
 
 function resolveStyleSpecifier(specifier: string, importer: string): string {

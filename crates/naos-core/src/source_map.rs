@@ -7,21 +7,42 @@
 //! generator emits each phase (mount, update, listeners) in template order.
 //! A generated line without a match maps to the component function.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
-use aho_corasick::AhoCorasick;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
+#[cfg(test)]
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{JSXExpression, JSXExpressionContainer};
+use oxc_ast::ast::{JSXExpression, JSXExpressionContainer, Program};
 use oxc_ast_visit::{Visit, walk};
+#[cfg(test)]
 use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType};
+use oxc_span::GetSpan;
+#[cfg(test)]
+use oxc_span::SourceType;
 
 use crate::model::SourceMap;
+use crate::strip_types::TypeErasurePlan;
 
-pub(crate) fn source_map_for_transform(source: &str, filename: &str, code: &str) -> SourceMap {
+/// Collects byte spans of all non-empty JSX expression containers from an
+/// already-parsed OXC [`Program`], avoiding a second full-file parse during
+/// source-map generation.
+pub(crate) fn collect_jsx_expression_spans(program: &Program<'_>) -> Vec<(usize, usize)> {
+    let mut collector = ExpressionSpans::default();
+    collector.visit_program(program);
+    collector.spans
+}
+
+pub(crate) fn source_map_for_transform_with_spans(
+    source: &str,
+    filename: &str,
+    code: &str,
+    expression_spans: &[(usize, usize)],
+    type_erasure: &TypeErasurePlan,
+) -> SourceMap {
     SourceMap {
         file: filename.to_owned(),
-        mappings: source_map_line_mappings(source, filename, code),
+        mappings: source_map_line_mappings_with_spans(source, code, expression_spans, type_erasure),
         names: Vec::new(),
         sources: vec![filename.to_owned()],
         sources_content: vec![source.to_owned()],
@@ -33,7 +54,7 @@ pub(crate) fn source_map_for_transform(source: &str, filename: &str, code: &str)
 struct SourceMapAnchor<'a> {
     column: usize,
     line: usize,
-    text: &'a str,
+    text: Cow<'a, str>,
 }
 
 /// A matched pattern in one generated line.
@@ -44,62 +65,92 @@ struct PatternMatch {
 }
 
 /// One anchor per authored line worth matching, in source order.
-fn line_anchors(source: &str) -> Vec<SourceMapAnchor<'_>> {
-    source
-        .lines()
-        .enumerate()
-        .filter_map(|(line, source_line)| {
-            let text = source_line.trim();
-            if text.len() < 4 || matches!(text, "return (" | "})" | "};") {
-                return None;
-            }
-            let byte_column = source_line.find(text)?;
-            Some(SourceMapAnchor {
-                column: utf16_column(source_line, byte_column),
+fn line_anchors<'a>(source: &'a str, type_erasure: &TypeErasurePlan) -> Vec<SourceMapAnchor<'a>> {
+    let mut anchors = Vec::new();
+    let mut line_start = 0usize;
+    for (line, source_line) in source.lines().enumerate() {
+        let line_end = line_start + source_line.len();
+        let erased = type_erasure.slice(source, line_start, line_end);
+        let text = erased.trim();
+        if text.len() >= 4 && !matches!(text, "return (" | "})" | "};") {
+            let leading = erased.len() - erased.trim_start().len();
+            let column = utf16_column(&erased, leading);
+            let anchor_text = match erased {
+                Cow::Borrowed(borrowed) => Cow::Borrowed(borrowed.trim()),
+                Cow::Owned(owned) => Cow::Owned(owned.trim().to_owned()),
+            };
+            anchors.push(SourceMapAnchor {
+                column,
                 line,
-                text,
-            })
-        })
-        .collect()
+                text: anchor_text,
+            });
+        }
+        line_start = line_end;
+        if source.as_bytes().get(line_start) == Some(&b'\r') {
+            line_start += 1;
+        }
+        if source.as_bytes().get(line_start) == Some(&b'\n') {
+            line_start += 1;
+        }
+    }
+    anchors
 }
 
 /// Anchors for JSX expressions that fit on one line and are only part of it,
 /// such as `onClick={() => count.set(count() + 1)}` or `{count()}`: the
 /// generator copies them into lines that do not contain the whole authored
 /// line (#370).
-fn expression_anchors<'a>(source: &'a str, filename: &str) -> Vec<SourceMapAnchor<'a>> {
-    let allocator = Allocator::default();
-    let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::tsx());
-    let parsed = Parser::new(&allocator, source, source_type).parse();
-    if !parsed.errors.is_empty() {
+fn expression_anchors_from_spans<'a>(
+    source: &'a str,
+    expression_spans: &[(usize, usize)],
+    type_erasure: &TypeErasurePlan,
+) -> Vec<SourceMapAnchor<'a>> {
+    if expression_spans.is_empty() {
         return Vec::new();
     }
-    let mut collector = ExpressionSpans::default();
-    collector.visit_program(&parsed.program);
-
     let line_starts = std::iter::once(0)
         .chain(source.match_indices('\n').map(|(index, _)| index + 1))
         .collect::<Vec<_>>();
-    collector
-        .spans
-        .into_iter()
+    expression_spans
+        .iter()
+        .copied()
         .filter_map(|(start, end)| {
-            let raw = source.get(start..end)?;
-            let text = raw.trim();
-            // Locate the trimmed text, not the span: a span can start with a
-            // line break.
-            let start = start + (raw.len() - raw.trim_start().len());
-            let line = line_starts.partition_point(|&line_start| line_start <= start) - 1;
-            let line_start = line_starts[line];
-            let line_text = source[line_start..].lines().next().unwrap_or_default();
-            if text.len() < 4 || text.contains('\n') || text == line_text.trim() {
+            if end > source.len() || start >= end {
                 return None;
             }
-            let byte_column = start - line_start;
+            let raw = type_erasure.slice(source, start, end);
+            let text = raw.trim();
+            if text.len() < 4 || text.contains('\n') {
+                return None;
+            }
+            let trim_offset = raw.len() - raw.trim_start().len();
+            let prefix = &raw[..trim_offset];
+            let start_line = line_starts.partition_point(|&line_start| line_start <= start) - 1;
+            let (line, column) = if let Some(last_nl) = prefix.rfind('\n') {
+                let extra_lines = prefix.bytes().filter(|&b| b == b'\n').count();
+                let after_nl = &prefix[last_nl + 1..];
+                (start_line + extra_lines, after_nl.encode_utf16().count())
+            } else {
+                let line_start = line_starts[start_line];
+                let line_text = source[line_start..].lines().next().unwrap_or_default();
+                let column =
+                    utf16_column(line_text, start - line_start) + utf16_column(&raw, trim_offset);
+                (start_line, column)
+            };
+            let line_start = *line_starts.get(line)?;
+            let line_raw = source[line_start..].lines().next().unwrap_or_default();
+            let line_erased = type_erasure.slice(source, line_start, line_start + line_raw.len());
+            if text == line_erased.trim() {
+                return None;
+            }
+            let anchor_text = match raw {
+                Cow::Borrowed(borrowed) => Cow::Borrowed(borrowed.trim()),
+                Cow::Owned(owned) => Cow::Owned(owned.trim().to_owned()),
+            };
             Some(SourceMapAnchor {
-                column: utf16_column(line_text, byte_column),
+                column,
                 line,
-                text,
+                text: anchor_text,
             })
         })
         .collect()
@@ -124,6 +175,22 @@ impl<'a> Visit<'a> for ExpressionSpans {
     }
 }
 
+fn source_map_line_mappings_with_spans(
+    source: &str,
+    code: &str,
+    expression_spans: &[(usize, usize)],
+    type_erasure: &TypeErasurePlan,
+) -> String {
+    line_mappings_with_spans(
+        source,
+        code,
+        expression_spans,
+        type_erasure,
+        |matcher: &AnchorMatcher<'_>, line: &str| matcher.best_match(line),
+    )
+}
+
+#[cfg(test)]
 fn source_map_line_mappings(source: &str, filename: &str, code: &str) -> String {
     line_mappings_with(
         source,
@@ -133,13 +200,32 @@ fn source_map_line_mappings(source: &str, filename: &str, code: &str) -> String 
     )
 }
 
+#[cfg(test)]
 fn line_mappings_with(
     source: &str,
     filename: &str,
     code: &str,
     find: impl Fn(&AnchorMatcher<'_>, &str) -> Option<PatternMatch>,
 ) -> String {
-    let mut anchors = line_anchors(source);
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::tsx());
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    let spans = if parsed.errors.is_empty() {
+        collect_jsx_expression_spans(&parsed.program)
+    } else {
+        Vec::new()
+    };
+    line_mappings_with_spans(source, code, &spans, &TypeErasurePlan::default(), find)
+}
+
+fn line_mappings_with_spans(
+    source: &str,
+    code: &str,
+    expression_spans: &[(usize, usize)],
+    type_erasure: &TypeErasurePlan,
+    find: impl Fn(&AnchorMatcher<'_>, &str) -> Option<PatternMatch>,
+) -> String {
+    let mut anchors = line_anchors(source, type_erasure);
     let fallback = anchors
         .iter()
         .position(|anchor| {
@@ -151,7 +237,11 @@ fn line_mappings_with(
             .collect::<Vec<_>>()
             .join(";");
     };
-    anchors.extend(expression_anchors(source, filename));
+    anchors.extend(expression_anchors_from_spans(
+        source,
+        expression_spans,
+        type_erasure,
+    ));
     mappings_for_anchors(&anchors, fallback, code, find)
 }
 
@@ -168,39 +258,35 @@ fn mappings_for_anchors(
     let mut previous_source = 0_i64;
     let mut previous_line = 0_i64;
     let mut previous_column = 0_i64;
-    code.lines()
-        .map(|generated_line| {
-            let (anchor, byte_column) = match find(&matcher, generated_line) {
-                Some(found) => {
-                    let occurrences = &matcher.patterns[found.pattern];
-                    let next = &mut next_occurrence[found.pattern];
-                    let anchor = occurrences[*next % occurrences.len()];
-                    *next += 1;
-                    (anchor, found.byte_column)
-                }
-                None => (fallback, 0),
-            };
-            let anchor = &anchors[anchor];
-            let generated_column = utf16_column(generated_line, byte_column) as i64;
-            let source_index = 0_i64;
-            let original_line = anchor.line as i64;
-            let original_column = anchor.column as i64;
-            let segment = [
-                generated_column,
-                source_index - previous_source,
-                original_line - previous_line,
-                original_column - previous_column,
-            ]
-            .into_iter()
-            .map(encode_vlq)
-            .collect::<String>();
-            previous_source = source_index;
-            previous_line = original_line;
-            previous_column = original_column;
-            segment
-        })
-        .collect::<Vec<_>>()
-        .join(";")
+    let mut output = String::with_capacity(code.len() / 8 + 64);
+    for (line_index, generated_line) in code.lines().enumerate() {
+        if line_index > 0 {
+            output.push(';');
+        }
+        let (anchor, byte_column) = match find(&matcher, generated_line) {
+            Some(found) => {
+                let occurrences = &matcher.patterns[found.pattern];
+                let next = &mut next_occurrence[found.pattern];
+                let anchor = occurrences[*next % occurrences.len()];
+                *next += 1;
+                (anchor, found.byte_column)
+            }
+            None => (fallback, 0),
+        };
+        let anchor = &anchors[anchor];
+        let generated_column = utf16_column(generated_line, byte_column) as i64;
+        let source_index = 0_i64;
+        let original_line = anchor.line as i64;
+        let original_column = anchor.column as i64;
+        push_vlq(&mut output, generated_column);
+        push_vlq(&mut output, source_index - previous_source);
+        push_vlq(&mut output, original_line - previous_line);
+        push_vlq(&mut output, original_column - previous_column);
+        previous_source = source_index;
+        previous_line = original_line;
+        previous_column = original_column;
+    }
+    output
 }
 
 /// Finds the anchors in a generated line with one automaton over all of them,
@@ -210,63 +296,230 @@ fn mappings_for_anchors(
 /// matching pattern, the one occurring later in the source on a tie, at its
 /// first occurrence in the line.
 struct AnchorMatcher<'a> {
-    automaton: Option<AhoCorasick>,
+    strategy: MatchStrategy,
     /// The anchors of each pattern, in source order.
     patterns: Vec<Vec<usize>>,
+    /// Precomputed `(text.len(), last.line, last.column)` per pattern.
+    ranks: Vec<(usize, usize, usize)>,
     anchors: &'a [SourceMapAnchor<'a>],
+}
+
+enum MatchStrategy {
+    /// Fast path for typical components: a 4096-bit bloom filter over 4-byte
+    /// prefixes backed by a flat open-addressed table (no SipHash, no
+    /// per-bucket `Vec` allocations). Falls back to `AhoCorasick` when any
+    /// 4-byte prefix bucket gets crowded (e.g. thousands of repetitive lines).
+    PrefixTable {
+        bloom: Box<[u64; 64]>,
+        /// Open-addressed slots of `(key, offset, len)` into `entries`;
+        /// `len == 0` marks an empty slot.
+        slots: Vec<(u32, u32, u32)>,
+        mask: usize,
+        entries: Vec<usize>,
+    },
+    Automaton(Option<AhoCorasick>),
+}
+
+#[inline]
+fn prefix_hash(key: u32) -> u32 {
+    key.wrapping_mul(0x9e37_79b9)
 }
 
 impl<'a> AnchorMatcher<'a> {
     fn new(anchors: &'a [SourceMapAnchor<'a>]) -> Self {
-        let mut pattern_by_text = HashMap::<&str, usize>::new();
-        let mut patterns = Vec::<Vec<usize>>::new();
+        let mut pattern_by_text = HashMap::<&str, usize>::with_capacity(anchors.len());
+        let mut patterns = Vec::<Vec<usize>>::with_capacity(anchors.len());
         for (index, anchor) in anchors.iter().enumerate() {
-            let pattern = *pattern_by_text.entry(anchor.text).or_insert_with(|| {
-                patterns.push(Vec::new());
-                patterns.len() - 1
-            });
+            let pattern = *pattern_by_text
+                .entry(anchor.text.as_ref())
+                .or_insert_with(|| {
+                    patterns.push(Vec::new());
+                    patterns.len() - 1
+                });
             patterns[pattern].push(index);
         }
+        let mut ranks = Vec::with_capacity(patterns.len());
         for occurrences in &mut patterns {
             occurrences.sort_unstable_by_key(|&index| (anchors[index].line, anchors[index].column));
+            let last = &anchors[occurrences[occurrences.len() - 1]];
+            ranks.push((last.text.len(), last.line, last.column));
         }
-        let automaton = AhoCorasick::new(
-            patterns
-                .iter()
-                .map(|occurrences| anchors[occurrences[0]].text),
-        );
+
+        const MAX_BUCKET_LEN: usize = 64;
+        let mut use_prefix_table = !patterns.is_empty();
+        let mut bloom = Box::new([0_u64; 64]);
+        let mut keyed: Vec<(u32, usize)> = if use_prefix_table {
+            Vec::with_capacity(patterns.len())
+        } else {
+            Vec::new()
+        };
+        if use_prefix_table {
+            for (pattern_idx, occurrences) in patterns.iter().enumerate() {
+                let bytes = anchors[occurrences[0]].text.as_bytes();
+                if bytes.len() < 4 {
+                    use_prefix_table = false;
+                    break;
+                }
+                let key = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                let h = prefix_hash(key);
+                bloom[(h >> 26) as usize] |= 1_u64 << ((h >> 20) & 63);
+                keyed.push((key, pattern_idx));
+            }
+        }
+        let mut distinct_keys = 0_usize;
+        if use_prefix_table {
+            keyed.sort_unstable_by_key(|&(key, _)| key);
+            let mut i = 0;
+            while i < keyed.len() {
+                let key = keyed[i].0;
+                let start = i;
+                while i < keyed.len() && keyed[i].0 == key {
+                    i += 1;
+                }
+                if i - start > MAX_BUCKET_LEN {
+                    use_prefix_table = false;
+                    break;
+                }
+                distinct_keys += 1;
+            }
+        }
+
+        let strategy = if use_prefix_table {
+            let table_size = (distinct_keys * 2).next_power_of_two().max(16);
+            let mask = table_size - 1;
+            let mut slots = vec![(0_u32, 0_u32, 0_u32); table_size];
+            let mut entries = Vec::with_capacity(keyed.len());
+            let mut i = 0;
+            while i < keyed.len() {
+                let key = keyed[i].0;
+                let offset = entries.len() as u32;
+                while i < keyed.len() && keyed[i].0 == key {
+                    entries.push(keyed[i].1);
+                    i += 1;
+                }
+                let len = entries.len() as u32 - offset;
+                let mut slot = (prefix_hash(key) as usize) & mask;
+                while slots[slot].2 != 0 {
+                    slot = (slot + 1) & mask;
+                }
+                slots[slot] = (key, offset, len);
+            }
+            MatchStrategy::PrefixTable {
+                bloom,
+                slots,
+                mask,
+                entries,
+            }
+        } else {
+            // Fall back to linear-time Aho-Corasick when many patterns share a
+            // 4-byte prefix or any pattern is shorter than 4 bytes (#318).
+            let automaton = AhoCorasickBuilder::new()
+                .kind(Some(AhoCorasickKind::NoncontiguousNFA))
+                .prefilter(false)
+                .build(
+                    patterns
+                        .iter()
+                        .map(|occurrences| anchors[occurrences[0]].text.as_ref()),
+                );
+            MatchStrategy::Automaton(automaton.ok())
+        };
+
         Self {
-            // Building only fails past the automaton's size limits; lines then
-            // map to the fallback anchor.
-            automaton: automaton.ok(),
+            strategy,
             patterns,
+            ranks,
             anchors,
         }
     }
 
     /// Orders patterns by length, then by the source position of their last
     /// occurrence.
+    #[cfg(test)]
+    #[inline]
     fn rank(&self, pattern: usize) -> (usize, usize, usize) {
-        let occurrences = &self.patterns[pattern];
-        let last = &self.anchors[occurrences[occurrences.len() - 1]];
-        (last.text.len(), last.line, last.column)
+        self.ranks[pattern]
     }
 
     fn best_match(&self, generated_line: &str) -> Option<PatternMatch> {
-        let automaton = self.automaton.as_ref()?;
-        let mut best: Option<PatternMatch> = None;
-        // Overlapping matches arrive by end offset, so the first match of a
-        // pattern is its leftmost occurrence.
-        for found in automaton.find_overlapping_iter(generated_line) {
-            let pattern = found.pattern().as_usize();
-            if best.is_none_or(|current| self.rank(pattern) > self.rank(current.pattern)) {
-                best = Some(PatternMatch {
-                    pattern,
-                    byte_column: found.start(),
-                });
+        let trimmed_start = generated_line.trim_start();
+        let leading = generated_line.len() - trimmed_start.len();
+        let trimmed = trimmed_start.trim_end();
+        if trimmed.len() < 4 {
+            return None;
+        }
+        match &self.strategy {
+            MatchStrategy::PrefixTable {
+                bloom,
+                slots,
+                mask,
+                entries,
+            } => {
+                let bytes = trimmed.as_bytes();
+                let mut best: Option<PatternMatch> = None;
+                let mut best_rank = (0_usize, 0_usize, 0_usize);
+                for start in 0..=bytes.len() - 4 {
+                    let key = u32::from_ne_bytes([
+                        bytes[start],
+                        bytes[start + 1],
+                        bytes[start + 2],
+                        bytes[start + 3],
+                    ]);
+                    let h = prefix_hash(key);
+                    if (bloom[(h >> 26) as usize] & (1_u64 << ((h >> 20) & 63))) == 0 {
+                        continue;
+                    }
+                    let mut slot = (h as usize) & mask;
+                    let (offset, len) = loop {
+                        let (slot_key, offset, len) = slots[slot];
+                        if len == 0 {
+                            break (0, 0);
+                        }
+                        if slot_key == key {
+                            break (offset as usize, len as usize);
+                        }
+                        slot = (slot + 1) & mask;
+                    };
+                    if len == 0 {
+                        continue;
+                    }
+                    let remaining = &bytes[start..];
+                    for &pattern in &entries[offset..offset + len] {
+                        let rank = self.ranks[pattern];
+                        if best.is_some() && rank <= best_rank {
+                            continue;
+                        }
+                        let text = self.anchors[self.patterns[pattern][0]].text.as_bytes();
+                        if remaining.len() >= text.len() && &remaining[..text.len()] == text {
+                            best = Some(PatternMatch {
+                                pattern,
+                                byte_column: leading + start,
+                            });
+                            best_rank = rank;
+                        }
+                    }
+                }
+                best
+            }
+            MatchStrategy::Automaton(automaton) => {
+                let automaton = automaton.as_ref()?;
+                let mut best: Option<PatternMatch> = None;
+                let mut best_rank = (0_usize, 0_usize, 0_usize);
+                // Overlapping matches arrive by end offset, so the first match of a
+                // pattern is its leftmost occurrence.
+                for found in automaton.find_overlapping_iter(trimmed) {
+                    let pattern = found.pattern().as_usize();
+                    let rank = self.ranks[pattern];
+                    if best.is_none() || rank > best_rank {
+                        best = Some(PatternMatch {
+                            pattern,
+                            byte_column: leading + found.start(),
+                        });
+                        best_rank = rank;
+                    }
+                }
+                best
             }
         }
-        best
     }
 }
 
@@ -274,9 +527,8 @@ fn utf16_column(line: &str, byte_column: usize) -> usize {
     line[..byte_column].encode_utf16().count()
 }
 
-fn encode_vlq(value: i64) -> String {
+fn push_vlq(encoded: &mut String, value: i64) {
     const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut encoded = String::new();
     let mut remaining = if value < 0 {
         ((-value) as u64) << 1 | 1
     } else {
@@ -293,6 +545,12 @@ fn encode_vlq(value: i64) -> String {
             break;
         }
     }
+}
+
+#[cfg(test)]
+fn encode_vlq(value: i64) -> String {
+    let mut encoded = String::new();
+    push_vlq(&mut encoded, value);
     encoded
 }
 
@@ -311,7 +569,7 @@ mod tests {
         line_mappings_with(source, "probe.wc.tsx", code, |matcher, line| {
             (0..matcher.patterns.len())
                 .filter_map(|pattern| {
-                    let text = matcher.anchors[matcher.patterns[pattern][0]].text;
+                    let text = matcher.anchors[matcher.patterns[pattern][0]].text.as_ref();
                     line.find(text).map(|byte_column| PatternMatch {
                         pattern,
                         byte_column,
@@ -569,12 +827,12 @@ mod tests {
             super::SourceMapAnchor {
                 column: 2,
                 line: 3,
-                text: "alpha();",
+                text: std::borrow::Cow::Borrowed("alpha();"),
             },
             super::SourceMapAnchor {
                 column: 2,
                 line: 1,
-                text: "alpha();",
+                text: std::borrow::Cow::Borrowed("alpha();"),
             },
         ];
         let matcher = AnchorMatcher::new(&anchors);

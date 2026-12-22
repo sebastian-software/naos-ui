@@ -355,6 +355,13 @@ export function transformComponent(request: NativeTransformRequest): NativeTrans
   }
 }
 
+/** Asynchronously transforms a component module, mirroring the N-API binding surface. */
+export async function transformComponentAsync(
+  request: NativeTransformRequest,
+): Promise<NativeTransformResult> {
+  return transformComponent(request)
+}
+
 /** Prerenders a component as Declarative Shadow DOM host HTML. */
 export function renderDeclarativeShadowDom(
   request: NativeDeclarativeShadowDomRequest,
@@ -372,4 +379,11 @@ export function renderDeclarativeShadowDom(
     packageVersion: result.package.version ?? undefined,
     tagPrefix: result.package.tag_prefix,
   }
+}
+
+/** Asynchronously prerenders a component as Declarative Shadow DOM host HTML. */
+export async function renderDeclarativeShadowDomAsync(
+  request: NativeDeclarativeShadowDomRequest,
+): Promise<NativeDeclarativeShadowDomResult> {
+  return renderDeclarativeShadowDom(request)
 }

@@ -9,12 +9,13 @@ use oxc_ast::ast::{
 };
 use oxc_span::{GetSpan, Span};
 
-use crate::ast::SourceSpan;
+use crate::ast::{AstMetadata, SourceSpan};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
     DIAGNOSTIC_HINT_FUNCTION_PROPS, unsupported, unsupported_with_code_and_span,
 };
 use crate::model::{DiagnosticSpan, PropKind};
+use crate::strip_types::TypeErasurePlan;
 
 /// Type references resolve through at most this many local aliases,
 /// interfaces, and `extends` clauses, which also stops reference cycles.
@@ -66,6 +67,8 @@ pub(crate) fn lower_function_props(
     source: &str,
     program: &Program<'_>,
     params: &FormalParameters<'_>,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
 ) -> CompilerResult<Vec<AstFunctionProp>> {
     if let Some(rest) = &params.rest {
         return Err(function_props_error(
@@ -116,13 +119,15 @@ pub(crate) fn lower_function_props(
         .type_annotation
         .as_ref()
         .map(|annotation| TypeMembers::resolve(program, &annotation.type_annotation));
-    lower_object_pattern(source, pattern, members.as_ref())
+    lower_object_pattern(source, pattern, members.as_ref(), erasure, metadata)
 }
 
 fn lower_object_pattern(
     source: &str,
     pattern: &ObjectPattern<'_>,
     members: Option<&TypeMembers>,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
 ) -> CompilerResult<Vec<AstFunctionProp>> {
     if let Some(rest) = &pattern.rest {
         return Err(function_props_error(
@@ -175,7 +180,7 @@ fn lower_object_pattern(
             ));
         }
         let default_value = default
-            .map(|expression| default_value_source(source, expression))
+            .map(|expression| default_value_source(source, expression, erasure, metadata))
             .transpose()?;
         let annotation = match members {
             None => PropAnnotation::Absent,
@@ -206,21 +211,31 @@ fn is_prop_name(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
-fn default_value_source(source: &str, expression: &Expression<'_>) -> CompilerResult<String> {
+fn default_value_source(
+    source: &str,
+    expression: &Expression<'_>,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
+) -> CompilerResult<String> {
     // Type-only wrappers (`true as const`, `1!`, `"x" satisfies Tone`) erase
     // on the client, so the default is their operand; DSD prerendering then
     // evaluates plain JavaScript.
     let expression = expression.get_inner_expression();
     let span = expression.span();
-    let text = source
-        .get(span.start as usize..span.end as usize)
-        .ok_or_else(|| unsupported("OXC AST span did not align with source text."))?
-        .trim();
-    Ok(if binds_as_single_operand(expression) {
+    let start = span.start as usize;
+    let end = span.end as usize;
+    if end > source.len() || start > end {
+        return Err(unsupported("OXC AST span did not align with source text."));
+    }
+    let erased = erasure.slice(source, start, end);
+    let text = erased.trim();
+    let result = if binds_as_single_operand(expression) {
         text.to_owned()
     } else {
         format!("({text})")
-    })
+    };
+    metadata.record_static_expr(&result, expression);
+    Ok(result)
 }
 
 /// Whether the expression can appear as the right operand of `??` and as an

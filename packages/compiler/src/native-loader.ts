@@ -146,13 +146,29 @@ export function localNativeBindingPath(importMetaUrl = import.meta.url): string 
   return fileURLToPath(new URL("../native/naos-node.node", importMetaUrl))
 }
 
+export type TestNativeBindings = Omit<
+  NativeBindings,
+  "renderDeclarativeShadowDomAsync" | "transformComponentAsync"
+> &
+  Partial<Pick<NativeBindings, "renderDeclarativeShadowDomAsync" | "transformComponentAsync">>
+
 /**
  * Replace the native bindings with a stub, or restore them with `null`.
  *
  * @internal Test-only. Not part of the stable API.
  */
-export function setNativeBindingsForTesting(bindings: NativeBindings | null): void {
+export function setNativeBindingsForTesting(bindings: TestNativeBindings | null): void {
   testBindings = bindings
+    ? {
+        ...bindings,
+        renderDeclarativeShadowDomAsync:
+          bindings.renderDeclarativeShadowDomAsync ??
+          (async (request) => bindings.renderDeclarativeShadowDom(request)),
+        transformComponentAsync:
+          bindings.transformComponentAsync ??
+          (async (request) => bindings.transformComponent(request)),
+      }
+    : null
   loadedBindings = null
 }
 

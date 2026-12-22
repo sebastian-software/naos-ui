@@ -4,7 +4,11 @@ import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { NaosCompilerError } from "./index.js"
-import { normalizePackageName, resolveNaosPackageContext } from "./package-context.js"
+import {
+  createNaosPackageContextCache,
+  normalizePackageName,
+  resolveNaosPackageContext,
+} from "./package-context.js"
 
 const temporaryRoots: string[] = []
 
@@ -113,6 +117,63 @@ describe("Naos package context", () => {
           "https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-diagnostics.md#naos_tag_prefix_invalid",
       })
     }
+  })
+
+  it("caches per-directory package lookups and clears on invalidation", () => {
+    const root = temporaryRoot()
+    const nestedA = join(root, "src", "buttons")
+    const nestedB = join(root, "src", "inputs")
+    mkdirSync(nestedA, { recursive: true })
+    mkdirSync(nestedB, { recursive: true })
+    const packageJsonPath = join(root, "package.json")
+    writeFileSync(
+      packageJsonPath,
+      JSON.stringify({ name: "@acme/ui", naos: { tagPrefix: "acme" }, version: "1.0.0" }),
+    )
+
+    const cache = createNaosPackageContextCache()
+    const first = cache.resolve(join(nestedA, "button.wc.tsx"))
+    expect(first).toEqual({
+      name: "@acme/ui",
+      packageJsonPath,
+      tagPrefix: "acme",
+      version: "1.0.0",
+    })
+
+    // Rewrite package.json on disk without clearing: cached parent directory is reused.
+    writeFileSync(
+      packageJsonPath,
+      JSON.stringify({ name: "@acme/ui", naos: { tagPrefix: "next" }, version: "2.0.0" }),
+    )
+    expect(cache.resolve(join(nestedA, "other.wc.tsx"))).toBe(first)
+    expect(cache.resolve(join(nestedB, "field.wc.tsx"))).toBe(first)
+
+    // Clearing forces a fresh read from disk.
+    cache.clear()
+    expect(cache.resolve(join(nestedB, "field.wc.tsx"))).toEqual({
+      name: "@acme/ui",
+      packageJsonPath,
+      tagPrefix: "next",
+      version: "2.0.0",
+    })
+  })
+
+  it("does not cache missing or invalid package.json errors", () => {
+    const root = temporaryRoot()
+    const packageJsonPath = join(root, "package.json")
+    writeFileSync(packageJsonPath, "{ invalid json")
+
+    const cache = createNaosPackageContextCache()
+    expect(diagnosticOf(() => cache.resolve(join(root, "button.wc.tsx")))).toEqual({
+      code: "NAOS_PACKAGE_FILE_INVALID",
+      filename: packageJsonPath,
+    })
+
+    writeFileSync(packageJsonPath, JSON.stringify({ name: "@acme/fixed" }))
+    expect(cache.resolve(join(root, "button.wc.tsx"))).toMatchObject({
+      name: "@acme/fixed",
+      tagPrefix: "acme-fixed",
+    })
   })
 })
 

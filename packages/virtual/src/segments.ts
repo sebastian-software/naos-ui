@@ -15,8 +15,8 @@ export function computeVirtualSegments(
   persistedIndices?: readonly number[],
 ): NaosVirtualSegment[] {
   const count = layout.length()
-  const winStart = start < 0 ? 0 : start > count ? count : start
-  const winEnd = end < winStart ? winStart : end > count ? count : end
+  const winStart = Math.max(0, Math.min(count, start))
+  const winEnd = Math.max(winStart, Math.min(count, end))
 
   // Contiguous runs: the window plus persisted indices that lie outside it.
   const runs: Array<[number, number]> = winStart < winEnd ? [[winStart, winEnd]] : []

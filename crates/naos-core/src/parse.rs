@@ -1,4 +1,6 @@
-use crate::ast::{AstComponentSemantics, AstModuleFacts, analyze_module};
+use crate::ast::{
+    AnalysisMode, AstComponentSemantics, AstMetadata, AstModuleFacts, analyze_module,
+};
 use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
@@ -13,6 +15,13 @@ use crate::model::{
 use crate::naming::{custom_element_tag_for_component, kebab_case_identifier};
 use crate::props::{AstFunctionProp, PropAnnotation};
 
+/// Component module bundled with single-parse AST-derived metadata used
+/// internally by code generation, DSD prerendering, and source maps.
+pub(crate) struct AnalyzedComponentModule {
+    pub(crate) module: ComponentModule,
+    pub(crate) metadata: AstMetadata,
+}
+
 /// Analyzes a TSX module containing an Naos component definition.
 ///
 /// # Errors
@@ -24,7 +33,17 @@ pub fn analyze_component_module(
     filename: &str,
     package: &PackageContext,
 ) -> CompilerResult<ComponentModule> {
-    let ast_facts = analyze_module(source, filename)?;
+    analyze_component_module_with_metadata(source, filename, package, AnalysisMode::ModuleOnly)
+        .map(|analyzed| analyzed.module)
+}
+
+pub(crate) fn analyze_component_module_with_metadata(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    mode: AnalysisMode,
+) -> CompilerResult<AnalyzedComponentModule> {
+    let ast_facts = analyze_module(source, filename, mode)?;
 
     let component_imports = ast_facts.component_imports.clone();
     let runtime_imports = ast_facts.runtime_imports.clone();
@@ -33,7 +52,7 @@ pub fn analyze_component_module(
     let component_options = ast_facts.component_options.clone();
     let clx_local = ast_facts.clx_local.clone();
     if let Some(function_component) = capture_function_component(&ast_facts)? {
-        return analyze_function_component(
+        let module = analyze_function_component(
             function_component,
             component_imports,
             runtime_imports,
@@ -42,7 +61,11 @@ pub fn analyze_component_module(
             component_options,
             clx_local,
             package,
-        );
+        )?;
+        return Ok(AnalyzedComponentModule {
+            module,
+            metadata: ast_facts.metadata,
+        });
     }
 
     Err(CompilerError::ComponentNotFound {

@@ -11,6 +11,83 @@ export type NaosPackageContext = {
   packageJsonPath: string
 }
 
+/** Per-directory cache for {@link resolveNaosPackageContext} lookups. */
+export type NaosPackageContextCache = {
+  /** Resolve and cache the owning package context for `filename`. */
+  resolve(filename: string, packageJsonPath?: string): NaosPackageContext
+  /** Drop all cached entries, for example on `buildStart` or when a `package.json` changes. */
+  clear(): void
+}
+
+/**
+ * Create a per-directory cache for {@link resolveNaosPackageContext} lookups so
+ * multi-file builds avoid repeated synchronous `package.json` directory walks.
+ */
+export function createNaosPackageContextCache(): NaosPackageContextCache {
+  const directoryCache = new Map<string, NaosPackageContext>()
+  const explicitCache = new Map<string, NaosPackageContext>()
+
+  return {
+    clear() {
+      directoryCache.clear()
+      explicitCache.clear()
+    },
+    resolve(filename: string, packageJsonPath?: string): NaosPackageContext {
+      if (packageJsonPath) {
+        const resolvedPackagePath = resolve(packageJsonPath)
+        const cached = explicitCache.get(resolvedPackagePath)
+        if (cached) {
+          return cached
+        }
+        const context = resolveNaosPackageContext(filename, resolvedPackagePath)
+        explicitCache.set(resolvedPackagePath, context)
+        return context
+      }
+
+      const startDirectory = dirname(resolve(filename))
+      const cachedStart = directoryCache.get(startDirectory)
+      if (cachedStart) {
+        return cachedStart
+      }
+
+      const visitedDirectories: string[] = []
+      let nearestNameless: PackageJsonFile | null = null
+      let directory = startDirectory
+      while (true) {
+        const cached = directoryCache.get(directory)
+        if (cached) {
+          for (const visited of visitedDirectories) {
+            directoryCache.set(visited, cached)
+          }
+          return cached
+        }
+
+        visitedDirectories.push(directory)
+        const candidate = resolve(directory, "package.json")
+        if (existsSync(candidate)) {
+          const value = readPackageJson(candidate)
+          if (isRecord(value) && value.name === undefined) {
+            nearestNameless ??= { path: candidate, value }
+          } else {
+            const context = validatePackageJsonFile(filename, { path: candidate, value })
+            for (const visited of visitedDirectories) {
+              directoryCache.set(visited, context)
+            }
+            return context
+          }
+        }
+
+        const parent = dirname(directory)
+        if (parent === directory || directory === parse(directory).root) {
+          // Errors (missing or nameless package.json) are intentionally not cached.
+          return validatePackageJsonFile(filename, nearestNameless)
+        }
+        directory = parent
+      }
+    },
+  }
+}
+
 /**
  * Find the owning `package.json` of `filename` (or read `packageJsonPath`) and
  * resolve its tag prefix. Throws a `NaosCompilerError` for a missing or invalid package.
@@ -22,6 +99,13 @@ export function resolveNaosPackageContext(
   const resolvedPackage = packageJsonPath
     ? readExplicitPackageJson(resolve(packageJsonPath))
     : findNearestNamedPackageJson(resolve(filename))
+  return validatePackageJsonFile(filename, resolvedPackage)
+}
+
+function validatePackageJsonFile(
+  filename: string,
+  resolvedPackage: PackageJsonFile | null,
+): NaosPackageContext {
   if (!resolvedPackage) {
     throw packageDiagnostic(
       "NAOS_PACKAGE_FILE_NOT_FOUND",

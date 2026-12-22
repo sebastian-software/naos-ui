@@ -32,24 +32,17 @@ export function measuredLayout(
   initialEstimate: number,
   options?: NaosVirtualMeasuredOptions,
 ): NaosVirtualLayout {
-  if (!Number.isFinite(initialEstimate) || initialEstimate <= 0) {
-    throw new RangeError(
-      `measuredLayout estimate must be a positive finite number, got ${initialEstimate}.`,
-    )
-  }
   const gap = options?.gap ?? 0
-  if (!Number.isFinite(gap) || gap < 0) {
-    throw new RangeError(`measuredLayout gap must be a non-negative finite number, got ${gap}.`)
-  }
-  const paddingStart = options?.padding?.[0] ?? 0
-  const paddingEnd = options?.padding?.[1] ?? 0
-  if (
-    !Number.isFinite(paddingStart) ||
-    paddingStart < 0 ||
-    !Number.isFinite(paddingEnd) ||
-    paddingEnd < 0
-  ) {
-    throw new RangeError("measuredLayout padding values must be non-negative finite numbers.")
+  const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []
+  const valid = (v: number): boolean => v >= 0 && v < Infinity
+  if (!(
+    initialEstimate > 0 &&
+    valid(initialEstimate) &&
+    valid(gap) &&
+    valid(paddingStart) &&
+    valid(paddingEnd)
+  )) {
+    throw new RangeError("Invalid options")
   }
 
   let count = 0
@@ -64,9 +57,7 @@ export function measuredLayout(
   let shiftRows: ((delta: number) => void) | undefined
 
   function updateHighestBit(): void {
-    let bit = 1
-    while (bit << 1 <= count) bit <<= 1
-    highestBit = count > 0 ? bit : 0
+    highestBit = count > 0 ? 1 << (31 - Math.clz32(count)) : 0
   }
 
   function ensureCapacity(needed: number): void {
@@ -77,18 +68,18 @@ export function measuredLayout(
     nextSizes.fill(UNMEASURED)
     nextSizes.set(sizes)
     sizes = nextSizes
-    tree = new Float64Array(nextCap + 1)
+    const nextTree = new Float64Array(nextCap + 1)
+    nextTree.set(tree)
+    tree = nextTree
   }
 
-  /** Rebuilds the entire Fenwick tree in O(n) linear time. */
-  function rebuildTree(): void {
-    for (let i = 1; i <= count; i += 1) {
+  /** Populates Fenwick tree nodes in `[from, to]` in O(Δ + log n) time (O(n) for `[1, count]`). */
+  function fillTree(from: number, to: number): void {
+    for (let i = from; i <= to; i += 1) {
       const raw = sizes[i - 1]!
-      tree[i] = (raw === UNMEASURED ? estimate : raw) + gap
-    }
-    for (let i = 1; i <= count; i += 1) {
-      const parent = i + (i & -i)
-      if (parent <= count) tree[parent]! += tree[i]!
+      let sum = (raw === UNMEASURED ? estimate : raw) + gap
+      for (let child = 1; child < (i & -i); child <<= 1) sum += tree[i - child]!
+      tree[i] = sum
     }
     updateHighestBit()
   }
@@ -122,19 +113,26 @@ export function measuredLayout(
     return idx
   }
 
+  function forgetMeasured(from: number, to: number): void {
+    for (let i = from; i < to; i += 1) {
+      const raw = sizes[i]!
+      if (raw !== UNMEASURED) {
+        measuredCount -= 1
+        measuredSum -= raw
+      }
+    }
+  }
+
   function setLength(nextRaw: number, shift = false): number {
-    const nextCount = Number.isFinite(nextRaw) && nextRaw > 0 ? Math.floor(nextRaw) : 0
+    const nextCount = nextRaw > 0 && valid(nextRaw) ? Math.floor(nextRaw) : 0
     if (nextCount === count) return 0
 
     const prevCount = count
-    const prevTotal = total()
+    const prevTotal = shift ? total() : 0
 
     if (nextCount === 0) {
       sizes.fill(UNMEASURED, 0, prevCount)
-      count = 0
-      measuredCount = 0
-      measuredSum = 0
-      highestBit = 0
+      count = measuredCount = measuredSum = highestBit = 0
       return shift ? total() - prevTotal : 0
     }
 
@@ -146,34 +144,26 @@ export function measuredLayout(
         sizes.copyWithin(delta, 0, prevCount)
         sizes.fill(UNMEASURED, 0, delta)
       } else {
-        const dropped = -delta
-        for (let i = 0; i < dropped; i += 1) {
-          const raw = sizes[i]!
-          if (raw !== UNMEASURED) {
-            measuredCount -= 1
-            measuredSum -= raw
-          }
-        }
-        sizes.copyWithin(0, dropped, prevCount)
+        forgetMeasured(0, -delta)
+        sizes.copyWithin(0, -delta, prevCount)
         sizes.fill(UNMEASURED, nextCount, prevCount)
       }
-    } else if (nextCount > prevCount) {
-      sizes.fill(UNMEASURED, prevCount, nextCount)
-    } else {
-      for (let i = nextCount; i < prevCount; i += 1) {
-        const raw = sizes[i]!
-        if (raw !== UNMEASURED) {
-          measuredCount -= 1
-          measuredSum -= raw
-        }
-      }
-      sizes.fill(UNMEASURED, nextCount, prevCount)
+      count = nextCount
+      fillTree(1, count)
+      shiftRows?.(delta)
+      return total() - prevTotal
     }
 
     count = nextCount
-    rebuildTree()
-    if (shift) shiftRows?.(nextCount - prevCount)
-    return shift ? total() - prevTotal : 0
+    if (nextCount > prevCount) {
+      sizes.fill(UNMEASURED, prevCount, nextCount)
+      fillTree(prevCount + 1, nextCount)
+    } else {
+      forgetMeasured(nextCount, prevCount)
+      sizes.fill(UNMEASURED, nextCount, prevCount)
+      updateHighestBit()
+    }
+    return 0
   }
 
   function setSize(index: number, rawPx: number): number {
@@ -221,10 +211,7 @@ export function measuredLayout(
     return paddingStart + bitPrefixSum(index)
   }
 
-  function total(): number {
-    if (count === 0) return paddingStart + paddingEnd
-    return paddingStart + bitPrefixSum(count) - gap + paddingEnd
-  }
+  const total = (): number => offset(count) + paddingEnd
 
   function findIndex(px: number): number {
     if (count === 0 || px <= paddingStart) return 0
@@ -257,7 +244,7 @@ export function measuredLayout(
     const samples: number[] = []
     for (let i = 0; i < count; i += 1) {
       const raw = sizes[i]!
-      if (raw !== UNMEASURED && raw > 0) samples.push(raw)
+      if (raw > 0) samples.push(raw)
     }
     if (samples.length < MIN_MEDIAN_SAMPLES) return false
 
@@ -269,7 +256,7 @@ export function measuredLayout(
 
     if (median > 0 && Math.abs(median - estimate) >= 1) {
       estimate = median
-      rebuildTree()
+      fillTree(1, count)
       return true
     }
     return false
@@ -336,11 +323,17 @@ export function measuredLayout(
       }
     }
 
-    target.addEventListener("scrollend", finishDeferral, { passive: true })
-    if (watchIosTouch) {
-      target.addEventListener("touchend", handleTouchEnd, { passive: true })
-      target.addEventListener("touchcancel", handleTouchEnd, { passive: true })
+    function listen(add: boolean): void {
+      const method = add ? "addEventListener" : "removeEventListener"
+      const opts = { passive: true }
+      target[method]("scrollend", finishDeferral, opts)
+      if (watchIosTouch) {
+        target[method]("touchend", handleTouchEnd, opts)
+        target[method]("touchcancel", handleTouchEnd, opts)
+      }
     }
+
+    listen(true)
 
     function applyMeasurements(entries: readonly ResizeObserverEntry[]): void {
       if (destroyed || count === 0) return
@@ -353,8 +346,7 @@ export function measuredLayout(
       // Rows extend along the scroll axis: columns of a horizontal driver by width.
       const horizontal = hooks.horizontal
 
-      for (let i = 0; i < entries.length; i += 1) {
-        const entry = entries[i]!
+      for (const entry of entries) {
         const idx = indexByElement.get(entry.target)
         if (idx === undefined || idx < 0 || idx >= count) continue
         const box = entry.borderBoxSize?.[0]
@@ -374,8 +366,7 @@ export function measuredLayout(
       const totalBefore = total()
       const anchorSizeBefore = size(anchorIndex)
 
-      for (let i = 0; i < measuredPairs.length; i += 1) {
-        const [idx, px] = measuredPairs[i]!
+      for (const [idx, px] of measuredPairs) {
         if (setSize(idx, px) !== 0) changed = true
       }
       if (adoptMedian(viewport)) changed = true
@@ -399,13 +390,12 @@ export function measuredLayout(
       }
 
       if (pendingAlign && !deferringJump) {
-        const { index, align, remaining } = pendingAlign
-        const nextTop = hooks.targetOffsetForIndex(index, align)
+        const nextTop = hooks.targetOffsetForIndex(pendingAlign.index, pendingAlign.align)
         if (nextTop !== null && Math.abs(nextTop - hooks.getScrollOffset()) > 1) {
           hooks.setScrollOffset(nextTop)
           alignAt = hooks.getScrollOffset()
         }
-        pendingAlign = remaining > 1 ? { index, align, remaining: remaining - 1 } : null
+        if (--pendingAlign.remaining <= 0) pendingAlign = null
       }
 
       if (changed) {
@@ -413,8 +403,7 @@ export function measuredLayout(
       }
     }
 
-    const ro =
-      typeof ResizeObserver === "function" ? new ResizeObserver(applyMeasurements) : undefined
+    const ro = globalThis.ResizeObserver ? new ResizeObserver(applyMeasurements) : undefined
 
     return {
       observe(element: Element, index: number): void {
@@ -474,11 +463,7 @@ export function measuredLayout(
         pendingJump = 0
         pendingAlign = null
         clearTimeout(scrollEndTimer)
-        target.removeEventListener("scrollend", finishDeferral)
-        if (watchIosTouch) {
-          target.removeEventListener("touchend", handleTouchEnd)
-          target.removeEventListener("touchcancel", handleTouchEnd)
-        }
+        listen(false)
         observed.clear()
         elementAt.clear()
         shiftRows = undefined

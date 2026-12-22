@@ -20,6 +20,315 @@ use oxc_span::{GetSpan, SourceType};
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::StaticEvaluationContext;
+use crate::ast::AstMetadata;
+
+/// Pre-lowered static expression tree extracted during the single initial OXC
+/// parse, avoiding re-parsing expressions during Declarative Shadow DOM
+/// prerendering.
+#[derive(Debug, Clone)]
+pub(crate) enum StaticExpr {
+    /// Any expression outside the statically evaluable subset; evaluates to
+    /// `None` only when actually reached (so short-circuiting works).
+    Dynamic,
+    Null,
+    Bool(bool),
+    Number(f64),
+    String(String),
+    TemplateLiteral {
+        quasis: Vec<String>,
+        expressions: Vec<StaticExpr>,
+    },
+    Identifier(String),
+    ZeroArgCall(String),
+    Unary {
+        operator: StaticUnaryOp,
+        argument: Box<StaticExpr>,
+    },
+    Logical {
+        operator: StaticLogicalOp,
+        left: Box<StaticExpr>,
+        right: Box<StaticExpr>,
+    },
+    Conditional {
+        test: Box<StaticExpr>,
+        consequent: Box<StaticExpr>,
+        alternate: Box<StaticExpr>,
+    },
+    Add {
+        left: Box<StaticExpr>,
+        right: Box<StaticExpr>,
+    },
+    Array(Vec<StaticExpr>),
+    Object(Vec<(String, StaticExpr)>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StaticUnaryOp {
+    Not,
+    Neg,
+    Plus,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum StaticLogicalOp {
+    Or,
+    And,
+    Coalesce,
+}
+
+/// Lowers an already-parsed OXC [`Expression`] into a [`StaticExpr`], returning
+/// `None` when the top-level expression cannot possibly evaluate statically.
+pub(crate) fn lower_static_expr(expression: &Expression<'_>) -> Option<StaticExpr> {
+    let lowered = lower_static_expr_node(expression);
+    (!matches!(lowered, StaticExpr::Dynamic)).then_some(lowered)
+}
+
+fn lower_static_expr_node(expression: &Expression<'_>) -> StaticExpr {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => lower_static_expr_node(&inner.expression),
+        Expression::TSAsExpression(inner) => lower_static_expr_node(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => lower_static_expr_node(&inner.expression),
+        Expression::TSNonNullExpression(inner) => lower_static_expr_node(&inner.expression),
+        Expression::TSTypeAssertion(inner) => lower_static_expr_node(&inner.expression),
+        Expression::BooleanLiteral(literal) => StaticExpr::Bool(literal.value),
+        Expression::NullLiteral(_) => StaticExpr::Null,
+        Expression::NumericLiteral(literal) => StaticExpr::Number(literal.value),
+        Expression::StringLiteral(literal) => StaticExpr::String(literal.value.as_str().to_owned()),
+        Expression::TemplateLiteral(template) => {
+            let mut quasis = Vec::with_capacity(template.quasis.len());
+            for quasi in &template.quasis {
+                let Some(cooked) = quasi.value.cooked.as_ref() else {
+                    return StaticExpr::Dynamic;
+                };
+                quasis.push(cooked.as_str().to_owned());
+            }
+            let expressions = template
+                .expressions
+                .iter()
+                .map(lower_static_expr_node)
+                .collect();
+            StaticExpr::TemplateLiteral {
+                quasis,
+                expressions,
+            }
+        }
+        Expression::Identifier(identifier) => {
+            StaticExpr::Identifier(identifier.name.as_str().to_owned())
+        }
+        Expression::CallExpression(call) => {
+            if call.optional || !call.arguments.is_empty() || call.type_arguments.is_some() {
+                return StaticExpr::Dynamic;
+            }
+            let Expression::Identifier(callee) = &call.callee else {
+                return StaticExpr::Dynamic;
+            };
+            StaticExpr::ZeroArgCall(callee.name.as_str().to_owned())
+        }
+        Expression::UnaryExpression(unary) => {
+            let operator = match unary.operator {
+                UnaryOperator::LogicalNot => StaticUnaryOp::Not,
+                UnaryOperator::UnaryNegation => StaticUnaryOp::Neg,
+                UnaryOperator::UnaryPlus => StaticUnaryOp::Plus,
+                _ => return StaticExpr::Dynamic,
+            };
+            StaticExpr::Unary {
+                operator,
+                argument: Box::new(lower_static_expr_node(&unary.argument)),
+            }
+        }
+        Expression::LogicalExpression(logical) => {
+            let operator = match logical.operator {
+                LogicalOperator::Or => StaticLogicalOp::Or,
+                LogicalOperator::And => StaticLogicalOp::And,
+                LogicalOperator::Coalesce => StaticLogicalOp::Coalesce,
+            };
+            StaticExpr::Logical {
+                operator,
+                left: Box::new(lower_static_expr_node(&logical.left)),
+                right: Box::new(lower_static_expr_node(&logical.right)),
+            }
+        }
+        Expression::ConditionalExpression(conditional) => StaticExpr::Conditional {
+            test: Box::new(lower_static_expr_node(&conditional.test)),
+            consequent: Box::new(lower_static_expr_node(&conditional.consequent)),
+            alternate: Box::new(lower_static_expr_node(&conditional.alternate)),
+        },
+        Expression::BinaryExpression(binary) if binary.operator == BinaryOperator::Addition => {
+            StaticExpr::Add {
+                left: Box::new(lower_static_expr_node(&binary.left)),
+                right: Box::new(lower_static_expr_node(&binary.right)),
+            }
+        }
+        Expression::ArrayExpression(array) => {
+            let mut elements = Vec::with_capacity(array.elements.len());
+            for element in &array.elements {
+                if matches!(
+                    element,
+                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_)
+                ) {
+                    return StaticExpr::Dynamic;
+                }
+                let Some(expression) = element.as_expression() else {
+                    return StaticExpr::Dynamic;
+                };
+                elements.push(lower_static_expr_node(expression));
+            }
+            StaticExpr::Array(elements)
+        }
+        Expression::ObjectExpression(object) => {
+            let mut properties = Vec::with_capacity(object.properties.len());
+            for property in &object.properties {
+                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                    return StaticExpr::Dynamic;
+                };
+                if property.computed || property.method || property.kind != PropertyKind::Init {
+                    return StaticExpr::Dynamic;
+                }
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(identifier) => {
+                        identifier.name.as_str().to_owned()
+                    }
+                    PropertyKey::StringLiteral(literal) => literal.value.as_str().to_owned(),
+                    PropertyKey::NumericLiteral(literal) => js_number_to_string(literal.value),
+                    _ => return StaticExpr::Dynamic,
+                };
+                properties.push((key, lower_static_expr_node(&property.value)));
+            }
+            StaticExpr::Object(properties)
+        }
+        _ => StaticExpr::Dynamic,
+    }
+}
+
+fn evaluate_static_expr(
+    expr: &StaticExpr,
+    context: &StaticEvaluationContext,
+) -> Option<StaticValue> {
+    match expr {
+        StaticExpr::Dynamic => None,
+        StaticExpr::Null => Some(StaticValue::Null),
+        StaticExpr::Bool(value) => Some(StaticValue::Bool(*value)),
+        StaticExpr::Number(value) => Some(StaticValue::Number(*value)),
+        StaticExpr::String(value) => Some(StaticValue::String(value.clone())),
+        StaticExpr::TemplateLiteral {
+            quasis,
+            expressions,
+        } => {
+            let mut output = String::new();
+            for (index, quasi) in quasis.iter().enumerate() {
+                output.push_str(quasi);
+                if let Some(expression) = expressions.get(index) {
+                    let value = evaluate_static_expr(expression, context)?;
+                    if value == StaticValue::Null {
+                        return None;
+                    }
+                    value.write_text(&mut output);
+                }
+            }
+            Some(StaticValue::String(output))
+        }
+        StaticExpr::Identifier(name) => {
+            context
+                .values
+                .get(name.as_str())
+                .cloned()
+                .or(match name.as_str() {
+                    "undefined" => Some(StaticValue::Null),
+                    "Infinity" => Some(StaticValue::Number(f64::INFINITY)),
+                    "NaN" => Some(StaticValue::Number(f64::NAN)),
+                    _ => None,
+                })
+        }
+        StaticExpr::ZeroArgCall(name) => context.values.get(name.as_str()).cloned(),
+        StaticExpr::Unary { operator, argument } => {
+            let argument = evaluate_static_expr(argument, context)?;
+            match operator {
+                StaticUnaryOp::Not => Some(StaticValue::Bool(!argument.is_truthy())),
+                StaticUnaryOp::Neg => argument.to_number().map(|n| StaticValue::Number(-n)),
+                StaticUnaryOp::Plus => argument.to_number().map(StaticValue::Number),
+            }
+        }
+        StaticExpr::Logical {
+            operator,
+            left,
+            right,
+        } => {
+            let left = evaluate_static_expr(left, context)?;
+            let use_left = match operator {
+                StaticLogicalOp::Or => left.is_truthy(),
+                StaticLogicalOp::And => !left.is_truthy(),
+                StaticLogicalOp::Coalesce => left != StaticValue::Null,
+            };
+            if use_left {
+                Some(left)
+            } else {
+                evaluate_static_expr(right, context)
+            }
+        }
+        StaticExpr::Conditional {
+            test,
+            consequent,
+            alternate,
+        } => {
+            if evaluate_static_expr(test, context)?.is_truthy() {
+                evaluate_static_expr(consequent, context)
+            } else {
+                evaluate_static_expr(alternate, context)
+            }
+        }
+        StaticExpr::Add { left, right } => {
+            let left = evaluate_static_expr(left, context)?;
+            let right = evaluate_static_expr(right, context)?;
+            add(&left, &right)
+        }
+        StaticExpr::Array(elements) => {
+            let mut values = Vec::with_capacity(elements.len());
+            for element in elements {
+                values.push(evaluate_static_expr(element, context)?);
+            }
+            Some(StaticValue::Array(values))
+        }
+        StaticExpr::Object(properties) => {
+            let mut values: Vec<(String, StaticValue)> = Vec::new();
+            for (key, value_expr) in properties {
+                let value = evaluate_static_expr(value_expr, context)?;
+                match values.iter_mut().find(|(existing, _)| existing == key) {
+                    Some((_, existing)) => *existing = value,
+                    None => values.push((key.clone(), value)),
+                }
+            }
+            Some(StaticValue::Object(values))
+        }
+    }
+}
+
+/// Evaluates `expression` against the known prop and state values, using
+/// pre-lowered AST metadata when available so DSD prerendering performs no
+/// secondary OXC parses.
+pub(super) fn evaluate_expression_with_metadata(
+    expression: &str,
+    context: &StaticEvaluationContext,
+    metadata: Option<&AstMetadata>,
+) -> Option<StaticValue> {
+    let source = expression.trim();
+    if source.is_empty() {
+        return None;
+    }
+    match source {
+        "\"\"" | "''" => return Some(StaticValue::String(String::new())),
+        "false" => return Some(StaticValue::Bool(false)),
+        "true" => return Some(StaticValue::Bool(true)),
+        "0" => return Some(StaticValue::Number(0.0)),
+        "null" | "undefined" => return Some(StaticValue::Null),
+        _ => {}
+    }
+    if let Some(entry) = metadata.and_then(|meta| meta.static_exprs.get(source)) {
+        return entry
+            .as_ref()
+            .and_then(|expr| evaluate_static_expr(expr, context));
+    }
+    evaluate_expression(source, context)
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum StaticValue {

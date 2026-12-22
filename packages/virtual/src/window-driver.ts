@@ -64,13 +64,14 @@ export function windowDriver(
     )
   }
 
+  function measureOffset(): void {
+    containerOffset =
+      viewportSize === 0 ? 0 : container.getBoundingClientRect().top + (win.scrollY || 0)
+  }
+
   function measureGeometry(): void {
     viewportSize = win?.innerHeight || 0
-    if (viewportSize === 0) {
-      containerOffset = 0
-      return
-    }
-    containerOffset = container.getBoundingClientRect().top + (win.scrollY || 0)
+    measureOffset()
   }
 
   function computeRange(): readonly [number, number] {
@@ -93,8 +94,26 @@ export function windowDriver(
     return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
   }
 
-  function syncRange(notify: boolean, checkMetrics = false): void {
-    const [nextStart, nextEnd] = computeRange()
+  function updatePinEnd(top: number): void {
+    if (anchor === "end" && viewportSize > 0) {
+      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
+      pinnedToEnd = top >= maxScroll - PIN_END_THRESHOLD_PX
+    }
+  }
+
+  function refreshOffset(): boolean {
+    const prev = containerOffset
+    measureOffset()
+    if (containerOffset === prev) return false
+    updatePinEnd(win?.scrollY || 0)
+    return true
+  }
+
+  function syncRange(notify: boolean, checkMetrics = false, fromScroll = false): void {
+    let [nextStart, nextEnd] = computeRange()
+    if (fromScroll && (nextStart !== start || nextEnd !== end) && refreshOffset()) {
+      ;[nextStart, nextEnd] = computeRange()
+    }
     const nextTotal = layout.total()
     const nextLeading = nextStart < layout.length() ? layout.offset(nextStart) : nextTotal
     if (
@@ -184,19 +203,18 @@ export function windowDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
-    // Content above the list can change height without resizing the window.
-    measureGeometry()
     const currentY = win?.scrollY || 0
     if (currentY !== lastScrollY) {
       direction = currentY > lastScrollY ? 1 : -1
       lastScrollY = currentY
     }
-    if (anchor === "end" && viewportSize > 0) {
-      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-      pinnedToEnd = currentY >= maxScroll - PIN_END_THRESHOLD_PX
-    }
+    updatePinEnd(currentY)
     measurer?.onScroll()
-    syncRange(true)
+    syncRange(true, false, true)
+  }
+
+  function handleScrollEnd(): void {
+    if (!destroyed && refreshOffset()) syncRange(true)
   }
 
   function handleResize(): void {
@@ -211,6 +229,7 @@ export function windowDriver(
     pendingScrollY = null
     scrollOverride = null
     win?.removeEventListener("scroll", handleScroll)
+    win?.removeEventListener("scrollend", handleScrollEnd)
     win?.removeEventListener("resize", handleResize)
     measurer?.destroy()
     signal?.removeEventListener("abort", destroy)
@@ -221,6 +240,7 @@ export function windowDriver(
 
   if (!destroyed && win) {
     win.addEventListener("scroll", handleScroll, { passive: true })
+    win.addEventListener("scrollend", handleScrollEnd, { passive: true })
     win.addEventListener("resize", handleResize, { passive: true })
     signal?.addEventListener("abort", destroy, { once: true })
   }
