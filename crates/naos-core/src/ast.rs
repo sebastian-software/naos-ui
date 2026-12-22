@@ -1,3 +1,6 @@
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
@@ -11,7 +14,11 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
-use crate::codegen::validate_child_expression;
+use crate::codegen::{
+    HandlerMeta, IdentifierUse, StaticExpr, handler_meta_from_ast, identifier_uses_from_arguments,
+    identifier_uses_from_expression, identifier_uses_from_statements, is_row_local_key_from_ast,
+    lower_static_expr, static_style_object_entries_from_ast, validate_child_expression_ast,
+};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP,
     DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS, DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
@@ -37,6 +44,200 @@ use crate::model::{
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 use crate::props::{AstFunctionProp, lower_function_props};
+use crate::source_map::collect_jsx_expression_spans;
+use crate::strip_types::TypeErasurePlan;
+
+/// Controls which AST-derived metadata is extracted during the single OXC parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnalysisMode {
+    /// Extract all metadata needed for client JS codegen (and optionally source maps).
+    Codegen {
+        /// Whether to collect JSX expression spans for source-map generation.
+        sourcemap: bool,
+    },
+    /// Extract only static expression trees needed for DSD prerendering.
+    Prerender,
+    /// Extract only the structural `ComponentModule` IR.
+    ModuleOnly,
+}
+
+impl AnalysisMode {
+    const fn collect_codegen_metadata(self) -> bool {
+        matches!(self, Self::Codegen { .. })
+    }
+
+    const fn collect_static_exprs(self) -> bool {
+        matches!(self, Self::Prerender)
+    }
+
+    const fn collect_type_erasure(self) -> bool {
+        matches!(self, Self::Codegen { .. })
+    }
+
+    const fn collect_jsx_spans(self) -> bool {
+        matches!(self, Self::Codegen { sourcemap: true })
+    }
+}
+
+/// Single-parse AST-derived metadata attached alongside a lowered module so
+/// code generation, dependency analysis, DSD evaluation, and source maps never
+/// re-parse the file or its sub-expressions.
+#[derive(Debug, Clone)]
+pub(crate) struct AstMetadata {
+    /// Analysis mode that populated this metadata.
+    mode: AnalysisMode,
+    /// Byte spans of non-empty JSX expression containers for `source_map.rs`.
+    pub(crate) jsx_expression_spans: Vec<(usize, usize)>,
+    /// Pre-computed TypeScript erasure plan from the single OXC parse.
+    pub(crate) type_erasure: TypeErasurePlan,
+    /// Pre-computed identifier uses keyed by expression source string.
+    pub(crate) identifier_uses: HashMap<String, Vec<IdentifierUse>>,
+    /// Pre-computed identifier uses for `effect()` bodies keyed by callback source.
+    pub(crate) effect_identifier_uses: HashMap<String, Vec<IdentifierUse>>,
+    /// Pre-computed event handler metadata (`takes_signal`, `call_shape`).
+    pub(crate) handler_meta: HashMap<String, HandlerMeta>,
+    /// Pre-computed static `style={...}` object entries.
+    pub(crate) style_entries: HashMap<String, Option<Vec<(String, String)>>>,
+    /// Pre-computed `is_row_local_key` decisions keyed by `(key, item_name, index_name)`.
+    pub(crate) row_local_keys: HashMap<(String, String, String), bool>,
+    /// Trimmed child expressions already validated as JSX-free from the OXC AST.
+    pub(crate) validated_child_expressions: HashSet<String>,
+    /// Pre-lowered static-evaluable expression trees for DSD prerendering.
+    pub(crate) static_exprs: HashMap<String, Option<StaticExpr>>,
+}
+
+impl Default for AstMetadata {
+    fn default() -> Self {
+        Self::new(AnalysisMode::Codegen { sourcemap: true })
+    }
+}
+
+impl AstMetadata {
+    fn new(mode: AnalysisMode) -> Self {
+        Self {
+            mode,
+            jsx_expression_spans: Vec::new(),
+            type_erasure: TypeErasurePlan::default(),
+            identifier_uses: HashMap::new(),
+            effect_identifier_uses: HashMap::new(),
+            handler_meta: HashMap::new(),
+            style_entries: HashMap::new(),
+            row_local_keys: HashMap::new(),
+            validated_child_expressions: HashSet::new(),
+            static_exprs: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn record_identifier_uses(&mut self, key: &str, expression: &Expression<'_>) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && !self.identifier_uses.contains_key(trimmed) {
+            self.identifier_uses.insert(
+                trimmed.to_owned(),
+                identifier_uses_from_expression(expression),
+            );
+        }
+    }
+
+    pub(crate) fn record_effect_uses(
+        &mut self,
+        callback_key: &str,
+        arrow: &ArrowFunctionExpression<'_>,
+    ) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        if !self.effect_identifier_uses.contains_key(callback_key) {
+            let uses = if let Some(expression) = arrow.get_expression() {
+                identifier_uses_from_expression(expression)
+            } else {
+                identifier_uses_from_statements(&arrow.body.statements)
+            };
+            self.effect_identifier_uses
+                .insert(callback_key.to_owned(), uses);
+        }
+    }
+
+    pub(crate) fn record_arguments_uses(&mut self, key: &str, arguments: &[Argument<'_>]) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && !self.identifier_uses.contains_key(trimmed) {
+            self.identifier_uses.insert(
+                trimmed.to_owned(),
+                identifier_uses_from_arguments(arguments),
+            );
+        }
+    }
+
+    pub(crate) fn record_handler_meta(&mut self, key: &str, expression: &Expression<'_>) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        if !key.trim().is_empty() && !self.handler_meta.contains_key(key) {
+            self.handler_meta
+                .insert(key.to_owned(), handler_meta_from_ast(expression));
+        }
+    }
+
+    pub(crate) fn record_style_entries(
+        &mut self,
+        key: &str,
+        source: &str,
+        erasure: &TypeErasurePlan,
+        expression: &Expression<'_>,
+    ) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        if !self.style_entries.contains_key(key) {
+            self.style_entries.insert(
+                key.to_owned(),
+                static_style_object_entries_from_ast(source, erasure, expression),
+            );
+        }
+    }
+
+    pub(crate) fn record_row_local_key(
+        &mut self,
+        key: &str,
+        item_name: &str,
+        index_name: &str,
+        expression: &Expression<'_>,
+    ) {
+        if !self.mode.collect_codegen_metadata() {
+            return;
+        }
+        let map_key = (key.to_owned(), item_name.to_owned(), index_name.to_owned());
+        self.row_local_keys
+            .entry(map_key)
+            .or_insert_with(|| is_row_local_key_from_ast(expression, item_name, index_name));
+    }
+
+    pub(crate) fn record_validated_child(&mut self, key: &str) {
+        if matches!(self.mode, AnalysisMode::ModuleOnly) {
+            return;
+        }
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            self.validated_child_expressions.insert(trimmed.to_owned());
+        }
+    }
+
+    pub(crate) fn record_static_expr(&mut self, key: &str, expression: &Expression<'_>) {
+        if !self.mode.collect_static_exprs() {
+            return;
+        }
+        let trimmed = key.trim();
+        if !trimmed.is_empty() && !self.static_exprs.contains_key(trimmed) {
+            self.static_exprs
+                .insert(trimmed.to_owned(), lower_static_expr(expression));
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SourceSpan {
@@ -94,9 +295,15 @@ pub(crate) struct AstModuleFacts {
     pub(crate) clx_local: Option<String>,
     /// `(imported, local)` value imports from `@naos-ui/core`.
     pub(crate) core_locals: Vec<(String, String)>,
+    /// Single-parse AST-derived metadata for codegen, DSD, and source maps.
+    pub(crate) metadata: AstMetadata,
 }
 
-pub(crate) fn analyze_module(source: &str, filename: &str) -> CompilerResult<AstModuleFacts> {
+pub(crate) fn analyze_module(
+    source: &str,
+    filename: &str,
+    mode: AnalysisMode,
+) -> CompilerResult<AstModuleFacts> {
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::tsx());
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -140,7 +347,24 @@ pub(crate) fn analyze_module(source: &str, filename: &str) -> CompilerResult<Ast
 
     reject_excessive_nesting(&parsed.program)?;
     reject_removed_apis_in_program(&parsed.program)?;
-    AstAnalyzer::new(source, &parsed.program).analyze()
+    let type_erasure = if mode.collect_type_erasure() {
+        TypeErasurePlan::from_program(source, &parsed.program)
+    } else {
+        TypeErasurePlan::default()
+    };
+    let jsx_expression_spans = if mode.collect_jsx_spans() {
+        collect_jsx_expression_spans(&parsed.program)
+    } else {
+        Vec::new()
+    };
+    AstAnalyzer::new(
+        source,
+        &parsed.program,
+        mode,
+        type_erasure,
+        jsx_expression_spans,
+    )
+    .analyze()
 }
 
 /// Deepest syntax-tree nesting the compiler accepts. Analysis, code
@@ -265,15 +489,33 @@ impl<'a> Visit<'a> for NestingDepthGuard {
 struct AstAnalyzer<'a, 'program> {
     source: &'a str,
     program: &'program Program<'a>,
+    mode: AnalysisMode,
+    type_erasure: TypeErasurePlan,
+    jsx_expression_spans: Vec<(usize, usize)>,
 }
 
 impl<'a, 'program> AstAnalyzer<'a, 'program> {
-    const fn new(source: &'a str, program: &'program Program<'a>) -> Self {
-        Self { source, program }
+    const fn new(
+        source: &'a str,
+        program: &'program Program<'a>,
+        mode: AnalysisMode,
+        type_erasure: TypeErasurePlan,
+        jsx_expression_spans: Vec<(usize, usize)>,
+    ) -> Self {
+        Self {
+            source,
+            program,
+            mode,
+            type_erasure,
+            jsx_expression_spans,
+        }
     }
 
-    fn analyze(&self) -> CompilerResult<AstModuleFacts> {
-        let mut facts = AstModuleFacts::default();
+    fn analyze(self) -> CompilerResult<AstModuleFacts> {
+        let mut facts = AstModuleFacts {
+            metadata: AstMetadata::new(self.mode),
+            ..AstModuleFacts::default()
+        };
         let mut module_code = Vec::new();
         for statement in &self.program.body {
             if self.capture_statement(statement, &mut facts)? {
@@ -286,6 +528,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
             for statement in module_code {
                 if let Some(source) = module_statement_source(
                     self.source,
+                    &self.type_erasure,
                     statement,
                     &component_name,
                     &facts.core_locals,
@@ -294,6 +537,8 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 }
             }
         }
+        facts.metadata.type_erasure = self.type_erasure;
+        facts.metadata.jsx_expression_spans = self.jsx_expression_spans;
         Ok(facts)
     }
 
@@ -309,20 +554,31 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 capture_component_imports(import, facts);
                 capture_style_imports(import, facts);
                 capture_core_helper_imports(import, facts);
-                capture_runtime_import(self.source, import, facts)?;
+                capture_runtime_import(self.source, &self.type_erasure, import, facts)?;
             }
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
                 Some(Declaration::FunctionDeclaration(function))
                     if is_component_function(function) =>
                 {
-                    push_function_component(self.source, self.program, function, facts)?;
+                    push_function_component(
+                        self.source,
+                        self.program,
+                        &self.type_erasure,
+                        function,
+                        facts,
+                    )?;
                 }
                 Some(Declaration::VariableDeclaration(declaration))
                     if declaration.declarations.iter().any(|declarator| {
                         binding_identifier_name(&declarator.id) == Some("options")
                     }) =>
                 {
-                    capture_exported_component_options(self.source, declaration, facts)?;
+                    capture_exported_component_options(
+                        self.source,
+                        &self.type_erasure,
+                        declaration,
+                        facts,
+                    )?;
                 }
                 _ => return Ok(true),
             },
@@ -331,7 +587,13 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                     &export.declaration
                     && is_component_function(function)
                 {
-                    push_function_component(self.source, self.program, function, facts)?;
+                    push_function_component(
+                        self.source,
+                        self.program,
+                        &self.type_erasure,
+                        function,
+                        facts,
+                    )?;
                 } else {
                     return Ok(true);
                 }
@@ -357,6 +619,7 @@ fn is_component_function(function: &Function<'_>) -> bool {
 /// generated default export already provides.
 fn module_statement_source(
     source: &str,
+    erasure: &TypeErasurePlan,
     statement: &Statement<'_>,
     component_name: &str,
     core_locals: &[(String, String)],
@@ -472,7 +735,7 @@ fn module_statement_source(
         return Err(error);
     }
     Ok(Some(
-        source_span(source, SourceSpan::from_oxc(statement.span()))?.to_owned(),
+        erased_source_span(source, erasure, SourceSpan::from_oxc(statement.span()))?.into_owned(),
     ))
 }
 
@@ -772,6 +1035,7 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
 
 fn capture_exported_component_options(
     source: &str,
+    erasure: &TypeErasurePlan,
     declaration: &oxc_ast::ast::VariableDeclaration<'_>,
     facts: &mut AstModuleFacts,
 ) -> CompilerResult<()> {
@@ -799,13 +1063,16 @@ fn capture_exported_component_options(
                 SourceSpan::from_oxc(declarator.span).to_diagnostic(),
             ));
         };
-        facts.component_options = lower_component_options(source, options)?;
+        facts.component_options =
+            lower_component_options(source, erasure, &mut facts.metadata, options)?;
     }
     Ok(())
 }
 
 fn lower_component_options(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     options: &oxc_ast::ast::ObjectExpression<'_>,
 ) -> CompilerResult<ComponentOptions> {
     let mut result = ComponentOptions::default();
@@ -845,11 +1112,13 @@ fn lower_component_options(
             continue;
         };
         for value in &values.elements {
-            result.styles.push(
-                source_span(source, SourceSpan::from_oxc(value.span()))?
-                    .trim()
-                    .to_owned(),
-            );
+            let text = erased_source_span(source, erasure, SourceSpan::from_oxc(value.span()))?
+                .trim()
+                .to_owned();
+            if let Some(expr) = value.as_expression() {
+                metadata.record_static_expr(&text, expr);
+            }
+            result.styles.push(text);
         }
     }
     Ok(result)
@@ -865,6 +1134,7 @@ fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
 
 fn capture_runtime_import(
     source: &str,
+    erasure: &TypeErasurePlan,
     import: &oxc_ast::ast::ImportDeclaration<'_>,
     facts: &mut AstModuleFacts,
 ) -> CompilerResult<()> {
@@ -883,8 +1153,12 @@ fn capture_runtime_import(
     {
         return Ok(());
     }
+    let span = SourceSpan::from_oxc(import.span());
+    if erasure.is_blanked_statement(span.start, span.end) {
+        return Ok(());
+    }
     facts.runtime_imports.push(RuntimeImport {
-        source: source_span(source, SourceSpan::from_oxc(import.span()))?.to_owned(),
+        source: erased_source_span(source, erasure, span)?.into_owned(),
     });
     Ok(())
 }
@@ -1018,6 +1292,7 @@ fn module_export_name(name: &ModuleExportName<'_>) -> Option<String> {
 fn push_function_component(
     source: &str,
     program: &Program<'_>,
+    erasure: &TypeErasurePlan,
     function: &Function<'_>,
     facts: &mut AstModuleFacts,
 ) -> CompilerResult<()> {
@@ -1044,17 +1319,27 @@ fn push_function_component(
         ));
     }
 
+    let semantics = analyze_component_body(source, erasure, &mut facts.metadata, body)?;
+    let props = lower_function_props(
+        source,
+        program,
+        &function.params,
+        erasure,
+        &mut facts.metadata,
+    )?;
     facts.function_components.push(AstFunctionComponent {
         name: name.to_owned(),
         name_span: SourceSpan::from_oxc(identifier.span).to_diagnostic(),
-        semantics: analyze_component_body(source, body)?,
-        props: lower_function_props(source, program, &function.params)?,
+        semantics,
+        props,
     });
     Ok(())
 }
 
 fn analyze_component_body(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     body: &FunctionBody<'_>,
 ) -> CompilerResult<AstComponentSemantics> {
     let mut semantics = AstComponentSemantics {
@@ -1064,7 +1349,14 @@ fn analyze_component_body(
 
     let mut ref_variables = Vec::new();
     for statement in &body.statements {
-        capture_body_statement(source, statement, &mut semantics, &mut ref_variables)?;
+        capture_body_statement(
+            source,
+            erasure,
+            metadata,
+            statement,
+            &mut semantics,
+            &mut ref_variables,
+        )?;
     }
     if !ref_variables.is_empty() {
         let mut refs = RefIdentifierVisitor::default();
@@ -1117,6 +1409,8 @@ fn is_element_ref_initializer(init: Option<&Expression<'_>>) -> bool {
 
 fn capture_body_statement(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     statement: &Statement<'_>,
     semantics: &mut AstComponentSemantics,
     ref_variables: &mut Vec<(String, Span)>,
@@ -1163,7 +1457,9 @@ fn capture_body_statement(
                 };
                 match &declarator.init {
                     Some(Expression::CallExpression(call)) => {
-                        capture_authoring_const(source, local_name, call, semantics)?;
+                        capture_authoring_const(
+                            source, erasure, metadata, local_name, call, semantics,
+                        )?;
                     }
                     Some(Expression::ArrowFunctionExpression(arrow)) => {
                         let Some(selector) = capture_keyed_selector(local_name, arrow, semantics)
@@ -1207,8 +1503,11 @@ fn capture_body_statement(
                             SourceSpan::from_oxc(call.span).to_diagnostic(),
                         ));
                     };
+                    let (callback_source, arrow) =
+                        capture_callback_arrow_source(source, erasure, "effect", callback)?;
+                    metadata.record_effect_uses(&callback_source, arrow);
                     semantics.effects.push(EffectDefinition {
-                        callback: capture_callback_arrow_source(source, "effect", callback)?,
+                        callback: callback_source,
                     });
                 }
                 Some("inspect") => {
@@ -1222,36 +1521,32 @@ fn capture_body_statement(
                         start: first.span().start as usize,
                         end: last.span().end as usize,
                     };
-                    semantics.inspects.push(InspectDefinition {
-                        arguments: source_span(source, span)?.to_owned(),
-                    });
+                    let arguments = erased_source_span(source, erasure, span)?.into_owned();
+                    metadata.record_arguments_uses(&arguments, &call.arguments);
+                    semantics.inspects.push(InspectDefinition { arguments });
                 }
                 Some("onConnected") => {
                     let Some(callback) = call.arguments.first() else {
                         return Err(unsupported("onConnected() requires a callback."));
                     };
+                    let (callback_source, _) =
+                        capture_callback_arrow_source(source, erasure, "onConnected", callback)?;
                     semantics
                         .connected_callbacks
                         .push(LifecycleCallbackDefinition {
-                            callback: capture_callback_arrow_source(
-                                source,
-                                "onConnected",
-                                callback,
-                            )?,
+                            callback: callback_source,
                         });
                 }
                 Some("onDisconnected") => {
                     let Some(callback) = call.arguments.first() else {
                         return Err(unsupported("onDisconnected() requires a callback."));
                     };
+                    let (callback_source, _) =
+                        capture_callback_arrow_source(source, erasure, "onDisconnected", callback)?;
                     semantics
                         .disconnected_callbacks
                         .push(LifecycleCallbackDefinition {
-                            callback: capture_callback_arrow_source(
-                                source,
-                                "onDisconnected",
-                                callback,
-                            )?,
+                            callback: callback_source,
                         });
                 }
                 Some(hook) if is_react_hook_name(hook) => {
@@ -1287,7 +1582,8 @@ fn capture_body_statement(
                         SourceSpan::from_oxc(argument.span()).to_diagnostic(),
                     ));
                 }
-                semantics.template = Some(lower_return_template(source, argument)?);
+                semantics.template =
+                    Some(lower_return_template(source, erasure, metadata, argument)?);
             }
         }
         // Type-only declarations are erased and need no runtime scope.
@@ -1359,12 +1655,14 @@ fn react_hook_error(hook: &str, span: Span) -> CompilerError {
 
 fn lower_return_template(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     expression: &Expression<'_>,
 ) -> CompilerResult<TemplateElement> {
     match expression {
-        Expression::JSXElement(element) => lower_jsx_element(source, element),
+        Expression::JSXElement(element) => lower_jsx_element(source, erasure, metadata, element),
         Expression::ParenthesizedExpression(parenthesized) => {
-            lower_return_template(source, &parenthesized.expression)
+            lower_return_template(source, erasure, metadata, &parenthesized.expression)
         }
         Expression::JSXFragment(fragment) => Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
@@ -1381,7 +1679,12 @@ fn lower_return_template(
     }
 }
 
-fn lower_jsx_element(source: &str, element: &JSXElement<'_>) -> CompilerResult<TemplateElement> {
+fn lower_jsx_element(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
+    element: &JSXElement<'_>,
+) -> CompilerResult<TemplateElement> {
     let tag_name = source_span(
         source,
         SourceSpan::from_oxc(element.opening_element.name.span()),
@@ -1391,13 +1694,16 @@ fn lower_jsx_element(source: &str, element: &JSXElement<'_>) -> CompilerResult<T
         .opening_element
         .attributes
         .iter()
-        .map(|attribute| lower_jsx_attribute(source, attribute))
+        .map(|attribute| lower_jsx_attribute(source, erasure, metadata, attribute))
         .collect::<CompilerResult<Vec<_>>>()?;
     let element_span = SourceSpan::from_oxc(element.span).to_diagnostic();
     let children = lower_jsx_children(
         source,
+        erasure,
+        metadata,
         &tag_name,
         &attributes,
+        &element.opening_element.attributes,
         &element.children,
         element_span,
     )?;
@@ -1410,37 +1716,56 @@ fn lower_jsx_element(source: &str, element: &JSXElement<'_>) -> CompilerResult<T
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_jsx_children(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     tag_name: &str,
     attributes: &[TemplateAttribute],
+    raw_attributes: &[JSXAttributeItem<'_>],
     children: &[JSXChild<'_>],
     element_span: DiagnosticSpan,
 ) -> CompilerResult<Vec<TemplateChild>> {
     if matches!(tag_name, "For" | "Index") {
-        return lower_list_control(source, tag_name, attributes, children, element_span)
-            .map(|list| vec![TemplateChild::List(list)]);
+        return lower_list_control(
+            source,
+            erasure,
+            metadata,
+            tag_name,
+            attributes,
+            raw_attributes,
+            children,
+            element_span,
+        )
+        .map(|list| vec![TemplateChild::List(list)]);
     }
 
     children
         .iter()
-        .filter_map(|child| lower_jsx_child(source, child).transpose())
+        .filter_map(|child| lower_jsx_child(source, erasure, metadata, child).transpose())
         .collect()
 }
 
 fn lower_jsx_attribute(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     attribute: &JSXAttributeItem<'_>,
 ) -> CompilerResult<TemplateAttribute> {
     match attribute {
-        JSXAttributeItem::SpreadAttribute(spread) => Ok(TemplateAttribute::Spread {
-            expression: expression_source(source, &spread.argument)?,
-        }),
+        JSXAttributeItem::SpreadAttribute(spread) => {
+            let expression = expression_source(source, erasure, &spread.argument)?;
+            metadata.record_identifier_uses(&expression, &spread.argument);
+            Ok(TemplateAttribute::Spread { expression })
+        }
         JSXAttributeItem::Attribute(attribute) => {
             let name = source_span(source, SourceSpan::from_oxc(attribute.name.span()))?.to_owned();
             let value = if event_name_from_attribute(&name).is_some() {
                 lower_event_attribute_value(
                     source,
+                    erasure,
+                    metadata,
                     &name,
                     attribute.value.as_ref(),
                     SourceSpan::from_oxc(attribute.span).to_diagnostic(),
@@ -1453,21 +1778,35 @@ fn lower_jsx_attribute(
                     }
                     Some(JSXAttributeValue::ExpressionContainer(container)) => {
                         if let JSXExpression::JSXElement(element) = &container.expression {
-                            AttributeValue::Element(lower_jsx_element(source, element)?)
+                            AttributeValue::Element(lower_jsx_element(
+                                source, erasure, metadata, element,
+                            )?)
                         } else {
                             let Some(expression) =
-                                lower_jsx_expression(source, &container.expression)?
+                                lower_jsx_expression(source, erasure, &container.expression)?
                             else {
                                 return Err(unsupported(
                                     "JSX attribute expressions must not be empty.",
                                 ));
                             };
+                            if let Some(expr) = container.expression.as_expression() {
+                                metadata.record_identifier_uses(&expression, expr);
+                                metadata.record_static_expr(&expression, expr);
+                                if name == "style" {
+                                    metadata.record_style_entries(
+                                        &expression,
+                                        source,
+                                        erasure,
+                                        expr,
+                                    );
+                                }
+                            }
                             AttributeValue::Expression(expression)
                         }
                     }
-                    Some(JSXAttributeValue::Element(element)) => {
-                        AttributeValue::Element(lower_jsx_element(source, element)?)
-                    }
+                    Some(JSXAttributeValue::Element(element)) => AttributeValue::Element(
+                        lower_jsx_element(source, erasure, metadata, element)?,
+                    ),
                     Some(JSXAttributeValue::Fragment(_)) => {
                         return Err(unsupported(
                             "JSX fragments are not supported as attribute values in this milestone.",
@@ -1482,6 +1821,8 @@ fn lower_jsx_attribute(
 
 fn lower_event_attribute_value(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     name: &str,
     value: Option<&JSXAttributeValue<'_>>,
     span: DiagnosticSpan,
@@ -1493,20 +1834,31 @@ fn lower_event_attribute_value(
         ));
     };
     let JSXExpression::CallExpression(call) = &container.expression else {
-        let Some(handler_expression) = lower_jsx_expression(source, &container.expression)? else {
+        let Some(handler_expression) =
+            lower_jsx_expression(source, erasure, &container.expression)?
+        else {
             return Err(unsupported_event_handler(
                 format!("Event attribute `{name}` must not be empty."),
                 span,
             ));
         };
+        if let Some(expr) = container.expression.as_expression() {
+            metadata.record_handler_meta(&handler_expression, expr);
+            metadata.record_identifier_uses(&handler_expression, expr);
+        }
         return Ok(AttributeValue::EventHandler(TemplateEventHandler {
             handler_expression,
             options_expression: None,
         }));
     };
     if call_name(call) != Some("on") {
+        let handler_expression = expression_source(source, erasure, &container.expression)?;
+        if let Some(expr) = container.expression.as_expression() {
+            metadata.record_handler_meta(&handler_expression, expr);
+            metadata.record_identifier_uses(&handler_expression, expr);
+        }
         return Ok(AttributeValue::EventHandler(TemplateEventHandler {
-            handler_expression: expression_source(source, &container.expression)?,
+            handler_expression,
             options_expression: None,
         }));
     }
@@ -1539,13 +1891,26 @@ fn lower_event_attribute_value(
         ));
     }
 
-    let handler_expression =
-        source_span(source, SourceSpan::from_oxc(call.arguments[0].span()))?.to_owned();
+    let handler_expression = erased_source_span(
+        source,
+        erasure,
+        SourceSpan::from_oxc(call.arguments[0].span()),
+    )?
+    .into_owned();
+    if let Some(expr) = call.arguments[0].as_expression() {
+        metadata.record_handler_meta(&handler_expression, expr);
+        metadata.record_identifier_uses(&handler_expression, expr);
+    }
     let options_expression = call
         .arguments
         .get(1)
         .map(|argument| {
-            source_span(source, SourceSpan::from_oxc(argument.span())).map(str::to_owned)
+            let text = erased_source_span(source, erasure, SourceSpan::from_oxc(argument.span()))?
+                .into_owned();
+            if let Some(expr) = argument.as_expression() {
+                metadata.record_identifier_uses(&text, expr);
+            }
+            Ok(text)
         })
         .transpose()?;
     Ok(AttributeValue::EventHandler(TemplateEventHandler {
@@ -1563,17 +1928,22 @@ fn unsupported_event_handler(message: impl Into<String>, span: DiagnosticSpan) -
     )
 }
 
-fn lower_jsx_child(source: &str, child: &JSXChild<'_>) -> CompilerResult<Option<TemplateChild>> {
+fn lower_jsx_child(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
+    child: &JSXChild<'_>,
+) -> CompilerResult<Option<TemplateChild>> {
     match child {
         JSXChild::Text(text) => {
             let cleaned = clean_jsx_text(text.value.as_str());
             Ok((!cleaned.is_empty()).then(|| TemplateChild::Text(decode_jsx_entities(&cleaned))))
         }
-        JSXChild::Element(element) => lower_jsx_element(source, element)
+        JSXChild::Element(element) => lower_jsx_element(source, erasure, metadata, element)
             .map(TemplateChild::Element)
             .map(Some),
         JSXChild::ExpressionContainer(container) => {
-            lower_jsx_expression_child(source, &container.expression)
+            lower_jsx_expression_child(source, erasure, metadata, &container.expression)
         }
         JSXChild::Fragment(fragment) => Err(unsupported_with_code_and_span(
             DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
@@ -1592,27 +1962,39 @@ fn lower_jsx_child(source: &str, child: &JSXChild<'_>) -> CompilerResult<Option<
 
 fn lower_jsx_expression_child(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     expression: &JSXExpression<'_>,
 ) -> CompilerResult<Option<TemplateChild>> {
     if matches!(expression, JSXExpression::EmptyExpression(_)) {
         return Ok(None);
     }
     if let JSXExpression::CallExpression(call) = expression
-        && let Some(list) = lower_map_list(source, call)?
+        && let Some(list) = lower_map_list(source, erasure, metadata, call)?
     {
         return Ok(Some(TemplateChild::List(list)));
     }
-    let expression_text = expression_source(source, expression)?;
-    // Reject JSX inside the expression here, where its own span is known;
-    // code generation only sees the parent element's span.
-    validate_child_expression(
-        expression_text.trim(),
+    // Reject JSX inside the expression directly on the live OXC AST, where its
+    // own span is known and without re-parsing the expression string.
+    validate_child_expression_ast(
+        expression,
         Some(SourceSpan::from_oxc(expression.span()).to_diagnostic()),
     )?;
+    let expression_text = expression_source(source, erasure, expression)?;
+    metadata.record_validated_child(&expression_text);
+    if let Some(expr) = expression.as_expression() {
+        metadata.record_identifier_uses(&expression_text, expr);
+        metadata.record_static_expr(&expression_text, expr);
+    }
     Ok(Some(TemplateChild::Expression(expression_text)))
 }
 
-fn lower_map_list(source: &str, call: &CallExpression<'_>) -> CompilerResult<Option<TemplateList>> {
+fn lower_map_list(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
+    call: &CallExpression<'_>,
+) -> CompilerResult<Option<TemplateList>> {
     let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
         return Ok(None);
     };
@@ -1629,14 +2011,17 @@ fn lower_map_list(source: &str, call: &CallExpression<'_>) -> CompilerResult<Opt
             ".map() callback must be an arrow function.",
         ));
     };
-    let each_expression = expression_source(source, &member.object)?;
+    let each_expression = expression_source(source, erasure, &member.object)?;
     if each_expression.is_empty() {
         return Err(unsupported_list(
             "Naos .map() list expressions must have an array expression before .map().",
         ));
     }
+    metadata.record_identifier_uses(&each_expression, &member.object);
     lower_list_callback(
         source,
+        erasure,
+        metadata,
         callback,
         each_expression,
         ListControlKind::ItemKeyed,
@@ -1654,10 +2039,14 @@ enum ListControlKind {
     IndexKeyed,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_list_control(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     tag_name: &str,
     attributes: &[TemplateAttribute],
+    raw_attributes: &[JSXAttributeItem<'_>],
     children: &[JSXChild<'_>],
     element_span: DiagnosticSpan,
 ) -> CompilerResult<TemplateList> {
@@ -1679,7 +2068,7 @@ fn lower_list_control(
         None
     };
     let virtual_config = if tag_name == "For" {
-        lower_list_virtual(attributes, element_span)?
+        lower_list_virtual(source, erasure, metadata, raw_attributes, element_span)?
     } else {
         None
     };
@@ -1719,6 +2108,8 @@ fn lower_list_control(
     };
     lower_list_callback(
         source,
+        erasure,
+        metadata,
         callback,
         each_expression,
         kind,
@@ -1732,6 +2123,8 @@ fn lower_list_control(
 #[allow(clippy::too_many_arguments)]
 fn lower_list_callback(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     callback: &ArrowFunctionExpression<'_>,
     each_expression: String,
     kind: ListControlKind,
@@ -1789,11 +2182,17 @@ fn lower_list_callback(
             callback_span,
         ));
     };
-    let template = lower_jsx_element(source, row)?;
+    let template = lower_jsx_element(source, erasure, metadata, row)?;
     let kind = match kind {
-        ListControlKind::ItemKeyed => TemplateListKind::ItemKeyed {
-            key: required_list_key(&template)?,
-        },
+        ListControlKind::ItemKeyed => {
+            let key = required_list_key(&template)?;
+            if let TemplateListKey::Expression(ref key_source) = key
+                && let Some(key_expr) = find_jsx_attribute_expression(row, "key")
+            {
+                metadata.record_row_local_key(key_source, item_name, index_name, key_expr);
+            }
+            TemplateListKind::ItemKeyed { key }
+        }
         ListControlKind::IndexKeyed => TemplateListKind::IndexKeyed,
     };
     Ok(TemplateList {
@@ -1805,6 +2204,27 @@ fn lower_list_callback(
         motion,
         r#virtual: virtual_config.map(Box::new),
         template,
+    })
+}
+
+fn find_jsx_attribute_expression<'a>(
+    element: &'a JSXElement<'a>,
+    target_name: &str,
+) -> Option<&'a Expression<'a>> {
+    element.opening_element.attributes.iter().find_map(|item| {
+        let JSXAttributeItem::Attribute(attribute) = item else {
+            return None;
+        };
+        let oxc_ast::ast::JSXAttributeName::Identifier(name) = &attribute.name else {
+            return None;
+        };
+        if name.name != target_name {
+            return None;
+        }
+        let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
+            return None;
+        };
+        container.expression.as_expression()
     })
 }
 
@@ -1873,17 +2293,25 @@ fn lower_list_motion(
 }
 
 fn lower_list_virtual(
-    attributes: &[TemplateAttribute],
+    source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
+    raw_attributes: &[JSXAttributeItem<'_>],
     element_span: DiagnosticSpan,
 ) -> CompilerResult<Option<TemplateListVirtual>> {
-    let Some(value) = attributes.iter().find_map(|attribute| match attribute {
-        TemplateAttribute::Named { name, value } if name == "virtual" => Some(value),
-        _ => None,
+    let Some(attribute) = raw_attributes.iter().find_map(|item| match item {
+        JSXAttributeItem::Attribute(attribute) => match &attribute.name {
+            oxc_ast::ast::JSXAttributeName::Identifier(name) if name.name == "virtual" => {
+                Some(attribute)
+            }
+            _ => None,
+        },
+        JSXAttributeItem::SpreadAttribute(_) => None,
     }) else {
         return Ok(None);
     };
-    let expression_text = match value {
-        AttributeValue::Boolean => {
+    let inner = match &attribute.value {
+        None => {
             return Ok(Some(TemplateListVirtual {
                 layout: TemplateListVirtualLayout::Measured("32".to_owned()),
                 overscan: None,
@@ -1894,7 +2322,15 @@ fn lower_list_virtual(
                 on_range_change: None,
             }));
         }
-        AttributeValue::Expression(expression) => expression.trim(),
+        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+            let Some(expression) = container.expression.as_expression() else {
+                return Err(unsupported_list_at(
+                    "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
+                    element_span,
+                ));
+            };
+            expression.get_inner_expression()
+        }
         _ => {
             return Err(unsupported_list_at(
                 "<For> `virtual` must be a boolean attribute or a static options object literal such as `virtual={{ size: 32 }}`.",
@@ -1902,23 +2338,6 @@ fn lower_list_virtual(
             ));
         }
     };
-
-    let wrapped = format!("({expression_text});");
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, &wrapped, SourceType::ts()).parse();
-    if !parsed.errors.is_empty() || parsed.program.body.len() != 1 {
-        return Err(unsupported_list_at(
-            "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
-            element_span,
-        ));
-    }
-    let Statement::ExpressionStatement(statement) = &parsed.program.body[0] else {
-        return Err(unsupported_list_at(
-            "<For> `virtual` accepts only a static options object literal so the compiler can choose the layout statically.",
-            element_span,
-        ));
-    };
-    let inner = statement.expression.get_inner_expression();
     if matches!(inner, Expression::BooleanLiteral(lit) if lit.value) {
         return Ok(Some(TemplateListVirtual {
             layout: TemplateListVirtualLayout::Measured("32".to_owned()),
@@ -2143,18 +2562,21 @@ fn lower_list_virtual(
                         element_span,
                     ));
                 }
-                let span = property.value.span();
-                let handler_source = wrapped
-                    .get(span.start as usize..span.end as usize)
-                    .map(str::trim)
-                    .unwrap_or_default();
+                let handler_source = erased_source_span(
+                    source,
+                    erasure,
+                    SourceSpan::from_oxc(property.value.span()),
+                )?
+                .trim()
+                .to_owned();
                 if handler_source.is_empty() {
                     return Err(unsupported_list_at(
                         "<For> `virtual.onRangeChange` must not be empty.",
                         element_span,
                     ));
                 }
-                on_range_change = Some(handler_source.to_owned());
+                metadata.record_identifier_uses(&handler_source, &property.value);
+                on_range_change = Some(handler_source);
             }
             other => {
                 return Err(unsupported_list_at(
@@ -2304,24 +2726,28 @@ fn decode_jsx_entities(value: &str) -> String {
 
 fn lower_jsx_expression(
     source: &str,
+    erasure: &TypeErasurePlan,
     expression: &JSXExpression<'_>,
 ) -> CompilerResult<Option<String>> {
     if matches!(expression, JSXExpression::EmptyExpression(_)) {
         return Ok(None);
     }
-    expression_source(source, expression).map(Some)
+    expression_source(source, erasure, expression).map(Some)
 }
 
-fn expression_source(source: &str, expression: &impl GetSpan) -> CompilerResult<String> {
-    Ok(
-        source_span(source, SourceSpan::from_oxc(expression.span()))?
-            .trim()
-            .to_owned(),
-    )
+fn expression_source(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    expression: &impl GetSpan,
+) -> CompilerResult<String> {
+    let span = trim_raw_span(source, SourceSpan::from_oxc(expression.span()))?;
+    Ok(erased_source_span(source, erasure, span)?.into_owned())
 }
 
 fn capture_authoring_const(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     local_name: &str,
     call: &CallExpression<'_>,
     semantics: &mut AstComponentSemantics,
@@ -2331,9 +2757,17 @@ fn capture_authoring_const(
         Some("state") => {
             let initial_value = match call.arguments.first() {
                 Some(initial_value) => {
-                    source_span(source, SourceSpan::from_oxc(initial_value.span()))?
-                        .trim()
-                        .to_owned()
+                    let text = erased_source_span(
+                        source,
+                        erasure,
+                        SourceSpan::from_oxc(initial_value.span()),
+                    )?
+                    .trim()
+                    .to_owned();
+                    if let Some(expr) = initial_value.as_expression() {
+                        metadata.record_static_expr(&text, expr);
+                    }
+                    text
                 }
                 // `state()` starts as `undefined`, like an omitted argument.
                 None => "undefined".to_owned(),
@@ -2353,9 +2787,12 @@ fn capture_authoring_const(
                     SourceSpan::from_oxc(call.span).to_diagnostic(),
                 ));
             };
+            let (expression, expr_node) =
+                capture_computed_expression_source(source, erasure, callback)?;
+            metadata.record_identifier_uses(&expression, expr_node);
             semantics.computed.push(ComputedDefinition {
                 local_name: local_name.to_owned(),
-                expression: capture_computed_expression_source(source, callback)?,
+                expression,
             });
         }
         Some("event") => {
@@ -2392,7 +2829,7 @@ fn capture_authoring_const(
             semantics
                 .form_controls
                 .push(capture_form_control_definition(
-                    source, local_name, options,
+                    source, erasure, metadata, local_name, options,
                 )?);
         }
         Some(hook) if is_react_hook_name(hook) => {
@@ -2414,6 +2851,8 @@ fn capture_authoring_const(
 
 fn capture_form_control_definition(
     source: &str,
+    erasure: &TypeErasurePlan,
+    metadata: &mut AstMetadata,
     local_name: &str,
     argument: &Argument<'_>,
 ) -> CompilerResult<FormControlDefinition> {
@@ -2457,8 +2896,11 @@ fn capture_form_control_definition(
             continue;
         }
         if key == "disabled" {
-            disabled_expression =
-                Some(source_span(source, SourceSpan::from_oxc(property.value.span()))?.to_owned());
+            let disabled =
+                erased_source_span(source, erasure, SourceSpan::from_oxc(property.value.span()))?
+                    .into_owned();
+            metadata.record_identifier_uses(&disabled, &property.value);
+            disabled_expression = Some(disabled);
             continue;
         }
         let Expression::ArrowFunctionExpression(arrow) = property.value.get_inner_expression()
@@ -2467,7 +2909,7 @@ fn capture_form_control_definition(
                 "formControl() option `{key}` requires an arrow function."
             )));
         };
-        let callback = form_callback_source(source, arrow)?;
+        let callback = form_callback_source(source, erasure, arrow)?;
         match key {
             "value" | "state" => {
                 let expression = if arrow.expression
@@ -2479,10 +2921,18 @@ fn capture_form_control_definition(
                     else {
                         return Err(unsupported("Expected a form control expression."));
                     };
-                    source_span(source, SourceSpan::from_oxc(statement.expression.span()))?
-                        .to_owned()
+                    let expr = erased_source_span(
+                        source,
+                        erasure,
+                        SourceSpan::from_oxc(statement.expression.span()),
+                    )?
+                    .into_owned();
+                    metadata.record_identifier_uses(&expr, &statement.expression);
+                    expr
                 } else {
-                    format!("({callback})()")
+                    let wrapped = format!("({callback})()");
+                    metadata.record_identifier_uses(&wrapped, &property.value);
+                    wrapped
                 };
                 if key == "value" {
                     value_expression = Some(expression);
@@ -2518,6 +2968,7 @@ fn capture_form_control_definition(
 
 fn form_callback_source(
     source: &str,
+    erasure: &TypeErasurePlan,
     arrow: &ArrowFunctionExpression<'_>,
 ) -> CompilerResult<String> {
     if arrow.r#async {
@@ -2525,24 +2976,29 @@ fn form_callback_source(
     }
     let mut params = Vec::new();
     for param in &arrow.params.items {
-        let pattern = source_span(source, SourceSpan::from_oxc(param.pattern.span()))?;
+        let pattern =
+            erased_source_span(source, erasure, SourceSpan::from_oxc(param.pattern.span()))?;
         let parameter = if let Some(initializer) = &param.initializer {
             format!(
                 "{pattern} = {}",
-                source_span(source, SourceSpan::from_oxc(initializer.span()))?
+                erased_source_span(source, erasure, SourceSpan::from_oxc(initializer.span()))?
             )
         } else {
-            pattern.to_owned()
+            pattern.into_owned()
         };
         params.push(parameter);
     }
     if let Some(rest) = &arrow.params.rest {
         params.push(format!(
             "...{}",
-            source_span(source, SourceSpan::from_oxc(rest.rest.argument.span()))?
+            erased_source_span(
+                source,
+                erasure,
+                SourceSpan::from_oxc(rest.rest.argument.span())
+            )?
         ));
     }
-    let body = source_span(source, SourceSpan::from_oxc(arrow.body.span))?;
+    let body = erased_source_span(source, erasure, SourceSpan::from_oxc(arrow.body.span))?;
     Ok(format!("({}) => {body}", params.join(", ")))
 }
 
@@ -2819,10 +3275,11 @@ fn callback_arrow<'a, 'b>(argument: &'b Argument<'a>) -> Option<&'b ArrowFunctio
 
 /// Captures the expression a `computed()` arrow returns, read from the OXC
 /// node so nested arrows and parenthesized operands stay intact.
-fn capture_computed_expression_source(
+fn capture_computed_expression_source<'a, 'b>(
     source: &str,
-    argument: &Argument<'_>,
-) -> CompilerResult<String> {
+    erasure: &TypeErasurePlan,
+    argument: &'b Argument<'a>,
+) -> CompilerResult<(String, &'b Expression<'a>)> {
     let callback_span = SourceSpan::from_oxc(argument.span()).to_diagnostic();
     let Some(arrow) = callback_arrow(argument) else {
         return Err(unsupported_with_code_and_span(
@@ -2858,22 +3315,23 @@ fn capture_computed_expression_source(
             callback_span,
         ));
     };
-    Ok(source_span(
-        source,
-        SourceSpan::from_oxc(expression.without_parentheses().span()),
-    )?
-    .to_owned())
+    let inner = expression.without_parentheses();
+    Ok((
+        erased_source_span(source, erasure, SourceSpan::from_oxc(inner.span()))?.into_owned(),
+        inner,
+    ))
 }
 
 /// Captures an `effect()`, `onConnected()`, or `onDisconnected()` callback as
 /// the authored arrow function, verbatim. Generated code calls it as-is, so
 /// `async`, expression bodies, nested arrows, early returns, local
 /// declarations, and whitespace inside template literals keep their meaning.
-fn capture_callback_arrow_source(
+fn capture_callback_arrow_source<'a, 'b>(
     source: &str,
+    erasure: &TypeErasurePlan,
     helper: &str,
-    argument: &Argument<'_>,
-) -> CompilerResult<String> {
+    argument: &'b Argument<'a>,
+) -> CompilerResult<(String, &'b ArrowFunctionExpression<'a>)> {
     let Some(arrow) = callback_arrow(argument) else {
         let (code, hint) = if helper == "effect" {
             (
@@ -2903,7 +3361,10 @@ fn capture_callback_arrow_source(
             SourceSpan::from_oxc(argument.span()).to_diagnostic(),
         ));
     }
-    Ok(source_span(source, SourceSpan::from_oxc(arrow.span))?.to_owned())
+    Ok((
+        erased_source_span(source, erasure, SourceSpan::from_oxc(arrow.span))?.into_owned(),
+        arrow,
+    ))
 }
 
 fn unsupported_with_optional_span(
@@ -2923,6 +3384,28 @@ fn source_span(source: &str, span: SourceSpan) -> CompilerResult<&str> {
     source
         .get(span.start..span.end)
         .ok_or_else(|| unsupported("OXC AST span did not align with source text."))
+}
+
+fn trim_raw_span(source: &str, span: SourceSpan) -> CompilerResult<SourceSpan> {
+    let raw = source_span(source, span)?;
+    let trimmed_start = raw.trim_start();
+    let leading = raw.len() - trimmed_start.len();
+    let trimmed = trimmed_start.trim_end();
+    Ok(SourceSpan {
+        start: span.start + leading,
+        end: span.start + leading + trimmed.len(),
+    })
+}
+
+fn erased_source_span<'a>(
+    source: &'a str,
+    erasure: &TypeErasurePlan,
+    span: SourceSpan,
+) -> CompilerResult<Cow<'a, str>> {
+    if span.end > source.len() || span.start > span.end {
+        return Err(unsupported("OXC AST span did not align with source text."));
+    }
+    Ok(erasure.slice(source, span.start, span.end))
 }
 
 fn strip_type_argument_delimiters(source: &str) -> &str {

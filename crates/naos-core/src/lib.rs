@@ -30,7 +30,7 @@ pub use model::{
     KeyedSelectorDefinition, PackageContext, PropAccess, PropDefinition, PropKind, SourceMap,
     StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
     TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TransformResult,
+    TransformRequest, TransformResult,
 };
 pub use parse::analyze_component_module;
 
@@ -47,18 +47,15 @@ pub fn transform_component_module(
     filename: &str,
     package: &PackageContext,
 ) -> CompilerResult<TransformResult> {
-    let mut result = codegen::transform_component_module(source, filename, package)?;
-    result.code = strip_types::strip_typescript(&result.code)?;
-    Ok(result)
+    codegen::transform_component_module(source, filename, package)
 }
 
 /// Transforms a TSX component module into a plain JavaScript Custom Element
 /// module with an explicit DOM construction backend.
 ///
-/// Handler, effect, and callback bodies are copied from the source, so the
-/// TypeScript syntax in them (casts, generics, non-null assertions, inline
-/// `type` imports) is erased from the generated module afterwards. Erasure
-/// keeps line breaks and columns, so the source map still applies.
+/// TypeScript syntax in authored expressions, handlers, effects, callbacks, and
+/// module statements is erased directly from the initial AST parse while
+/// preserving line breaks and columns for the source map.
 ///
 /// # Errors
 ///
@@ -71,14 +68,51 @@ pub fn transform_component_module_with_dom_backend(
     package: &PackageContext,
     dom_backend: DomBackend,
 ) -> CompilerResult<TransformResult> {
-    let mut result = codegen::transform_component_module_with_dom_backend(
+    codegen::transform_component_module_with_dom_backend(source, filename, package, dom_backend)
+}
+
+/// Transforms a TSX component module with explicit DOM backend and source-map
+/// generation controls.
+///
+/// Passing `sourcemap: false` skips source-map generation entirely.
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when analysis fails, the requested backend is not
+/// eligible for the complete component, code generation fails, or component
+/// code uses TypeScript syntax that doesn't erase to JavaScript.
+pub fn transform_component_module_with_options(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    dom_backend: DomBackend,
+    sourcemap: bool,
+) -> CompilerResult<TransformResult> {
+    codegen::transform_component_module_with_options(
         source,
         filename,
         package,
         dom_backend,
-    )?;
-    result.code = strip_types::strip_typescript(&result.code)?;
-    Ok(result)
+        sourcemap,
+    )
+}
+
+/// Transforms a component module described by a [`TransformRequest`].
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when `dom_backend` is invalid, analysis fails, the
+/// requested backend is ineligible, code generation fails, or component code
+/// uses non-erasable TypeScript syntax.
+pub fn transform_component_request(request: &TransformRequest) -> CompilerResult<TransformResult> {
+    let dom_backend = DomBackend::parse(request.dom_backend.as_deref())?;
+    codegen::transform_component_module_with_options(
+        &request.source,
+        &request.filename,
+        &request.package,
+        dom_backend,
+        request.sourcemap.unwrap_or(true),
+    )
 }
 
 /// Returns version metadata for the loaded compiler core.
@@ -6011,6 +6045,57 @@ export function BadMaxSize() {
             assert!(
                 code.contains(&format!("`{label}\n    indented\n\nend`")),
                 "{label} template literal should be copied verbatim:\n{code}"
+            );
+        }
+    }
+
+    #[test]
+    fn transform_request_should_default_sourcemap_to_true_and_allow_skipping() {
+        let source = r#"
+            import { state } from "@naos-ui/core";
+            export function Counter() {
+              const count = state(0);
+              return <button onClick={() => count.set(count() + 1)}>{count()}</button>;
+            }
+        "#;
+
+        let default_json = serde_json::json!({
+            "source": source,
+            "filename": "counter.wc.tsx",
+            "package": test_package(),
+        });
+        let request: super::TransformRequest = serde_json::from_value(default_json)
+            .expect("request should deserialize without sourcemap");
+        assert_eq!(request.sourcemap, None);
+
+        let with_default_map =
+            super::transform_component_request(&request).expect("transform with default map");
+        assert!(with_default_map.map.is_some());
+
+        let without_map_request = super::TransformRequest {
+            sourcemap: Some(false),
+            dom_backend: Some("auto".to_owned()),
+            ..request
+        };
+        let without_map = super::transform_component_request(&without_map_request)
+            .expect("transform without map");
+        assert!(without_map.map.is_none());
+        assert!(!without_map.code.is_empty());
+    }
+
+    #[test]
+    fn single_parse_erasure_should_reject_non_erasable_typescript_constructs() {
+        for source in [
+            "enum Color { Red }\nexport function BadEnum() { return <div>{Color.Red}</div>; }",
+            "class Helper { constructor(private x: number) {} }\nexport function BadParamProp() { return <div>{new Helper(1)}</div>; }",
+            "class Helper { m(@dec x: number) { return x; } }\nexport function BadParamDec() { return <div>{new Helper()}</div>; }",
+            "namespace Helpers { export const x = 1; }\nexport function BadNs() { return <div>{Helpers.x}</div>; }",
+        ] {
+            let error = transform_component_module(source, "bad-ts.wc.tsx")
+                .expect_err("non-erasable TS should be rejected");
+            assert_eq!(
+                error.diagnostics("bad-ts.wc.tsx")[0].code,
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX
             );
         }
     }

@@ -10,8 +10,9 @@ use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BlockStatement,
     CallExpression, CatchClause, ComputedMemberExpression, Expression, ForInStatement,
     ForOfStatement, ForStatement, FormalParameters, Function, IdentifierReference, NewExpression,
-    PrivateFieldExpression, Program, ReturnStatement, SimpleAssignmentTarget, StaticBlock,
-    StaticMemberExpression, SwitchStatement, TaggedTemplateExpression, VariableDeclarator,
+    PrivateFieldExpression, Program, ReturnStatement, SimpleAssignmentTarget, Statement,
+    StaticBlock, StaticMemberExpression, SwitchStatement, TaggedTemplateExpression,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -19,6 +20,7 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
 use super::ReactiveDependencies;
+use crate::ast::AstMetadata;
 use crate::model::ComponentModule;
 
 /// Resolved computed dependencies, shared by every expression of one
@@ -33,10 +35,12 @@ pub(super) fn expression_dependencies(
     expression: &str,
     module: &ComponentModule,
     cache: &DependencyCache,
+    metadata: Option<&AstMetadata>,
 ) -> ReactiveDependencies {
     DependencyContext {
         module,
         cache,
+        metadata,
         visiting_computed: BTreeSet::new(),
         keyed_selector_mode: KeyedSelectorDependencyMode::IncludeSources,
     }
@@ -47,14 +51,36 @@ pub(super) fn expression_dependencies_without_keyed_selectors(
     expression: &str,
     module: &ComponentModule,
     cache: &DependencyCache,
+    metadata: Option<&AstMetadata>,
 ) -> ReactiveDependencies {
     DependencyContext {
         module,
         cache,
+        metadata,
         visiting_computed: BTreeSet::new(),
         keyed_selector_mode: KeyedSelectorDependencyMode::IgnoreSources,
     }
     .dependencies_for_expression(expression)
+}
+
+pub(super) fn effect_dependencies<'b>(
+    callback: &'b str,
+    module: &ComponentModule,
+    cache: &DependencyCache,
+    metadata: Option<&AstMetadata>,
+    fallback_body: impl FnOnce(&'b str) -> &'b str,
+) -> ReactiveDependencies {
+    let mut ctx = DependencyContext {
+        module,
+        cache,
+        metadata,
+        visiting_computed: BTreeSet::new(),
+        keyed_selector_mode: KeyedSelectorDependencyMode::IncludeSources,
+    };
+    if let Some(uses) = metadata.and_then(|meta| meta.effect_identifier_uses.get(callback)) {
+        return ctx.dependencies_from_uses(uses);
+    }
+    ctx.dependencies_for_expression(fallback_body(callback))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,18 +92,33 @@ enum KeyedSelectorDependencyMode {
 struct DependencyContext<'a> {
     module: &'a ComponentModule,
     cache: &'a DependencyCache,
+    metadata: Option<&'a AstMetadata>,
     visiting_computed: BTreeSet<String>,
     keyed_selector_mode: KeyedSelectorDependencyMode,
 }
 
 impl<'a> DependencyContext<'a> {
     fn dependencies_for_expression(&mut self, expression: &str) -> ReactiveDependencies {
-        let mut sources = BTreeSet::new();
-        let mut unknown = false;
-
+        if let Some(uses) = self.metadata.and_then(|meta| {
+            meta.identifier_uses
+                .get(expression)
+                .or_else(|| meta.identifier_uses.get(expression.trim()))
+        }) {
+            return self.dependencies_from_uses(uses);
+        }
         let Some(identifier_uses) = identifier_uses(expression) else {
             return ReactiveDependencies::Unknown;
         };
+        self.dependencies_from_uses(&identifier_uses)
+    }
+
+    fn dependencies_from_uses(
+        &mut self,
+        identifier_uses: &[IdentifierUse],
+    ) -> ReactiveDependencies {
+        let mut sources = BTreeSet::new();
+        let mut unknown = false;
+
         for identifier in identifier_uses {
             if identifier.is_local_call {
                 // A local bound to some other value may alias any function.
@@ -85,7 +126,7 @@ impl<'a> DependencyContext<'a> {
                 continue;
             }
             if identifier.is_deferred {
-                self.add_deferred_dependencies(&identifier, &mut sources, &mut unknown);
+                self.add_deferred_dependencies(identifier, &mut sources, &mut unknown);
                 continue;
             }
             // A call reads the accessor now. An uncalled reference such as
@@ -99,7 +140,7 @@ impl<'a> DependencyContext<'a> {
                 .iter()
                 .any(|prop| prop.local_name == identifier.name)
             {
-                sources.insert(identifier.name);
+                sources.insert(identifier.name.clone());
                 continue;
             }
             if self
@@ -109,7 +150,7 @@ impl<'a> DependencyContext<'a> {
                 .any(|state| state.local_name == identifier.name)
             {
                 if reads {
-                    sources.insert(identifier.name);
+                    sources.insert(identifier.name.clone());
                 }
                 continue;
             }
@@ -231,17 +272,69 @@ impl<'a> DependencyContext<'a> {
     }
 }
 
-pub(super) struct IdentifierUse {
-    pub(super) name: String,
+#[derive(Debug, Clone)]
+pub(crate) struct IdentifierUse {
+    pub(crate) name: String,
     /// `name(...)`: the reference is the callee.
-    pub(super) is_call: bool,
+    pub(crate) is_call: bool,
     /// `name.member` or `name[member]`: the reference is the object.
-    pub(super) is_member_object: bool,
+    pub(crate) is_member_object: bool,
     /// The reference sits in code that only runs later.
-    pub(super) is_deferred: bool,
+    pub(crate) is_deferred: bool,
     /// A call to a local binding that holds something other than a function
     /// defined in the source, such as an alias of an imported helper.
-    pub(super) is_local_call: bool,
+    pub(crate) is_local_call: bool,
+}
+
+/// Runs the dependency visitor directly on an already-parsed OXC [`Expression`].
+pub(crate) fn identifier_uses_from_expression(expression: &Expression<'_>) -> Vec<IdentifierUse> {
+    collect_uses_with(|visitor| visitor.visit_expression(expression))
+}
+
+/// Runs the dependency visitor directly on the statements of a parsed function
+/// body (such as an `effect()` block body), scoped like a top-level `Program`.
+pub(crate) fn identifier_uses_from_statements(statements: &[Statement<'_>]) -> Vec<IdentifierUse> {
+    collect_uses_with(|visitor| {
+        visitor.visit_scoped(|visitor| {
+            for statement in statements {
+                visitor.visit_statement(statement);
+            }
+        });
+    })
+}
+
+/// Runs the dependency visitor directly on a slice of call [`Argument`]s
+/// (such as `inspect(a, b, ...)`).
+pub(crate) fn identifier_uses_from_arguments(arguments: &[Argument<'_>]) -> Vec<IdentifierUse> {
+    collect_uses_with(|visitor| {
+        for argument in arguments {
+            visitor.visit_argument(argument);
+        }
+    })
+}
+
+fn collect_uses_with(mut walk_fn: impl FnMut(&mut DependencyVisitor)) -> Vec<IdentifierUse> {
+    let mut references = DependencyVisitor::default();
+    walk_fn(&mut references);
+    let deferred_functions: BTreeSet<String> = references
+        .deferred_references
+        .difference(&references.other_references)
+        .cloned()
+        .collect();
+
+    // When no local function is deferred and no local is reassigned, the
+    // second pass would run with the exact same state as the first pass.
+    if deferred_functions.is_empty() && references.reassigned.is_empty() {
+        return references.identifiers;
+    }
+
+    let mut visitor = DependencyVisitor {
+        deferred_functions,
+        reassigned: references.reassigned,
+        ..DependencyVisitor::default()
+    };
+    walk_fn(&mut visitor);
+    visitor.identifiers
 }
 
 enum ParsedSource<'a> {
@@ -296,22 +389,7 @@ fn parse_dependency_source<'a>(
 pub(super) fn identifier_uses(source: &str) -> Option<Vec<IdentifierUse>> {
     let allocator = Allocator::default();
     let parsed = parse_dependency_source(&allocator, source)?;
-
-    let mut references = DependencyVisitor::default();
-    parsed.visit(&mut references);
-    let deferred_functions = references
-        .deferred_references
-        .difference(&references.other_references)
-        .cloned()
-        .collect();
-
-    let mut visitor = DependencyVisitor {
-        deferred_functions,
-        reassigned: references.reassigned,
-        ..DependencyVisitor::default()
-    };
-    parsed.visit(&mut visitor);
-    Some(visitor.identifiers)
+    Some(collect_uses_with(|visitor| parsed.visit(visitor)))
 }
 
 /// Methods whose function arguments run later, if at all: listeners, promise
@@ -786,7 +864,7 @@ mod tests {
     }
 
     fn dependencies(source: &str) -> ReactiveDependencies {
-        expression_dependencies(source, &probe_module(), &DependencyCache::default())
+        expression_dependencies(source, &probe_module(), &DependencyCache::default(), None)
     }
 
     fn known(sources: &[&str]) -> ReactiveDependencies {
@@ -842,15 +920,15 @@ mod tests {
         let cache = DependencyCache::default();
 
         assert_eq!(
-            expression_dependencies("a()", &module, &cache),
+            expression_dependencies("a()", &module, &cache, None),
             ReactiveDependencies::Unknown
         );
         assert_eq!(
-            expression_dependencies("b()", &module, &cache),
+            expression_dependencies("b()", &module, &cache, None),
             ReactiveDependencies::Unknown
         );
         assert_eq!(
-            expression_dependencies("c() + c()", &module, &cache),
+            expression_dependencies("c() + c()", &module, &cache, None),
             ReactiveDependencies::Known(BTreeSet::from(["s".to_owned()]))
         );
     }
@@ -1077,11 +1155,16 @@ mod tests {
         let cache = DependencyCache::default();
 
         assert_eq!(
-            expression_dependencies_without_keyed_selectors("firstSelected()", &module, &cache),
+            expression_dependencies_without_keyed_selectors(
+                "firstSelected()",
+                &module,
+                &cache,
+                None
+            ),
             known(&[])
         );
         assert_eq!(
-            expression_dependencies("firstSelected()", &module, &cache),
+            expression_dependencies("firstSelected()", &module, &cache, None),
             known(&["selected"])
         );
         // Handed on uncalled, a selector reads its source in either mode.
@@ -1089,7 +1172,8 @@ mod tests {
             expression_dependencies_without_keyed_selectors(
                 "fmt.show(isSelected)",
                 &module,
-                &cache
+                &cache,
+                None
             ),
             known(&["selected"])
         );

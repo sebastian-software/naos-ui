@@ -11,23 +11,32 @@
 //! `namespace`, parameter properties, parameter decorators,
 //! `import x = require()`, `export =`) are reported as unsupported syntax.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
+#[cfg(test)]
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     AccessorProperty, AccessorPropertyType, ArrowFunctionExpression, Class, ClassElement,
     Declaration, ExportAllDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
-    ExportNamedDeclaration, FormalParameter, FormalParameterRest, IdentifierReference,
-    ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition, MethodDefinitionType,
-    PropertyDefinition, PropertyDefinitionType, Statement, TSAsExpression, TSClassImplements,
-    TSNonNullExpression, TSSatisfiesExpression, TSThisParameter, TSTypeAnnotation, TSTypeAssertion,
-    TSTypeParameterDeclaration, TSTypeParameterInstantiation, VariableDeclarator,
+    ExportNamedDeclaration, Expression, FormalParameter, FormalParameterRest, Function,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition,
+    MethodDefinitionType, Program, PropertyDefinition, PropertyDefinitionType, Statement,
+    TSAsExpression, TSClassImplements, TSNonNullExpression, TSSatisfiesExpression, TSThisParameter,
+    TSTypeAnnotation, TSTypeAssertion, TSTypeParameterDeclaration, TSTypeParameterInstantiation,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
+#[cfg(test)]
 use oxc_parser::Parser;
-use oxc_span::{GetSpan, SourceType, Span};
+#[cfg(test)]
+use oxc_span::SourceType;
+use oxc_span::{GetSpan, Span};
 
-use crate::error::{CompilerResult, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX, unsupported_with_code};
+#[cfg(test)]
+use crate::error::CompilerResult;
+use crate::error::{CompilerError, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX, unsupported_with_code};
+use crate::naming::is_pascal_case_identifier;
 
 const DIAGNOSTIC_HINT_TYPESCRIPT_RUNTIME: &str = "Naos emits plain JavaScript, so component code can use only TypeScript syntax that erases to nothing. Use a const object instead of an enum and plain class fields instead of parameter properties.";
 
@@ -42,10 +51,99 @@ const TS_MODIFIERS: [&str; 7] = [
     "readonly",
 ];
 
+/// Pre-computed TypeScript erasure edits for a parsed `.wc.tsx` module.
+///
+/// Built once from the initial OXC [`Program`] so code generation can slice
+/// already-erased JavaScript snippets without re-parsing the larger generated
+/// output.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TypeErasurePlan {
+    /// Strictly non-overlapping edits sorted by `start` byte offset in the
+    /// original source.
+    edits: Vec<Edit>,
+    /// Unsupported TypeScript construct message, if any was encountered.
+    unsupported: Option<String>,
+}
+
+impl TypeErasurePlan {
+    pub(crate) fn from_program(source: &str, program: &Program<'_>) -> Self {
+        let mut stripper = TypeStripper {
+            source,
+            edits: Vec::new(),
+            imports: Vec::new(),
+            value_references: HashSet::new(),
+            unsupported: None,
+            skip_component_void_statements: true,
+        };
+        stripper.visit_program(program);
+        stripper.elide_type_only_imports();
+        Self {
+            edits: normalize_edits(stripper.edits),
+            unsupported: stripper.unsupported,
+        }
+    }
+
+    pub(crate) fn unsupported_error(&self) -> Option<CompilerError> {
+        self.unsupported.as_ref().map(|message| {
+            unsupported_with_code(
+                DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+                message.clone(),
+                DIAGNOSTIC_HINT_TYPESCRIPT_RUNTIME,
+            )
+        })
+    }
+
+    /// Returns whether a statement spanning `start..end` was blanked in full
+    /// (for example an import whose bindings are all type-only or unused).
+    pub(crate) fn is_blanked_statement(&self, start: usize, end: usize) -> bool {
+        let index = self.edits.partition_point(|edit| edit.end <= start);
+        self.edits.get(index).is_some_and(|edit| {
+            edit.start <= start && edit.end >= end && matches!(edit.kind, EditKind::Leading(';'))
+        })
+    }
+
+    /// Returns `source[start..end]` with any overlapping TypeScript edits
+    /// applied. Borrows directly when no edit falls inside `start..end`.
+    pub(crate) fn slice<'s>(&self, source: &'s str, start: usize, end: usize) -> Cow<'s, str> {
+        let slice = &source[start..end];
+        if self.edits.is_empty() || start >= end {
+            return Cow::Borrowed(slice);
+        }
+        let first = self.edits.partition_point(|edit| edit.end <= start);
+        if first >= self.edits.len() || self.edits[first].start >= end {
+            return Cow::Borrowed(slice);
+        }
+        let mut output = String::with_capacity(end - start);
+        let mut cursor = start;
+        for edit in &self.edits[first..] {
+            if edit.start >= end {
+                break;
+            }
+            let edit_start = edit.start.max(start);
+            let edit_end = edit.end.min(end);
+            if edit_start < cursor {
+                continue;
+            }
+            output.push_str(&source[cursor..edit_start]);
+            let kind = match edit.kind {
+                EditKind::Blank => EditKind::Blank,
+                EditKind::Leading(ch) if edit.start >= start => EditKind::Leading(ch),
+                EditKind::Trailing(ch) if edit.end <= end => EditKind::Trailing(ch),
+                EditKind::Leading(_) | EditKind::Trailing(_) => EditKind::Blank,
+            };
+            push_blanked(&mut output, &source[edit_start..edit_end], kind);
+            cursor = edit_end;
+        }
+        output.push_str(&source[cursor..end]);
+        Cow::Owned(output)
+    }
+}
+
 /// Returns `code` with all TypeScript-only syntax replaced by whitespace.
 ///
 /// Code the TypeScript parser rejects is returned unchanged: this pass only
 /// removes types and never turns a module that parsed into one that doesn't.
+#[cfg(test)]
 pub(crate) fn strip_typescript(code: &str) -> CompilerResult<String> {
     let allocator = Allocator::default();
     let source_type = SourceType::mjs().with_typescript(true);
@@ -60,6 +158,7 @@ pub(crate) fn strip_typescript(code: &str) -> CompilerResult<String> {
         imports: Vec::new(),
         value_references: HashSet::new(),
         unsupported: None,
+        skip_component_void_statements: false,
     };
     stripper.visit_program(&parsed.program);
     if let Some(message) = stripper.unsupported {
@@ -112,6 +211,10 @@ struct TypeStripper<'s> {
     /// never walked, so a name only used as a type does not show up here.
     value_references: HashSet<String>,
     unsupported: Option<String>,
+    /// When analyzing the authored `.wc.tsx` program, skip `void ident;`
+    /// statements at the top level of an exported component function because
+    /// the compiler drops them rather than emitting them.
+    skip_component_void_statements: bool,
 }
 
 impl TypeStripper<'_> {
@@ -397,6 +500,13 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 self.blank_statement(it.span);
                 return;
             }
+            if self.skip_component_void_statements
+                && let Declaration::FunctionDeclaration(function) = declaration
+                && is_exported_component_function(function)
+            {
+                self.visit_component_function(function);
+                return;
+            }
             walk::walk_export_named_declaration(self, it);
             return;
         }
@@ -428,6 +538,12 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 if function.body.is_none() =>
             {
                 self.blank_statement(it.span);
+            }
+            ExportDefaultDeclarationKind::FunctionDeclaration(function)
+                if self.skip_component_void_statements
+                    && is_exported_component_function(function) =>
+            {
+                self.visit_component_function(function);
             }
             _ => walk::walk_export_default_declaration(self, it),
         }
@@ -672,39 +788,92 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
     }
 }
 
-fn apply_edits(code: &str, mut edits: Vec<Edit>) -> String {
+fn is_exported_component_function(function: &Function<'_>) -> bool {
+    function.body.is_some()
+        && function
+            .id
+            .as_ref()
+            .is_some_and(|identifier| is_pascal_case_identifier(identifier.name.as_str()))
+}
+
+fn is_void_identifier_statement(statement: &Statement<'_>) -> bool {
+    matches!(
+        statement,
+        Statement::ExpressionStatement(statement)
+            if matches!(
+                &statement.expression,
+                Expression::UnaryExpression(unary)
+                    if unary.operator == oxc_syntax::operator::UnaryOperator::Void
+                        && matches!(
+                            unary.argument.get_inner_expression(),
+                            Expression::Identifier(_)
+                        )
+            )
+    )
+}
+
+impl TypeStripper<'_> {
+    fn visit_component_function(&mut self, function: &Function<'_>) {
+        self.visit_formal_parameters(&function.params);
+        if let Some(body) = &function.body {
+            for statement in &body.statements {
+                if !is_void_identifier_statement(statement) {
+                    self.visit_statement(statement);
+                }
+            }
+        }
+    }
+}
+
+fn normalize_edits(mut edits: Vec<Edit>) -> Vec<Edit> {
     // Outer edits first, so edits nested inside an erased range are skipped.
     edits.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
-    let mut output = String::with_capacity(code.len());
+    let mut normalized = Vec::with_capacity(edits.len());
     let mut cursor = 0;
     for edit in edits {
         if edit.start < cursor {
             continue;
         }
+        cursor = edit.end;
+        normalized.push(edit);
+    }
+    normalized
+}
+
+fn push_blanked(output: &mut String, text: &str, kind: EditKind) {
+    let mut blank = String::with_capacity(text.len());
+    for character in text.chars() {
+        if matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            blank.push(character);
+        } else {
+            // One space per UTF-16 unit keeps source map columns intact.
+            for _ in 0..character.len_utf16() {
+                blank.push(' ');
+            }
+        }
+    }
+    match kind {
+        EditKind::Blank => {}
+        EditKind::Leading(character) if blank.starts_with(' ') => {
+            blank.replace_range(..1, character.encode_utf8(&mut [0; 4]));
+        }
+        EditKind::Trailing(character) if blank.ends_with(' ') => {
+            let last = blank.len() - 1;
+            blank.replace_range(last.., character.encode_utf8(&mut [0; 4]));
+        }
+        EditKind::Leading(_) | EditKind::Trailing(_) => {}
+    }
+    output.push_str(&blank);
+}
+
+#[cfg(test)]
+fn apply_edits(code: &str, edits: Vec<Edit>) -> String {
+    let edits = normalize_edits(edits);
+    let mut output = String::with_capacity(code.len());
+    let mut cursor = 0;
+    for edit in edits {
         output.push_str(&code[cursor..edit.start]);
-        let mut blank = String::with_capacity(edit.end - edit.start);
-        for character in code[edit.start..edit.end].chars() {
-            if matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
-                blank.push(character);
-            } else {
-                // One space per UTF-16 unit keeps source map columns intact.
-                for _ in 0..character.len_utf16() {
-                    blank.push(' ');
-                }
-            }
-        }
-        match edit.kind {
-            EditKind::Blank => {}
-            EditKind::Leading(character) if blank.starts_with(' ') => {
-                blank.replace_range(..1, character.encode_utf8(&mut [0; 4]));
-            }
-            EditKind::Trailing(character) if blank.ends_with(' ') => {
-                let last = blank.len() - 1;
-                blank.replace_range(last.., character.encode_utf8(&mut [0; 4]));
-            }
-            EditKind::Leading(_) | EditKind::Trailing(_) => {}
-        }
-        output.push_str(&blank);
+        push_blanked(&mut output, &code[edit.start..edit.end], edit.kind);
         cursor = edit.end;
     }
     output.push_str(&code[cursor..]);
