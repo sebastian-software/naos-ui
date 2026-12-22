@@ -40,7 +40,7 @@ This test comes from `examples/tasks/src/status-badge.harness.test.ts`. The
 package sets `"naos": { "tagPrefix": "tasks" }`, so `StatusBadge` registers as
 `<tasks-status-badge>`:
 
-```ts
+```ts snippet
 // @vitest-environment happy-dom
 import { mount } from "@naos-ui/testing"
 import { expect, it } from "vitest"

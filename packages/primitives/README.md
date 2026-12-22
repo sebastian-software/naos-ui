@@ -4,8 +4,9 @@
 The components are written as `.wc.tsx` modules and compiled to native Custom
 Elements for distribution.
 
-**Stability: experimental.** Pre-1.0 and under active design; component APIs
-may change in any release.
+**Stability: experimental.** Under active design; breaking changes to component
+APIs may land in minor 1.x releases and are explicitly flagged in
+`CHANGELOG.md`.
 
 Import each element you use from its own subpath. Each module registers its
 tag, so a page only ships the elements it imports:
@@ -201,9 +202,10 @@ shadow roots, and many elements share names such as `naos-change` and
 target when a listener should only react to its own element:
 
 ```ts
+const dialog = document.querySelector("naos-dialog")!
 dialog.addEventListener("naos-open-change", (event) => {
   if (event.target !== event.currentTarget) return
-  console.log("dialog open:", event.detail.open)
+  console.log("dialog open:", (event as CustomEvent<{ open: boolean }>).detail.open)
 })
 ```
 

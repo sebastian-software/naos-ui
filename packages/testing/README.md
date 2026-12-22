@@ -6,8 +6,8 @@ flush (`flush()` / `nextTick()` are tied to the real scheduler), drive
 updates with `setProps()` / `setAttrs()`, capture typed CustomEvents, and
 query shadow content including named parts across nested shadow roots.
 
-**Stability: experimental.** Pre-1.0 and under active design; APIs may change
-in any release.
+**Stability: experimental.** Under active design; breaking changes may land in
+minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
 
 ```ts
 import { mount } from "@naos-ui/testing"

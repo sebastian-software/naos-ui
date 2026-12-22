@@ -5,15 +5,17 @@ the command vocabulary, and the conventions CI enforces.
 
 ## Prerequisites
 
-- Node.js ≥ 22
+- Node.js ≥ 24
 - pnpm 11.28.13 (pinned via `packageManager`; `corepack enable` activates it)
-- Rust stable — only for compiler work and `pnpm build:native`; see the
-  JS-only workflow below for everything else
+- Rust stable with the `wasm32-unknown-unknown` target — only for compiler
+  work and `pnpm build:native`; see the JS-only workflow below for everything
+  else
 
-The fastest zero-setup path is the devcontainer (`.devcontainer/`), which pins
-all three and runs `pnpm install` plus `pnpm build:native` on create — a fresh
-clone can run `pnpm check` immediately. It works locally and in GitHub
-Codespaces.
+The fastest zero-setup path is the devcontainer (`.devcontainer/`), which
+provisions Node 24, pnpm via Corepack, and the Rust toolchain with the
+`wasm32-unknown-unknown` target, and runs `pnpm install` plus
+`pnpm build:native` on create — a fresh clone can run `pnpm check` immediately.
+It works locally and in GitHub Codespaces.
 
 ## Full Setup
 
@@ -51,9 +53,10 @@ your sources.
 
 | Command | What it covers |
 | --- | --- |
-| `pnpm check` | every static gate: API conventions, dependency boundaries, release set, native types, TypeScript, docs, Rust |
+| `pnpm check` | every static gate: API conventions, dependency boundaries, release set, native types, TypeScript, virtual & primitives size budgets, docs types, doc samples & Markdown links, Rust |
 | `pnpm check:js` | the same gates without the Rust half |
-| `pnpm test` | package test suites plus the Rust workspace tests |
+| `pnpm check:doc-samples` | compiles fenced `tsx` samples, type-checks `ts`/`tsx` samples, and validates relative Markdown links and anchors |
+| `pnpm test` | repository checks (`test:repo`), playground (`test:playground`), showcase (`test:showcase`), package test suites (`test:packages`), and Rust workspace tests (`test:rust`) |
 | `pnpm test:packages` | package test suites only |
 | `pnpm lint` | oxlint, Prettier check, clippy |
 | `pnpm format` | write Prettier formatting |
@@ -69,8 +72,11 @@ Browser tests live in the examples:
 - Commits follow [Conventional Commits](https://www.conventionalcommits.org/)
   (`feat(scope): …`, `fix: …`, `build: …`, `docs: …`) — release-please derives
   versions and changelogs from them, so the type and scope matter.
-- CI must be fully green; the Quality Gates job runs the same commands listed
-  above.
+- CI must be fully green. The Quality Gates job in `.github/workflows/ci.yml`
+  runs individual steps for dependency boundaries, native binding build,
+  release set, native types, TypeScript, virtual and primitives bundle size
+  budgets, docs type-checks, Rust formatting, `pnpm lint`, `pnpm test`,
+  example and site builds/type-checks, and `pnpm test:packages` on Node 24.
 - Dependency updates are managed by Renovate; please do not add Dependabot
   config or manual bump PRs.
 - Public framework types use the `Naos` prefix (enforced by

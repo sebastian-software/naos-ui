@@ -6,7 +6,7 @@ host pages can use generated elements without a framework adapter.
 
 ## Public Contract
 
-The following generated behavior is user-facing for v0.1:
+The following generated behavior is user-facing in 1.x:
 
 - the generated module is plain JavaScript (ESM): TypeScript copied from
   handler, effect, and callback bodies is erased in place, type-only imports
@@ -46,8 +46,8 @@ The following generated behavior is user-facing for v0.1:
   `writingsuggestions` get `"true"`/`"false"`, `translate` gets `"yes"`/`"no"`
   and `autocorrect` gets `"on"`/`"off"` (native elements, including spreads
   and Declarative Shadow DOM output);
-- `event()` dispatches native `CustomEvent` instances with Naos's v0.1
-  defaults (bubbling, composed, and not cancelable) unless its static options
+- `event()` dispatches native `CustomEvent` instances with Naos's default
+  flags (bubbling, composed, and not cancelable) unless its static options
   literal sets `bubbles`, `cancelable`, or `composed`;
 - keyed list updates move preserved rows with `Element.moveBefore()` where the
   browser supports it; a generated element with no connection-scoped work

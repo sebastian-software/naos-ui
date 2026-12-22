@@ -67,7 +67,7 @@ test comes from `examples/tasks`, whose `package.json` sets
 `"naos": { "tagPrefix": "tasks" }`, so `StatusBadge` registers as
 `<tasks-status-badge>`:
 
-```ts
+```ts snippet
 // @vitest-environment happy-dom
 import { mount } from "@naos-ui/testing"
 import { expect, it } from "vitest"
@@ -89,7 +89,7 @@ it("re-renders when the status prop changes", async () => {
 
 ## Driving Updates
 
-```ts
+```ts snippet
 await component.setProps({ label: "Submit", variant: "primary" })
 await component.setAttrs({ "aria-label": "Submit", hidden: null })
 ```
@@ -111,7 +111,7 @@ never guess with `setTimeout`.
 
 ## Events
 
-```ts
+```ts snippet
 const presses = component.capture<{ variant: string }>("naos-press")
 
 component.queryPart<HTMLButtonElement>("control")?.click()

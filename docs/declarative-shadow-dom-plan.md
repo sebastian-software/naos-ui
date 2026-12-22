@@ -131,7 +131,7 @@ the runtime hydrates.
 
 For a component like:
 
-```tsx
+```tsx ignore
 import css from "./counter.wc.css?inline"
 
 export const options = {
@@ -238,7 +238,7 @@ then let client hydration reconcile unsupported dynamic expressions.
 Full server rendering of the current authoring model is not free. The compiler
 sees expressions such as:
 
-```ts
+```ts ignore
 computed(() => `${label}: ${count()}`)
 ```
 
@@ -297,7 +297,7 @@ Possible integration layers:
 
 1. A low-level Node API in `@naos-ui/compiler`:
 
-   ```ts
+   ```ts ignore
    transformComponent(source, filename)
    renderDeclarativeShadowDom(source, filename, props?)
    ```

@@ -66,6 +66,9 @@ third-party APIs, or app service clients.
 ```ts
 import { fetchResource } from "@naos-ui/data"
 
+type Profile = { id: string; name: string }
+const userId = "ada"
+
 const profile = fetchResource(["profile", userId], async ([, id], { signal }) => {
   const response = await fetch(`/api/profile/${id}`, { signal })
   if (!response.ok) {
@@ -113,7 +116,7 @@ immediately, and returns the unsubscribe cleanup. Inside a Naos `effect()`
 this follows the element's connect/disconnect lifecycle automatically, and the
 subscription starts a lazy resource's first fetch:
 
-```ts
+```ts snippet
 import { bindResource } from "@naos-ui/data"
 import { EMPTY_TASKS, tasksResource } from "./resources.ts"
 
@@ -144,7 +147,10 @@ same key fetch independently, don't share pages, and can't be hydrated from a
 cache. They take no `cache` option.
 
 ```ts
-import { bindResource, paginatedResource } from "@naos-ui/data"
+import { paginatedResource } from "@naos-ui/data"
+
+type EventItem = { id: string; title: string }
+const topic = "releases"
 
 const feed = paginatedResource(
   ["events", topic],
@@ -180,7 +186,10 @@ Use `pagedWindowResource()` for server-backed tables and grids with a known
 straight to row 34,000 out of 50,000):
 
 ```ts
-import { bindResource, pagedWindowResource } from "@naos-ui/data"
+import { pagedWindowResource } from "@naos-ui/data"
+
+type OrderRow = { id: string; total: number }
+const sortKey = "createdAt"
 
 const table = pagedWindowResource(
   ["orders", sortKey],
@@ -236,6 +245,9 @@ Use `subscriptionResource()` when data arrives from a push source.
 
 ```ts
 import { subscriptionResource } from "@naos-ui/data"
+
+type Message = { id: string; text: string }
+const channel = "general"
 
 const messages = subscriptionResource(["messages", channel], ([, name], { next, signal }) => {
   const socket = new WebSocket(`/api/messages?channel=${name}`)
@@ -297,7 +309,7 @@ It is a thin adapter over Convex's existing JavaScript browser client APIs, not
 a fork. The package declares `convex` as a peer dependency so fetch-only apps do
 not install or bundle Convex.
 
-```ts
+```ts ignore
 import { ConvexClient } from "convex/browser"
 import { convexMutation, convexResource } from "@naos-ui/data-convex"
 import { api } from "../convex/_generated/api"
@@ -321,7 +333,7 @@ when the mutation rejects, and reconciled by the live query subscription when
 the authoritative result arrives (`populateCache` stays off because the
 subscription owns the query payload):
 
-```ts
+```ts ignore
 const createTask = convexMutation(convex, api.tasks.create, {
   optimistic: {
     key: ["convex", "tasks:list", { projectId }],

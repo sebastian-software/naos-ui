@@ -8,10 +8,10 @@ ordinary same-origin anchors and explicit action forms, updates active link
 state, restores scroll and focus after route commits, emits route events, and
 cancels stale async navigations.
 
-**Stability: preview.** Pre-1.0; the route contract may change between minor
-versions.
+**Stability: preview.** Follows semver throughout 1.x; breaking changes to the
+public route contract wait for a major release.
 
-```ts
+```ts snippet
 import { createRouter, defineRoutes, redirect } from "@naos-ui/router"
 
 const routes = defineRoutes([
@@ -131,7 +131,7 @@ forms that point outside the base fall through to the browser.
 path. Optional (`:name?`) and wildcard (`:name*`) params may be left out, which
 drops their segment; a wildcard value keeps its slashes:
 
-```ts
+```ts snippet
 router.href("/docs/:slug?") // "/docs"
 router.href("/docs/:slug?", { slug: "intro" }) // "/docs/intro"
 router.href("/files/:path*", { path: "guides/router" }) // "/files/guides/router"
@@ -268,7 +268,7 @@ Routes accept `children` with paths relative to the parent (a child path of
 `"/"` is the index child and matches the parent path exactly). Deeper matches
 win over parent params/wildcards, and flat routes behave exactly as before.
 
-```ts
+```ts snippet
 {
   path: "/settings",
   tag: "app-settings-layout",
@@ -310,7 +310,7 @@ concatenate), and the router owns the emitted head elements: managed tags are
 marked `data-naos-router-meta` and replaced on every commit. The leaf route's
 `title` field stays authoritative over `meta.title` when both are set.
 
-```ts
+```ts snippet
 meta: ({ params }) => ({
   canonical: `https://example.com/products/${params.id}`,
   description: "Product detail",

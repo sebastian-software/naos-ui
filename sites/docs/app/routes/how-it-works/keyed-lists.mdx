@@ -83,7 +83,7 @@ so common cases like appending or removing one row never get that far.
 
 In your component, a keyed list looks like this:
 
-```tsx
+```tsx snippet
 <For each={todos()}>
   {(todo) => (
     <li key={todo.id} class={todo.done ? "done" : ""}>

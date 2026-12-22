@@ -8,12 +8,13 @@ configurable retry, optimistic `mutate()`, configurable idle eviction, and
 `bindResource()` as the component lifecycle glue. Inspired by SWR's model
 without depending on SWR or React.
 
-**Stability: experimental.** Pre-1.0 and under active design; APIs may change
-in any release.
+**Stability: experimental.** Under active design; breaking changes may land in
+minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
 
 ```ts
 import { fetchResource } from "@naos-ui/data"
 
+const userId = "ada"
 const profile = fetchResource(["profile", userId], async ([, id], { signal }) => {
   const response = await fetch(`/api/profile/${id}`, { signal })
   if (!response.ok) throw new Error(`Profile request failed: ${response.status}`)

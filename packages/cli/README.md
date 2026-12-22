@@ -4,8 +4,8 @@
 `.wc.tsx` module, `prerender` static Declarative Shadow DOM HTML, and `info`
 for native binding diagnostics.
 
-**Stability: preview.** Pre-1.0; command surface is intentionally minimal and
-may change between minor versions.
+**Stability: preview.** Follows semver throughout 1.x; the command surface is
+intentionally minimal and breaking changes wait for a major release.
 
 ```sh
 naos compile src/counter.wc.tsx -o dist/counter.js

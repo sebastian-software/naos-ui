@@ -16,7 +16,7 @@ The comparison is still worth having, because most people evaluating Naos are
 coming *from* React — and the most useful framing is **complementary**, not
 either/or.
 
-> Positioning snapshot from July 2026. Naos is a v0.1 prerelease; React is the
+> Positioning snapshot from July 2026. Naos is a young 1.x toolchain; React is the
 > most deployed UI library in the world. This page explains where Naos fits
 > relative to React, not a ranking.
 
@@ -34,7 +34,7 @@ either/or.
 | Distribution contract | The native Custom Element tag, framework-neutral | A React component (used inside React) |
 | Interop | Consumed by **any** framework, incl. React 19 | Consumes custom elements well as of React 19 |
 | Batteries | Optional layer: primitives, router, data, motion | Vast ecosystem (Router, Query, Next.js, etc.) |
-| Maturity | v0.1 prerelease | Industry standard |
+| Maturity | 1.x (Preview core, Experimental batteries) | Industry standard |
 
 ## The honest framing: complementary, not rival
 
@@ -111,7 +111,7 @@ export function Counter() {
 
 **React** — a function component with hooks, rendered by React:
 
-```tsx
+```tsx ignore
 import { useState } from "react"
 
 export function Counter() {
@@ -144,14 +144,14 @@ Reach for **Naos** when:
 - you want **no framework runtime** shipped to each consumer, and **no virtual
   DOM**
 - you prefer **signals** over hooks and re-renders
-- you are comfortable adopting a **v0.1 prerelease**
+- you are comfortable adopting a **young 1.x toolchain**
 
 Often the answer is **both**: Naos for the shared, long-lived component layer;
 React for the application that consumes it.
 
 ## Honest caveats
 
-- Naos is a **v0.1 prerelease** and is **not** a drop-in React replacement: no
+- Naos is a **young 1.x toolchain** and is **not** a drop-in React replacement: no
   hooks ecosystem, no React Server Components, no Next.js-style full stack.
 - "No virtual DOM" is an architectural difference, not a blanket performance
   claim for every workload.

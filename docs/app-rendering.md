@@ -2,7 +2,7 @@
 
 `renderApp` renders one flat, tagged route per GET request. It creates a new cache using the supplied constructor and passes it to the route factory and renderer. Use the existing compiler's `renderDeclarativeShadowDom` in the renderer to produce the route host and its declarative shadow root. The renderer supplies the surrounding document and places that host directly inside the router outlet. Nested routes, streaming and error routes are not supported by this initial server API.
 
-```ts
+```ts snippet
 import { NaosResourceCache, fetchResource } from "@naos-ui/data"
 import { NaosRenderError, renderApp } from "@naos-ui/router"
 
@@ -32,7 +32,7 @@ const result = await renderApp({
 
 Use the client router's `basePath` as the `basePath` option: `renderApp` resolves the request URL the same way, so a trailing slash or the base path itself still matches. Requests it can't render throw a `NaosRenderError` with the HTTP `status` to answer with: `404` when no route matches (or the URL is outside `basePath`), `403` when a `canEnter` guard returns `false`, `302` when a guard redirects (the absolute target is in `location`; a root-relative target is inside `basePath`) and `405` for any method but GET, checked before the URL. Other errors, such as a nested or untagged route or a failing loader, are plain errors.
 
-```ts
+```ts snippet
 try {
   const result = await renderApp(options)
   return new Response(page(result), { headers: { "content-type": "text/html" } })
@@ -48,7 +48,7 @@ The renderer is application code: escape any values interpolated into HTML and u
 
 On the client, pass the text from the script and the cache used by the route factory to the ordinary router before starting it:
 
-```ts
+```ts snippet
 const cache = new NaosResourceCache()
 const router = createRouter({
   outlet: document.querySelector("[data-outlet]")!,

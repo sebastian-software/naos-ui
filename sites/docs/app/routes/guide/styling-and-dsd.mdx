@@ -6,17 +6,18 @@ order: 3
 
 # Styling And DSD
 
-v0.1 keeps styling flat and bundler-owned. There is no Naos CSS graph, Sass
+Naos keeps styling flat and bundler-owned. There is no Naos CSS graph, Sass
 contract, CSS Modules contract, or PostCSS contract.
 
 ## Inline CSS Text
 
-```tsx
+```ts
+import { type ComponentOptions } from "@naos-ui/core"
 import css from "./button.css?inline"
 
 export const options = {
   styles: [css],
-}
+} satisfies ComponentOptions
 ```
 
 Vite resolves `?inline` CSS imports to strings. Naos builds one shared
@@ -31,7 +32,7 @@ early.
 
 ## Theming
 
-CSS custom properties are the v0.1 theming mechanism:
+CSS custom properties are the theming mechanism:
 
 ```css
 button {

@@ -95,32 +95,45 @@ Naos, script time across all tests dropped by 79% in round 1.
   speed matters most on big lists, dashboards and slower phones.
 - **One machine, one browser.** These runs used desktop Chromium. Other browsers and devices
   will give different absolute numbers.
-- **The machine was busy.** Our latest runs happened while other heavy jobs were running.
-  Interleaving keeps the comparison fair, but absolute milliseconds came out higher than usual,
-  especially for the to-do app. We'll rerun on a quiet machine before quoting milliseconds
-  anywhere else.
-- **Naos is a v0.1 prerelease.** The other frameworks are mature projects with years of
-  real-world use.
+- **Snapshot provenance.** The charts on this page show a checked-in snapshot
+  from December 4, 2026 (perf round 1,
+  [`07fc25a`](https://github.com/sebastian-software/naos-ui/commit/07fc25a) /
+  [PR #243](https://github.com/sebastian-software/naos-ui/pull/243)): 15
+  interleaved samples per action in desktop Chromium, copied into
+  [`benchmark-snapshot.ts`](https://github.com/sebastian-software/naos-ui/blob/main/sites/docs/app/data/benchmark-snapshot.ts)
+  because `benchmarks/results/` is git-ignored.
+- **The machine was busy.** That run happened while other heavy jobs were
+  running. Interleaving keeps the ratios comparable, but absolute milliseconds
+  came out higher than usual, especially for the to-do app. Re-run on a quiet
+  machine before quoting absolute milliseconds.
+- **Naos is a young 1.x toolchain.** The other frameworks are mature projects
+  with years of real-world use.
 
 <Curious title="For the curious: run it yourself">
 
 The benchmark harness lives in
 [`benchmarks/`](https://github.com/sebastian-software/naos-ui/tree/main/benchmarks) in the Naos
-repository. To compare two builds of Naos:
+repository. Run the commands from `benchmarks/` (or with
+`pnpm --filter @naos-ui/benchmarks`) and pass absolute variant paths:
 
 ```sh
+cd benchmarks
+pnpm bench:build --label baseline
 pnpm bench:build --label my-change
 NAOS_BENCH_SLOTS=2 pnpm bench --quick --framework naos \
-  --variant base=benchmarks/dist/baseline \
-  --variant exp=benchmarks/dist/my-change
+  --variant base="$PWD/dist/baseline" \
+  --variant exp="$PWD/dist/my-change"
 ```
 
 Add `--interleave` to compare frameworks. The noise for a single action is about 4%, so smaller
 differences don't mean much on their own. A shift of more than 1.5% in the <Term means="The geometric mean: an average of ratios that treats a 2× speedup on a short test the same as a 2× speedup on a long one.">geometric mean</Term>
 across all actions is real.
 
-The numbers on these pages come from one interleaved run with 15 samples per action, stored in
-the docs as a snapshot. Next steps and open gaps are tracked in
+The numbers on these pages come from one interleaved run on December 4, 2026
+([`07fc25a`](https://github.com/sebastian-software/naos-ui/commit/07fc25a),
+[PR #243](https://github.com/sebastian-software/naos-ui/pull/243)) with 15
+samples per action, stored in the docs as a snapshot. Next steps and open gaps
+are tracked in
 [issue 242](https://github.com/sebastian-software/naos-ui/issues/242).
 
 </Curious>

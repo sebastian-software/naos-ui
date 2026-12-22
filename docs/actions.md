@@ -131,6 +131,7 @@ or loses its enhancement.
 ```ts
 import { bindFormStatus } from "@naos-ui/actions"
 
+const indicator = document.querySelector<HTMLElement>("[part=status]")!
 const stop = bindFormStatus(indicator, (status) => {
   indicator.textContent = status?.pending ? "Saving…" : ""
 })

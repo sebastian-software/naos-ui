@@ -104,12 +104,13 @@ render `{label}: {count()}` directly when the static HTML should show it.
 
 Public component CSS should use Vite `?inline` imports:
 
-```tsx
+```ts
+import { type ComponentOptions } from "@naos-ui/core"
 import css from "./counter.wc.css?inline"
 
 export const options = {
   styles: [css],
-}
+} satisfies ComponentOptions
 ```
 
 When calling `renderDeclarativeShadowDom()` directly, pass resolved CSS text via

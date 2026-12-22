@@ -1,6 +1,6 @@
 # Styling And Declarative Shadow DOM
 
-Naos keeps styling and static HTML explicit in v0.1. Vite owns CSS loading;
+Naos keeps styling and static HTML explicit. Vite owns CSS loading;
 the compiler owns how accepted component CSS is injected into generated Custom
 Elements and prerendered Declarative Shadow DOM.
 
@@ -8,7 +8,7 @@ Elements and prerendered Declarative Shadow DOM.
 
 Use Vite `?inline` imports and list the imported CSS text in component options.
 
-```tsx
+```ts
 import { type ComponentOptions } from "@naos-ui/core"
 import css from "./counter.wc.css?inline"
 
@@ -18,7 +18,7 @@ export const options = {
 ```
 
 Naos treats CSS as flat text. There is no Naos CSS graph, CSS Modules
-contract, or Sass contract in v0.1.
+contract, or Sass contract.
 
 ## Style Injection
 
@@ -42,7 +42,7 @@ CSS imports at build time, so bundled component CSS is unaffected, but raw
 style strings must not rely on `@import url(...)`; inline the imported rules
 instead.
 
-`shadow: false` cannot be combined with `styles`: the public v0.1 API rejects
+`shadow: false` cannot be combined with `styles`: the public API rejects
 any `shadow` option at compile time with `NAOS_UNSUPPORTED_COMPONENT_OPTIONS`,
 so component styles are never dropped silently. Internally the light-DOM
 code path adopts the shared sheet into the element's root node (document or
@@ -114,6 +114,8 @@ modules and mark the entries that can also be prerendered to DSD. The plugin
 records that flag only; it does not write HTML.
 
 ```ts
+import { naos } from "@naos-ui/vite"
+
 naos({
   manifestFile: "naos-manifest.json",
   prerender: true,

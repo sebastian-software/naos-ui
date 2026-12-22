@@ -6,10 +6,10 @@ It wraps Convex's browser client in the shared `NaosResourceState` contract:
 wrappers, and a connection-state resource. `convex` is a peer dependency, so
 fetch-only apps never install it.
 
-**Stability: experimental.** Pre-1.0 and under active design; APIs may change
-in any release.
+**Stability: experimental.** Under active design; breaking changes may land in
+minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
 
-```ts
+```ts ignore
 import { ConvexClient } from "convex/browser"
 import { convexMutation, convexResource } from "@naos-ui/data-convex"
 import { api } from "../convex/_generated/api"

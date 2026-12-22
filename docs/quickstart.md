@@ -156,7 +156,9 @@ declaration:
 
 ```ts
 const counter = document.querySelector("demo-counter")
-counter?.addEventListener("change", (event) => console.log(event.detail))
+counter?.addEventListener("change", (event) => {
+  console.log((event as CustomEvent<number>).detail)
+})
 ```
 
 Host pages consume the generated element as regular DOM:

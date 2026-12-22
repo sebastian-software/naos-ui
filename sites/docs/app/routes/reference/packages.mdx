@@ -6,8 +6,9 @@ order: 3
 
 # Packages
 
-v0.1 publishes JavaScript packages plus optional native compiler packages. The
-native packages are installed through `@naos-ui/compiler`.
+Naos publishes JavaScript packages plus optional native compiler packages under
+one coordinated 1.x version. The native packages are installed through
+`@naos-ui/compiler`.
 
 ## JavaScript Packages
 
@@ -31,17 +32,21 @@ native packages are installed through `@naos-ui/compiler`.
 
 ## Stability Tiers
 
-All packages are pre-1.0 and follow a shared expectation per tier:
+Naos 1.x follows semantic versioning across the coordinated package set:
 
-* **Preview** packages have a settled shape. Breaking changes are still
-  possible before 1.0, but they are deliberate, documented in release notes,
-  and avoided in patch releases.
-* **Experimental** packages are under active design. Their APIs may change in
-  any release while the underlying model is validated; pin exact versions if
-  you depend on them.
+1.x follows semver for all packages (including Preview); only Experimental
+packages may break in minors and are explicitly flagged in
+[`CHANGELOG.md`](https://github.com/sebastian-software/naos-ui/blob/main/CHANGELOG.md).
 
-No package is marked stable before 1.0. A tier applies to a package's
-documented public API; internal modules carry no compatibility expectation.
+* **Preview** packages have a settled public shape and follow semver throughout
+  1.x: patch releases fix bugs, minor releases are additive, and breaking
+  changes wait for a major release.
+* **Experimental** packages are under active design. Breaking changes may land
+  in a minor release (never in a patch release) and are explicitly flagged in
+  `CHANGELOG.md`. Pin exact versions if you need to avoid minor-version churn.
+
+A tier applies to a package's documented public API; internal modules (such as
+`@naos-ui/runtime/internal`) carry no compatibility promise.
 
 ## Native Packages
 

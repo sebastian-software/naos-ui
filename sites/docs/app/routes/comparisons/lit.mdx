@@ -12,9 +12,9 @@ Elements — but gets there as a **compiler** rather than a runtime library, and
 with JSX and signals instead of tagged template literals and reactive
 properties.
 
-> Positioning snapshot from July 2026. Naos is a v0.1 prerelease; Lit is a
+> Positioning snapshot from July 2026. Naos is a young 1.x toolchain; Lit is a
 > mature, widely deployed library. This page explains where Naos fits, not a
-> ranking of a mature project against an MVP.
+> ranking of a mature project against a newer compiler.
 
 ## At a glance
 
@@ -30,7 +30,7 @@ properties.
 | Runtime cost | Small shared, tree-shakeable execution kernel; no template or framework runtime | Small shared runtime (~5 KB) + your components |
 | Build step | Required (Vite plugin / CLI) | **Optional** — works with plain JS + templates |
 | Batteries | Optional layer: primitives, router, data, motion | Labs packages (context, task, ssr, virtualizer) + broad ecosystem |
-| Maturity | v0.1 prerelease | Mature, production |
+| Maturity | 1.x (Preview core, Experimental batteries) | Mature, production |
 
 ## Common ground
 
@@ -94,7 +94,7 @@ export function Counter() {
 
 **Lit** — a `LitElement` class with a tagged-template `render()`:
 
-```ts
+```ts ignore
 import { LitElement, html } from "lit"
 import { customElement, state } from "lit/decorators.js"
 
@@ -133,11 +133,11 @@ Reach for **Naos** when:
   first-class compiler concerns
 - a **Rust/OXC compiler core** and a narrow, statically analyzable surface appeal
   to you
-- you are comfortable adopting a **v0.1 prerelease**, and a required build step
+- you are comfortable adopting a **young 1.x toolchain**, and a required build step
 
 ## Honest caveats
 
-- Naos is a **v0.1 prerelease**; Lit is mature and production-proven. This is a
+- Naos is a **young 1.x toolchain**; Lit is mature and production-proven. This is a
   direction comparison, not a readiness one.
 - "No runtime library" does not automatically mean smaller in every app — Lit's
   runtime is shared across all its components, which amortizes well at scale.

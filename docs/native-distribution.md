@@ -96,7 +96,7 @@ The generated file is committed at
 
 ## Crate Publishing
 
-`naos-core` and `naos-node` are internal Rust crates for v0.1. They are not
+`naos-core` and `naos-node` are internal Rust crates. They are not
 published to crates.io. npm install source-build fallback is intentionally not
 supported.
 
