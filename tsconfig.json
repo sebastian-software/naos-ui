@@ -2,14 +2,19 @@
   "extends": "./tsconfig.base.json",
   "files": [],
   "references": [
+    { "path": "./packages/actions" },
     { "path": "./packages/cli" },
     { "path": "./packages/compiler" },
+    { "path": "./packages/compiler-wasm" },
     { "path": "./packages/core" },
     { "path": "./packages/data" },
     { "path": "./packages/data-convex" },
     { "path": "./packages/motion" },
     { "path": "./packages/primitives" },
+    { "path": "./packages/router" },
     { "path": "./packages/runtime" },
+    { "path": "./packages/testing" },
+    { "path": "./packages/unplugin" },
     { "path": "./packages/virtual" },
     { "path": "./packages/vite" }
   ]

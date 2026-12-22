@@ -4,7 +4,7 @@ import { touchesItems } from "./item-mutations.js"
 
 export type NaosTabsController = ReturnType<typeof tabs>
 
-export function createNaosTabsController(options: Parameters<typeof tabs>[0]) {
+export function createNaosTabsController(options: Parameters<typeof tabs>[0]): NaosTabsController {
   return tabs(options)
 }
 

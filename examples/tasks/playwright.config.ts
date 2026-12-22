@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test"
 
 export default defineConfig({
+  forbidOnly: Boolean(process.env.CI),
   projects: [
     {
       name: "chromium",
@@ -22,7 +23,7 @@ export default defineConfig({
   webServer: [
     {
       command: "pnpm vite --host 127.0.0.1 --port 4176",
-      reuseExistingServer: true,
+      reuseExistingServer: !process.env.CI,
       url: "http://127.0.0.1:4176",
     },
     {
