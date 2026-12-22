@@ -331,6 +331,25 @@ describe("menu and option-list observers ignore unrelated descendant mutations (
     expect(gamma.getAttribute("role")).toBe("option")
     component.unmount()
   })
+
+  it("naos-select updates selected trigger label when rich option text changes without re-querying", async () => {
+    const select = document.createElement("naos-select")
+    select.setAttribute("value", "ie")
+    select.innerHTML = `<naos-select-item value="ie"><strong>Ireland</strong></naos-select-item>`
+    const component = await mount(select)
+    await flush()
+
+    const trigger = component.queryPart("trigger")!
+    expect(trigger.textContent).toContain("Ireland")
+
+    const querySpy = vi.spyOn(select, "querySelectorAll")
+    select.querySelector("strong")!.textContent = "Éire"
+    await flush()
+
+    expect(querySpy).not.toHaveBeenCalled()
+    expect(trigger.textContent).toContain("Éire")
+    component.unmount()
+  })
 })
 
 describe("controls sync attributes without per-instance MutationObservers (#542)", () => {

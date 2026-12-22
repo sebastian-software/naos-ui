@@ -414,7 +414,23 @@ export function bindOptions(options: BindOptions) {
   }
 
   const observer = new MutationObserver((records) => {
-    if (touchesItems(records, itemTag)) refreshLightDom()
+    if (touchesItems(records, itemTag)) {
+      refreshLightDom()
+      return
+    }
+    let labelChanged = false
+    for (const record of records) {
+      const target = record.target instanceof Element ? record.target : record.target.parentElement
+      const item = target?.closest<HTMLElement>(itemTag)
+      const binding = item && !item.hasAttribute("label") ? bindings.get(item) : undefined
+      if (!binding) continue
+      const nextLabel = label(item!)
+      if (binding.option.props.label !== nextLabel) {
+        binding.option.props.label = nextLabel
+        labelChanged = true
+      }
+    }
+    if (labelChanged) syncLabelsAfterRefresh()
   })
   function ensureLightDomObserver(active: boolean) {
     if (active === observingLightDom) return
@@ -423,6 +439,7 @@ export function bindOptions(options: BindOptions) {
       observer.observe(element, {
         attributes: true,
         attributeFilter: ["value", "disabled", "label"],
+        characterData: true,
         childList: true,
         subtree: true,
       })
