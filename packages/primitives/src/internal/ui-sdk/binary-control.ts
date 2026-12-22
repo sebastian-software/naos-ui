@@ -1,3 +1,5 @@
+import { installLiveProperty } from "../behavior/live-property.js"
+
 type BooleanAccessor = { (): boolean; set(value: boolean): void }
 type Service = {
   set(value: boolean, event?: Event): boolean
@@ -43,17 +45,13 @@ export function createBinaryControlBinding({
   }
   function installProperty() {
     if (installed) return
-    const hadOwn = Object.hasOwn(element, property)
-    const initial = hadOwn ? (element as unknown as Record<string, unknown>)[property] : undefined
-    Object.defineProperty(element, property, {
-      configurable: true,
+    installed = true
+    installLiveProperty(element, property, {
       get: () => active(),
-      set: (value: unknown) => {
+      set(value) {
         setLive(Boolean(value), true)
       },
     })
-    installed = true
-    if (hadOwn) setLive(Boolean(initial), true)
   }
   return {
     connect() {

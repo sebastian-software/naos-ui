@@ -1,4 +1,41 @@
-const installed = new WeakMap<object, Set<string>>()
+export type LivePropertyAccess = {
+  get(): unknown
+  set(value: unknown): void
+}
+
+const protoMaps = new WeakMap<object, Map<string, WeakMap<object, LivePropertyAccess>>>()
+
+function getInstanceMap(proto: object, name: string): WeakMap<object, LivePropertyAccess> {
+  let byName = protoMaps.get(proto)
+  if (!byName) protoMaps.set(proto, (byName = new Map()))
+  let instances = byName.get(name)
+  if (instances) return instances
+
+  instances = new WeakMap()
+  byName.set(name, instances)
+
+  let origDesc: PropertyDescriptor | undefined
+  for (let current: object | null = proto; current && !origDesc;) {
+    origDesc = Object.getOwnPropertyDescriptor(current, name)
+    current = Object.getPrototypeOf(current) as object | null
+  }
+
+  Object.defineProperty(proto, name, {
+    configurable: true,
+    enumerable: origDesc?.enumerable ?? true,
+    get(this: object) {
+      const live = instances.get(this)
+      return live ? live.get() : origDesc?.get?.call(this)
+    },
+    set(this: object, value: unknown) {
+      const live = instances.get(this)
+      if (live) live.set(value)
+      else origDesc?.set?.call(this, value)
+    },
+  })
+
+  return instances
+}
 
 /**
  * Makes `element[name]` read and write the component's live state instead of
@@ -7,6 +44,11 @@ const installed = new WeakMap<object, Set<string>>()
  * value. Install it from `onConnected`. Later connections keep the first
  * accessor, so read anything per-connection inside `get` and `set`.
  *
+ * The accessor is installed once on `Object.getPrototypeOf(element)` and
+ * dispatches per instance through a `WeakMap` so host instances stay
+ * monomorphic (#542). Unregistered instances delegate to the original
+ * prototype descriptor.
+ *
  * Writes behave like a native control's: they update the state without a
  * change event, so the component should not report changes that happen while
  * `set` runs.
@@ -14,25 +56,18 @@ const installed = new WeakMap<object, Set<string>>()
 export function installLiveProperty(
   element: HTMLElement,
   name: string,
-  access: { get(): unknown; set(value: unknown): void },
+  access: LivePropertyAccess,
 ) {
-  let names = installed.get(element)
-  if (names?.has(name)) return
-  if (!names) installed.set(element, (names = new Set()))
-  names.add(name)
+  const proto = Object.getPrototypeOf(element) as object | null
+  if (!proto) return
+  const instances = getInstanceMap(proto, name)
+  if (instances.has(element)) return
   // A value assigned before the element upgraded sits on the instance and
-  // would hide the accessor.
+  // would hide the prototype accessor.
   const record = element as unknown as Record<string, unknown>
   const hadOwn = Object.hasOwn(element, name)
   const pending = hadOwn ? record[name] : undefined
   if (hadOwn) delete record[name]
-  Object.defineProperty(element, name, {
-    configurable: true,
-    enumerable: true,
-    get: () => access.get(),
-    set(value: unknown) {
-      access.set(value)
-    },
-  })
+  instances.set(element, access)
   if (hadOwn) access.set(pending)
 }

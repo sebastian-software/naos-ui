@@ -1,4 +1,5 @@
 import { checkbox } from "@ui-sdk/core/checkbox"
+import { installLiveProperty } from "../behavior/live-property.js"
 import { primitiveId } from "./id.js"
 
 type Accessor<T> = { (): T; set(value: T): void }
@@ -49,33 +50,19 @@ export function createCheckboxBinding({ element, selected, mixed, flush, onChang
   }
   function installProperties() {
     if (installed) return
-    const hadChecked = Object.hasOwn(element, "checked")
-    const hadMixed = Object.hasOwn(element, "indeterminate")
-    const oldChecked = hadChecked
-      ? (element as HTMLElement & { checked: unknown }).checked
-      : undefined
-    const oldMixed = hadMixed
-      ? (element as HTMLElement & { indeterminate: unknown }).indeterminate
-      : undefined
-    Object.defineProperties(element, {
-      checked: {
-        configurable: true,
-        get: () => selected(),
-        set: (value: unknown) => {
-          setChecked(Boolean(value), true)
-        },
-      },
-      indeterminate: {
-        configurable: true,
-        get: () => mixed(),
-        set: (value: unknown) => {
-          setMixed(Boolean(value))
-        },
+    installed = true
+    installLiveProperty(element, "checked", {
+      get: () => selected(),
+      set(value) {
+        setChecked(Boolean(value), true)
       },
     })
-    installed = true
-    if (hadChecked) setChecked(Boolean(oldChecked), true)
-    if (hadMixed) setMixed(Boolean(oldMixed))
+    installLiveProperty(element, "indeterminate", {
+      get: () => mixed(),
+      set(value) {
+        setMixed(Boolean(value))
+      },
+    })
   }
   return {
     connect() {
