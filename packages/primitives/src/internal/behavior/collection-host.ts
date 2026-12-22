@@ -33,6 +33,16 @@ export function setStringAttribute(element: HTMLElement, name: string, value: st
   element.setAttribute(name, value)
 }
 
+/**
+ * Whether a collection item is disabled. The property wins once it is set; a
+ * raw attribute parses like a compiled boolean prop, so `="false"` is enabled.
+ */
+export function isItemDisabled(element: HTMLElement & { disabled?: boolean }): boolean {
+  if (typeof element.disabled === "boolean") return element.disabled
+  const attribute = element.getAttribute("disabled")
+  return attribute !== null && attribute !== "false"
+}
+
 export function findItemInEvent<T>(
   event: Event,
   host: HTMLElement,
@@ -104,7 +114,7 @@ export function discoverValueItems<
     const value = element.value ?? element.getAttribute("value") ?? ""
     if (!value) continue
     const item = {
-      disabled: Boolean(element.disabled) || element.hasAttribute("disabled"),
+      disabled: isItemDisabled(element),
       element,
       value,
     }

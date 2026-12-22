@@ -14,7 +14,6 @@ import type {
   NaosRenderItem,
 } from "./internal/ui-sdk/data-options.js"
 import { bindOptions } from "./internal/ui-sdk/options.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./select.wc.css?inline"
 
@@ -156,10 +155,8 @@ export function NaosSelect({
     <section
       part="root"
       data-disabled={disabled || undefined}
-      {...getNaosOverlayStateAttributes({
-        kind: "select",
-        open: open(),
-      })}
+      data-naos-overlay="select"
+      data-state={open() ? "open" : "closed"}
     >
       <span part="label">{label}</span>
       <div part="control">
@@ -175,20 +172,8 @@ export function NaosSelect({
           <span part="indicator">v</span>
         </button>
       </div>
-      <div
-        part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "select",
-          open: open(),
-        })}
-      >
-        <div
-          part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "select",
-            open: open(),
-          })}
-        >
+      <div part="positioner" data-naos-overlay="select" data-state={open() ? "open" : "closed"}>
+        <div part="content" data-naos-overlay="select" data-state={open() ? "open" : "closed"}>
           <div part="list" role="listbox">
             <slot name="item" />
           </div>

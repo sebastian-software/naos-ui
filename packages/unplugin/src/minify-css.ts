@@ -43,8 +43,24 @@ export function minifyCssFallback(css: string): string {
   let index = 0
   let parenDepth = 0
   let pendingSpace = false
+  let pendingComment = false
 
+  // The last output chunk: one character, or a whole escape such as `\:`.
   const lastChar = (): string => (out.length > 0 ? out[out.length - 1]! : "")
+  // Emits the space the next token (at `index`) needs, if any. A comment is not
+  // whitespace: it only needs a space where its removal would fuse two tokens.
+  const separate = () => {
+    const prev = lastChar()
+    if (
+      pendingSpace
+        ? needsSpaceBefore(prev, css[index]!, parenDepth)
+        : pendingComment && (isEmptyValue(prev, css[index]!) || wouldFuse(prev, css, index))
+    ) {
+      out.push(" ")
+    }
+    pendingSpace = false
+    pendingComment = false
+  }
   const push = (chunk: string) => {
     for (let j = 0; j < chunk.length; j += 1) {
       out.push(chunk[j]!)
@@ -58,18 +74,24 @@ export function minifyCssFallback(css: string): string {
     if (ch === "/" && css[index + 1] === "*") {
       const end = css.indexOf("*/", index + 2)
       index = end === -1 ? css.length : end + 2
-      if (out.length > 0) {
-        pendingSpace = true
-      }
+      pendingComment = true
+      continue
+    }
+
+    // Keep an escape in one piece, so `\:` or `\{` never reads as a delimiter.
+    // Whitespace that ends a hex escape belongs to it.
+    if (ch === "\\") {
+      separate()
+      const escape = /^\\(?:[0-9a-f]{1,6}(?:\r\n|\s)?|[^])/i.exec(css.slice(index, index + 9))
+      const chunk = escape ? escape[0] : ch
+      out.push(chunk)
+      index += chunk.length
       continue
     }
 
     // Preserve quoted strings verbatim.
     if (ch === '"' || ch === "'") {
-      if (pendingSpace && needsSpaceBefore(lastChar(), ch, parenDepth)) {
-        out.push(" ")
-      }
-      pendingSpace = false
+      separate()
       const quote = ch
       out.push(quote)
       index += 1
@@ -95,10 +117,7 @@ export function minifyCssFallback(css: string): string {
       css.slice(index, index + 4).toLowerCase() === "url(" &&
       (index === 0 || !/[A-Za-z0-9_-]/.test(css[index - 1]!))
     ) {
-      if (pendingSpace && needsSpaceBefore(lastChar(), ch, parenDepth)) {
-        out.push(" ")
-      }
-      pendingSpace = false
+      separate()
       push(css.slice(index, index + 4))
       index += 4
       let urlQuote: string | null = null
@@ -137,20 +156,17 @@ export function minifyCssFallback(css: string): string {
 
     // Drop trailing semicolon directly before a closing brace.
     if (ch === "}") {
-      while (out.length > 0 && (lastChar() === " " || lastChar() === ";")) {
+      separate()
+      while (lastChar() === ";") {
         out.pop()
       }
-      pendingSpace = false
       out.push("}")
       index += 1
       continue
     }
 
     if (ch === "(") {
-      if (pendingSpace && needsSpaceBefore(lastChar(), ch, parenDepth)) {
-        out.push(" ")
-      }
-      pendingSpace = false
+      separate()
       parenDepth += 1
       out.push("(")
       index += 1
@@ -158,17 +174,14 @@ export function minifyCssFallback(css: string): string {
     }
 
     if (ch === ")") {
-      pendingSpace = false
+      separate()
       parenDepth = Math.max(0, parenDepth - 1)
       out.push(")")
       index += 1
       continue
     }
 
-    if (pendingSpace && needsSpaceBefore(lastChar(), ch, parenDepth)) {
-      out.push(" ")
-    }
-    pendingSpace = false
+    separate()
     out.push(ch)
     index += 1
   }
@@ -180,8 +193,56 @@ function isWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f"
 }
 
+/**
+ * Whether a declaration ends right after its `:`. An empty custom property
+ * value needs its whitespace: `--x: ;` is valid, `--x:;` is not everywhere.
+ */
+function isEmptyValue(prev: string, next: string): boolean {
+  return prev === ":" && (next === ";" || next === "}" || next === ")" || next === "!")
+}
+
+/** Matches an output chunk or character that can be part of a name or number. */
+const namePart = /^[\w\\\u0080-\uffff-]/
+
+/**
+ * Whether the token at `index` would merge with the one ending in `prev` when
+ * nothing separates them, following the serialization table of CSS Syntax 3.
+ */
+function wouldFuse(prev: string, css: string, index: number): boolean {
+  if (!prev) {
+    return false
+  }
+  const next = css[index]!
+  // `1px|solid`, `a|b`, and `and|(`, which would become a function.
+  if (namePart.test(prev) && (namePart.test(next) || next === "(")) {
+    return true
+  }
+  // `#|id` and `@|media`.
+  if ((prev === "#" || prev === "@") && namePart.test(next)) {
+    return true
+  }
+  // `+|1`, `.|5`, `1|.5`, `1|%`.
+  if ((prev === "+" || prev === ".") && /\d/.test(next)) {
+    return true
+  }
+  if (/^[\d+-]$/.test(prev) && next === "." && /\d/.test(css[index + 1] ?? "")) {
+    return true
+  }
+  if (/^\d$/.test(prev) && next === "%") {
+    return true
+  }
+  // `/|*` would open a comment.
+  return prev === "/" && next === "*"
+}
+
 function needsSpaceBefore(prev: string, next: string, parenDepth: number): boolean {
   if (!prev) {
+    return false
+  }
+  if (isEmptyValue(prev, next)) {
+    return true
+  }
+  if (next === "{" || next === "}" || next === ";" || next === "," || next === ")") {
     return false
   }
   // Never drop spaces around math operators inside calc()/min()/max()/clamp().
@@ -194,19 +255,14 @@ function needsSpaceBefore(prev: string, next: string, parenDepth: number): boole
   if (prev === "{" || prev === "}" || prev === ";" || prev === "," || prev === "(") {
     return false
   }
-  if (next === "{" || next === "}" || next === ";" || next === "," || next === ")") {
-    return false
-  }
   if (parenDepth === 0 && (prev === ">" || prev === "+" || prev === "~")) {
     return false
   }
   if (parenDepth === 0 && (next === ">" || next === "+" || next === "~")) {
     return false
   }
-  // Inside declarations, space after `:` is optional except when a custom
-  // property has an empty value (`--x: ;`, handled by keeping space before `;`
-  // only if needed — `next === ";"` is already false above; for `--x: 1`,
-  // stripping space after `:` yields `--x:1`, valid in CSS).
+  // Inside declarations, space after `:` is optional (`--x: 1` is `--x:1`)
+  // except for an empty custom property value, which returned above.
   if (prev === ":" && next !== ":" && next !== "(") {
     return false
   }

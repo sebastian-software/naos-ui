@@ -2,10 +2,7 @@ import { effect, event, host, onConnected, state, type ComponentOptions } from "
 import "@ui-sdk/web/popover"
 import type { PopoverEvents, UiPopoverElement } from "@ui-sdk/web/popover"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
-import {
-  getNaosOverlayStateAttributes,
-  shouldRestoreFocusAfterOutsidePress,
-} from "./internal/behavior/overlay.js"
+import { shouldRestoreFocusAfterOutsidePress } from "./internal/behavior/overlay.js"
 import {
   createNaosPresenceSnapshot,
   getNaosPresenceAttributes,
@@ -140,11 +137,9 @@ export function NaosPopover({
         }
       }}
       part="root"
-      {...getNaosOverlayStateAttributes({
-        kind: "popover",
-        modal,
-        open: isNaosPresenceOpen(presence()),
-      })}
+      data-naos-overlay="popover"
+      data-modal={modal ? "" : undefined}
+      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
       {...getNaosPresenceAttributes(presence())}
       {...getNaosPresenceMotionAttributes()}
     >
@@ -159,11 +154,9 @@ export function NaosPopover({
       </ui-popover-trigger>
       <div
         part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "popover",
-          modal,
-          open: isNaosPresenceOpen(presence()),
-        })}
+        data-naos-overlay="popover"
+        data-modal={modal ? "" : undefined}
+        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
         {...getNaosPresenceAttributes(presence())}
         hidden={isNaosPresenceHidden(presence())}
       >
@@ -172,11 +165,9 @@ export function NaosPopover({
           initial-focus="none"
           {...{ align: "start" }}
           part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "popover",
-            modal,
-            open: isNaosPresenceOpen(presence()),
-          })}
+          data-naos-overlay="popover"
+          data-modal={modal ? "" : undefined}
+          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
           {...getNaosPresenceAttributes(presence())}
           hidden={isNaosPresenceHidden(presence())}
         >

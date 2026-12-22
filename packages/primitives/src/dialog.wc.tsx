@@ -17,7 +17,6 @@ import {
   watchNativeDialogDescription,
 } from "./internal/behavior/native-dialog.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./dialog.wc.css?inline"
 
@@ -89,11 +88,9 @@ export function NaosDialog({
   return (
     <div
       part="root"
-      {...getNaosOverlayStateAttributes({
-        kind: "dialog",
-        modal: alert || modal,
-        open: expanded(),
-      })}
+      data-naos-overlay="dialog"
+      data-modal={alert || modal ? "" : undefined}
+      data-state={expanded() ? "open" : "closed"}
       {...getNaosPresenceMotionAttributes()}
       // A non-modal dialog gets no native Escape handling. The root also
       // hears Escape from the trigger, which keeps focus after show() (#347).
@@ -124,11 +121,9 @@ export function NaosDialog({
         aria-modal={alert || modal ? "true" : undefined}
         aria-labelledby="title"
         aria-describedby={describedByBody() ? "description" : undefined}
-        {...getNaosOverlayStateAttributes({
-          kind: "dialog",
-          modal: alert || modal,
-          open: expanded(),
-        })}
+        data-naos-overlay="dialog"
+        data-modal={alert || modal ? "" : undefined}
+        data-state={expanded() ? "open" : "closed"}
         onCommand={(event) => {
           if ((event as Event & { command: string }).command === "--naos-show") {
             showNativeDialog(dialog, false)
@@ -188,22 +183,18 @@ export function NaosDialog({
       >
         <div
           part="backdrop"
-          {...getNaosOverlayStateAttributes({
-            kind: "dialog",
-            modal: alert || modal,
-            open: expanded(),
-          })}
+          data-naos-overlay="dialog"
+          data-modal={alert || modal ? "" : undefined}
+          data-state={expanded() ? "open" : "closed"}
           onClick={() => {
             if (!alert) dialog?.requestClose()
           }}
         />
         <div
           part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "dialog",
-            modal: alert || modal,
-            open: expanded(),
-          })}
+          data-naos-overlay="dialog"
+          data-modal={alert || modal ? "" : undefined}
+          data-state={expanded() ? "open" : "closed"}
         >
           <div part="header">
             <h2 part="title" id="title">

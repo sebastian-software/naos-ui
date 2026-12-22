@@ -8,7 +8,6 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import {
   createNaosPresenceSnapshot,
@@ -109,10 +108,8 @@ export function NaosHoverCard({
   return (
     <span
       part="root"
-      {...getNaosOverlayStateAttributes({
-        kind: "hover-card",
-        open: isNaosPresenceOpen(presence()),
-      })}
+      data-naos-overlay="hover-card"
+      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
       {...getNaosPresenceAttributes(presence())}
       {...getNaosPresenceMotionAttributes()}
     >
@@ -127,20 +124,16 @@ export function NaosHoverCard({
       </button>
       <span
         part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "hover-card",
-          open: isNaosPresenceOpen(presence()),
-        })}
+        data-naos-overlay="hover-card"
+        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
         {...getNaosPresenceAttributes(presence())}
         hidden={isNaosPresenceHidden(presence())}
       >
         <section
           data-scope="hover-card"
           part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "hover-card",
-            open: isNaosPresenceOpen(presence()),
-          })}
+          data-naos-overlay="hover-card"
+          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
           {...getNaosPresenceAttributes(presence())}
           hidden={isNaosPresenceHidden(presence())}
         >

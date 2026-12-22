@@ -8,7 +8,6 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { bindMenu } from "./internal/ui-sdk/menu.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./context-menu.wc.css?inline"
 
@@ -70,10 +69,8 @@ export function NaosContextMenu({
     <div
       part="root"
       data-disabled={disabled || undefined}
-      {...getNaosOverlayStateAttributes({
-        kind: "context-menu",
-        open: expanded(),
-      })}
+      data-naos-overlay="context-menu"
+      data-state={expanded() ? "open" : "closed"}
     >
       <div
         part="trigger"
@@ -84,17 +81,13 @@ export function NaosContextMenu({
       </div>
       <div
         part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "context-menu",
-          open: expanded(),
-        })}
+        data-naos-overlay="context-menu"
+        data-state={expanded() ? "open" : "closed"}
       >
         <div
           part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "context-menu",
-            open: expanded(),
-          })}
+          data-naos-overlay="context-menu"
+          data-state={expanded() ? "open" : "closed"}
         >
           <slot name="item" />
         </div>

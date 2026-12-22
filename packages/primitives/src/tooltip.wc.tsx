@@ -8,7 +8,6 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import {
   createNaosPresenceSnapshot,
@@ -109,10 +108,8 @@ export function NaosTooltip({
   return (
     <span
       part="root"
-      {...getNaosOverlayStateAttributes({
-        kind: "tooltip",
-        open: isNaosPresenceOpen(presence()),
-      })}
+      data-naos-overlay="tooltip"
+      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
       {...getNaosPresenceAttributes(presence())}
       {...getNaosPresenceMotionAttributes()}
     >
@@ -127,19 +124,15 @@ export function NaosTooltip({
       </button>
       <span
         part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "tooltip",
-          open: isNaosPresenceOpen(presence()),
-        })}
+        data-naos-overlay="tooltip"
+        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
         {...getNaosPresenceAttributes(presence())}
         hidden={isNaosPresenceHidden(presence())}
       >
         <span
           part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "tooltip",
-            open: isNaosPresenceOpen(presence()),
-          })}
+          data-naos-overlay="tooltip"
+          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
           {...getNaosPresenceAttributes(presence())}
           hidden={isNaosPresenceHidden(presence())}
         >
