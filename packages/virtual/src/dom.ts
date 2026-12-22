@@ -1,6 +1,6 @@
 import type { NaosVirtualScrollerTarget } from "./types.js"
 
-const SCROLLABLE_OVERFLOW = /^(auto|scroll|overlay)$/
+const SCROLLABLE_OVERFLOW = /auto|scroll|overlay/
 // Any `contain` value other than `none`, or size containment from `container-type`.
 const CONTAINED = /^(?!none )|size/
 
