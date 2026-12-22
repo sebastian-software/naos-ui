@@ -38,6 +38,7 @@ export type NaosListboxProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "multiple", "name", "orientation"],
   styles: [css],
 } satisfies ComponentOptions
 

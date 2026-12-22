@@ -8,6 +8,7 @@ export type NaosTabProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "value"],
   styles: [css],
 } satisfies ComponentOptions
 

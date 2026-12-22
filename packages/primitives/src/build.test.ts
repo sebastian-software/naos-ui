@@ -483,5 +483,19 @@ describe("@naos-ui/primitives build output", () => {
         expect.objectContaining({ kind: "custom-element-definition", name: "naos-select" }),
       ]),
     )
+
+    // CEM marks only explicitly reflected props with `reflects: true` (#532).
+    const menuItemDecl = cem.modules.find((mod) => mod.path === "dist/menu-item.mjs")
+      ?.declarations[0]
+    expect(menuItemDecl?.members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "checked", attribute: "checked", reflects: true }),
+        expect.objectContaining({ name: "type", attribute: "type", reflects: true }),
+      ]),
+    )
+    const buttonDecl = cem.modules.find((mod) => mod.path === "dist/button.mjs")?.declarations[0]
+    const buttonLabel = buttonDecl?.members?.find((member) => member.name === "label") as
+      { reflects?: boolean } | undefined
+    expect(buttonLabel?.reflects).toBeUndefined()
   })
 })

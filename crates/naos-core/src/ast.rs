@@ -37,10 +37,10 @@ use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
     EffectDefinition, EventDefinition, EventDispatchOptions, FormControlDefinition,
     InspectDefinition, KeyedSelectorDefinition, LifecycleCallbackDefinition, ModuleStatement,
-    RuntimeImport, StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild,
-    TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind,
-    TemplateListMotion, TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
-    TemplateListVirtualScaled, TemplateListVirtualScroller,
+    PropReflection, RuntimeImport, StateDefinition, StateKind, StyleImport, TemplateAttribute,
+    TemplateChild, TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey,
+    TemplateListKind, TemplateListMotion, TemplateListVirtual, TemplateListVirtualAnchor,
+    TemplateListVirtualLayout, TemplateListVirtualScaled, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 use crate::props::{AstFunctionProp, lower_function_props};
@@ -287,6 +287,9 @@ pub(crate) struct AstFunctionComponent {
 #[derive(Debug, Default)]
 pub(crate) struct AstModuleFacts {
     pub(crate) component_options: ComponentOptions,
+    /// `(prop_name, span)` entries collected from `options.reflect = [...]` for
+    /// spanned validation against declared props in `parse.rs`.
+    pub(crate) reflect_entry_spans: Vec<(String, DiagnosticSpan)>,
     pub(crate) component_imports: Vec<ComponentImport>,
     pub(crate) runtime_imports: Vec<RuntimeImport>,
     pub(crate) module_statements: Vec<ModuleStatement>,
@@ -1063,8 +1066,10 @@ fn capture_exported_component_options(
                 SourceSpan::from_oxc(declarator.span).to_diagnostic(),
             ));
         };
-        facts.component_options =
+        let (component_options, reflect_entry_spans) =
             lower_component_options(source, erasure, &mut facts.metadata, options)?;
+        facts.component_options = component_options;
+        facts.reflect_entry_spans = reflect_entry_spans;
     }
     Ok(())
 }
@@ -1074,8 +1079,9 @@ fn lower_component_options(
     erasure: &TypeErasurePlan,
     metadata: &mut AstMetadata,
     options: &oxc_ast::ast::ObjectExpression<'_>,
-) -> CompilerResult<ComponentOptions> {
+) -> CompilerResult<(ComponentOptions, Vec<(String, DiagnosticSpan)>)> {
     let mut result = ComponentOptions::default();
+    let mut reflect_entry_spans = Vec::new();
     for property in &options.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             continue;
@@ -1086,12 +1092,12 @@ fn lower_component_options(
         if key == "shadow" {
             return Err(unsupported_with_code(
                 DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
-                "Component options only support `styles`, `define`, and `delegatesFocus`.",
+                "Component options only support `styles`, `define`, `delegatesFocus`, and `reflect`.",
                 DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
             ));
         }
         if matches!(key, "define" | "delegatesFocus") {
-            let Expression::BooleanLiteral(value) = &property.value else {
+            let Expression::BooleanLiteral(value) = property.value.get_inner_expression() else {
                 return Err(unsupported_with_code(
                     DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
                     format!("Component option `{key}` requires a boolean literal."),
@@ -1102,6 +1108,50 @@ fn lower_component_options(
                 result.define = value.value;
             } else {
                 result.delegates_focus = value.value;
+            }
+            continue;
+        }
+        if key == "reflect" {
+            reflect_entry_spans.clear();
+            match property.value.get_inner_expression() {
+                Expression::BooleanLiteral(value) => {
+                    result.reflect = if value.value {
+                        PropReflection::All
+                    } else {
+                        PropReflection::None
+                    };
+                }
+                Expression::ArrayExpression(values) => {
+                    let mut names = Vec::with_capacity(values.elements.len());
+                    for element in &values.elements {
+                        let Some(Expression::StringLiteral(literal)) = element
+                            .as_expression()
+                            .map(Expression::get_inner_expression)
+                        else {
+                            return Err(unsupported_with_code_and_span(
+                                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                                "Component option `reflect` array entries must be string literals.",
+                                DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                                SourceSpan::from_oxc(element.span()).to_diagnostic(),
+                            ));
+                        };
+                        let name = literal.value.as_str().to_owned();
+                        reflect_entry_spans.push((
+                            name.clone(),
+                            SourceSpan::from_oxc(literal.span).to_diagnostic(),
+                        ));
+                        names.push(name);
+                    }
+                    result.reflect = PropReflection::Props(names);
+                }
+                _ => {
+                    return Err(unsupported_with_code_and_span(
+                        DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                        "Component option `reflect` requires a boolean literal or an array of string literals.",
+                        DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                        SourceSpan::from_oxc(property.value.span()).to_diagnostic(),
+                    ));
+                }
             }
             continue;
         }
@@ -1121,7 +1171,7 @@ fn lower_component_options(
             result.styles.push(text);
         }
     }
-    Ok(result)
+    Ok((result, reflect_entry_spans))
 }
 
 fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {

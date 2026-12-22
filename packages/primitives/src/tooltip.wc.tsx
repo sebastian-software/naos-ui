@@ -33,6 +33,7 @@ export type NaosTooltipProps = {
 }
 
 export const options = {
+  reflect: ["disabled"],
   styles: [css],
 } satisfies ComponentOptions
 

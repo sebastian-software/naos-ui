@@ -6,6 +6,7 @@ export type NaosTabPanelProps = {
 }
 
 export const options = {
+  reflect: ["value"],
   styles: [css],
 } satisfies ComponentOptions
 

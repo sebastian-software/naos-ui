@@ -21,7 +21,10 @@ export type NaosSliderProps = {
   step?: number
   value?: number
 }
-export const options = { styles: [css] } satisfies ComponentOptions
+export const options = {
+  reflect: ["disabled", "name"],
+  styles: [css],
+} satisfies ComponentOptions
 
 export function NaosSlider({
   disabled = false,

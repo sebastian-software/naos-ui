@@ -2210,7 +2210,6 @@ impl<'a> CodeGenerator<'a> {
         writeln!(code, "  }},").map_err(format_error)?;
         writeln!(code, "  props: {{").map_err(format_error)?;
         for (prop_index, prop) in self.module.props.iter().enumerate() {
-            let reflect = prop.kind != PropKind::Rich;
             let bit_part = if prop_index < 31 {
                 format!(" bit: {},", 1u32 << prop_index)
             } else {
@@ -2222,14 +2221,14 @@ impl<'a> CodeGenerator<'a> {
             } else {
                 format!(" cMask: {c_mask},")
             };
+            let reflect_part = if prop.reflect { ", reflect: true" } else { "" };
             writeln!(
                 code,
-                "    {}: {{ source: \"{}\", attribute: \"{}\",{bit_part}{c_mask_part} coerce: (value) => {}, reflect: {} }},",
+                "    {}: {{ source: \"{}\", attribute: \"{}\",{bit_part}{c_mask_part} coerce: (value) => {}{reflect_part} }},",
                 prop.prop_name,
                 prop.local_name,
                 prop.attribute_name,
                 setter_parse_expression(prop),
-                reflect
             )
             .map_err(format_error)?;
         }

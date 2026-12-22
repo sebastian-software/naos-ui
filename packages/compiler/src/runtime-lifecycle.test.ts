@@ -24,9 +24,12 @@ export function record(entry) { log.push(entry) }
 
 const sources = {
   lazy: `
+import type { ComponentOptions } from "@naos-ui/core"
 import { record } from "./log.js"
 
 export type LazyProps = { items?: string[]; label?: string }
+
+export const options = { reflect: ["label"] } satisfies ComponentOptions
 
 export function Lazy({ items = [], label: text = "none" }: LazyProps = {}) {
   return <p>{text}:{items.length}</p>

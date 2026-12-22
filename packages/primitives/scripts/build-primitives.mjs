@@ -417,6 +417,18 @@ function collectEvents(events) {
   })
 }
 
+function collectReflectedProps(compiled) {
+  const reflected = new Set()
+  const propsBlock = compiled.match(/props:\s*\{([\s\S]*?)\n\s*\},/)
+  if (!propsBlock) return reflected
+  for (const match of propsBlock[1].matchAll(
+    /^\s*([A-Za-z_$][A-Za-z0-9_$]*):\s*\{[^}]*\breflect:\s*true\b[^}]*\}/gm,
+  )) {
+    reflected.add(match[1])
+  }
+  return reflected
+}
+
 async function buildCustomElementsModule({
   component,
   filename,
@@ -438,6 +450,7 @@ async function buildCustomElementsModule({
     })
   }
   const attributes = []
+  const reflectedProps = collectReflectedProps(compiled)
   for (const prop of transformed.props) {
     const typeText = resolveMemberType(prop, propTypes)
     const rawDefault = prop.defaultValue.trim()
@@ -448,6 +461,7 @@ async function buildCustomElementsModule({
       type: { text: typeText },
       ...(defaultValue ? { default: defaultValue } : {}),
       ...(prop.kind !== "rich" ? { attribute: prop.attributeName } : {}),
+      ...(reflectedProps.has(prop.propName) ? { reflects: true } : {}),
     }
     members.push(member)
     if (prop.kind !== "rich") {

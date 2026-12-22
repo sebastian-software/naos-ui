@@ -30,7 +30,10 @@ export type NaosPinInputProps = {
   type?: NaosPinInputType
   value?: string
 }
-export const options = { styles: [css] } satisfies ComponentOptions
+export const options = {
+  reflect: ["disabled", "name"],
+  styles: [css],
+} satisfies ComponentOptions
 export function NaosPinInput({
   count = 4,
   disabled = false,

@@ -30,6 +30,7 @@ export type NaosToggleGroupProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "name"],
   styles: [css],
 } satisfies ComponentOptions
 

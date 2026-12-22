@@ -303,6 +303,22 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         span_starts_with: None,
     },
     RejectedFixture {
+        filename: "reflect-unknown-prop.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/reflect-unknown-prop.wc.tsx"),
+        code: "NAOS_INVALID_REFLECT_PROP",
+        message: "unknown prop `unknownProp`",
+        hint: "options.reflect",
+        span_starts_with: Some("\"unknownProp\""),
+    },
+    RejectedFixture {
+        filename: "reflect-rich-prop.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/reflect-rich-prop.wc.tsx"),
+        code: "NAOS_INVALID_REFLECT_PROP",
+        message: "cannot include rich prop `items`",
+        hint: "options.reflect",
+        span_starts_with: Some("\"items\""),
+    },
+    RejectedFixture {
         filename: "prop-type-mismatch.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/prop-type-mismatch.wc.tsx"),
         code: "NAOS_PROP_TYPE_MISMATCH",

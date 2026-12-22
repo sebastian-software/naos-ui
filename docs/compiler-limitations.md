@@ -76,7 +76,7 @@ OXC AST rather than module-wide or template-wide string scans.
 Props are read from the destructured `ObjectPattern` of the single props
 parameter, so comments and JSDoc between props are ignored. Prop names must be
 ASCII identifiers (`aria-label` as a quoted key is rejected; `ariaLabel`
-reflects to the `aria-label` attribute). A prop's kind comes from its
+maps to the `aria-label` attribute). A prop's kind comes from its
 TypeScript annotation, resolved through inline type literals, local `type`
 aliases and `interface`s, intersections, and local `extends` clauses; then from
 a string, number, or boolean literal default. Anything else, such as an array

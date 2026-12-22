@@ -24,7 +24,10 @@ export type NaosNumberInputProps = {
   value?: string
 }
 
-export const options = { styles: [css] } satisfies ComponentOptions
+export const options = {
+  reflect: ["disabled", "name"],
+  styles: [css],
+} satisfies ComponentOptions
 
 export function NaosNumberInput({
   disabled = false,

@@ -246,6 +246,7 @@ export const options = {
 
 * `define: false` exports the generated class for explicit registration. A library may subclass it and register the subclass with its existing tag.
 * `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
+* `reflect`: primitive props whose JavaScript updates reflect back to DOM attributes on the host element. Defaults to `false` (no automatic outbound reflection; inbound HTML attributes still update primitive props). Pass a static list of declared primitive prop names (for example `reflect: ["active", "label"]`) to reflect only those attributes, or `reflect: true` to reflect all primitive props.
 * `styles`: string expressions compiled into one shared constructable
   `CSSStyleSheet` per component module. Every client-mounted instance adopts
   it through `adoptedStyleSheets`. Component CSS should come from Vite
@@ -307,9 +308,12 @@ a method (`addEventListener`, `focus`) fails with `NAOS_PROP_NAME_CONFLICT`.
 Rename the prop (`itemId` instead of `id`).
 
 The compiler generates property getters/setters and observed attribute
-handling for the primitive kinds. String and number props synchronize as
-string attributes. Boolean props synchronize through attribute presence.
-Rich props stay off `observedAttributes` entirely.
+handling for the primitive kinds. Inbound HTML attributes always synchronize
+into primitive props (strings and numbers as string values, booleans through
+attribute presence). Outbound reflection (JavaScript property writes and parent
+`<Child prop={value} />` updates writing back to the host DOM attribute) is
+opt-in via `options.reflect` and defaults to `false`. Rich props stay off
+`observedAttributes` entirely and cannot be listed in `options.reflect`.
 
 An absent attribute leaves a prop at its default, so a boolean prop that
 defaults to `true` needs a way to say `false` in HTML: the attribute value
@@ -332,28 +336,31 @@ A number attribute that is missing, empty, or not a finite number parses as
 the prop's default.
 
 Property writes follow the same rule: `el.size = undefined` or
-`el.enabled = null` restores the declared default and removes the attribute,
-so the element looks like one whose markup leaves the prop out. A write made
-before the element upgraded restores the default too, and the attribute then
-reflects the default like any other adopted write. Other values convert as
-before: a boolean property takes `Boolean(value)`, so `false`, `0` or `""`
-turn it off, and a non-finite number gives the number prop's default.
+`el.enabled = null` restores the declared default (and removes the host
+attribute when that prop is opted into `options.reflect`), so the element
+behaves like one whose markup leaves the prop out. A write made before the
+element upgraded restores the default too, and reflects the default after
+`onConnected()` if opted in. Other values convert as before: a boolean property
+takes `Boolean(value)`, so `false`, `0` or `""` turn it off, and a non-finite
+number gives the number prop's default.
 
 String, number, and boolean prop writes use `Object.is` equality on the
 converted value, like state writes. A property assignment or attribute change
-that leaves the value unchanged still reflects the attribute but does not
-schedule an update pass or rerun effects. Rich props update the element on
-every assignment, so assigning a mutated array or object again still renders
-it. A changed prop updates the element synchronously, in one pass.
+that leaves the value unchanged does not schedule an update pass or rerun
+effects (if opted into `options.reflect`, a property write still syncs the host
+attribute). Rich props update the element on every assignment, so assigning a
+mutated array or object again still renders it. A changed prop updates the
+element synchronously, in one pass.
 
 A prop assigned before the component's module defines the element (for
 example by a framework or a code-split route that sets properties first) is
 adopted when the element first connects. It wins over the markup attribute,
 is converted, and is visible to the component's state initializers and its
-first render. A reflected prop is reflected after the `onConnected()`
-callbacks, unless one of them installed its own instance property of that name
-(as the checkbox primitive does for its live `checked` property); that
-component then owns the property and its attribute stays as authored.
+first render. A prop opted into `options.reflect` is reflected after the
+`onConnected()` callbacks, unless one of them installed its own instance
+property of that name (as the checkbox primitive does for its live `checked`
+property); that component then owns the property and its attribute stays as
+authored.
 
 A parent component passes the props of a PascalCase child component as
 attributes. The parent skips attributes whose value did not change, and a

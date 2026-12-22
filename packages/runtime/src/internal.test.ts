@@ -607,6 +607,73 @@ describe("shared runtime kernel", () => {
     }
   })
 
+  it("restores defaults and skips unchanged flushes on non-reflected primitive props without mutating attributes", () => {
+    class QuietElement extends FakeElement {}
+    const instance = new QuietElement() as QuietElement & Record<string, unknown>
+    let updates = 0
+    const instanceKernel = kernel({
+      defaults: { size: "md", step: 5, enabled: true },
+      props: {
+        size: {
+          attribute: "size",
+          coerce: (value) => (value == null ? "" : String(value)),
+        },
+        step: {
+          attribute: "step",
+          coerce: (value) => (Number.isFinite(Number(value)) ? Number(value) : 5),
+        },
+        enabled: { attribute: "enabled", coerce: (value) => Boolean(value) },
+      },
+      attrs: {
+        size: { prop: "size", parse: (value) => value ?? "md" },
+        step: { prop: "step", parse: (value) => (value == null ? 5 : Number(value)) },
+        enabled: { prop: "enabled", parse: (value) => value !== null && value !== "false" },
+      },
+      update() {
+        updates += 1
+      },
+    })
+    instanceKernel.element = instance as unknown as HTMLElement
+    ;(instance as unknown as { [K]: Kernel })[K] = instanceKernel
+    defineProps(QuietElement as unknown as CustomElementConstructor, instanceKernel.spec)
+    connect(instanceKernel)
+    updates = 0
+
+    // Initial write of the same default value skips flushing and never reflects.
+    instance.size = "md"
+    instance.step = 5
+    instance.enabled = true
+    expect(updates).toBe(0)
+    expect(["size", "step", "enabled"].map((name) => instance.hasAttribute(name))).toEqual([
+      false,
+      false,
+      false,
+    ])
+
+    // Real writes flush once per change and leave host attributes untouched.
+    instance.size = "lg"
+    instance.step = 2
+    instance.enabled = false
+    expect(updates).toBe(3)
+    expect(instanceKernel.props).toMatchObject({ size: "lg", step: 2, enabled: false })
+    expect(["size", "step", "enabled"].map((name) => instance.hasAttribute(name))).toEqual([
+      false,
+      false,
+      false,
+    ])
+
+    // null and undefined restore defaults without reflecting attributes.
+    instance.size = null
+    instance.step = undefined
+    instance.enabled = null
+    expect(instanceKernel.props).toMatchObject({ size: "md", step: 5, enabled: true })
+    expect(["size", "step", "enabled"].map((name) => instance.hasAttribute(name))).toEqual([
+      false,
+      false,
+      false,
+    ])
+  })
+
   it("adopts props assigned before the element upgraded on its first connect", () => {
     class LazyElement extends FakeElement {}
     const seen: unknown[] = []

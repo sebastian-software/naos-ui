@@ -20,7 +20,9 @@ The following generated behavior is user-facing in 1.x:
   from the TypeScript annotation first (`boolean`, `number`, `string`, and
   literal unions of one primitive) and from the default literal when no
   annotation resolves;
-- string, boolean, and number props observe and reflect attributes: boolean
+- string, boolean, and number props observe HTML attributes (`observedAttributes`
+  / `attributeChangedCallback`), while outbound JS-to-attribute reflection is
+  opt-in through `options.reflect` (default `false`); when opted in, boolean
   props reflect as present or absent attributes (including annotation-typed
   booleans without a default literal), and string/number props reflect their
   stringified value;
