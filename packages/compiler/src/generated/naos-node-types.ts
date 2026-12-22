@@ -20,6 +20,8 @@ export interface NativeTransformRequest {
   domBackend?: string;
   /** Whether to generate a source map (`true` when omitted). */
   sourcemap?: boolean;
+  /** Compilation mode: `development`, `production`, or `auto` (`auto` when omitted). */
+  mode?: string;
 }
 export interface NativeSourceMap {
   /** Source map version. */

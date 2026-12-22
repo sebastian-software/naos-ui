@@ -98,8 +98,10 @@ type NativeLoaderContext = {
   readonly expectedVersion?: string
   readonly importMetaUrl?: string
   readonly platform?: string
+  readonly readProcMaps?: () => string | undefined
   readonly report?: NativeProcessReport
   readonly requireBinding?: (specifier: string) => NativeBindings
+  readonly resolveBinding?: (specifier: string) => string
   readonly warn?: (message: string) => void
 }
 
@@ -188,8 +190,14 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
   const env = context.env ?? process.env
   const platform = context.platform ?? process.platform
   const arch = context.arch ?? process.arch
-  const requireBinding =
-    context.requireBinding ?? createRequire(context.importMetaUrl ?? import.meta.url)
+  const defaultRequire =
+    context.requireBinding === undefined
+      ? createRequire(context.importMetaUrl ?? import.meta.url)
+      : undefined
+  const requireBinding = context.requireBinding ?? defaultRequire!
+  const resolveBinding =
+    context.resolveBinding ??
+    (defaultRequire ? (specifier: string) => defaultRequire.resolve(specifier) : undefined)
   const bindingExists = context.bindingExists ?? existsSync
   const expectedVersion =
     "expectedVersion" in context
@@ -210,10 +218,15 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
     return finish(requireBinding(resolvedPath), resolvedPath)
   }
 
-  // The process report is only needed to tell glibc from musl, and building it
-  // costs noticeable startup time, so skip it on other platforms.
-  const report = platform === "linux" ? (context.report ?? readProcessReport()) : undefined
-  const libc = platform === "linux" ? detectLinuxLibc(report) : undefined
+  const hasPlatformTarget = NATIVE_TARGETS.some(
+    (target) => target.nodePlatform === platform && target.nodeArch === arch,
+  )
+  // Avoid calling process.report.getReport() unless Linux libc cannot be
+  // determined cheaply from installed optional packages or /proc/self/maps.
+  const libc =
+    platform === "linux" && hasPlatformTarget
+      ? resolveLinuxLibc(arch, context, resolveBinding)
+      : undefined
   const targets = (
     platform === "linux" && libc === undefined ? (["gnu", "musl"] as const) : [libc]
   ).flatMap((candidateLibc) => resolveNativeTarget({ arch, libc: candidateLibc, platform }) ?? [])
@@ -278,6 +291,74 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
       sourceBuildGuidance(),
     ].join(" "),
   )
+}
+
+function resolveLinuxLibc(
+  arch: string,
+  context: NativeLoaderContext,
+  resolveBinding?: (specifier: string) => string,
+): LinuxLibc | undefined {
+  if (context.report !== undefined) {
+    return detectLinuxLibc(context.report)
+  }
+
+  // Package managers install only the optional dependency matching the host
+  // libc, so probing package resolution avoids both /proc reads and the
+  // 30-100 ms process.report.getReport() cold-start cost.
+  if (resolveBinding) {
+    const gnuTarget = resolveNativeTarget({ arch, libc: "gnu", platform: "linux" })
+    const muslTarget = resolveNativeTarget({ arch, libc: "musl", platform: "linux" })
+    const hasGnu = gnuTarget !== null && canResolve(resolveBinding, gnuTarget.packageName)
+    const hasMusl = muslTarget !== null && canResolve(resolveBinding, muslTarget.packageName)
+    if (hasGnu && !hasMusl) {
+      return "gnu"
+    }
+    if (hasMusl && !hasGnu) {
+      return "musl"
+    }
+  }
+
+  const maps =
+    context.readProcMaps !== undefined
+      ? context.readProcMaps()
+      : process.platform === "linux"
+        ? readLinuxProcMaps()
+        : undefined
+  if (typeof maps === "string" && maps.length > 0) {
+    const fromMaps = detectLinuxLibcFromMaps(maps)
+    if (fromMaps !== undefined) {
+      return fromMaps
+    }
+  }
+
+  return detectLinuxLibc(readProcessReport())
+}
+
+function canResolve(resolveBinding: (specifier: string) => string, specifier: string): boolean {
+  try {
+    resolveBinding(specifier)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readLinuxProcMaps(): string | undefined {
+  try {
+    return readFileSync("/proc/self/maps", "utf8")
+  } catch {
+    return undefined
+  }
+}
+
+function detectLinuxLibcFromMaps(maps: string): LinuxLibc | undefined {
+  if (/(?:^|\/)(?:ld-musl-|libc\.musl-)/m.test(maps)) {
+    return "musl"
+  }
+  if (/(?:^|\/)(?:ld-linux-|libc\.so\.|libc-\d)/m.test(maps)) {
+    return "gnu"
+  }
+  return undefined
 }
 
 function readProcessReport(): NativeProcessReport | undefined {

@@ -51,14 +51,18 @@ built on.
 
 - `domBackend: "imperative" | "template" | "auto"`; `imperative` is the
   default.
-- `dev`: build components in development mode, where a hydration mismatch
-  throws instead of falling back to a client render and `inspect()` logs.
-  It defaults to the bundler's mode: webpack and Rspack `mode` (production
-  when unset), esbuild's `process.env.NODE_ENV` define or, like esbuild
-  itself, production only when all minification is on, and otherwise
-  `process.env.NODE_ENV !== "production"`. It's read per build, so one
-  plugin instance can serve several builds. Under `naosPlugin.vite()` the
-  generated code reads `import.meta.env.DEV` unless `dev` is set.
+- `mode: "development" | "production" | "auto"`: controls dev-only hydration
+  throws, `inspect()` tracing, and duplicate-key warnings directly in the
+  compiler. Defaults to the bundler's mode: webpack and Rspack `mode`
+  (production when unset), esbuild's `process.env.NODE_ENV` define or, like
+  esbuild itself, production only when all minification is on, `"auto"` under
+  `naosPlugin.vite()` (emitting `import.meta.env?.DEV ?? true` for Vite to
+  fold), and otherwise `"production"` when `process.env.NODE_ENV === "production"`.
+  It's read per build, so one plugin instance can serve several builds.
+- `dev`: boolean shorthand for `mode: "development"` (`true`) or
+  `mode: "production"` (`false`). Ignored when `mode` is set explicitly.
+- `minifyCss`: whether `?inline` CSS imports loaded by this plugin are
+  minified (default `true` in production mode, `false` otherwise).
 - `dts: true` writes a `<component>.wc.tsx.d.ts` declaration next to each
   component, with the element class, its typed properties and events, and
   its `HTMLElementTagNameMap` entry.

@@ -11,6 +11,7 @@ import {
   renderDeclarativeShadowDomAsync,
   renderNaosElementDeclaration,
   transformComponentAsync,
+  type CompileMode,
   type DomBackend,
   type NaosDiagnostic,
   type NaosPackageContextCache,
@@ -32,6 +33,7 @@ type ParsedArgs = {
   help: boolean
   inputs: string[]
   json: boolean
+  mode?: CompileMode
   outDir?: string
   output?: string
   pretty: boolean
@@ -62,8 +64,8 @@ Examples:
 `
 
 const compileHelpText = `Usage:
-  naos compile <input> [--dom-backend auto|imperative|template] [-o output] [--dts] [--stdout] [--json] [--pretty]
-  naos compile <input...> --out-dir <dir> [--dom-backend auto|imperative|template] [--dts] [--json] [--pretty]
+  naos compile <input> [--dom-backend auto|imperative|template] [--mode development|production|auto] [-o output] [--dts] [--stdout] [--json] [--pretty]
+  naos compile <input...> --out-dir <dir> [--dom-backend auto|imperative|template] [--mode development|production|auto] [--dts] [--json] [--pretty]
 
 Compile one or more .wc.tsx modules to JavaScript.
 
@@ -71,6 +73,7 @@ Options:
   -o, --out, --output <file>  Write JavaScript to a file.
   --out-dir <dir>             Write compiled files to a directory (batch mode).
   --dom-backend <backend>     DOM construction backend (default: imperative).
+  --mode <mode>               Compilation mode: development, production, or auto (default: auto).
   --dts                       Also write the element's type declarations next to -o
                               (counter.js -> counter.d.ts). Requires -o or --out-dir.
   --stdout                    Print JavaScript to stdout. Cannot be combined with -o.
@@ -253,6 +256,7 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
   const parsed = parseArgs(args, "compile", {
     domBackend: true,
     dts: true,
+    mode: true,
     multipleInputs: true,
     outDir: true,
     props: false,
@@ -294,6 +298,7 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
   const result = await transformComponentAsync({
     domBackend: parsed.domBackend,
     filename,
+    mode: parsed.mode,
     source,
     sourcemap: Boolean(outputPath),
   })
@@ -368,6 +373,7 @@ async function compileBatch(
       const result = await transformComponentAsync({
         domBackend: parsed.domBackend,
         filename: entry.input,
+        mode: parsed.mode,
         packageContext,
         source,
       })
@@ -464,6 +470,7 @@ async function prerenderCommand(args: readonly string[], cwd: string, io: CliIo)
   const parsed = parseArgs(args, "prerender", {
     domBackend: false,
     dts: false,
+    mode: false,
     multipleInputs: false,
     outDir: false,
     props: true,
@@ -517,6 +524,7 @@ function infoCommand(args: readonly string[], io: CliIo): number {
   const parsed = parseArgs(args, "info", {
     domBackend: false,
     dts: false,
+    mode: false,
     multipleInputs: false,
     outDir: false,
     props: false,
@@ -548,6 +556,7 @@ function parseArgs(
   options: {
     domBackend: boolean
     dts: boolean
+    mode: boolean
     multipleInputs: boolean
     outDir: boolean
     props: boolean
@@ -592,6 +601,11 @@ function parseArgs(
     }
     if (arg === "--dom-backend" && options.domBackend) {
       parsed.domBackend = parseDomBackend(readOptionValue(args, index, arg, command), command)
+      index += 1
+      continue
+    }
+    if (arg === "--mode" && options.mode) {
+      parsed.mode = parseCompileMode(readOptionValue(args, index, arg, command), command)
       index += 1
       continue
     }
@@ -731,6 +745,13 @@ function parseDomBackend(value: string, command: CommandName): DomBackend {
     return value
   }
   throw new CliUsageError("--dom-backend must be auto, imperative, or template", command)
+}
+
+function parseCompileMode(value: string, command: CommandName): CompileMode {
+  if (value === "development" || value === "production" || value === "auto") {
+    return value
+  }
+  throw new CliUsageError("--mode must be development, production, or auto", command)
 }
 
 /**

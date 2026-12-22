@@ -76,6 +76,9 @@ export function naosDiagnosticDocsUrl(code: string): string {
 /** Selects the generated DOM construction strategy for one component transform. */
 export type DomBackend = "auto" | "imperative" | "template"
 
+/** Controls dev-only checks, `inspect()` tracing, and duplicate-key warnings. */
+export type CompileMode = "development" | "production" | "auto"
+
 /** Thrown when compilation fails. `diagnostics` holds the structured reasons. */
 export class NaosCompilerError extends Error {
   readonly diagnostics: NaosDiagnostic[]
@@ -95,6 +98,8 @@ export type TransformComponentRequest = {
   filename: string
   /** Defaults to `imperative` while the template backend is evaluated. */
   domBackend?: DomBackend
+  /** Controls dev-only checks and warnings. Defaults to `"auto"`. */
+  mode?: CompileMode
   /** Whether to generate a source map. Defaults to `true`. */
   sourcemap?: boolean
   /** Owning `package.json` for virtual sources without one next to `filename`. */
@@ -254,6 +259,7 @@ function buildNativeTransformRequest(
   return {
     domBackend: request.domBackend,
     filename: request.filename,
+    mode: request.mode,
     packageName: packageContext.name,
     packageVersion: packageContext.version ?? undefined,
     source: request.source,

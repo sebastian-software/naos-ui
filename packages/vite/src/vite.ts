@@ -10,6 +10,7 @@ import {
   renderNaosElementDeclaration,
   serializeNaosManifest,
   transformComponentAsync,
+  type CompileMode,
   type NaosDiagnostic,
   type NaosManifest,
   type NaosManifestComponent,
@@ -24,6 +25,12 @@ import { createFilter, type FilterPattern, type ModuleNode, type Plugin } from "
 export type NaosVitePluginOptions = {
   /** DOM backend forwarded to each component transform. Defaults to `imperative`. */
   domBackend?: DomBackend
+  /**
+   * Compilation mode forwarded to each component transform. Defaults to
+   * `"development"` during `vite serve`, `"auto"` for library builds
+   * (`build.lib`), and `"production"` for application builds.
+   */
+  mode?: CompileMode
   /** Modules to transform. Defaults to `/\.wc\.tsx$/`. */
   include?: FilterPattern
   /** Modules to skip. Defaults to `/node_modules/`. */
@@ -82,12 +89,16 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
   const manifest = new Map<string, NaosManifestComponentInput>()
   const packageContextCache = createNaosPackageContextCache()
   let sourcemap = true
+  let resolvedMode: CompileMode = options.mode ?? "auto"
 
   return {
     name: "naos:transform",
     enforce: "pre",
     configResolved(config) {
-      sourcemap = config.command === "serve" ? true : Boolean(config.build.sourcemap)
+      const isServe = config.command === "serve"
+      sourcemap = isServe ? true : Boolean(config.build.sourcemap)
+      resolvedMode =
+        options.mode ?? (isServe ? "development" : config.build.lib ? "auto" : "production")
     },
     buildStart() {
       packageContextCache.clear()
@@ -108,6 +119,7 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
         const result = await transformComponentAsync({
           domBackend: options.domBackend,
           filename,
+          mode: resolvedMode,
           packageContext,
           source: code,
           sourcemap,

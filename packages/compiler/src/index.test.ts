@@ -415,4 +415,63 @@ describe("@naos-ui/compiler wrapper", () => {
     expect(withFalse.code).toBe(withDefault.code)
     expect(asyncWithFalse.code).toBe(withDefault.code)
   })
+
+  it("forwards compile mode and emits distinct development, production, and auto outputs", async () => {
+    const packageContext = {
+      name: "@naos-ui/compiler",
+      packageJsonPath: `${process.cwd()}/package.json`,
+      tagPrefix: "naos-test",
+      version: packageVersion,
+    }
+    const source = `import { For, inspect, state } from "@naos-ui/core"
+export function List() {
+  const items = state([{ id: 1, label: "One" }])
+  inspect(items())
+  return <ul><For each={items()}>{(item) => <li key={item.id}>{item.label}</li>}</For></ul>
+}
+`
+
+    const prod = transformComponent({
+      filename: "list.wc.tsx",
+      mode: "production",
+      packageContext,
+      source,
+    })
+    const prodAsync = await transformComponentAsync({
+      filename: "list.wc.tsx",
+      mode: "production",
+      packageContext,
+      source,
+    })
+    const dev = transformComponent({
+      filename: "list.wc.tsx",
+      mode: "development",
+      packageContext,
+      source,
+    })
+    const auto = transformComponent({
+      filename: "list.wc.tsx",
+      mode: "auto",
+      packageContext,
+      source,
+    })
+
+    expect(prodAsync.code).toBe(prod.code)
+    expect(prod.code).not.toContain("#isDevelopment")
+    expect(prod.code).not.toContain("import.meta.env")
+    expect(prod.code).not.toContain("warnDuplicateKey")
+    expect(prod.code).not.toContain("console.debug")
+    expect(prod.code).toContain("this.#remount();")
+
+    expect(dev.code).not.toContain("#isDevelopment")
+    expect(dev.code).not.toContain("import.meta.env")
+    expect(dev.code).toContain("warnDuplicateKey")
+    expect(dev.code).toContain("console.debug")
+    expect(dev.code).not.toContain("#remount()")
+
+    expect(auto.code).not.toContain("#isDevelopment")
+    expect(auto.code).toContain("import.meta.env?.DEV ?? true")
+    expect(auto.code).toContain("warnDuplicateKey")
+    expect(auto.code).toContain("console.debug")
+  })
 })

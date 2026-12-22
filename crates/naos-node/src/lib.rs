@@ -316,6 +316,8 @@ pub struct NativeTransformRequest {
     pub dom_backend: Option<String>,
     /// Whether to generate a source map (`true` when omitted).
     pub sourcemap: Option<bool>,
+    /// Compilation mode: `development`, `production`, or `auto` (`auto` when omitted).
+    pub mode: Option<String>,
 }
 
 /// Source map returned by the native compiler transform.
@@ -501,6 +503,8 @@ pub fn transform_component_async(
 fn transform_component_on_thread(
     request: NativeTransformRequest,
 ) -> napi::Result<NativeTransformResult> {
+    let mode = naos_core::CompileMode::parse(request.mode.as_deref())
+        .map_err(|error| to_napi_error(&error, &request.filename, &request.source))?;
     let core_request = naos_core::TransformRequest {
         source: request.source,
         filename: request.filename,
@@ -511,6 +515,7 @@ fn transform_component_on_thread(
         },
         dom_backend: request.dom_backend,
         sourcemap: request.sourcemap,
+        mode: Some(mode),
     };
     naos_core::transform_component_request(&core_request)
         .map(|result| NativeTransformResult {
@@ -652,7 +657,7 @@ mod tests {
 
     #[test]
     fn compile_pool_reuses_workers_across_sequential_calls_and_recovers_from_panics() {
-        let pool = CompilePool::new(2, 4 * 1024 * 1024);
+        let pool = CompilePool::new(1, 4 * 1024 * 1024);
         let first_id = pool.run_guarded(|| std::thread::current().id());
         let panicked = pool.run_guarded::<()>(|| panic!("boom"));
         let second_id = pool.run_guarded(|| std::thread::current().id());

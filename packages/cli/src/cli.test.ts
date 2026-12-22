@@ -1188,6 +1188,55 @@ export function CitySearch() {
       }
     })
   })
+
+  describe("--mode option on compile", () => {
+    it("supports --mode development, production, and auto and rejects invalid modes", async () => {
+      const root = await createProjectRoot()
+      try {
+        await writeFile(
+          join(root, "list.wc.tsx"),
+          [
+            'import { For, inspect, state } from "@naos-ui/core"',
+            "export function List() {",
+            '  const items = state([{ id: 1, label: "a" }])',
+            "  inspect(items())",
+            "  return <ul><For each={items()}>{(item) => <li key={item.id}>{item.label}</li>}</For></ul>",
+            "}",
+            "",
+          ].join("\n"),
+        )
+
+        const prodIo = createIo(root)
+        await expect(
+          runCli(["compile", "list.wc.tsx", "--mode", "production", "--stdout"], prodIo),
+        ).resolves.toBe(0)
+        expect(prodIo.stdoutText()).not.toContain("#isDevelopment")
+        expect(prodIo.stdoutText()).not.toContain("warnDuplicateKey")
+        expect(prodIo.stdoutText()).not.toContain("console.debug")
+        expect(prodIo.stdoutText()).toContain("this.#remount();")
+
+        const devIo = createIo(root)
+        await expect(
+          runCli(["compile", "list.wc.tsx", "--mode", "development", "--stdout"], devIo),
+        ).resolves.toBe(0)
+        expect(devIo.stdoutText()).not.toContain("import.meta.env")
+        expect(devIo.stdoutText()).toContain("warnDuplicateKey")
+        expect(devIo.stdoutText()).toContain("console.debug")
+
+        const autoIo = createIo(root)
+        await expect(runCli(["compile", "list.wc.tsx", "--stdout"], autoIo)).resolves.toBe(0)
+        expect(autoIo.stdoutText()).toContain("import.meta.env?.DEV ?? true")
+
+        const badIo = createIo(root)
+        await expect(
+          runCli(["compile", "list.wc.tsx", "--mode", "staging", "--stdout"], badIo),
+        ).resolves.toBe(1)
+        expect(badIo.stderrText()).toContain("--mode must be development, production, or auto")
+      } finally {
+        await rm(root, { force: true, recursive: true })
+      }
+    })
+  })
 })
 
 describe("naos bin", () => {

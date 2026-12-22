@@ -24,13 +24,13 @@ pub use error::{
     CompilerError, CompilerResult, ParseErrorDetail, diagnostic_docs_url, location_for_span,
 };
 pub use model::{
-    AttributeValue, CompilerDiagnostic, ComponentImport, ComponentModule, ComponentOptions,
-    ComputedDefinition, DeclarativeShadowDomRenderResult, DiagnosticLocation, DiagnosticSeverity,
-    DiagnosticSpan, EffectDefinition, EventDefinition, EventDispatchOptions, InspectDefinition,
-    KeyedSelectorDefinition, PackageContext, PropAccess, PropDefinition, PropKind, SourceMap,
-    StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild, TemplateElement,
-    TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TransformRequest, TransformResult,
+    AttributeValue, CompileMode, CompilerDiagnostic, ComponentImport, ComponentModule,
+    ComponentOptions, ComputedDefinition, DeclarativeShadowDomRenderResult, DiagnosticLocation,
+    DiagnosticSeverity, DiagnosticSpan, EffectDefinition, EventDefinition, EventDispatchOptions,
+    InspectDefinition, KeyedSelectorDefinition, PackageContext, PropAccess, PropDefinition,
+    PropKind, SourceMap, StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild,
+    TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind,
+    TemplateListMotion, TransformRequest, TransformResult,
 };
 pub use parse::analyze_component_module;
 
@@ -106,12 +106,13 @@ pub fn transform_component_module_with_options(
 /// uses non-erasable TypeScript syntax.
 pub fn transform_component_request(request: &TransformRequest) -> CompilerResult<TransformResult> {
     let dom_backend = DomBackend::parse(request.dom_backend.as_deref())?;
-    codegen::transform_component_module_with_options(
+    codegen::transform_component_module_with_mode(
         &request.source,
         &request.filename,
         &request.package,
         dom_backend,
         request.sourcemap.unwrap_or(true),
+        request.mode.unwrap_or_default(),
     )
 }
 
@@ -2903,7 +2904,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "this.#isDevelopment() ? (node1Key) => __naosWarnDuplicateKey(this.#node1, this.localName, node1Key) : undefined",
+            "(import.meta.env?.DEV ?? true) ? (node1Key) => __naosWarnDuplicateKey(this.#node1, this.localName, node1Key) : undefined",
         );
         assert_contains(&result.code, "node2Record.item = () => node2Record.value;");
         assert_contains(&result.code, "const name = node2Record.item;");
@@ -3791,7 +3792,7 @@ mod tests {
         };
 
         assert!(result.code.contains(
-            "if (this.#isDevelopment()) console.debug(\"[naos] <\" + this.localName + \"> inspect(count(), doubled())\", this.#s0, this.#c0());"
+            "if (import.meta.env?.DEV ?? true) console.debug(\"[naos] <\" + this.localName + \"> inspect(count(), doubled())\", this.#s0, this.#c0());"
         ));
         // The tracing step rides the dependency-gated update path.
         let inspect_index = result
@@ -6173,5 +6174,110 @@ export function BadMaxSize() {
         assert_not_contains(&result.code, "childNodes");
         assert_contains(&result.code, "for (let i = 0; i < 7; i++)");
         assert_contains(&result.code, "<!--naos-hole--><!--naos-hole-->");
+    }
+
+    #[test]
+    fn compile_mode_should_control_dev_guards_inspect_and_duplicate_key_warnings() {
+        let source = r#"
+            import { For, computed, inspect, state } from "@naos-ui/core";
+
+            export function ModeProbe() {
+              const items = state([{ id: "a", label: "Alpha" }]);
+              const count = computed(() => items().length);
+
+              inspect(count());
+
+              return (
+                <section>
+                  <ul>
+                    <For each={items()}>
+                      {(item) => <li key={item.id}>{item.label}</li>}
+                    </For>
+                  </ul>
+                  <div class="virtual" role="listbox">
+                    <For each={items()} virtual={{ size: 32 }}>
+                      {(item) => <span key={item.id}>{item.label}</span>}
+                    </For>
+                  </div>
+                </section>
+              );
+            }
+        "#;
+
+        let make_request = |mode| super::TransformRequest {
+            source: source.to_owned(),
+            filename: "mode-probe.wc.tsx".to_owned(),
+            package: test_package(),
+            dom_backend: None,
+            sourcemap: Some(false),
+            mode,
+        };
+
+        // Production omits #isDevelopment, inspect, warnDuplicateKey, and dev hydration throws.
+        let prod =
+            super::transform_component_request(&make_request(Some(super::CompileMode::Production)))
+                .expect("production transform should succeed");
+        assert_not_contains(&prod.code, "#isDevelopment");
+        assert_not_contains(&prod.code, "import.meta.env");
+        assert_not_contains(&prod.code, "console.debug");
+        assert_not_contains(&prod.code, "warnDuplicateKey");
+        assert_not_contains(&prod.code, "__naosWarnDuplicateKey");
+        assert_not_contains(&prod.code, "throw error;");
+        assert_contains(&prod.code, "} catch {\n      this.#remount();\n    }");
+
+        // Development emits direct dev paths without #isDevelopment or import.meta.env.
+        let dev = super::transform_component_request(&make_request(Some(
+            super::CompileMode::Development,
+        )))
+        .expect("development transform should succeed");
+        assert_not_contains(&dev.code, "#isDevelopment");
+        assert_not_contains(&dev.code, "import.meta.env");
+        assert_contains(&dev.code, "console.debug(\"[naos] <\"");
+        assert_not_contains(&dev.code, "if (import.meta.env");
+        assert_contains(&dev.code, "warnDuplicateKey as __naosWarnDuplicateKey");
+        assert_not_contains(&dev.code, "#remount()");
+        assert_not_contains(&dev.code, "try {");
+
+        // Auto emits direct bundler-foldable import.meta.env?.DEV ?? true checks without #isDevelopment.
+        let auto = super::transform_component_request(&make_request(None))
+            .expect("auto transform should succeed");
+        assert_not_contains(&auto.code, "#isDevelopment");
+        assert_contains(&auto.code, "if (import.meta.env?.DEV ?? true) {");
+        assert_contains(
+            &auto.code,
+            "if (import.meta.env?.DEV ?? true) console.debug(",
+        );
+        assert_contains(
+            &auto.code,
+            "(import.meta.env?.DEV ?? true) ? (node2Key) => __naosWarnDuplicateKey(",
+        );
+        assert_contains(
+            &auto.code,
+            "if (import.meta.env?.DEV ?? true) __naosWarnDuplicateKey(",
+        );
+        assert_contains(&auto.code, "this.#remount();");
+    }
+
+    #[test]
+    fn compile_mode_parse_should_reject_unknown_values() {
+        assert_eq!(
+            super::CompileMode::parse(None).expect("default mode"),
+            super::CompileMode::Auto
+        );
+        assert_eq!(
+            super::CompileMode::parse(Some("development")).expect("dev mode"),
+            super::CompileMode::Development
+        );
+        assert_eq!(
+            super::CompileMode::parse(Some("production")).expect("prod mode"),
+            super::CompileMode::Production
+        );
+        assert_eq!(
+            super::CompileMode::parse(Some("auto")).expect("auto mode"),
+            super::CompileMode::Auto
+        );
+        let error =
+            super::CompileMode::parse(Some("staging")).expect_err("unknown mode should fail");
+        assert!(error.to_string().contains("Unknown mode `staging`"));
     }
 }

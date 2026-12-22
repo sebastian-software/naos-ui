@@ -22,7 +22,7 @@ use crate::error::{
     unsupported_at, unsupported_with_code, unsupported_with_code_at,
 };
 use crate::model::{
-    AttributeValue, ComponentModule, DeclarativeShadowDomRenderResult, DiagnosticSpan,
+    AttributeValue, CompileMode, ComponentModule, DeclarativeShadowDomRenderResult, DiagnosticSpan,
     EventDefinition, FormControlDefinition, KeyedSelectorDefinition, PackageContext,
     PropDefinition, PropKind, TemplateAttribute, TemplateChild, TemplateElement, TemplateList,
     TemplateListKey, TemplateListKind, TemplateListMotion, TemplateListVirtual,
@@ -104,6 +104,20 @@ impl DomBackend {
     }
 }
 
+impl CompileMode {
+    /// Parses the stable compilation mode option accepted by the native and WASM boundaries.
+    pub fn parse(value: Option<&str>) -> CompilerResult<Self> {
+        match value.unwrap_or("auto") {
+            "development" => Ok(Self::Development),
+            "production" => Ok(Self::Production),
+            "auto" => Ok(Self::Auto),
+            value => Err(unsupported(format!(
+                "Unknown mode `{value}`. Expected `development`, `production`, or `auto`."
+            ))),
+        }
+    }
+}
+
 /// Transforms a TSX module with an explicit DOM construction backend.
 ///
 /// # Errors
@@ -133,6 +147,32 @@ pub fn transform_component_module_with_options(
     dom_backend: DomBackend,
     sourcemap: bool,
 ) -> CompilerResult<TransformResult> {
+    transform_component_module_with_mode(
+        source,
+        filename,
+        package,
+        dom_backend,
+        sourcemap,
+        CompileMode::Auto,
+    )
+}
+
+/// Transforms a TSX module with explicit DOM backend, source-map, and
+/// compilation mode controls.
+///
+/// # Errors
+///
+/// Returns [`CompilerError`] when analysis fails, the requested backend is not
+/// eligible for the complete component, code generation fails, or component
+/// code uses non-erasable TypeScript syntax.
+pub fn transform_component_module_with_mode(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    dom_backend: DomBackend,
+    sourcemap: bool,
+    mode: CompileMode,
+) -> CompilerResult<TransformResult> {
     let analyzed = analyze_component_module_with_metadata(
         source,
         filename,
@@ -143,16 +183,17 @@ pub fn transform_component_module_with_options(
     let metadata = Some(&analyzed.metadata);
     let code = match dom_backend {
         DomBackend::Imperative => {
-            let mut imperative_generator = CodeGenerator::new(module, metadata);
+            let mut imperative_generator = CodeGenerator::new(module, metadata).with_mode(mode);
             imperative_generator.generate(&module.template)?
         }
         DomBackend::Template => {
             template_backend_eligibility(module, metadata)?;
-            let mut template_generator = CodeGenerator::with_template_backend(module, metadata);
+            let mut template_generator =
+                CodeGenerator::with_template_backend(module, metadata).with_mode(mode);
             template_generator.generate(&module.template)?
         }
         DomBackend::Auto => {
-            let mut imperative_generator = CodeGenerator::new(module, metadata);
+            let mut imperative_generator = CodeGenerator::new(module, metadata).with_mode(mode);
             let imperative_code = imperative_generator.generate(&module.template)?;
             match template_backend_eligibility(module, metadata) {
                 Ok(()) => {
@@ -160,7 +201,8 @@ pub fn transform_component_module_with_options(
                         module,
                         metadata,
                         imperative_generator.dependency_cache,
-                    );
+                    )
+                    .with_mode(mode);
                     let template_code = template_generator.generate(&module.template)?;
                     if template_code.len() * 100 <= imperative_code.len() * 95 {
                         template_code
@@ -674,6 +716,7 @@ struct TemplatePlan {
 struct CodeGenerator<'a> {
     module: &'a ComponentModule,
     metadata: Option<&'a AstMetadata>,
+    mode: CompileMode,
     template_backend: bool,
     svg_children: bool,
     /// How children of the current element are parsed inside `<math>`.
@@ -788,6 +831,7 @@ impl<'a> CodeGenerator<'a> {
         Self {
             module,
             metadata,
+            mode: CompileMode::Auto,
             template_backend: false,
             svg_children: false,
             math_children: MathChildren::Outside,
@@ -870,6 +914,11 @@ impl<'a> CodeGenerator<'a> {
         let mut generator = Self::with_dependency_cache(module, metadata, dependency_cache);
         generator.template_backend = true;
         generator
+    }
+
+    fn with_mode(mut self, mode: CompileMode) -> Self {
+        self.mode = mode;
+        self
     }
 
     fn mark_field_read(&mut self, field: &str) {
@@ -1660,9 +1709,13 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn push_inspect_steps(&mut self) {
-        // inspect(...) lowers to dev-only console tracing gated on
-        // #isDevelopment(), sharing the dependency-gated update path so a log
-        // fires on mount and whenever one of the traced sources changes.
+        // inspect(...) lowers to dev-only console tracing sharing the
+        // dependency-gated update path so a log fires on mount and whenever
+        // one of the traced sources changes. Production builds omit it
+        // completely so traced expressions and debug strings never ship.
+        if self.mode == CompileMode::Production {
+            return;
+        }
         let inspects = self.module.inspects.clone();
         for inspect in inspects {
             let dependencies = self.dependencies_for_expression(&inspect.arguments);
@@ -1676,13 +1729,16 @@ impl<'a> CodeGenerator<'a> {
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&inspect.arguments)
                 .to_owned();
-            self.push_update_line(
-                format!(
-                    "if (this.#isDevelopment()) console.debug(\"[naos] <\" + this.localName + \"> inspect({})\", {lowered_args});",
-                    escape_js_string(&inspect.arguments),
-                ),
-                dependencies,
+            let debug_call = format!(
+                "console.debug(\"[naos] <\" + this.localName + \"> inspect({})\", {lowered_args});",
+                escape_js_string(&inspect.arguments),
             );
+            let line = match self.mode {
+                CompileMode::Development => debug_call,
+                CompileMode::Auto => format!("if (import.meta.env?.DEV ?? true) {debug_call}"),
+                CompileMode::Production => unreachable!(),
+            };
+            self.push_update_line(line, dependencies);
         }
     }
 
@@ -3015,28 +3071,58 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_hydration(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #hydrate() {{").map_err(format_error)?;
-        writeln!(code, "    try {{").map_err(format_error)?;
-        self.emit_hydration_lookups(code)?;
-        if !self.ref_lines.is_empty() {
-            writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
+        match self.mode {
+            CompileMode::Development => {
+                self.emit_hydration_lookups(code, "    ")?;
+                if !self.ref_lines.is_empty() {
+                    writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
+                }
+                if !self.listener_lines.is_empty() {
+                    writeln!(code, "    this.#installEventListeners();").map_err(format_error)?;
+                }
+                writeln!(code, "  }}").map_err(format_error)?;
+            }
+            CompileMode::Production => {
+                writeln!(code, "    try {{").map_err(format_error)?;
+                self.emit_hydration_lookups(code, "      ")?;
+                if !self.ref_lines.is_empty() {
+                    writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
+                }
+                if !self.listener_lines.is_empty() {
+                    writeln!(code, "      this.#installEventListeners();").map_err(format_error)?;
+                }
+                writeln!(code, "    }} catch {{").map_err(format_error)?;
+                writeln!(code, "      this.#remount();").map_err(format_error)?;
+                writeln!(code, "    }}").map_err(format_error)?;
+                writeln!(code, "  }}").map_err(format_error)?;
+                writeln!(code, "  #remount() {{").map_err(format_error)?;
+                writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
+                writeln!(code, "    this.#mount();").map_err(format_error)?;
+                writeln!(code, "  }}").map_err(format_error)?;
+            }
+            CompileMode::Auto => {
+                writeln!(code, "    try {{").map_err(format_error)?;
+                self.emit_hydration_lookups(code, "      ")?;
+                if !self.ref_lines.is_empty() {
+                    writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
+                }
+                if !self.listener_lines.is_empty() {
+                    writeln!(code, "      this.#installEventListeners();").map_err(format_error)?;
+                }
+                writeln!(code, "    }} catch (error) {{").map_err(format_error)?;
+                writeln!(code, "      if (import.meta.env?.DEV ?? true) {{")
+                    .map_err(format_error)?;
+                writeln!(code, "        throw error;").map_err(format_error)?;
+                writeln!(code, "      }}").map_err(format_error)?;
+                writeln!(code, "      this.#remount();").map_err(format_error)?;
+                writeln!(code, "    }}").map_err(format_error)?;
+                writeln!(code, "  }}").map_err(format_error)?;
+                writeln!(code, "  #remount() {{").map_err(format_error)?;
+                writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
+                writeln!(code, "    this.#mount();").map_err(format_error)?;
+                writeln!(code, "  }}").map_err(format_error)?;
+            }
         }
-        if !self.listener_lines.is_empty() {
-            writeln!(code, "      this.#installEventListeners();").map_err(format_error)?;
-        }
-        writeln!(code, "    }} catch (error) {{").map_err(format_error)?;
-        writeln!(code, "      if (this.#isDevelopment()) {{").map_err(format_error)?;
-        writeln!(code, "        throw error;").map_err(format_error)?;
-        writeln!(code, "      }}").map_err(format_error)?;
-        writeln!(code, "      this.#remount();").map_err(format_error)?;
-        writeln!(code, "    }}").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  #remount() {{").map_err(format_error)?;
-        writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
-        writeln!(code, "    this.#mount();").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  #isDevelopment() {{").map_err(format_error)?;
-        writeln!(code, "    return import.meta.env?.DEV ?? true;").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
         if !self.listener_lines.is_empty() {
             writeln!(code, "  #installEventListeners() {{").map_err(format_error)?;
             for line in &self.listener_lines {
@@ -3059,11 +3145,11 @@ impl<'a> CodeGenerator<'a> {
 
     /// Resolves the hydrated fields from one marker map, built in a single
     /// pass over the shadow root (#452).
-    fn emit_hydration_lookups(&self, code: &mut String) -> CompilerResult<()> {
+    fn emit_hydration_lookups(&self, code: &mut String, indent: &str) -> CompilerResult<()> {
         if self.uses_hydration_markers() {
             writeln!(
                 code,
-                "      const markers = __naosHydrationMarkers(this.#root);"
+                "{indent}const markers = __naosHydrationMarkers(this.#root);"
             )
             .map_err(format_error)?;
         }
@@ -3073,12 +3159,12 @@ impl<'a> CodeGenerator<'a> {
             .filter(|field| !self.is_elided(field))
         {
             if let Some((_, target)) = self.node_aliases.iter().find(|(alias, _)| alias == field) {
-                writeln!(code, "      this.#{field} = this.#{target};").map_err(format_error)?;
+                writeln!(code, "{indent}this.#{field} = this.#{target};").map_err(format_error)?;
                 continue;
             }
             writeln!(
                 code,
-                "      this.#{field} = __naosHydrationElement(markers, \"{field}\");"
+                "{indent}this.#{field} = __naosHydrationElement(markers, \"{field}\");"
             )
             .map_err(format_error)?;
         }
@@ -3094,14 +3180,14 @@ impl<'a> CodeGenerator<'a> {
             {
                 writeln!(
                     code,
-                    "      this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
+                    "{indent}this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
                 )
                 .map_err(format_error)?;
                 continue;
             }
             writeln!(
                 code,
-                "      this.#{field} = __naosHydrationText(markers, \"{field}\");"
+                "{indent}this.#{field} = __naosHydrationText(markers, \"{field}\");"
             )
             .map_err(format_error)?;
         }
@@ -3111,7 +3197,7 @@ impl<'a> CodeGenerator<'a> {
             }
             writeln!(
                 code,
-                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
+                "{indent}if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
             )
             .map_err(format_error)?;
         }
@@ -4961,7 +5047,9 @@ impl<'a> CodeGenerator<'a> {
             let duplicates =
                 is_item_keyed.then(|| ListDuplicateKeys::new(&field, track_duplicates));
             if let Some(duplicates) = &duplicates {
-                self.uses_duplicate_key_warning = true;
+                if self.mode != CompileMode::Production {
+                    self.uses_duplicate_key_warning = true;
+                }
                 if duplicates.local.is_some() {
                     self.list_duplicate_fields.push(duplicates.field.clone());
                 }
@@ -5113,6 +5201,7 @@ impl<'a> CodeGenerator<'a> {
                             &key_variable,
                             &next_records_variable,
                             &field,
+                            self.mode,
                         )
                         .into_iter()
                         .map(|line| format!("      {line}")),
@@ -5308,21 +5397,38 @@ impl<'a> CodeGenerator<'a> {
 
         let dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
         if is_item_keyed {
-            self.uses_duplicate_key_warning = true;
             let key_expression = lowered_key_expr.as_deref().unwrap_or("");
             let dispose_arg = if dispose_lines.is_empty() {
-                "undefined".to_owned()
+                None
             } else {
-                format!(
+                Some(format!(
                     "({stale_record_variable}) => {{ {} }}",
                     dispose_lines.join(" ")
-                )
+                ))
             };
-            let warn_arg = format!(
-                "this.#isDevelopment() ? ({field}Key) => __naosWarnDuplicateKey(this.#{field}, this.localName, {field}Key) : undefined"
-            );
+            let warn_arg = match self.mode {
+                CompileMode::Production => None,
+                CompileMode::Development => {
+                    self.uses_duplicate_key_warning = true;
+                    Some(format!(
+                        "({field}Key) => __naosWarnDuplicateKey(this.#{field}, this.localName, {field}Key)"
+                    ))
+                }
+                CompileMode::Auto => {
+                    self.uses_duplicate_key_warning = true;
+                    Some(format!(
+                        "(import.meta.env?.DEV ?? true) ? ({field}Key) => __naosWarnDuplicateKey(this.#{field}, this.localName, {field}Key) : undefined"
+                    ))
+                }
+            };
+            let trailing_args = match (dispose_arg, warn_arg) {
+                (None, None) => String::new(),
+                (Some(dispose), None) => format!(", {dispose}"),
+                (None, Some(warn)) => format!(", undefined, {warn}"),
+                (Some(dispose), Some(warn)) => format!(", {dispose}, {warn}"),
+            };
             update_lines.push(format!(
-                "this.#{records_field} = __naosReconcileKeyedList(this.#{field}, this.#{records_field}, {items_variable}, ({}, {}) => ({key_expression}), ({value_parameter}, {loop_index_variable}, {key_param_name}) => this.#{create_method}({value_parameter}, {loop_index_variable}, {key_param_name}), ({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{patch_dirty_suffix}), {dispose_arg}, {warn_arg});",
+                "this.#{records_field} = __naosReconcileKeyedList(this.#{field}, this.#{records_field}, {items_variable}, ({}, {}) => ({key_expression}), ({value_parameter}, {loop_index_variable}, {key_param_name}) => this.#{create_method}({value_parameter}, {loop_index_variable}, {key_param_name}), ({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{patch_dirty_suffix}){trailing_args});",
                 renderer.item_name, renderer.index_name
             ));
         } else {
@@ -8705,14 +8811,33 @@ impl ListDuplicateKeys {
     }
 
     /// Stores the row: in the records map, or with this update's duplicates.
-    fn store_lines(&self, record: &str, key: &str, next: &str, container: &str) -> Vec<String> {
+    fn store_lines(
+        &self,
+        record: &str,
+        key: &str,
+        next: &str,
+        container: &str,
+        mode: CompileMode,
+    ) -> Vec<String> {
+        let warn_line = match mode {
+            CompileMode::Production => None,
+            CompileMode::Development => Some(format!(
+                "  __naosWarnDuplicateKey(this.#{container}, this.localName, {key});"
+            )),
+            CompileMode::Auto => Some(format!(
+                "  if (import.meta.env?.DEV ?? true) __naosWarnDuplicateKey(this.#{container}, this.localName, {key});"
+            )),
+        };
+        if self.local.is_none() && warn_line.is_none() {
+            return vec![format!("if (!{}) {next}.set({key}, {record});", self.flag)];
+        }
         let mut lines = vec![format!("if ({}) {{", self.flag)];
         if let Some(local) = &self.local {
             lines.push(format!("  ({local} ??= []).push({record});"));
         }
-        lines.push(format!(
-            "  if (this.#isDevelopment()) __naosWarnDuplicateKey(this.#{container}, this.localName, {key});"
-        ));
+        if let Some(warn_line) = warn_line {
+            lines.push(warn_line);
+        }
         lines.push(format!("}} else {next}.set({key}, {record});"));
         lines
     }

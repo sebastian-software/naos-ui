@@ -3,13 +3,14 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
 import { build, type Rollup } from "vite"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { naos } from "./vite.js"
 
 let root: string | null = null
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   if (root) {
     await rm(root, { force: true, recursive: true })
     root = null
@@ -138,5 +139,110 @@ describe("naos in a Vite build", () => {
     expect(mapAsset).toBeDefined()
     const parsedMap = JSON.parse(mapAsset?.[1] ?? "{}") as { sources?: string[] }
     expect(parsedMap.sources?.some((source) => source.endsWith("x-card.wc.tsx"))).toBe(true)
+  })
+
+  it("eliminates dev code and minifies ?inline CSS in production app builds while keeping auto mode for lib builds", async () => {
+    root = await mkdtemp(join(tmpdir(), "naos-vite-prod-mode-"))
+    await writeFiles(root, {
+      "package.json": '{"name":"@fixture/cards","version":"1.0.0","type":"module"}\n',
+      "src/list.css":
+        "/* card comment */\n:host {\n  display: block;\n  --gap: 1rem;\n}\n::part(item) {\n  color: red;\n}\n",
+      "src/list.wc.tsx": `import { For, inspect, state } from "@naos-ui/core"
+import css from "./list.css?inline"
+
+export const options = { styles: [css] }
+
+export function ItemList() {
+  const items = state([{ id: "a", label: "Alpha" }])
+  inspect(items())
+  return (
+    <ul>
+      <For each={items()}>{(item) => <li key={item.id} part="item">{item.label}</li>}</For>
+    </ul>
+  )
+}
+`,
+      "src/main.ts": 'import "./list.wc"\n',
+    })
+
+    // Production app build (not build.lib): mode defaults to "production" and CSS minifies.
+    const appResult = await build({
+      build: {
+        minify: true,
+        rollupOptions: {
+          external: (id) => id.startsWith("@naos-ui/"),
+          input: join(root, "src/main.ts"),
+        },
+        write: false,
+      },
+      configFile: false,
+      logLevel: "silent",
+      plugins: [naos()],
+      root,
+    })
+    const appOutputs = (Array.isArray(appResult) ? appResult : [appResult]) as Rollup.RollupOutput[]
+    const appCode = appOutputs
+      .flatMap((entry) => entry.output)
+      .filter((entry) => entry.type === "chunk")
+      .map((entry) => entry.code)
+      .join("\n")
+
+    expect(appCode).not.toContain("#isDevelopment")
+    expect(appCode).not.toContain("warnDuplicateKey")
+    expect(appCode).not.toContain("console.debug")
+    expect(appCode).not.toContain("card comment")
+    expect(appCode).toContain(":host{")
+    expect(appCode).toContain("::part(item)")
+
+    // Library build (build.lib): mode defaults to "auto" so Vite's build mode /
+    // consumer define controls whether dev branches survive or tree-shake.
+    const libDevResult = await build({
+      build: {
+        lib: { entry: join(root, "src/main.ts"), formats: ["es"] },
+        minify: false,
+        rollupOptions: { external: (id) => id.startsWith("@naos-ui/") },
+        write: false,
+      },
+      configFile: false,
+      logLevel: "silent",
+      mode: "development",
+      plugins: [naos()],
+      root,
+    })
+    const libDevCode = (
+      (Array.isArray(libDevResult) ? libDevResult : [libDevResult]) as Rollup.RollupOutput[]
+    )
+      .flatMap((entry) => entry.output)
+      .filter((entry) => entry.type === "chunk")
+      .map((entry) => entry.code)
+      .join("\n")
+    expect(libDevCode).not.toContain("#isDevelopment")
+    expect(libDevCode).toContain("console.debug")
+    expect(libDevCode).toContain("warnDuplicateKey")
+
+    vi.stubEnv("NODE_ENV", "production")
+    const libProdResult = await build({
+      build: {
+        lib: { entry: join(root, "src/main.ts"), formats: ["es"] },
+        minify: true,
+        rollupOptions: { external: (id) => id.startsWith("@naos-ui/") },
+        write: false,
+      },
+      configFile: false,
+      logLevel: "silent",
+      mode: "production",
+      plugins: [naos()],
+      root,
+    })
+    const libProdCode = (
+      (Array.isArray(libProdResult) ? libProdResult : [libProdResult]) as Rollup.RollupOutput[]
+    )
+      .flatMap((entry) => entry.output)
+      .filter((entry) => entry.type === "chunk")
+      .map((entry) => entry.code)
+      .join("\n")
+    expect(libProdCode).not.toContain("#isDevelopment")
+    expect(libProdCode).not.toContain("console.debug")
+    expect(libProdCode).not.toContain("warnDuplicateKey")
   })
 })

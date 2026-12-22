@@ -16,10 +16,10 @@
 //! response buffer must be released with [`naos_free`].
 
 use naos_core::{
-    PackageContext, TransformRequest as CoreTransformRequest,
+    CompileMode, CompilerDiagnostic, PackageContext, TransformRequest as CoreTransformRequest,
     render_declarative_shadow_dom_module_with_inline_styles, transform_component_request,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Transform request crossing the WASM boundary as JSON.
 #[derive(Deserialize)]
@@ -39,6 +39,25 @@ struct TransformRequest {
     dom_backend: Option<String>,
     /// Whether to generate a source map (`true` when omitted).
     sourcemap: Option<bool>,
+    /// Compilation mode: `development`, `production`, or `auto` (`auto` when omitted).
+    mode: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OkEnvelope<'a, T: Serialize> {
+    ok: bool,
+    core_version: &'a str,
+    result: T,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrEnvelope<'a> {
+    ok: bool,
+    core_version: &'a str,
+    message: &'a str,
+    diagnostics: &'a [CompilerDiagnostic],
 }
 
 /// Declarative Shadow DOM render request crossing the WASM boundary as JSON.
@@ -185,8 +204,17 @@ fn transform_response(request_bytes: &[u8]) -> String {
             return error_response_json(
                 core_version,
                 &format!("Malformed transform request: {error}"),
-                &serde_json::json!([]),
+                &[],
             );
+        }
+    };
+
+    let mode = match CompileMode::parse(request.mode.as_deref()) {
+        Ok(mode) => mode,
+        Err(error) => {
+            let diagnostics =
+                error.diagnostics_with_source(&request.filename, Some(&request.source));
+            return error_response_json(core_version, &error.to_string(), &diagnostics);
         }
     };
 
@@ -200,21 +228,15 @@ fn transform_response(request_bytes: &[u8]) -> String {
         },
         dom_backend: request.dom_backend,
         sourcemap: request.sourcemap,
+        mode: Some(mode),
     };
     match transform_component_request(&core_request) {
-        Ok(result) => serde_json::json!({
-            "ok": true,
-            "coreVersion": core_version,
-            "result": result,
-        })
-        .to_string(),
-        Err(error) => error_response_json(
-            core_version,
-            &error.to_string(),
-            &serde_json::json!(
-                error.diagnostics_with_source(&core_request.filename, Some(&core_request.source))
-            ),
-        ),
+        Ok(result) => ok_response_json(core_version, result),
+        Err(error) => {
+            let diagnostics =
+                error.diagnostics_with_source(&core_request.filename, Some(&core_request.source));
+            error_response_json(core_version, &error.to_string(), &diagnostics)
+        }
     }
 }
 
@@ -226,7 +248,7 @@ fn render_dsd_response(request_bytes: &[u8]) -> String {
             return error_response_json(
                 core_version,
                 &format!("Malformed render request: {error}"),
-                &serde_json::json!([]),
+                &[],
             );
         }
     };
@@ -243,34 +265,49 @@ fn render_dsd_response(request_bytes: &[u8]) -> String {
         request.props_json.as_deref(),
         request.inline_styles_json.as_deref(),
     ) {
-        Ok(result) => serde_json::json!({
-            "ok": true,
-            "coreVersion": core_version,
-            "result": result,
-        })
-        .to_string(),
-        Err(error) => error_response_json(
-            core_version,
-            &error.to_string(),
-            &serde_json::json!(
-                error.diagnostics_with_source(&request.filename, Some(&request.source))
-            ),
-        ),
+        Ok(result) => ok_response_json(core_version, result),
+        Err(error) => {
+            let diagnostics =
+                error.diagnostics_with_source(&request.filename, Some(&request.source));
+            error_response_json(core_version, &error.to_string(), &diagnostics)
+        }
     }
+}
+
+fn ok_response_json<T: Serialize>(core_version: &str, result: T) -> String {
+    serialize_envelope(
+        core_version,
+        &OkEnvelope {
+            ok: true,
+            core_version,
+            result,
+        },
+    )
 }
 
 fn error_response_json(
     core_version: &str,
     message: &str,
-    diagnostics: &serde_json::Value,
+    diagnostics: &[CompilerDiagnostic],
 ) -> String {
-    serde_json::json!({
-        "ok": false,
-        "coreVersion": core_version,
-        "message": message,
-        "diagnostics": diagnostics,
+    serialize_envelope(
+        core_version,
+        &ErrEnvelope {
+            ok: false,
+            core_version,
+            message,
+            diagnostics,
+        },
+    )
+}
+
+fn serialize_envelope<T: Serialize>(core_version: &str, envelope: &T) -> String {
+    serde_json::to_string(envelope).unwrap_or_else(|error| {
+        let version = serde_json::to_string(core_version).unwrap_or_else(|_| "\"\"".to_owned());
+        let message = serde_json::to_string(&format!("Failed to serialize WASM response: {error}"))
+            .unwrap_or_else(|_| "\"Failed to serialize WASM response\"".to_owned());
+        format!(r#"{{"ok":false,"coreVersion":{version},"message":{message},"diagnostics":[]}}"#)
     })
-    .to_string()
 }
 
 #[cfg(test)]
@@ -468,5 +505,54 @@ mod tests {
         unsafe { naos_free(version_ptr, version_len) };
 
         assert_eq!(version, naos_core::core_version());
+    }
+
+    #[test]
+    fn transform_honors_compile_mode_and_rejects_invalid_mode() {
+        let source = "import { For, inspect, state } from \"@naos-ui/core\";\nexport function List() {\n  const items = state([{ id: 1, name: \"a\" }]);\n  inspect(items());\n  return <ul><For each={items()}>{(item) => <li key={item.id}>{item.name}</li>}</For></ul>;\n}\n";
+
+        let prod = call_transform(&serde_json::json!({
+            "source": source,
+            "filename": "list.wc.tsx",
+            "packageName": "@naos-ui/playground",
+            "packageVersion": "0.0.0",
+            "tagPrefix": "play1",
+            "mode": "production",
+        }));
+        assert_eq!(prod["ok"], true);
+        let prod_code = prod["result"]["code"].as_str().expect("code string");
+        assert!(!prod_code.contains("warnDuplicateKey"));
+        assert!(!prod_code.contains("console.debug"));
+        assert!(!prod_code.contains("#isDevelopment"));
+        assert!(!prod_code.contains("import.meta.env"));
+
+        let dev = call_transform(&serde_json::json!({
+            "source": source,
+            "filename": "list.wc.tsx",
+            "packageName": "@naos-ui/playground",
+            "packageVersion": "0.0.0",
+            "tagPrefix": "play1",
+            "mode": "development",
+        }));
+        assert_eq!(dev["ok"], true);
+        let dev_code = dev["result"]["code"].as_str().expect("code string");
+        assert!(dev_code.contains("warnDuplicateKey"));
+        assert!(dev_code.contains("console.debug"));
+        assert!(!dev_code.contains("import.meta.env"));
+
+        let invalid = call_transform(&serde_json::json!({
+            "source": source,
+            "filename": "list.wc.tsx",
+            "packageName": "@naos-ui/playground",
+            "packageVersion": "0.0.0",
+            "tagPrefix": "play1",
+            "mode": "bogus",
+        }));
+        assert_eq!(invalid["ok"], false);
+        assert!(
+            invalid["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Unknown mode `bogus`"))
+        );
     }
 }

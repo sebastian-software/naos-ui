@@ -234,6 +234,56 @@ describe("naos", () => {
     expect((serveFalse as { map: unknown }).map).toBeTruthy()
   })
 
+  it("forwards compile mode from Vite configResolved for serve, lib, and app builds", async () => {
+    const seen: Array<string | undefined> = []
+    setNativeBindingsForTesting({
+      getNativeInfo: () => ({ coreVersion: "test" }),
+      renderDeclarativeShadowDom: () => ({
+        ...nativeMetadata,
+        html: "",
+        templateHtml: "",
+        usesDeclarativeShadowDom: true,
+      }),
+      transformComponent: (request) => {
+        seen.push(request.mode)
+        return {
+          ...nativeMetadata,
+          code: "compiled",
+          events: [],
+          formAssociated: false,
+          hasChanged: true,
+          props: [],
+          styleImports: [],
+        }
+      },
+    })
+
+    const runWithConfig = async (
+      command: "build" | "serve",
+      lib: unknown,
+      pluginOptions?: Parameters<typeof naos>[0],
+    ) => {
+      const plugin = naos({ prerender: false, ...pluginOptions })
+      const configResolved = plugin.configResolved
+      const transform = plugin.transform
+      if (typeof configResolved !== "function" || typeof transform !== "function") {
+        throw new Error("Expected configResolved and transform hooks")
+      }
+      await configResolved.call(mockPluginContext(), {
+        build: { lib, sourcemap: false },
+        command,
+      } as never)
+      return transform.call(mockPluginContext(), "source", fixtureFilename)
+    }
+
+    await runWithConfig("serve", false)
+    await runWithConfig("build", { entry: "src/index.ts" })
+    await runWithConfig("build", false)
+    await runWithConfig("build", false, { mode: "development" })
+
+    expect(seen).toEqual(["development", "auto", "production", "development"])
+  })
+
   it("renders structured diagnostics through the Vite error channel", async () => {
     setNativeBindingsForTesting({
       getNativeInfo: () => ({ coreVersion: "test" }),

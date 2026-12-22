@@ -267,6 +267,8 @@ type TransformComponentRequest = {
   source: string
   filename: string
   domBackend?: "auto" | "imperative" | "template"
+  // Compilation mode: "development", "production", or "auto" (default).
+  mode?: "development" | "production" | "auto"
   // Whether to generate a source map. Defaults to true.
   sourcemap?: boolean
   // Owning package.json for virtual sources without one next to `filename`.
@@ -344,6 +346,7 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 | `include`      | `/\.wc\.tsx$/`         | Modules to transform.                                                                               |
 | `exclude`      | `/node_modules/`       | Modules to skip.                                                                                    |
 | `domBackend`   | `"imperative"`         | DOM backend forwarded to each transform.                                                            |
+| `mode`         | Vite command / `lib`   | Compilation mode: `"development"` on serve, `"auto"` for `build.lib`, `"production"` for app builds. |
 | `prerender`    | `true`                 | Build-time DSD check recorded in the manifest. `false` skips it; `{ include, exclude }` narrows it. |
 | `manifestFile` | `"naos-manifest.json"` | Manifest file name. `false` skips the manifest.                                                     |
 | `dts`          | `false`                | Write a `<component>.wc.tsx.d.ts` with the typed element next to each component.                    |
@@ -355,8 +358,10 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 | `naosPlugin`          | Experimental | Bundler plugin with `.vite()`, `.rollup()`, `.esbuild()`, `.webpack()` and `.rspack()` accessors. Also the default export. |
 | `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                                         |
 
-Options: `include` and `exclude` (regular expressions), `domBackend`, `dev`
-(defaults to the bundler's mode), `dts`, and `sourcemap` (defaults to `true`).
+Options: `include` and `exclude` (regular expressions), `domBackend`, `mode`
+(`"development"`, `"production"`, or `"auto"`, defaulting to the bundler's
+mode), `dev` (boolean shorthand for `mode`), `minifyCss` (minifies `?inline`
+CSS in production mode by default), `dts`, and `sourcemap` (defaults to `true`).
 The plugin covers the compile step and `?inline` CSS loading; DSD prerendering
 and the manifest stay in `@naos-ui/vite`.
 
