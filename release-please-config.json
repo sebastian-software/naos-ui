@@ -122,6 +122,11 @@
           "type": "json",
           "path": "packages/compiler-win32-arm64-msvc/package.json",
           "jsonpath": "$.version"
+        },
+        {
+          "type": "toml",
+          "path": "Cargo.toml",
+          "jsonpath": "$.workspace.package.version"
         }
       ]
     }
