@@ -28,9 +28,9 @@ pub use model::{
     ComponentOptions, ComputedDefinition, DeclarativeShadowDomRenderResult, DiagnosticLocation,
     DiagnosticSeverity, DiagnosticSpan, EffectDefinition, EventDefinition, EventDispatchOptions,
     InspectDefinition, KeyedSelectorDefinition, PackageContext, PropAccess, PropDefinition,
-    PropKind, SourceMap, StateDefinition, StateKind, StyleImport, TemplateAttribute, TemplateChild,
-    TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind,
-    TemplateListMotion, TransformRequest, TransformResult,
+    PropKind, PropReflection, SourceMap, StateDefinition, StateKind, StyleImport,
+    TemplateAttribute, TemplateChild, TemplateElement, TemplateEventHandler, TemplateList,
+    TemplateListKey, TemplateListKind, TemplateListMotion, TransformRequest, TransformResult,
 };
 pub use parse::analyze_component_module;
 
@@ -126,9 +126,9 @@ pub fn core_version() -> &'static str {
 mod tests {
     use super::{
         AttributeValue, CompilerResult, ComponentModule, DeclarativeShadowDomRenderResult,
-        DiagnosticSeverity, DiagnosticSpan, DomBackend, PackageContext, PropKind, StateKind,
-        TemplateAttribute, TemplateChild, TemplateListKey, TemplateListKind, TemplateListMotion,
-        TransformResult, core_version, location_for_span,
+        DiagnosticSeverity, DiagnosticSpan, DomBackend, PackageContext, PropKind, PropReflection,
+        StateKind, TemplateAttribute, TemplateChild, TemplateListKey, TemplateListKind,
+        TemplateListMotion, TransformResult, core_version, location_for_span,
     };
     use super::{
         analyze_component_module as analyze_component_module_with_package,
@@ -140,10 +140,10 @@ mod tests {
     use crate::dom_members;
     use crate::error::{
         DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED, DIAGNOSTIC_CODE_DSD_INPUT,
-        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
-        DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH, DIAGNOSTIC_CODE_REMOVED_AUTHORING_API,
-        DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_TEMPLATE_PARSE,
-        DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+        DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+        DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
+        DIAGNOSTIC_CODE_REMOVED_AUTHORING_API, DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
+        DIAGNOSTIC_CODE_TEMPLATE_PARSE, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
@@ -613,6 +613,10 @@ mod tests {
             (
                 DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
                 "NAOS_UNSUPPORTED_COMPONENT_OPTIONS",
+            ),
+            (
+                DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+                "NAOS_INVALID_REFLECT_PROP",
             ),
             (
                 DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
@@ -2297,7 +2301,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "checked: { source: \"checked\", attribute: \"checked\", bit: 1, coerce: (value) => Boolean(value), reflect: true },",
+            "checked: { source: \"checked\", attribute: \"checked\", bit: 1, coerce: (value) => Boolean(value) },",
         );
         assert_contains(
             &result.code,
@@ -6279,5 +6283,159 @@ export function BadMaxSize() {
         let error =
             super::CompileMode::parse(Some("staging")).expect_err("unknown mode should fail");
         assert!(error.to_string().contains("Unknown mode `staging`"));
+    }
+
+    #[test]
+    fn explicit_reflect_option_controls_prop_reflection_and_keeps_observed_attributes() {
+        // Default: no props reflect, all primitive props remain observed.
+        let default_source = r#"
+            export type CardProps = {
+              active?: boolean
+              count?: number
+              label?: string
+              items?: readonly string[]
+            }
+            export function Card({ active = false, count = 0, label = "", items = [] }: CardProps = {}) {
+              return <div data-label={label}>{count}:{String(active)}:{items.length}</div>
+            }
+        "#;
+        let default_module = analyze_component_module(default_source, "card.wc.tsx")
+            .expect("default analysis should succeed");
+        assert_eq!(default_module.options.reflect, PropReflection::None);
+        assert!(default_module.props.iter().all(|prop| !prop.reflect));
+        let default_result = transform_component_module(default_source, "card.wc.tsx")
+            .expect("default transform should succeed");
+        assert_not_contains(&default_result.code, "reflect: true");
+        assert_contains(
+            &default_result.code,
+            "return [\"active\", \"count\", \"label\"];",
+        );
+
+        // Explicit list (with `as const` and renamed local binding): reflects only listed props.
+        let list_source = r#"
+            import type { ComponentOptions } from "@naos-ui/core"
+            export const options = { reflect: ["active", "label"] as const } satisfies ComponentOptions
+            export function Card({ active = false, count = 0, label: heading = "" }) {
+              return <div>{heading}:{count}:{String(active)}</div>
+            }
+        "#;
+        let list_module = analyze_component_module(list_source, "card.wc.tsx")
+            .expect("list analysis should succeed");
+        assert_eq!(
+            list_module.options.reflect,
+            PropReflection::Props(vec!["active".to_owned(), "label".to_owned()])
+        );
+        let reflected: Vec<(&str, bool)> = list_module
+            .props
+            .iter()
+            .map(|prop| (prop.prop_name.as_str(), prop.reflect))
+            .collect();
+        assert_eq!(
+            reflected,
+            vec![("active", true), ("count", false), ("label", true)]
+        );
+        let list_result = transform_component_module(list_source, "card.wc.tsx")
+            .expect("list transform should succeed");
+        assert_contains(
+            &list_result.code,
+            "active: { source: \"active\", attribute: \"active\", bit: 1, coerce: (value) => Boolean(value), reflect: true },",
+        );
+        assert_contains(
+            &list_result.code,
+            "count: { source: \"count\", attribute: \"count\", bit: 2, coerce: (value) => Number.isFinite(Number(value)) ? Number(value) : 0 },",
+        );
+        assert_contains(
+            &list_result.code,
+            "label: { source: \"heading\", attribute: \"label\", bit: 4, coerce: (value) => value == null ? \"\" : String(value), reflect: true },",
+        );
+
+        // `reflect: true`: reflects all primitive props, never rich props.
+        let all_source = r#"
+            import type { ComponentOptions } from "@naos-ui/core"
+            export const options = { reflect: true } satisfies ComponentOptions
+            export function Card({ active = false, count = 0, items = [] }: { active?: boolean; count?: number; items?: string[] } = {}) {
+              return <div>{count}:{String(active)}:{items.length}</div>
+            }
+        "#;
+        let all_module = analyze_component_module(all_source, "card.wc.tsx")
+            .expect("all analysis should succeed");
+        assert_eq!(all_module.options.reflect, PropReflection::All);
+        let all_reflected: Vec<(&str, bool)> = all_module
+            .props
+            .iter()
+            .map(|prop| (prop.prop_name.as_str(), prop.reflect))
+            .collect();
+        assert_eq!(
+            all_reflected,
+            vec![("active", true), ("count", true), ("items", false)]
+        );
+        let all_result = transform_component_module(all_source, "card.wc.tsx")
+            .expect("all transform should succeed");
+        assert_contains(
+            &all_result.code,
+            "active: { source: \"active\", attribute: \"active\", bit: 1, coerce: (value) => Boolean(value), reflect: true },",
+        );
+        assert_contains(
+            &all_result.code,
+            "items: { source: \"items\", attribute: \"items\", bit: 4, coerce: (value) => value },",
+        );
+
+        // `reflect: false`: reflects nothing.
+        let none_source = r#"
+            import type { ComponentOptions } from "@naos-ui/core"
+            export const options = { reflect: false } satisfies ComponentOptions
+            export function Card({ active = false }) { return <div>{String(active)}</div> }
+        "#;
+        let none_result = transform_component_module(none_source, "card.wc.tsx")
+            .expect("none transform should succeed");
+        assert_not_contains(&none_result.code, "reflect: true");
+    }
+
+    #[test]
+    fn reflect_option_diagnostics_reject_non_static_unknown_and_rich_props_with_spans() {
+        let cases = [
+            (
+                "const flag = true\nexport const options = { reflect: flag }\nexport function Card({ active = false }) { return <div>{String(active)}</div> }",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "flag",
+            ),
+            (
+                "export const options = { reflect: \"active\" }\nexport function Card({ active = false }) { return <div>{String(active)}</div> }",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "\"active\"",
+            ),
+            (
+                "const key = \"active\"\nexport const options = { reflect: [key] }\nexport function Card({ active = false }) { return <div>{String(active)}</div> }",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "key",
+            ),
+            (
+                "const keys = [\"active\"]\nexport const options = { reflect: [...keys] }\nexport function Card({ active = false }) { return <div>{String(active)}</div> }",
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                "...keys",
+            ),
+            (
+                "export const options = { reflect: [\"missing\"] }\nexport function Card({ active = false }) { return <div>{String(active)}</div> }",
+                DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+                "\"missing\"",
+            ),
+            (
+                "export const options = { reflect: [\"items\"] }\nexport function Card({ items = [] }: { items?: string[] } = {}) { return <div>{items.length}</div> }",
+                DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+                "\"items\"",
+            ),
+        ];
+
+        for (source, expected_code, expected_slice) in cases {
+            let error = transform_component_module(source, "bad-reflect.wc.tsx")
+                .expect_err("invalid reflect option should fail");
+            let diagnostics = error.diagnostics_with_source("bad-reflect.wc.tsx", Some(source));
+            assert_eq!(diagnostics.len(), 1);
+            let diagnostic = &diagnostics[0];
+            assert_eq!(diagnostic.code, expected_code);
+            let span = diagnostic.span.expect("diagnostic should have a span");
+            assert_eq!(&source[span.start..span.end], expected_slice);
+            assert!(diagnostic.loc.is_some());
+        }
     }
 }

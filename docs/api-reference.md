@@ -56,7 +56,7 @@ come from the TSDoc on each export.
 | `Index`                         | Preview      | Position-keyed list control-flow primitive with item accessors.                                                                               |
 | `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`.               |
 | `VirtualRange`                  | Experimental | `{ start, end, count }` window passed to `onRangeChange`.                                                                                     |
-| `ComponentOptions`              | Preview      | Component styles, explicit registration and shadow focus delegation.                                                                          |
+| `ComponentOptions`              | Preview      | Component styles, explicit registration, shadow focus delegation, and opt-in prop-to-attribute reflection (`reflect`).                        |
 | `ElementRef`                    | Preview      | JSX `ref` variable or callback type for direct element access.                                                                                |
 
 Authoring primitives are compile-time APIs. They throw if a `.wc.tsx` module is

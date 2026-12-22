@@ -269,6 +269,18 @@ pub struct StyleImport {
     pub source: String,
 }
 
+/// Which primitive props reflect JS updates back to DOM host attributes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropReflection {
+    /// Do not reflect any props automatically (default).
+    #[default]
+    None,
+    /// Reflect all primitive props (`reflect: true`).
+    All,
+    /// Reflect only the named primitive props (`reflect: ["active", "label"]`).
+    Props(Vec<String>),
+}
+
 /// Component-level compile options.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentOptions {
@@ -279,6 +291,9 @@ pub struct ComponentOptions {
     pub delegates_focus: bool,
     /// Whether the generated module should call `customElements.define()`.
     pub define: bool,
+    /// Primitive props whose JS updates reflect back to DOM host attributes.
+    #[serde(default)]
+    pub reflect: PropReflection,
     /// Style source expressions injected into the shadow root.
     pub styles: Vec<String>,
 }
@@ -289,6 +304,7 @@ impl Default for ComponentOptions {
             shadow: true,
             delegates_focus: false,
             define: true,
+            reflect: PropReflection::None,
             styles: Vec::new(),
         }
     }
@@ -325,6 +341,9 @@ pub struct PropDefinition {
     pub attribute_name: String,
     /// Attribute conversion kind.
     pub kind: PropKind,
+    /// Whether JS updates to this prop reflect back to the host DOM attribute.
+    #[serde(default)]
+    pub reflect: bool,
     /// Source text for the default value.
     pub default_value: String,
     /// Whether the authored template reads this prop as a value or accessor.

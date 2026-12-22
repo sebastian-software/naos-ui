@@ -8,6 +8,7 @@ export type NaosComboboxItemProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "label", "value"],
   styles: [css],
 } satisfies ComponentOptions
 

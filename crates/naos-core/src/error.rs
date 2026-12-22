@@ -15,8 +15,7 @@ pub(crate) const DIAGNOSTIC_HINT_SINGLE_ROOT: &str =
     "Wrap the returned markup in a single root element, for example `return (<div>...</div>)`.";
 pub(crate) const DIAGNOSTIC_HINT_NESTING_DEPTH: &str =
     "Split deeply nested markup or expressions into smaller components or helper values.";
-pub(crate) const DIAGNOSTIC_HINT_COMPONENT_OPTIONS: &str =
-    "Use `export const options = { styles: [...] } satisfies ComponentOptions`.";
+pub(crate) const DIAGNOSTIC_HINT_COMPONENT_OPTIONS: &str = "Use `export const options = { styles: [...] } satisfies ComponentOptions` with static `styles`, `define`, `delegatesFocus`, and `reflect` values.";
 pub(crate) const DIAGNOSTIC_HINT_DSD_INPUTS: &str =
     "Pass JSON objects for DSD props and inline styles.";
 pub(crate) const DIAGNOSTIC_HINT_FUNCTION_COMPONENT: &str =
@@ -38,7 +37,8 @@ pub(crate) const DIAGNOSTIC_HINT_PROP_NAME_CONFLICT: &str = "Rename the prop (fo
 pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps state(), computed(), event(), formControl(), effect(), inspect(), onConnected()/onDisconnected(), and one JSX return. Inline handlers in JSX attributes, for example `onClick={() => count.set(count() + 1)}`, and derive values with computed(). Helpers and constants that need no per-instance state can live at module scope, outside the component function.";
 pub(crate) const DIAGNOSTIC_HINT_MODULE_CODE: &str = "Module code outside the component runs once per module, like any ES module code. Keep markup in the component's returned template and refer to the component by its tag.";
 pub(crate) const DIAGNOSTIC_HINT_COMPONENT_NAME: &str = "Name the component with ASCII letters and digits, for example `FooBar`; the tag name is derived from it.";
-pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number reflect to attributes while other types stay property-only.";
+pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number props observe HTML attributes while other types stay property-only.";
+pub(crate) const DIAGNOSTIC_HINT_REFLECT_PROP: &str = "List only declared string, boolean, or number prop names in `options.reflect`, or pass a boolean literal.";
 
 pub(crate) const DIAGNOSTIC_CODE_DSD_INPUT: &str = "NAOS_DSD_INPUT";
 pub(crate) const DIAGNOSTIC_CODE_INVALID_DOM_BACKEND: &str = "NAOS_INVALID_DOM_BACKEND";
@@ -72,6 +72,7 @@ pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT: &str =
 pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX: &str = "NAOS_UNSUPPORTED_SYNTAX";
 pub(crate) const DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH: &str = "NAOS_PROP_TYPE_MISMATCH";
 pub(crate) const DIAGNOSTIC_CODE_PROP_NAME_CONFLICT: &str = "NAOS_PROP_NAME_CONFLICT";
+pub(crate) const DIAGNOSTIC_CODE_INVALID_REFLECT_PROP: &str = "NAOS_INVALID_REFLECT_PROP";
 pub(crate) const DIAGNOSTIC_CODE_NESTING_TOO_DEEP: &str = "NAOS_NESTING_TOO_DEEP";
 
 /// Base URL of the diagnostic catalog. Every catalog row carries an anchor

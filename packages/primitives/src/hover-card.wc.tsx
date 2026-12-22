@@ -34,6 +34,7 @@ export type NaosHoverCardProps = {
 }
 
 export const options = {
+  reflect: ["disabled"],
   styles: [css],
 } satisfies ComponentOptions
 

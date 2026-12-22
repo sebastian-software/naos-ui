@@ -4,13 +4,15 @@ use crate::ast::{
 use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED,
-    DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
-    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
-    DIAGNOSTIC_HINT_PROP_TYPES, unsupported_with_code, unsupported_with_code_and_span,
+    DIAGNOSTIC_CODE_INVALID_REFLECT_PROP, DIAGNOSTIC_CODE_PROP_NAME_CONFLICT,
+    DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH, DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+    DIAGNOSTIC_HINT_PROP_NAME_CONFLICT, DIAGNOSTIC_HINT_PROP_TYPES, DIAGNOSTIC_HINT_REFLECT_PROP,
+    unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
     ComponentImport, ComponentModule, ComponentOptions, DiagnosticSpan, ModuleStatement,
-    PackageContext, PropAccess, PropDefinition, PropKind, RuntimeImport, StyleImport,
+    PackageContext, PropAccess, PropDefinition, PropKind, PropReflection, RuntimeImport,
+    StyleImport,
 };
 use crate::naming::{custom_element_tag_for_component, kebab_case_identifier};
 use crate::props::{AstFunctionProp, PropAnnotation};
@@ -50,6 +52,7 @@ pub(crate) fn analyze_component_module_with_metadata(
     let module_statements = ast_facts.module_statements.clone();
     let style_imports = ast_facts.style_imports.clone();
     let component_options = ast_facts.component_options.clone();
+    let reflect_entry_spans = ast_facts.reflect_entry_spans.clone();
     let clx_local = ast_facts.clx_local.clone();
     if let Some(function_component) = capture_function_component(&ast_facts)? {
         let module = analyze_function_component(
@@ -59,6 +62,7 @@ pub(crate) fn analyze_component_module_with_metadata(
             module_statements,
             style_imports,
             component_options,
+            &reflect_entry_spans,
             clx_local,
             package,
         )?;
@@ -88,17 +92,19 @@ fn analyze_function_component(
     module_statements: Vec<ModuleStatement>,
     style_imports: Vec<StyleImport>,
     component_options: ComponentOptions,
+    reflect_entry_spans: &[(String, DiagnosticSpan)],
     clx_local: Option<String>,
     package: &PackageContext,
 ) -> CompilerResult<ComponentModule> {
     let tag_name = custom_element_tag_for_component(&function_component.name, package)
         .map_err(|error| error.with_default_span(function_component.name_span))?;
     let class_name = format!("{}Element", function_component.name);
-    let props = function_component
+    let mut props = function_component
         .props
         .iter()
         .map(prop_definition)
         .collect::<CompilerResult<Vec<_>>>()?;
+    validate_and_apply_reflection(&mut props, &component_options.reflect, reflect_entry_spans)?;
     if let Some(form) = function_component.semantics.form_controls.first()
         && let Some(prop) = function_component.props.iter().find(|prop| {
             matches!(
@@ -216,12 +222,52 @@ fn prop_definition(prop: &AstFunctionProp) -> CompilerResult<PropDefinition> {
         prop_name: prop.prop_name.clone(),
         attribute_name: kebab_case_identifier(&prop.prop_name),
         kind,
+        reflect: false,
         default_value: prop
             .default_value
             .clone()
             .unwrap_or_else(|| default_for_kind(kind)),
         access: PropAccess::Value,
     })
+}
+
+fn validate_and_apply_reflection(
+    props: &mut [PropDefinition],
+    reflection: &PropReflection,
+    reflect_entry_spans: &[(String, DiagnosticSpan)],
+) -> CompilerResult<()> {
+    for (name, span) in reflect_entry_spans {
+        let Some(prop) = props.iter().find(|prop| prop.prop_name == *name) else {
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+                format!("Component option `reflect` references unknown prop `{name}`."),
+                DIAGNOSTIC_HINT_REFLECT_PROP,
+                *span,
+            ));
+        };
+        if prop.kind == PropKind::Rich {
+            return Err(unsupported_with_code_and_span(
+                DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
+                format!(
+                    "Component option `reflect` cannot include rich prop `{name}`; only string, boolean, and number props can reflect to HTML attributes."
+                ),
+                DIAGNOSTIC_HINT_REFLECT_PROP,
+                *span,
+            ));
+        }
+    }
+
+    for prop in props {
+        prop.reflect = match reflection {
+            PropReflection::None => false,
+            PropReflection::All => prop.kind != PropKind::Rich,
+            PropReflection::Props(names) => {
+                prop.kind != PropKind::Rich && names.iter().any(|name| name == &prop.prop_name)
+            }
+        };
+    }
+
+    Ok(())
 }
 
 /// The generated element class exposes each prop as a property, so a prop

@@ -19,6 +19,7 @@ export type NaosMenuProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "label"],
   styles: [css],
 } satisfies ComponentOptions
 

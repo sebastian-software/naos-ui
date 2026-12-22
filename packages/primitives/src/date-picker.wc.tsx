@@ -47,7 +47,10 @@ export type NaosDatePickerProps = {
   required?: boolean
   value?: string
 }
-export const options = { styles: [css] } satisfies ComponentOptions
+export const options = {
+  reflect: ["disabled", "name"],
+  styles: [css],
+} satisfies ComponentOptions
 export function NaosDatePicker({
   disabled = false,
   i18n,

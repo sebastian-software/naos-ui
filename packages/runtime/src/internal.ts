@@ -536,19 +536,34 @@ export function defineProps(
 }
 
 /**
- * Applies a public prop write, reflects it where applicable, then flushes.
- * Writing the current value (`Object.is`) of a reflected primitive prop still
- * reflects but does not flush. Rich props flush on every write, so assigning a
- * mutated object or array again still updates the element.
+ * Whether a prop is a primitive (attribute-observing) prop rather than a rich
+ * property-only prop. Reflected props and props with an entry in `spec.attrs`
+ * are primitive: `null`/`undefined` restores their declared default and equal
+ * writes (`Object.is`) skip flushing.
+ */
+function isPrimitiveProp(kernel: Kernel, definition: PropSpec): boolean {
+  return Boolean(
+    definition.reflect ||
+    (definition.attribute !== undefined && kernel.spec.attrs?.[definition.attribute] !== undefined),
+  )
+}
+
+/**
+ * Applies a public prop write, reflects it where opted in, then flushes.
+ * Writing the current value (`Object.is`) of a primitive prop does not flush
+ * (though an opted-in reflected prop still syncs its attribute). Rich props
+ * flush on every write, so assigning a mutated object or array again still
+ * updates the element.
  *
- * Writing `null` or `undefined` to a reflected prop restores its declared
- * default and removes its attribute, like a prop left out of the markup and
- * like a removed attribute (#345).
+ * Writing `null` or `undefined` to a primitive prop restores its declared
+ * default (and removes its attribute when reflected), like a prop left out of
+ * the markup and like a removed attribute (#345).
  */
 export function setProp(kernel: Kernel, name: string, definition: PropSpec, value: unknown): void {
+  const primitive = isPrimitiveProp(kernel, definition)
   const nextValue =
-    value == null && definition.reflect ? kernel.spec.defaults?.[name] : definition.coerce(value)
-  const changed = !definition.reflect || !Object.is(kernel.props[name], nextValue)
+    value == null && primitive ? kernel.spec.defaults?.[name] : definition.coerce(value)
+  const changed = !primitive || !Object.is(kernel.props[name], nextValue)
   if (changed) {
     kernel.props[name] = nextValue
     markDirty(kernel, definition.bit || name, definition.cMask)
@@ -595,12 +610,11 @@ function adoptUpgradeProps(kernel: Kernel): void {
     const value = descriptor.value
     delete element[name]
     const source = definition.source ?? name
-    // `null` and `undefined` restore the default, like `setProp()`. The
-    // attribute then reflects the default after `onConnected()`, as usual.
+    // `null` and `undefined` restore the default, like `setProp()`. When
+    // reflected, the attribute then reflects the default after `onConnected()`.
+    const primitive = isPrimitiveProp(kernel, definition)
     kernel.props[source] =
-      value == null && definition.reflect
-        ? kernel.spec.defaults?.[source]
-        : definition.coerce(value)
+      value == null && primitive ? kernel.spec.defaults?.[source] : definition.coerce(value)
     if (definition.reflect && definition.attribute) {
       ;(ensureCold(kernel).adoptedReflections ??= []).push(name)
     }

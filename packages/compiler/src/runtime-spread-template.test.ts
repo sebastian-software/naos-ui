@@ -66,11 +66,15 @@ export function SpreadLink() {
 // A compiled Naos element as a spread target: a rich prop, a camel-case
 // reflected prop, and a prop named like an inherited DOM property.
 const cardSource = `
+import type { ComponentOptions } from "@naos-ui/core"
+
 export type SpreadCardProps = {
   items?: readonly string[]
   displayName?: string
   tags?: readonly string[]
 }
+
+export const options = { reflect: ["displayName"] } satisfies ComponentOptions
 
 export function SpreadCard({ items = [], displayName = "Guest", tags = [] }: SpreadCardProps = {}) {
   return <span>{displayName}:{items.length}:{tags.length}</span>

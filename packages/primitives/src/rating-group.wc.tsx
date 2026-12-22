@@ -25,7 +25,10 @@ export type NaosRatingGroupProps = {
   required?: boolean
   value?: number
 }
-export const options = { styles: [css] } satisfies ComponentOptions
+export const options = {
+  reflect: ["disabled", "name"],
+  styles: [css],
+} satisfies ComponentOptions
 
 export function NaosRatingGroup({
   allowHalf = false,

@@ -21,6 +21,7 @@ export type NaosCheckboxProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "name"],
   styles: [css],
 } satisfies ComponentOptions
 

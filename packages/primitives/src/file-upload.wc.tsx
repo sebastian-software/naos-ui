@@ -44,6 +44,7 @@ export type NaosFileUploadProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "name"],
   styles: [css],
 } satisfies ComponentOptions
 

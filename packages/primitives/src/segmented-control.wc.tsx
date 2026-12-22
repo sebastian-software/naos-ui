@@ -27,6 +27,7 @@ export type NaosSegmentedControlProps = {
 }
 
 export const options = {
+  reflect: ["disabled", "name"],
   styles: [css],
 } satisfies ComponentOptions
 

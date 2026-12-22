@@ -16,6 +16,13 @@ export type ComponentOptions = {
   define?: boolean
   /** Delegate focus into the shadow root, for client-created and declarative roots. */
   delegatesFocus?: boolean
+  /**
+   * Primitive props whose JS updates reflect back to DOM attributes on the
+   * host element. Defaults to `false` (no automatic reflection). Pass a
+   * list of prop names to reflect those attributes, or `true` to reflect all
+   * primitive props.
+   */
+  reflect?: boolean | readonly string[]
   /** CSS text, usually `?inline` imports, adopted as one shared constructable style sheet. */
   styles?: readonly string[]
 }
