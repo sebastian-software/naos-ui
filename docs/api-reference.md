@@ -4,9 +4,10 @@ This page summarizes the public package surface on `main`. Rust crates are
 internal and are not published to crates.io.
 
 The Stability column uses the tiers from the [package reference](../sites/docs/app/routes/reference/packages.mdx#stability-tiers):
-**Preview** exports have a settled shape, **Experimental** exports may change
-in any release, and **Internal** exports are reachable from an entry point
-for tests or tooling but carry no compatibility promise. Every value export
+1.x follows semver for all packages (including **Preview**); only
+**Experimental** packages may break in minors and are explicitly flagged in
+[`CHANGELOG.md`](../CHANGELOG.md), and **Internal** exports are reachable from
+an entry point for tests or tooling with no compatibility promise. Every value export
 of a package entry is listed here; `scripts/docs-accuracy.test.mjs` fails when
 one is missing. Hover help and the generated [core API pages](https://naos-ui.dev/core-api/)
 come from the TSDoc on each export.
@@ -136,6 +137,7 @@ FLIP transform until a composition strategy is finalized.
 ```ts
 import { autoLayout } from "@naos-ui/motion"
 
+const list = document.querySelector<HTMLElement>("ul")!
 const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
 // later: dispose()
 ```
@@ -250,7 +252,7 @@ See [Testing](testing.md).
 | `normalizePackageName(name)`                            | Preview   | Turn a package name into a tag prefix (`@acme/MyWidgets` → `acme-my-widgets`).                         |
 | `setNativeBindingsForTesting(bindings)`                 | Internal  | Replace the native bindings with a stub in tests; `null` restores them.                                |
 
-```ts
+```ts snippet
 type TransformComponentRequest = {
   source: string
   filename: string
@@ -364,13 +366,16 @@ active-link attributes, restores scroll and focus after route commits, emits
 route/action events, and mounts not-found or error routes.
 
 ```ts
-const routes = defineRoutes([
+import { defineRoutes } from "@naos-ui/router"
+
+export const routes = defineRoutes([
   { path: "/", tag: "app-home" },
   {
     path: "/products/:id",
     tag: "app-product",
     loader: ({ params }) => fetch(`/api/products/${params.id}`).then((response) => response.json()),
-    action: ({ formData }) => saveProduct(formData),
+    action: ({ formData, params }) =>
+      fetch(`/api/products/${params.id}`, { body: formData, method: "POST" }),
     focusTarget: "h1,[autofocus]",
   },
 ])

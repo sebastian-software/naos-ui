@@ -53,10 +53,21 @@ The generated module defines a Custom Element, synchronizes props and
 attributes, updates text and dynamic attributes, dispatches native
 `CustomEvent`s, and can render into Shadow DOM with styles and slots.
 
-## Status
+## Status And Versioning
 
-This repository is a prerelease compiler toolchain, not a production release.
-The current implementation proves the vertical slice:
+Naos 1.x ships a coordinated package set under semantic versioning:
+
+- **1.x follows semver for all packages (including Preview).** Breaking changes
+  to Preview packages wait for a major release.
+- **Only Experimental packages may break in minors**, and any breaking change
+  in an Experimental package is explicitly flagged in [CHANGELOG.md](CHANGELOG.md).
+- Internal subpaths (such as `@naos-ui/runtime/internal`) are compiler-facing
+  contracts and carry no semver promise.
+
+See [Packages](sites/docs/app/routes/reference/packages.mdx#stability-tiers) for
+each package's stability tier.
+
+The current 1.x implementation provides:
 
 - typed TypeScript authoring API and JSX surface
 - PascalCase function component authoring with kebab-case Custom Element output
@@ -369,7 +380,8 @@ output decisions.
 
 Component styles use Vite `?inline` CSS text imports:
 
-```tsx
+```ts
+import { type ComponentOptions } from "@naos-ui/core"
 import css from "./button.css?inline"
 
 export const options = {
@@ -377,7 +389,7 @@ export const options = {
 } satisfies ComponentOptions
 ```
 
-Naos treats CSS as flat text for v0.1. Each component module turns its
+Naos treats CSS as flat text. Each component module turns its
 `styles` into one shared constructable stylesheet that every instance adopts;
 prerendered DSD inlines the CSS as `<style>`. Vite owns CSS loading; CSS
 custom properties are the supported theming boundary.
@@ -459,7 +471,7 @@ Workspace layout:
 - `templates/starter`: the starter project that the [agent setup guide](docs/agents.md) shows file by file
 - `examples/counter`: browser smoke-test example and static DSD output
 - `examples/tasks`: task board example app
-- `sites/docs`: Ardo documentation site for v0.1 docs and API content
+- `sites/docs`: Ardo documentation site for Naos guides and API reference
 - `sites/playground`, `sites/showcase`: in-browser playground and showcase apps
 - `benchmarks`: browser runtime benchmarks
 

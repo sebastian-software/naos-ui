@@ -8,8 +8,8 @@ manifest marks components that also prerender to Declarative Shadow DOM; the
 plugin itself does not write HTML. To ship DSD HTML, call
 `renderDeclarativeShadowDom()` from `@naos-ui/compiler` in a build script.
 
-**Stability: preview.** Pre-1.0; plugin options may change between minor
-versions.
+**Stability: preview.** Follows semver throughout 1.x; breaking changes to
+plugin options wait for a major release.
 
 ```ts
 import { defineConfig } from "vite"

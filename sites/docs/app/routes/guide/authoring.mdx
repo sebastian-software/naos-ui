@@ -1,12 +1,12 @@
 ---
 title: Authoring Surface
-description: Public v0.1 TSX primitives and list syntax.
+description: Public TSX primitives and list syntax.
 order: 2
 ---
 
 # Authoring Surface
 
-v0.1 keeps the public authoring API intentionally small. The compiler accepts a
+Naos keeps the public authoring API intentionally small. The compiler accepts a
 narrow TSX subset and reports structured diagnostics for patterns outside that
 subset.
 
@@ -38,11 +38,17 @@ bare callback for ordinary handlers, and wrap it in `on(handler, options?)`
 when you need listener options or an abort signal.
 
 ```tsx
-const changed = event<boolean>("toggle-change")
+import { event, on } from "@naos-ui/core"
 
-return (
-  <button onClick={on(() => changed.emit(true), { passive: true })} />
-)
+export function ToggleButton() {
+  const changed = event<boolean>("toggle-change")
+
+  return (
+    <button onClick={on(() => changed.emit(true), { passive: true })}>
+      Toggle
+    </button>
+  )
+}
 ```
 
 `event(name)` creates the typed emitter; `changed.eventName` is the DOM event
@@ -59,13 +65,22 @@ removed and now fails with `NAOS_UNSUPPORTED_EVENT_HANDLER`.
 Dynamic lists use a narrow typed `.map()` form:
 
 ```tsx
-return (
-  <ul>
-    {items().map((item) => (
-      <li key={item.id}>{item.label}</li>
-    ))}
-  </ul>
-)
+import { state } from "@naos-ui/core"
+
+export function ItemList() {
+  const items = state([
+    { id: "a", label: "Alpha" },
+    { id: "b", label: "Beta" },
+  ])
+
+  return (
+    <ul>
+      {items().map((item) => (
+        <li key={item.id}>{item.label}</li>
+      ))}
+    </ul>
+  )
+}
 ```
 
 `key` is required. The compiler lowers accepted map expressions into keyed list

@@ -13,6 +13,12 @@ effects, events, host access, and a single JSX view for the generated Custom
 Element instance:
 
 ```tsx
+import { state } from "@naos-ui/core"
+
+export type CounterProps = {
+  label?: string
+}
+
 export function Counter({ label = "Label" }: CounterProps = {}) {
   const count = state(0)
 
@@ -51,7 +57,7 @@ The exported component function is not a React-style render function and is not
 called again during updates. The closest comparison points are setup-once and
 compiler-oriented systems such as Solid and Svelte, not runtime rerendering.
 Factory render callbacks such as `return () => <JSX>` are not part of Naos's
-v0.1 component shape. Generated state writes, prop changes, effects, and host
+1.x component shape. Generated state writes, prop changes, effects, and host
 updates drive the DOM patch code instead.
 
 The single JSX return can still describe multiple visual states. Loading,
@@ -205,7 +211,7 @@ Item-keyed list row bindings can use a local keyed selector helper when the
 helper is a one-argument arrow function that directly compares a state accessor
 to the argument:
 
-```ts
+```ts snippet
 const selected = state("a")
 const isSelected = (id: string) => selected() === id
 ```
@@ -309,9 +315,10 @@ dependency detection.
 `CSSStyleSheet` per component module, which every client-mounted instance
 adopts through `adoptedStyleSheets`. Declarative Shadow DOM output serializes
 the CSS as an inline `<style>` element, written as raw text so CSS syntax such
-as `>` stays intact. Public v0.1 component CSS uses Vite `?inline` imports.
+as `>` stays intact. Public component CSS uses Vite `?inline` imports.
 
 ```tsx
+import { type ComponentOptions } from "@naos-ui/core"
 import css from "./button.css?inline"
 
 export const options = {
@@ -327,7 +334,7 @@ The current MVP is designed for flat CSS text. Vite owns the import, asset, and
 invalidation behavior; Naos does not implement a CSS graph. CSS module
 contracts, Sass, recursive CSS imports, CSS asset bundling, and
 source-map-aware CSS diagnostics are later milestones. CSS custom
-properties are the v0.1 theming mechanism.
+properties are the theming mechanism.
 
 ## Declarative Shadow DOM Boundary
 

@@ -4,7 +4,7 @@ Bundler-agnostic Naos component transform built on
 [unplugin](https://github.com/unjs/unplugin). One factory produces plugins
 for Vite, Rollup, esbuild, webpack, and Rspack:
 
-```ts
+```ts snippet
 import { naosPlugin } from "@naos-ui/unplugin"
 
 // Rollup

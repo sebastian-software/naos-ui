@@ -6,8 +6,8 @@ options, and control-flow component types (`Show`, `Switch`, `For`, `Index`)
 consumed by `.wc.tsx` modules before they are compiled to native Custom
 Elements.
 
-**Stability: preview.** Pre-1.0; the authoring API follows the compiler
-milestones and may change between minor versions.
+**Stability: preview.** Follows semver throughout 1.x; breaking changes to the
+public authoring API wait for a major release.
 
 ```tsx
 import { state } from "@naos-ui/core"

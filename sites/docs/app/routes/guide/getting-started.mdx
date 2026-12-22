@@ -6,7 +6,7 @@ order: 1
 
 # Getting Started
 
-Naos v0.1 is a prerelease compiler toolchain for building native Custom
+Naos is a compiler toolchain for building native Custom
 Elements from a React-like TSX subset. You write typed component functions; the
 browser receives platform code.
 
@@ -160,6 +160,8 @@ artifact that lists every compiled component and marks the ones that also
 prerender to DSD, so a static site or demo build can discover them:
 
 ```ts
+import { naos } from "@naos-ui/vite"
+
 naos({
   manifestFile: "naos-manifest.json",
 })

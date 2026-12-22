@@ -5,7 +5,7 @@ TypeScript packages provide authoring types, JSX runtime types, runtime helpers,
 and Vite integration. Compiler semantics live in Rust and are exposed to Node
 through the native `@naos-ui/compiler` wrapper.
 
-This guide describes the v0.1 authoring model. The authoring functions are
+This guide describes the Naos 1.x authoring model. The authoring functions are
 compile-time APIs. They throw if a `.wc.tsx` source file is executed without the
 compiler transform.
 
@@ -103,6 +103,8 @@ export default defineConfig({
 The default filter transforms `.wc.tsx` files and excludes `node_modules`.
 
 ```ts
+import { naos } from "@naos-ui/vite"
+
 naos({
   include: /\.wc\.tsx$/,
   exclude: /node_modules/,
@@ -120,6 +122,8 @@ records the package identity, stable tag names, source paths, and whether a
 component also received Declarative Shadow DOM output.
 
 ```ts
+import { naos } from "@naos-ui/vite"
+
 naos({
   manifestFile: "naos-manifest.json",
   prerender: true,
@@ -140,7 +144,11 @@ component enters the prerender path, the Rust core serializes it as host HTML
 with `<template shadowrootmode="open">`.
 
 ```ts
+import { readFileSync } from "node:fs"
 import { renderDeclarativeShadowDom } from "@naos-ui/compiler"
+
+const css = readFileSync("counter.wc.css", "utf8")
+const source = readFileSync("counter.wc.tsx", "utf8")
 
 const rendered = renderDeclarativeShadowDom({
   filename: "counter.wc.tsx",
@@ -228,6 +236,7 @@ kebab-case, so `maxLength` observes `max-length`.
 Function components can export an `options` constant for component CSS, registration and focus behavior.
 
 ```ts
+import { type ComponentOptions } from "@naos-ui/core"
 import css from "./text-field.css?inline"
 
 export const options = {
@@ -239,12 +248,12 @@ export const options = {
 * `delegatesFocus: true` delegates focus into the shadow root. It applies to client-created roots and declarative shadow templates.
 * `styles`: string expressions compiled into one shared constructable
   `CSSStyleSheet` per component module. Every client-mounted instance adopts
-  it through `adoptedStyleSheets`. Public v0.1 CSS should come from Vite
+  it through `adoptedStyleSheets`. Component CSS should come from Vite
   `?inline` text imports, for example `import css from "./x.css?inline"`.
   Declarative Shadow DOM prerender serializes resolved inline CSS text as a
   `<style>` element in the declarative shadow template.
 
-CSS stays flat in v0.1: no Naos CSS graph, CSS Modules contract, Sass
+CSS stays flat: no Naos CSS graph, CSS Modules contract, Sass
 contract, or CSS helper. Use CSS custom properties for theming across component
 boundaries.
 
@@ -371,9 +380,9 @@ it.
 ## State
 
 State values are local to the generated element instance. `state()` is the
-public writable local state primitive for v0.1.
+public writable local state primitive.
 
-```ts
+```ts snippet
 const count = state(0)
 
 count()
@@ -388,7 +397,7 @@ dynamic attributes, control-flow containers, and effects.
 
 State can be initialized from props:
 
-```ts
+```ts snippet
 export function Checkbox({ checked = false }: CheckboxProps = {}) {
   const selected = state(checked)
 }
@@ -404,7 +413,7 @@ hydration. Later prop or attribute changes do not bind `selected` back to
 `formControl()` is an experimental authoring helper for custom controls that
 need to participate in a real `<form>`.
 
-```ts
+```ts snippet
 export function Toggle({ disabled = false, pressed = false, value = "on" }) {
   const active = state(pressed)
 
@@ -430,7 +439,7 @@ editor drafts and the format of its submission and restoration data.
 
 Use an expression or block-body arrow for `value`. Return a string, File, FormData, or null. A FormData value can supply repeated or independently named entries. Pass an optional `state` arrow to preserve separate browser restoration data, even when the submitted value is null. When `state` is omitted, the browser uses its default restoration behavior.
 
-```ts
+```ts snippet
 const form = formControl({
   value: () => {
     const data = new FormData()
@@ -467,7 +476,7 @@ Component code can read `form.internals` for standard labels, validity and ARIA 
 
 Computed values are read-only derived accessors.
 
-```ts
+```ts snippet
 const count = state(0)
 const doubled = computed(() => count() * 2)
 
@@ -497,7 +506,7 @@ helper in the effect body itself makes the effect rerun on every update pass;
 put such connection-scoped work in `onConnected()` instead. Cleanup functions
 run before the next effect pass and on disconnect.
 
-```ts
+```ts snippet
 effect(() => {
   const { element, signal } = host()
   element.dataset.ready = "true"
@@ -557,7 +566,7 @@ generated development check — production builds where the bundler defines
 `import.meta.env.DEV` as `false` skip the tracing entirely. Like the other
 authoring APIs it only works inside compiled components.
 
-```tsx
+```tsx snippet
 const count = state(0)
 const doubled = computed(() => count() * 2)
 
@@ -599,7 +608,7 @@ error hook; consumers can observe `naos-error` on the host or an ancestor.
 
 Events are typed at authoring time.
 
-```ts
+```ts snippet
 const change = event<number>("change")
 
 change.emit(count())
@@ -610,7 +619,7 @@ The generated emitter dispatches a `CustomEvent` with `bubbles: true`,
 second argument to change them; the compiler reads them at build time, so they
 must be boolean literals in an object literal:
 
-```ts
+```ts snippet
 const local = event("local-change", { bubbles: false, composed: false })
 ```
 
@@ -626,7 +635,7 @@ The JSX attribute owns the DOM event name: `onClick` compiles to `click`,
 `passive`, or `once`. The signal aborts when the same listener runs again or
 the host disconnects.
 
-```tsx
+```tsx snippet
 <button
   onClick={on(async (event, signal) => {
     event.preventDefault()
@@ -645,7 +654,7 @@ The MVP supports native element tags, text interpolation, static attributes,
 dynamic attributes, event handlers, PascalCase child components, explicit
 `<Show>` conditionals, keyed `.map()` lists, and slots.
 
-```tsx
+```tsx snippet
 return (
   <button part="button" disabled={disabled} onClick={() => count.update((n) => n + 1)}>
     <slot name="icon" />
@@ -664,7 +673,7 @@ the shadow root. On a static element, identifier refs are assigned once at
 mount or hydration. Inline arrow refs also run once. Use `onConnected()` and
 `onDisconnected()` for work tied to the host's connection.
 
-```tsx
+```tsx snippet
 let button: HTMLButtonElement | null = null
 
 onConnected(() => {
@@ -699,7 +708,7 @@ Inside `<For>`, a callback ref can register a row element and return a cleanup
 function. For example, an option can participate in keyboard navigation while
 it is visible and enabled:
 
-```tsx
+```tsx snippet
 <For each={options()}>
   {(option) => (
     <li key={option.value} hidden={!option.visible}
@@ -747,7 +756,7 @@ The same preset/configuration produces the same class name and CSS custom
 properties, so generated Shadow DOM styles can carry motion variables without
 runtime `style` string assembly or global CSS injection.
 
-```tsx
+```tsx snippet
 <Show when={count() > 0} fallback={<span>Empty</span>}>
   <span>{count()}</span>
 </Show>
@@ -809,7 +818,7 @@ and child component state. Development builds warn once per list.
 Item-keyed lists can use a narrow local selector helper when a state value marks
 one active key at a time:
 
-```tsx
+```tsx snippet
 const selected = state("a")
 const isSelected = (id: string) => selected() === id
 
@@ -867,7 +876,7 @@ objects. Object keys use camelCase for standard properties and literal
 property, and properties that disappear from the object between updates are
 cleaned up. Static string styles stay plain attributes.
 
-```tsx
+```tsx snippet
 <div
   style={{
     "--meter-level": String(level()),
@@ -895,7 +904,7 @@ than framework-specific class conventions:
 * `aria-*` for accessibility state. Dynamic `aria-*` values preserve `false`
   as the string `"false"` instead of removing the attribute.
 
-```tsx
+```tsx snippet
 <button
   part="root control"
   data-state={pressed() ? "on" : "off"}

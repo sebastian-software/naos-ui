@@ -5,8 +5,8 @@ applications: reducer-driven mutations with deterministic
 `pending`/`error`/`data` reporting, sequential execution, per-invocation
 `AbortSignal`s, and native-form enhancement.
 
-**Stability: preview.** Pre-1.0; the action contract may change between
-minor versions.
+**Stability: preview.** Follows semver throughout 1.x; breaking changes wait
+for a major release.
 
 ```ts
 import { bindAction, formAction } from "@naos-ui/actions"

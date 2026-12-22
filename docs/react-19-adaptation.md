@@ -65,7 +65,7 @@ library.
 
 The Naos adaptation should be an action object, not a React-style hook:
 
-```ts
+```ts ignore
 type ActionContext = {
   readonly form: HTMLFormElement
   readonly submitter: HTMLElement | null
@@ -93,7 +93,7 @@ function formAction<State>(
 
 Example authoring shape:
 
-```tsx
+```tsx ignore
 import { Show, formAction } from "@naos-ui/core"
 
 type ContactState = {
@@ -210,7 +210,7 @@ Recommended approach:
 
 Possible later API:
 
-```tsx
+```tsx ignore
 export function SubmitButton() {
   const status = formStatus()
 
@@ -233,7 +233,7 @@ than global component scheduling.
 
 Recommended shape:
 
-```ts
+```ts ignore
 const messages = signal<readonly Message[]>([])
 const send = formAction(sendMessage, { ok: true })
 const optimisticMessages = optimistic(messages, send, (current, formData) => [
@@ -265,7 +265,7 @@ implemented for basic lifecycle work, so this is a natural later refinement.
 
 The problem it solves:
 
-```tsx
+```tsx ignore
 effect(() => {
   const unsubscribe = subscribe(roomId, () => {
     console.log(theme())
@@ -280,7 +280,7 @@ should see the latest theme while the subscription remains keyed to `roomId`.
 
 Possible Naos adaptation:
 
-```ts
+```ts ignore
 const onConnected = effectEvent(() => {
   notify(theme())
 })
@@ -304,7 +304,7 @@ draft input should survive navigation.
 
 Possible adaptation:
 
-```tsx
+```tsx ignore
 <Activity mode={step() === "billing" ? "visible" : "hidden"}>
   <BillingForm />
 </Activity>
@@ -346,7 +346,7 @@ What not to adapt:
 
 For Naos, the progressive path should stay plain HTML:
 
-```tsx
+```tsx ignore
 <form action="/contact" method="post">
   <input name="email" type="email" required />
   <button type="submit">Save</button>

@@ -10,18 +10,18 @@ To reproduce the historical comparison, set `NAOS_BUILD_ROOT` to a built checkou
 
 Chromium 148 and WebKit 26.4 produced the same results. Gzip sizes are bytes for one complete browser entry, minified with Vite 8.0.16 targeting ES2022, compressed at level 9. Each entry bundles its dependencies independently. A page using several components can share code.
 
-| Entry and local demo | What the browser did | Gzip bytes |
+| Entry and local demo (built to `dist/`) | What the browser did | Gzip bytes |
 | --- | --- | ---: |
-| [Current Naos popover](dist/baseline.html) | Passed all five popover cases. Uses the repository's component, CSS, Zag service and presence logic. | 31,251 |
-| [Naos popover with SDK dismissal](dist/hybrid.html) | Outside press and close button worked. Escape left the settled layer open, including a nested layer and after reconnect. | 32,735 |
-| [SDK popover inside Naos TSX](dist/popover.html) | Passed all five cases with an SDK-owned interaction and a Naos event. | 52,113 |
-| [Keyboard search in Naos TSX](dist/jump.html) | Typing moved focus across slotted buttons. Accent folding, repeated letters, skipping a disabled button, an inserted button and reconnect worked. | 4,074 |
-| [SDK splitter in Naos Shadow DOM](dist/split.html) | Keyboard resizing, collapse, restore and layout events worked. Mouse drag left the panel width unchanged. | 25,645 |
-| [Shadow DOM pointer probe](dist/splitProbe.html) | The same splitter also resized by mouse after a one-line change to the SDK pointer hit test. | 25,650 |
-| [SDK splitter with project-defined tags](dist/namedSplit.html) | Keyboard, events and drag worked with `lab-panels`, `lab-pane` and `lab-divider` in light DOM. | 22,205 |
-| [Stock SDK splitter](dist/bareSplit.html) | The same checks passed with the SDK's own tags in light DOM. | 22,270 |
-| [Current Naos/Zag select](dist/zagSelect.html) | Keyboard and mouse selection submitted the intended value and form reset restored the initial value. | 33,255 |
-| [SDK select inside Naos TSX](dist/sdkSelect.html) | Passed the same keyboard, mouse, submission and reset checks. | 67,870 |
+| Current Naos popover (`dist/baseline.html`) | Passed all five popover cases. Uses the repository's component, CSS, Zag service and presence logic. | 31,251 |
+| Naos popover with SDK dismissal (`dist/hybrid.html`) | Outside press and close button worked. Escape left the settled layer open, including a nested layer and after reconnect. | 32,735 |
+| SDK popover inside Naos TSX (`dist/popover.html`) | Passed all five cases with an SDK-owned interaction and a Naos event. | 52,113 |
+| Keyboard search in Naos TSX (`dist/jump.html`) | Typing moved focus across slotted buttons. Accent folding, repeated letters, skipping a disabled button, an inserted button and reconnect worked. | 4,074 |
+| SDK splitter in Naos Shadow DOM (`dist/split.html`) | Keyboard resizing, collapse, restore and layout events worked. Mouse drag left the panel width unchanged. | 25,645 |
+| Shadow DOM pointer probe (`dist/splitProbe.html`) | The same splitter also resized by mouse after a one-line change to the SDK pointer hit test. | 25,650 |
+| SDK splitter with project-defined tags (`dist/namedSplit.html`) | Keyboard, events and drag worked with `lab-panels`, `lab-pane` and `lab-divider` in light DOM. | 22,205 |
+| Stock SDK splitter (`dist/bareSplit.html`) | The same checks passed with the SDK's own tags in light DOM. | 22,270 |
+| Current Naos/Zag select (`dist/zagSelect.html`) | Keyboard and mouse selection submitted the intended value and form reset restored the initial value. | 33,255 |
+| SDK select inside Naos TSX (`dist/sdkSelect.html`) | Passed the same keyboard, mouse, submission and reset checks. | 67,870 |
 
 The five popover cases cover Escape, outside press, close button, nested Escape, and removal while open followed by reconnect. The checks include event counts and focus return on Escape and close. The SDK wrapper implements the tested non-modal slice. The original Naos styling, full public API, modal behavior and DSD hydration were outside this comparison. Development time and accessibility with assistive technology were unmeasured. The registered Playwright Firefox 150 binary timed out starting its content process on this Mac, from both the temporary and standard install paths.
 

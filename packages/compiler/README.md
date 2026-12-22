@@ -5,17 +5,18 @@ compiler core. It resolves the matching platform-native binding, exposes
 `transformComponent()` and `renderDeclarativeShadowDom()`, and reports
 structured diagnostics.
 
-**Stability: preview.** Pre-1.0; `transformComponent()` is the stable
-integration point for custom toolchains, but result shapes may grow fields
-between minor versions.
+**Stability: preview.** Follows semver throughout 1.x; `transformComponent()`
+is the stable integration point for custom toolchains, and result shapes only
+grow additively within 1.x.
 
 ```ts
+import { readFileSync } from "node:fs"
 import { transformComponent } from "@naos-ui/compiler"
 
 const result = transformComponent({
   domBackend: "auto", // "imperative" is the default; "template" is strict.
   filename: "counter.wc.tsx",
-  source,
+  source: readFileSync("counter.wc.tsx", "utf8"),
 })
 result.code // compiled Custom Element module: plain JavaScript (ESM)
 ```

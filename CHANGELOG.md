@@ -142,3 +142,45 @@
 * **signals:** skip equal state writes ([c7fc46b](https://github.com/sebastian-software/naos-ui/commit/c7fc46b448198d60be484fa54fa629bd43d72bb7))
 * **tooling:** align fresh project with stable tags ([b782633](https://github.com/sebastian-software/naos-ui/commit/b78263360b5ccf6bd64ba6d86939e9ce15e2b7e4))
 * **vite:** dev-mode correctness for inline styles and hasChanged ([#142](https://github.com/sebastian-software/naos-ui/issues/142)) ([2c9a85b](https://github.com/sebastian-software/naos-ui/commit/2c9a85be679eae0fb6141090f3f1ac2f74d20358)), closes [#101](https://github.com/sebastian-software/naos-ui/issues/101)
+
+## 1.0.0 (2026-07-12)
+
+Initial coordinated `1.0.0` release across the `@naos-ui` package set. Before
+`1.1.0`, release notes were generated per package; the key `1.0.0` highlights
+and migration notes are consolidated here.
+
+### Migration Notes: Removal of Legacy Authoring APIs (`9f09c81`)
+
+Commit [`9f09c81`](https://github.com/sebastian-software/naos-ui/commit/9f09c8130c03fdd685cc1a3b3e3b0fa7b0f59bd3)
+removed the early pre-1.0 authoring APIs from `@naos-ui/core` and the compiler
+(source files still using them fail with `NAOS_REMOVED_AUTHORING_API`):
+
+* `component(tagName, options?, render)` -> export a PascalCase function
+  component (for example `export function Counter() { ... }`), with optional
+  `export const options = { ... } satisfies ComponentOptions`.
+* `prop()` / `prop.string()` / `prop.boolean()` / `prop.number()` -> declare
+  typed function parameters with defaults (for example
+  `export function Counter({ label = "Count" }: CounterProps = {})`).
+* `signal(initialValue)` -> `state(initialValue)`.
+* `useHost()` -> `host()`.
+* Removed types `ComponentRender`, `ComponentDefinition`, `PropOptions`,
+  `PropAccessor`, `SignalAccessor`, and `PropFactory`.
+
+### Features
+
+* **compiler:** add compiler diagnostics, CLI (`naos compile`, `naos prerender`, `naos info`), and native compiler distribution (`@naos-ui/compiler-*`) ([f95b818](https://github.com/sebastian-software/naos-ui/commit/f95b818c27cb1ade1d7db00a7f2892c17deeb129), [e4fdf8a](https://github.com/sebastian-software/naos-ui/commit/e4fdf8a8df77344900f4171b97c9c86c1be17556))
+* **compiler:** generate package-stable custom element tags ([#127](https://github.com/sebastian-software/naos-ui/issues/127)) ([46f79ac](https://github.com/sebastian-software/naos-ui/commit/46f79aca3b8d88718758e22d5a776d8c5599fe6e))
+* **compiler:** add `<Switch>`/`<Match>`, `<For>`/`<Index>`, keyed `.map()`, keyed `<For motion="flip">`, direct element refs, reactive update batching, and inline CSS prerender contract ([05cfbdb](https://github.com/sebastian-software/naos-ui/commit/05cfbdbf9fffb04f35b2676a10a96254eeb705f7), [55dc22f](https://github.com/sebastian-software/naos-ui/commit/55dc22f3dd8e84bd4fbe0e4c733cc27fe76374ca), [70635ab](https://github.com/sebastian-software/naos-ui/commit/70635ab41f1b84d1e398d2441eeb7bdb282021b4), [81e3fb2](https://github.com/sebastian-software/naos-ui/commit/81e3fb2bdbbf2ac2d75b055ea5c322e35f3d516f), [48decb5](https://github.com/sebastian-software/naos-ui/commit/48decb5f7b3d12f22c23e7fd09e1675ff98669e2), [cf1b549](https://github.com/sebastian-software/naos-ui/commit/cf1b549ccf9ff6981b20afd21bd83fda8b9b85a4), [a0e31b4](https://github.com/sebastian-software/naos-ui/commit/a0e31b483a9ce63915fc62b413993e015d6682fe))
+* **core:** add abortable async lifecycle handles and derive listener names from JSX attributes ([#126](https://github.com/sebastian-software/naos-ui/issues/126)) ([f493f5f](https://github.com/sebastian-software/naos-ui/commit/f493f5fb3d7272f72c13c32f5b78f48e787e7a98), [477f8f6](https://github.com/sebastian-software/naos-ui/commit/477f8f658452041b94fe45c53e083bffa578ac1a))
+* **core:** remove legacy authoring APIs ([9f09c81](https://github.com/sebastian-software/naos-ui/commit/9f09c8130c03fdd685cc1a3b3e3b0fa7b0f59bd3))
+* **data:** add `@naos-ui/data` and `@naos-ui/data-convex` resource packages ([543bcde](https://github.com/sebastian-software/naos-ui/commit/543bcde108357adb94336dfd2bfb617caad9a402))
+* **motion:** add `@naos-ui/motion` kernel package and spring token CSS classes ([e096a7e](https://github.com/sebastian-software/naos-ui/commit/e096a7e7a031a60e90a245a5d195420b2d3c9cf1), [0b8e687](https://github.com/sebastian-software/naos-ui/commit/0b8e6874aa0fd3d57b2b430143e5443727cb1d7e))
+* **primitives:** add initial accessible `@naos-ui/primitives` element suite, native context helper, overlay contract, and presence transition lifecycle ([#58](https://github.com/sebastian-software/naos-ui/issues/58)) ([743f02c](https://github.com/sebastian-software/naos-ui/commit/743f02cb3dc4e30d4cc2a83d266e37b0f69fe1af), [fe163ac](https://github.com/sebastian-software/naos-ui/commit/fe163acd8054de8f35dca2335a254e5aa35867f2), [470273d](https://github.com/sebastian-software/naos-ui/commit/470273ddee956b22af6de38e57a689ebcd98dc68), [6343c97](https://github.com/sebastian-software/naos-ui/commit/6343c971a625959e758df92074d551195e2071bc))
+* **router:** add `@naos-ui/router` with loaders, actions, and scroll/focus restoration ([56f0576](https://github.com/sebastian-software/naos-ui/commit/56f0576ea1dd3c5c91326ca7cd91939c5da2ee84), [bca4308](https://github.com/sebastian-software/naos-ui/commit/bca4308141c05bfb786f17494583edf053635d69), [2d04ebc](https://github.com/sebastian-software/naos-ui/commit/2d04ebc85078bfd7f7e9395caae2430e28245bf9))
+
+### Bug Fixes
+
+* **cli:** clarify info json help ([366c372](https://github.com/sebastian-software/naos-ui/commit/366c372e01d01eea60921b6d7f7ff08df6c19c02))
+* **core:** narrow public component options ([97ed6dd](https://github.com/sebastian-software/naos-ui/commit/97ed6ddd74cf4012020d6d46afc84218f774e7b))
+* **primitives:** ship overlay behavior helper ([115f2af](https://github.com/sebastian-software/naos-ui/commit/115f2afe29812d129dfec5762e76e02b7d42ff02))
+* **router:** address review blockers ([2acc112](https://github.com/sebastian-software/naos-ui/commit/2acc1125e75ebf34af5ac8ecba521b106524f3ed))

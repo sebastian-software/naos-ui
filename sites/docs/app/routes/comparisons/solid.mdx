@@ -14,9 +14,9 @@ resemblance rather than a coincidence, it is this one.
 The divergence is the **output boundary**: Solid renders an application into a
 container; Naos compiles each component into a native Custom Element.
 
-> Positioning snapshot from July 2026. Naos is a v0.1 prerelease; Solid is a
+> Positioning snapshot from July 2026. Naos is a young 1.x toolchain; Solid is a
 > mature reactive library with a full meta-framework around it. This page
-> explains where Naos fits, not a ranking of a mature project against an MVP.
+> explains where Naos fits, not a ranking of a mature project against a newer compiler.
 
 ## At a glance
 
@@ -32,7 +32,7 @@ container; Naos compiles each component into a native Custom Element.
 | Shadow DOM / slots / `part` | First-class in generated elements | Through `solid-element` (Shadow DOM), not the default model |
 | Compiler | Rust / OXC over an N-API boundary | Babel-based JSX transform |
 | Batteries | Optional layer: primitives, router, data, motion | Solid Router, SolidStart (SSR), stores, large ecosystem |
-| Maturity | v0.1 prerelease | Mature, production |
+| Maturity | 1.x (Preview core, Experimental batteries) | Mature, production |
 
 ## Common ground
 
@@ -107,7 +107,7 @@ export function Counter() {
 
 **Solid** — a function component rendered into the page:
 
-```tsx
+```tsx ignore
 import { createSignal } from "solid-js"
 import { render } from "solid-js/web"
 
@@ -144,11 +144,11 @@ Reach for **Naos** when:
   Declarative Shadow DOM, and form-associated elements built in
 - a **Rust/OXC compiler core** and a narrow, statically analyzable surface appeal
   to you
-- you are comfortable adopting a **v0.1 prerelease**
+- you are comfortable adopting a **young 1.x toolchain**
 
 ## Honest caveats
 
-- Naos is a **v0.1 prerelease**; Solid is mature and production-proven.
+- Naos is a **young 1.x toolchain**; Solid is mature and production-proven.
 - The reactivity resemblance is real and acknowledged — Naos does not claim to
   have invented this model; it adapts it without depending on Solid's runtime.
 - `solid-element` is a capable path to custom elements; "Solid can't do custom

@@ -1,8 +1,8 @@
 # Docs And Demos
 
-The Ardo docs site is the public documentation surface for v0.1. The demo site
+The Ardo docs site is the public documentation surface. The demo site
 is built separately and linked from those docs; Ardo pages do not embed live
-interactive demos for v0.1.
+interactive demos directly.
 
 ## Current Public Site
 

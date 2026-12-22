@@ -1,10 +1,11 @@
 # Naos runtime benchmarks
 
 Browser benchmarks for the code Naos generates and the runtime kernel it
-runs on. They measure execution time in the page, not compiler speed. The
-suite exists to compare two builds of Naos (A/B) reliably and to compare
-Naos against a hand-optimized vanilla floor and against other frameworks
-(Solid, Svelte, Vue, Vue Vapor, Lit, React, Preact, ivi, blockdom).
+runs on. They measure execution time in the page, not compiler speed. The suite exists to compare two builds of Naos (A/B) reliably and to compare
+Naos against a hand-optimized vanilla floor, against other frameworks
+(Solid, Svelte, Vue, Vue Vapor, Lit, React, Preact, ivi, blockdom), and on
+large virtualized lists against CSS `content-visibility` (`naos-cv`) and
+`@tanstack/virtual-core` (`tanstack`).
 
 All commands run from `benchmarks/` (or with `pnpm --filter @naos-ui/benchmarks`).
 A fresh checkout or worktree needs `pnpm install` once.
@@ -117,10 +118,18 @@ function names are readable.
 | `table-components` | the same table, but the label cell of every row is a child component (per-instance component cost in a list)   |
 | `todomvc`          | TodoMVC with a child component per item; Speedometer-3-style add/complete/delete of 100 items, filters, toggle |
 | `components`       | mount 1,000 / 10,000 small stateful components, update props on all, update state on all, unmount              |
-| `bindings`         | one component with 2,000 bindings over 20 state sources; one source changes per tick (fine-grained update)     |
+| `bindings`         | one component with 2,000 bindings over 20 state sources; one source changes per tick (fine-grained update)                                        |
+| `virtual-list`     | fixed-height virtualized list of 10k / 100k / 1M rows: mount, page scroll, fling to end, jump to middle, filter 10%, update every 10th row (`<For virtual>`) |
 
 `vanilla` implements `table` and `todomvc` by hand (template cloning, event
 delegation, direct node writes) as the practical speed floor.
+
+For `virtual-list`, two comparison apps live alongside `apps/naos/virtual-list`:
+
+| app        | packages / approach                                                                 |
+| ---------- | ----------------------------------------------------------------------------------- |
+| `naos-cv`  | Naos `<For>` without `virtual`, using CSS `content-visibility: auto` (`.cv-mode`)   |
+| `tanstack` | Vanilla JS + `@tanstack/virtual-core` (`Virtualizer`) with spacer elements          |
 
 ### Reference frameworks
 
@@ -279,6 +288,8 @@ noisier.
 benchmarks/
   apps/<framework>/build.mjs      build entry of a framework (see below)
   apps/naos/<bench>/              idiomatic .wc.tsx apps
+  apps/naos-cv/virtual-list/      Naos CSS content-visibility baseline for virtual-list
+  apps/tanstack/virtual-list/     @tanstack/virtual-core reference app for virtual-list
   apps/vanilla/<bench>/           hand-optimized reference apps
   apps/<framework>/<bench>/       reference frameworks (solid, svelte, vue, vue-vapor, lit,
                                   react, preact, ivi, blockdom)
@@ -377,6 +388,18 @@ appears) but pays for the extra frame.
   source `i % 20` through four bindings: text content = value, attribute
   `data-value` = value, class `even` or `odd` by parity, inline style
   `--level` = `value % 10`.
+
+**`virtual-list`**
+
+- Buttons `#create10k` (10,000 rows), `#create100k` (100,000), `#create1m`
+  (1,000,000), `#filter10` (keep every 10th row), `#update10` (append `" !!!"`
+  to every 10th row's label), and `#clear`. Rows come from `buildVirtualRows`
+  in `shared/virtual-data.js`.
+- Scroll container `#vlist` (`role="listbox"`, 640 px viewport, 32 px rows)
+  containing `li[role="option"]` items with `aria-setsize`, `aria-posinset`,
+  `.vid`, and `.vlabel`. Windowed apps emit spacer elements carrying
+  `data-naos-virtual-spacer` whose `blockSize` plus rendered row heights equals
+  `total * 32px`.
 
 ## Known limitations
 

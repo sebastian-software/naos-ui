@@ -14,9 +14,9 @@ site.
 The difference is not the category — it is what happens inside the generated
 element, and how mature each project is.
 
-> Positioning snapshot from July 2026. Naos is a v0.1 prerelease; Stencil is a
+> Positioning snapshot from July 2026. Naos is a young 1.x toolchain; Stencil is a
 > production compiler with years of ecosystem behind it. This page explains
-> where Naos fits, not a ranking of a mature project against an MVP.
+> where Naos fits, not a ranking of a mature project against a newer compiler.
 
 ## At a glance
 
@@ -32,7 +32,7 @@ element, and how mature each project is.
 | Framework interop | Native custom-element interop; consumer uses the tag directly | Auto-generates **React / Vue / Angular wrapper packages** |
 | SSR / prerender | Declarative Shadow DOM prerender + hydration | `hydrate` module, SSR, and static prerendering |
 | Batteries | Optional layer: primitives, router, data, motion | Focused on the component compiler; Ionic ecosystem alongside |
-| Maturity | v0.1 prerelease | Production, widely deployed |
+| Maturity | 1.x (Preview core, Experimental batteries) | Production, widely deployed |
 
 ## Common ground
 
@@ -102,7 +102,7 @@ export function Counter() {
 
 **Stencil** — a decorated class with a `render()` method:
 
-```tsx
+```tsx ignore
 import { Component, State, h } from "@stencil/core"
 
 @Component({ tag: "my-counter", shadow: true })
@@ -140,11 +140,11 @@ Reach for **Naos** when:
   first-class compiler concerns
 - a **Rust/OXC compiler core** and a deliberately narrow, statically analyzable
   authoring surface appeal to you
-- you are comfortable adopting a **v0.1 prerelease** for that trade
+- you are comfortable adopting a **young 1.x toolchain** for that trade
 
 ## Honest caveats
 
-- Naos is a **v0.1 prerelease**; Stencil is production software with a long
+- Naos is a **young 1.x toolchain**; Stencil is production software with a long
   track record. This comparison is about design direction, not readiness parity.
 - Stencil's "lightweight VDOM" is genuinely small; "no VDOM" is an architectural
   difference, not automatically a performance verdict for every workload.

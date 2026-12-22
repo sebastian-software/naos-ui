@@ -15,9 +15,9 @@ Underneath the shared vocabulary they make a different core bet. This page
 explains where the two overlap, where they genuinely diverge, and which one fits
 which job.
 
-> Positioning snapshot from July 2026. Naos is a v0.1 prerelease compiler
+> Positioning snapshot from July 2026. Naos is a young 1.x compiler
 > toolchain; Gea is a further-developed application framework. This page is meant
-> to explain where Naos fits, not to rank a broader framework against an MVP.
+> to explain where Naos fits, not to rank a broader framework against a narrower toolchain.
 > Gea figures are that project's own published claims.
 
 ## At a glance
@@ -35,7 +35,7 @@ which job.
 | Update model | Generated direct DOM code per element | HTML string templates + deep proxy + surgical patching |
 | Scope | Narrow, analyzable core **plus an optional batteries layer** (primitives, router, data, motion) | Batteries-included framework (UI, router, mobile, SSR) |
 | Distribution contract | The native Custom Element itself, framework-neutral | The Gea app / component model |
-| Maturity | v0.1 prerelease | More developed, benchmark-tuned |
+| Maturity | 1.x (Preview core, Experimental batteries) | More developed, benchmark-tuned |
 
 ## Where they read alike
 
@@ -221,8 +221,9 @@ page directly. Both ship a comparable batteries layer around that core choice.
 
 ## Honest caveats
 
-- Naos is a **v0.1 prerelease**. Several primitives (notably form-associated
-  ones) are explicitly unstable. Gea is further along.
+- Naos is an early **1.x** toolchain; several optional packages (including
+  `@naos-ui/primitives`) are marked Experimental and may break in minor
+  releases. Gea is further along.
 - Bundle-size and benchmark figures cited for Gea are that project's own
   published numbers and were not independently reproduced here.
 - Framework landscapes move quickly; treat this as a July 2026 snapshot and
