@@ -1,4 +1,4 @@
-import { event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
+import { effect, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
 import {
   nextDisclosureOpen,
   shouldCloseDisclosureForKey,
@@ -21,15 +21,21 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
   const expanded = state(open)
   const changed = event<{ open: boolean }>("naos-open-change")
 
-  // Registered once per connection: the listener reads `expanded()`, so inside
-  // an effect it would re-run and add another listener on every change (#441).
   onConnected(() => {
-    const { element, signal } = host()
     // `.open` follows the panel and opens or closes it on later writes (#301).
-    installLiveProperty(element, "open", {
+    installLiveProperty(host().element, "open", {
       get: () => expanded(),
       set: (next) => expanded.set(Boolean(next)),
     })
+  })
+
+  // Attach the document outside-press listener only while the panel is open,
+  // and clean it up immediately when closed or disconnected (#542).
+  effect(() => {
+    if (!expanded()) return
+    const { element } = host()
+    const controller = new AbortController()
+    const { signal } = controller
     // A document listener can't see the dropdown in the composed path when it
     // sits inside a closed shadow root, so mark presses that pass through it.
     let insidePress: Event | null = null
@@ -43,7 +49,6 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
     document.addEventListener(
       "pointerdown",
       (event) => {
-        if (!expanded()) return
         if (event === insidePress || shouldIgnoreOutsidePointer(element, event)) return
         expanded.set(false)
         changed.emit({ open: expanded() })
@@ -57,6 +62,7 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
       },
       { signal },
     )
+    return () => controller.abort()
   })
 
   return (

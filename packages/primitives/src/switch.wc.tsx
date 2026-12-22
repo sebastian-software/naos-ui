@@ -82,6 +82,11 @@ export function NaosSwitch({
   })
 
   effect(() => {
+    void checked
+    binding()?.syncDefault()
+  })
+
+  effect(() => {
     const input = host().root.querySelector("input")
     if (input) input.checked = active()
   })

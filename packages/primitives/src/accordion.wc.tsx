@@ -9,9 +9,10 @@ import {
 } from "@naos-ui/core"
 import {
   createNaosAccordionController,
+  createNaosAccordionHostController,
   parseNaosAccordionValue,
-  syncNaosAccordionItems,
   type NaosAccordionController,
+  type NaosAccordionHostController,
 } from "./internal/behavior/accordion.js"
 import { primitiveId } from "./internal/ui-sdk/id.js"
 import css from "./accordion.wc.css?inline"
@@ -39,6 +40,7 @@ export function NaosAccordion({
 }: NaosAccordionProps = {}) {
   const selected = state(parseNaosAccordionValue(value))
   const controller = state<NaosAccordionController | null>(null)
+  const itemsHost = state<NaosAccordionHostController | null>(null)
   const changed = event<{ value: string[] }>("naos-change")
   const instanceId = state(primitiveId("accordion"))
 
@@ -56,21 +58,27 @@ export function NaosAccordion({
         },
       }),
     )
+    itemsHost.set(
+      createNaosAccordionHostController({
+        host: host().element,
+        idPrefix: instanceId(),
+      }),
+    )
   })
   onDisconnected(() => {
+    itemsHost()?.destroy()
+    itemsHost.set(null)
     controller()?.destroy()
     controller.set(null)
   })
   effect(() => {
     const instance = controller()
+    const collection = itemsHost()
     void selected()
-    if (instance == null) return
-    return syncNaosAccordionItems({
+    if (instance == null || collection == null) return
+    collection.update({
       api: instance.api,
       disabled,
-      host: host().element,
-      idPrefix: instanceId(),
-      onRequestUpdate: () => host().update(),
     })
   })
 

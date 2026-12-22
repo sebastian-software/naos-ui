@@ -1,19 +1,25 @@
-import { touchesItems } from "../behavior/item-mutations.js"
-import { selectionArrowStep } from "./selection-key.js"
+import {
+  createDelegatedCollectionHost,
+  discoverValueItems,
+  nextCollectionItemForKey,
+  setStringAttribute,
+  type DelegatedCollectionHost,
+} from "../behavior/collection-host.js"
 import type { ToggleGroupApi } from "@ui-sdk/core/toggle"
+
 type NaosToggleItemElement = HTMLElement & {
   disabled?: boolean
   value?: string
 }
 
-type SyncNaosToggleGroupItemsOptions = {
+export type NaosToggleGroupHostState = {
   api: ToggleGroupApi
   disabled: boolean
-  host: HTMLElement
   multiple: boolean
-  onRequestUpdate(): void
   orientation: "horizontal" | "vertical"
 }
+
+export type NaosToggleGroupHostController = DelegatedCollectionHost<NaosToggleGroupHostState>
 
 type ToggleItem = {
   disabled: boolean
@@ -48,161 +54,77 @@ export function toggleGroupFormValue({
   return data
 }
 
-export function syncNaosToggleGroupItems({
-  api,
-  disabled,
-  host,
-  multiple,
-  onRequestUpdate,
-  orientation,
-}: SyncNaosToggleGroupItemsOptions) {
-  const cleanups: VoidFunction[] = []
-  const items = toggleItemsFor(host, disabled)
+function projectToggleItems(items: readonly ToggleItem[], state: NaosToggleGroupHostState) {
+  const { api, disabled: groupDisabled, multiple, orientation } = state
+  const selectedSet = new Set(api.getValue())
+  let focusedStop: ToggleItem | null = null
+  let pressedStop: ToggleItem | null = null
+  let firstEnabled: ToggleItem | null = null
+  for (const item of items) {
+    if (groupDisabled || item.disabled) continue
+    if (firstEnabled === null) firstEnabled = item
+    if (pressedStop === null && selectedSet.has(item.value)) pressedStop = item
+    if (focusedStop === null && item.element.matches(":focus")) {
+      focusedStop = item
+      break
+    }
+  }
+  const tabStop = focusedStop ?? pressedStop ?? firstEnabled
 
   for (const item of items) {
-    cleanups.push(
-      syncToggleItem({
-        api,
-        item,
-        items,
-        multiple,
-        onRequestUpdate,
-        orientation,
-      }),
-    )
+    const { element, value } = item
+    const disabled = groupDisabled || item.disabled
+    const chosen = selectedSet.has(value)
+    setStringAttribute(element, "role", multiple ? "button" : "radio")
+    setStringAttribute(element, "aria-pressed", multiple ? String(chosen) : null)
+    setStringAttribute(element, "aria-checked", multiple ? null : String(chosen))
+    setStringAttribute(element, "aria-disabled", disabled ? "true" : null)
+    setStringAttribute(element, "data-state", chosen ? "on" : "off")
+    setStringAttribute(element, "data-orientation", orientation)
+    setStringAttribute(element, "data-disabled", disabled ? "" : null)
+    element.tabIndex = tabStop === item ? 0 : -1
   }
+}
 
-  const observer = new MutationObserver((records) => {
-    if (touchesItems(records, toggleSelector)) onRequestUpdate()
-  })
-  observer.observe(host, {
+export function createNaosToggleGroupHostController({
+  host,
+}: {
+  host: HTMLElement
+}): NaosToggleGroupHostController {
+  return createDelegatedCollectionHost<ToggleItem, NaosToggleGroupHostState>({
+    host,
+    selector: toggleSelector,
     attributeFilter: ["disabled", "value"],
-    attributes: true,
-    childList: true,
-    subtree: true,
-  })
-  cleanups.push(() => observer.disconnect())
-
-  return () => {
-    for (const cleanup of cleanups.splice(0)) cleanup()
-  }
-}
-
-function syncToggleItem({
-  api,
-  item,
-  items,
-  multiple,
-  onRequestUpdate,
-  orientation,
-}: {
-  api: ToggleGroupApi
-  item: ToggleItem
-  items: ToggleItem[]
-  multiple: boolean
-  onRequestUpdate(): void
-  orientation: "horizontal" | "vertical"
-}) {
-  const { disabled, element, value } = item
-  const chosen = api.getValue().includes(value)
-  const tabStop =
-    items.find((candidate) => !candidate.disabled && candidate.element.matches(":focus")) ??
-    items.find((candidate) => !candidate.disabled && api.isPressed(candidate.value)) ??
-    firstEnabledItem(items)
-
-  setStringAttribute(element, "role", multiple ? "button" : "radio")
-  setStringAttribute(element, "aria-pressed", multiple ? String(chosen) : null)
-  setStringAttribute(element, "aria-checked", multiple ? null : String(chosen))
-  setStringAttribute(element, "aria-disabled", disabled ? "true" : null)
-  setStringAttribute(element, "data-state", chosen ? "on" : "off")
-  setStringAttribute(element, "data-orientation", orientation)
-  setStringAttribute(element, "data-disabled", disabled ? "" : null)
-  element.tabIndex = tabStop?.element === element ? 0 : -1
-
-  const selectCurrent = () => {
-    if (disabled) return
-    api.toggle(value)
-    element.focus()
-    onRequestUpdate()
-  }
-  const clickListener = (event: MouseEvent) => {
-    if (!event.defaultPrevented) selectCurrent()
-  }
-  const keyListener = (event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing || disabled) return
-    const next = nextToggleItemForKey({ current: item, event, items, multiple, orientation })
-    if (next == null) return
-    event.preventDefault()
-    if (next !== item) {
-      next.element.focus()
-      for (const candidate of items) candidate.element.tabIndex = candidate === next ? 0 : -1
-      onRequestUpdate()
-      return
-    }
-    selectCurrent()
-  }
-
-  element.addEventListener("click", clickListener)
-  element.addEventListener("keydown", keyListener)
-  return () => {
-    element.removeEventListener("click", clickListener)
-    element.removeEventListener("keydown", keyListener)
-  }
-}
-
-function toggleItemsFor(host: HTMLElement, groupDisabled: boolean): ToggleItem[] {
-  return Array.from(host.querySelectorAll<NaosToggleItemElement>(toggleSelector))
-    .filter((element) => element.closest("naos-toggle-group") === host)
-    .map((element) => {
-      const value = element.value ?? element.getAttribute("value") ?? ""
-      return {
-        disabled: groupDisabled || Boolean(element.disabled) || element.hasAttribute("disabled"),
-        element,
-        value,
+    discover: () =>
+      discoverValueItems<NaosToggleItemElement>(host, "naos-toggle-group", toggleSelector),
+    project: projectToggleItems,
+    onClick(item, event, state, items) {
+      if (event.defaultPrevented || state.disabled || item.disabled) return
+      state.api.toggle(item.value)
+      item.element.focus()
+      projectToggleItems(items, state)
+    },
+    onKeyDown(item, event, state, items) {
+      if (event.defaultPrevented || event.isComposing || state.disabled || item.disabled) return
+      // A single-select group is a radio group, which moves on all four arrows.
+      const next = nextCollectionItemForKey({
+        crossAxis: !state.multiple,
+        current: item,
+        event,
+        groupDisabled: state.disabled,
+        items,
+        orientation: state.orientation,
+      })
+      if (next == null) return
+      event.preventDefault()
+      if (next !== item) {
+        next.element.focus()
+        for (const candidate of items) candidate.element.tabIndex = candidate === next ? 0 : -1
+        return
       }
-    })
-    .filter((item) => item.value.length > 0)
-}
-
-function firstEnabledItem(items: ToggleItem[]) {
-  return items.find((item) => !item.disabled) ?? null
-}
-
-function nextToggleItemForKey({
-  current,
-  event,
-  items,
-  multiple,
-  orientation,
-}: {
-  current: ToggleItem
-  event: KeyboardEvent
-  items: ToggleItem[]
-  multiple: boolean
-  orientation: "horizontal" | "vertical"
-}) {
-  const enabled = items.filter((item) => !item.disabled)
-  if (enabled.length === 0) return null
-
-  if (event.key === " " || event.key === "Enter") return current
-  if (event.key === "Home") return enabled[0]
-  if (event.key === "End") return enabled[enabled.length - 1]
-
-  const index = enabled.findIndex((item) => item.element === current.element)
-  if (index < 0) return null
-  // A single-select group is a radio group, which moves on all four arrows.
-  const step = selectionArrowStep(event.key, orientation, current.element, {
-    crossAxis: !multiple,
+      state.api.toggle(item.value)
+      item.element.focus()
+      projectToggleItems(items, state)
+    },
   })
-  return step === 0 ? null : enabled[(index + step + enabled.length) % enabled.length]
-}
-
-function setStringAttribute(element: HTMLElement, name: string, value: string | null) {
-  if (value == null) {
-    if (!element.hasAttribute(name)) return
-    element.removeAttribute(name)
-    return
-  }
-  if (element.getAttribute(name) === value) return
-  element.setAttribute(name, value)
 }

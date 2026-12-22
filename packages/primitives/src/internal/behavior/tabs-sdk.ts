@@ -1,8 +1,20 @@
 import { tabs } from "@ui-sdk/core/tabs"
 import { primitiveId } from "../ui-sdk/id.js"
-import { touchesItems } from "./item-mutations.js"
+import {
+  createDelegatedCollectionHost,
+  nextCollectionItemForKey,
+  setStringAttribute,
+  type DelegatedCollectionHost,
+} from "./collection-host.js"
 
 export type NaosTabsController = ReturnType<typeof tabs>
+
+export type NaosTabsHostState = {
+  api: NaosTabsController["api"]
+  orientation: "horizontal" | "vertical"
+}
+
+export type NaosTabsHostController = DelegatedCollectionHost<NaosTabsHostState>
 
 export function createNaosTabsController(options: Parameters<typeof tabs>[0]): NaosTabsController {
   return tabs(options)
@@ -17,13 +29,6 @@ type NaosTabPanelElement = HTMLElement & {
   value?: string
 }
 
-type SyncNaosTabsItemsOptions = {
-  api: NaosTabsController["api"]
-  host: HTMLElement
-  onRequestUpdate(): void
-  orientation: "horizontal" | "vertical"
-}
-
 type TabItem = {
   disabled: boolean
   element: NaosTabElement
@@ -33,104 +38,97 @@ type TabItem = {
 const tabSelector = "naos-tab"
 const panelSelector = "naos-tab-panel"
 
-export function syncNaosTabsItems({
-  api,
+export function createNaosTabsHostController({
   host,
-  onRequestUpdate,
-  orientation,
-}: SyncNaosTabsItemsOptions) {
-  const cleanups: VoidFunction[] = []
-  const items = tabItemsFor(host)
-  const panels = tabPanelsFor(host).filter((panel) => panel.closest("naos-tabs") === host)
+  onCustomTabsChange,
+}: {
+  host: HTMLElement
+  onCustomTabsChange(hasCustom: boolean): void
+}): NaosTabsHostController {
+  let panels: NaosTabPanelElement[] = []
 
-  linkTabsAndPanels(host, items, panels)
-  for (const item of items) {
-    cleanups.push(syncTabItem({ api, item, items, onRequestUpdate, orientation }))
+  const project = (items: readonly TabItem[], state: NaosTabsHostState) => {
+    const { api, orientation } = state
+    const selectedValue = api.getValue()
+    const fallbackTabStop = selectedValue ? null : (firstEnabledItem(items)?.element ?? null)
+    for (const item of items) {
+      const { disabled, element, value } = item
+      const isSelected = selectedValue === value
+      const isTabStop = !disabled && (isSelected || fallbackTabStop === element)
+
+      setStringAttribute(element, "slot", "tab")
+      setStringAttribute(element, "role", "tab")
+      setStringAttribute(element, "aria-selected", isSelected ? "true" : "false")
+      setStringAttribute(element, "aria-disabled", disabled ? "true" : null)
+      setStringAttribute(element, "data-state", isSelected ? "selected" : "unselected")
+      setStringAttribute(element, "data-orientation", orientation)
+      setStringAttribute(element, "data-disabled", disabled ? "" : null)
+      element.tabIndex = isTabStop ? 0 : -1
+    }
+    for (const panel of panels) syncTabPanel(selectedValue, panel)
   }
-  for (const panel of panels) syncTabPanel({ api, panel })
 
-  const observer = new MutationObserver((records) => {
-    if (touchesItems(records, `${tabSelector}, ${panelSelector}`)) onRequestUpdate()
-  })
-  observer.observe(host, {
+  return createDelegatedCollectionHost<TabItem, NaosTabsHostState>({
+    host,
+    selector: `${tabSelector}, ${panelSelector}`,
     // `id` too: an author id set later must update the IDREFs (#303).
     attributeFilter: ["disabled", "id", "value"],
-    attributes: true,
-    childList: true,
-    subtree: true,
+    discover() {
+      const ownTabs = ownTabsFor(host)
+      onCustomTabsChange(ownTabs.length > 0)
+      const items: TabItem[] = []
+      const lookup = new Map<EventTarget, TabItem>()
+      for (const element of ownTabs) {
+        const value = element.value ?? element.getAttribute("value") ?? ""
+        if (!value) continue
+        const item: TabItem = {
+          disabled: Boolean(element.disabled) || element.hasAttribute("disabled"),
+          element,
+          value,
+        }
+        items.push(item)
+        lookup.set(element, item)
+      }
+      panels = tabPanelsFor(host)
+      linkTabsAndPanels(ownTabs, items, panels)
+      return { items, lookup }
+    },
+    project,
+    onClick(item, event, state, items) {
+      if (item.disabled || event.defaultPrevented) return
+      state.api.setValue(item.value, { reason: "item-press", event })
+      item.element.focus()
+      project(items, state)
+    },
+    onKeyDown(item, event, state, items) {
+      const next = nextCollectionItemForKey({
+        current: item,
+        event,
+        items,
+        orientation: state.orientation,
+      })
+      if (next == null || event.defaultPrevented) return
+      if (next !== item) {
+        state.api.setValue(next.value, { reason: "list-navigation", event })
+        next.element.focus()
+        project(items, state)
+      } else if (!item.disabled) {
+        state.api.setValue(item.value, { reason: "item-press", event })
+        item.element.focus()
+        project(items, state)
+      }
+      event.preventDefault()
+    },
+    onDestroy() {
+      panels = []
+    },
   })
-  cleanups.push(() => observer.disconnect())
-
-  return () => {
-    for (const cleanup of cleanups.splice(0)) cleanup()
-  }
 }
 
-function syncTabItem({
-  api,
-  item,
-  items,
-  onRequestUpdate,
-  orientation,
-}: {
-  api: NaosTabsController["api"]
-  item: TabItem
-  items: TabItem[]
-  onRequestUpdate(): void
-  orientation: "horizontal" | "vertical"
-}) {
-  const { disabled, element, value } = item
-  const isSelected = api.getValue() === value
-  const isTabStop =
-    !disabled && (isSelected || (!api.getValue() && firstEnabledItem(items)?.element === element))
-
-  setStringAttribute(element, "slot", "tab")
-  setStringAttribute(element, "role", "tab")
-  setStringAttribute(element, "aria-selected", isSelected ? "true" : "false")
-  setStringAttribute(element, "aria-disabled", disabled ? "true" : null)
-  setStringAttribute(element, "data-state", isSelected ? "selected" : "unselected")
-  setStringAttribute(element, "data-orientation", orientation)
-  setStringAttribute(element, "data-disabled", disabled ? "" : null)
-  element.tabIndex = isTabStop ? 0 : -1
-
-  const selectCurrent = (event: Event) => {
-    if (disabled || event.defaultPrevented) return
-    api.setValue(value, { reason: "item-press", event })
-    element.focus()
-    onRequestUpdate()
-  }
-  const clickListener = (event: MouseEvent) => selectCurrent(event)
-  const keyListener = (event: KeyboardEvent) => {
-    const next = nextTabItemForKey({ current: item, event, items, orientation })
-    if (next == null || event.defaultPrevented) return
-    if (next !== item) {
-      api.setValue(next.value, { reason: "list-navigation", event })
-      next.element.focus()
-      onRequestUpdate()
-    } else {
-      selectCurrent(event)
-    }
-    event.preventDefault()
-  }
-
-  element.addEventListener("click", clickListener)
-  element.addEventListener("keydown", keyListener)
-  return () => {
-    element.removeEventListener("click", clickListener)
-    element.removeEventListener("keydown", keyListener)
-  }
-}
-
-function syncTabPanel({
-  api,
-  panel,
-}: {
-  api: NaosTabsController["api"]
-  panel: NaosTabPanelElement
-}) {
+function syncTabPanel(selectedValue: string | null, panel: NaosTabPanelElement) {
   const value = panelValue(panel)
   if (!value) return
-  const isSelected = api.getValue() === value
+  const isSelected = selectedValue === value
 
   setStringAttribute(panel, "slot", "panel")
   setStringAttribute(panel, "role", "tabpanel")
@@ -144,7 +142,11 @@ function syncTabPanel({
  * tab controls the panel with its value, and that panel is labelled by the tab
  * (#303). Author ids are kept; the generated ones are unique per page.
  */
-function linkTabsAndPanels(host: HTMLElement, items: TabItem[], panels: NaosTabPanelElement[]) {
+function linkTabsAndPanels(
+  ownTabs: readonly NaosTabElement[],
+  items: readonly TabItem[],
+  panels: readonly NaosTabPanelElement[],
+) {
   const panelsByValue = new Map<string, NaosTabPanelElement>()
   for (const panel of panels) {
     const value = panelValue(panel)
@@ -167,9 +169,6 @@ function linkTabsAndPanels(host: HTMLElement, items: TabItem[], panels: NaosTabP
   // point at this tabs' own panels or tabs.
   const linked = new Set<Element>(items.map((item) => item.element))
   const panelIds = new Set(panels.map((panel) => panel.id).filter(Boolean))
-  const ownTabs = Array.from(host.querySelectorAll<HTMLElement>(tabSelector)).filter(
-    (tab) => tab.closest("naos-tabs") === host,
-  )
   // Valueless tabs count too: a panel may still name one that just lost its value.
   const tabIds = new Set(ownTabs.map((tab) => tab.id).filter(Boolean))
   for (const tab of ownTabs) {
@@ -195,9 +194,14 @@ function panelValue(panel: NaosTabPanelElement) {
   return panel.value ?? panel.getAttribute("value") ?? ""
 }
 
+function ownTabsFor(host: HTMLElement): NaosTabElement[] {
+  return Array.from(host.querySelectorAll<NaosTabElement>(tabSelector)).filter(
+    (element) => element.closest("naos-tabs") === host,
+  )
+}
+
 function tabItemsFor(host: HTMLElement): TabItem[] {
-  return Array.from(host.querySelectorAll<NaosTabElement>(tabSelector))
-    .filter((element) => element.closest("naos-tabs") === host)
+  return ownTabsFor(host)
     .map((element) => {
       const value = element.value ?? element.getAttribute("value") ?? ""
       return {
@@ -210,56 +214,13 @@ function tabItemsFor(host: HTMLElement): TabItem[] {
 }
 
 function tabPanelsFor(host: HTMLElement): NaosTabPanelElement[] {
-  return Array.from(host.querySelectorAll<NaosTabPanelElement>(panelSelector))
+  return Array.from(host.querySelectorAll<NaosTabPanelElement>(panelSelector)).filter(
+    (panel) => panel.closest("naos-tabs") === host,
+  )
 }
 
-function firstEnabledItem(items: TabItem[]) {
+function firstEnabledItem(items: readonly TabItem[]) {
   return items.find((item) => !item.disabled) ?? null
-}
-
-function nextTabItemForKey({
-  current,
-  event,
-  items,
-  orientation,
-}: {
-  current: TabItem
-  event: KeyboardEvent
-  items: TabItem[]
-  orientation: "horizontal" | "vertical"
-}) {
-  const enabled = items.filter((item) => !item.disabled)
-  if (enabled.length === 0) return null
-
-  if (event.key === " " || event.key === "Enter") return current
-  if (event.key === "Home") return enabled[0]
-  if (event.key === "End") return enabled[enabled.length - 1]
-
-  const index = enabled.findIndex((item) => item.element === current.element)
-  if (index < 0) return null
-  if (orientation === "horizontal" && event.key === "ArrowRight") {
-    return enabled[(index + 1) % enabled.length]
-  }
-  if (orientation === "horizontal" && event.key === "ArrowLeft") {
-    return enabled[(index - 1 + enabled.length) % enabled.length]
-  }
-  if (orientation === "vertical" && event.key === "ArrowDown") {
-    return enabled[(index + 1) % enabled.length]
-  }
-  if (orientation === "vertical" && event.key === "ArrowUp") {
-    return enabled[(index - 1 + enabled.length) % enabled.length]
-  }
-  return null
-}
-
-function setStringAttribute(element: HTMLElement, name: string, value: string | null) {
-  if (value == null) {
-    if (!element.hasAttribute(name)) return
-    element.removeAttribute(name)
-    return
-  }
-  if (element.getAttribute(name) === value) return
-  element.setAttribute(name, value)
 }
 
 export function firstCustomTabValue(host: HTMLElement) {
