@@ -110,12 +110,16 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
   // matches the .html path, so the page has to switch to it before booting.
   test("the hydration page also works without the .html suffix", async ({ page }) => {
     const pageErrors = collectPageErrors(page)
-    await page.goto("/showcase/hydration?ref=docs#timeline")
+    await page.goto("/showcase/hydration#timeline")
 
-    await expect(page).toHaveURL(`${origin}/showcase/hydration.html?ref=docs#timeline`)
+    await expect(page).toHaveURL(`${origin}/showcase/hydration.html#timeline`)
     await page.locator("[data-boot-router-btn]").click()
     await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
       "data-host-preserved",
+      "true",
+    )
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-snapshot-used",
       "true",
     )
     await expect(page.locator("[data-boot-router-btn]")).toHaveText("Hydrated in-place")
@@ -123,6 +127,21 @@ test.describe("Showcase under /showcase/ on a Pages-like server", () => {
       "aria-current",
       "page",
     )
+
+    // With a differing query string, canonicalization preserves the query and
+    // #takeSnapshot() rejects the static snapshot with a real URL mismatch (#429).
+    await page.goto("/showcase/hydration?ref=docs#timeline")
+    await expect(page).toHaveURL(`${origin}/showcase/hydration.html?ref=docs#timeline`)
+    await page.locator("[data-boot-router-btn]").click()
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-snapshot-used",
+      "false",
+    )
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-snapshot-mismatch",
+      "url",
+    )
+    await expect(page.locator("[data-metric-fetches]")).toHaveText("1")
     expect(pageErrors).toEqual([])
   })
 

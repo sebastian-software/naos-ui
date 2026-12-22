@@ -209,6 +209,7 @@
   "scripts": {
     "build": "node scripts/build-primitives.mjs",
     "check-types": "tsc --noEmit -p tsconfig.json",
+    "pretest": "pnpm run build",
     "test": "vitest run --globals"
   },
   "dependencies": {

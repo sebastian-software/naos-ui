@@ -48,6 +48,7 @@ const { options } = parseArgs(process.argv.slice(2), {
     "interleave",
   ],
   repeatable: ["variant", "bench", "framework", "ops"],
+  values: ["samples", "metric", "out", "seed", "profile-dir"],
 })
 
 if (options.help) {
@@ -55,7 +56,7 @@ if (options.help) {
     [
       "Usage: pnpm bench [options]",
       "  --variant name=/abs/dir   built variant directory (repeatable; default current=dist/current)",
-      "  --bench a,b               only these benchmarks (table, table-components, todomvc, components, bindings)",
+      "  --bench a,b               only these benchmarks (table, table-components, todomvc, components, bindings, virtual-list)",
       "  --framework a,b           only these frameworks (naos, vanilla, ...)",
       "  --ops a,b                 only these operations (op or bench/op)",
       `  --samples N               samples per operation and variant (default ${DEFAULT_SAMPLES})`,

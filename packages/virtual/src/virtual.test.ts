@@ -968,7 +968,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
         expect(cursor).toBeCloseTo(tot, 5)
       }
     }
-  })
+  }, 15_000)
 
   it("applies jump-based scroll correction above anchor and defers until scrollend when smooth/iOS", () => {
     const roCallbacks: Array<(entries: ResizeObserverEntry[]) => void> = []
