@@ -2,9 +2,10 @@
 
 /**
  * @param {string[]} argv
- * @param {{ booleans?: string[], repeatable?: string[] }} [spec]
+ * @param {{ booleans?: string[], repeatable?: string[], values?: string[] }} [spec]
  */
-export function parseArgs(argv, { booleans = [], repeatable = [] } = {}) {
+export function parseArgs(argv, { booleans = [], repeatable = [], values = [] } = {}) {
+  const known = new Set([...booleans, ...repeatable, ...values])
   const options = {}
   const positionals = []
   for (let index = 0; index < argv.length; index += 1) {
@@ -20,9 +21,16 @@ export function parseArgs(argv, { booleans = [], repeatable = [] } = {}) {
     if (equals !== -1) {
       value = name.slice(equals + 1)
       name = name.slice(0, equals)
-    } else if (booleans.includes(name)) {
+    }
+    if (!name || !known.has(name)) {
+      throw new Error(`Unknown option: --${name}`)
+    }
+    if (booleans.includes(name)) {
+      if (equals !== -1) {
+        throw new Error(`Option --${name} does not take a value`)
+      }
       value = true
-    } else {
+    } else if (equals === -1) {
       value = argv[index + 1]
       if (value === undefined || value.startsWith("--")) {
         throw new Error(`Missing value for --${name}`)

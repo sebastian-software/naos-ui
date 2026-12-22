@@ -52,11 +52,20 @@ const dsdMarkup = rendered.html.replace(
   `Light-DOM slot projected before JavaScript upgrade.</${rendered.tagName}>`,
 )
 
+const SNAPSHOT_TTL_MS = 30 * 24 * 60 * 60 * 1000
+const snapshotOrigin = (process.env.NAOS_SHOWCASE_ORIGIN || "https://naos-ui.dev").replace(
+  /\/+$/u,
+  "",
+)
+const rawBase = process.env.NAOS_SHOWCASE_BASE || "/showcase/"
+const snapshotBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`
+const snapshotUrl = new URL(`${snapshotBase}hydration.html`, `${snapshotOrigin}/`).href
+
 const snapshotJson = JSON.stringify({
   version: 1,
-  url: "https://naos-ui.dev/showcase/hydration.html",
+  url: snapshotUrl,
   route: "/hydration.html",
-  expiresAt: 0,
+  expiresAt: Date.now() + SNAPSHOT_TTL_MS,
   data: initialOverview,
   actionData: null,
   resources: [["hydration-overview", initialOverview]],

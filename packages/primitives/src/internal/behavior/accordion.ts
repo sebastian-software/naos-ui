@@ -4,7 +4,9 @@ import { touchesItems } from "./item-mutations.js"
 
 export type NaosAccordionController = ReturnType<typeof accordion>
 
-export function createNaosAccordionController(options: Parameters<typeof accordion>[0]) {
+export function createNaosAccordionController(
+  options: Parameters<typeof accordion>[0],
+): NaosAccordionController {
   return accordion(options)
 }
 

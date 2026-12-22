@@ -245,7 +245,61 @@ test.describe("Naos UI Showcase Hub", () => {
       "data-snapshot-used",
       "true",
     )
+    await expect(page.locator("[data-hydration-proof]")).toHaveAttribute(
+      "data-snapshot-mismatch",
+      "none",
+    )
     await expect(page.locator("[data-boot-router-btn]")).toHaveText("Hydrated in-place")
+    expect(pageErrors).toEqual([])
+  })
+
+  test("Hydration rejects a URL mismatch and falls back to the client loader (#429)", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.message))
+
+    // The prerendered snapshot targets /hydration.html with no query string.
+    await page.goto("/hydration.html?source=mismatch")
+    await page.locator("[data-boot-router-btn]").click()
+
+    const proof = page.locator("[data-hydration-proof]")
+    await expect(proof).toBeVisible()
+    await expect(proof).toHaveAttribute("data-host-preserved", "false")
+    await expect(proof).toHaveAttribute("data-shadow-preserved", "false")
+    await expect(proof).toHaveAttribute("data-snapshot-used", "false")
+    await expect(proof).toHaveAttribute("data-snapshot-mismatch", "url")
+    await expect(page.locator("[data-metric-fetches]")).toHaveText("1")
+    await expect(page.locator("[data-hydration-timeline]")).toContainText(
+      "Snapshot mismatch (url) — fell back to client loader",
+    )
+
+    // The freshly mounted overview component is interactive after fallback.
+    const overview = page.locator("showcase-hydration-overview")
+    await overview.locator("[data-approve-btn]").click()
+    await expect(overview.locator("[data-overview-approvals]")).toHaveText("4")
+    expect(pageErrors).toEqual([])
+  })
+
+  test("Hydration rejects an expired snapshot and falls back to the client loader (#429)", async ({
+    page,
+  }) => {
+    const pageErrors: string[] = []
+    page.on("pageerror", (error) => pageErrors.push(error.message))
+
+    // Advance Date.now() past the build-time 30-day expiresAt without touching the HTML.
+    await page.clock.setFixedTime(Date.now() + 31 * 24 * 60 * 60 * 1000)
+    await page.goto("/hydration.html")
+    await page.locator("[data-boot-router-btn]").click()
+
+    const proof = page.locator("[data-hydration-proof]")
+    await expect(proof).toBeVisible()
+    await expect(proof).toHaveAttribute("data-snapshot-used", "false")
+    await expect(proof).toHaveAttribute("data-snapshot-mismatch", "stale")
+    await expect(page.locator("[data-metric-fetches]")).toHaveText("1")
+    await expect(page.locator("[data-hydration-timeline]")).toContainText(
+      "Snapshot mismatch (stale) — fell back to client loader",
+    )
     expect(pageErrors).toEqual([])
   })
 

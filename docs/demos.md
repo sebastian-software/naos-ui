@@ -130,12 +130,12 @@ example's diagnostic callback.
 ### Showcase hydration demo
 
 The showcase's `hydration.html` page restores a router snapshot over
-prerendered Declarative Shadow DOM. Its build writes the snapshot with a fixed
-URL and `expiresAt: 0` (`sites/showcase/scripts/build-hydration-html.mjs`),
-and `sites/showcase/src/hydration-main.ts` replaces `url` with the current
-`location.href` and `expiresAt` with one minute from now before the router
-starts. The demo therefore exercises the route, host and cache checks, but
-never the URL and expiry checks, and it doesn't show the mismatch path. Don't
-copy that rewrite: a real app renders the snapshot for the URL it serves and
-with an expiry that matches its caching, so `onSnapshotMismatch` reports
-`url` or `stale` when they don't hold. Tracked in #429.
+prerendered Declarative Shadow DOM. Its build writes `#naos-snapshot` with the
+canonical deployed URL (`https://naos-ui.dev/showcase/hydration.html`, or the
+active dev/preview origin via Vite's `transformIndexHtml`) and a real build-time
+`expiresAt` timestamp (`sites/showcase/scripts/build-hydration-html.mjs`), and
+`sites/showcase/src/hydration-main.ts` passes that JSON straight to
+`createRouter()` without rewriting it at boot. `#takeSnapshot()` therefore runs
+every validation check — `url`, `stale`, `route`, `shell`, and `cache` — and
+`onSnapshotMismatch` falls back to the client loader when a query string differs
+or the snapshot expires.

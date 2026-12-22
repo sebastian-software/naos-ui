@@ -200,6 +200,50 @@ test("paged virtual feed loads subsequent cursor pages via onRangeChange and res
   await expect(rows.first()).toHaveAttribute("aria-posinset", "1")
 })
 
+test("sparse pagedWindowResource pairs with <For virtual> without dense totalCount allocation (#427)", async ({
+  page,
+}) => {
+  await page.goto("/")
+
+  const host = page.locator("#virtual-list-case demo-virtual-window")
+  const viewport = host.locator("ul[part='viewport']")
+  const rows = viewport.locator("li[data-row-index]")
+
+  // Initial load resolves page 0 out of 50,000 total rows while mounting only a small DOM window.
+  await expect(host.locator("[data-window-total]")).toHaveText("50,000")
+  await expect(viewport.locator("li[data-row-index='0']")).toHaveAttribute("data-row-kind", "item")
+  await expect(viewport.locator("li[data-row-index='0']")).toContainText("Order #1 (page 1)")
+  await expect(rows.first()).toHaveAttribute("aria-setsize", "50000")
+  expect(await rows.count()).toBeLessThan(30)
+
+  // Jump straight to row #25,000 -> onRangeChange feeds setRange() -> loads only that offset's band.
+  await host.locator("[data-window-jump='middle']").click()
+  const middleRow = viewport.locator("li[data-row-index='24999']")
+  await expect(middleRow).toHaveAttribute("data-row-kind", "item")
+  await expect(middleRow).toHaveAttribute("aria-posinset", "25000")
+  await expect(middleRow).toContainText("Settlement #25000 (page 250)")
+  expect(await rows.count()).toBeLessThan(30)
+
+  // Jump near the end (#49,950) and confirm bounded page fetches (never fetching all 500 pages).
+  await host.locator("[data-window-jump='end']").click()
+  const endRow = viewport.locator("li[data-row-index='49949']")
+  await expect(endRow).toHaveAttribute("data-row-kind", "item")
+  await expect(endRow).toHaveAttribute("aria-posinset", "49950")
+  await expect(endRow).toContainText("Shipment #49950 (page 500)")
+
+  const cachedPages = Number(await host.locator("[data-window-cached-pages]").textContent())
+  const fetchedPages = Number(await host.locator("[data-window-fetched-pages]").textContent())
+  expect(cachedPages).toBeLessThanOrEqual(8)
+  expect(fetchedPages).toBeLessThanOrEqual(12)
+
+  // Switching sort resets to row #1 of the Priority resource cleanly.
+  await host.locator("[data-sort-btn='priority']").click()
+  await expect(viewport.locator("li[data-row-index='0']")).toHaveAttribute("data-row-kind", "item")
+  await expect(viewport.locator("li[data-row-index='0']")).toContainText(
+    "P0 Escalation #1 (page 1)",
+  )
+})
+
 test("virtualized naos-listbox renders 10k data items with custom renderItem and keyboard navigation", async ({
   page,
 }) => {

@@ -146,7 +146,7 @@ importers:
         specifier: ^1.60.0
         version: 1.65.1
       kerameikos:
-        specifier: github:sebastian-software/kerameikos
+        specifier: github:sebastian-software/kerameikos#3be339ea993ab6406137b4d05d085e9c1b16d6e6
         version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/3be339ea993ab6406137b4d05d085e9c1b16d6e6(ardo@6.9.1(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@6.0.3))(react@19.3.1)
       typescript:
         specifier: ^6.0.3
@@ -548,7 +548,7 @@ importers:
         specifier: ^6.9.1
         version: 6.9.1(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@7.1.0-dev.20261109.1)
       kerameikos:
-        specifier: github:sebastian-software/kerameikos
+        specifier: github:sebastian-software/kerameikos#3be339ea993ab6406137b4d05d085e9c1b16d6e6
         version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/3be339ea993ab6406137b4d05d085e9c1b16d6e6(ardo@6.9.1(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@7.1.0-dev.20261109.1))(react@19.3.1)
       lucide-react:
         specifier: ^1.14.0
@@ -597,7 +597,7 @@ importers:
         specifier: ^4.1.0
         version: 4.6.0
       kerameikos:
-        specifier: github:sebastian-software/kerameikos
+        specifier: github:sebastian-software/kerameikos#3be339ea993ab6406137b4d05d085e9c1b16d6e6
         version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/3be339ea993ab6406137b4d05d085e9c1b16d6e6(ardo@6.9.1(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@6.0.3))(react@19.3.1)
       shiki:
         specifier: ^4.1.0
@@ -640,7 +640,7 @@ importers:
         specifier: workspace:^
         version: link:../../packages/vite
       kerameikos:
-        specifier: github:sebastian-software/kerameikos
+        specifier: github:sebastian-software/kerameikos#3be339ea993ab6406137b4d05d085e9c1b16d6e6
         version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/3be339ea993ab6406137b4d05d085e9c1b16d6e6(ardo@6.9.1(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(oxc-parser@0.158.0)(typescript@6.0.3))(react@19.3.1)
     devDependencies:
       '@naos-ui/compiler':

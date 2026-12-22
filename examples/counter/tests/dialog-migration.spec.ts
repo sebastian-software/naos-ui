@@ -41,6 +41,7 @@ test("dialog preserves modal dismissal, focus and reconnect", async ({ page }) =
 })
 
 test("alert dialog names and describes its prompt, focuses cancel and restores nested focus", async ({
+  browserName,
   page,
 }) => {
   await page.goto("/")
@@ -56,7 +57,16 @@ test("alert dialog names and describes its prompt, focuses cancel and restores n
   const outerTrigger = outer.locator("[part~='trigger']").first()
   await outerTrigger.click()
   const trigger = alert.locator("[part~='trigger']")
-  await trigger.click()
+  const isDarwinWebKit = process.platform === "darwin" && browserName === "webkit"
+  // macOS WebKit does not focus buttons on mouse click (and blurs them on mousedown),
+  // leaving outer's close button as the pre-open active element that native <dialog>
+  // restores to. Activating via keyboard keeps trigger as the pre-open focused control.
+  if (isDarwinWebKit) {
+    await trigger.focus()
+    await trigger.press("Enter")
+  } else {
+    await trigger.click()
+  }
   const content = alert.locator("[part~='content']")
   const native = alert.locator("dialog")
   const cancel = alert.locator("[part~='close']")
@@ -64,9 +74,11 @@ test("alert dialog names and describes its prompt, focuses cancel and restores n
   await expect(native).toHaveAccessibleName("Delete project?")
   await expect(native).toHaveAccessibleDescription("This cannot be undone.")
   await expect(cancel).toBeFocused()
-  await page.keyboard.press("Tab")
+  // WebKit on macOS skips buttons on plain Tab unless Full Keyboard Access is on.
+  const tabKey = isDarwinWebKit ? "Alt+Tab" : "Tab"
+  await page.keyboard.press(tabKey)
   await expect(alert.locator("#confirm")).toBeFocused()
-  await page.keyboard.press("Shift+Tab")
+  await page.keyboard.press(`Shift+${tabKey}`)
   await expect(cancel).toBeFocused()
   await page.mouse.click(2, 2)
   await page.waitForTimeout(100)
