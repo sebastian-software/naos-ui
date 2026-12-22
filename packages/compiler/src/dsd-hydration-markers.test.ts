@@ -121,6 +121,7 @@ async function hydrate(code: string, html: string, tagName: string) {
   )
   const querySelector = vi.spyOn(root, "querySelector")
   const querySelectorAll = vi.spyOn(root, "querySelectorAll")
+  const createTreeWalker = vi.spyOn(document, "createTreeWalker")
   const errors: unknown[] = []
   const onError = (event: ErrorEvent) => errors.push(event.error ?? event.message)
   window.addEventListener("error", onError)
@@ -128,15 +129,66 @@ async function hydrate(code: string, html: string, tagName: string) {
   await import(/* @vite-ignore */ fileUrl(file)).catch((error: unknown) => errors.push(error))
   await tick()
   window.removeEventListener("error", onError)
-  const walks = { querySelector: querySelector.mock.calls, all: querySelectorAll.mock.calls }
+  const walks = {
+    querySelector: querySelector.mock.calls,
+    all: querySelectorAll.mock.calls,
+    walkers: createTreeWalker.mock.calls,
+  }
   querySelector.mockRestore()
   querySelectorAll.mockRestore()
+  createTreeWalker.mockRestore()
   return { errors, host, root, uniqueTag, walks }
+}
+
+/**
+ * Normalizes a DOM subtree for structural comparison between a hydrated shadow
+ * root and a fresh client-mounted shadow root (ignoring compiler-only
+ * `data-naos-node` / `data-naos-root` hydration attributes).
+ */
+function describeStructure(node: Node, hidden = false): unknown {
+  if (node.nodeType === 3) return { text: hidden ? "" : node.nodeValue }
+  if (node.nodeType === 8) return { comment: node.nodeValue }
+  if (node.nodeType === 1) {
+    const element = node as Element
+    const isHidden = hidden || element.hasAttribute("hidden")
+    const attrs = [...element.attributes]
+      .filter((attr) => attr.name !== "data-naos-node" && attr.name !== "data-naos-root")
+      .map(
+        (attr) =>
+          [attr.name, attr.name === "style" ? attr.value.replace(/;$/, "") : attr.value] as const,
+      )
+      .sort(([a], [b]) => a.localeCompare(b))
+    return {
+      tag: element.localName,
+      ns: element.namespaceURI,
+      attrs,
+      children: [...element.childNodes].map((child) => describeStructure(child, isHidden)),
+    }
+  }
+  return {
+    type: node.nodeType,
+    children: [...node.childNodes].map((child) => describeStructure(child, hidden)),
+  }
 }
 
 const count = (text: string, pattern: string) => text.split(pattern).length - 1
 
 beforeAll(() => {
+  if (typeof HTMLElement.prototype.attachInternals !== "function") {
+    HTMLElement.prototype.attachInternals = function attachInternals() {
+      return {
+        form: null,
+        labels: [] as unknown as NodeList,
+        validationMessage: "",
+        validity: { valid: true } as ValidityState,
+        willValidate: false,
+        checkValidity: () => true,
+        reportValidity: () => true,
+        setFormValue: () => {},
+        setValidity: () => {},
+      } as unknown as ElementInternals
+    }
+  }
   const buildDirectory = resolve(sourceDirectory, "../build")
   mkdirSync(buildDirectory, { recursive: true })
   directory = mkdtempSync(join(buildDirectory, "dsd-hydration-markers-"))
@@ -158,20 +210,25 @@ describe("hydration markers for components with static rows (#452)", () => {
     // {label} in the paragraph, {count()} in the button and in <strong>.
     expect(count(code, '__naosHydrationText(markers, "')).toBe(3)
     // The bound textarea's text, through its parent element.
-    expect(count(code, "__naosHydrationText(markers, this.#")).toBe(1)
+    expect(count(code, "__naosHydrationChildText(markers, this.#")).toBe(1)
     expect(count(code, "__naosHydrationMarkers(this.#root")).toBe(1)
     // One private field per looked-up node or text, none for the static rows.
     expect(code.match(/^ {2}#(?:node|text)\d+\w*;$/gm)).toHaveLength(12)
-    // The static heading text (text0) is created in #mount and never stored.
-    expect(code).toContain('document.createTextNode("Static heading")')
+    // The static heading text (text0) is never stored as a private field, and
+    // the static heading + 60 static rows are hoisted into one shared template (#453).
     expect(code).not.toContain("#text0")
     expect(code).not.toContain("data !== ")
+    expect(code).toContain("__naosCreateTemplate`<h2>Static heading</h2>")
+    const mountBody = code.split("  #mount() {")[1]?.split("  #hydrate() {")[0] ?? ""
+    expect(mountBody).not.toContain('document.createElement("li")')
+    expect(mountBody).not.toContain('document.createElement("ul")')
 
-    // The prerender carries markers for the same nodes and texts only, plus
-    // the Show anchor, which keeps its control-flow marker.
-    expect(count(html, "data-naos-node=")).toBe(8)
-    expect(count(html, 'data-naos-control="show" data-naos-node=')).toBe(1)
-    expect(count(html, "data-naos-text=")).toBe(3)
+    // The prerender carries markers for the exact looked-up nodes and texts
+    // only, with zero wrapper spans (Show anchor drops its unused node marker).
+    expect(count(html, "data-naos-node=")).toBe(7)
+    expect(count(html, 'data-naos-control="show">')).toBe(1)
+    expect(count(html, "data-naos-text=")).toBe(0)
+    expect(count(html, "<!--naos:text")).toBe(3)
     expect(html).toContain('<li class="row">Row 0 <b>static</b> text</li>')
     expect(html).toContain("<h2>Static heading</h2>")
     expect(html).toContain("<textarea>static</textarea>")
@@ -181,16 +238,18 @@ describe("hydration markers for components with static rows (#452)", () => {
     const short = compile(boardSource.replace(staticRows, '<li class="row">one</li>'), "board")
     const long = compile(boardSource, "board")
     expect(count(long.html, "data-naos-")).toBe(count(short.html, "data-naos-"))
+    expect(count(long.html, "<!--naos:")).toBe(count(short.html, "<!--naos:"))
     expect(count(long.code, "__naosHydration")).toBe(count(short.code, "__naosHydration"))
   })
 
-  it("hydrates the dynamic parts on the server nodes in one tree walk", async () => {
+  it("hydrates the dynamic parts on the server nodes in one tree walk with exact structural equivalence", async () => {
     const { code, html, tagName } = compile(boardSource, "board")
     const { errors, host, root, walks } = await hydrate(code, html, tagName)
     expect(errors).toEqual([])
-    // One querySelectorAll for the markers; no per-node querySelector.
+    // One TreeWalker pass for all markers; zero querySelector / querySelectorAll walks.
     expect(walks.querySelector).toHaveLength(0)
-    expect(walks.all).toHaveLength(1)
+    expect(walks.all).toHaveLength(0)
+    expect(walks.walkers).toHaveLength(1)
 
     const rows = root.querySelector("ul.rows")!
     const button = root.querySelector("button")!
@@ -203,6 +262,15 @@ describe("hydration markers for components with static rows (#452)", () => {
       "Hi",
       "b",
     ])
+
+    // Hydrated tree matches a fresh client mount structurally: zero wrapper
+    // spans and zero leftover comment nodes.
+    const fresh = document.createElement(host.localName)
+    document.body.append(fresh)
+    await tick()
+    expect(describeStructure(root)).toEqual(describeStructure(fresh.shadowRoot!))
+    expect(rows.outerHTML).toBe(fresh.shadowRoot!.querySelector("ul.rows")!.outerHTML)
+    expect(rows.querySelector("[data-naos-node], [data-naos-text]")).toBeNull()
 
     button.click()
     await tick()
@@ -222,22 +290,90 @@ describe("hydration markers for components with static rows (#452)", () => {
       "Bye",
       "b",
     ])
+  })
 
-    // Static rows hydrate to the same markup a client mount builds.
+  it("handles adjacent, empty, mixed, and SVG dynamic text without wrapper elements", async () => {
+    const edgeSource = `
+      import { state } from "@naos-ui/core"
+
+      export function TextEdges({ first = "", second = "World" }: { first?: string; second?: string } = {}) {
+        const count = state(0)
+        return (
+          <div class="edges">
+            <p class="adjacent">{first}{second}</p>
+            <p class="empty">{first}</p>
+            <p class="mixed">Hello {first} and {second} ({count()})!</p>
+            <svg viewBox="0 0 100 20">
+              <text x="0" y="10">{second}: {count()}</text>
+            </svg>
+            <button onClick={() => count.set(count() + 1)}>Bump</button>
+          </div>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(edgeSource, "text-edges")
+    expect(html).not.toContain("data-naos-text")
+    expect(html).not.toContain("<tspan")
+    expect(html).toContain(
+      '<p class="adjacent"><!--naos:text0--><!--/--><!--naos:text1-->World<!--/--></p>',
+    )
+    expect(html).toContain('<p class="empty"><!--naos:text2--><!--/--></p>')
+    expect(html).toContain(
+      '<text x="0" y="10"><!--naos:text10-->World<!--/-->: <!--naos:text12-->0<!--/--></text>',
+    )
+
+    const { errors, host, root } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+
+    // Exact structural equivalence with a fresh client mount before updates.
     const fresh = document.createElement(host.localName)
     document.body.append(fresh)
     await tick()
-    expect(rows.outerHTML).toBe(fresh.shadowRoot!.querySelector("ul.rows")!.outerHTML)
-    expect(rows.querySelector("[data-naos-node], [data-naos-text]")).toBeNull()
+    expect(describeStructure(root)).toEqual(describeStructure(fresh.shadowRoot!))
+
+    // Adjacent and empty dynamic text nodes exist as independent Text nodes.
+    const adjacent = root.querySelector("p.adjacent")!
+    const empty = root.querySelector("p.empty")!
+    const svgText = root.querySelector("svg text")!
+    expect(adjacent.childNodes).toHaveLength(2)
+    expect(empty.childNodes).toHaveLength(1)
+    expect(empty.firstChild?.nodeType).toBe(3)
+    expect(svgText.querySelector("tspan")).toBeNull()
+
+    // Reactive updates mutate those exact text nodes in place.
+    host.setAttribute("first", "Hello")
+    host.setAttribute("second", "Naos")
+    root.querySelector("button")!.click()
+    await tick()
+
+    expect(adjacent.textContent).toBe("HelloNaos")
+    expect(empty.textContent).toBe("Hello")
+    expect(root.querySelector("p.mixed")!.textContent).toBe("Hello Hello and Naos (1)!")
+    expect(svgText.textContent).toBe("Naos: 1")
+    expect(svgText.querySelector("tspan")).toBeNull()
   })
 
-  it("reports a missing marker for a node that is read after mount", async () => {
+  it("reports a missing marker for a node or dynamic text read after mount", async () => {
     const { code, html, tagName } = compile(boardSource, "board")
-    const broken = html.replace(/<button data-naos-node="node\d+"/, "<button")
-    expect(broken).not.toBe(html)
-    const { errors } = await hydrate(code, broken, tagName)
-    expect(String(errors[0])).toMatch(
+    const brokenNode = html.replace(/<button data-naos-node="node\d+"/, "<button")
+    expect(brokenNode).not.toBe(html)
+    const nodeResult = await hydrate(code, brokenNode, tagName)
+    expect(String(nodeResult.errors[0])).toMatch(
       /Naos hydration mismatch for <.+>: missing \[data-naos-node="node\d+"\]/,
+    )
+
+    const brokenText = html.replace(/<!--naos:text\d+-->/, "")
+    expect(brokenText).not.toBe(html)
+    const textResult = await hydrate(code, brokenText, tagName)
+    expect(String(textResult.errors[0])).toMatch(
+      /Naos hydration mismatch for <.+>: missing <!--naos:text\d+-->/,
+    )
+
+    const brokenEnd = html.replace(/<!--\/-->/, "")
+    expect(brokenEnd).not.toBe(html)
+    const endResult = await hydrate(code, brokenEnd, tagName)
+    expect(String(endResult.errors[0])).toMatch(
+      /Naos hydration mismatch for <.+>: expected text for <!--naos:text\d+-->/,
     )
   })
 
@@ -247,16 +383,116 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(count(code, "__naosHydrationElement(markers,")).toBe(1)
     expect(count(code, "__naosHydrationText(markers,")).toBe(1)
     expect(count(html, "data-naos-node=")).toBe(1)
-    expect(count(html, "data-naos-text=")).toBe(1)
+    expect(count(html, "data-naos-text=")).toBe(0)
+    expect(count(html, "<!--naos:text")).toBe(1)
 
-    const { errors, root, walks } = await hydrate(code, html, tagName)
+    const { errors, host, root, walks } = await hydrate(code, html, tagName)
     expect(errors).toEqual([])
-    expect(walks.all).toHaveLength(1)
+    expect(walks.all).toHaveLength(0)
+    expect(walks.walkers).toHaveLength(1)
+
+    const fresh = document.createElement(host.localName)
+    document.body.append(fresh)
+    await tick()
+    expect(describeStructure(root)).toEqual(describeStructure(fresh.shadowRoot!))
+
     const button = root.querySelector("button")!
     button.click()
     await tick()
     expect(root.querySelector("button")).toBe(button)
     expect(button.getAttribute("data-count")).toBe("1")
     expect(button.textContent).toBe("Count: 1")
+  })
+
+  it("mounts and hydrates template-backend components with widened tags, forms, and list islands (#453)", async () => {
+    const richSource = `
+      import { For, Index, formControl, state } from "@naos-ui/core"
+
+      export function RichTemplate({ label = "Items" }: { label?: string } = {}) {
+        const rows = state([{ id: 1, name: "Alpha" }, { id: 2, name: "Beta" }])
+        const tags = state(["one", "two"])
+        const value = state("init")
+        const control = formControl({ value: () => value() })
+        return (
+          <form class="shell">
+            <label>
+              <p><span>{label}</span></p>
+              <input value={value()} onInput={(e) => value.set((e.target as HTMLInputElement).value)} />
+            </label>
+            <a href="/docs">Docs</a>
+            <slot name="hint" />
+            <x-custom-badge data-label={label}><slot /></x-custom-badge>
+            <table>
+              <thead><tr><th>Name</th></tr></thead>
+              <tbody>
+                <For each={rows()}>{(row) => <tr key={row.id}><td>{row.name}</td></tr>}</For>
+              </tbody>
+            </table>
+            <div class="tags">
+              <Index each={tags()}>{(tag) => <span class="tag">{tag()}</span>}</Index>
+              <span class="tail">end</span>
+            </div>
+            <button
+              type="button"
+              class="add"
+              onClick={() => {
+                rows.set([...rows(), { id: 3, name: "Gamma" }])
+                tags.set([...tags(), "three"])
+                value.set("updated")
+              }}
+            >
+              Add
+            </button>
+          </form>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(richSource, "rich-template", "template")
+    expect(code).toContain("__naosCreateTemplate`")
+    expect(code).toContain("static formAssociated = true;")
+    expect(code).toContain("__naosReconcileKeyedNodes")
+    expect(html).not.toContain("data-naos-text")
+
+    const { errors, host, root, walks } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+    expect(walks.walkers).toHaveLength(1)
+
+    const fresh = document.createElement(host.localName)
+    document.body.append(fresh)
+    await tick()
+    expect(describeStructure(root)).toEqual(describeStructure(fresh.shadowRoot!))
+
+    // Initial state from both hydrated and freshly mounted trees.
+    for (const shadow of [root, fresh.shadowRoot!]) {
+      expect([...shadow.querySelectorAll("tbody > tr > td")].map((td) => td.textContent)).toEqual([
+        "Alpha",
+        "Beta",
+      ])
+      expect([...shadow.querySelectorAll(".tag")].map((el) => el.textContent)).toEqual([
+        "one",
+        "two",
+      ])
+      expect(shadow.querySelector("input")!.value).toBe("init")
+      expect(shadow.querySelector("x-custom-badge")!.getAttribute("data-label")).toBe("Items")
+    }
+
+    // Reactive updates work on both the hydrated and freshly mounted instances.
+    root.querySelector<HTMLButtonElement>("button.add")!.click()
+    host.setAttribute("label", "Updated")
+    await tick()
+
+    expect([...root.querySelectorAll("tbody > tr > td")].map((td) => td.textContent)).toEqual([
+      "Alpha",
+      "Beta",
+      "Gamma",
+    ])
+    expect([...root.querySelectorAll(".tag")].map((el) => el.textContent)).toEqual([
+      "one",
+      "two",
+      "three",
+    ])
+    expect(root.querySelector("input")!.value).toBe("updated")
+    expect(root.querySelector("p")!.textContent).toBe("Updated")
+    expect(root.querySelector("x-custom-badge")!.getAttribute("data-label")).toBe("Updated")
   })
 })

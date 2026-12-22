@@ -2179,11 +2179,15 @@ test("declarative shadow dom renders useful DOM before upgrade and hydrates afte
   await expect(counterButton).toHaveText("Count: 0")
   await expect(counterButton).toHaveAttribute("data-count", "0")
   await expect(
-    counter.evaluate(
-      (element) =>
-        Boolean(element.shadowRoot?.querySelector("[data-naos-root]")) &&
-        Boolean(element.shadowRoot?.querySelector("[data-naos-text='text0']")),
-    ),
+    counter.evaluate((element) => {
+      const root = element.shadowRoot
+      if (!root?.querySelector("[data-naos-root]")) return false
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT)
+      for (let node; (node = walker.nextNode());) {
+        if ((node as Comment).data === "naos:text0") return true
+      }
+      return false
+    }),
   ).resolves.toBe(true)
 
   const toggle = page.locator("#dsd-toggle-case demo-toggle")

@@ -26,35 +26,44 @@ export function findHydrationMarker(root: ParentNode, selector: string): Element
 }
 
 /**
- * Marker elements of one prerendered component by marker name, resolved in
- * one pass. Node (`nodeN...`) and text (`textN`) names never overlap.
+ * Marker nodes of one prerendered component by marker name, resolved in one
+ * pass. Node (`nodeN...`) and text (`textN`) names never overlap.
  */
-export type HydrationMarkers = Map<string, Element> & {
+export type HydrationMarkers = Map<string, Node> & {
   /** The component's shadow root, or its host in light DOM, for mismatch errors. */
   root?: ParentNode
 }
 
 /**
- * Collects every `data-naos-node` and `data-naos-text` marker below `root`
- * with one `querySelectorAll` per scope. The first marker in document order
- * wins, and markers in a native template's inert content come after the tree
- * that holds the template, depth first, as with {@link findHydrationMarker}.
+ * Collects every `data-naos-node` element and `<!--naos:textN-->` comment
+ * marker below `root` with one `TreeWalker` pass per scope. The first marker
+ * in document order wins, and markers in a native template's inert content
+ * come after the tree that holds the template, depth first, as with
+ * {@link findHydrationMarker}.
  */
 export function hydrationMarkers(root: ParentNode): HydrationMarkers {
   const markers: HydrationMarkers = new Map()
   markers.root = root
-  const scopes: ParentNode[] = [root]
+  const scopes: Node[] = [root]
   for (let scope; (scope = scopes.pop());) {
     const templates: ParentNode[] = []
-    for (const element of scope.querySelectorAll("[data-naos-node],[data-naos-text],template")) {
-      const name = element.getAttribute("data-naos-node") ?? element.getAttribute("data-naos-text")
-      if (name !== null && !markers.has(name)) markers.set(name, element)
-      // Only an HTML <template> holds inert content; `<meta content>` or a
-      // component's `content` prop must not be walked.
-      if (element.localName === "template") {
-        const content = (element as HTMLTemplateElement).content
-        if (content) templates.push(content)
+    // 129 = NodeFilter.SHOW_ELEMENT (1) | NodeFilter.SHOW_COMMENT (128).
+    const walker = document.createTreeWalker(scope, 129)
+    for (let node; (node = walker.nextNode());) {
+      let name: string | null = null
+      if (node.nodeType === 1) {
+        name = (node as Element).getAttribute("data-naos-node")
+        // Only an HTML <template> holds inert content; `<meta content>` or a
+        // component's `content` prop must not be walked.
+        if ((node as Element).localName === "template") {
+          const content = (node as HTMLTemplateElement).content
+          if (content) templates.push(content)
+        }
+      } else {
+        const data = (node as Comment).data
+        if (data.startsWith("naos:")) name = data.slice(5)
       }
+      if (name !== null && !markers.has(name)) markers.set(name, node)
     }
     // Popped first to last: each template's content, then its own templates.
     scopes.push(...templates.reverse())
@@ -71,34 +80,48 @@ function hydrationMismatch(markers: HydrationMarkers, reason: string): Error {
   )
 }
 
-/** The prerendered element carrying `data-naos-node="<marker>"` (or `data-naos-text`). */
+/** The prerendered element carrying `data-naos-node="<marker>"`. */
 export function hydrationElement(markers: HydrationMarkers, marker: string): Element {
   const element = markers.get(marker)
-  if (!element) {
-    const kind = marker.startsWith("text") ? "text" : "node"
-    throw hydrationMismatch(markers, `missing [data-naos-${kind}="${marker}"]`)
+  if (!element || element.nodeType !== 1) {
+    throw hydrationMismatch(markers, `missing [data-naos-node="${marker}"]`)
   }
-  return element
+  return element as Element
 }
 
 /**
- * The text node inside the `data-naos-text="<marker>"` wrapper, or the single
- * text child of a text-only `parent` element (`<textarea>`, `<style>`, ...).
- * An empty wrapper or parent gets a new empty text node.
+ * The text node bounded by `<!--naos:<marker>-->...<!--/-->`. Both comment
+ * markers are removed after adoption so the hydrated tree matches a client
+ * mount structurally; an empty range gets a new empty text node.
  */
-export function hydrationText(markers: HydrationMarkers, marker: string | Element): Text {
-  const isParent = typeof marker !== "string"
-  const parent = isParent ? marker : hydrationElement(markers, marker)
+export function hydrationText(markers: HydrationMarkers, marker: string): Text {
+  const start = markers.get(marker)
+  if (!start || start.nodeType !== 8) {
+    throw hydrationMismatch(markers, `missing <!--naos:${marker}-->`)
+  }
+  let node = start.nextSibling
+  // 3 is Node.TEXT_NODE, 8 is Node.COMMENT_NODE.
+  const hasText = node?.nodeType === 3
+  const end = hasText ? node!.nextSibling : node
+  if (end?.nodeType !== 8 || (end as Comment).data !== "/") {
+    throw hydrationMismatch(markers, `expected text for <!--naos:${marker}-->`)
+  }
+  if (!hasText) (start as ChildNode).after((node = document.createTextNode("")))
+  ;(start as ChildNode).remove()
+  ;(end as ChildNode).remove()
+  return node as Text
+}
+
+/**
+ * The single text child of a text-only element (`<textarea>`, `<style>`, ...).
+ * An empty parent gets a new empty text node.
+ */
+export function hydrationChildText(markers: HydrationMarkers, parent: Element): Text {
   let node = parent.firstChild
   if (!node) parent.append((node = document.createTextNode("")))
   // 3 is Node.TEXT_NODE.
-  if (node.nodeType !== 3 || (isParent && node.nextSibling)) {
-    throw hydrationMismatch(
-      markers,
-      isParent
-        ? `expected one text child in <${parent.localName}>`
-        : `expected text for [data-naos-text="${marker}"]`,
-    )
+  if (node.nodeType !== 3 || node.nextSibling) {
+    throw hydrationMismatch(markers, `expected one text child in <${parent.localName}>`)
   }
   return node as Text
 }

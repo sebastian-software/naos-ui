@@ -220,10 +220,11 @@ mod tests {
         let dsd = render_declarative_shadow_dom_module(source, "status-panel.wc.tsx", None)
             .expect("the server renderer should stay independent from browser template creation");
         assert!(dsd.template_html.contains("data-naos-node=\"node2\""));
-        assert!(dsd.template_html.contains("data-naos-text=\"text2\""));
+        assert!(dsd.template_html.contains("<!--naos:text2-->0<!--/-->"));
         // Static nodes and text get no hydration markers (#452).
         assert!(!dsd.template_html.contains("data-naos-node=\"node0\""));
-        assert!(!dsd.template_html.contains("data-naos-text=\"text1\""));
+        assert!(!dsd.template_html.contains("<!--naos:text1-->"));
+        assert!(!dsd.template_html.contains("data-naos-text"));
         assert!(dsd.template_html.contains("<h2>Status</h2>"));
     }
 
@@ -246,7 +247,7 @@ mod tests {
         // open a substitution the runtime would reject.
         assert!(
             result.code.contains(
-                r#"__naosCreateTemplate`<section title="a\`b \${c} \\d">Note</section>`;"#
+                r#"__naosCreateTemplate`<section title="a\`b \${c} \\d">Note</section>`"#
             ),
             "{}",
             result.code
@@ -307,6 +308,24 @@ mod tests {
                 "pre.wc.tsx",
                 "<pre>Leading newline is parser-sensitive</pre>",
             ),
+            ("p-block-child.wc.tsx", "<p><div>Closes p</div></p>"),
+            (
+                "nested-anchor.wc.tsx",
+                "<a href=\"/\"><a href=\"/x\">Nested</a></a>",
+            ),
+            (
+                "nested-form.wc.tsx",
+                "<form><form><button>Go</button></form></form>",
+            ),
+            (
+                "table-direct-tr.wc.tsx",
+                "<table><tr><td>Implicit tbody</td></tr></table>",
+            ),
+            ("select-div.wc.tsx", "<select><div>Invalid</div></select>"),
+            (
+                "option-child.wc.tsx",
+                "<select><option><b>Bold</b></option></select>",
+            ),
         ] {
             let source = format!("export function InvalidNesting() {{ return {template}; }}");
             let error = transform_component_module_with_dom_backend(
@@ -328,6 +347,154 @@ mod tests {
                     );
             assert!(!auto.code.contains("content.cloneNode(true)"));
         }
+    }
+
+    #[test]
+    fn imperative_backend_should_hoist_maximal_static_subtrees_into_shared_templates() {
+        let source = r#"
+            import { Show, state } from "@naos-ui/core";
+
+            export function StaticIsland({ label = "Hi" }: { label?: string } = {}) {
+              const open = state(false);
+              return (
+                <section class="card">
+                  <header class="head">
+                    <h2>Static title</h2>
+                    <p>Static <b>description</b></p>
+                  </header>
+                  <button onClick={() => open.set(!open())}>{label}</button>
+                  <Show when={open()} fallback={<div class="empty"><span>Nothing</span><em>yet</em></div>}>
+                    <p class="active"><span>Open</span>: {label}</p>
+                  </Show>
+                </section>
+              );
+            }
+        "#;
+
+        let result = transform_component_module(source, "static-island.wc.tsx")
+            .expect("imperative transform should succeed");
+        assert!(
+            result.code.contains("let __naosStatic0, __naosStatic1;"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains(
+                "__naosCreateTemplate`<header class=\"head\"><h2>Static title</h2><p>Static <b>description</b></p></header>`"
+            ),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains(
+                "__naosCreateTemplate`<div class=\"empty\"><span>Nothing</span><em>yet</em></div>`"
+            ),
+            "{}",
+            result.code
+        );
+        assert!(
+            !result.code.contains("document.createElement(\"header\")"),
+            "{}",
+            result.code
+        );
+        assert!(
+            !result.code.contains("document.createElement(\"h2\")"),
+            "{}",
+            result.code
+        );
+        assert!(
+            !result.code.contains("document.createElement(\"b\")"),
+            "{}",
+            result.code
+        );
+        // Bound button stays imperative.
+        assert!(
+            result.code.contains("document.createElement(\"button\")"),
+            "{}",
+            result.code
+        );
+    }
+
+    #[test]
+    fn template_backend_should_support_widened_tags_form_controls_and_list_islands() {
+        let source = r#"
+            import { For, Index, formControl, state } from "@naos-ui/core";
+
+            export function RichTemplate({ label = "Field" }: { label?: string } = {}) {
+              const items = state([{ id: 1, name: "Alpha" }, { id: 2, name: "Beta" }]);
+              const tags = state(["a", "b"]);
+              const value = state("");
+              const control = formControl({ value: () => value() });
+              return (
+                <form class="shell">
+                  <label>
+                    <p><span>{label}</span></p>
+                    <input value={value()} onInput={(event) => value.set((event.target as HTMLInputElement).value)} />
+                  </label>
+                  <a href="/docs">Docs</a>
+                  <slot name="hint" />
+                  <ui-badge data-label={label}><slot /></ui-badge>
+                  <table>
+                    <thead><tr><th>Name</th></tr></thead>
+                    <tbody>
+                      <For each={items()}>{(item) => <tr key={item.id}><td>{item.name}</td></tr>}</For>
+                    </tbody>
+                  </table>
+                  <div class="tags">
+                    <Index each={tags()}>{(tag) => <span>{tag()}</span>}</Index>
+                    <span class="tail">end</span>
+                  </div>
+                </form>
+              );
+            }
+        "#;
+
+        let result = transform_component_module_with_dom_backend(
+            source,
+            "rich-template.wc.tsx",
+            DomBackend::Template,
+        )
+        .expect("widened tags, formControl, and list islands should compile in template backend");
+
+        assert!(
+            result.code.contains("__naosCreateTemplate`"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains("static formAssociated = true;"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains("<slot name=\"hint\"></slot>"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains("<ui-badge><slot></slot></ui-badge>"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result
+                .code
+                .contains("<table><thead><tr><th>Name</th></tr></thead><tbody></tbody></table>"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result
+                .code
+                .contains("<span style=\"display: contents\" data-naos-control=\"for\"></span>"),
+            "{}",
+            result.code
+        );
+        assert!(
+            result.code.contains("__naosReconcileKeyedNodes"),
+            "{}",
+            result.code
+        );
     }
 
     #[test]
@@ -4082,9 +4249,11 @@ mod tests {
         );
         assert!(result.code.contains("__naosLazySheet([css])"));
         assert!(result.code.contains("styles: __naosComponentStyles"));
-        assert!(result.code.contains("document.createElement(\"slot\")"));
-        assert!(result.code.contains("setAttribute(\"name\", \"icon\")"));
-        assert!(result.code.contains("setAttribute(\"part\", \"button\")"));
+        assert!(
+            result.code.contains(
+                "<button part=\"button\"><slot name=\"icon\"></slot><slot></slot></button>"
+            )
+        );
     }
 
     #[test]
@@ -4133,8 +4302,12 @@ mod tests {
         assert!(result.template_html.contains("data-naos-root=\"\""));
         assert!(result.template_html.contains("data-naos-node=\"node0\""));
         assert!(result.template_html.contains("data-count=\"0\""));
-        assert!(result.template_html.contains("data-naos-text=\"text0\""));
-        assert!(result.template_html.contains("Clicks: 0"));
+        assert!(
+            result
+                .template_html
+                .contains("<!--naos:text0-->Clicks: 0<!--/-->")
+        );
+        assert!(!result.template_html.contains("data-naos-text"));
         assert!(!result.template_html.contains("onClick"));
     }
 
@@ -4221,7 +4394,8 @@ mod tests {
         };
         let html = render_wrapped("{}");
         assert!(
-            html.starts_with("<x-chip enabled=\"true\" count=\"3\">") && html.contains(">3</span>"),
+            html.starts_with("<x-chip enabled=\"true\" count=\"3\">")
+                && html.contains("<!--naos:text2-->3<!--/-->"),
             "{html}"
         );
         assert!(render_wrapped(r#"{"enabled":false}"#).starts_with("<x-chip enabled=\"false\""));
@@ -4352,7 +4526,7 @@ mod tests {
             Err(error) => panic!("DSD render failed: {error}"),
         };
 
-        assert!(result.template_html.contains("data-naos-text=\"text0\""));
+        assert!(result.template_html.contains("<!--naos:text0--><!--/-->"));
         assert!(!result.template_html.contains("Count: 0"));
     }
 
@@ -4395,11 +4569,7 @@ mod tests {
             result.template_html
         );
         assert!(result.template_html.contains("Count: A,Count"));
-        assert!(
-            result
-                .template_html
-                .contains("data-naos-text=\"text1\"></span>")
-        );
+        assert!(result.template_html.contains("<!--naos:text1--><!--/-->"));
     }
 
     const PRIMITIVE_CONTRACT_SOURCE: &str = r#"
@@ -4513,7 +4683,8 @@ mod tests {
         assert_contains(&result.template_html, "<slot></slot>");
         assert_contains(&result.template_html, "data-naos-root=\"\"");
         assert_contains(&result.template_html, "data-naos-node=\"node0\"");
-        assert_contains(&result.template_html, "data-naos-text=\"text0\"");
+        assert_contains(&result.template_html, "<!--naos:text0-->Power<!--/-->");
+        assert_not_contains(&result.template_html, "data-naos-text");
         assert_contains(&result.template_html, "data-naos-control=\"show\"");
         assert_contains(&result.template_html, "data-naos-control=\"for\"");
         assert_not_contains(&result.template_html, "addEventListener");
