@@ -26,11 +26,15 @@ import {
   listen,
   markAllDirty,
   markDirty,
+  markStateDirty,
+  markStateKeyedDirty,
   markStructuralDirty,
   prepareShadow,
   registerFormEnhancement,
   registerKeyedBinding,
+  registerKeyedList,
   reconcileKeyed,
+  reconcileKeyedList,
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
@@ -988,7 +992,7 @@ describe("shared runtime kernel", () => {
       keyedSelectors: { selected: ["isSelected"] },
     })
     instanceKernel.mounted = true
-    instanceKernel.needsFullUpdate = false
+    instanceKernel.dirtyMask = 0
     instanceKernel.state.selected = "a"
     const updates: string[] = []
     const updateA = () => {
@@ -1012,7 +1016,7 @@ describe("shared runtime kernel", () => {
     unregisterKeyedBinding(instanceKernel, "isSelected", "a", updateA)
     unregisterKeyedBinding(instanceKernel, "isSelected", "b", updateB)
     unregisterKeyedBinding(instanceKernel, "isSelected", "c", updateC)
-    expect(instanceKernel.keyedBindings.size).toBe(0)
+    expect(instanceKernel.keyedBindings?.size ?? 0).toBe(0)
   })
 
   it("keeps several keyed bindings per key and runs selector changes queued while rendering", () => {
@@ -1027,7 +1031,7 @@ describe("shared runtime kernel", () => {
       },
     })
     instanceKernel.mounted = true
-    instanceKernel.needsFullUpdate = true
+    instanceKernel.dirtyMask = -1
     instanceKernel.state.selected = "a"
     const first = () => updates.push("b1")
     const second = () => updates.push("b2")
@@ -1042,7 +1046,7 @@ describe("shared runtime kernel", () => {
     flushSync(instanceKernel)
     expect(updates).toEqual(["b1", "b2", "b2"])
     unregisterKeyedBinding(instanceKernel, "isSelected", "b", second)
-    expect(instanceKernel.keyedBindings.size).toBe(0)
+    expect(instanceKernel.keyedBindings?.size ?? 0).toBe(0)
   })
 
   it("matches selector keys by identity and keeps queued changes across a failed flush", () => {
@@ -1055,7 +1059,7 @@ describe("shared runtime kernel", () => {
       },
     })
     instanceKernel.mounted = true
-    instanceKernel.needsFullUpdate = false
+    instanceKernel.dirtyMask = 0
     const first = { id: 1 }
     const twin = { id: 1 }
     instanceKernel.state.selected = null
@@ -1559,7 +1563,7 @@ describe("shared runtime kernel", () => {
       flushSync(instanceKernel)
       expect(reporter).toHaveBeenCalledOnce()
       // An effect error does not force the next pass into a full update.
-      expect(instanceKernel.needsFullUpdate).toBe(false)
+      expect(instanceKernel.dirtyMask).toBe(0)
 
       markDirty(instanceKernel, "other")
       flushSync(instanceKernel)
@@ -3012,5 +3016,270 @@ describe("markStructuralDirty", () => {
     flushSync(kernel)
     expect(computeRuns).toBe(3)
     expect(readDerived()).toBe(30)
+  })
+})
+
+describe("bitmask dirty tracking & overflow (#531)", () => {
+  it("tracks SMI bits, overflow sources beyond 31, and per-computed cValid masks", () => {
+    const passes: Array<{ mask: number; overflow: string[] | null; cValid: number }> = []
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, {
+      shadow: false,
+      bitmask: true,
+      hostId: false,
+      update(owner, dirty, overflow) {
+        passes.push({
+          mask: dirty as unknown as number,
+          overflow: overflow ? [...overflow] : null,
+          cValid: owner.cValid,
+        })
+      },
+    })
+
+    connect(k)
+    expect(passes).toEqual([{ mask: -1, overflow: null, cValid: 0 }])
+    expect(k.dirtyMask).toBe(0)
+    expect(k.dirtyOverflow).toBeNull()
+
+    // Mark computed slots 0 and 1 valid (cValid = 0b11).
+    k.cValid = 0b11
+    // Source bit 1 (mask 2) invalidates only computed bit 0 (cMask 1), keeping bit 1 valid!
+    markStateDirty(k, 2, 1)
+    expect(k.cValid).toBe(0b10)
+    expect(k.dirtyOverflow).toBeNull()
+    flushSync(k)
+    expect(passes.at(-1)).toEqual({ mask: 2, overflow: null, cValid: 0b10 })
+
+    // Overflow source (> 31 sources) falls back to dirtyOverflow without disturbing SMI bits.
+    k.cValid = 0b111
+    markStateDirty(k, "s31", 0b100)
+    expect(k.cValid).toBe(0b011)
+    flushSync(k)
+    expect(passes.at(-1)).toEqual({ mask: 0, overflow: ["s31"], cValid: 0b011 })
+    expect(k.dirtyOverflow).toBeNull()
+
+    // Structural numeric bit preserves cValid.
+    k.cValid = 0b111
+    markStructuralDirty(k, 1 << 5)
+    expect(k.cValid).toBe(0b111)
+    flushSync(k)
+    expect(passes.at(-1)).toEqual({ mask: 1 << 5, overflow: null, cValid: 0b111 })
+  })
+})
+
+describe("reconcileKeyedList & registerKeyedList (#533)", () => {
+  type RowItem = { id: string; label: string }
+  type RowRec = { key: unknown; node: FakeListNode; value: RowItem; index: number; patched: number }
+
+  function harness(movable = true) {
+    const container = new FakeListContainer(movable)
+    const disposed: string[] = []
+    const warnings: unknown[] = []
+    let records: RowRec[] = []
+
+    const create = (item: RowItem, index: number, key: unknown): RowRec => ({
+      key,
+      node: new FakeListNode(`${item.id}:${item.label}`),
+      value: item,
+      index,
+      patched: 0,
+    })
+    const patch = (rec: RowRec, item: RowItem, index: number) => {
+      rec.value = item
+      rec.index = index
+      rec.patched += 1
+    }
+    const dispose = (rec: RowRec) => {
+      disposed.push(String(rec.key))
+    }
+    const run = (items: RowItem[]) => {
+      container.operations.length = 0
+      records = reconcileKeyedList(
+        container as unknown as Node,
+        records as unknown as Array<{ key: unknown; node: Node }>,
+        items,
+        (item) => item.id,
+        create as unknown as (
+          item: RowItem,
+          index: number,
+          key: unknown,
+        ) => { key: unknown; node: Node },
+        patch as unknown as (
+          record: { key: unknown; node: Node },
+          item: RowItem,
+          index: number,
+        ) => void,
+        dispose as unknown as (record: { key: unknown; node: Node }) => void,
+        (key) => warnings.push(key),
+      ) as unknown as RowRec[]
+      return records
+    }
+    return { container, disposed, warnings, run, getRecords: () => records }
+  }
+
+  it("handles append, prepend, push/pop/shift/unshift, swap, remove, middle LIS reorder, and full replacement", () => {
+    const h = harness(true)
+    const a: RowItem = { id: "a", label: "A" }
+    const b: RowItem = { id: "b", label: "B" }
+    const c: RowItem = { id: "c", label: "C" }
+    const d: RowItem = { id: "d", label: "D" }
+    const e: RowItem = { id: "e", label: "E" }
+
+    // Initial mount.
+    h.run([b, c])
+    expect(h.container.children.map((n) => n.name)).toEqual(["b:B", "c:C"])
+
+    // Append (push).
+    h.run([b, c, d])
+    expect(h.container.children.map((n) => n.name)).toEqual(["b:B", "c:C", "d:D"])
+    expect(h.container.operations).toEqual(["insert d:D"])
+
+    // Prepend (unshift).
+    h.run([a, b, c, d])
+    expect(h.container.children.map((n) => n.name)).toEqual(["a:A", "b:B", "c:C", "d:D"])
+    expect(h.container.operations).toEqual(["insert a:A"])
+
+    // Two-ended swap (move a <-> d).
+    h.run([d, b, c, a])
+    expect(h.container.children.map((n) => n.name)).toEqual(["d:D", "b:B", "c:C", "a:A"])
+    expect(h.container.operations.filter((op) => op.startsWith("move")).length).toBeLessThanOrEqual(
+      2,
+    )
+
+    // Pop & shift.
+    h.run([b, c])
+    expect(h.container.children.map((n) => n.name)).toEqual(["b:B", "c:C"])
+    expect(h.disposed).toEqual(["d", "a"])
+
+    // Middle reorder with LIS: [a, b, c, d, e] -> [a, d, b, c, e] moves only d!
+    h.run([a, b, c, d, e])
+    h.run([a, d, b, c, e])
+    expect(h.container.children.map((n) => n.name)).toEqual(["a:A", "d:D", "b:B", "c:C", "e:E"])
+    expect(h.container.operations).toEqual(["move d:D"])
+
+    // In-place row mutation with same object reference MUST still call patch!
+    const prevPatched = h.getRecords()[0]!.patched
+    a.label = "A-mutated"
+    h.run([a, d, b, c, e])
+    expect(h.getRecords()[0]!.patched).toBe(prevPatched + 1)
+    expect(h.getRecords()[0]!.value.label).toBe("A-mutated")
+
+    // Disjoint full replacement clears via textContent = "" fast path.
+    const x: RowItem = { id: "x", label: "X" }
+    const y: RowItem = { id: "y", label: "Y" }
+    h.run([x, y])
+    expect(h.container.children.map((n) => n.name)).toEqual(["x:X", "y:Y"])
+    expect(h.container.operations[0]).toBe("clear")
+  })
+
+  it("warns on duplicate keys, keeps the first retained row, and disposes duplicates cleanly", () => {
+    const h = harness(true)
+    h.run([
+      { id: "k", label: "1" },
+      { id: "k", label: "2" },
+      { id: "m", label: "3" },
+    ])
+    expect(h.warnings).toEqual(["k"])
+    expect(h.container.children.map((n) => n.name)).toEqual(["k:1", "k:2", "m:3"])
+    const firstNode = h.container.children[0]
+
+    h.run([
+      { id: "k", label: "1b" },
+      { id: "m", label: "3b" },
+    ])
+    expect(h.container.children[0]).toBe(firstNode)
+    expect(h.getRecords().map((r) => `${r.value.id}:${r.value.label}`)).toEqual(["k:1b", "m:3b"])
+    expect(h.disposed).toEqual(["k"])
+  })
+
+  it("matches expected order across 200 randomized mutations", () => {
+    let seed = 42
+    const nextRand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      return seed / 2147483648
+    }
+    for (let round = 0; round < 200; round += 1) {
+      const h = harness(nextRand() < 0.5)
+      let idCounter = 0
+      const makeItems = (n: number) =>
+        Array.from({ length: n }, () => {
+          const id = `k${idCounter++}`
+          return { id, label: id }
+        })
+      let items = makeItems(Math.floor(nextRand() * 20))
+      h.run(items)
+      expect(h.container.children.map((n) => n.name)).toEqual(
+        items.map((i) => `${i.id}:${i.label}`),
+      )
+
+      for (let step = 0; step < 3; step += 1) {
+        const next = items.filter(() => nextRand() < 0.75)
+        for (let i = next.length - 1; i > 0; i -= 1) {
+          if (nextRand() < 0.35) {
+            const j = Math.floor(nextRand() * (i + 1))
+            ;[next[i], next[j]] = [next[j]!, next[i]!]
+          }
+        }
+        const add = Math.floor(nextRand() * 4)
+        for (let i = 0; i < add; i += 1) {
+          const item = makeItems(1)[0]!
+          next.splice(Math.floor(nextRand() * (next.length + 1)), 0, item)
+        }
+        h.run(next)
+        expect(h.container.children.map((n) => n.name)).toEqual(
+          next.map((i) => `${i.id}:${i.label}`),
+        )
+        items = next
+      }
+    }
+  })
+
+  it("registerKeyedList dispatches only matching rows with zero per-row closures", () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false, bitmask: true, hostId: false })
+    const rows = [
+      { key: "a", group: "g1" },
+      { key: "b", group: "g1" },
+      { key: "c", group: "g2" },
+    ]
+    const selectedRuns: string[] = []
+    const groupRuns: string[] = []
+    let active = true
+
+    registerKeyedList(
+      k,
+      "sel",
+      () => rows,
+      (r) => selectedRuns.push(r.key as string),
+    )
+    registerKeyedList(
+      k,
+      "grp",
+      () => rows,
+      (r) => groupRuns.push(r.key as string),
+      (r) => (r as { group: string }).group,
+      () => active,
+    )
+
+    connect(k)
+    expect(k.keyedBindings).toBeNull()
+    expect(k.keyedLists?.size).toBe(2)
+
+    // Changing sel from "a" -> "c" patches ONLY "a" and "c" (skips "b").
+    markStateKeyedDirty(k, 1, 0, ["sel"], "a", "c")
+    flushSync(k)
+    expect(selectedRuns).toEqual(["a", "c"])
+
+    // Changing grp from "g1" -> "g2" patches all rows in g1 and g2.
+    markStateKeyedDirty(k, 2, 0, ["grp"], "g1", "g2")
+    flushSync(k)
+    expect(groupRuns).toEqual(["a", "b", "c"])
+
+    // When active() returns false, list callback is skipped.
+    groupRuns.length = 0
+    active = false
+    markStateKeyedDirty(k, 2, 0, ["grp"], "g2", "g1")
+    flushSync(k)
+    expect(groupRuns).toEqual([])
   })
 })

@@ -36,14 +36,14 @@ class FakeElement extends EventTarget {
   }
 
   setAttribute(name: string, value: string): void {
-    const oldValue = this.getAttribute(name)
+    const oldValue = this.attributes.get(name) ?? null
     this.attributes.set(name, value)
     this.writes.push(`${name}=${value}`)
     this.observed?.(name, oldValue, value)
   }
 
   removeAttribute(name: string): void {
-    const oldValue = this.getAttribute(name)
+    const oldValue = this.attributes.get(name) ?? null
     if (oldValue === null) return
     this.attributes.delete(name)
     this.writes.push(`-${name}`)
@@ -147,7 +147,7 @@ describe("child component props", () => {
     expect(order).toEqual(["writes:0"])
     expect(card.passes).toEqual([new Set(["label", "count", "active"])])
     expect(card.kernel.props).toMatchObject({ label: "Card", count: 2, active: true })
-    expect(card.element.getAttribute("active")).toBe("true")
+    expect(card.element.getAttribute("active")).toBe("")
   })
 
   it("runs the child pass before the parent's effects", () => {
@@ -930,5 +930,138 @@ describe("child text", () => {
   it("renders null, undefined and booleans as nothing, like JSX (#320)", () => {
     expect([null, undefined, false, true].map(childText)).toEqual(["", "", "", ""])
     expect([0, Number.NaN, "", "x", 12n].map(childText)).toEqual(["0", "NaN", "", "x", "12"])
+  })
+})
+
+describe("direct kernel prop writes & adoptUpgradeProps (#532)", () => {
+  it("makes zero DOM calls on unchanged props and avoids getAttribute/attrChanged round-trips on changed props", () => {
+    const card = mounted()
+    const getAttrSpy = vi.spyOn(card.element, "getAttribute")
+    const setAttrSpy = vi.spyOn(card.element, "setAttribute")
+    const removeAttrSpy = vi.spyOn(card.element, "removeAttribute")
+    let attrChangedCalls = 0
+    card.element.observed = (name, oldValue, newValue) => {
+      attrChangedCalls += 1
+      attrChanged(card.kernel, name, oldValue, newValue)
+    }
+
+    // First write changes label & count & active: zero getAttribute, one direct reflect each,
+    // and attrChanged sees reflecting flag (no re-parse or duplicate update pass).
+    const host1 = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", "Hello")
+      setChildAttr(card.element as unknown as Element, "count", 7)
+      setChildAttr(card.element as unknown as Element, "active", true)
+    })
+    flushSync(host1)
+    expect(getAttrSpy).toHaveBeenCalledTimes(0)
+    expect(setAttrSpy).toHaveBeenCalledTimes(3)
+    expect(removeAttrSpy).toHaveBeenCalledTimes(0)
+    expect(card.element.attributes.get("label")).toBe("Hello")
+    expect(card.element.attributes.get("count")).toBe("7")
+    expect(card.element.attributes.get("active")).toBe("")
+    expect(card.kernel.props).toMatchObject({ label: "Hello", count: 7, active: true })
+    expect(card.passes).toEqual([new Set(["label", "count", "active"])])
+    expect(attrChangedCalls).toBe(3)
+
+    // Unchanged writes make ZERO DOM calls (getAttribute, setAttribute, removeAttribute) and 0 passes.
+    getAttrSpy.mockClear()
+    setAttrSpy.mockClear()
+    removeAttrSpy.mockClear()
+    card.passes.length = 0
+    attrChangedCalls = 0
+    const host2 = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", "Hello")
+      setChildAttr(card.element as unknown as Element, "count", 7)
+      setChildAttr(card.element as unknown as Element, "active", true)
+    })
+    flushSync(host2)
+    expect(getAttrSpy).toHaveBeenCalledTimes(0)
+    expect(setAttrSpy).toHaveBeenCalledTimes(0)
+    expect(removeAttrSpy).toHaveBeenCalledTimes(0)
+    expect(attrChangedCalls).toBe(0)
+    expect(card.passes).toEqual([])
+
+    // Removing via null/undefined falls back to default and removes reflected attribute once.
+    const host3 = parent(() => {
+      setChildAttr(card.element as unknown as Element, "label", null)
+      setChildAttr(card.element as unknown as Element, "count", Number.NaN)
+      setChildAttr(card.element as unknown as Element, "active", false)
+    })
+    flushSync(host3)
+    expect(getAttrSpy).toHaveBeenCalledTimes(0)
+    expect(removeAttrSpy).toHaveBeenCalledTimes(2) // label (removed on null), active (removed on false)
+    expect(setAttrSpy).toHaveBeenCalledTimes(1) // count coerced NaN -> default 0 reflected as "0"
+    expect(card.kernel.props).toMatchObject({ label: "", count: 0, active: false })
+    expect(card.passes).toEqual([new Set(["label", "count", "active"])])
+  })
+
+  it("handles non-reflected rich props and non-Naos elements cleanly", () => {
+    const card = mounted()
+    const setAttrSpy = vi.spyOn(card.element, "setAttribute")
+    const items = ["a", "b"]
+    const host = parent(() => {
+      setChildAttr(card.element as unknown as Element, "items", items)
+    })
+    flushSync(host)
+    // Rich prop is non-reflected, so zero DOM attribute writes.
+    expect(setAttrSpy).toHaveBeenCalledTimes(0)
+    expect(card.kernel.props.items).toBe(items)
+    expect(card.passes).toEqual([new Set(["items"])])
+
+    // Plain element without a Naos kernel still writes attributes directly.
+    const plain = new FakeElement()
+    setChildAttr(plain as unknown as Element, "data-x", "ok")
+    expect(plain.getAttribute("data-x")).toBe("ok")
+  })
+
+  it("adopts genuine pre-upgrade own properties while skipping getOwnPropertyDescriptor for prototype props and post-upgrade mounts", () => {
+    class UpgradeElement extends FakeElement {
+      declare label?: string
+      declare count?: number
+    }
+    defineProps(UpgradeElement as unknown as CustomElementConstructor, childSpec)
+
+    // Pre-upgrade own property set directly on instance before kernel connects.
+    const preUpgrade = new UpgradeElement()
+    Object.defineProperty(preUpgrade, "label", {
+      value: "PreUpgrade",
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    })
+    const preKernel = createKernel(preUpgrade as unknown as HTMLElement, childSpec)
+    ;(preUpgrade as unknown as Record<symbol, Kernel>)[K] = preKernel
+    connect(preKernel)
+    expect(preKernel.props.label).toBe("PreUpgrade")
+    expect(Object.hasOwn(preUpgrade, "label")).toBe(false)
+
+    // Element with no own properties: Object.hasOwn fast-path avoids Object.getOwnPropertyDescriptor.
+    const descSpy = vi.spyOn(Object, "getOwnPropertyDescriptor")
+    const cleanEl = new UpgradeElement()
+    const cleanKernel = createKernel(cleanEl as unknown as HTMLElement, childSpec)
+    ;(cleanEl as unknown as Record<symbol, Kernel>)[K] = cleanKernel
+    descSpy.mockClear()
+    connect(cleanKernel)
+    const propLookups = descSpy.mock.calls.filter(([target]) => target === cleanEl)
+    expect(propLookups).toHaveLength(0)
+
+    // Post-upgrade mount() suppresses adoptUpgradeProps loop for child kernels created during mount.
+    const hostEl = new FakeElement()
+    let mountedChild!: UpgradeElement
+    const hostKernel = createKernel(hostEl as unknown as HTMLElement, {
+      shadow: false,
+      mount() {
+        mountedChild = new UpgradeElement()
+        const ck = createKernel(mountedChild as unknown as HTMLElement, childSpec)
+        ;(mountedChild as unknown as Record<symbol, Kernel>)[K] = ck
+        connect(ck)
+      },
+    })
+    const hasOwnSpy = vi.spyOn(Object, "hasOwn")
+    connect(hostKernel)
+    const childHasOwnCalls = hasOwnSpy.mock.calls.filter(([target]) => target === mountedChild)
+    expect(childHasOwnCalls).toHaveLength(0)
+    descSpy.mockRestore()
+    hasOwnSpy.mockRestore()
   })
 })

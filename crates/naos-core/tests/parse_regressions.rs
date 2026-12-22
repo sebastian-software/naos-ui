@@ -64,7 +64,8 @@ fn a_prop_named_event_should_not_collide_with_the_listener_parameter() {
         }
     "#;
     let code = transform_ok(source, "event-card.wc.tsx");
-    assert!(code.contains("const { event, open } = this.#createBindings();"));
+    assert!(code.contains("this.#setS0(!this.#s0)"));
+    assert!(code.contains("this.#props.event?.title"));
     assert!(code.contains("(__naosEvent) => {"));
 }
 
@@ -117,8 +118,8 @@ fn comparisons_and_strings_with_angle_brackets_should_not_count_as_jsx() {
         }
     "#;
     let code = transform_ok(source, "limit.wc.tsx");
-    assert!(code.contains("__naosChildText(n()<max ? \"ok\" : \"over\")"));
-    assert!(code.contains("__naosChildText(String(n()<max))"));
+    assert!(code.contains("__naosChildText(this.#s0<this.#props.max ? \"ok\" : \"over\")"));
+    assert!(code.contains("__naosChildText(String(this.#s0<this.#props.max))"));
     assert!(code.contains("__naosChildText(\"a</b>\")"));
 }
 
@@ -235,9 +236,9 @@ fn event_options_should_compile_into_the_emitter() {
     "#;
     let code = transform_ok(source, "emits.wc.tsx");
     for expected in [
-        "local: __naosEmitter(this[__naosKernel], \"local-change\", { bubbles: false, cancelable: true, composed: false }),",
-        "plain: __naosEmitter(this[__naosKernel], \"plain-change\"),",
-        "empty: __naosEmitter(this[__naosKernel], \"empty-change\"),",
+        "#emit0(detail) { __naosDispatchEmitter(this, \"local-change\", detail, { bubbles: false, cancelable: true, composed: false }); }",
+        "#emit1(detail) { __naosDispatchEmitter(this, \"plain-change\", detail); }",
+        "#emit2(detail) { __naosDispatchEmitter(this, \"empty-change\", detail); }",
     ] {
         assert!(code.contains(expected), "missing {expected}\n{code}");
     }

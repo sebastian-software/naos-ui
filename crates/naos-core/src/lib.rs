@@ -525,7 +525,7 @@ mod tests {
             result.code
         );
         assert!(
-            result.code.contains("__naosReconcileKeyedNodes"),
+            result.code.contains("__naosReconcileKeyedList"),
             "{}",
             result.code
         );
@@ -1391,7 +1391,7 @@ mod tests {
         assert!(!result.code.contains("setAttribute(\"items\""));
         assert_contains(
             &result.code,
-            "\"dense\": { prop: \"dense\", parse: (value) => value !== null && value !== \"false\" }",
+            "\"dense\": { prop: \"dense\", bit: 2, parse: (value) => value !== null && value !== \"false\" }",
         );
 
         let props: Vec<(&str, PropKind)> = result
@@ -1695,16 +1695,18 @@ mod tests {
         assert!(result.code.contains(
             "Object.freeze({ packageName: \"@naos-ui/test\", packageVersion: \"1.0.0\", tagName: \"x-counter\" })"
         ));
-        assert!(result.code.contains(
-            "__naosCreateKernel(this, CounterElement.#kernelSpec, this.#props, this.#state);"
-        ));
+        assert!(
+            result
+                .code
+                .contains("__naosCreateKernel(this, CounterElement.#kernelSpec, this.#props);")
+        );
         assert!(result.code.contains("static #kernelSpec = {"));
         assert!(result.code.contains("hostId: false,"));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
                 .code
-                .contains("change: __naosEmitter(this[__naosKernel], \"change\")")
+                .contains("#emit0(detail) { __naosDispatchEmitter(this, \"change\", detail); }")
         );
         assert!(result.code.contains("this.#text0.data"));
     }
@@ -1781,7 +1783,7 @@ mod tests {
         assert!(result.code.contains(
             "__naosDefineComponent(\"x-counter\", CounterElement, __naosComponentMetadata)"
         ));
-        assert!(result.code.contains("const label = this.#props.label;"));
+        assert!(result.code.contains("this.#props.label"));
         assert!(
             result
                 .code
@@ -1828,33 +1830,29 @@ mod tests {
         assert!(result.code.contains("runEffect as __naosRunEffect"));
         assert!(!result.code.contains("#computedCache"));
         assert!(!result.code.contains("kernel.computed ="));
+        assert!(result.code.contains("#c0() {"));
+        assert!(result.code.contains("this.#cv0 = (this.#s0 * 2);"));
+        assert!(result.code.contains("__k.cValid |= 1;"));
+        assert!(result.code.contains("#runEffects(dirty)"));
         assert!(
             result
                 .code
-                .contains("const doubled = __naosComputedAccessor")
+                .contains("effects: (kernel, dirty) => kernel.element.#runEffects(dirty)")
         );
-        assert!(result.code.contains(
-            "__naosComputedAccessor(this[__naosKernel], \"doubled\", () => (count() * 2))"
-        ));
-        assert!(result.code.contains("#runEffects(dirtySources)"));
-        assert!(result.code.contains(
-            "effects: (kernel, dirtySources) => kernel.element.#runEffects(dirtySources)"
-        ));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
+        assert!(result.code.contains("#setS0(v) {"));
+        assert!(result.code.contains("#updateS0(fn) {"));
         assert!(
-            result
-                .code
-                .contains("count: __naosStateAccessor(this[__naosKernel], \"count\"),")
+            result.code.contains(
+                "if (dirty & 2) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+            )
         );
-        assert!(result.code.contains(
-            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-        ));
         assert!(result.code.contains("document.body.dataset.lastEffect"));
         assert!(!result.code.contains("#flushSync()"));
         assert!(
             result
                 .code
-                .contains("__naosEmitter(this[__naosKernel], \"change\")")
+                .contains("#emit0(detail) { __naosDispatchEmitter(this, \"change\", detail); }")
         );
     }
 
@@ -1884,8 +1882,8 @@ mod tests {
                 .code
                 .contains("\n    __naosRunEffect(this[__naosKernel], 0, null, null, () => {")
         );
-        assert!(!result.code.contains("if (!(__naosFull")); // no early return past a broad effect
-        assert!(result.code.contains("if (__naosDirty_count) {"));
+        assert!(!result.code.contains("if (!(dirty === -1")); // no early return past a broad effect
+        assert!(result.code.contains("if (dirty & 1) {"));
     }
 
     #[test]
@@ -1914,9 +1912,11 @@ mod tests {
         };
 
         assert!(!generated_update_method(&result.code).contains("\n    {\n"));
-        assert!(result.code.contains(
-            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-        ));
+        assert!(
+            result.code.contains(
+                "if (dirty & 1) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+            )
+        );
     }
 
     #[test]
@@ -1944,9 +1944,11 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains(
-            "if (__naosDirty_count || __naosDirty_other) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-        ));
+        assert!(
+            result.code.contains(
+                "if (dirty & 3) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+            )
+        );
     }
 
     #[test]
@@ -1971,9 +1973,11 @@ mod tests {
         };
 
         assert!(!generated_update_method(&result.code).contains("\n    {\n"));
-        assert!(result.code.contains(
-            "if (__naosDirty_count) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-        ));
+        assert!(
+            result.code.contains(
+                "if (dirty & 1) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
+            )
+        );
     }
 
     #[test]
@@ -1993,7 +1997,7 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("if (__naosDirty_count)"));
+        assert!(result.code.contains("if (dirty & 1)"));
     }
 
     #[test]
@@ -2022,13 +2026,9 @@ mod tests {
 
         assert!(result.code.contains("connectedCallback()"));
         assert!(result.code.contains("disconnectedCallback()"));
-        assert!(
-            result
-                .code
-                .contains("const { status } = this.#createBindings();")
-        );
-        assert!(result.code.contains("status.set(\"connected\");"));
-        assert!(result.code.contains("status.set(\"disconnected\");"));
+        assert!(!result.code.contains("#createBindings()"));
+        assert!(result.code.contains("this.#setS0(\"connected\");"));
+        assert!(result.code.contains("this.#setS0(\"disconnected\");"));
     }
 
     #[test]
@@ -2100,17 +2100,12 @@ mod tests {
             &result.code,
             "((element) => element.setAttribute(\"data-ref\", \"callback\"))(this.#node2);",
         );
-        assert_contains(&result.code, "const button = this.#refs.button ?? null;");
-        assert_contains(&result.code, "return { count, button };");
+        assert_not_contains(&result.code, "#createBindings()");
         assert_contains(
             &result.code,
-            "const { count, button } = this.#createBindings();",
+            "(this.#refs.button ?? null)?.setAttribute(\"data-connected\", \"true\");",
         );
-        assert_contains(
-            &result.code,
-            "button?.setAttribute(\"data-connected\", \"true\");",
-        );
-        assert_contains(&result.code, "button?.focus();");
+        assert_contains(&result.code, "(this.#refs.button ?? null)?.focus();");
         assert_contains(
             &result.code,
             "this.#node1 = __naosHydrationElement(markers, \"node1\");",
@@ -2192,15 +2187,14 @@ mod tests {
         };
         let (before, after) = result
             .code
-            .split_once("__naosReconcileKeyedNodes(this.")
+            .split_once("__naosReconcileKeyedList(this.")
             .expect("generated list reconciliation");
-        // Row refs are created once per record and released for stale records
-        // and the previous update's duplicate-key rows (#236) before the
-        // reconciliation removes their rows.
+        // Row refs are created once per record and released via the reconciler's
+        // dispose callback when rows drop; live refs run after reconciliation.
         assert_eq!(result.code.matches("__naosCreateRowRef(this[").count(), 2);
-        assert_eq!(before.matches("Ref();").count(), 4);
-        assert_contains(before, "if (__naosDirty_items || __naosDirty_selected) {");
-        assert_contains(after, "Ref(isSelected(item.id) ? item.bind : undefined)");
+        assert_eq!(after.matches("Ref();").count(), 2);
+        assert_contains(before, "if (dirty & 3) {");
+        assert_contains(after, "Ref(this.#k0(item.id) ? item.bind : undefined)");
         assert_contains(after, "Ref((node) => item.observe(node))");
     }
 
@@ -2262,13 +2256,14 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("#state = {};"));
+        assert!(result.code.contains("#s0;"));
+        assert!(result.code.contains("#s1;"));
+        assert!(result.code.contains("#s2;"));
         assert!(result.code.contains("#initializeState()"));
-        assert!(result.code.contains("const checked = this.#props.checked;"));
-        assert!(result.code.contains("this.#state.selected = checked;"));
-        assert!(result.code.contains("this.#state.text = label;"));
-        assert!(result.code.contains("this.#state.count = step;"));
-        assert!(!result.code.contains("#state = {\n    selected: checked"));
+        assert!(result.code.contains("this.#s0 = this.#props.checked;"));
+        assert!(result.code.contains("this.#s1 = this.#props.label;"));
+        assert!(result.code.contains("this.#s2 = this.#props.step;"));
+        assert!(!result.code.contains("#state = {"));
 
         assert_eq!(
             occurrence_count(
@@ -2298,29 +2293,20 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "checked: { source: \"checked\", attribute: \"checked\", coerce: (value) => Boolean(value), reflect: true },",
+            "checked: { source: \"checked\", attribute: \"checked\", bit: 1, coerce: (value) => Boolean(value), reflect: true },",
         );
         assert_contains(
             &result.code,
-            "\"step\": { prop: \"step\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 1 },",
+            "\"step\": { prop: \"step\", bit: 4, parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 1 },",
         );
 
-        assert_contains(&result.code, "const label = this.#props.label;");
-        assert_contains(&result.code, "const step = this.#props.step;");
-        assert_contains(
-            &result.code,
-            "count: __naosStateAccessor(this[__naosKernel], \"count\"),",
-        );
-        assert_contains(&result.code, "const count = __naosAccessors.count;");
-        assert_contains(
-            &result.code,
-            "return { checked, label, step, selected, text, count };",
-        );
-        assert_contains(&result.code, "if (__naosDirty_label)");
-        assert_contains(&result.code, "if (__naosDirty_step)");
-        assert_contains(&result.code, "if (__naosDirty_count)");
-        assert_contains(&result.code, "if (__naosDirty_selected)");
-        assert_contains(&result.code, "if (__naosDirty_text)");
+        assert_not_contains(&result.code, "#createBindings()");
+        // Props: checked=1, label=2, step=4; States: selected=8, text=16, count=32.
+        assert_contains(&result.code, "if (dirty & 2)");
+        assert_contains(&result.code, "if (dirty & 4)");
+        assert_contains(&result.code, "if (dirty & 32)");
+        assert_contains(&result.code, "if (dirty & 8)");
+        assert_contains(&result.code, "if (dirty & 16)");
     }
 
     #[test]
@@ -2400,20 +2386,20 @@ mod tests {
                 .code
                 .contains("this.#internals = this.attachInternals();")
         );
-        assert!(result.code.contains("#syncFormValue(dirtySources)"));
+        assert!(result.code.contains("#syncFormValue(dirty)"));
         assert!(
             result
                 .code
-                .contains("this.#internals.setFormValue(selected() ? value : null);")
+                .contains("this.#internals.setFormValue(this.#s0 ? this.#props.value : null);")
         );
         assert!(result.code.contains("formResetCallback()"));
-        assert!(result.code.contains("selected.set(checked);"));
+        assert!(result.code.contains("this.#setS0(this.#props.checked);"));
         assert!(result.code.contains("formDisabledCallback(disabled)"));
         assert!(result.code.contains("this.#formDisabled = disabled;"));
         assert!(
             result
                 .code
-                .contains("const disabled = this.#props.disabled || this.#formDisabled;")
+                .contains("(this.#props.disabled || this.#formDisabled)")
         );
         assert!(!result.code.contains("this.disabled = disabled;"));
     }
@@ -2483,8 +2469,7 @@ mod tests {
             let (before_custom, after_custom) = validation
                 .split_once("if (this.#customError)")
                 .expect("custom error handling");
-            assert!(before_custom.contains("this.#createBindings()"));
-            assert!(after_custom.contains("internals.ariaLabel = label"));
+            assert!(after_custom.contains("internals.ariaLabel = this.#props.label"));
             if !validator.is_empty() {
                 assert!(before_custom.contains("internals.setValidity({})"));
             }
@@ -2510,13 +2495,14 @@ mod tests {
         let generated = transform_component_module(source, "field.wc.tsx")
             .expect("compile field")
             .code;
-        assert!(generated.contains("JSON.stringify(values())"));
+        assert!(generated.contains("JSON.stringify(this.#s0)"));
         assert!(
             generated.contains("formStateRestoreCallback(__naosSavedState, __naosRestoreMode)")
         );
         assert!(generated.contains("(__naosSavedState, __naosRestoreMode);"));
         assert!(generated.contains(")(this.#internals);"));
-        assert!(generated.contains("const form = this[Symbol.for(\"naos.formControl\")];"));
+        assert!(generated.contains("this.#formControl = this[Symbol.for(\"naos.formControl\")] ="));
+        assert!(generated.contains("this.#formControl.internals.role = \"group\""));
         assert!(!generated.contains("internals: ElementInternals"));
         assert_eq!(generated.matches("attachInternals()").count(), 1);
     }
@@ -2781,17 +2767,18 @@ mod tests {
                 .contains("this.#node0.addEventListener(\"click\", (__naosEvent) => {")
         );
         assert!(!result.code.contains("on(\"click\""));
-        assert!(result.code.contains(
-            "__naosCreateKernel(this, ToggleListElement.#kernelSpec, this.#props, this.#state);"
-        ));
+        assert!(
+            result
+                .code
+                .contains("__naosCreateKernel(this, ToggleListElement.#kernelSpec, this.#props);")
+        );
         // `host()` can read the instance id, so the spec keeps the id lookup.
         assert!(!result.code.contains("hostId: false"));
         assert!(
             result
                 .code
-                .contains("host: __naosHostApi(this[__naosKernel]),")
+                .contains("#host() { return (this.#h ??= __naosHostApi(this[__naosKernel]))(); }")
         );
-        assert!(result.code.contains("const host = __naosAccessors.host;"));
         assert!(result.code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(
             result
@@ -2841,7 +2828,7 @@ mod tests {
         assert!(result.code.contains("#node1Selected = -1;"));
         // Conditions stop at the first match.
         assert!(result.code.contains(
-            "let node1Selected = -1;\n      if (Boolean(status() === \"loading\")) node1Selected = 0;\n      else if (Boolean(status() === \"error\")) node1Selected = 1;\n      else if (Boolean(status() === \"empty\")) node1Selected = 2;\n      else node1Selected = 3;\n      this.#node1Selected = node1Selected;"
+            "let node1Selected = -1;\n      if (Boolean(this.#s0 === \"loading\")) node1Selected = 0;\n      else if (Boolean(this.#s0 === \"error\")) node1Selected = 1;\n      else if (Boolean(this.#s0 === \"empty\")) node1Selected = 2;\n      else node1Selected = 3;\n      this.#node1Selected = node1Selected;"
         ), "{}", result.code);
         assert!(
             result
@@ -2853,7 +2840,7 @@ mod tests {
                 .code
                 .contains("this.#node1Match3.hidden = this.#node1Selected !== 3;")
         );
-        assert!(result.code.contains("if (__naosDirty_status)"));
+        assert!(result.code.contains("if (dirty & 1)"));
     }
 
     #[test]
@@ -2898,40 +2885,23 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("#node1Records = new Map();"));
-        assert!(result.code.contains("#node2Records = new Map();"));
-        assert!(result.code.contains("#node1Order = [];"));
-        assert_contains(&result.code, "const node1Previous = this.#node1Records;");
-        // A key an earlier row already used gets a record of its own (#236);
-        // index keys never repeat.
+        // Array-first reconciliation: single ordered record array per list, no Map or Order fields.
+        assert!(result.code.contains("#node1Records = [];"));
+        assert!(result.code.contains("#node2Records = [];"));
+        assert!(!result.code.contains("#node1Order"));
+        assert!(!result.code.contains("#node1Bindings"));
         assert_contains(
             &result.code,
-            "const node1Duplicate = node1NextRecords.has(for1Key);",
+            "reconcileKeyedList as __naosReconcileKeyedList",
         );
         assert_contains(
             &result.code,
-            "let node1Record = node1Duplicate ? undefined : node1Previous.get(for1Key);",
-        );
-        assert_contains(&result.code, "(node1Duplicates ??= []).push(node1Record);");
-        assert_contains(
-            &result.code,
-            "if (this.#isDevelopment()) __naosWarnDuplicateKey(this.#node1, this.localName, for1Key);",
+            "this.#node1Records = __naosReconcileKeyedList(this.#node1, this.#node1Records, node1Items,",
         );
         assert_contains(
             &result.code,
-            "} else node1NextRecords.set(for1Key, node1Record);",
+            "this.#isDevelopment() ? (node1Key) => __naosWarnDuplicateKey(this.#node1, this.localName, node1Key) : undefined",
         );
-        assert_contains(
-            &result.code,
-            "for (const node1StaleRecord of this.#node1Duplicates ?? []) {",
-        );
-        assert_contains(&result.code, "this.#node1Duplicates = node1Duplicates;");
-        assert_contains(
-            &result.code,
-            "let node2Record = node2Previous.get(for2Key);",
-        );
-        assert_not_contains(&result.code, "node2Duplicate");
-        assert_contains(&result.code, "node2NextRecords.set(for2Key, node2Record);");
         assert_contains(&result.code, "node2Record.item = () => node2Record.value;");
         assert_contains(&result.code, "const name = node2Record.item;");
         assert!(
@@ -2944,44 +2914,25 @@ mod tests {
             &result.code,
             "node1StaleRecord.for1Node0ListenerclickDispose();",
         );
-        // The listener is installed once, when the record is created, and reads
-        // the row's current item and the latest list bindings.
         let (_, create_method) = result
             .code
-            .split_once("#node1CreateRecord(node1Value, node1Index) {")
+            .split_once("#node1CreateRecord(node1Value, node1Index, node1Key) {")
             .expect("generated row create method");
         assert_eq!(result.code.matches("__naosListen(").count(), 1);
         assert_contains(
             create_method,
             "node1Record.for1Node0ListenerclickDispose = __naosListen(this[__naosKernel]",
         );
-        assert_contains(
-            create_method,
-            "const { rows, names } = this.#node1Bindings;",
-        );
         assert_contains(create_method, "const row = node1Record.value;");
-        assert_contains(&result.code, "this.#node1Bindings = { rows, names };");
+        assert_contains(create_method, "this.#updateS0(");
         assert!(result.code.contains("}, { capture: true });"));
-        // Retained rows are patched outside `#update`.
         assert_contains(
             &result.code,
-            "this.#node1PatchRecord(node1Record, row, node1Index);",
+            "this.#node1PatchRecord(node1Record, node1Value, node1Index)",
         );
         assert_contains(
             &result.code,
-            "#node2PatchRecord(node2Record, node2Value, index) {",
-        );
-        assert_contains(
-            &result.code,
-            "reconcileKeyedNodes as __naosReconcileKeyedNodes",
-        );
-        assert_contains(
-            &result.code,
-            "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
-        );
-        assert_contains(
-            &result.code,
-            "__naosReconcileKeyedNodes(this.#node2, node2Nodes, this.#node2Order, node2Retained);",
+            "#node2PatchRecord(node2Record, node2Value, index, dirty) {",
         );
         assert!(!result.code.contains("this.#node1.replaceChildren("));
         assert!(!result.code.contains("this.#node2.replaceChildren("));
@@ -3024,25 +2975,26 @@ mod tests {
         // (#454), so a row patch reads no layout.
         for expected in [
             "let node1FlipRects;",
-            "let node1FlipKeys = node1Items.length !== this.#node1Records.size || this.#node1Records.size !== this.#node1Order.length ? undefined : this.#node1Records.keys();",
-            "for (let node1Index = 0; node1FlipKeys !== undefined && node1Index < node1Items.length; node1Index += 1) {",
+            "let node1FlipChanged = node1Items.length !== this.#node1Records.length;",
+            "for (let node1Index = 0; !node1FlipChanged && node1Index < node1Items.length; node1Index += 1) {",
+            "  const node1FlipRecord = this.#node1Records[node1Index];",
             "  const index = node1Index;",
             "  const row = node1Items[node1Index];",
-            "  if ((row.id) !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
-            "if (node1FlipKeys === undefined) {",
+            "  if (node1FlipRecord.dup || node1FlipRecord.key !== (row.id)) node1FlipChanged = true;",
+            "if (node1FlipChanged) {",
             "  node1FlipRects = new Map();",
-            "    node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());",
+            "    if (!node1FlipRecord.dup) node1FlipRects.set(node1FlipRecord.node, node1FlipRecord.node.getBoundingClientRect());",
             "if (node1FlipRects !== undefined) __naosFlipMovedElements(node1FlipRects);",
         ] {
             assert_contains(&result.code, expected);
         }
-        assert_contains(
-            &result.code,
-            "__naosReconcileKeyedNodes(this.#node1, node1Nodes, this.#node1Order, node1Retained);",
-        );
-        let flip_check = result.code.find("let node1FlipKeys").unwrap_or(usize::MAX);
-        let patch_loop = result.code.find("node1Previous.get(").unwrap_or(0);
-        assert!(flip_check < patch_loop, "{}", result.code);
+        assert_contains(&result.code, "__naosReconcileKeyedList(this.#node1,");
+        let flip_check = result
+            .code
+            .find("let node1FlipChanged")
+            .unwrap_or(usize::MAX);
+        let reconcile = result.code.find("__naosReconcileKeyedList(").unwrap_or(0);
+        assert!(flip_check < reconcile, "{}", result.code);
     }
 
     #[test]
@@ -3069,7 +3021,7 @@ mod tests {
         };
         assert_contains(
             &result.code,
-            "  if ((row.id ?? index) !== node1FlipKeys.next().value) node1FlipKeys = undefined;",
+            "  if (node1FlipRecord.dup || node1FlipRecord.key !== (row.id ?? index)) node1FlipChanged = true;",
         );
     }
 
@@ -3107,17 +3059,14 @@ mod tests {
         assert_contains(&result.code, "this.#node2 = this.#node1;");
         assert_not_contains(&result.code, "data-naos-control");
         assert_not_contains(&result.code, "requiredHydrationElement(\"node2\")");
-        // Rows clone one inert prototype that holds the static markup.
+        // Native-only rows clone directly in the main document without inertDocument (#533).
         assert_contains(&result.code, "let __naosFor2Row;");
-        assert_contains(&result.code, "const document = __naosInertDocument();");
+        assert_not_contains(&result.code, "__naosInertDocument");
         assert_contains(
             &result.code,
             "for2Node1.setAttribute(\"class\", \"col-md-1\");",
         );
-        assert_contains(
-            &result.code,
-            "return document.importNode(__naosFor2Row, true);",
-        );
+        assert_contains(&result.code, "return __naosFor2Row.cloneNode(true);");
         assert_contains(&result.code, "const for2Node1 = for2Node0.firstChild;");
         // Retained rows write a value only when it changed.
         assert_contains(&result.code, "if (for2Value0 !== node2Record.for2Value0) {");
@@ -3281,53 +3230,22 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("keyedSelectors: {"));
-        assert!(result.code.contains("\"selected\": [\"isSelected\"],"));
-        assert!(
-            result
-                .code
-                .contains("const isSelected = (id) => selected() === id;")
-        );
-        assert!(
-            result
-                .code
-                .contains("selected: __naosStateAccessor(this[__naosKernel], \"selected\"),")
-        );
-        // Each keyed binding registers one closure per row when the row is
-        // created, and moves it only when the row's key expression changes.
-        assert_contains(&result.code, "node1Record.for1Binding0Key = row.id;");
+        // List-level keyed selector registration (#533): one shared callback
+        // reusing `record.key`, zero per-row closures and zero per-row Map entries.
+        assert!(result.code.contains("#k0(v) { return this.#s1 === v; }"));
+        assert_contains(&result.code, "registerKeyedList as __naosRegisterKeyedList");
         assert_contains(
             &result.code,
-            "__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", node1Record.for1Binding0Key, node1Record.for1Binding0);",
+            "__naosRegisterKeyedList(kernel, \"isSelected\", () => this.#node1Records, (r) => this.#node1Keyed0(r));",
         );
-        assert_contains(
-            &result.code,
-            "__naosRegisterKeyedBinding(this[__naosKernel], \"isSelected\", node1Record.for1Binding1Key, node1Record.for1Binding1);",
-        );
-        assert_contains(
-            &result.code,
-            "if (for1Binding0KeyNext !== node1Record.for1Binding0Key) {",
-        );
-        assert_contains(
-            &result.code,
-            "__naosUnregisterKeyedBinding(this[__naosKernel], \"isSelected\", node1StaleRecord.for1Binding0Key, node1StaleRecord.for1Binding0);",
-        );
-        assert_contains(
-            &result.code,
-            "registerKeyedBinding as __naosRegisterKeyedBinding, unregisterKeyedBinding as __naosUnregisterKeyedBinding",
-        );
-        // A keyed closure re-reads the bindings, so it never sees stale values.
-        assert_contains(
-            &result.code,
-            "node1Record.for1Binding0 = () => {\n      const { rows, selected, isSelected } = this.#createBindings();\n      const row = node1Record.value;",
-        );
-        assert!(result.code.contains("const row = node1Record.value;"));
-        assert!(result.code.contains("if (__naosDirty_rows)"));
-        assert!(
-            !result
-                .code
-                .contains("if (__naosDirty_rows || __naosDirty_selected)")
-        );
+        assert_contains(&result.code, "#node1Keyed0(node1Record) {");
+        assert_contains(&result.code, "const row = node1Record.value;");
+        assert_not_contains(&result.code, "registerKeyedBinding");
+        assert_not_contains(&result.code, "unregisterKeyedBinding");
+        assert_not_contains(&result.code, "for1Binding0Key");
+        assert_not_contains(&result.code, "#createBindings()");
+        assert!(result.code.contains("if (dirty & 1)"));
+        assert!(!result.code.contains("if (dirty & 3)"));
     }
 
     #[test]
@@ -3368,13 +3286,10 @@ mod tests {
         assert_contains(&result.code, "runEffect as __naosRunEffect");
         assert_contains(
             &result.code,
-            "reconcileKeyedNodes as __naosReconcileKeyedNodes",
+            "reconcileKeyedList as __naosReconcileKeyedList",
         );
-        assert_contains(&result.code, "inertDocument as __naosInertDocument");
-        assert_contains(
-            &result.code,
-            "registerKeyedBinding as __naosRegisterKeyedBinding",
-        );
+        assert_not_contains(&result.code, "inertDocument as __naosInertDocument");
+        assert_contains(&result.code, "registerKeyedList as __naosRegisterKeyedList");
         assert_not_contains(&result.code, "function reconcileKeyedNodes");
         assert_not_contains(&result.code, ".moveBefore(");
         assert_not_contains(&result.code, "#effectCleanups");
@@ -3621,7 +3536,7 @@ mod tests {
         // that defaults to `true` gets `false` (#287).
         assert_contains(
             &result.code,
-            "node3Record.for3Value0 = for3Value0;\n          __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n        } else {",
+            "node3Record.for3Value0 = for3Value0;\n    __naosSetChildAttr(node3Record.for3Node0, \"label\", for3Value0);\n    return node3Record;",
         );
         assert_not_contains(&result.code, "if (for3Value0 !== null) __naosSetChildAttr(");
         // The row cache keeps `false` apart from `null`/`undefined`, which
@@ -3725,7 +3640,8 @@ mod tests {
         );
         assert_contains(&result.code, "const for1Value1 = for1Value1Raw ?? null;");
         // `key`, `data-*` and `on*` work on a child component row root (#239).
-        assert_contains(&result.code, "const for1Key = row.id;");
+        assert_contains(&result.code, "(row, index) => (row.id)");
+        assert_contains(&result.code, "const document = __naosInertDocument();");
         assert_contains(
             &result.code,
             "__naosSetChildAttr(node1Record.for1Node0, \"data-id\", for1Value0);",
@@ -3815,9 +3731,11 @@ mod tests {
         assert!(result.code.contains(
             "#node0Spread0 = { names: new Set(), listeners: new Map(), styles: new Set(), raw: false };"
         ));
-        assert!(result.code.contains(
-            "__naosApplySpreadAttributes(this.#node0, this.#node0Spread0, triggerProps());"
-        ));
+        assert!(
+            result.code.contains(
+                "__naosApplySpreadAttributes(this.#node0, this.#node0Spread0, this.#c0());"
+            )
+        );
         assert!(
             result
                 .code
@@ -3825,14 +3743,10 @@ mod tests {
         );
         assert!(!result.code.contains("#applySpreadAttributes"));
         assert!(!result.code.contains("#applySpreadValue"));
-        assert!(
-            result
-                .code
-                .contains("const { active, triggerProps } = this.#createBindings();")
-        );
+        assert!(!result.code.contains("#createBindings()"));
         let spread_index = result
             .code
-            .find("__naosApplySpreadAttributes(this.#node0, this.#node0Spread0, triggerProps());")
+            .find("__naosApplySpreadAttributes(this.#node0, this.#node0Spread0, this.#c0());")
             .expect("spread update should be generated");
         let explicit_after_index = result.code[spread_index..]
             .find("this.#node0.setAttribute(\"part\", \"after\");")
@@ -3843,7 +3757,7 @@ mod tests {
         let update = generated_update_method(&result.code);
         assert_contains(
             update,
-            "    }\n    {\n      this.#node0.setAttribute(\"part\", \"after\");\n      {\n        const node0_data_state_value = active() ? \"on\" : \"off\";",
+            "    }\n    {\n      this.#node0.setAttribute(\"part\", \"after\");\n      {\n        const node0_data_state_value = this.#s0 ? \"on\" : \"off\";",
         );
         assert_not_contains(update, "if (!(");
     }
@@ -3871,7 +3785,7 @@ mod tests {
         };
 
         assert!(result.code.contains(
-            "if (this.#isDevelopment()) console.debug(\"[naos] <\" + this.localName + \"> inspect(count(), doubled())\", count(), doubled());"
+            "if (this.#isDevelopment()) console.debug(\"[naos] <\" + this.localName + \"> inspect(count(), doubled())\", this.#s0, this.#c0());"
         ));
         // The tracing step rides the dependency-gated update path.
         let inspect_index = result
@@ -3879,9 +3793,9 @@ mod tests {
             .find("> inspect(count(), doubled())")
             .expect("inspect step should be generated");
         let gate_index = result.code[..inspect_index]
-            .rfind("    if (__naosDirty_")
+            .rfind("    if (dirty & ")
             .expect("inspect step should be dependency gated");
-        assert!(result.code[gate_index..inspect_index].contains("__naosDirty_count"));
+        assert!(result.code[gate_index..inspect_index].contains("if (dirty & 1)"));
     }
 
     #[test]
@@ -3933,20 +3847,15 @@ mod tests {
 
         assert!(result.code.contains("clx as __naosClx"));
         assert!(!result.code.contains("function __naosClx(...inputs) {"));
-        assert!(result.code.contains("const clx = __naosClx;"));
-        assert!(
-            result
-                .code
-                .contains("const { active, clx } = this.#createBindings();")
-        );
+        assert!(!result.code.contains("#createBindings()"));
         assert!(result.code.contains(
-            "clx(\"chip\", active() && \"chip--active\", { \"chip--idle\": !active() })"
+            "__naosClx(\"chip\", this.#s0 && \"chip--active\", { \"chip--idle\": !this.#s0 })"
         ));
         assert!(!result.code.contains("import { clx"));
         // clx() is pure, so the class binding is gated on its arguments' reads.
         assert_contains(
             &result.code,
-            "if (__naosDirty_active) {\n      const node0_class_value = clx(",
+            "if (dirty & 1) {\n      const node0_class_value = __naosClx(",
         );
     }
 
@@ -3981,7 +3890,7 @@ mod tests {
         // flush and compare against the live DOM before writing.
         assert_contains(
             update,
-            "const node0_title_value = describe(count()); if (this.#node0.getAttribute(\"title\") !== (node0_title_value == null || node0_title_value === false ? null : String(node0_title_value))) __naosSetAttr(this.#node0, \"title\", node0_title_value);",
+            "const node0_title_value = describe(this.#s0); if (this.#node0.getAttribute(\"title\") !== (node0_title_value == null || node0_title_value === false ? null : String(node0_title_value))) __naosSetAttr(this.#node0, \"title\", node0_title_value);",
         );
         assert_contains(
             update,
@@ -3989,12 +3898,12 @@ mod tests {
         );
         assert_contains(
             update,
-            "const text0_value = __naosChildText(describe(count())); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
+            "const text0_value = __naosChildText(describe(this.#s0)); if (this.#text0.data !== text0_value) this.#text0.data = text0_value;",
         );
         // Known dependencies keep the direct write; live properties keep syncing.
         assert_contains(
             update,
-            "const node0_data_count_value = count(); __naosSetAttr(this.#node0, \"data-count\", node0_data_count_value);",
+            "const node0_data_count_value = this.#s0; __naosSetAttr(this.#node0, \"data-count\", node0_data_count_value);",
         );
         assert_contains(
             update,
@@ -4037,54 +3946,38 @@ mod tests {
         };
         let update = generated_update_method(&result.code);
 
-        // One dirty check per source, evaluated once per flush.
-        assert_contains(update, "const __naosFull = dirtySources === null;");
-        assert_contains(
-            update,
-            "const __naosDirty_count = __naosFull || dirtySources.has(\"count\");",
-        );
-        assert_contains(
-            update,
-            "const __naosDirty_other = __naosFull || dirtySources.has(\"other\");",
-        );
-        assert_contains(
-            update,
-            "const __naosDirty_tone = __naosFull || dirtySources.has(\"tone\");",
-        );
-        // Every guard is known, so a flush with only unrelated sources returns
-        // before creating bindings.
-        assert_contains(
-            update,
-            "if (!(__naosDirty_count || __naosDirty_other || __naosDirty_tone)) return;\n    const { tone, count, other, total, cx } = this.#createBindings();",
-        );
+        // Bitmask guards: tone=1, count=2, other=4 -> combined mask 7.
+        assert_contains(update, "if (!(dirty & 7)) return;");
+        assert_not_contains(update, "#createBindings()");
+        assert_not_contains(update, "dirtySources.has(");
         // An aliased clx() call is pure too.
         assert_contains(
             update,
-            "if (__naosDirty_tone) {\n      const node0_class_value = cx(\"cell\", tone);",
+            "if (dirty & 1) {\n      const node0_class_value = __naosClx(\"cell\", this.#props.tone);",
         );
         // Consecutive steps with the same sources share one guard; steps that
         // declare locals keep their own block.
         assert_contains(
             update,
-            "    if (__naosDirty_count) {\n      {\n        const node0_data_count_value = count();",
+            "    if (dirty & 2) {\n      {\n        const node0_data_count_value = this.#s0;",
         );
         assert_contains(
             update,
-            "      }\n      {\n        const node0_title_value = String(count());",
+            "      }\n      {\n        const node0_title_value = String(this.#s0);",
         );
         assert_contains(
             update,
-            "      }\n      this.#text1.data = __naosChildText(count());\n    }",
+            "      this.#text1.data = __naosChildText(this.#s0);\n    }",
         );
-        // Computeds resolve to their transitive sources.
-        assert_contains(update, "if (__naosDirty_count || __naosDirty_other) {");
+        // Computeds resolve to their transitive sources (`count | other` = 6).
+        assert_contains(update, "if (dirty & 6) {");
         assert_not_contains(update, "__naosShouldUpdate");
         assert_not_contains(&result.code, "shouldUpdate as __naosShouldUpdate");
         // Static text is created with its value and never rewritten by #update.
         assert_contains(&result.code, "document.createTextNode(\"Fixed text\");");
         assert_contains(&result.code, "document.createTextNode(\"Static \");");
         assert_not_contains(update, "Fixed text");
-        assert_not_contains(update, "__naosFull) {");
+        assert_not_contains(update, "dirty === -1) {");
         // Nothing reads static text after mount, so it has no field and
         // hydration keeps the prerendered text as it is (#452).
         assert_not_contains(&result.code, "#text4");
@@ -4115,12 +4008,8 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("const classNames = __naosClx;"));
-        assert!(
-            result
-                .code
-                .contains("const { active, classNames } = this.#createBindings();")
-        );
+        assert!(result.code.contains("clx as __naosClx"));
+        assert!(result.code.contains("__naosClx({ active: this.#s0 })"));
     }
 
     #[test]
@@ -4150,7 +4039,7 @@ mod tests {
         assert_contains(&result.code, "#node0Style1 = null;");
         assert_contains(
             &result.code,
-            "const node0_style0_value = (String(level())), node0_style1_value = (level() > 0 ? \"1\" : false); this.#node0Style0 = __naosSetStyleProp(this.#node0, \"--meter-level\", node0_style0_value, this.#node0Style0); this.#node0Style1 = __naosSetStyleProp(this.#node0, \"opacity\", node0_style1_value, this.#node0Style1);",
+            "const node0_style0_value = (String(this.#s0)), node0_style1_value = (this.#s0 > 0 ? \"1\" : false); this.#node0Style0 = __naosSetStyleProp(this.#node0, \"--meter-level\", node0_style0_value, this.#node0Style0); this.#node0Style1 = __naosSetStyleProp(this.#node0, \"opacity\", node0_style1_value, this.#node0Style1);",
         );
         assert_contains(&result.code, "setStyleProp as __naosSetStyleProp");
         assert_not_contains(&result.code, "StyleCache");
@@ -4364,7 +4253,7 @@ mod tests {
         // HTML turns the prop off with `enabled="false"` (#287).
         assert_contains(
             &transformed.code,
-            "\"enabled\": { prop: \"enabled\", parse: (value) => value !== null && value !== \"false\" }",
+            "\"enabled\": { prop: \"enabled\", bit: 1, parse: (value) => value !== null && value !== \"false\" }",
         );
 
         let render = |props: &str| match render_declarative_shadow_dom_module(
@@ -4450,7 +4339,7 @@ mod tests {
 
         assert_contains(
             &result.code,
-            "\"delay\": { prop: \"delay\", parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 300 },",
+            "\"delay\": { prop: \"delay\", bit: 1, parse: (value) => value !== null && value.trim() !== \"\" && Number.isFinite(Number(value)) ? Number(value) : 300 },",
         );
     }
 
@@ -4679,7 +4568,7 @@ mod tests {
         assert_contains(&result.code, "document.createElement(\"slot\")");
         assert_contains(
             &result.code,
-            "__naosEmitter(this[__naosKernel], \"toggle-change\")",
+            "#emit0(detail) { __naosDispatchEmitter(this, \"toggle-change\", detail); }",
         );
         assert_contains(
             &result.code,
@@ -4743,7 +4632,7 @@ mod tests {
     /// The generated `#update` method body, for assertions about its guards.
     fn generated_update_method(code: &str) -> &str {
         let start = code
-            .find("  #update(dirtySources) {")
+            .find("  #update(dirty")
             .expect("generated #update method");
         let end = code[start..]
             .find("\n  }\n")
@@ -5127,12 +5016,12 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
         assert!(js.contains("scroller: \"self\""));
         assert!(js.contains("overscan: 6"));
         assert!(js.contains("#runConnectedCallbacks()"));
-        assert!(js.contains("\"#vlist:node1\""));
+        assert!(js.contains("__naosMarkStructuralDirty(this[__naosKernel], 4)"));
         assert!(js.contains("setAttribute(\"aria-setsize\""));
         assert!(js.contains("setAttribute(\"aria-posinset\""));
         assert!(js.contains("__naosVirtualResolveFocusedChild"));
         assert!(js.contains("__naosVirtualWatchPinnedFocusOut"));
-        assert!(js.contains("__naosRegisterKeyedBinding"));
+        assert!(js.contains("__naosRegisterKeyedList"));
         // Persisted keys resolve once per items array, not on every scroll flush (#386).
         assert!(js.contains("if (this.#node1PersistedSource !== "));
         assert!(
@@ -5539,7 +5428,7 @@ export function PagedList() {
         assert_contains(&result.code, "range: () => ({ start: this.#");
         assert_contains(
             &result.code,
-            "OnRangeChange = ((range) => rangeChanged.emit(range));",
+            "OnRangeChange = ((range) => this.#emit0(range));",
         );
         assert_contains(&result.code, "queueMicrotask(() => {");
         assert_contains(&result.code, "OnRangeChange({ start:");
@@ -5706,9 +5595,9 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "handlers.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
-        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
-        assert!(code.contains("(onPick || save)(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("(this.#s0 ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(!code.contains("this.#s0 ? cancel : save(__naosEvent"));
+        assert!(code.contains("(this.#props.onPick || save)(__naosEvent, __naosEventSignal);"));
         assert!(code.contains("(async function () { await Promise.resolve(); })(__naosEvent);"));
         // The cast is erased in place, so the call still evaluates `save` first.
         let erased_cast = " ".repeat(" as EventListener".len());
@@ -5763,11 +5652,11 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "rows.wc.tsx");
 
-        assert!(code.contains("(busy() ? cancel : save)(__naosEvent, __naosEventSignal);"));
+        assert!(code.contains("(this.#s1 ? cancel : save)(__naosEvent, __naosEventSignal);"));
         assert!(
             code.contains("(function () { save(); }.bind(null)(__naosEvent, __naosEventSignal));")
         );
-        assert!(!code.contains("busy() ? cancel : save(__naosEvent"));
+        assert!(!code.contains("this.#s1 ? cancel : save(__naosEvent"));
     }
 
     #[test]
@@ -5839,14 +5728,12 @@ export function BadMaxSize() {
 
         let code = transform_ok(source, "callbacks.wc.tsx");
 
-        assert!(code.contains("() => ((a()) + (a())))"));
-        assert!(code.contains("() => (items().map((x) => x * 2)))"));
-        assert!(
-            code.contains(
-                "__naosRunEffect(this[__naosKernel], 0, null, null, () => (a()) + (a()));"
-            )
-        );
-        assert!(code.contains("items().forEach((x) => console.log(x));"));
+        assert!(code.contains("this.#cv0 = ((this.#s1) + (this.#s1));"));
+        assert!(code.contains("this.#cv1 = (this.#s0.map((x) => x * 2));"));
+        assert!(code.contains(
+            "__naosRunEffect(this[__naosKernel], 0, null, null, () => (this.#s1) + (this.#s1));"
+        ));
+        assert!(code.contains("this.#s0.forEach((x) => console.log(x));"));
         assert!(code.contains("(async () => {"));
         assert!(code.contains("await Promise.resolve();"));
     }
@@ -5884,7 +5771,7 @@ export function BadMaxSize() {
         );
         assert!(
             code.contains(
-                "    if (__naosDirty_n || __naosDirty_rows) __naosRunEffect(this[__naosKernel], 1, null, null, () => {"
+                "    if (dirty & 3) __naosRunEffect(this[__naosKernel], 1, null, null, () => {"
             ),
             "the second effect must track `n` after the loop:\n{code}"
         );
@@ -6098,5 +5985,154 @@ export function BadMaxSize() {
                 DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX
             );
         }
+    }
+
+    #[test]
+    fn wave2a_bitmask_overflow_for_more_than_31_sources() {
+        let mut decls = String::new();
+        let mut nodes = String::new();
+        for index in 0..33 {
+            decls.push_str(&format!("  const s{index} = state({index});\n"));
+            nodes.push_str(&format!("      <span>{{s{index}()}}</span>\n"));
+        }
+        let source = format!(
+            "import {{ state }} from \"@naos-ui/core\";\nexport function ManyStates() {{\n{decls}  return <div onClick={{() => {{ s0.set(1); s31.set(32); }}}}>\n{nodes}  </div>;\n}}\n"
+        );
+        let result = transform_component_module(&source, "many-states.wc.tsx")
+            .expect("33-state component should compile cleanly");
+        assert_contains(&result.code, "#update(dirty, dirtyOverflow) {");
+        // First 31 sources use SMI bitmasks (bits 0..30) via sparse switch dispatch,
+        // 32nd+ use overflow names.
+        assert_contains(&result.code, "switch (__naosBit) {");
+        assert_contains(&result.code, "case 1:");
+        assert_contains(&result.code, "dirtyOverflow?.has(\"s31\")");
+        assert_contains(&result.code, "dirtyOverflow?.has(\"s32\")");
+        assert_contains(&result.code, "__naosMarkStateDirty(this[__naosKernel], 1);");
+        assert_contains(
+            &result.code,
+            "__naosMarkStateDirty(this[__naosKernel], \"s31\");",
+        );
+        // Verify generated JS parses cleanly.
+        let allocator = oxc_allocator::Allocator::default();
+        let parsed =
+            oxc_parser::Parser::new(&allocator, &result.code, oxc_span::SourceType::mjs()).parse();
+        assert!(
+            !parsed.panicked && parsed.errors.is_empty(),
+            "overflow component generated invalid JS: {:?}",
+            parsed.errors
+        );
+    }
+
+    #[test]
+    fn wave2a_per_computed_dependency_mask_and_sparse_bit_dispatch() {
+        let source = r#"
+            import { computed, state } from "@naos-ui/core";
+            export function TodoMetrics() {
+              const todos = state([{ done: false }]);
+              const filter = state("all");
+              const remaining = computed(() => todos().filter((t) => !t.done).length);
+              const summary = computed(() => `${filter()}:${remaining()}`);
+              return (
+                <section>
+                  <button onClick={() => todos.set([])}>{remaining()}</button>
+                  <button onClick={() => filter.set("done")}>{summary()}</button>
+                </section>
+              );
+            }
+        "#;
+        let result = transform_component_module(source, "todo-metrics.wc.tsx")
+            .expect("todo metrics should compile");
+        // `todos` (bit 1) invalidates both `remaining` (c0 = 1) and `summary` (c1 = 2) => cMask 3.
+        assert_contains(
+            &result.code,
+            "__naosMarkStateDirty(this[__naosKernel], 1, 3);",
+        );
+        // `filter` (bit 2) invalidates ONLY `summary` (c1 = 2) => cMask 2, NOT `remaining`.
+        assert_contains(
+            &result.code,
+            "__naosMarkStateDirty(this[__naosKernel], 2, 2);",
+        );
+        assert_contains(&result.code, "if (!(__k.cValid & 1))");
+        assert_contains(&result.code, "if (!(__k.cValid & 2))");
+        assert_not_contains(&result.code, "__naosComputedAccessor");
+
+        // Sparse bit-dispatch switch for >= 8 independent single-bit bindings.
+        let mut decls = String::new();
+        let mut items = String::new();
+        for index in 0..10 {
+            decls.push_str(&format!("  const f{index} = state({index});\n"));
+            items.push_str(&format!("      <span>{{f{index}()}}</span>\n"));
+        }
+        let sparse_source = format!(
+            "import {{ state }} from \"@naos-ui/core\";\nexport function SparseGrid() {{\n{decls}  return <div>\n{items}  </div>;\n}}\n"
+        );
+        let sparse = transform_component_module(&sparse_source, "sparse-grid.wc.tsx")
+            .expect("sparse grid should compile");
+        assert_contains(&sparse.code, "switch (__naosBit) {");
+    }
+
+    #[test]
+    fn wave2a_list_clone_node_vs_inert_document_and_list_level_keyed_selector() {
+        let native_source = r#"
+            import { For, state } from "@naos-ui/core";
+            export function NativeRows() {
+              const rows = state([{ id: "a", group: "g1", label: "Alpha" }]);
+              const selected = state("a");
+              const activeGroup = state("g1");
+              const theme = state("light");
+              const isSelected = (id: string) => selected() === id;
+              const isGroup = (group: string) => activeGroup() === group;
+              return (
+                <ul>
+                  <For each={rows()}>
+                    {(row) => (
+                      <li
+                        key={row.id}
+                        data-selected={isSelected(row.id)}
+                        data-group={isGroup(row.group)}
+                        data-theme={theme()}
+                      >
+                        {row.label}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+        let native = transform_component_module(native_source, "native-rows.wc.tsx")
+            .expect("native rows should compile");
+        // Pure HTML row uses same-document cloneNode(true) without inertDocument.
+        assert_contains(&native.code, ".cloneNode(true);");
+        assert_not_contains(&native.code, "__naosInertDocument");
+        assert_not_contains(&native.code, "document.importNode");
+        // List-level keyed selector registration: reuses row key for `isSelected(row.id)`
+        // and stores custom key property for `isGroup(row.group)`.
+        assert_contains(&native.code, "__naosRegisterKeyedList(");
+        assert_not_contains(&native.code, "__naosRegisterKeyedBinding");
+        // `externalDirty` gating in #patchRecord gates outer-only `theme()` separately.
+        assert_contains(
+            &native.code,
+            "#node1PatchRecord(node1Record, row, node1Index, dirty) {",
+        );
+
+        let custom_source = r#"
+            import { For, state } from "@naos-ui/core";
+            export function CustomRows() {
+              const rows = state([{ id: "a", label: "Alpha" }]);
+              return (
+                <ul>
+                  <For each={rows()}>
+                    {(row) => <ui-row key={row.id}>{row.label}</ui-row>}
+                  </For>
+                </ul>
+              );
+            }
+        "#;
+        let custom = transform_component_module(custom_source, "custom-rows.wc.tsx")
+            .expect("custom element rows should compile");
+        assert_contains(&custom.code, "__naosInertDocument()");
+        assert_contains(&custom.code, "document.importNode(");
+        assert_not_contains(&custom.code, ".cloneNode(true);");
     }
 }

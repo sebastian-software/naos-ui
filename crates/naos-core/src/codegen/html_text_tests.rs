@@ -266,7 +266,7 @@ fn client_should_hydrate_text_only_children_through_their_parent() {
     );
     // `<title>Hello {label}!</title>` is one text node on the client too.
     assert!(
-        code.contains(r#""Hello " + __naosChildText(label) + "!""#),
+        code.contains(r#""Hello " + __naosChildText(this.#props.label) + "!""#),
         "{code}"
     );
     assert!(

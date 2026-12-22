@@ -63,6 +63,42 @@ pub(super) fn expression_dependencies_without_keyed_selectors(
     .dependencies_for_expression(expression)
 }
 
+/// Computes the transitive reactive dependencies of a single `computed()`
+/// declaration, reusing `cache` across the whole module transform.
+pub(super) fn computed_dependencies(
+    name: &str,
+    module: &ComponentModule,
+    cache: &DependencyCache,
+    metadata: Option<&AstMetadata>,
+) -> ReactiveDependencies {
+    DependencyContext {
+        module,
+        cache,
+        metadata,
+        visiting_computed: BTreeSet::new(),
+        keyed_selector_mode: KeyedSelectorDependencyMode::IncludeSources,
+    }
+    .dependencies_for_computed(name)
+}
+
+/// Returns whether `expression` contains a free reference to any identifier in
+/// `names`, or `None` if the expression could not be parsed.
+pub(super) fn expression_uses_any_identifier(
+    expression: &str,
+    names: &[&str],
+    metadata: Option<&AstMetadata>,
+) -> Option<bool> {
+    if let Some(uses) = metadata.and_then(|meta| {
+        meta.identifier_uses
+            .get(expression)
+            .or_else(|| meta.identifier_uses.get(expression.trim()))
+    }) {
+        return Some(uses.iter().any(|id| names.contains(&id.name.as_str())));
+    }
+    let uses = identifier_uses(expression)?;
+    Some(uses.iter().any(|id| names.contains(&id.name.as_str())))
+}
+
 pub(super) fn effect_dependencies<'b>(
     callback: &'b str,
     module: &ComponentModule,
@@ -899,7 +935,7 @@ mod tests {
             .expect("a deep computed chain should transform without exponential work")
             .expect("a deep computed chain should transform");
 
-        assert!(code.contains("if (__naosDirty_s)"), "{code}");
+        assert!(code.contains("if (dirty & 1)"), "{code}");
     }
 
     #[test]
