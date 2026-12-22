@@ -114,14 +114,30 @@ export function extractFencedBlocks(markdown) {
   return blocks
 }
 
+function stripInlineHtmlTags(text) {
+  let result = ""
+  let depth = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === "<") {
+      depth += 1
+    } else if (ch === ">" && depth > 0) {
+      depth -= 1
+    } else if (depth === 0) {
+      result += ch
+    }
+  }
+  return result
+}
+
 /**
  * Produce a GitHub-style heading slug for Markdown anchor validation.
  */
 export function slugifyHeading(rawHeading) {
-  const plain = rawHeading
+  const withoutLinks = rawHeading
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]+>/g, "")
+  const plain = stripInlineHtmlTags(withoutLinks)
     .replace(/`([^`]+)`/g, "$1")
     .replace(/[*_~]/g, "")
     .trim()
