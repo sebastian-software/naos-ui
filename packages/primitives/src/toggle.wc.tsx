@@ -1,4 +1,5 @@
 import {
+  effect,
   event,
   formControl,
   host,
@@ -77,6 +78,10 @@ export function NaosToggle({
   })
   onDisconnected(() => {
     binding()?.disconnect()
+  })
+  effect(() => {
+    void pressed
+    binding()?.syncDefault()
   })
 
   return (

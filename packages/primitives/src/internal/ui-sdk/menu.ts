@@ -6,6 +6,7 @@ import {
   isTypeaheadKey,
   position,
 } from "@ui-sdk/core"
+import { touchesItems } from "../behavior/item-mutations.js"
 import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
 import { primitiveId } from "./id.js"
 
@@ -336,14 +337,34 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     const path = new Set(event.composedPath())
     return items.find((candidate) => path.has(candidate))
   }
+  const syncAriaLabel = () => {
+    content.setAttribute(
+      "aria-label",
+      element.getAttribute("label") || (context ? "Context menu" : "Actions"),
+    )
+  }
   const unsubscribe = navigation.subscribe(render)
   refresh()
-  const observer = new MutationObserver((changes) => refresh(changes))
+  const observer = new MutationObserver((changes) => {
+    if (touchesItems(changes, "naos-menu-item")) {
+      refresh(changes)
+      return
+    }
+    if (
+      changes.some(
+        (record) =>
+          record.type === "attributes" &&
+          record.target === element &&
+          record.attributeName === "label",
+      )
+    ) {
+      syncAriaLabel()
+    }
+  })
   observer.observe(element, {
     attributes: true,
     attributeFilter: ["value", "disabled", "label", "type", "name", "checked"],
     childList: true,
-    characterData: true,
     subtree: true,
   })
   if (initialOpen) setOpen(true, false, false)

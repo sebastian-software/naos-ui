@@ -18,6 +18,7 @@ import {
   type NaosPrimitiveVirtualOptions,
   type NaosRenderItem,
 } from "./data-options.js"
+import { touchesItems } from "../behavior/item-mutations.js"
 import { primitiveId } from "./id.js"
 import { selectionArrowStep } from "./selection-key.js"
 
@@ -359,9 +360,9 @@ export function bindOptions(options: BindOptions) {
     onLabel?.(nextLabel)
   }
 
+  const itemTag = `naos-${kind}-item`
   const refreshLightDom = () => {
     if (dataItems !== undefined) return
-    const itemTag = `naos-${kind}-item`
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
       (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
     )
@@ -389,8 +390,10 @@ export function bindOptions(options: BindOptions) {
       item.setAttribute("data-value", itemKey)
       const props = {
         value: itemKey,
-        label: label(item),
-        // Read live, so keyboard navigation skips an item the author hides later.
+        // Read live so rich option edits and hidden states stay in sync.
+        get label() {
+          return label(item)
+        },
         get disabled() {
           return isItemDisabled(item) || authorHidden(item)
         },
@@ -400,7 +403,7 @@ export function bindOptions(options: BindOptions) {
         existing.option.props = props
       } else {
         const option = { key: itemKey, props }
-        if (!item.id) item.id = api.attrs(navigation.get(), option).id
+        if (!item.id) item.id = optionIdFor(itemKey)
         bindings.set(item, { option, release: api.bind(item, option) })
       }
     }
@@ -412,7 +415,18 @@ export function bindOptions(options: BindOptions) {
     syncLabelsAfterRefresh()
   }
 
-  const observer = new MutationObserver(refreshLightDom)
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, itemTag)) refreshLightDom()
+    else if (
+      records.some((r) => {
+        const item = (
+          r.target instanceof Element ? r.target : r.target.parentElement
+        )?.closest<HTMLElement>(itemTag)
+        return item != null && !item.hasAttribute("label") && bindings.has(item)
+      })
+    )
+      syncLabelsAfterRefresh()
+  })
   function ensureLightDomObserver(active: boolean) {
     if (active === observingLightDom) return
     observingLightDom = active
@@ -420,8 +434,8 @@ export function bindOptions(options: BindOptions) {
       observer.observe(element, {
         attributes: true,
         attributeFilter: ["value", "disabled", "label"],
-        childList: true,
         characterData: true,
+        childList: true,
         subtree: true,
       })
     } else {
@@ -533,8 +547,7 @@ export function bindOptions(options: BindOptions) {
     trigger.setAttribute("aria-expanded", String(next))
     stopLayer?.()
     stopPosition?.()
-    stopLayer = undefined
-    stopPosition = undefined
+    stopLayer = stopPosition = undefined
     const positioner = part("positioner")
     if (next) {
       const control = part("control")

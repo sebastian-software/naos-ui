@@ -23,7 +23,6 @@ export function createBinaryControlBinding({
   create,
 }: Options) {
   let service: Service | null = null
-  let observer: MutationObserver | null = null
   let dirty = false
   let installed = false
   let lastDefault = element.hasAttribute(property)
@@ -61,9 +60,8 @@ export function createBinaryControlBinding({
       installProperty()
       syncDefault()
       service = create(active())
-      observer = new MutationObserver(syncDefault)
-      observer.observe(element, { attributes: true, attributeFilter: [property] })
     },
+    syncDefault,
     activate(event?: Event) {
       syncDefault()
       const next = !active()
@@ -80,8 +78,6 @@ export function createBinaryControlBinding({
       syncService()
     },
     disconnect() {
-      observer?.disconnect()
-      observer = null
       service?.destroy()
       service = null
     },

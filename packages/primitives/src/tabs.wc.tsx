@@ -9,15 +9,14 @@ import {
 } from "@naos-ui/core"
 import {
   createNaosTabsController,
+  createNaosTabsHostController,
   firstCustomTabValue,
   firstEnabledCustomTabValue,
   getLegacyTabProps,
-  hasCustomTabs,
   hasTabValue,
-  syncNaosTabsItems,
   type NaosTabsController,
+  type NaosTabsHostController,
 } from "./internal/behavior/tabs-sdk.js"
-import { touchesItems } from "./internal/behavior/item-mutations.js"
 import css from "./tabs.wc.css?inline"
 
 export type NaosTabsProps = {
@@ -41,16 +40,13 @@ export function NaosTabs({
 }: NaosTabsProps = {}) {
   const selected = state(value || "first")
   const customTabs = state(false)
-  const childObserver = state<MutationObserver | null>(null)
+  const itemsHost = state<NaosTabsHostController | null>(null)
   const controller = state<NaosTabsController | null>(null)
   const seeded = state(false)
   const changed = event<{ value: string }>("naos-change")
 
   onConnected(() => {
     const hostElement = host().element
-    const updateHasCustomTabs = () => {
-      customTabs.set(hasCustomTabs(hostElement))
-    }
     // Seed from props only on the first connection. A move in the DOM is a
     // disconnect plus a connect and must keep the user's selection, unless
     // that tab was removed while the element was detached.
@@ -64,12 +60,6 @@ export function NaosTabs({
           : firstEnabledCustomTabValue(hostElement) || "first"
     seeded.set(true)
     selected.set(initialValue)
-    updateHasCustomTabs()
-    const observer = new MutationObserver((records) => {
-      if (touchesItems(records, "naos-tab, naos-tab-panel")) updateHasCustomTabs()
-    })
-    observer.observe(hostElement, { childList: true, subtree: true })
-    childObserver.set(observer)
     controller.set(
       createNaosTabsController({
         id: "naos-tabs",
@@ -82,21 +72,28 @@ export function NaosTabs({
         defaultValue: initialValue,
       }),
     )
+    itemsHost.set(
+      createNaosTabsHostController({
+        host: hostElement,
+        onCustomTabsChange(hasCustom) {
+          customTabs.set(hasCustom)
+        },
+      }),
+    )
   })
   onDisconnected(() => {
-    childObserver()?.disconnect()
-    childObserver.set(null)
+    itemsHost()?.destroy()
+    itemsHost.set(null)
     controller()?.destroy()
     controller.set(null)
   })
   effect(() => {
     const api = controller()?.api
+    const collection = itemsHost()
     void selected()
-    if (api == null || !customTabs()) return
-    return syncNaosTabsItems({
+    if (api == null || collection == null) return
+    collection.update({
       api,
-      host: host().element,
-      onRequestUpdate: () => host().update(),
       orientation,
     })
   })

@@ -14,7 +14,6 @@ import type {
   NaosRenderItem,
 } from "./internal/ui-sdk/data-options.js"
 import { bindOptions, type NaosCollectionFilter } from "./internal/ui-sdk/options.js"
-import { getNaosOverlayStateAttributes } from "./internal/behavior/overlay.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import css from "./combobox.wc.css?inline"
 
@@ -107,6 +106,14 @@ export function NaosCombobox({
         host().flushSync()
       },
     })
+    const commitValue = (next: string) => {
+      selected.set(next)
+      host().flushSync()
+      if (next !== committed()) {
+        committed.set(next)
+        changed.emit({ value: next })
+      }
+    }
     binding.set(
       bindOptions({
         kind: "combobox",
@@ -122,15 +129,7 @@ export function NaosCombobox({
         renderItem,
         selectedLabel,
         i18n,
-        onValue(values) {
-          const next = values[0] ?? ""
-          selected.set(next)
-          host().flushSync()
-          if (next !== committed()) {
-            committed.set(next)
-            changed.emit({ value: next })
-          }
-        },
+        onValue: (values) => commitValue(values[0] ?? ""),
         onOpen(next) {
           open.set(next)
           if (!scripted()) opened.emit({ open: next })
@@ -139,14 +138,7 @@ export function NaosCombobox({
           selected.set(next)
           host().flushSync()
         },
-        onCommit(next) {
-          selected.set(next)
-          host().flushSync()
-          if (next !== committed()) {
-            committed.set(next)
-            changed.emit({ value: next })
-          }
-        },
+        onCommit: commitValue,
         onInput(next) {
           if (!scripted()) inputChanged.emit({ inputValue: next })
         },
@@ -180,10 +172,8 @@ export function NaosCombobox({
   return (
     <section
       part="root"
-      {...getNaosOverlayStateAttributes({
-        kind: "combobox",
-        open: open(),
-      })}
+      data-naos-overlay="combobox"
+      data-state={open() ? "open" : "closed"}
       data-disabled={disabled || undefined}
     >
       <label part="label">{label}</label>
@@ -206,20 +196,8 @@ export function NaosCombobox({
           v
         </button>
       </div>
-      <div
-        part="positioner"
-        {...getNaosOverlayStateAttributes({
-          kind: "combobox",
-          open: open(),
-        })}
-      >
-        <div
-          part="content"
-          {...getNaosOverlayStateAttributes({
-            kind: "combobox",
-            open: open(),
-          })}
-        >
+      <div part="positioner" data-naos-overlay="combobox" data-state={open() ? "open" : "closed"}>
+        <div part="content" data-naos-overlay="combobox" data-state={open() ? "open" : "closed"}>
           <div part="list" role="listbox">
             <slot name="item" />
           </div>

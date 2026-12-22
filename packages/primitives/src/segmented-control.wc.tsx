@@ -10,7 +10,10 @@ import {
   state,
   type ComponentOptions,
 } from "@naos-ui/core"
-import { syncNaosSegmentedItems } from "./internal/ui-sdk/segmented-control.js"
+import {
+  createNaosSegmentedHostController,
+  type NaosSegmentedHostController,
+} from "./internal/ui-sdk/segmented-control.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { primitiveId } from "./internal/ui-sdk/id.js"
 import css from "./segmented-control.wc.css?inline"
@@ -35,6 +38,7 @@ export function NaosSegmentedControl({
   value = "",
 }: NaosSegmentedControlProps = {}) {
   const selected = state(value)
+  const segmentedHost = state<NaosSegmentedHostController | null>(null)
   const segmentedService = state<ReturnType<typeof segmentedControl> | null>(null)
   const segmentedApi = computed(() => segmentedService()?.api)
   const changed = event<{ value: string }>("naos-change")
@@ -85,20 +89,22 @@ export function NaosSegmentedControl({
         defaultValue: selected(),
       }),
     )
+    segmentedHost.set(createNaosSegmentedHostController({ host: host().element }))
   })
   onDisconnected(() => {
+    segmentedHost()?.destroy()
+    segmentedHost.set(null)
     segmentedService()?.destroy()
     segmentedService.set(null)
   })
   effect(() => {
     const api = segmentedApi()
+    const collection = segmentedHost()
     void selected()
-    if (api == null) return
-    return syncNaosSegmentedItems({
+    if (api == null || collection == null) return
+    collection.update({
       api,
       disabled,
-      host: host().element,
-      onRequestUpdate: () => host().update(),
       orientation,
     })
   })

@@ -1,10 +1,16 @@
-import { selectionArrowStep } from "./selection-key.js"
 import type { RadioGroupApi } from "@ui-sdk/core/radio"
+import {
+  findItemInEvent,
+  findValueTabStop,
+  nextCollectionItemForKey,
+  setStringAttribute,
+} from "../behavior/collection-host.js"
 import {
   createNaosContext,
   provideNaosContext,
   type NaosContextProvider,
 } from "../behavior/context.js"
+
 type NaosRadioItemElement = HTMLElement & {
   disabled?: boolean
   value?: string
@@ -50,60 +56,133 @@ export function createNaosRadioGroupContextController({
   onRequestUpdate(): void
 }): NaosRadioGroupContextController {
   let current: NaosRadioGroupContextUpdate | null = null
-  const radios = new Map<NaosRadioItemElement, RadioItem>()
+  const radios = new Map<EventTarget, RadioItem>()
+  const abort = new AbortController()
+  const { signal } = abort
+  let orderedItems: RadioItem[] = []
+  let orderedDirty = true
+  let syncPending = false
+  let destroyed = false
+  let currentTabStop: NaosRadioItemElement | null = null
+
+  const getOrderedItems = (): readonly RadioItem[] => {
+    if (!orderedDirty) return orderedItems
+    orderedItems = Array.from(radios.values())
+      .filter((item) => item.value.length > 0)
+      .sort(compareRadioItems)
+    orderedDirty = false
+    return orderedItems
+  }
+
+  const syncAll = () => {
+    syncPending = false
+    const active = current
+    if (active == null || destroyed) return
+    const items = getOrderedItems()
+    const selectedValue = active.api.getValue()
+    const tabStop = findValueTabStop(items, selectedValue, active.disabled)
+    currentTabStop = tabStop?.element ?? null
+
+    for (const item of items) {
+      syncRadioItem({
+        chosen: selectedValue === item.value,
+        disabled: active.disabled || item.disabled,
+        element: item.element,
+        isTabStop: tabStop === item,
+        orientation: active.orientation,
+      })
+    }
+  }
+
+  const scheduleSync = () => {
+    if (syncPending || destroyed) return
+    syncPending = true
+    queueMicrotask(() => {
+      if (!syncPending || destroyed) return
+      syncAll()
+    })
+  }
+
+  const selectItem = (item: RadioItem) => {
+    if (current == null || current.disabled || item.disabled || !item.value) return
+    current.api.setValue(item.value)
+    item.element.focus()
+    onRequestUpdate()
+    syncAll()
+  }
+
+  host.addEventListener(
+    "click",
+    (event) => {
+      if (event.defaultPrevented) return
+      const item = findItemInEvent(event, host, radios)
+      if (item !== undefined) selectItem(item)
+    },
+    { signal },
+  )
+
+  host.addEventListener(
+    "keydown",
+    (event) => {
+      if (event.defaultPrevented || event.isComposing || current == null || current.disabled) return
+      const item = findItemInEvent(event, host, radios)
+      if (item === undefined || item.disabled) return
+      // The APG radio group pattern moves on all four arrows.
+      const next = nextCollectionItemForKey({
+        crossAxis: true,
+        current: item,
+        event,
+        groupDisabled: current.disabled,
+        items: getOrderedItems(),
+        orientation: current.orientation,
+      })
+      if (next == null) return
+      event.preventDefault()
+      selectItem(next)
+    },
+    { signal },
+  )
 
   const context: NaosRadioGroupContext = {
     syncRadio({ disabled, element, value }) {
       if (!value) return () => undefined
-      const item = { disabled, element, value }
+      const item: RadioItem = { disabled, element, value }
       radios.set(element, item)
-      const selectCurrent = () => {
-        if (current == null || current.disabled || item.disabled || !item.value) return
-        current.api.setValue(item.value)
-        item.element.focus()
-        onRequestUpdate()
-        syncAll()
-      }
-      const clickListener = (event: MouseEvent) => {
-        if (!event.defaultPrevented) selectCurrent()
-      }
-      const keyListener = (event: KeyboardEvent) => {
-        if (
-          event.defaultPrevented ||
-          event.isComposing ||
-          current == null ||
-          current.disabled ||
-          item.disabled
-        )
-          return
-        const next = nextRadioItemForKey({
-          current: item,
-          event,
-          items: currentItems(),
+      orderedDirty = true
+
+      // Synchronously initialize this radio in O(1) so immediate assertions
+      // after mounting still see valid ARIA/state attributes, then coalesce
+      // the full document-order pass across bulk connects into one microtask.
+      if (current != null) {
+        const effectiveDisabled = current.disabled || item.disabled
+        const chosen = current.api.getValue() === item.value
+        let isTabStop = false
+        if (!effectiveDisabled) {
+          if (chosen) {
+            if (currentTabStop && currentTabStop !== element) currentTabStop.tabIndex = -1
+            currentTabStop = element
+            isTabStop = true
+          } else if (currentTabStop === null) {
+            currentTabStop = element
+            isTabStop = true
+          }
+        }
+        syncRadioItem({
+          chosen,
+          disabled: effectiveDisabled,
+          element,
+          isTabStop,
           orientation: current.orientation,
         })
-        if (next == null) return
-        event.preventDefault()
-        if (next.element !== item.element) {
-          current.api.setValue(next.value)
-          next.element.focus()
-          onRequestUpdate()
-          syncAll()
-          return
-        }
-        selectCurrent()
       }
-
-      element.addEventListener("click", clickListener)
-      element.addEventListener("keydown", keyListener)
-      syncAll()
+      scheduleSync()
 
       return () => {
-        element.removeEventListener("click", clickListener)
-        element.removeEventListener("keydown", keyListener)
         if (radios.get(element) === item) {
           radios.delete(element)
-          syncAll()
+          orderedDirty = true
+          if (currentTabStop === element) currentTabStop = null
+          scheduleSync()
         }
       }
     },
@@ -114,35 +193,16 @@ export function createNaosRadioGroupContextController({
     value: context,
   })
 
-  const currentItems = (active: NaosRadioGroupContextUpdate | null = current) => {
-    const items = Array.from(radios.values())
-      .filter((item) => item.value.length > 0)
-      .sort(compareRadioItems)
-    if (active == null) return items
-    return items.map((item) => ({
-      ...item,
-      disabled: active.disabled || item.disabled,
-    }))
-  }
-
-  const syncAll = () => {
-    const active = current
-    if (active == null) return
-    const items = currentItems(active)
-    for (const item of items) {
-      syncRadioItem({
-        api: active.api,
-        item,
-        items,
-        orientation: active.orientation,
-      })
-    }
-  }
-
   return {
     destroy() {
+      destroyed = true
+      syncPending = false
+      abort.abort()
       provider.destroy()
       radios.clear()
+      orderedItems = []
+      orderedDirty = true
+      currentTabStop = null
     },
     update(options) {
       current = options
@@ -152,29 +212,25 @@ export function createNaosRadioGroupContextController({
 }
 
 function syncRadioItem({
-  api,
-  item,
-  items,
+  chosen,
+  disabled,
+  element,
+  isTabStop,
   orientation,
 }: {
-  api: RadioGroupApi
-  item: RadioItem
-  items: RadioItem[]
+  chosen: boolean
+  disabled: boolean
+  element: NaosRadioItemElement
+  isTabStop: boolean
   orientation: "horizontal" | "vertical"
 }) {
-  const { disabled, element, value } = item
-  const chosen = api.getValue() === value
-  const tabStop =
-    items.find((candidate) => !candidate.disabled && candidate.value === api.getValue()) ??
-    firstEnabledItem(items)
-
   setStringAttribute(element, "role", "radio")
   setStringAttribute(element, "aria-checked", chosen ? "true" : "false")
   setStringAttribute(element, "aria-disabled", disabled ? "true" : null)
   setStringAttribute(element, "data-state", chosen ? "checked" : "unchecked")
   setStringAttribute(element, "data-orientation", orientation)
   setStringAttribute(element, "data-disabled", disabled ? "" : null)
-  element.tabIndex = tabStop?.element === element ? 0 : -1
+  element.tabIndex = isTabStop ? 0 : -1
 }
 
 function compareRadioItems(a: RadioItem, b: RadioItem) {
@@ -183,43 +239,4 @@ function compareRadioItems(a: RadioItem, b: RadioItem) {
   if (position & documentPositionPreceding) return 1
   if (position & documentPositionFollowing) return -1
   return 0
-}
-
-function firstEnabledItem(items: RadioItem[]) {
-  return items.find((item) => !item.disabled) ?? null
-}
-
-function nextRadioItemForKey({
-  current,
-  event,
-  items,
-  orientation,
-}: {
-  current: RadioItem
-  event: KeyboardEvent
-  items: RadioItem[]
-  orientation: "horizontal" | "vertical"
-}) {
-  const enabled = items.filter((item) => !item.disabled)
-  if (enabled.length === 0) return null
-
-  if (event.key === " " || event.key === "Enter") return current
-  if (event.key === "Home") return enabled[0]
-  if (event.key === "End") return enabled[enabled.length - 1]
-
-  const index = enabled.findIndex((item) => item.element === current.element)
-  if (index < 0) return null
-  // The APG radio group pattern moves on all four arrows.
-  const step = selectionArrowStep(event.key, orientation, current.element, { crossAxis: true })
-  return step === 0 ? null : enabled[(index + step + enabled.length) % enabled.length]
-}
-
-function setStringAttribute(element: HTMLElement, name: string, value: string | null) {
-  if (value == null) {
-    if (!element.hasAttribute(name)) return
-    element.removeAttribute(name)
-    return
-  }
-  if (element.getAttribute(name) === value) return
-  element.setAttribute(name, value)
 }
