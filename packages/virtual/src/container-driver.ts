@@ -29,9 +29,9 @@ export function containerDriver(
   options: NaosVirtualDriverOptions,
 ): NaosVirtualDriver<HTMLElement> {
   const { layout, onRange, signal } = options
-  const anchor = options.anchor ?? "start"
+  const isEnd = options.anchor === "end"
   const baseOverscan =
-    Number.isFinite(options.overscan) && options.overscan! >= 0
+    options.overscan! >= 0 && options.overscan! < Infinity
       ? Math.floor(options.overscan!)
       : DEFAULT_OVERSCAN
 
@@ -52,6 +52,7 @@ export function containerDriver(
   }
   const target = options.scroller ?? "parent"
   bind(resolveScroller(container, target))
+  const getTop = (): number => scroller.scrollTop || 0
 
   let start = 0
   let end = 0
@@ -59,26 +60,19 @@ export function containerDriver(
   let lastLeading = 0
   let viewportSize = 0
   let containerOffset = 0
-  let lastScrollTop = scroller.scrollTop || 0
+  let lastScrollTop = getTop()
   let direction = 0
-  let pinnedToEnd = anchor === "end"
+  let pinnedToEnd = isEnd
   let pendingScrollTop: number | null = null
   let scrollOverride: number | null = null
   let destroyed = Boolean(signal?.aborted)
-
-  function isVirtualDisabled(): boolean {
-    return (
-      scroller.getAttribute("data-naos-virtual") === "off" ||
-      container.getAttribute("data-naos-virtual") === "off"
-    )
-  }
 
   function measureGeometry(): void {
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
       scroller === container &&
-      typeof getComputedStyle === "function" &&
-      /^(visible|clip)$/.test(getComputedStyle(scroller).overflowY)
+      globalThis.getComputedStyle &&
+      /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
         : scroller.clientHeight || 0
     measureOffset()
@@ -91,19 +85,24 @@ export function containerDriver(
         ? 0
         : container.getBoundingClientRect().top -
           (isRoot ? 0 : scroller.getBoundingClientRect().top) +
-          (scroller.scrollTop || 0)
+          getTop()
   }
 
   function computeRange(): readonly [number, number] {
     const count = layout.length()
     if (count === 0) return [0, 0]
-    if (isVirtualDisabled()) return [0, count]
+    if (
+      scroller.getAttribute("data-naos-virtual") === "off" ||
+      container.getAttribute("data-naos-virtual") === "off"
+    ) {
+      return [0, count]
+    }
     if (viewportSize <= 0) {
       const limit = Math.min(count, Math.max(1, baseOverscan * 2))
-      return anchor === "end" ? [count - limit, count] : [0, limit]
+      return isEnd ? [count - limit, count] : [0, limit]
     }
 
-    const scrollTop = Math.max(0, (scrollOverride ?? scroller.scrollTop ?? 0) - containerOffset)
+    const scrollTop = Math.max(0, (scrollOverride ?? getTop()) - containerOffset)
     const [visStart, visEnd] = layout.range(scrollTop, scrollTop + viewportSize)
 
     const sampleSize = layout.size(visStart < count ? visStart : count - 1) || 1
@@ -114,8 +113,11 @@ export function containerDriver(
     return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
   }
 
-  function syncRange(notify: boolean, checkMetrics = false): void {
-    const [nextStart, nextEnd] = computeRange()
+  function syncRange(notify: boolean, checkMetrics = false, fromScroll = false): void {
+    let [nextStart, nextEnd] = computeRange()
+    if (fromScroll && (nextStart !== start || nextEnd !== end) && refreshOffset()) {
+      ;[nextStart, nextEnd] = computeRange()
+    }
     const nextTotal = layout.total()
     const nextLeading = nextStart < layout.length() ? layout.offset(nextStart) : nextTotal
     if (
@@ -132,11 +134,26 @@ export function containerDriver(
     if (notify && !destroyed) onRange()
   }
 
+  function updatePinEnd(top: number): void {
+    if (isEnd && viewportSize > 0 && pendingScrollTop !== Infinity) {
+      pinnedToEnd = isAtEnd(top)
+    }
+  }
+
+  function refreshOffset(): boolean {
+    const prev = containerOffset
+    measureOffset()
+    if (containerOffset === prev) return false
+    updatePinEnd(getTop())
+    return true
+  }
+
   function maxScroll(includeDom = false): number {
-    const layoutMax = layout.total() + containerOffset - viewportSize
-    return includeDom
-      ? Math.max(0, layoutMax, (scroller.scrollHeight || 0) - viewportSize)
-      : Math.max(0, layoutMax)
+    return Math.max(
+      0,
+      layout.total() + containerOffset - viewportSize,
+      includeDom ? (scroller.scrollHeight || 0) - viewportSize : 0,
+    )
   }
 
   /** Within the pin threshold of the list end (on the document, from either side). */
@@ -153,30 +170,29 @@ export function containerDriver(
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     scroller.scrollTop = clamped
-    lastScrollTop = scroller.scrollTop || clamped
+    lastScrollTop = getTop() || clamped
   }
 
   function schedulePostRenderScroll(targetTop: number, afterFlush = false): void {
     const next = targetTop === Infinity ? Infinity : Math.max(0, targetTop)
+    scrollOverride = next === Infinity ? maxScroll() : next
     const hadPending = pendingScrollTop !== null
     pendingScrollTop = next
     if (hadPending) return
-    const run = afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll
-    queueMicrotask(run)
+    queueMicrotask(afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll)
   }
 
   function targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null {
     const itemStart = layout.offset(index) + containerOffset
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
-    const currentTop = scroller.scrollTop || 0
+    const currentTop = getTop()
 
     let target: number
-    if (align === "start") target = itemStart
-    else if (align === "end") target = itemEnd - viewportSize
+    if (align === "start" || (align === "nearest" && itemStart < currentTop)) target = itemStart
+    else if (align === "end" || (align === "nearest" && itemEnd > currentTop + viewportSize))
+      target = itemEnd - viewportSize
     else if (align === "center") target = itemStart - (viewportSize - itemSize) / 2
-    else if (itemStart < currentTop) target = itemStart
-    else if (itemEnd > currentTop + viewportSize) target = itemEnd - viewportSize
     else return null
 
     return Math.max(0, Math.min(maxScroll(isRoot), target))
@@ -185,24 +201,22 @@ export function containerDriver(
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     // Negative while the viewport top is above the list, so the measurer can
     // tell scrolls there apart.
-    getScrollOffset: () => (scroller.scrollTop || 0) - containerOffset,
+    getScrollOffset: () => getTop() - containerOffset,
     setScrollOffset(px) {
-      if (anchor === "end" && pinnedToEnd) {
-        scrollOverride = maxScroll()
+      if (isEnd && pinnedToEnd) {
         schedulePostRenderScroll(Infinity, true)
         return
       }
       const nextTop = Math.max(0, Math.min(maxScroll(isRoot), px + containerOffset))
       scroller.scrollTop = nextTop
-      if (Math.abs((scroller.scrollTop || 0) - nextTop) > 1) {
-        scrollOverride = nextTop
+      if (Math.abs(getTop() - nextTop) > 1) {
         schedulePostRenderScroll(nextTop, true)
       } else {
-        lastScrollTop = scroller.scrollTop || nextTop
+        lastScrollTop = getTop() || nextTop
       }
     },
     getViewportSize: () => viewportSize,
-    isAnchorEnd: () => anchor === "end",
+    isAnchorEnd: () => isEnd,
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
       const top = targetOffsetForIndex(index, align)
@@ -218,17 +232,18 @@ export function containerDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
-    measureOffset()
-    const currentTop = scroller.scrollTop || 0
+    const currentTop = getTop()
     if (currentTop !== lastScrollTop) {
       direction = currentTop > lastScrollTop ? 1 : -1
       lastScrollTop = currentTop
     }
-    if (anchor === "end" && viewportSize > 0 && pendingScrollTop !== Infinity) {
-      pinnedToEnd = isAtEnd(currentTop)
-    }
+    updatePinEnd(currentTop)
     measurer?.onScroll()
-    syncRange(true)
+    syncRange(true, false, true)
+  }
+
+  function handleScrollEnd(): void {
+    if (!destroyed && refreshOffset()) syncRange(true)
   }
 
   let resizeObserver: ResizeObserver | undefined
@@ -236,8 +251,7 @@ export function containerDriver(
   function destroy(): void {
     if (destroyed) return
     destroyed = true
-    pendingScrollTop = null
-    scrollOverride = null
+    pendingScrollTop = scrollOverride = null
     listen(false)
     resizeObserver?.disconnect()
     resizeObserver = undefined
@@ -250,22 +264,36 @@ export function containerDriver(
 
   function listen(add: boolean): void {
     const method = add ? "addEventListener" : "removeEventListener"
-    events[method]("scroll", handleScroll, { passive: true })
-    events[method]("resize", handleResize, { passive: true })
+    const passive = { passive: true }
+    events[method]("scroll", handleScroll, passive)
+    events[method]("scrollend", handleScrollEnd, passive)
+    events[method]("resize", handleResize, passive)
   }
 
-  function handleResize(): void {
+  function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    if (
+      !isRoot &&
+      scroller !== container &&
+      Array.isArray(entries) &&
+      entries[0] &&
+      entries.every((e) => e.target === container) &&
+      scroller.scrollHeight > scroller.clientHeight
+    ) {
+      return
+    }
     // An unsized `overflow: auto` ancestor stops counting as the scroller
     // once it grows with its rows (#341). A measurer keeps its `scrollend`
     // listener on the first scroller; its fallback timer ends deferred
     // corrections instead.
-    const next = resolveScroller(container, target)
-    if (next !== scroller) {
-      listen(false)
-      bind(next)
-      listen(true)
-      resizeObserver?.observe(next)
+    if (target === "parent") {
+      const next = resolveScroller(container)
+      if (next !== scroller) {
+        listen(false)
+        bind(next)
+        listen(true)
+        resizeObserver?.observe(next)
+      }
     }
     measureGeometry()
     syncRange(true, Boolean(measurer))
@@ -286,12 +314,9 @@ export function containerDriver(
     const shiftDelta = layout.setLength(count, shift)
     // Prepends push the reader's content down only once the list starts at or
     // above the viewport top.
-    if (shift && shiftDelta !== 0 && viewportSize > 0 && scroller.scrollTop >= containerOffset) {
-      const nextTop = Math.max(0, (scroller.scrollTop || 0) + shiftDelta)
-      scrollOverride = nextTop
-      schedulePostRenderScroll(nextTop)
-    } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
-      scrollOverride = maxScroll()
+    if (shift && shiftDelta !== 0 && viewportSize > 0 && getTop() >= containerOffset) {
+      schedulePostRenderScroll(getTop() + shiftDelta)
+    } else if (isEnd && pinnedToEnd && count > 0 && viewportSize > 0) {
       schedulePostRenderScroll(Infinity)
     }
     syncRange(false, Boolean(measurer))
@@ -317,8 +342,8 @@ export function containerDriver(
     measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
     if (behavior !== "smooth") {
-      lastScrollTop = scroller.scrollTop || nextTop
-      if (anchor === "end" && viewportSize > 0) {
+      lastScrollTop = getTop() || nextTop
+      if (isEnd && viewportSize > 0) {
         pinnedToEnd = isAtEnd(lastScrollTop)
       }
       syncRange(true)

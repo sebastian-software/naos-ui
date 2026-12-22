@@ -9,22 +9,17 @@ export function fixedLayout(
   itemSize: number,
   options?: NaosVirtualFixedOptions,
 ): NaosVirtualLayout {
-  if (!Number.isFinite(itemSize) || itemSize <= 0) {
-    throw new RangeError(`fixedLayout size must be a positive finite number, got ${itemSize}.`)
-  }
   const gap = options?.gap ?? 0
-  if (!Number.isFinite(gap) || gap < 0) {
-    throw new RangeError(`fixedLayout gap must be a non-negative finite number, got ${gap}.`)
-  }
-  const paddingStart = options?.padding?.[0] ?? 0
-  const paddingEnd = options?.padding?.[1] ?? 0
-  if (
-    !Number.isFinite(paddingStart) ||
-    paddingStart < 0 ||
-    !Number.isFinite(paddingEnd) ||
-    paddingEnd < 0
-  ) {
-    throw new RangeError("fixedLayout padding values must be non-negative finite numbers.")
+  const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []
+  const valid = (v: number): boolean => v >= 0 && v < Infinity
+  if (!(
+    itemSize > 0 &&
+    valid(itemSize) &&
+    valid(gap) &&
+    valid(paddingStart) &&
+    valid(paddingEnd)
+  )) {
+    throw new RangeError("Invalid options")
   }
 
   const step = itemSize + gap
@@ -32,10 +27,9 @@ export function fixedLayout(
 
   function setLength(nextCount: number, shift = false): number {
     const prev = count
-    const prevTotal = total()
-    count = Number.isFinite(nextCount) && nextCount > 0 ? Math.floor(nextCount) : 0
-    if (!shift || count === prev) return 0
-    return total() - prevTotal
+    const prevTotal = shift ? total() : 0
+    count = nextCount > 0 && nextCount < Infinity ? Math.floor(nextCount) : 0
+    return !shift || count === prev ? 0 : total() - prevTotal
   }
 
   function size(index: number): number {
@@ -48,23 +42,18 @@ export function fixedLayout(
     return paddingStart + index * step
   }
 
-  function total(): number {
-    if (count === 0) return paddingStart + paddingEnd
-    return paddingStart + count * step - gap + paddingEnd
-  }
+  const total = (): number => offset(count) + paddingEnd
 
   function findIndex(px: number): number {
-    if (count === 0 || px <= paddingStart) return 0
-    const raw = Math.floor((px - paddingStart) / step)
-    return raw >= count ? count - 1 : raw
+    return count === 0 || px <= paddingStart
+      ? 0
+      : Math.min(count - 1, Math.floor((px - paddingStart) / step))
   }
 
   function range(startPx: number, endPx: number): readonly [number, number] {
     if (count === 0 || endPx <= startPx) return [0, 0]
-    const rawStart = Math.floor((startPx - paddingStart + gap) / step)
-    const rawEnd = Math.ceil((endPx - paddingStart) / step)
-    const start = rawStart <= 0 ? 0 : rawStart >= count ? count : rawStart
-    const end = rawEnd <= start ? start : rawEnd >= count ? count : rawEnd
+    const start = Math.max(0, Math.min(count, Math.floor((startPx - paddingStart + gap) / step)))
+    const end = Math.max(start, Math.min(count, Math.ceil((endPx - paddingStart) / step)))
     return [start, end]
   }
 

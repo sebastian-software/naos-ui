@@ -3107,3 +3107,378 @@ describe("December 2026 audit, P2 regressions", () => {
     }
   })
 })
+
+describe("performance hot paths (#540)", () => {
+  it("matches the naive oracle across incremental setLength appends, truncations, capacity growth, and mixed measured/estimated rows", () => {
+    let seed = 0x540_2026
+    const nextInt = (max: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0
+      return seed % max
+    }
+    const close = (a: number, b: number) => Math.abs(a - b) < 5e-6
+
+    const layout = measuredLayout(36, { gap: 4, padding: [12, 18] })
+    const oracle: number[] = []
+    const est = 36
+    const gap = 4
+    const padStart = 12
+    const padEnd = 18
+
+    const assertOracle = () => {
+      expect(layout.length()).toBe(oracle.length)
+      let acc = padStart
+      const mismatches: string[] = []
+      for (let i = 0; i < oracle.length; i += 1) {
+        const expectedSize = oracle[i] === -1 ? est : oracle[i]!
+        if (!close(layout.size(i), expectedSize)) {
+          mismatches.push(`size(${i})=${layout.size(i)} != ${expectedSize}`)
+        }
+        if (!close(layout.offset(i), acc)) {
+          mismatches.push(`offset(${i})=${layout.offset(i)} != ${acc}`)
+        }
+        acc += expectedSize + gap
+      }
+      expect(mismatches).toEqual([])
+      const expectedTotal = oracle.length === 0 ? padStart + padEnd : acc - gap + padEnd
+      expect(layout.total()).toBeCloseTo(expectedTotal, 5)
+      if (oracle.length > 0) {
+        const probe = padStart + nextInt(Math.max(1, Math.floor(expectedTotal - padStart)))
+        const idx = layout.findIndex(probe)
+        expect(idx).toBeGreaterThanOrEqual(0)
+        expect(idx).toBeLessThan(oracle.length)
+        expect(layout.offset(idx)).toBeLessThanOrEqual(probe + 1e-6)
+        if (idx + 1 < oracle.length) {
+          expect(layout.offset(idx + 1)).toBeGreaterThan(probe - 1e-6)
+        }
+      }
+    }
+
+    // Stream row-by-row past multiple capacity doublings (64 -> 128 -> 256 -> 512)
+    // with interleaved measurements so tree[i] copies across reallocations.
+    for (let i = 0; i < 300; i += 1) {
+      layout.setLength(i + 1)
+      oracle.push(-1)
+      if (i % 3 === 0) {
+        const px = 20 + nextInt(80)
+        layout.setSize(i, px)
+        oracle[i] = px
+      }
+      if (i === 63 || i === 64 || i === 127 || i === 128 || i === 255 || i === 256 || i === 299) {
+        assertOracle()
+      }
+    }
+
+    // Truncate, mutate retained rows (leaving stale tree slots beyond count),
+    // then grow back past the old length and across another capacity boundary.
+    layout.setLength(40)
+    oracle.length = 40
+    assertOracle()
+
+    for (let i = 0; i < 15; i += 1) {
+      const idx = nextInt(40)
+      const px = 18 + nextInt(100)
+      layout.setSize(idx, px)
+      oracle[idx] = px
+    }
+    assertOracle()
+
+    layout.setLength(600)
+    while (oracle.length < 600) oracle.push(-1)
+    assertOracle()
+
+    // Randomized sequence of tail appends, tail truncations, measurements,
+    // full clears, and occasional shift prepends.
+    for (let step = 0; step < 120; step += 1) {
+      const op = nextInt(6)
+      if (op === 0 || op === 1) {
+        // Tail append (1..40 rows)
+        const add = 1 + nextInt(40)
+        layout.setLength(oracle.length + add)
+        for (let k = 0; k < add; k += 1) oracle.push(-1)
+      } else if (op === 2 && oracle.length > 0) {
+        // Tail truncate (keep 0..oracle.length-1)
+        const nextLen = nextInt(oracle.length)
+        layout.setLength(nextLen)
+        oracle.length = nextLen
+      } else if (op === 3 && oracle.length > 0) {
+        // Measure random entries
+        for (let k = 0; k < 4; k += 1) {
+          const idx = nextInt(oracle.length)
+          const px = 16 + nextInt(120)
+          layout.setSize(idx, px)
+          oracle[idx] = px
+        }
+      } else if (op === 4) {
+        // Shift prepend / head drop
+        const delta = nextInt(25) - 10
+        const nextLen = Math.max(0, oracle.length + delta)
+        layout.setLength(nextLen, true)
+        if (nextLen === 0) {
+          oracle.length = 0
+        } else if (nextLen > oracle.length) {
+          oracle.unshift(...Array.from({ length: nextLen - oracle.length }, () => -1))
+        } else if (nextLen < oracle.length) {
+          oracle.splice(0, oracle.length - nextLen)
+        }
+      } else {
+        // Clear and refill
+        layout.setLength(0)
+        oracle.length = 0
+      }
+      assertOracle()
+    }
+  })
+
+  it("avoids getBoundingClientRect on steady-state scrolls inside overscan across all drivers", () => {
+    // 1. containerDriver and scaledContainerDriver (unscaled)
+    for (const create of [containerDriver, scaledContainerDriver]) {
+      const layout = fixedLayout(50)
+      layout.setLength(1000)
+      const scroller = createFakeElement("div", { clientHeight: 500 })
+      const list = createFakeElement("ul", { parentNode: scroller })
+      let header = 100
+      const listRect = vi.fn(() => ({ top: header - scroller.scrollTop }) as DOMRect)
+      const scrollerRect = vi.fn(() => ({ top: 0, left: 0, right: 400 }) as DOMRect)
+      list.getBoundingClientRect = listRect
+      scroller.getBoundingClientRect = scrollerRect
+
+      const onRange = vi.fn()
+      const driver = create(list as unknown as HTMLElement, {
+        layout,
+        scroller: scroller as unknown as HTMLElement,
+        overscan: 5,
+        onRange,
+      })
+
+      // Move just past the header into row 0 so visRange is [0, 11), then clear counters.
+      scroller.scrollTop = 101
+      scroller.dispatch("scroll")
+      listRect.mockClear()
+      scrollerRect.mockClear()
+      onRange.mockClear()
+
+      // Scroll inside the current row (rel 1..49px): range [0, 16) does not change.
+      for (const top of [105, 112, 120, 130, 145]) {
+        scroller.scrollTop = top
+        scroller.dispatch("scroll")
+      }
+      expect(onRange).toHaveBeenCalledTimes(0)
+      expect(listRect).toHaveBeenCalledTimes(0)
+      expect(scrollerRect).toHaveBeenCalledTimes(0)
+
+      // Crossing a range boundary refreshes containerOffset before mounting new rows.
+      header = 400
+      scroller.scrollTop = 400 + 250
+      scroller.dispatch("scroll")
+      expect(listRect).toHaveBeenCalledTimes(1)
+      expect(onRange).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBe(0)
+      expect(driver.end).toBeGreaterThan(15)
+
+      // scrollend catches above-list height shifts even when scrolling stayed inside overscan.
+      listRect.mockClear()
+      header = 2000
+      scroller.scrollTop = 2000 + 1000
+      scroller.dispatch("scrollend")
+      expect(listRect).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBe(15)
+
+      driver.destroy()
+      expect(scroller.listenerCount("scrollend")).toBe(0)
+    }
+
+    // 2. scaledContainerDriver in scaled mode (> maxScrollSize)
+    {
+      const layout = fixedLayout(50)
+      layout.setLength(10_000) // 500,000px > 100,000px maxScrollSize
+      const scroller = createFakeElement("div", { clientHeight: 500 })
+      const list = createFakeElement("ul", { parentNode: scroller })
+      let header = 100
+      const listRect = vi.fn(() => ({ top: header - scroller.scrollTop }) as DOMRect)
+      const scrollerRect = vi.fn(() => ({ top: 0, left: 0, right: 400 }) as DOMRect)
+      list.getBoundingClientRect = listRect
+      scroller.getBoundingClientRect = scrollerRect
+
+      const driver = scaledContainerDriver(list as unknown as HTMLElement, {
+        layout,
+        scroller: scroller as unknown as HTMLElement,
+        maxScrollSize: 100_000,
+        overscan: 5,
+        onRange() {},
+      })
+      scroller.scrollTop = 101
+      scroller.dispatch("scroll")
+      listRect.mockClear()
+      scrollerRect.mockClear()
+
+      // Small 1:1 steps within the same item range do not poll getBoundingClientRect.
+      for (const top of [105, 115, 125, 135]) {
+        scroller.scrollTop = top
+        scroller.dispatch("scroll")
+      }
+      expect(listRect).toHaveBeenCalledTimes(0)
+      expect(scrollerRect).toHaveBeenCalledTimes(0)
+
+      // Header shifts and a large scroll crosses the range boundary: offset refreshes
+      // and scaled logical state re-syncs cleanly from the refreshed offset.
+      header = 2000
+      scroller.scrollTop = 2000 + 500
+      scroller.dispatch("scroll")
+      expect(listRect).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBe(5)
+      driver.destroy()
+    }
+
+    // 3. windowDriver
+    {
+      const listeners = new Map<string, Set<FakeEventListener>>()
+      const win = {
+        scrollY: 0,
+        innerHeight: 500,
+        scrollTo() {},
+        addEventListener: (type: string, fn: FakeEventListener) => {
+          if (!listeners.has(type)) listeners.set(type, new Set())
+          listeners.get(type)!.add(fn)
+        },
+        removeEventListener: (type: string, fn: FakeEventListener) => {
+          listeners.get(type)?.delete(fn)
+        },
+        dispatch: (type: string) => {
+          for (const fn of Array.from(listeners.get(type) ?? [])) fn({} as Event)
+        },
+      }
+      let header = 100
+      const list = createFakeElement("ul")
+      const listRect = vi.fn(() => ({ top: header - win.scrollY }) as DOMRect)
+      list.getBoundingClientRect = listRect
+      ;(list as unknown as { ownerDocument: unknown }).ownerDocument = {
+        defaultView: win,
+        documentElement: { style: {} },
+      }
+
+      const layout = fixedLayout(50)
+      layout.setLength(1000)
+      const onRange = vi.fn()
+      const driver = windowDriver(list as unknown as HTMLElement, {
+        layout,
+        overscan: 5,
+        onRange,
+      })
+
+      win.scrollY = 101
+      win.dispatch("scroll")
+      listRect.mockClear()
+      onRange.mockClear()
+
+      // Steady-state scroll inside overscan does not poll getBoundingClientRect.
+      for (const y of [105, 115, 125, 140]) {
+        win.scrollY = y
+        win.dispatch("scroll")
+      }
+      expect(onRange).toHaveBeenCalledTimes(0)
+      expect(listRect).toHaveBeenCalledTimes(0)
+
+      // Range crossing refreshes containerOffset before calling onRange.
+      header = 1000
+      win.scrollY = 1000 + 1000
+      win.dispatch("scroll")
+      expect(listRect).toHaveBeenCalledTimes(1)
+      expect(onRange).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBe(15)
+
+      // scrollend refreshes containerOffset and cleans up on destroy.
+      listRect.mockClear()
+      header = 2000
+      win.scrollY = 2000 + 1500
+      win.dispatch("scrollend")
+      expect(listRect).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBe(25)
+
+      driver.destroy()
+      expect(listeners.get("scrollend")?.size ?? 0).toBe(0)
+    }
+  })
+
+  it("skips ancestor getComputedStyle walks on container-only resizes while overflowing", () => {
+    for (const create of [containerDriver, scaledContainerDriver]) {
+      const ro = installFakeResizeObserver()
+      try {
+        const win = createFakeElement("window")
+        const html = createFakeElement("html", { clientHeight: 800 })
+        const doc = { documentElement: html, scrollingElement: html, defaultView: win }
+        const outer = createFakeElement("div", { parentNode: html })
+        const scroller = createFakeElement("div", { parentNode: outer, clientHeight: 400 })
+        const list = createFakeElement("ul", { parentNode: scroller })
+        for (const el of [html, outer, scroller, list]) {
+          Object.assign(el, { ownerDocument: doc })
+        }
+        Object.assign(scroller, { scrollHeight: 10_000 })
+        Object.assign(list, { offsetHeight: 10_000 })
+
+        const listRect = vi.fn(() => ({ top: -scroller.scrollTop }) as DOMRect)
+        const scrollerRect = vi.fn(() => ({ top: 0, left: 0, right: 400 }) as DOMRect)
+        list.getBoundingClientRect = listRect
+        scroller.getBoundingClientRect = scrollerRect
+
+        const styleSpy = vi.fn((el: unknown) => ({
+          overflowY: el === scroller ? "auto" : "visible",
+          direction: "ltr",
+        }))
+        vi.stubGlobal("innerHeight", 800)
+        vi.stubGlobal("getComputedStyle", styleSpy)
+
+        const layout = measuredLayout(36)
+        layout.setLength(300)
+        const driver = create(list as unknown as HTMLElement, { layout, onRange() {} })
+        expect(driver.scroller).toBe(scroller)
+
+        styleSpy.mockClear()
+        listRect.mockClear()
+        scrollerRect.mockClear()
+
+        // Row measurement batches resize container while scroller overflows:
+        // must skip resolveScroller() and measureGeometry().
+        ro.deliver([{ target: list }])
+        ro.deliver([{ target: list }])
+        expect(styleSpy).toHaveBeenCalledTimes(0)
+        expect(listRect).toHaveBeenCalledTimes(0)
+        expect(scrollerRect).toHaveBeenCalledTimes(0)
+
+        // When scroller itself resizes, re-resolution and geometry refresh run.
+        ro.deliver([{ target: scroller }])
+        expect(styleSpy.mock.calls.length).toBeGreaterThan(0)
+        expect(listRect).toHaveBeenCalledTimes(1)
+
+        // When scroller stops overflowing (unsized ancestor #341), container-only
+        // resize still re-resolves and falls back to the document scroller.
+        styleSpy.mockClear()
+        Object.assign(scroller, { clientHeight: 10_000, scrollHeight: 10_000 })
+        ro.deliver([{ target: list }])
+        expect(driver.scroller).toBe(html)
+        expect(styleSpy.mock.calls.length).toBeGreaterThan(0)
+        driver.destroy()
+
+        // Explicit scroller (target !== "parent") never walks ancestors on resize or measure().
+        styleSpy.mockClear()
+        Object.assign(scroller, { clientHeight: 400, scrollHeight: 10_000 })
+        const explicit = create(list as unknown as HTMLElement, {
+          layout,
+          scroller: scroller as unknown as HTMLElement,
+          onRange() {},
+        })
+        styleSpy.mockClear()
+        ro.deliver([{ target: scroller }])
+        explicit.measure()
+        // containerDriver reads zero styles when scroller !== container; scaledContainerDriver
+        // reads only scroller's own computed style (never outer or html).
+        for (const [el] of styleSpy.mock.calls) {
+          expect(el).toBe(scroller)
+        }
+        explicit.destroy()
+      } finally {
+        vi.unstubAllGlobals()
+        ro.restore()
+      }
+    }
+  })
+})

@@ -417,18 +417,47 @@ export function scaledContainerDriver(
     return [start, end]
   }
 
-  function syncRange(notify: boolean, checkMetrics = false): void {
-    const [nextStart, nextEnd] = computeRange()
+  function syncRange(notify: boolean, checkMetrics = false, refreshOffset = false): void {
+    const prevLogicalPos = logicalPos
+    const prevAnchorDom = anchorDom
+    const prevSyncedScaled = syncedScaled
+    const prevSyncedInList = syncedInList
+    const prevSmoothTarget = smoothTarget
+    let [nextStart, nextEnd] = computeRange()
     const nextDomTotal = domTotal()
-    const nextLeading = computeWindowLeading(nextStart, nextEnd)
+    let nextLeading = computeWindowLeading(nextStart, nextEnd)
     const shouldCheckMetrics = checkMetrics || isScaled()
+    const sameRange = nextStart === start && nextEnd === end
     if (
-      nextStart === start &&
-      nextEnd === end &&
+      sameRange &&
       (!shouldCheckMetrics ||
         (nextDomTotal === lastDomTotal && Math.abs(nextLeading - lastLeading) <= 0.5))
     ) {
       return
+    }
+    if (refreshOffset && !sameRange) {
+      const prevOffset = containerOffset
+      measureOffset()
+      if (containerOffset !== prevOffset) {
+        if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
+          pinnedToEnd = isAtEnd(getScroll())
+        }
+        logicalPos = prevLogicalPos
+        anchorDom = prevAnchorDom
+        syncedScaled = prevSyncedScaled
+        syncedInList = prevSyncedInList
+        smoothTarget = prevSmoothTarget
+        ;[nextStart, nextEnd] = computeRange()
+        nextLeading = computeWindowLeading(nextStart, nextEnd)
+        if (
+          nextStart === start &&
+          nextEnd === end &&
+          (!shouldCheckMetrics ||
+            (nextDomTotal === lastDomTotal && Math.abs(nextLeading - lastLeading) <= 0.5))
+        ) {
+          return
+        }
+      }
     }
     start = nextStart
     end = nextEnd
@@ -578,7 +607,6 @@ export function scaledContainerDriver(
   function handleScroll(): void {
     if (destroyed) return
     scrollOverride = null
-    measureOffset()
     const current = getScroll()
     if (current !== lastScroll) {
       direction = current > lastScroll ? 1 : -1
@@ -588,23 +616,40 @@ export function scaledContainerDriver(
       pinnedToEnd = isAtEnd(current)
     }
     measurer?.onScroll()
-    syncRange(true)
+    syncRange(true, false, true)
   }
 
   /**
-   * Once a scroll settles, moves the DOM position back onto the ratio for the
-   * logical position, so the scrollbar thumb matches and 1:1 steps have room
-   * in both directions. Rows follow, so nothing moves on screen.
+   * Once a scroll settles, refreshes the cached container offset and moves the
+   * scaled DOM position back onto the ratio for the logical position, so the
+   * scrollbar thumb matches and 1:1 steps have room in both directions. Rows
+   * follow, so nothing moves on screen.
    */
   function handleScrollEnd(): void {
     smoothTarget = null
-    if (destroyed || !isScaled() || scrollOverride !== null) return
+    if (destroyed) return
+    const prevOffset = containerOffset
+    measureOffset()
+    const offsetChanged = containerOffset !== prevOffset
+    if (offsetChanged && anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
+      pinnedToEnd = isAtEnd(getScroll())
+    }
+    if (!isScaled() || scrollOverride !== null) {
+      if (offsetChanged) syncRange(true)
+      return
+    }
     // Leave positions outside the list alone (a footer on the document), and
     // the edges, where DOM and logical position already match.
     const raw = getScroll() - containerOffset
-    if (raw <= 0 || raw >= maxDomScroll() - 1) return
+    if (raw <= 0 || raw >= maxDomScroll() - 1) {
+      if (offsetChanged) syncRange(true, true)
+      return
+    }
     const logical = logicalScroll()
-    if (Math.abs(logicalToDom(logical) - currentDomContentScroll()) <= 1) return
+    if (Math.abs(logicalToDom(logical) - currentDomContentScroll()) <= 1) {
+      if (offsetChanged) syncRange(true, true)
+      return
+    }
     setScroll(anchorLogical(logical))
     lastScroll = getScroll()
     syncAnchorDom()
@@ -642,6 +687,7 @@ export function scaledContainerDriver(
    * deferred corrections instead.
    */
   function followScroller(): void {
+    if (target !== "parent") return
     const next = resolve()
     if (next === scroller) return
     listen(false)
@@ -655,8 +701,20 @@ export function scaledContainerDriver(
     anchorDom = Number.NaN
   }
 
-  function handleResize(): void {
+  function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    if (
+      !isRoot &&
+      scroller !== container &&
+      Array.isArray(entries) &&
+      entries.length > 0 &&
+      entries.every((e) => e.target === container) &&
+      (horizontal
+        ? scroller.scrollWidth > scroller.clientWidth
+        : scroller.scrollHeight > scroller.clientHeight)
+    ) {
+      return
+    }
     followScroller()
     measureGeometry()
     syncRange(true, Boolean(measurer))
