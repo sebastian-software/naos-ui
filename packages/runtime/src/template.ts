@@ -73,7 +73,29 @@ export function createTemplate(strings: TemplateStringsArray): HTMLTemplateEleme
   } finally {
     pendingTemplateHtml = undefined
   }
+  if (template.content && html.includes("<!--naos-hole-->")) {
+    replaceHoleComments(template.content)
+  }
   return template
+}
+
+/**
+ * Replaces compiler-emitted `<!--naos-hole-->` placeholders with empty `Text`
+ * nodes once on the cached template fragment. Never calls `normalize()`, so
+ * adjacent text holes and static-text/hole neighbors remain distinct nodes
+ * across every `cloneNode(true)`.
+ */
+function replaceHoleComments(root: Node): void {
+  for (let node = root.firstChild; node;) {
+    const next = node.nextSibling
+    // 8 is Node.COMMENT_NODE, 1 is Node.ELEMENT_NODE.
+    if (node.nodeType === 8 && (node as Comment).data === "naos-hole") {
+      root.replaceChild(document.createTextNode(""), node)
+    } else if (node.nodeType === 1) {
+      replaceHoleComments(node)
+    }
+    node = next
+  }
 }
 
 function isStaticTemplateLiteral(strings: unknown): strings is TemplateStringsArray {

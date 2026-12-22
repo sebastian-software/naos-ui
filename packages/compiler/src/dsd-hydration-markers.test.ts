@@ -495,4 +495,47 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(root.querySelector("p")!.textContent).toBe("Updated")
     expect(root.querySelector("x-custom-badge")!.getAttribute("data-label")).toBe("Updated")
   })
+
+  it("tags prerendered DSD styles with data-naos-style and removes them after adopting constructable sheets (#536)", async () => {
+    const styledSource = `
+      import { state } from "@naos-ui/core"
+
+      export const options = {
+        styles: [":host { display: block; color: teal; }"],
+      }
+
+      export function StyledCard() {
+        const count = state(0)
+        return (
+          <section class="card">
+            <style>{".authored { font-weight: bold; }"}</style>
+            <button onClick={() => count.set(count() + 1)}>Count: {count()}</button>
+          </section>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(styledSource, "styled-dsd")
+    expect(html).toContain("<style data-naos-style>:host { display: block; color: teal; }</style>")
+    expect(html).not.toContain("<style data-naos-style>.authored")
+
+    const { errors, host, root } = await hydrate(code, html, tagName)
+    expect(errors).toEqual([])
+    // Constructable stylesheet is adopted and prerendered `<style data-naos-style>` is removed.
+    expect(root.adoptedStyleSheets).toHaveLength(1)
+    expect(root.querySelectorAll("style[data-naos-style]")).toHaveLength(0)
+    // Authored `<style>` inside the JSX tree is preserved.
+    expect(root.querySelectorAll("style")).toHaveLength(1)
+    expect(root.querySelector("style")!.textContent).toContain(".authored")
+
+    // Mounting a second instance reuses the cached stylesheet array safely in happy-dom.
+    const second = document.createElement(host.localName)
+    document.body.append(second)
+    await tick()
+    expect(second.shadowRoot!.adoptedStyleSheets).toHaveLength(1)
+    expect(second.shadowRoot!.adoptedStyleSheets[0]).toBe(root.adoptedStyleSheets[0])
+
+    root.querySelector<HTMLButtonElement>("button")!.click()
+    await tick()
+    expect(root.querySelector("button")!.textContent).toBe("Count: 1")
+  })
 })

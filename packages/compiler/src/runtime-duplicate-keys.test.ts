@@ -85,8 +85,10 @@ type KeyedListEntry = {
   keyOf?: (record: unknown) => unknown
 }
 type Kernel = {
-  keyedBindings: Map<string, Map<unknown, unknown>> | null
-  keyedLists: Map<string, KeyedListEntry[]> | null
+  cold: {
+    keyedBindings: Map<string, Map<unknown, unknown>> | null
+    keyedLists: Map<string, KeyedListEntry[]> | null
+  } | null
 }
 
 let directory = ""
@@ -170,9 +172,9 @@ async function mount(variant: Variant) {
   // The key of every live row tracked by the list-level keyed-selector
   // registration, with zero per-row closure registrations in `keyedBindings`.
   const registrations = () => {
-    expect(kernel.keyedBindings).toBeNull()
+    expect(kernel.cold?.keyedBindings).toBeUndefined()
     const keys: unknown[] = []
-    for (const entries of kernel.keyedLists?.values() ?? []) {
+    for (const entries of kernel.cold?.keyedLists?.values() ?? []) {
       for (const entry of entries) {
         for (const record of entry.rows()) {
           keys.push(entry.keyOf ? entry.keyOf(record) : record.key)
