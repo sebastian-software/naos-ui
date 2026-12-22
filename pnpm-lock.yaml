@@ -25,7 +25,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   benchmarks:
     dependencies:
@@ -186,8 +186,8 @@ importers:
         specifier: ^1.60.0
         version: 1.65.1
       happy-dom:
-        specifier: ^20.0.11
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
@@ -196,7 +196,7 @@ importers:
         version: 8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1)
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/actions:
     devDependencies:
@@ -204,8 +204,8 @@ importers:
         specifier: ^25.0.0
         version: 25.9.9
       happy-dom:
-        specifier: ^20.0.11
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       tsdown:
         specifier: 0.22.3
         version: 0.22.3(typescript@6.0.3)
@@ -214,7 +214,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/cli:
     dependencies:
@@ -233,7 +233,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/compiler:
     devDependencies:
@@ -241,8 +241,8 @@ importers:
         specifier: ^25.0.0
         version: 25.9.9
       happy-dom:
-        specifier: ^20.14.6
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       parse5:
         specifier: ^7.3.0
         version: 7.3.0
@@ -254,7 +254,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
     optionalDependencies:
       '@naos-ui/compiler-darwin-arm64':
         specifier: workspace:^
@@ -306,7 +306,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/compiler-win32-arm64-msvc: {}
 
@@ -325,7 +325,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/data:
     devDependencies:
@@ -340,7 +340,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/data-convex:
     dependencies:
@@ -362,7 +362,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/motion:
     devDependencies:
@@ -377,7 +377,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/primitives:
     dependencies:
@@ -410,14 +410,14 @@ importers:
         specifier: ^25.0.0
         version: 25.9.9
       happy-dom:
-        specifier: ^20.0.11
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       typescript:
         specifier: ^6.0.3
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/router:
     devDependencies:
@@ -425,8 +425,8 @@ importers:
         specifier: ^25.0.0
         version: 25.9.9
       happy-dom:
-        specifier: ^20.0.11
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       tsdown:
         specifier: 0.22.3
         version: 0.22.3(typescript@6.0.3)
@@ -435,7 +435,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/runtime:
     devDependencies:
@@ -450,7 +450,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/testing:
     dependencies:
@@ -462,8 +462,8 @@ importers:
         specifier: ^25.0.0
         version: 25.9.9
       happy-dom:
-        specifier: ^20.0.11
-        version: 20.14.6
+        specifier: ^21.0.4
+        version: 21.0.4
       tsdown:
         specifier: 0.22.3
         version: 0.22.3(typescript@6.0.3)
@@ -472,7 +472,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/unplugin:
     dependencies:
@@ -500,7 +500,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/virtual:
     devDependencies:
@@ -518,7 +518,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
 
   packages/vite:
     dependencies:
@@ -540,7 +540,7 @@ importers:
         version: 8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1)
       vitest:
         specifier: ^4.1.6
-        version: 4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
+        version: 4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
 
   sites/docs:
     dependencies:
@@ -3220,8 +3220,8 @@ packages:
     resolution: {integrity: sha512-/6gFNr0N04nob252sTQxyFLi3eKFRqIg1I87YcqAMT1i6SQrSF6KujUEQrtrjMV0H/eejTCltLdDSTEMzHbnsQ==}
     engines: {node: '>=20.20.0'}
 
-  happy-dom@20.14.6:
-    resolution: {integrity: sha512-5DDsf4QmEIlRL6NkCv/fxSjYHHkZceL/IaYQdJc2h3G7DRTEai++VTjbfL0LB9geW2VrA3+vrjF3Efx+OTtX0Q==}
+  happy-dom@21.0.4:
+    resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
     engines: {node: '>=20.0.0'}
 
   hast-util-to-html@9.0.7:
@@ -6119,9 +6119,9 @@ snapshots:
     dependencies:
       resolve-pkg-maps: 1.0.0
 
-  happy-dom@20.14.6:
+  happy-dom@21.0.4:
     dependencies:
-      '@types/node': 25.9.3
+      '@types/node': 25.9.9
       '@types/whatwg-mimetype': 3.0.2
       '@types/ws': 8.18.1
       buffer-image-size: 0.6.4
@@ -6867,7 +6867,7 @@ snapshots:
     optionalDependencies:
       vite: 8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
 
-  vitest@4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1)):
+  vitest@4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.12
       '@vitest/mocker': 4.1.12(vite@8.3.8(@types/node@25.9.9)(esbuild@0.27.7)(jiti@2.7.0)(yaml@2.9.1))
@@ -6891,11 +6891,11 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 25.9.9
-      happy-dom: 20.14.6
+      happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw
 
-  vitest@4.1.12(@types/node@25.9.9)(happy-dom@20.14.6)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)):
+  vitest@4.1.12(@types/node@25.9.9)(happy-dom@21.0.4)(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)):
     dependencies:
       '@vitest/expect': 4.1.12
       '@vitest/mocker': 4.1.12(vite@8.3.8(@types/node@25.9.9)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1))
@@ -6919,7 +6919,7 @@ snapshots:
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 25.9.9
-      happy-dom: 20.14.6
+      happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw
 
