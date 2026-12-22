@@ -2,6 +2,8 @@ import { tabs } from "@ui-sdk/core/tabs"
 import { primitiveId } from "../ui-sdk/id.js"
 import {
   createDelegatedCollectionHost,
+  findValueTabStop,
+  isItemDisabled,
   nextCollectionItemForKey,
   setStringAttribute,
   type DelegatedCollectionHost,
@@ -50,11 +52,11 @@ export function createNaosTabsHostController({
   const project = (items: readonly TabItem[], state: NaosTabsHostState) => {
     const { api, orientation } = state
     const selectedValue = api.getValue()
-    const fallbackTabStop = selectedValue ? null : (firstEnabledItem(items)?.element ?? null)
+    // The first enabled tab when the selected one is missing or disabled.
+    const tabStop = findValueTabStop(items, selectedValue)
     for (const item of items) {
       const { disabled, element, value } = item
       const isSelected = selectedValue === value
-      const isTabStop = !disabled && (isSelected || fallbackTabStop === element)
 
       setStringAttribute(element, "slot", "tab")
       setStringAttribute(element, "role", "tab")
@@ -63,7 +65,7 @@ export function createNaosTabsHostController({
       setStringAttribute(element, "data-state", isSelected ? "selected" : "unselected")
       setStringAttribute(element, "data-orientation", orientation)
       setStringAttribute(element, "data-disabled", disabled ? "" : null)
-      element.tabIndex = isTabStop ? 0 : -1
+      element.tabIndex = tabStop === item ? 0 : -1
     }
     for (const panel of panels) syncTabPanel(selectedValue, panel)
   }
@@ -82,7 +84,7 @@ export function createNaosTabsHostController({
         const value = element.value ?? element.getAttribute("value") ?? ""
         if (!value) continue
         const item: TabItem = {
-          disabled: Boolean(element.disabled) || element.hasAttribute("disabled"),
+          disabled: isItemDisabled(element),
           element,
           value,
         }
@@ -205,7 +207,7 @@ function tabItemsFor(host: HTMLElement): TabItem[] {
     .map((element) => {
       const value = element.value ?? element.getAttribute("value") ?? ""
       return {
-        disabled: Boolean(element.disabled) || element.hasAttribute("disabled"),
+        disabled: isItemDisabled(element),
         element,
         value,
       }

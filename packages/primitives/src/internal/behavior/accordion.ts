@@ -2,6 +2,7 @@ import { accordion } from "@ui-sdk/core/accordion"
 import { logicalArrowKey } from "../ui-sdk/selection-key.js"
 import {
   createDelegatedCollectionHost,
+  isItemDisabled,
   setStringAttribute,
   type DelegatedCollectionHost,
 } from "./collection-host.js"
@@ -34,6 +35,8 @@ type AccordionItem = {
   disabled: boolean
 }
 
+const itemSelector = "naos-accordion-item"
+
 /** Item ids this module generated, so an author's own id is never replaced (#299). */
 const generatedItemIds = new WeakMap<HTMLElement, string>()
 
@@ -47,6 +50,23 @@ function uniqueItemId(element: HTMLElement, base: string) {
   let id = base
   for (let suffix = 2; taken(id); suffix++) id = `${base}-${suffix}`
   return id
+}
+
+/** Refreshes of connected accordions whose items have no element definition yet. */
+const awaitingDefinition = new Set<() => void>()
+let watchingDefinition = false
+
+/** Runs `refresh` once `naos-accordion-item` is defined, unless it is removed first. */
+function refreshWhenDefined(refresh: () => void) {
+  awaitingDefinition.add(refresh)
+  if (watchingDefinition) return
+  watchingDefinition = true
+  // One shared wait, so an accordion that disconnects first can be collected.
+  void customElements.whenDefined(itemSelector).then(() => {
+    const refreshes = [...awaitingDefinition]
+    awaitingDefinition.clear()
+    for (const run of refreshes) run()
+  })
 }
 
 function reflectFocus(item: AccordionItem, focused: boolean) {
@@ -84,10 +104,12 @@ export function createNaosAccordionHostController({
   idPrefix: string
 }): NaosAccordionHostController {
   let pendingUpgrade: ReturnType<typeof setTimeout> | undefined
+  let retrying = false
+  const refresh = () => hostController.refresh()
 
   const hostController = createDelegatedCollectionHost<AccordionItem, NaosAccordionHostState>({
     host,
-    selector: "naos-accordion-item",
+    selector: itemSelector,
     attributeFilter: ["disabled", "label", "value"],
     discover() {
       if (pendingUpgrade !== undefined) {
@@ -97,7 +119,7 @@ export function createNaosAccordionHostController({
       const items: AccordionItem[] = []
       const lookup = new Map<EventTarget, AccordionItem>()
       const elements = host.querySelectorAll<HTMLElement & { value?: string; disabled?: boolean }>(
-        "naos-accordion-item",
+        itemSelector,
       )
       let waitingForUpgrade = false
       for (const element of elements) {
@@ -138,13 +160,27 @@ export function createNaosAccordionHostController({
           content,
           indicator,
           value,
-          disabled: Boolean(element.disabled) || element.hasAttribute("disabled"),
+          disabled: isItemDisabled(element),
         }
         items.push(item)
         lookup.set(trigger, item)
       }
       if (waitingForUpgrade) {
-        pendingUpgrade = setTimeout(() => hostController.refresh(), 0)
+        if (customElements.get(itemSelector) === undefined) {
+          refreshWhenDefined(refresh)
+        } else if (!retrying) {
+          // The accordion connects before its items render. They have by the
+          // next task, so one retry is enough.
+          pendingUpgrade = setTimeout(() => {
+            pendingUpgrade = undefined
+            retrying = true
+            try {
+              refresh()
+            } finally {
+              retrying = false
+            }
+          }, 0)
+        }
       }
       return { items, lookup }
     },
@@ -188,6 +224,7 @@ export function createNaosAccordionHostController({
       next.trigger.focus()
     },
     onDestroy() {
+      awaitingDefinition.delete(refresh)
       if (pendingUpgrade !== undefined) {
         clearTimeout(pendingUpgrade)
         pendingUpgrade = undefined
