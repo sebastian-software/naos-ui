@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 
 import { describe, expect, it } from "vitest"
@@ -13,9 +14,13 @@ import {
   WASM_FALLBACK_PACKAGE,
 } from "./native-loader.js"
 
-function createBindings(): NativeBindings {
+const { version: compilerPackageVersion } = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+) as { version: string }
+
+function createBindings(coreVersion = compilerPackageVersion): NativeBindings {
   return {
-    getNativeInfo: () => ({ coreVersion: "0.0.0" }),
+    getNativeInfo: () => ({ coreVersion }),
     renderDeclarativeShadowDom: () => ({
       className: "CounterElement",
       html: "",
@@ -296,5 +301,36 @@ describe("native compiler loader", () => {
     ).toThrow(
       /x86_64-unknown-linux-gnu or x86_64-unknown-linux-musl.*@naos-ui\/compiler-linux-x64-gnu, @naos-ui\/compiler-linux-x64-musl/s,
     )
+  })
+
+  it("warns when the loaded binding version differs from @naos-ui/compiler", () => {
+    const warnings: string[] = []
+
+    loadNativeBindingsWithContext({
+      arch: "arm64",
+      expectedVersion: "1.2.1",
+      platform: "darwin",
+      requireBinding: () => createBindings("1.1.0"),
+      warn: (message) => warnings.push(message),
+    })
+
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain("@naos-ui/compiler-darwin-arm64")
+    expect(warnings[0]).toContain("1.1.0")
+    expect(warnings[0]).toContain("1.2.1")
+  })
+
+  it("does not warn when the loaded binding version matches @naos-ui/compiler", () => {
+    const warnings: string[] = []
+
+    loadNativeBindingsWithContext({
+      arch: "arm64",
+      expectedVersion: "1.2.1",
+      platform: "darwin",
+      requireBinding: () => createBindings("1.2.1"),
+      warn: (message) => warnings.push(message),
+    })
+
+    expect(warnings).toEqual([])
   })
 })

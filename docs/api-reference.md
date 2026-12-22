@@ -348,7 +348,8 @@ and `?inline` CSS loading; DSD prerendering and the manifest stay in
 
 | Export                   | Stability | Purpose                                                                                                                                                                              |
 | ------------------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `defineRoutes(routes)`   | Preview   | Declare a route table with typed path params. Returns the routes unchanged.                                                                                                          |
+| `defineRoutes(routes)`      | Preview   | Declare a route table with typed path params. Returns the routes unchanged.                                                                                                          |
+| `route(path, definition)`   | Preview   | Declare one route with a literal path, typed nested `children` for `href()`, and optional parent-param-aware child callbacks.                                                        |
 | `createRouter(options)`  | Preview   | Create a router; `start()` intercepts links and forms and renders the current URL.                                                                                                   |
 | `redirect(to, options?)` | Preview   | Redirect result for a route `action`.                                                                                                                                                |
 | `NaosRouter`             | Preview   | Router instance (`EventTarget`): `start`, `stop`, `navigate`, `replace`, `submit`, `href`, `match`, `prefetch`, `back`, `forward`, `reload`, `currentMatch`, `activeViewTransition`. |

@@ -210,6 +210,91 @@ active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot()
 resolve items or `{ kind: "placeholder", index }` without the resource
 allocating a dense `totalCount`-length array.
 
+To pair `pagedWindowResource()` with `<For virtual>` without materializing a
+dense `totalCount`-length array, wrap the snapshot in a tiny `Proxy` over `[]`
+that serves `length` from `snap.totalCount` and resolves numeric indices lazily
+through `snap.rowAt(index)` (see
+`examples/counter/src/virtual-window-demo.wc.tsx` for the full component and
+browser test):
+
+```tsx
+import { For, effect, state } from "@naos-ui/core"
+import {
+  bindResource,
+  pagedWindowResource,
+  type NaosPagedWindowRow,
+  type NaosPagedWindowState,
+} from "@naos-ui/data"
+
+type OrderRow = { id: string; title: string }
+
+const table = pagedWindowResource<OrderRow, readonly [string]>(
+  ["orders"] as const,
+  async (_key, { offset, limit, signal }) => {
+    const res = await fetch(`/api/orders?offset=${offset}&limit=${limit}`, { signal })
+    return res.json() as Promise<{ items: OrderRow[]; totalCount?: number }>
+  },
+  { totalCount: 50_000, pageSize: 100, prefetchPages: 1, maxCachedPages: 20, debounce: 50 },
+)
+
+const pagedWindowViews = new WeakMap<
+  NaosPagedWindowState<unknown>,
+  readonly NaosPagedWindowRow<unknown>[]
+>()
+
+function createPagedWindowView<Item>(
+  snap: NaosPagedWindowState<Item>,
+): readonly NaosPagedWindowRow<Item>[] {
+  const existing = pagedWindowViews.get(snap as NaosPagedWindowState<unknown>)
+  if (existing) return existing as readonly NaosPagedWindowRow<Item>[]
+  const cache = new Map<number, NaosPagedWindowRow<Item>>()
+  const view = new Proxy<NaosPagedWindowRow<Item>[]>([], {
+    get(target, prop, receiver) {
+      if (prop === "length") return snap.totalCount
+      if (typeof prop === "string" && /^\d+$/u.test(prop)) {
+        const index = Number(prop)
+        let row = cache.get(index)
+        if (!row) {
+          row = snap.rowAt(index)
+          cache.set(index, row)
+        }
+        return row
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+  pagedWindowViews.set(snap as NaosPagedWindowState<unknown>, view)
+  return view
+}
+
+export function OrdersTable() {
+  const rows = state<readonly NaosPagedWindowRow<OrderRow>[]>(
+    createPagedWindowView(table.snapshot()),
+  )
+  effect(() => bindResource(table, (snap) => rows.set(createPagedWindowView(snap))))
+
+  return (
+    <ul>
+      <For
+        each={rows()}
+        virtual={{
+          size: 38,
+          overscan: 4,
+          scroller: "self",
+          onRangeChange: ({ start, end }) => table.setRange({ start, end }),
+        }}
+      >
+        {(row) => (
+          <li key={row.index}>
+            {row.kind === "item" ? row.item.title : `Loading #${row.index + 1}…`}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+```
+
 Two things to keep in mind about the snapshot views:
 
 * `rowAt()` returns a new row object on each call and `slice()` builds a new

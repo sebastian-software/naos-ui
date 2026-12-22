@@ -69,7 +69,7 @@ async function buildFixture(
 }
 
 describe("naos in a Vite build", () => {
-  it("prerenders components whose ?inline CSS uses an alias or a package path", async () => {
+  it("records DSD metadata for components while bundling ?inline CSS from aliases and packages", async () => {
     root = await mkdtemp(join(tmpdir(), "naos-vite-build-"))
     await writeFiles(root, {
       "package.json": '{"name":"@fixture/cards","version":"1.0.0","type":"module"}\n',
@@ -88,16 +88,17 @@ describe("naos in a Vite build", () => {
     expect(code).toContain("--from-alias")
     expect(code).toContain("--from-package")
     const manifest = JSON.parse(assets.get("naos-manifest.json") ?? "null") as {
-      components: { exportName: string; usesDeclarativeShadowDom: boolean }[]
+      components: { exportName: string; shadow: boolean; usesDeclarativeShadowDom: boolean }[]
     }
     expect(
-      manifest.components.map(({ exportName, usesDeclarativeShadowDom }) => [
+      manifest.components.map(({ exportName, shadow, usesDeclarativeShadowDom }) => [
         exportName,
+        shadow,
         usesDeclarativeShadowDom,
       ]),
     ).toEqual([
-      ["XCard", true],
-      ["XPanel", true],
+      ["XCard", true, true],
+      ["XPanel", true, true],
     ])
   })
 

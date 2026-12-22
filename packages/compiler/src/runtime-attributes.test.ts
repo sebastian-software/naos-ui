@@ -163,10 +163,8 @@ describe("prerendered attribute values", () => {
     expect(attribute(concat, "style")).toBe(
       "width: 10px; margin-top: 10px; --gap: 10px; color: Ada",
     )
-    const text = elements(concat)
-      .flatMap((element) => element.childNodes)
-      .map((node) => ("value" in node ? node.value : ""))
-      .join("")
+    expect(elements(concat)).toEqual([])
+    const text = concat.childNodes.map((node) => ("value" in node ? node.value : "")).join("")
     expect(text).toBe("Total: Ada items")
   })
 

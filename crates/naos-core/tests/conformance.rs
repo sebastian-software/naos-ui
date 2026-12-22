@@ -4,6 +4,9 @@ use naos_core::{
     DiagnosticSeverity, PackageContext, render_declarative_shadow_dom_module_with_inline_styles,
     transform_component_module,
 };
+use oxc_allocator::Allocator;
+use oxc_parser::Parser;
+use oxc_span::SourceType;
 
 fn test_package() -> PackageContext {
     PackageContext {
@@ -137,6 +140,50 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
             "anchor: \"end\"",
             ".observeRow(",
             ".unobserveRow(",
+        ],
+        expected_dependency_guards: "",
+    },
+    AcceptedFixture {
+        filename: "switch-match.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/switch-match.wc.tsx"),
+        snippets: &[
+            "class SwitchMatchStatusElement extends (globalThis.HTMLElement ?? class {})",
+            "__naosDefineComponent(\"x-switch-match-status\", SwitchMatchStatusElement, __naosComponentMetadata)",
+            "data-naos-control\", \"switch",
+            "Selected",
+        ],
+        expected_dependency_guards: "",
+    },
+    AcceptedFixture {
+        filename: "index-list.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/index-list.wc.tsx"),
+        snippets: &[
+            "class IndexListElement extends (globalThis.HTMLElement ?? class {})",
+            "__naosDefineComponent(\"x-index-list\", IndexListElement, __naosComponentMetadata)",
+            "setAttribute(\"data-index\"",
+        ],
+        expected_dependency_guards: "",
+    },
+    AcceptedFixture {
+        filename: "event-options-ref.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/event-options-ref.wc.tsx"),
+        snippets: &[
+            "class EventOptionsRefElement extends (globalThis.HTMLElement ?? class {})",
+            "__naosDefineComponent(\"x-event-options-ref\", EventOptionsRefElement, __naosComponentMetadata)",
+            "passive: true",
+            "once: true",
+            "this.#refs.inputEl =",
+        ],
+        expected_dependency_guards: "",
+    },
+    AcceptedFixture {
+        filename: "form-control.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/form-control.wc.tsx"),
+        snippets: &[
+            "class FormControlFieldElement extends (globalThis.HTMLElement ?? class {})",
+            "__naosDefineComponent(\"x-form-control-field\", FormControlFieldElement, __naosComponentMetadata)",
+            "static formAssociated = true;",
+            "formResetCallback()",
         ],
         expected_dependency_guards: "",
     },
@@ -320,10 +367,9 @@ const DSD_FIXTURES: &[DsdFixture] = &[
             "aria-label=\"Clicks\"",
             "data-naos-root=\"\"",
             "data-naos-node=\"node0\"",
-            "data-naos-text=\"text0\"",
-            "Clicks: 0",
+            "<!--naos:text0-->Clicks: 0<!--/-->",
         ],
-        forbidden_snippets: &["addEventListener", "CustomEvent"],
+        forbidden_snippets: &["addEventListener", "CustomEvent", "data-naos-text"],
     },
     DsdFixture {
         filename: "static-evaluation-boundary.wc.tsx",
@@ -352,9 +398,10 @@ const DSD_FIXTURES: &[DsdFixture] = &[
             ">Runtime<",
             "Runtime: 5",
             ">static,Runtime<",
-            "<span style=\"display: contents\" data-naos-text=\"text3\"></span>",
+            "<!--naos:text3--><!--/-->",
         ],
         forbidden_snippets: &[
+            "data-naos-text",
             "data-browser=",
             "onClick",
             "addEventListener",
@@ -426,6 +473,24 @@ fn accepted_fixtures_should_transform_through_public_compiler_boundary() {
                 result.code
             );
         }
+    }
+}
+
+#[test]
+fn accepted_fixtures_should_emit_parseable_javascript() {
+    for fixture in ACCEPTED_FIXTURES {
+        let result = transform_component_module(fixture.source, fixture.filename, &test_package())
+            .unwrap_or_else(|error| panic!("{} should compile: {error}", fixture.filename));
+
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &result.code, SourceType::mjs()).parse();
+        assert!(
+            !parsed.panicked && parsed.errors.is_empty(),
+            "{} emitted invalid JavaScript:\n{:#?}\n\n{}",
+            fixture.filename,
+            parsed.errors,
+            result.code
+        );
     }
 }
 

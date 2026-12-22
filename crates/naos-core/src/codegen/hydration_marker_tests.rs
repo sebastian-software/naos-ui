@@ -18,13 +18,13 @@ fn package() -> PackageContext {
     }
 }
 
-/// The quoted values after each `prefix` in `text`.
-fn quoted_after(text: &str, prefix: &str) -> BTreeSet<String> {
+/// The values between `prefix` and `suffix` in `text`.
+fn delimited(text: &str, prefix: &str, suffix: &str) -> BTreeSet<String> {
     let mut values = BTreeSet::new();
     let mut rest = text;
     while let Some(position) = rest.find(prefix) {
         let after = &rest[position + prefix.len()..];
-        let end = after.find('"').unwrap_or(after.len());
+        let end = after.find(suffix).unwrap_or(after.len());
         values.insert(after[..end].to_owned());
         rest = &after[end..];
     }
@@ -38,8 +38,8 @@ struct Lookups {
 
 fn lookups(code: &str) -> Lookups {
     Lookups {
-        nodes: quoted_after(code, "__naosHydrationElement(markers, \""),
-        texts: quoted_after(code, "__naosHydrationText(markers, \""),
+        nodes: delimited(code, "__naosHydrationElement(markers, \"", "\""),
+        texts: delimited(code, "__naosHydrationText(markers, \"", "\""),
     }
 }
 
@@ -49,17 +49,13 @@ fn check_markers(name: &str, source: &str) -> bool {
         return false;
     };
     let html = dsd.template_html;
-    let node_markers = quoted_after(&html, "data-naos-node=\"");
-    let text_markers = quoted_after(&html, "data-naos-text=\"");
-    let control_anchors: BTreeSet<String> = ["show", "switch", "for"]
-        .iter()
-        .flat_map(|control| {
-            quoted_after(
-                &html,
-                &format!("data-naos-control=\"{control}\" data-naos-node=\""),
-            )
-        })
-        .collect();
+    // #452: dynamic text uses comment boundaries with zero wrapper elements.
+    assert!(
+        !html.contains("data-naos-text="),
+        "{name}: unexpected wrapper span/tspan marker in DSD\n{html}"
+    );
+    let node_markers = delimited(&html, "data-naos-node=\"", "\"");
+    let text_markers = delimited(&html, "<!--naos:", "-->");
 
     let mut looked_up_nodes = BTreeSet::new();
     let mut looked_up_texts = BTreeSet::new();
@@ -84,18 +80,14 @@ fn check_markers(name: &str, source: &str) -> bool {
         for text in &found.texts {
             assert!(
                 text_markers.contains(text),
-                "{name} ({backend:?}): no data-naos-text=\"{text}\"\n{html}"
+                "{name} ({backend:?}): no <!--naos:{text}-->\n{html}"
             );
         }
         looked_up_nodes.extend(found.nodes);
         looked_up_texts.extend(found.texts);
     }
-    // No marker that neither backend reads, apart from control-flow anchors.
-    let unread_nodes: Vec<_> = node_markers
-        .difference(&looked_up_nodes)
-        .filter(|node| !control_anchors.contains(*node))
-        .collect();
-    assert!(unread_nodes.is_empty(), "{name}: {unread_nodes:?}\n{html}");
+    // Every prerendered node and text marker is actually read by hydration.
+    assert_eq!(node_markers, looked_up_nodes, "{name}\n{html}");
     assert_eq!(text_markers, looked_up_texts, "{name}\n{html}");
     true
 }

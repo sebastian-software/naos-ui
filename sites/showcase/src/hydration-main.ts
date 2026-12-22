@@ -18,6 +18,7 @@ export type HydrationCallbacks = {
     readonly hostPreserved: boolean
     readonly shadowPreserved: boolean
     readonly snapshotUsed: boolean
+    readonly snapshotMismatch: string | null
   }): void
 }
 
@@ -73,23 +74,10 @@ export function bootHydrationRouter(callbacks: HydrationCallbacks): void {
     callbacks.onEvent(reason)
   }
 
-  // Stamp the static DSD snapshot with the live document URL and fresh expiry so
-  // #takeSnapshot() validates the real route, DSD host element, and resource cache
-  // identically across dev, preview, and GitHub Pages.
-  const rawSnapshotText = document.querySelector<HTMLScriptElement>("#naos-snapshot")?.textContent
-  let snapshotPayload: Record<string, unknown> | undefined
-  if (rawSnapshotText) {
-    try {
-      const parsed = JSON.parse(rawSnapshotText) as Record<string, unknown>
-      snapshotPayload = {
-        ...parsed,
-        url: window.location.href,
-        expiresAt: Date.now() + 60_000,
-      }
-    } catch {
-      snapshotPayload = undefined
-    }
-  }
+  // Pass the prerendered #naos-snapshot verbatim so #takeSnapshot() runs real
+  // URL, route, shell, cache, and expiresAt validation without boot tampering.
+  const rawSnapshot =
+    document.querySelector<HTMLScriptElement>("#naos-snapshot")?.textContent?.trim() || undefined
 
   let snapshotMismatch: string | null = null
   const routes = defineRoutes([
@@ -157,7 +145,7 @@ export function bootHydrationRouter(callbacks: HydrationCallbacks): void {
     basePath,
     outlet,
     routes,
-    snapshot: snapshotPayload,
+    snapshot: rawSnapshot,
     snapshotCache: hydrationCache,
     onSnapshotMismatch(reason) {
       snapshotMismatch = reason
@@ -201,14 +189,14 @@ export function bootHydrationRouter(callbacks: HydrationCallbacks): void {
       const shadowAfter = hostAfter?.shadowRoot ?? null
       const hostPreserved = hostBefore !== null && hostBefore === hostAfter
       const shadowPreserved = shadowBefore !== null && shadowBefore === shadowAfter
-      const snapshotUsed = snapshotPayload !== undefined && snapshotMismatch === null
+      const snapshotUsed = rawSnapshot !== undefined && snapshotMismatch === null
 
       callbacks.onEvent(
         snapshotUsed
           ? "Hydrated NaosResourceCache from #naos-snapshot (0 loader fetches)"
           : "Booted route without snapshot",
       )
-      callbacks.onHydrated({ hostPreserved, shadowPreserved, snapshotUsed })
+      callbacks.onHydrated({ hostPreserved, shadowPreserved, snapshotUsed, snapshotMismatch })
     }
   })
 

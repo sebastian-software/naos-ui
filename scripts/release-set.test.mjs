@@ -155,3 +155,50 @@ test("release validation rejects a retired runner label on a release job", () =>
 
   assert.ok(errors.some((error) => error.includes("release.yml (ubuntu-20.04)")))
 })
+
+test("release validation rejects Cargo.toml version drift from the product version", () => {
+  const errors = validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      return path.replaceAll("\\", "/").endsWith("/Cargo.toml")
+        ? content.replace(/^version = ".*"$/m, 'version = "0.0.0"')
+        : content
+    },
+  })
+
+  assert.ok(errors.some((error) => error.includes("Cargo.toml [workspace.package].version")))
+})
+
+test("release validation rejects loose native optionalDependencies or missing runtime peerDependency", () => {
+  const errors = validateReleaseSet({
+    rootDir,
+    readText: (path) => {
+      const content = readFileSync(path, "utf8")
+      if (!path.replaceAll("\\", "/").endsWith("packages/compiler/package.json")) {
+        return content
+      }
+      const manifest = JSON.parse(content)
+      manifest.optionalDependencies["@naos-ui/compiler-darwin-arm64"] = "workspace:^"
+      delete manifest.peerDependencies
+      return JSON.stringify(manifest)
+    },
+  })
+
+  assert.ok(
+    errors.some((error) => error.includes("optionalDependencies.@naos-ui/compiler-darwin-arm64")),
+  )
+  assert.ok(errors.some((error) => error.includes("declare @naos-ui/runtime in peerDependencies")))
+})
+
+test("release validation rejects removing the main ancestry guard or Rust version pin", () => {
+  const missingAncestry = validateWithReleaseWorkflow((content) =>
+    content.replace("git merge-base --is-ancestor HEAD origin/main", "true"),
+  )
+  assert.ok(missingAncestry.some((error) => error.includes("ancestors of origin/main")))
+
+  const driftingRust = validateWithReleaseWorkflow((content) =>
+    content.replace("toolchain: 1.100.1", "toolchain: stable"),
+  )
+  assert.ok(driftingRust.some((error) => error.includes("pin Rust toolchain")))
+})

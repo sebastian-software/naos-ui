@@ -161,7 +161,7 @@ async function bootNow(): Promise<void> {
         }
       }
     },
-    onHydrated({ hostPreserved, shadowPreserved, snapshotUsed }) {
+    onHydrated({ hostPreserved, shadowPreserved, snapshotUsed, snapshotMismatch }) {
       if (metricElStatus) {
         metricElStatus.textContent = ":defined"
         metricElStatus.dataset.tone = "ok"
@@ -176,10 +176,13 @@ async function bootNow(): Promise<void> {
         proofBanner.dataset.hostPreserved = String(hostPreserved)
         proofBanner.dataset.shadowPreserved = String(shadowPreserved)
         proofBanner.dataset.snapshotUsed = String(snapshotUsed)
+        proofBanner.dataset.snapshotMismatch = snapshotMismatch ?? "none"
         proofBanner.textContent =
           hostPreserved && shadowPreserved
             ? `In-place upgrade verified: exact same DOM host & ShadowRoot reused (${snapshotUsed ? "snapshot cache hydrated, 0 loader fetches" : "client loader"}). Now hover or click Metrics / Checklist to load chunks 2 & 3 on demand.`
-            : "Router hydrated active route. Now hover or click Metrics / Checklist to load chunks 2 & 3 on demand."
+            : snapshotMismatch
+              ? `Snapshot rejected (${snapshotMismatch}) — replaced prerendered shell and ran client loader. Now hover or click Metrics / Checklist to load chunks 2 & 3 on demand.`
+              : "Router hydrated active route. Now hover or click Metrics / Checklist to load chunks 2 & 3 on demand."
       }
     },
   })

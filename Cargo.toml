@@ -2,13 +2,20 @@
 members = ["crates/naos-core", "crates/naos-node", "crates/naos-wasm"]
 resolver = "2"
 
-# Distribution profile for the WASM playground/fallback artifact (ADR 0025):
-# fat LTO and a single codegen unit for size, stripped symbols. Kept separate
-# from `release` so native binding builds stay fast.
-[profile.wasm-release]
+# Distribution profile for the native Node binding: fat LTO and a single
+# codegen unit shrink the published `.node` artifact while keeping unwind
+# tables so panic catching across the N-API boundary still works.
+[profile.release]
 codegen-units = 1
+lto = "fat"
+panic = "unwind"
+
+# Distribution profile for the WASM playground/fallback artifact (ADR 0025):
+# inherits fat LTO and a single codegen unit from `release`, then tunes for
+# size and strips symbols.
+[profile.wasm-release]
 inherits = "release"
-lto = true
+opt-level = "z"
 strip = true
 
 [workspace.package]
@@ -16,7 +23,7 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/sebastian-software/naos-ui"
 rust-version = "1.93"
-version = "0.0.0"
+version = "1.2.1"
 
 [workspace.lints.rust]
 future_incompatible = { level = "warn", priority = -1 }

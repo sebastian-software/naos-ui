@@ -5,8 +5,10 @@ import {
   defineRoutes,
   redirect,
   renderApp,
+  route,
   type NaosActionArgs,
   type NaosLoaderArgs,
+  type NaosRoute,
   type NaosRouteMatch,
 } from "./index.js"
 
@@ -3120,6 +3122,221 @@ describe("typed route params", () => {
 
     const match = router.match("/docs")
     expect(match?.params).toEqual({})
+  })
+
+  it("types nested href() paths built with route() and matches every generated href", () => {
+    const routes = defineRoutes([
+      route("/products/:id", {
+        tag: "app-product",
+        loader: ({ params }) => {
+          const id: string = params.id
+          return id
+        },
+        children: [
+          route("/", { tag: "app-product-overview" }),
+          route("/reviews/:reviewId", {
+            tag: "app-product-reviews",
+            children: [route("replies/:replyId?", { tag: "app-product-reply" })],
+          }),
+          route("*", { tag: "app-product-fallback" }),
+        ],
+      }),
+      route("/plain/:slug", {
+        tag: "app-plain",
+        loader({ params }) {
+          const slug: string = params.slug
+          return slug
+        },
+      }),
+    ])
+
+    const platform = setupPlatform("https://naos.test/")
+    const outlet = document.createElement("div")
+    const router = createRouter({
+      outlet,
+      routes,
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const overviewHref = router.href("/products/:id", { id: 7 })
+    const reviewHref = router.href("/products/:id/reviews/:reviewId", { id: 7, reviewId: 3 })
+    const replyHref = router.href("/products/:id/reviews/:reviewId/replies/:replyId?", {
+      id: 7,
+      reviewId: 3,
+      replyId: 9,
+    })
+    const replyOptionalHref = router.href("/products/:id/reviews/:reviewId/replies/:replyId?", {
+      id: 7,
+      reviewId: 3,
+    })
+    const fallbackHref = router.href("/products/:id/*", { id: 7 })
+    const plainHref = router.href("/plain/:slug", { slug: "hello" })
+
+    const typeChecks = () => {
+      // @ts-expect-error - child path is not a valid top-level href
+      router.href("/reviews/:reviewId", { reviewId: 3 })
+      // @ts-expect-error - missing parent param `id`
+      router.href("/products/:id/reviews/:reviewId", { reviewId: 3 })
+      // @ts-expect-error - unknown nested path
+      router.href("/products/:id/unknown", { id: 7 })
+      // @ts-expect-error - unknown param on nested path
+      router.href("/products/:id/reviews/:reviewId", { id: 7, reviewId: 3, extra: "no" })
+    }
+    void typeChecks
+
+    expect(overviewHref).toBe("/products/7")
+    expect(reviewHref).toBe("/products/7/reviews/3")
+    expect(replyHref).toBe("/products/7/reviews/3/replies/9")
+    expect(replyOptionalHref).toBe("/products/7/reviews/3/replies")
+    expect(fallbackHref).toBe("/products/7/*")
+    expect(plainHref).toBe("/plain/hello")
+
+    expect(router.match(overviewHref)?.route.tag).toBe("app-product-overview")
+    expect(router.match(overviewHref)?.params).toEqual({ id: "7" })
+    expect(router.match(reviewHref)?.route.tag).toBe("app-product-reviews")
+    expect(router.match(reviewHref)?.params).toEqual({ id: "7", reviewId: "3" })
+    expect(router.match(replyHref)?.route.tag).toBe("app-product-reply")
+    expect(router.match(replyHref)?.params).toEqual({ id: "7", reviewId: "3", replyId: "9" })
+    expect(router.match(replyOptionalHref)?.route.tag).toBe("app-product-reply")
+    expect(router.match(replyOptionalHref)?.params).toEqual({ id: "7", reviewId: "3" })
+    expect(router.match("/products/7/anything")?.route.tag).toBe("app-product-fallback")
+    expect(router.match(plainHref)?.route.tag).toBe("app-plain")
+
+    // Plain `NaosRoute[]` with `string` paths terminates without recursing forever.
+    const dynamicRoutes: readonly NaosRoute[] = [{ path: "/dynamic", tag: "app-dynamic" }]
+    const dynamicRouter = createRouter({
+      outlet,
+      routes: dynamicRoutes,
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+    expect(dynamicRouter.href("/dynamic")).toBe("/dynamic")
+  })
+
+  it("threads parent route params into child loaders, actions, guards, and match callbacks", async () => {
+    const seen: Record<string, unknown> = {}
+
+    const routes = defineRoutes([
+      route("/orgs/:orgId", {
+        createElement({ params }) {
+          const orgId: string = params.orgId
+          seen.layoutElement = orgId
+          const el = document.createElement("section")
+          el.innerHTML = `<div data-naos-router-outlet></div>`
+          return el
+        },
+        children: (child) => [
+          child("/", {
+            tag: "app-org-overview",
+            loader({ params }) {
+              const orgId: string = params.orgId
+              // @ts-expect-error - index child has no projectId param
+              void params.projectId
+              return { orgId }
+            },
+          }),
+          child("/projects/:projectId", {
+            createElement({ params }) {
+              const pair: [string, string] = [params.orgId, params.projectId]
+              seen.projectElement = pair
+              const el = document.createElement("div")
+              el.innerHTML = `<div data-naos-router-outlet></div>`
+              return el
+            },
+            canEnter({ params }) {
+              seen.projectGuard = `${params.orgId}/${params.projectId}`
+              return true
+            },
+            loader({ params }) {
+              const orgId: string = params.orgId
+              const projectId: string = params.projectId
+              // @ts-expect-error - taskId belongs only to the grandchild
+              void params.taskId
+              seen.projectLoader = { orgId, projectId }
+              return { orgId, projectId }
+            },
+            children: (grandchild) => [
+              grandchild("/tasks/:taskId", {
+                tag: "app-org-task",
+                canEnter({ params }) {
+                  seen.taskGuard = [params.orgId, params.projectId, params.taskId]
+                  return true
+                },
+                loader({ params, route: matchedRoute }) {
+                  const orgId: string = params.orgId
+                  const projectId: string = params.projectId
+                  const taskId: string = params.taskId
+                  const childPath: "/tasks/:taskId" = matchedRoute.path
+                  // @ts-expect-error - unknown param on grandchild
+                  void params.missing
+                  seen.taskLoader = { orgId, projectId, taskId, childPath }
+                  return { orgId, projectId, taskId }
+                },
+                action({ params }) {
+                  const triple: [string, string, string] = [
+                    params.orgId,
+                    params.projectId,
+                    params.taskId,
+                  ]
+                  seen.taskAction = triple
+                  return { saved: triple }
+                },
+                props({ params }) {
+                  return { key: `${params.orgId}:${params.projectId}:${params.taskId}` }
+                },
+                attrs({ params }) {
+                  return { "data-task": `${params.orgId}-${params.taskId}` }
+                },
+                meta({ params }) {
+                  return { title: `${params.orgId}/${params.projectId}/${params.taskId}` }
+                },
+              }),
+            ],
+          }),
+        ],
+      }),
+    ])
+
+    const platform = setupPlatform("https://naos.test/")
+    const outlet = document.createElement("main")
+    const router = createRouter({
+      outlet,
+      routes,
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const taskHref = router.href("/orgs/:orgId/projects/:projectId/tasks/:taskId", {
+      orgId: "acme",
+      projectId: "web",
+      taskId: 42,
+    })
+    expect(taskHref).toBe("/orgs/acme/projects/web/tasks/42")
+
+    expect(() =>
+      // @ts-expect-error - missing grandparent param `orgId`
+      router.href("/orgs/:orgId/projects/:projectId/tasks/:taskId", {
+        projectId: "web",
+        taskId: 42,
+      }),
+    ).toThrow('Missing route param "orgId"')
+
+    const match = await router.navigate(taskHref)
+    expect(match?.params).toEqual({ orgId: "acme", projectId: "web", taskId: "42" })
+    expect(match?.data).toEqual({ orgId: "acme", projectId: "web", taskId: "42" })
+    expect(seen.layoutElement).toBe("acme")
+    expect(seen.projectElement).toEqual(["acme", "web"])
+    expect(seen.projectGuard).toBe("acme/web")
+    expect(seen.projectLoader).toEqual({ orgId: "acme", projectId: "web" })
+    expect(seen.taskGuard).toEqual(["acme", "web", "42"])
+    expect(seen.taskLoader).toEqual({
+      orgId: "acme",
+      projectId: "web",
+      taskId: "42",
+      childPath: "/tasks/:taskId",
+    })
+
+    const submitMatch = await router.submit(taskHref, { method: "post" })
+    expect(submitMatch?.actionData).toEqual({ saved: ["acme", "web", "42"] })
+    expect(seen.taskAction).toEqual(["acme", "web", "42"])
   })
 })
 

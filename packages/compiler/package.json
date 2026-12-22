@@ -42,19 +42,22 @@
   "publishConfig": {
     "access": "public"
   },
+  "peerDependencies": {
+    "@naos-ui/runtime": "workspace:^"
+  },
   "optionalDependencies": {
-    "@naos-ui/compiler-darwin-arm64": "workspace:^",
-    "@naos-ui/compiler-darwin-x64": "workspace:^",
-    "@naos-ui/compiler-linux-arm64-gnu": "workspace:^",
-    "@naos-ui/compiler-linux-arm64-musl": "workspace:^",
-    "@naos-ui/compiler-linux-x64-gnu": "workspace:^",
-    "@naos-ui/compiler-linux-x64-musl": "workspace:^",
-    "@naos-ui/compiler-win32-arm64-msvc": "workspace:^",
-    "@naos-ui/compiler-win32-x64-msvc": "workspace:^"
+    "@naos-ui/compiler-darwin-arm64": "workspace:*",
+    "@naos-ui/compiler-darwin-x64": "workspace:*",
+    "@naos-ui/compiler-linux-arm64-gnu": "workspace:*",
+    "@naos-ui/compiler-linux-arm64-musl": "workspace:*",
+    "@naos-ui/compiler-linux-x64-gnu": "workspace:*",
+    "@naos-ui/compiler-linux-x64-musl": "workspace:*",
+    "@naos-ui/compiler-win32-arm64-msvc": "workspace:*",
+    "@naos-ui/compiler-win32-x64-msvc": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^25.0.0",
-    "happy-dom": "^20.14.6",
+    "happy-dom": "^21.0.4",
     "parse5": "^7.3.0",
     "tsdown": "0.22.3",
     "typescript": "^6.0.3",
