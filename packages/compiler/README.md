@@ -5,9 +5,9 @@ compiler core. It resolves the matching platform-native binding, exposes
 `transformComponent()` and `renderDeclarativeShadowDom()`, and reports
 structured diagnostics.
 
-**Stability: preview.** Follows semver throughout 1.x; `transformComponent()`
+**Stability: preview.** Follows semver throughout 2.x; `transformComponent()`
 is the stable integration point for custom toolchains, and result shapes only
-grow additively within 1.x.
+grow additively within 2.x.
 
 ```ts
 import { readFileSync } from "node:fs"
@@ -34,8 +34,11 @@ generated module is at least 5% smaller; parser-sensitive shapes and
 control-flow/list components remain wholly imperative for now. The default is
 `"imperative"` while the backend is rolled out.
 
-When an application enforces Trusted Types, configure its own policy before
-connecting any template-backend component, with `verifyTemplateHtml` as its
+The Trusted Types policy below applies whenever the generated module calls
+`createTemplate()`. That is not limited to the template backend: imperative
+output also hoists static subtrees of three or more elements into a shared
+template. When an application enforces Trusted Types, configure its own policy
+before connecting any Naos component, with `verifyTemplateHtml` as its
 `createHTML`:
 
 ```ts
@@ -52,7 +55,7 @@ and throws for any other call, so the policy is not a general string-to-HTML
 conversion even if other code gets hold of it. Generated code passes its
 static HTML to the runtime as a tagged template literal without substitutions,
 and the runtime rejects plain strings, so runtime data cannot reach the
-template parser. Template-backend output from an older compiler passes a plain
+template parser. Template output from an older compiler passes a plain
 string and must be recompiled.
 
 See the [API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md)

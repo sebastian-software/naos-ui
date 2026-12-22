@@ -4,7 +4,7 @@ This page summarizes the public package surface on `main`. Rust crates are
 internal and are not published to crates.io.
 
 The Stability column uses the tiers from the [package reference](../sites/docs/app/routes/reference/packages.mdx#stability-tiers):
-1.x follows semver for all packages (including **Preview**); only
+2.x follows semver for all packages (including **Preview**); only
 **Experimental** packages may break in minors and are explicitly flagged in
 [`CHANGELOG.md`](../CHANGELOG.md), and **Internal** exports are reachable from
 an entry point for tests or tooling with no compatibility promise. Every value export
@@ -86,7 +86,7 @@ immediately after changing state.
 | ----------------------------------------- | --------- | ------------------------------------------------------------------------------------------------ |
 | `createNaosEvent(name, detail, options?)` | Preview   | Create a `CustomEvent` with Naos defaults: bubbling, composed, not cancelable.                   |
 | `scheduleNaosUpdate(callback)`            | Preview   | Queue a callback on the microtask channel generated components use for batched updates.          |
-| `configureTemplateHtmlPolicy(policy)`     | Preview   | Install the Trusted Types policy that template-backend components use to create their templates. |
+| `configureTemplateHtmlPolicy(policy)`     | Preview   | Install the Trusted Types policy that compiled components use to create their templates (either DOM backend). |
 | `verifyTemplateHtml(html)`                | Preview   | `createHTML` callback for that policy: accepts only the HTML Naos is initializing right now.     |
 
 Generated components import the execution kernel from

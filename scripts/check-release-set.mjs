@@ -60,6 +60,14 @@ export function validateReleaseSet({
     errors,
   )
 
+  const starterPackage = readJson("templates/starter/package.json")
+  errors.push(
+    ...starterRangeErrors(
+      { ...starterPackage.dependencies, ...starterPackage.devDependencies },
+      expectedVersion,
+    ),
+  )
+
   for (const packagePath of publicPackagePaths) {
     const packageJson = packageJsonByPath.get(packagePath)
     check(
@@ -427,6 +435,39 @@ export function validateReleaseSet({
     errors,
   )
 
+  return errors
+}
+
+/**
+ * Checks the starter's `@naos-ui/*` ranges against the product version.
+ * `verify:fresh-project` swaps them for local tarballs, so it can't notice a
+ * starter that would install an older major. Each caret range must accept
+ * `productVersion`, or be `^<next major>.0.0`: the starter moves to a new major
+ * before Release Please bumps the packages.
+ */
+export function starterRangeErrors(dependencies, productVersion) {
+  const productMajor = Number.parseInt(productVersion, 10)
+  const nextMajorRange = `^${productMajor + 1}.0.0`
+  const entries = Object.entries(dependencies).filter(([name]) => name.startsWith("@naos-ui/"))
+  if (entries.length === 0) return ["templates/starter must depend on @naos-ui packages"]
+  const errors = []
+  for (const [name, range] of entries) {
+    const minimum = /^\^(\d+\.\d+\.\d+)$/.exec(range)?.[1]
+    const acceptsProduct =
+      minimum !== undefined &&
+      Number.parseInt(minimum, 10) === productMajor &&
+      compareVersions(minimum, productVersion) <= 0
+    check(
+      acceptsProduct || range === nextMajorRange,
+      `templates/starter ${name} range ${range} must accept product version ${productVersion} or be ${nextMajorRange} ahead of the next major`,
+      errors,
+    )
+  }
+  check(
+    new Set(entries.map(([, range]) => range)).size === 1,
+    "templates/starter must use one range for all @naos-ui packages",
+    errors,
+  )
   return errors
 }
 

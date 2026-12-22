@@ -6,7 +6,7 @@ workflow. Pages under [Historical and planning documents](#historical-and-planni
 record past plans and are not a description of current behavior.
 
 The docs site publishes some of these pages unchanged: the agent setup guide,
-data, actions, accessibility, CLI, troubleshooting, compiler diagnostics,
+data, actions, accessibility, the 2.0 migration guide, CLI, troubleshooting, compiler diagnostics,
 compiler limitations, platform support, security, and the router README.
 `sites/docs/scripts/mirror-docs.mjs` copies them into the site on every docs
 build, so edit them here. Their relative links have to point at files that
@@ -31,7 +31,10 @@ exist, or the docs build fails.
    markers, and mismatch behavior.
 5. [Testing components](testing.md)
    Sets up Vitest with the `naos()` plugin and `@naos-ui/testing`.
-6. [Troubleshooting](troubleshooting.md)
+6. [Migrating from 1.x to 2.0](migration-2.md)
+   Covers opt-in attribute reflection and the update behavior to check when you
+   upgrade.
+7. [Troubleshooting](troubleshooting.md)
    Covers native binding loading, untransformed files, unsupported syntax,
    tag names, DSD output, and the runtime and loader error messages.
 

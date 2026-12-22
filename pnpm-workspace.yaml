@@ -18,3 +18,11 @@ minimumReleaseAgeExclude:
   - rolldown-plugin-dts@0.26.0
   - tsdown@0.22.3
   - kerameikos
+
+# Security overrides for transitive dependencies whose latest parents still
+# request a vulnerable major. Remove an entry once its parent accepts the fix.
+overrides:
+  # GHSA-wp8c-jm64-5g84
+  '@solidjs/babel-plugin>parse5': ^8.1.1
+  # GHSA-9j36-46c5-8qff, GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4
+  '@vanilla-extract/css>css-what': ^8.1.0

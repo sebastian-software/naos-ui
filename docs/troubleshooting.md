@@ -207,7 +207,7 @@ See
 
 ### `Naos could not initialize a template. If this application enforces Trusted Types, call configureTemplateHtmlPolicy() with an application-owned policy that uses verifyTemplateHtml before connecting template-backend components.`
 
-A component compiled with the template DOM backend couldn't parse its static
+A compiled component (from either DOM backend) couldn't parse its static
 template, usually because the page enforces
 `require-trusted-types-for 'script'` and no policy is configured. Naos never
 creates a Trusted Types policy itself. Create one with `verifyTemplateHtml` as

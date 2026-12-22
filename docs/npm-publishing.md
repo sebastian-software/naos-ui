@@ -232,6 +232,13 @@ ships:
   and update [the ADR index](adrs/README.md).
 * Replace "unreleased" in both indexes with the new version.
 
+Before a major release, move the `@naos-ui/*` ranges in
+`templates/starter/package.json` to the new major (`^3.0.0`) and run
+`pnpm sync:agent-guide`. `pnpm check-release-set` accepts the next major early
+and fails the release PR while the starter still points at the old one. Merge
+the release PR soon afterwards: the published agent guide shows these ranges, and
+they can't be installed until the packages are on npm.
+
 ## Notes
 
 The workflow keeps `--provenance` on publish commands. npm also generates

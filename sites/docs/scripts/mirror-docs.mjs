@@ -56,6 +56,13 @@ export const mirroredPages = [
     order: 10,
   },
   {
+    source: "docs/migration-2.md",
+    route: "guide/migration-2",
+    title: "Migrating from 1.x to 2.0",
+    description: "Opt-in attribute reflection and the update behavior to check when you upgrade.",
+    order: 11,
+  },
+  {
     source: "docs/cli.md",
     route: "reference/cli",
     title: "CLI",

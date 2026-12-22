@@ -8,7 +8,11 @@ import {
   nativeTargets,
   publicPackages,
 } from "./release-set.mjs"
-import { retiredRunnerLabels, validateReleaseSet } from "./check-release-set.mjs"
+import {
+  retiredRunnerLabels,
+  starterRangeErrors,
+  validateReleaseSet,
+} from "./check-release-set.mjs"
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url))
 
@@ -201,4 +205,58 @@ test("release validation rejects removing the main ancestry guard or Rust versio
     content.replace("toolchain: 1.100.1", "toolchain: stable"),
   )
   assert.ok(driftingRust.some((error) => error.includes("pin Rust toolchain")))
+})
+
+test("starter ranges must accept the product version or stage the next major", () => {
+  const starter = (range) => ({
+    "@naos-ui/core": range,
+    "@naos-ui/vite": range,
+    vite: "^8.0.16",
+  })
+  for (const [range, version] of [
+    ["^1.0.0", "1.3.0"],
+    ["^2.0.0", "1.3.0"],
+    ["^2.0.0", "2.0.0"],
+    ["^2.0.0", "2.4.1"],
+    ["^2.1.0", "2.4.1"],
+  ]) {
+    assert.deepEqual(starterRangeErrors(starter(range), version), [], `${range} at ${version}`)
+  }
+  for (const [range, version] of [
+    ["^1.0.0", "2.0.0"],
+    ["^3.0.0", "1.3.0"],
+    ["^2.1.0", "1.3.0"],
+    ["^2.5.0", "2.4.1"],
+    ["*", "2.0.0"],
+    ["workspace:*", "2.0.0"],
+  ]) {
+    assert.equal(starterRangeErrors(starter(range), version).length, 2, `${range} at ${version}`)
+  }
+  assert.ok(
+    starterRangeErrors({ "@naos-ui/core": "^1.0.0", "@naos-ui/vite": "^2.0.0" }, "1.3.0").some(
+      (error) => error.includes("one range"),
+    ),
+  )
+  assert.equal(starterRangeErrors({ vite: "^8.0.16" }, "2.0.0").length, 1)
+})
+
+test("release validation rejects a starter that lags behind the product major", () => {
+  const validateAt = (version, starterRange) =>
+    validateReleaseSet({
+      rootDir,
+      readText: (path) => {
+        const content = readFileSync(path, "utf8")
+        const normalized = path.replaceAll("\\", "/")
+        if (normalized.endsWith("packages/core/package.json")) {
+          return JSON.stringify({ ...JSON.parse(content), version })
+        }
+        return normalized.endsWith("templates/starter/package.json")
+          ? content.replace(/("@naos-ui\/[a-z-]+": )"[^"]+"/g, `$1"${starterRange}"`)
+          : content
+      },
+    }).filter((error) => error.includes("templates/starter"))
+
+  assert.equal(validateAt("2.0.0", "^1.0.0").length, 4)
+  assert.deepEqual(validateAt("2.0.0", "^2.0.0"), [])
+  assert.deepEqual(validateAt("1.3.0", "^2.0.0"), [])
 })
