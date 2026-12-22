@@ -83,13 +83,35 @@ export function buildWasmBinding({
   return true
 }
 
+function optimizeWasmBinding(sourcePath, targetPath) {
+  const wasmOptProbe = spawnSync("wasm-opt", ["--version"], { stdio: "ignore" })
+  if (wasmOptProbe.error || wasmOptProbe.status !== 0) {
+    return false
+  }
+
+  const optimize = spawnSync("wasm-opt", ["-Os", sourcePath, "-o", targetPath], {
+    cwd: root,
+    stdio: "inherit",
+  })
+  if (optimize.error || optimize.status !== 0) {
+    console.warn(
+      "[wasm-binding] wasm-opt failed - falling back to the unoptimized cargo wasm output.",
+    )
+    return false
+  }
+  return true
+}
+
 export async function installWasmBinding() {
   if (!buildWasmBinding()) {
     return false
   }
   await mkdir(dirname(wasmBindingTarget), { recursive: true })
-  await copyFile(wasmArtifactSource, wasmBindingTarget)
-  console.log(`[wasm-binding] installed ${wasmBindingTarget}`)
+  const optimized = optimizeWasmBinding(wasmArtifactSource, wasmBindingTarget)
+  if (!optimized) {
+    await copyFile(wasmArtifactSource, wasmBindingTarget)
+  }
+  console.log(`[wasm-binding] installed ${wasmBindingTarget}${optimized ? " (wasm-opt -Os)" : ""}`)
   return true
 }
 

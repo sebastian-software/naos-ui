@@ -68,7 +68,6 @@
       "matchPackageNames": [
         "serde",
         "serde_json",
-        "regex",
         "thiserror"
       ],
       "matchUpdateTypes": [
