@@ -167,6 +167,73 @@ describe("naos", () => {
     })
   })
 
+  it("forwards sourcemap from Vite configResolved for serve and build modes", async () => {
+    const seen: Array<boolean | undefined> = []
+    setNativeBindingsForTesting({
+      getNativeInfo: () => ({ coreVersion: "test" }),
+      renderDeclarativeShadowDom: () => ({
+        ...nativeMetadata,
+        html: "",
+        templateHtml: "",
+        usesDeclarativeShadowDom: true,
+      }),
+      transformComponent: (request) => {
+        seen.push(request.sourcemap)
+        return {
+          ...nativeMetadata,
+          code: "compiled",
+          events: [],
+          formAssociated: false,
+          hasChanged: true,
+          ...(request.sourcemap === false
+            ? {}
+            : {
+                map: {
+                  file: request.filename,
+                  mappings: "AAAA",
+                  names: [],
+                  sources: [request.filename],
+                  sourcesContent: [request.source],
+                  version: 3,
+                },
+              }),
+          props: [],
+          styleImports: [],
+        }
+      },
+    })
+
+    const runWithConfig = async (
+      command: "build" | "serve",
+      buildSourcemap: boolean | "inline" | "hidden",
+    ) => {
+      const plugin = naos({ prerender: false })
+      const configResolved = plugin.configResolved
+      const transform = plugin.transform
+      if (typeof configResolved !== "function" || typeof transform !== "function") {
+        throw new Error("Expected configResolved and transform hooks")
+      }
+      await configResolved.call(mockPluginContext(), {
+        build: { sourcemap: buildSourcemap },
+        command,
+      } as never)
+      return transform.call(mockPluginContext(), "source", fixtureFilename)
+    }
+
+    const buildFalse = await runWithConfig("build", false)
+    const buildTrue = await runWithConfig("build", true)
+    const buildInline = await runWithConfig("build", "inline")
+    const buildHidden = await runWithConfig("build", "hidden")
+    const serveFalse = await runWithConfig("serve", false)
+
+    expect(seen).toEqual([false, true, true, true, true])
+    expect(buildFalse).toEqual({ code: "compiled", map: null })
+    expect((buildTrue as { map: unknown }).map).toBeTruthy()
+    expect((buildInline as { map: unknown }).map).toBeTruthy()
+    expect((buildHidden as { map: unknown }).map).toBeTruthy()
+    expect((serveFalse as { map: unknown }).map).toBeTruthy()
+  })
+
   it("renders structured diagnostics through the Vite error channel", async () => {
     setNativeBindingsForTesting({
       getNativeInfo: () => ({ coreVersion: "test" }),

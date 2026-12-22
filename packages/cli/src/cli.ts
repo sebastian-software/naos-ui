@@ -291,7 +291,12 @@ async function compileCommand(args: readonly string[], cwd: string, io: CliIo): 
     ])
   }
   const source = await readInputFile(filename)
-  const result = await transformComponentAsync({ domBackend: parsed.domBackend, filename, source })
+  const result = await transformComponentAsync({
+    domBackend: parsed.domBackend,
+    filename,
+    source,
+    sourcemap: Boolean(outputPath),
+  })
 
   if (outputPath) {
     const summary = await writeCompiledOutputs(filename, outputPath, dtsPath, result)

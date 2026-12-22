@@ -95,6 +95,8 @@ export type TransformComponentRequest = {
   filename: string
   /** Defaults to `imperative` while the template backend is evaluated. */
   domBackend?: DomBackend
+  /** Whether to generate a source map. Defaults to `true`. */
+  sourcemap?: boolean
   /** Owning `package.json` for virtual sources without one next to `filename`. */
   packageJsonPath?: string
   /** Pre-resolved package context to avoid walking the filesystem for `package.json`. */
@@ -255,6 +257,7 @@ function buildNativeTransformRequest(
     packageName: packageContext.name,
     packageVersion: packageContext.version ?? undefined,
     source: request.source,
+    sourcemap: request.sourcemap,
     tagPrefix: packageContext.tagPrefix,
   }
 }

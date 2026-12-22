@@ -260,6 +260,8 @@ type TransformComponentRequest = {
   source: string
   filename: string
   domBackend?: "auto" | "imperative" | "template"
+  // Whether to generate a source map. Defaults to true.
+  sourcemap?: boolean
   // Owning package.json for virtual sources without one next to `filename`.
   packageJsonPath?: string
   // Pre-resolved package context to skip walking the filesystem for package.json.
@@ -347,9 +349,9 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 | `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                                         |
 
 Options: `include` and `exclude` (regular expressions), `domBackend`, `dev`
-(defaults to the bundler's mode) and `dts`. The plugin covers the compile step
-and `?inline` CSS loading; DSD prerendering and the manifest stay in
-`@naos-ui/vite`.
+(defaults to the bundler's mode), `dts`, and `sourcemap` (defaults to `true`).
+The plugin covers the compile step and `?inline` CSS loading; DSD prerendering
+and the manifest stay in `@naos-ui/vite`.
 
 ## `@naos-ui/router`
 

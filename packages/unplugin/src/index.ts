@@ -43,6 +43,8 @@ export type NaosUnpluginOptions = {
    * `HTMLElementTagNameMap` entry. Defaults to `false`.
    */
   readonly dts?: boolean
+  /** Whether to generate source maps for compiled components. Defaults to `true`. */
+  readonly sourcemap?: boolean
 }
 
 const INLINE_CSS_QUERY = ".css?inline"
@@ -163,6 +165,7 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
           filename,
           packageContext,
           source: code,
+          sourcemap: options.sourcemap ?? true,
         })
         if (!result.hasChanged) {
           return null
