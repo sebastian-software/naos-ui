@@ -240,16 +240,143 @@ describe("@naos-ui/motion", () => {
         expect(timing.duration).toBeGreaterThan(0)
       }
       expect(spring("bouncy" as "smooth")).toEqual(spring("smooth"))
-      // Valid but too stiff for the fixed-step simulation: overflows to NaN.
-      expect(spring({ mass: 0.005 })).toEqual(fallback)
-      // Diverges to huge but finite values before it would reach NaN.
-      expect(spring({ mass: 0.01 })).toEqual(fallback)
+      // Stiff small-mass springs stay stable under the closed-form solver.
+      for (const options of [{ mass: 0.005 }, { mass: 0.01 }]) {
+        const timing = spring(options)
+        expect(timing.duration).toBeGreaterThan(0)
+        expect(timing.easing).toMatch(/^linear\(0, /)
+        expect(timing.easing.endsWith(", 1)")).toBe(true)
+        expect(timing.easing).not.toContain("NaN")
+        expect(timing.easing).not.toContain("Infinity")
+      }
+      // Floating-point overflow still falls back safely to defaults.
+      expect(spring({ mass: Number.MIN_VALUE, stiffness: Number.MAX_VALUE })).toEqual(fallback)
       // Real overshoot from a fast initial velocity is kept.
       expect(spring({ damping: 10, initialVelocity: 20 })).not.toEqual(fallback)
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("invalid spring option mass: 0"))
       expect(warn).toHaveBeenCalledWith(expect.stringContaining('unknown spring preset "bouncy"'))
     } finally {
       warn.mockRestore()
+    }
+  })
+
+  it("matches exact analytical physics across underdamped, critically damped, and overdamped regimes", () => {
+    const parseSamples = (easing: string) =>
+      easing
+        .slice("linear(".length, -1)
+        .split(", ")
+        .map((value) => Number(value))
+
+    // Underdamped: ζ = 10 / (2 * sqrt(250 * 1)) ≈ 0.3162 < 1
+    const underdampedOpts = {
+      damping: 10,
+      mass: 1,
+      maxDuration: 1500,
+      sampleCount: 21,
+      stiffness: 250,
+    }
+    const underdamped = spring(underdampedOpts)
+    const underdampedSamples = parseSamples(underdamped.easing)
+    expect(underdampedSamples[0]).toBe(0)
+    expect(underdampedSamples.at(-1)).toBe(1)
+    expect(Math.max(...underdampedSamples)).toBeGreaterThan(1.2)
+    {
+      const w0 = Math.sqrt(250)
+      const zeta = 10 / (2 * w0)
+      const alpha = zeta * w0
+      const wd = w0 * Math.sqrt(1 - zeta * zeta)
+      const t = (underdamped.duration / 1000) * 0.2
+      const expected =
+        1 + Math.exp(-alpha * t) * (-Math.cos(wd * t) - (alpha / wd) * Math.sin(wd * t))
+      expect(underdampedSamples[4]).toBeCloseTo(expected, 3)
+    }
+
+    // Critically damped: ζ = 40 / (2 * sqrt(400 * 1)) === 1
+    const critical = spring({
+      damping: 40,
+      mass: 1,
+      maxDuration: 1000,
+      sampleCount: 11,
+      stiffness: 400,
+    })
+    const criticalSamples = parseSamples(critical.easing)
+    expect(criticalSamples[0]).toBe(0)
+    expect(criticalSamples.at(-1)).toBe(1)
+    // Monotonically approaches 1 without overshoot when initialVelocity === 0.
+    for (let i = 1; i < criticalSamples.length; i += 1) {
+      expect(criticalSamples[i]!).toBeGreaterThanOrEqual(criticalSamples[i - 1]!)
+      expect(criticalSamples[i]!).toBeLessThanOrEqual(1)
+    }
+    {
+      const w0 = 20
+      const t = (critical.duration / 1000) * 0.3
+      const expected = 1 - Math.exp(-w0 * t) * (1 + w0 * t)
+      expect(criticalSamples[3]).toBeCloseTo(expected, 3)
+    }
+
+    // Overdamped: ζ = 60 / (2 * sqrt(200 * 1)) ≈ 2.1213 > 1
+    const overdamped = spring({
+      damping: 60,
+      mass: 1,
+      maxDuration: 3000,
+      sampleCount: 11,
+      stiffness: 200,
+    })
+    const overdampedSamples = parseSamples(overdamped.easing)
+    expect(overdampedSamples[0]).toBe(0)
+    expect(overdampedSamples.at(-1)).toBe(1)
+    for (let i = 1; i < overdampedSamples.length; i += 1) {
+      expect(overdampedSamples[i]!).toBeGreaterThanOrEqual(overdampedSamples[i - 1]!)
+      expect(overdampedSamples[i]!).toBeLessThanOrEqual(1)
+    }
+    {
+      const w0 = Math.sqrt(200)
+      const zeta = 60 / (2 * w0)
+      const s = Math.sqrt(zeta * zeta - 1)
+      const r1 = -w0 / (zeta + s)
+      const r2 = -w0 * (zeta + s)
+      const c1 = r2 / (2 * w0 * s)
+      const c2 = -r1 / (2 * w0 * s)
+      const t = (overdamped.duration / 1000) * 0.4
+      const expected = 1 + c1 * Math.exp(r1 * t) + c2 * Math.exp(r2 * t)
+      expect(overdampedSamples[4]).toBeCloseTo(expected, 3)
+    }
+  })
+
+  it("caches custom spring timings in a bounded LRU cache without sharing objects", () => {
+    const expSpy = vi.spyOn(Math, "exp")
+    try {
+      const first = spring({ damping: 27, mass: 1.3, stiffness: 317 })
+      expect(expSpy).toHaveBeenCalled()
+
+      expSpy.mockClear()
+      first.duration = -1
+      // Same options in a different key order hit the cache and return a fresh copy.
+      const second = spring({ mass: 1.3, stiffness: 317, damping: 27 })
+      expect(expSpy).not.toHaveBeenCalled()
+      expect(second.duration).toBeGreaterThan(0)
+      expect(second).not.toBe(first)
+
+      // Fill past the 64-entry LRU bound while keeping `first`'s options fresh.
+      for (let i = 0; i < 63; i += 1) {
+        spring({ damping: 20, mass: 1, stiffness: 1000 + i })
+      }
+      expSpy.mockClear()
+      // Still cached because it was at the back of the 64-entry window.
+      spring({ damping: 27, mass: 1.3, stiffness: 317 })
+      expect(expSpy).not.toHaveBeenCalled()
+
+      // One more unique entry evicts stiffness=1000 (oldest), not stiffness=317 (just touched).
+      spring({ damping: 20, mass: 1, stiffness: 2000 })
+      expSpy.mockClear()
+      spring({ damping: 27, mass: 1.3, stiffness: 317 })
+      expect(expSpy).not.toHaveBeenCalled()
+
+      expSpy.mockClear()
+      spring({ damping: 20, mass: 1, stiffness: 1000 })
+      expect(expSpy).toHaveBeenCalled()
+    } finally {
+      expSpy.mockRestore()
     }
   })
 
@@ -520,6 +647,86 @@ describe("@naos-ui/motion", () => {
         reducedMotion: true,
       }),
     ).toEqual([])
+  })
+
+  it("culls completely off-screen moves in flipMovedElements while animating visible, entering, and exiting items", () => {
+    const originalGetComputedStyle = globalThis.getComputedStyle
+    const originalInnerWidth = (globalThis as { innerWidth?: number }).innerWidth
+    const originalInnerHeight = (globalThis as { innerHeight?: number }).innerHeight
+    const styled: string[] = []
+    const animated: string[] = []
+
+    const makeElement = (name: string, top: number) =>
+      ({
+        animate: () => {
+          animated.push(name)
+          return { cancel: () => undefined, playState: "running" }
+        },
+        getBoundingClientRect: () => ({
+          bottom: top + 40,
+          height: 40,
+          left: 0,
+          right: 200,
+          top,
+          width: 200,
+        }),
+        name,
+      }) as unknown as Element
+
+    try {
+      ;(globalThis as { innerWidth?: number }).innerWidth = 1024
+      ;(globalThis as { innerHeight?: number }).innerHeight = 600
+      globalThis.getComputedStyle = ((element: Element & { name: string }) => {
+        styled.push(element.name)
+        return { transform: "none" }
+      }) as unknown as typeof getComputedStyle
+
+      const onScreen = makeElement("on-screen", 140)
+      const entering = makeElement("entering", 500)
+      const exiting = makeElement("exiting", 1200)
+      const offScreenBelow = makeElement("off-below", 1440)
+      const offScreenAbove = makeElement("off-above", -500)
+
+      const animations = flipMovedElements(
+        new Map([
+          [onScreen, { bottom: 140, height: 40, left: 0, right: 200, top: 100, width: 200 }],
+          [entering, { bottom: 1240, height: 40, left: 0, right: 200, top: 1200, width: 200 }],
+          [exiting, { bottom: 540, height: 40, left: 0, right: 200, top: 500, width: 200 }],
+          [
+            offScreenBelow,
+            { bottom: 1440, height: 40, left: 0, right: 200, top: 1400, width: 200 },
+          ],
+          [
+            offScreenAbove,
+            { bottom: -400, height: 40, left: 0, right: 200, top: -440, width: 200 },
+          ],
+        ]),
+      )
+
+      expect(animations).toHaveLength(3)
+      expect(styled).toEqual(["on-screen", "entering", "exiting"])
+      expect(animated).toEqual(["on-screen", "entering", "exiting"])
+
+      // Headless / zero-height viewport disables culling gracefully.
+      styled.length = 0
+      animated.length = 0
+      ;(globalThis as { innerHeight?: number }).innerHeight = 0
+      const headlessAnimations = flipMovedElements(
+        new Map([
+          [
+            offScreenBelow,
+            { bottom: 1440, height: 40, left: 0, right: 200, top: 1400, width: 200 },
+          ],
+        ]),
+      )
+      expect(headlessAnimations).toHaveLength(1)
+      expect(styled).toEqual(["off-below"])
+      expect(animated).toEqual(["off-below"])
+    } finally {
+      globalThis.getComputedStyle = originalGetComputedStyle
+      ;(globalThis as { innerWidth?: number }).innerWidth = originalInnerWidth
+      ;(globalThis as { innerHeight?: number }).innerHeight = originalInnerHeight
+    }
   })
 })
 
@@ -904,6 +1111,271 @@ describe("autoLayout", () => {
       child.moveTo(0, 0)
       observer.trigger([{}])
       expect(child.animations).toHaveLength(1)
+    })
+  })
+
+  it("batches getComputedStyle reads strictly before any animate writes on multi-element fade-scale inserts", () => {
+    withFakeMutationObserver(() => {
+      const originalGetComputedStyle = globalThis.getComputedStyle
+      const log: string[] = []
+      const { container, createChild } = createFakeContainer()
+
+      const instrument = (child: FakeElement, name: string) => {
+        ;(child as FakeElement & { name: string }).name = name
+        const originalAnimate = child.animate
+        child.animate = ((...args: Parameters<Element["animate"]>) => {
+          log.push(`animate ${name}`)
+          return originalAnimate(...args)
+        }) as Element["animate"]
+        return child
+      }
+
+      try {
+        globalThis.getComputedStyle = ((element: Element & { name?: string }) => {
+          if (element.name) log.push(`style ${element.name}`)
+          return { transform: "rotate(2deg)" }
+        }) as unknown as typeof getComputedStyle
+
+        const existing = instrument(createChild(0, 0), "existing")
+        container.children.push(existing)
+
+        const dispose = autoLayout(container, { enter: "fade-scale" })
+        const observer = lastMutationObserver()
+
+        const addedA = instrument(createChild(0, 0), "addedA")
+        const addedB = instrument(createChild(0, 20), "addedB")
+        const addedC = instrument(createChild(0, 40), "addedC")
+        existing.moveTo(0, 60)
+        container.children.unshift(addedA, addedB, addedC)
+        observer.trigger([
+          {
+            addedNodes: [
+              addedA as unknown as Node,
+              addedB as unknown as Node,
+              addedC as unknown as Node,
+            ],
+          },
+        ])
+
+        const firstAnimateIndex = log.findIndex((entry) => entry.startsWith("animate "))
+        const lastStyleIndex = log.findLastIndex((entry) => entry.startsWith("style "))
+        expect(firstAnimateIndex).toBeGreaterThan(0)
+        expect(lastStyleIndex).toBeLessThan(firstAnimateIndex)
+        expect(log.slice(0, firstAnimateIndex)).toEqual([
+          "style addedA",
+          "style addedB",
+          "style addedC",
+          "style existing",
+        ])
+        expect(log.slice(firstAnimateIndex)).toEqual([
+          "animate existing",
+          "animate addedA",
+          "animate addedB",
+          "animate addedC",
+        ])
+        expect(addedA.animations[0]?.keyframes).toEqual([
+          { opacity: 0, transform: "scale(0.96) rotate(2deg)" },
+          { opacity: 1, transform: "rotate(2deg)" },
+        ])
+        dispose()
+      } finally {
+        globalThis.getComputedStyle = originalGetComputedStyle
+      }
+    })
+  })
+
+  it("culls completely off-screen children in autoLayout using viewport and clipped container bounds", () => {
+    withFakeMutationObserver(() => {
+      const originalGetComputedStyle = globalThis.getComputedStyle
+      const originalInnerWidth = (globalThis as { innerWidth?: number }).innerWidth
+      const originalInnerHeight = (globalThis as { innerHeight?: number }).innerHeight
+      const styledChildren: string[] = []
+
+      const { container, createChild } = createFakeContainer()
+      const clipped = container as unknown as {
+        getBoundingClientRect: () => {
+          bottom: number
+          height: number
+          left: number
+          right: number
+          top: number
+          width: number
+        }
+        scrollTop: number
+      }
+      clipped.getBoundingClientRect = () => ({
+        bottom: 200,
+        height: 200,
+        left: 0,
+        right: 300,
+        top: 0,
+        width: 300,
+      })
+      clipped.scrollTop = 1000
+
+      const tag = (child: FakeElement, name: string) => {
+        ;(child as FakeElement & { name: string }).name = name
+        return child
+      }
+
+      try {
+        ;(globalThis as { innerWidth?: number }).innerWidth = 1024
+        ;(globalThis as { innerHeight?: number }).innerHeight = 800
+        globalThis.getComputedStyle = ((element: Element & { name?: string }) => {
+          if (element === container) {
+            return { overflowX: "visible", overflowY: "auto", transform: "none" }
+          }
+          if (element.name) styledChildren.push(element.name)
+          return { transform: "none" }
+        }) as unknown as typeof getComputedStyle
+
+        // Visible inside the 200px tall scroll container despite scrollTop=1000.
+        const visible = tag(createChild(0, 40), "visible")
+        // Entering the scroll container from below.
+        const entering = tag(createChild(0, 400), "entering")
+        // Exiting the scroll container downward.
+        const exiting = tag(createChild(0, 180), "exiting")
+        // Inside the 800px browser viewport, but outside the 200px clipped container.
+        const outsideContainer = tag(createChild(0, 500), "outside-container")
+        // Far outside both container and viewport.
+        const farOffScreen = tag(createChild(0, 2000), "far-off-screen")
+        container.children.push(visible, entering, exiting, outsideContainer, farOffScreen)
+
+        const dispose = autoLayout(container, { enter: "fade-scale" })
+        const observer = lastMutationObserver()
+
+        visible.moveTo(0, 80)
+        entering.moveTo(0, 160)
+        exiting.moveTo(0, 420)
+        outsideContainer.moveTo(0, 540)
+        farOffScreen.moveTo(0, 2040)
+
+        const addedVisible = tag(createChild(0, 20), "added-visible")
+        const addedOffScreen = tag(createChild(0, 600), "added-offscreen")
+        container.children.push(addedVisible, addedOffScreen)
+        observer.trigger([
+          { addedNodes: [addedVisible as unknown as Node, addedOffScreen as unknown as Node] },
+        ])
+
+        expect(visible.animations).toHaveLength(1)
+        expect(entering.animations).toHaveLength(1)
+        expect(exiting.animations).toHaveLength(1)
+        expect(outsideContainer.animations).toHaveLength(0)
+        expect(farOffScreen.animations).toHaveLength(0)
+        expect(addedVisible.animations).toHaveLength(1)
+        expect(addedOffScreen.animations).toHaveLength(0)
+        expect(styledChildren).toEqual(["added-visible", "visible", "entering", "exiting"])
+        dispose()
+
+        // Zero-size container rect (headless DOM) does not collapse culling.
+        const zeroContainer = createFakeContainer()
+        ;(
+          zeroContainer.container as unknown as {
+            getBoundingClientRect: () => {
+              bottom: number
+              height: number
+              left: number
+              right: number
+              top: number
+              width: number
+            }
+          }
+        ).getBoundingClientRect = () => ({
+          bottom: 0,
+          height: 0,
+          left: 0,
+          right: 0,
+          top: 0,
+          width: 0,
+        })
+        ;(globalThis as { innerHeight?: number }).innerHeight = 0
+        globalThis.getComputedStyle = (() => ({
+          overflow: "hidden",
+          transform: "none",
+        })) as unknown as typeof getComputedStyle
+        const zeroChild = zeroContainer.createChild(0, 200)
+        zeroContainer.container.children.push(zeroChild)
+        const disposeZero = autoLayout(zeroContainer.container)
+        const zeroObserver = lastMutationObserver()
+        zeroChild.moveTo(0, 240)
+        zeroObserver.trigger([{}])
+        expect(zeroChild.animations).toHaveLength(1)
+        disposeZero()
+      } finally {
+        globalThis.getComputedStyle = originalGetComputedStyle
+        ;(globalThis as { innerWidth?: number }).innerWidth = originalInnerWidth
+        ;(globalThis as { innerHeight?: number }).innerHeight = originalInnerHeight
+      }
+    })
+  })
+
+  it("short-circuits layout reads under reduced motion and measures lazily when matchMedia toggles off", () => {
+    withFakeMutationObserver(() => {
+      const originalMatchMedia = globalThis.matchMedia
+      let rectReads = 0
+      const listeners = new Set<(event: { matches: boolean }) => void>()
+      const mediaQuery = {
+        addEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+          listeners.add(listener)
+        },
+        matches: true,
+        media: "(prefers-reduced-motion: reduce)",
+        removeEventListener: (_type: string, listener: (event: { matches: boolean }) => void) => {
+          listeners.delete(listener)
+        },
+      }
+
+      const { container, createChild } = createFakeContainer()
+      const child = createChild(0, 0)
+      const originalRect = child.getBoundingClientRect
+      child.getBoundingClientRect = (() => {
+        rectReads += 1
+        return originalRect()
+      }) as Element["getBoundingClientRect"]
+      container.children.push(child)
+
+      try {
+        // Explicit reducedMotion: true never reads layout on init or mutation.
+        const disposeTrue = autoLayout(container, { reducedMotion: true })
+        const trueObserver = lastMutationObserver()
+        expect(rectReads).toBe(0)
+        child.moveTo(0, 40)
+        trueObserver.trigger([{}])
+        expect(rectReads).toBe(0)
+        expect(child.animations).toHaveLength(0)
+        disposeTrue()
+
+        // Media-driven reduced motion skips eager reads on init and during mutations.
+        globalThis.matchMedia = (() => mediaQuery) as unknown as typeof matchMedia
+        child.moveTo(0, 0)
+        const controller = new AbortController()
+        autoLayout(container, { signal: controller.signal })
+        const mediaObserver = lastMutationObserver()
+        expect(rectReads).toBe(0)
+        expect(listeners.size).toBe(1)
+
+        child.moveTo(0, 40)
+        mediaObserver.trigger([{}])
+        expect(rectReads).toBe(0)
+        expect(child.animations).toHaveLength(0)
+
+        // User disables reduced motion: lazy measurement captures baseline at y=40.
+        mediaQuery.matches = false
+        for (const listener of listeners) listener({ matches: false })
+        expect(rectReads).toBe(1)
+
+        // Subsequent mutation animates from y=40 to y=100.
+        child.moveTo(0, 100)
+        mediaObserver.trigger([{}])
+        expect(child.animations).toHaveLength(1)
+        expect(child.animations[0]?.keyframes[0]?.transform).toBe("translate(0px, -60px)")
+
+        // Aborting cleans up the matchMedia change listener.
+        controller.abort()
+        expect(listeners.size).toBe(0)
+      } finally {
+        globalThis.matchMedia = originalMatchMedia
+      }
     })
   })
 })

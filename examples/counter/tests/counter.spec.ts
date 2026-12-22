@@ -178,8 +178,10 @@ test("inspect traces reactive values with dev-only console output", async ({ pag
 test("autoLayout animates reordered and added list children", async ({ page }) => {
   await page.goto("/")
 
-  const items = page.locator("#auto-layout-list li")
+  const list = page.locator("#auto-layout-list")
+  const items = list.locator("li")
   await expect(items.first()).toHaveText("Alpha")
+  await list.scrollIntoViewIfNeeded()
 
   const moveAnimationCount = await page.evaluate(async () => {
     document.querySelector<HTMLButtonElement>("#auto-layout-rotate")?.click()
@@ -203,7 +205,9 @@ test("autoLayout animates reordered and added list children", async ({ page }) =
 
 test("autoLayout continues an interrupted move from where the row is", async ({ page }) => {
   await page.goto("/")
-  await expect(page.locator("#auto-layout-list li").first()).toHaveText("Alpha")
+  const list = page.locator("#auto-layout-list")
+  await expect(list.locator("li").first()).toHaveText("Alpha")
+  await list.scrollIntoViewIfNeeded()
 
   const result = await page.evaluate(async () => {
     const list = document.querySelector("#auto-layout-list")!
@@ -643,6 +647,7 @@ test("compiled keyed For FLIP continues an interrupted reorder from where the ro
   await page.goto("/")
   const probe = page.locator("#list-reconciler-probe-case demo-list-reconciler-probe")
   await expect(probe.locator("[data-probe-for-row]").first()).toHaveText("Alpha")
+  await probe.scrollIntoViewIfNeeded()
 
   const result = await probe.evaluate(async (element) => {
     const root = element.shadowRoot ?? element
