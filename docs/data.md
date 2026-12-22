@@ -209,11 +209,18 @@ through `snap.rowAt(index)` (see
 browser test):
 
 ```tsx
+const pagedWindowViews = new WeakMap<
+  NaosPagedWindowState<unknown>,
+  readonly NaosPagedWindowRow<unknown>[]
+>()
+
 function createPagedWindowView<Item>(
   snap: NaosPagedWindowState<Item>,
 ): readonly NaosPagedWindowRow<Item>[] {
+  const existing = pagedWindowViews.get(snap as NaosPagedWindowState<unknown>)
+  if (existing) return existing as readonly NaosPagedWindowRow<Item>[]
   const cache = new Map<number, NaosPagedWindowRow<Item>>()
-  return new Proxy<NaosPagedWindowRow<Item>[]>([], {
+  const view = new Proxy<NaosPagedWindowRow<Item>[]>([], {
     get(target, prop, receiver) {
       if (prop === "length") return snap.totalCount
       if (typeof prop === "string" && /^\d+$/u.test(prop)) {
@@ -228,6 +235,8 @@ function createPagedWindowView<Item>(
       return Reflect.get(target, prop, receiver)
     },
   })
+  pagedWindowViews.set(snap as NaosPagedWindowState<unknown>, view)
+  return view
 }
 
 // Inside a component:
