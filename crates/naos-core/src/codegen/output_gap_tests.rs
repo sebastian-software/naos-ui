@@ -86,11 +86,11 @@ fn child_expressions_should_render_nullish_and_boolean_values_as_nothing() {
     // The prerender agrees: no "false", "true" or "null" text.
     let html = render(NULLISH_CHILDREN, None);
     assert!(
-        html.contains(r#"<u><span style="display: contents" data-naos-text="text2"></span></u>"#),
+        html.contains(r#"<u><!--naos:text2--><!--/--></u>"#),
         "{html}"
     );
     assert!(
-        html.contains(r#"<s><span style="display: contents" data-naos-text="text3"></span></s>"#),
+        html.contains(r#"<s><!--naos:text3--><!--/--></s>"#),
         "{html}"
     );
     assert!(html.contains("></textarea>"), "{html}");
@@ -107,14 +107,8 @@ fn child_expressions_should_still_render_numbers_and_strings() {
         }
     "#;
     let html = render(source, Some(r#"{"count":0,"label":"hi"}"#));
-    assert!(
-        html.contains(r#"data-naos-text="text0">0</span>"#),
-        "{html}"
-    );
-    assert!(
-        html.contains(r#"data-naos-text="text1">hi</span>"#),
-        "{html}"
-    );
+    assert!(html.contains(r#"<!--naos:text0-->0<!--/-->"#), "{html}");
+    assert!(html.contains(r#"<!--naos:text1-->hi<!--/-->"#), "{html}");
 }
 
 #[test]
@@ -332,7 +326,7 @@ fn mathml_should_keep_svg_and_lowercase_names() {
         "{code}"
     );
     let html = render(source, None);
-    assert!(html.contains(r#"data-naos-text="text0""#), "{html}");
+    assert!(html.contains(r#"<!--naos:text0-->x<!--/-->"#), "{html}");
 }
 
 /// #372 and #235: the Switch prerender shows only the first truthy branch,

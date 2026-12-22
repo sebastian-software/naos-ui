@@ -17,6 +17,7 @@ import {
   disconnect,
   findHydrationMarker,
   flushSync,
+  hydrationChildText,
   hydrationElement,
   hydrationMarkers,
   hydrationText,
@@ -277,62 +278,110 @@ describe("shared runtime kernel", () => {
   })
 
   it("collects hydration markers in one tree walk, first match wins, templates last", () => {
-    type FakeRoot = ParentNode & { selectors: string[] }
-    function root(elements: Element[]): FakeRoot {
-      const selectors: string[] = []
+    type FakeWalkNode = {
+      nodeType: number
+      localName?: string
+      content?: FakeRoot
+      data?: string
+      getAttribute?: (name: string) => string | null
+    }
+    type FakeRoot = ParentNode & { nodes: FakeWalkNode[] }
+    const walks: Array<{ root: Node; whatToShow: number }> = []
+    vi.stubGlobal("document", {
+      createTreeWalker: (scope: FakeRoot, whatToShow: number) => {
+        walks.push({ root: scope, whatToShow })
+        let index = 0
+        return {
+          nextNode: () => scope.nodes[index++] ?? null,
+        }
+      },
+    })
+    function root(nodes: FakeWalkNode[]): FakeRoot {
       return {
         host: { localName: "x-demo" },
-        selectors,
-        querySelectorAll: (selector: string) => {
-          selectors.push(selector)
-          return elements
-        },
+        nodes,
       } as unknown as FakeRoot
     }
-    function element(attributes: Record<string, string>, localName = "span", content?: FakeRoot) {
+    function element(
+      attributes: Record<string, string>,
+      localName = "span",
+      content?: FakeRoot,
+    ): FakeWalkNode {
       return {
+        nodeType: 1,
         content,
         localName,
         getAttribute: (name: string) => attributes[name] ?? null,
-      } as unknown as Element
+      }
+    }
+    function comment(data: string): FakeWalkNode {
+      return { nodeType: 8, data }
     }
     const inTemplate = element({ "data-naos-node": "node1" })
     const shadowedByTree = element({ "data-naos-node": "node0" })
     const content = root([inTemplate, shadowedByTree])
     const first = element({ "data-naos-node": "node0" })
-    const text = element({ "data-naos-text": "text0" })
+    const textComment = comment("naos:text0")
     const tree = root([
       element({}, "template", content),
       first,
-      text,
+      textComment,
+      comment("/"),
       element({ "data-naos-node": "node0" }),
     ])
 
-    const markers = hydrationMarkers(tree)
+    try {
+      const markers = hydrationMarkers(tree)
 
-    expect(tree.selectors).toEqual(["[data-naos-node],[data-naos-text],template"])
-    expect(content.selectors).toHaveLength(1)
-    expect(hydrationElement(markers, "node0")).toBe(first)
-    expect(hydrationElement(markers, "node1")).toBe(inTemplate)
-    expect(markers.get("text0")).toBe(text)
-    expect(() => hydrationElement(markers, "node9")).toThrow(
-      'Naos hydration mismatch for <x-demo>: missing [data-naos-node="node9"].',
-    )
-    expect(() => hydrationText(markers, "text9")).toThrow(
-      'Naos hydration mismatch for <x-demo>: missing [data-naos-text="text9"].',
-    )
+      expect(walks).toEqual([
+        { root: tree, whatToShow: 129 },
+        { root: content, whatToShow: 129 },
+      ])
+      expect(hydrationElement(markers, "node0")).toBe(first)
+      expect(hydrationElement(markers, "node1")).toBe(inTemplate)
+      expect(markers.get("text0")).toBe(textComment)
+      expect(() => hydrationElement(markers, "node9")).toThrow(
+        'Naos hydration mismatch for <x-demo>: missing [data-naos-node="node9"].',
+      )
+      expect(() => hydrationElement(markers, "text0")).toThrow(
+        'Naos hydration mismatch for <x-demo>: missing [data-naos-node="text0"].',
+      )
+      expect(() => hydrationText(markers, "text9")).toThrow(
+        "Naos hydration mismatch for <x-demo>: missing <!--naos:text9-->.",
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("walks nested template contents depth first and only real templates", () => {
-    function root(elements: Element[]): ParentNode {
-      return { querySelectorAll: () => elements } as unknown as ParentNode
+    type FakeWalkNode = {
+      nodeType: number
+      localName: string
+      content?: unknown
+      getAttribute: (name: string) => string | null
     }
-    function element(attributes: Record<string, string>, localName: string, content?: unknown) {
+    type FakeRoot = ParentNode & { nodes: FakeWalkNode[] }
+    vi.stubGlobal("document", {
+      createTreeWalker: (scope: FakeRoot) => {
+        let index = 0
+        return { nextNode: () => scope.nodes[index++] ?? null }
+      },
+    })
+    function root(nodes: FakeWalkNode[]): FakeRoot {
+      return { nodes } as unknown as FakeRoot
+    }
+    function element(
+      attributes: Record<string, string>,
+      localName: string,
+      content?: unknown,
+    ): FakeWalkNode {
       return {
+        nodeType: 1,
         content,
         localName,
         getAttribute: (name: string) => attributes[name] ?? null,
-      } as unknown as Element
+      }
     }
     const own = element({ "data-naos-node": "node2" }, "span")
     const fromChild = element({ "data-naos-node": "node2" }, "span")
@@ -344,12 +393,16 @@ describe("shared runtime kernel", () => {
       meta,
     ])
 
-    const markers = hydrationMarkers(tree)
+    try {
+      const markers = hydrationMarkers(tree)
 
-    // Like findHydrationMarker: the first template, including its nested
-    // templates, is searched before the next one.
-    expect(markers.get("node2")).toBe(own)
-    expect(markers.get("node3")).toBe(meta)
+      // Like findHydrationMarker: the first template, including its nested
+      // templates, is searched before the next one.
+      expect(markers.get("node2")).toBe(own)
+      expect(markers.get("node3")).toBe(meta)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("names a light-DOM host in mismatch errors even when it has a host prop", () => {
@@ -360,11 +413,39 @@ describe("shared runtime kernel", () => {
     )
   })
 
-  it("adopts or creates the text node behind a hydration marker", () => {
-    const created = { nodeType: 3, nextSibling: null }
-    vi.stubGlobal("document", { createTextNode: () => created })
+  it("adopts or creates the text node behind comment and text-only markers", () => {
+    const created: Array<{ nodeType: number; nextSibling: unknown }> = []
+    vi.stubGlobal("document", {
+      createTextNode: () => {
+        const text = { nodeType: 3, nextSibling: null }
+        created.push(text)
+        return text
+      },
+    })
+    type FakeChild = {
+      nodeType: number
+      data?: string
+      nextSibling?: FakeChild | null
+      removed?: boolean
+      insertedAfter?: unknown
+      remove?: () => void
+      after?: (node: unknown) => void
+    }
+    function chain(children: FakeChild[]) {
+      children.forEach((child, index) => {
+        child.nextSibling = children[index + 1] ?? null
+        child.remove = () => {
+          child.removed = true
+        }
+        child.after = (node: unknown) => {
+          child.insertedAfter = node
+        }
+      })
+      return children
+    }
     function parent(children: Array<{ nodeType: number }>, localName = "span") {
       const node = {
+        nodeType: 1,
         localName,
         get firstChild() {
           return children[0] ?? null
@@ -376,29 +457,63 @@ describe("shared runtime kernel", () => {
       )
       return node as unknown as Element
     }
-    const serverText = { nodeType: 3 }
+
+    // Comment markers: non-empty text, empty text, and malformed boundaries.
+    const [start0, serverText0, end0] = chain([
+      { nodeType: 8, data: "naos:text0" },
+      { nodeType: 3 },
+      { nodeType: 8, data: "/" },
+    ])
+    const [start1, end1] = chain([
+      { nodeType: 8, data: "naos:text1" },
+      { nodeType: 8, data: "/" },
+    ])
+    const [startBadElement] = chain([
+      { nodeType: 8, data: "naos:text2" },
+      { nodeType: 1 },
+      { nodeType: 8, data: "/" },
+    ])
+    const [startMissingEnd] = chain([{ nodeType: 8, data: "naos:text3" }, { nodeType: 3 }])
     // A light-DOM component: the root is the host element itself.
-    const markers: HydrationMarkers = new Map([
-      ["text0", parent([serverText])],
-      ["text1", parent([])],
-      ["text2", parent([{ nodeType: 1 }])],
+    const markers: HydrationMarkers = new Map<string, Node>([
+      ["text0", start0 as unknown as Node],
+      ["text1", start1 as unknown as Node],
+      ["text2", startBadElement as unknown as Node],
+      ["text3", startMissingEnd as unknown as Node],
     ])
     markers.root = { localName: "x-demo" } as unknown as ParentNode
 
-    expect(hydrationText(markers, "text0")).toBe(serverText)
-    expect(hydrationText(markers, "text1")).toBe(created)
-    expect(markers.get("text1")!.firstChild).toBe(created)
-    expect(() => hydrationText(markers, "text2")).toThrow(
-      'Naos hydration mismatch for <x-demo>: expected text for [data-naos-text="text2"].',
-    )
+    try {
+      expect(hydrationText(markers, "text0")).toBe(serverText0)
+      expect(start0!.removed).toBe(true)
+      expect(end0!.removed).toBe(true)
 
-    const textarea = parent([{ nodeType: 3 }], "textarea")
-    expect(hydrationText(markers, textarea)).toBe(textarea.firstChild)
-    expect(hydrationText(markers, parent([], "style"))).toBe(created)
-    expect(() =>
-      hydrationText(markers, parent([{ nodeType: 3 }, { nodeType: 3 }], "title")),
-    ).toThrow("Naos hydration mismatch for <x-demo>: expected one text child in <title>.")
-    vi.unstubAllGlobals()
+      const emptyText = hydrationText(markers, "text1")
+      expect(emptyText).toBe(created[0])
+      expect(start1!.insertedAfter).toBe(emptyText)
+      expect(start1!.removed).toBe(true)
+      expect(end1!.removed).toBe(true)
+
+      expect(() => hydrationText(markers, "text2")).toThrow(
+        "Naos hydration mismatch for <x-demo>: expected text for <!--naos:text2-->.",
+      )
+      expect(() => hydrationText(markers, "text3")).toThrow(
+        "Naos hydration mismatch for <x-demo>: expected text for <!--naos:text3-->.",
+      )
+
+      // Text-only parents (<textarea>, <style>, <title>).
+      const textarea = parent([{ nodeType: 3 }], "textarea")
+      expect(hydrationChildText(markers, textarea)).toBe(textarea.firstChild)
+      expect(hydrationChildText(markers, parent([], "style"))).toBe(created[1])
+      expect(() =>
+        hydrationChildText(markers, parent([{ nodeType: 3 }, { nodeType: 3 }], "title")),
+      ).toThrow("Naos hydration mismatch for <x-demo>: expected one text child in <title>.")
+      expect(() => hydrationChildText(markers, parent([{ nodeType: 1 }], "title"))).toThrow(
+        "Naos hydration mismatch for <x-demo>: expected one text child in <title>.",
+      )
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it("defines data-driven properties and attribute parsing against one kernel record", () => {

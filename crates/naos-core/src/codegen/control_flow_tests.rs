@@ -344,7 +344,9 @@ fn control_flow_inside_svg_should_prerender_svg_containers() {
     let html = render(SVG_CONTROL_FLOW, Some(r#"{"on":false,"label":"<b>x</b>"}"#));
     assert!(!html.contains("<span"), "{html}");
     assert!(
-        html.contains(r#"<g data-naos-control="show" data-naos-node="node1"><g data-naos-node="node1Content" style="display: none"><rect"#),
+        html.contains(
+            r#"<g data-naos-control="show"><g data-naos-node="node1Content" style="display: none"><rect"#
+        ),
         "{html}"
     );
     assert!(
@@ -356,7 +358,9 @@ fn control_flow_inside_svg_should_prerender_svg_containers() {
         "{html}"
     );
     assert!(
-        html.contains(r#"<g data-naos-control="switch" data-naos-node="node4"><g data-naos-node="node4Match0" style="display: none">"#),
+        html.contains(
+            r#"<g data-naos-control="switch"><g data-naos-node="node4Match0" style="display: none">"#
+        ),
         "{html}"
     );
     assert!(

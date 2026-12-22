@@ -118,15 +118,6 @@ pub enum CompilerError {
         /// Module filename being analyzed.
         filename: String,
     },
-    /// A static compiler pattern failed to compile.
-    #[error("Internal compiler pattern failed to compile: {pattern}: {source}")]
-    InternalPattern {
-        /// Regex pattern used by the compiler.
-        pattern: &'static str,
-        /// Regex compilation failure.
-        #[source]
-        source: regex::Error,
-    },
     /// The requested compiler feature is not implemented yet.
     #[error("{message}")]
     Unsupported {
@@ -192,16 +183,6 @@ impl CompilerError {
                 hint: Some(
                     "Export a PascalCase function component declaration, for example `export function Counter({ label = \"\" }) { ... }`. Arrow functions and `export const` components are not supported.".to_owned(),
                 ),
-                message: self.to_string(),
-                loc: None,
-                severity: DiagnosticSeverity::Error,
-                span: None,
-                docs_url: None,
-            },
-            Self::InternalPattern { .. } => CompilerDiagnostic {
-                code: "NAOS_INTERNAL_PATTERN".to_owned(),
-                filename: fallback_filename.to_owned(),
-                hint: Some("Report this as an Naos compiler bug.".to_owned()),
                 message: self.to_string(),
                 loc: None,
                 severity: DiagnosticSeverity::Error,

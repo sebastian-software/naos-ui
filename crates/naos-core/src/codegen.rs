@@ -272,6 +272,9 @@ struct CodeGenerator<'a> {
     /// their initial values.
     control_state_fields: Vec<(String, &'static str)>,
     template_plan: Option<TemplatePlan>,
+    /// Lazily parsed static `<template>` fragments hoisted from maximal static
+    /// subtrees in the imperative backend (#453).
+    static_templates: Vec<String>,
     next_node_index: usize,
     next_text_index: usize,
     node_fields: Vec<String>,
@@ -351,6 +354,7 @@ impl<'a> CodeGenerator<'a> {
             branch_guards: Vec::new(),
             control_state_fields: Vec::new(),
             template_plan: None,
+            static_templates: Vec::new(),
             next_node_index: 0,
             next_text_index: 0,
             node_fields: Vec::new(),
@@ -409,6 +413,18 @@ impl<'a> CodeGenerator<'a> {
         self.collect_element_refs(root)?;
         if self.template_backend {
             self.emit_template_root(root)?;
+        } else if self
+            .static_template_element_count(root, &[])
+            .is_some_and(|count| count >= IMPERATIVE_STATIC_TEMPLATE_MIN_ELEMENTS)
+        {
+            let mut html = String::new();
+            self.serialize_imperative_static_element(root, &mut html)?;
+            let template_index = self.static_templates.len();
+            self.static_templates.push(html);
+            self.mount_lines.push(format!(
+                "this.#root.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
+                escape_js_template_literal(&self.static_templates[template_index])
+            ));
         } else {
             let root_variable = self.emit_element(root)?;
             self.mount_lines
@@ -572,24 +588,28 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_template_factory(&self, code: &mut String) -> CompilerResult<()> {
-        let Some(plan) = &self.template_plan else {
-            return Ok(());
-        };
-        writeln!(code, "let __naosTemplate;").map_err(format_error)?;
-        writeln!(code, "function __naosGetTemplate() {{").map_err(format_error)?;
-        writeln!(code, "  if (__naosTemplate) return __naosTemplate;").map_err(format_error)?;
-        // A tagged literal without substitutions: the runtime rejects plain
-        // strings, so only compiler-written HTML reaches the template parser.
-        writeln!(
-            code,
-            "  const template = __naosCreateTemplate`{}`;",
-            escape_js_template_literal(&plan.html)
-        )
-        .map_err(format_error)?;
-        writeln!(code, "  __naosTemplate = template;").map_err(format_error)?;
-        writeln!(code, "  return template;").map_err(format_error)?;
-        writeln!(code, "}}").map_err(format_error)?;
-        writeln!(code).map_err(format_error)?;
+        if let Some(plan) = &self.template_plan {
+            writeln!(code, "let __naosTemplate;").map_err(format_error)?;
+            writeln!(code, "function __naosGetTemplate() {{").map_err(format_error)?;
+            // A tagged literal without substitutions: the runtime rejects plain
+            // strings, so only compiler-written HTML reaches the template parser.
+            writeln!(
+                code,
+                "  return (__naosTemplate ??= __naosCreateTemplate`{}`);",
+                escape_js_template_literal(&plan.html)
+            )
+            .map_err(format_error)?;
+            writeln!(code, "}}").map_err(format_error)?;
+            writeln!(code).map_err(format_error)?;
+        }
+        if !self.static_templates.is_empty() {
+            let names = (0..self.static_templates.len())
+                .map(|index| format!("__naosStatic{index}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            writeln!(code, "let {names};").map_err(format_error)?;
+            writeln!(code).map_err(format_error)?;
+        }
         Ok(())
     }
 
@@ -648,15 +668,35 @@ impl<'a> CodeGenerator<'a> {
         path: Vec<usize>,
         plan: &mut TemplatePlan,
     ) -> CompilerResult<()> {
+        if element.tag_name == "For" {
+            let renderer = parse_for_renderer(element)?;
+            return self.serialize_template_list(renderer, path, plan);
+        }
+        if element.tag_name == "Index" {
+            let renderer = parse_index_renderer(element)?;
+            return self.serialize_template_list(renderer, path, plan);
+        }
+
         let index = self.next_node_index;
         self.next_node_index += 1;
         let field = format!("node{index}");
         let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        let lower_tag = tag_name.to_ascii_lowercase();
+        let static_role = static_string_attribute(element, "role");
+        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
+        let contains_virtual = element_contains_virtual_list(element);
+        let sole_list = sole_list_child(element);
+        let needs_virtual_rowcount_hole =
+            is_table_or_grid_container(&lower_tag, static_role.as_deref())
+                && !has_aria_rowcount
+                && contains_virtual;
         let needs_hole = element
             .attributes
             .iter()
-            .any(template_attribute_requires_hole);
+            .any(template_attribute_requires_hole)
+            || sole_list.is_some()
+            || needs_virtual_rowcount_hole;
 
         if needs_hole {
             self.node_fields.push(field.clone());
@@ -671,29 +711,72 @@ impl<'a> CodeGenerator<'a> {
         for attribute in &element.attributes {
             self.serialize_template_attribute(&mut plan.html, attribute, is_component_element)?;
         }
+        if lower_tag == "tr"
+            && let Some(next_row_index) = self.virtual_thead_row_index.as_mut()
+        {
+            if !element_has_named_attribute(element, "aria-rowindex") {
+                write!(plan.html, " aria-rowindex=\"{next_row_index}\"").map_err(format_error)?;
+            }
+            *next_row_index += 1;
+        }
         write!(plan.html, ">").map_err(format_error)?;
+
+        let previous_thead_row_index = self.virtual_thead_row_index;
+        if lower_tag == "thead"
+            && self
+                .element_ancestors
+                .last()
+                .is_some_and(|parent| parent.contains_virtual_list)
+        {
+            self.virtual_thead_row_index = Some(1);
+        }
+        let header_rows = if is_table_or_grid_container(&lower_tag, static_role.as_deref()) {
+            count_static_table_header_rows(element)
+        } else {
+            None
+        };
+        self.element_ancestors.push(ElementAncestor {
+            tag_name: lower_tag,
+            field: field.clone(),
+            static_role,
+            has_aria_rowcount,
+            header_rows,
+            contains_virtual_list: contains_virtual,
+        });
+
+        let children_steps_start = self.update_steps.len();
         if !is_void_html_element(&tag_name) {
-            let mut child_index = 0usize;
-            let mut follows_static_text = false;
-            for child in &element.children {
-                let is_text = matches!(child, TemplateChild::Text(_));
-                // The HTML parser merges adjacent static text (for example
-                // around a `{/* comment */}`) into one node.
-                let merges = is_text && follows_static_text;
-                let child_path = {
-                    let mut child_path = path.clone();
-                    child_path.push(if merges { child_index - 1 } else { child_index });
-                    child_path
+            if let Some(list) = sole_list {
+                let container = ListContainer {
+                    variable: format!("this.#{field}"),
+                    field: field.clone(),
                 };
-                if self.serialize_template_child(child, child_path, plan, element.span)? {
-                    if !merges {
-                        child_index += 1;
+                self.emit_list_into_container(list, &container)?;
+            } else {
+                let mut child_index = 0usize;
+                let mut follows_static_text = false;
+                for child in &element.children {
+                    let is_text = matches!(child, TemplateChild::Text(_));
+                    // The HTML parser merges adjacent static text (for example
+                    // around a `{/* comment */}`) into one node.
+                    let merges = is_text && follows_static_text;
+                    let child_path = {
+                        let mut child_path = path.clone();
+                        child_path.push(if merges { child_index - 1 } else { child_index });
+                        child_path
+                    };
+                    if self.serialize_template_child(child, child_path, plan, element.span)? {
+                        if !merges {
+                            child_index += 1;
+                        }
+                        follows_static_text = is_text;
                     }
-                    follows_static_text = is_text;
                 }
             }
             write!(plan.html, "</{tag_name}>").map_err(format_error)?;
         }
+        self.element_ancestors.pop();
+        self.virtual_thead_row_index = previous_thead_row_index;
 
         if needs_hole {
             let field_reference = format!("this.#{field}");
@@ -702,7 +785,10 @@ impl<'a> CodeGenerator<'a> {
             self.element_form_method_implicit = form_method_is_implicit(element);
             // The template backend only takes HTML elements.
             self.foreign_attribute_owner = false;
-            for attribute in &element.attributes {
+            let is_select = !is_component_element && tag_name.eq_ignore_ascii_case("select");
+            let mut select_value_steps = Vec::new();
+            for (attribute_index, attribute) in element.attributes.iter().enumerate() {
+                let steps_before = self.update_steps.len();
                 if template_attribute_requires_hole(attribute)
                     || (follows_spread && !template_attribute_is_key(attribute))
                 {
@@ -717,11 +803,39 @@ impl<'a> CodeGenerator<'a> {
                         element.span,
                     )?;
                 }
+                if is_select
+                    && matches!(attribute, TemplateAttribute::Named { name, .. } if name == "value")
+                    && !element.attributes[attribute_index + 1..]
+                        .iter()
+                        .any(|later| matches!(later, TemplateAttribute::Spread { .. }))
+                {
+                    select_value_steps.extend(self.update_steps.drain(steps_before..));
+                }
                 if matches!(attribute, TemplateAttribute::Spread { .. }) {
                     follows_spread = true;
                 }
             }
+            self.push_select_value_steps(select_value_steps, children_steps_start);
         }
+        Ok(())
+    }
+
+    fn serialize_template_list(
+        &mut self,
+        renderer: &ListRenderer,
+        path: Vec<usize>,
+        plan: &mut TemplatePlan,
+    ) -> CompilerResult<()> {
+        let index = self.next_node_index;
+        let field = format!("node{index}");
+        plan.html
+            .push_str("<span style=\"display: contents\" data-naos-control=\"for\"></span>");
+        plan.holes.push(TemplateHole {
+            field,
+            path,
+            is_text: false,
+        });
+        self.emit_list_control(renderer, ListMountTarget::TemplateSpanHole)?;
         Ok(())
     }
 
@@ -769,12 +883,10 @@ impl<'a> CodeGenerator<'a> {
                 self.serialize_template_element(element, path, plan)?;
                 Ok(true)
             }
-            TemplateChild::List(_) => Err(unsupported_with_code_at(
-                DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
-                "Dynamic lists are not yet eligible for the template DOM backend.",
-                "Use domBackend: `auto` or `imperative` for components with lists.",
-                parent_span,
-            )),
+            TemplateChild::List(renderer) => {
+                self.serialize_template_list(renderer, path, plan)?;
+                Ok(true)
+            }
             TemplateChild::Expression(expression) => {
                 let trimmed = expression.trim();
                 if trimmed.is_empty() {
@@ -1136,8 +1248,17 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_hydration_text() {
             kernel_helpers.push("hydrationText as __naosHydrationText");
         }
-        if self.template_plan.is_some() {
+        if self.uses_hydration_child_text() {
+            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
+        }
+        if self.template_plan.is_some() || !self.static_templates.is_empty() {
             kernel_helpers.push("createTemplate as __naosCreateTemplate");
+        }
+        if self
+            .template_plan
+            .as_ref()
+            .is_some_and(|plan| !plan.holes.is_empty())
+        {
             kernel_helpers.push("resolveTemplateHoles as __naosResolveTemplateHoles");
         }
         if !self.module.form_controls.is_empty() {
@@ -2065,7 +2186,7 @@ impl<'a> CodeGenerator<'a> {
             {
                 writeln!(
                     code,
-                    "      this.#{field} = __naosHydrationText(markers, this.#{parent});"
+                    "      this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
                 )
                 .map_err(format_error)?;
                 continue;
@@ -2102,7 +2223,22 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn uses_hydration_text(&self) -> bool {
-        !self.hydration_probe && self.text_fields.iter().any(|field| !self.is_elided(field))
+        !self.hydration_probe
+            && self.text_fields.iter().any(|field| {
+                !self.is_elided(field)
+                    && !self
+                        .parent_text_fields
+                        .iter()
+                        .any(|(text_field, _)| text_field == field)
+            })
+    }
+
+    fn uses_hydration_child_text(&self) -> bool {
+        !self.hydration_probe
+            && self
+                .parent_text_fields
+                .iter()
+                .any(|(text_field, _)| !self.is_elided(text_field))
     }
 
     fn emit_form_enhancements(&self, code: &mut String) -> CompilerResult<()> {
@@ -2528,10 +2664,10 @@ impl<'a> CodeGenerator<'a> {
             ));
         }
         if element.tag_name == "For" {
-            return self.emit_for_control(element, None);
+            return self.emit_for_control(element, ListMountTarget::CreateSpan);
         }
         if element.tag_name == "Index" {
-            return self.emit_index_control(element, None);
+            return self.emit_index_control(element, ListMountTarget::CreateSpan);
         }
 
         let index = self.next_node_index;
@@ -2644,9 +2780,11 @@ impl<'a> CodeGenerator<'a> {
         {
             self.emit_text_only_children(&variable, &field, &element.children, element.span)?;
         } else {
-            for child in &element.children {
-                self.emit_child(&parent, child, element.span)?;
-            }
+            let can_hoist_static = !self.svg_children
+                && self.math_children == MathChildren::Outside
+                && self.virtual_thead_row_index.is_none()
+                && !(namespace == ElementNamespace::Html && tag_name == "template");
+            self.emit_children(&parent, &element.children, can_hoist_static, element.span)?;
         }
         self.push_select_value_steps(select_value_steps, children_steps_start);
 
@@ -2681,6 +2819,96 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
+    /// Emits `children` into `parent_variable`. When `can_hoist_static` is
+    /// true, maximal contiguous runs of parser-safe static HTML children with
+    /// at least two elements are serialized into one lazily parsed shared
+    /// `<template>` and cloned in a single `append()` (#453).
+    fn emit_children(
+        &mut self,
+        parent_variable: &str,
+        children: &[TemplateChild],
+        can_hoist_static: bool,
+        parent_span: Option<DiagnosticSpan>,
+    ) -> CompilerResult<()> {
+        if !can_hoist_static {
+            for child in children {
+                self.emit_child(parent_variable, child, parent_span)?;
+            }
+            return Ok(());
+        }
+        let ancestors: Vec<String> = self
+            .element_ancestors
+            .iter()
+            .map(|ancestor| ancestor.tag_name.clone())
+            .collect();
+        let parent_tag = ancestors.last().map(String::as_str);
+        // Inside table/select containers, static fragments are only safe when
+        // every child is a valid element child (no text nodes or bare tags).
+        let table_or_select_parent = matches!(
+            parent_tag,
+            Some(
+                "table"
+                    | "colgroup"
+                    | "thead"
+                    | "tbody"
+                    | "tfoot"
+                    | "tr"
+                    | "select"
+                    | "optgroup"
+                    | "option"
+            )
+        );
+        let mut index = 0usize;
+        while index < children.len() {
+            let run_start = index;
+            let mut run_elements = 0usize;
+            while index < children.len() {
+                match &children[index] {
+                    TemplateChild::Element(child_element) => {
+                        if let Some(count) =
+                            self.static_template_element_count(child_element, &ancestors)
+                        {
+                            run_elements += count;
+                            index += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    TemplateChild::Text(text) => {
+                        if table_or_select_parent && jsx_text_literal(text).is_some() {
+                            break;
+                        }
+                        index += 1;
+                    }
+                    TemplateChild::Expression(expression) if expression.trim().is_empty() => {
+                        index += 1;
+                    }
+                    _ => break,
+                }
+            }
+            if run_elements >= IMPERATIVE_STATIC_TEMPLATE_MIN_ELEMENTS {
+                let mut html = String::new();
+                for child in &children[run_start..index] {
+                    self.serialize_imperative_static_child(child, &mut html)?;
+                }
+                let template_index = self.static_templates.len();
+                self.static_templates.push(html);
+                self.mount_lines.push(format!(
+                    "{parent_variable}.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
+                    escape_js_template_literal(&self.static_templates[template_index])
+                ));
+            } else if run_start == index {
+                self.emit_child(parent_variable, &children[index], parent_span)?;
+                index += 1;
+            } else {
+                for child in &children[run_start..index] {
+                    self.emit_child(parent_variable, child, parent_span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn emit_child(
         &mut self,
         parent_variable: &str,
@@ -2694,7 +2922,8 @@ impl<'a> CodeGenerator<'a> {
                     .push(format!("{parent_variable}.append({child_variable});"));
             }
             TemplateChild::List(renderer) => {
-                let child_variable = self.emit_list_control(renderer, None)?;
+                let child_variable =
+                    self.emit_list_control(renderer, ListMountTarget::CreateSpan)?;
                 self.mount_lines
                     .push(format!("{parent_variable}.append({child_variable});"));
             }
@@ -2706,6 +2935,155 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Returns the number of elements in `element` if it is a completely
+    /// static, HTML5-parser-safe subtree that can be cloned from a shared
+    /// `<template>` in the imperative backend; otherwise `None`.
+    fn static_template_element_count(
+        &self,
+        element: &TemplateElement,
+        ancestors: &[String],
+    ) -> Option<usize> {
+        if self.svg_children
+            || self.math_children != MathChildren::Outside
+            || self.virtual_thead_row_index.is_some()
+        {
+            return None;
+        }
+        if matches!(
+            element.tag_name.as_str(),
+            "Show" | "Switch" | "Match" | "For" | "Index"
+        ) {
+            return None;
+        }
+        // A `<thead>` inside a virtual table needs `aria-rowindex` stamped on
+        // its `<tr>` rows by `emit_element()`.
+        if element.tag_name.eq_ignore_ascii_case("thead")
+            && self
+                .element_ancestors
+                .last()
+                .is_some_and(|parent| parent.contains_virtual_list)
+        {
+            return None;
+        }
+        self.count_static_template_subtree(element, ancestors)
+    }
+
+    fn count_static_template_subtree(
+        &self,
+        element: &TemplateElement,
+        ancestors: &[String],
+    ) -> Option<usize> {
+        let tag_name = self.element_tag_name(element).ok()?;
+        let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        if !is_component_element && !is_template_safe_html_tag(&tag_name) {
+            return None;
+        }
+        if validate_template_html_nesting(element, &tag_name, ancestors).is_err() {
+            return None;
+        }
+        for attribute in &element.attributes {
+            match attribute {
+                TemplateAttribute::Spread { .. } => return None,
+                TemplateAttribute::Named { name, value } => {
+                    if name == "ref" || name == "key" || event_name_from_attribute(name).is_some() {
+                        return None;
+                    }
+                    match value {
+                        AttributeValue::Boolean | AttributeValue::Static(_) => {}
+                        AttributeValue::Expression(_)
+                        | AttributeValue::Element(_)
+                        | AttributeValue::EventHandler(_) => return None,
+                    }
+                }
+            }
+        }
+        let mut child_ancestors = ancestors.to_owned();
+        child_ancestors.push(tag_name.to_ascii_lowercase());
+        let parent_tag = child_ancestors.last().map(String::as_str);
+        let mut total = 1usize;
+        for child in &element.children {
+            match child {
+                TemplateChild::Element(child_element) => {
+                    if matches!(
+                        child_element.tag_name.as_str(),
+                        "Show" | "Switch" | "Match" | "For" | "Index"
+                    ) {
+                        return None;
+                    }
+                    total += self.count_static_template_subtree(child_element, &child_ancestors)?;
+                }
+                TemplateChild::List(_) => return None,
+                TemplateChild::Expression(expression) => {
+                    if !expression.trim().is_empty() {
+                        return None;
+                    }
+                }
+                TemplateChild::Text(text) => {
+                    if jsx_text_literal(text).is_some()
+                        && matches!(
+                            parent_tag,
+                            Some(
+                                "table"
+                                    | "colgroup"
+                                    | "thead"
+                                    | "tbody"
+                                    | "tfoot"
+                                    | "tr"
+                                    | "select"
+                                    | "optgroup"
+                            )
+                        )
+                    {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(total)
+    }
+
+    fn serialize_imperative_static_element(
+        &mut self,
+        element: &TemplateElement,
+        html: &mut String,
+    ) -> CompilerResult<()> {
+        self.next_node_index += 1;
+        let tag_name = self.element_tag_name(element)?;
+        let is_component_element = is_pascal_case_identifier(&element.tag_name);
+        write!(html, "<{tag_name}").map_err(format_error)?;
+        for attribute in &element.attributes {
+            self.serialize_template_attribute(html, attribute, is_component_element)?;
+        }
+        html.push('>');
+        if !is_void_html_element(&tag_name) {
+            for child in &element.children {
+                self.serialize_imperative_static_child(child, html)?;
+            }
+            write!(html, "</{tag_name}>").map_err(format_error)?;
+        }
+        Ok(())
+    }
+
+    fn serialize_imperative_static_child(
+        &mut self,
+        child: &TemplateChild,
+        html: &mut String,
+    ) -> CompilerResult<()> {
+        match child {
+            TemplateChild::Element(element) => {
+                self.serialize_imperative_static_element(element, html)
+            }
+            TemplateChild::Text(text) => {
+                if let Some(value) = jsx_text_literal(text) {
+                    self.next_text_index += 1;
+                    html.push_str(&escape_html_text(&value));
+                }
+                Ok(())
+            }
+            TemplateChild::Expression(_) | TemplateChild::List(_) => Ok(()),
+        }
     }
 
     fn emit_show_control(&mut self, element: &TemplateElement) -> CompilerResult<String> {
@@ -2765,10 +3143,15 @@ impl<'a> CodeGenerator<'a> {
 
         self.branch_guards
             .push((active.clone(), when_dependencies.clone()));
-        let content = element
-            .children
-            .iter()
-            .try_for_each(|child| self.emit_child(&content_variable, child, element.span));
+        let can_hoist_static = !self.svg_children
+            && self.math_children == MathChildren::Outside
+            && self.virtual_thead_row_index.is_none();
+        let content = self.emit_children(
+            &content_variable,
+            &element.children,
+            can_hoist_static,
+            element.span,
+        );
         self.branch_guards.pop();
         content?;
         if let Some(fallback) = optional_attribute(element, "fallback") {
@@ -2800,9 +3183,28 @@ impl<'a> CodeGenerator<'a> {
                 self.emit_expression(fallback_variable, trimmed, span)?;
             }
             AttributeValue::Element(fallback) => {
-                let fallback_child = self.emit_element(fallback)?;
-                self.mount_lines
-                    .push(format!("{fallback_variable}.append({fallback_child});"));
+                let ancestors: Vec<String> = self
+                    .element_ancestors
+                    .iter()
+                    .map(|ancestor| ancestor.tag_name.clone())
+                    .collect();
+                if self
+                    .static_template_element_count(fallback, &ancestors)
+                    .is_some_and(|count| count >= IMPERATIVE_STATIC_TEMPLATE_MIN_ELEMENTS)
+                {
+                    let mut html = String::new();
+                    self.serialize_imperative_static_element(fallback, &mut html)?;
+                    let template_index = self.static_templates.len();
+                    self.static_templates.push(html);
+                    self.mount_lines.push(format!(
+                        "{fallback_variable}.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
+                        escape_js_template_literal(&self.static_templates[template_index])
+                    ));
+                } else {
+                    let fallback_child = self.emit_element(fallback)?;
+                    self.mount_lines
+                        .push(format!("{fallback_variable}.append({fallback_child});"));
+                }
             }
             AttributeValue::Static(value) => {
                 self.emit_text(fallback_variable, value);
@@ -2894,10 +3296,15 @@ impl<'a> CodeGenerator<'a> {
                 format!("{selected} === {match_index}"),
                 dependencies.clone(),
             ));
-            let branch = switch_match
-                .children
-                .iter()
-                .try_for_each(|child| self.emit_child(&branch_variable, child, element.span));
+            let can_hoist_static = !self.svg_children
+                && self.math_children == MathChildren::Outside
+                && self.virtual_thead_row_index.is_none();
+            let branch = self.emit_children(
+                &branch_variable,
+                &switch_match.children,
+                can_hoist_static,
+                element.span,
+            );
             self.branch_guards.pop();
             branch?;
         }
@@ -2908,19 +3315,19 @@ impl<'a> CodeGenerator<'a> {
     fn emit_for_control(
         &mut self,
         element: &TemplateElement,
-        container: Option<&ListContainer>,
+        target: ListMountTarget<'_>,
     ) -> CompilerResult<String> {
         let renderer = parse_for_renderer(element)?;
-        self.emit_list_control(renderer, container)
+        self.emit_list_control(renderer, target)
     }
 
     fn emit_index_control(
         &mut self,
         element: &TemplateElement,
-        container: Option<&ListContainer>,
+        target: ListMountTarget<'_>,
     ) -> CompilerResult<String> {
         let renderer = parse_index_renderer(element)?;
-        self.emit_list_control(renderer, container)
+        self.emit_list_control(renderer, target)
     }
 
     /// Renders a list that is its parent's only child straight into the parent.
@@ -2931,13 +3338,13 @@ impl<'a> CodeGenerator<'a> {
     ) -> CompilerResult<()> {
         match child {
             TemplateChild::List(renderer) => {
-                self.emit_list_control(renderer, Some(container))?;
+                self.emit_list_control(renderer, ListMountTarget::ExistingParent(container))?;
             }
             TemplateChild::Element(element) if element.tag_name == "For" => {
-                self.emit_for_control(element, Some(container))?;
+                self.emit_for_control(element, ListMountTarget::ExistingParent(container))?;
             }
             TemplateChild::Element(element) => {
-                self.emit_index_control(element, Some(container))?;
+                self.emit_index_control(element, ListMountTarget::ExistingParent(container))?;
             }
             TemplateChild::Expression(_) | TemplateChild::Text(_) => {}
         }
@@ -2947,7 +3354,7 @@ impl<'a> CodeGenerator<'a> {
     fn emit_list_control(
         &mut self,
         renderer: &ListRenderer,
-        container: Option<&ListContainer>,
+        target: ListMountTarget<'_>,
     ) -> CompilerResult<String> {
         let index = self.next_node_index;
         self.next_node_index += 1;
@@ -2987,19 +3394,26 @@ impl<'a> CodeGenerator<'a> {
         self.node_fields.push(field.clone());
         self.list_record_fields.push(records_field.clone());
         self.list_order_fields.push(order_field.clone());
-        if let Some(container) = container {
-            // The list owns every child of its parent element, so the rows go
-            // straight into it (`tbody > tr`, not `tbody > span > tr`).
-            self.mount_lines
-                .push(format!("this.#{field} = {};", container.variable));
-            self.node_aliases
-                .push((field.clone(), container.field.clone()));
-        } else {
-            let container = self.control_container();
-            self.mount_lines
-                .extend(container.create_lines(&variable, Some("for")));
-            self.mount_lines
-                .push(format!("this.#{field} = {variable};"));
+        match target {
+            ListMountTarget::ExistingParent(container) => {
+                // The list owns every child of its parent element, so the rows go
+                // straight into it (`tbody > tr`, not `tbody > span > tr`).
+                self.mount_lines
+                    .push(format!("this.#{field} = {};", container.variable));
+                self.node_aliases
+                    .push((field.clone(), container.field.clone()));
+            }
+            ListMountTarget::CreateSpan => {
+                let container = self.control_container();
+                self.mount_lines
+                    .extend(container.create_lines(&variable, Some("for")));
+                self.mount_lines
+                    .push(format!("this.#{field} = {variable};"));
+            }
+            ListMountTarget::TemplateSpanHole => {
+                // The template already contains the `display: contents` anchor
+                // span and assigns `this.#{field} = holes[k]`.
+            }
         }
 
         // One detached prototype per row shape: a new row is one deep clone
@@ -3153,7 +3567,7 @@ impl<'a> CodeGenerator<'a> {
         if let Some(virtual_config) = renderer.r#virtual.as_deref() {
             let aria_mode = self.resolve_virtual_aria_mode(
                 virtual_config,
-                container.is_some(),
+                matches!(target, ListMountTarget::ExistingParent(_)),
                 &renderer.template,
                 renderer.span,
             )?;
@@ -6194,7 +6608,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let content_hidden = is_visible != Some(true);
         let fallback_hidden = is_visible != Some(false);
         let container = self.control_container();
-        let mut output = container.dsd_container_start("show", &container_field);
+        let mut output = container.dsd_container_start(
+            "show",
+            &container_field,
+            self.is_hydrated(&container_field),
+        );
         output.push_str(&container.dsd_branch_start(&content_field, content_hidden));
         for child in &element.children {
             output.push_str(&self.render_child(child, element.span)?);
@@ -6245,7 +6663,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let matches = parse_switch_matches(element)?;
         let container_field = self.next_node_field();
         let container = self.control_container();
-        let mut output = container.dsd_container_start("switch", &container_field);
+        let mut output = container.dsd_container_start(
+            "switch",
+            &container_field,
+            self.is_hydrated(&container_field),
+        );
 
         // The first truthy `when` wins, like the client's `Boolean(when)`. A
         // condition the prerender cannot evaluate leaves it and every later
@@ -6296,7 +6718,7 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
         let container = self.control_container();
         Ok(format!(
             "{}{}",
-            container.dsd_container_start("for", &field),
+            container.dsd_container_start("for", &field, self.is_hydrated(&field)),
             container.dsd_end()
         ))
     }
@@ -6312,20 +6734,11 @@ impl<'a> DeclarativeShadowDomRenderer<'a> {
             // builds the same text node the client mounts.
             return escape_html_text(value);
         }
-        if self.svg_children {
-            // `<span>` closes an open <svg> in foreign content; an
-            // attribute-free <tspan> renders its text in place.
-            return format!(
-                "<tspan data-naos-text=\"{}\">{}</tspan>",
-                escape_html_attribute(&field),
-                escape_html_text(value)
-            );
-        }
-        format!(
-            "<span style=\"display: contents\" data-naos-text=\"{}\">{}</span>",
-            escape_html_attribute(&field),
-            escape_html_text(value)
-        )
+        // Comment boundaries keep dynamic text wrapper-free in HTML, SVG and
+        // MathML, separate adjacent dynamic text nodes and preserve empty text
+        // slots; hydration adopts or creates the text node and strips both
+        // comments (#452).
+        format!("<!--naos:{field}-->{}<!--/-->", escape_html_text(value))
     }
 
     fn next_node_field(&mut self) -> String {
@@ -6784,17 +7197,19 @@ impl ControlContainer {
     }
 
     /// Prerendered start tag of a control-flow or list container.
-    fn dsd_container_start(self, control: &str, field: &str) -> String {
-        let field = escape_html_attribute(field);
+    fn dsd_container_start(self, control: &str, field: &str, hydrated: bool) -> String {
+        let marker = if hydrated {
+            format!(" data-naos-node=\"{}\"", escape_html_attribute(field))
+        } else {
+            String::new()
+        };
         if self.is_svg() {
             format!(
-                "<{} data-naos-control=\"{control}\" data-naos-node=\"{field}\">",
+                "<{} data-naos-control=\"{control}\"{marker}>",
                 self.tag_name()
             )
         } else {
-            format!(
-                "<span style=\"display: contents\" data-naos-control=\"{control}\" data-naos-node=\"{field}\">"
-            )
+            format!("<span style=\"display: contents\" data-naos-control=\"{control}\"{marker}>")
         }
     }
 
@@ -6952,6 +7367,17 @@ fn optional_attribute<'a>(
 struct ListContainer {
     variable: String,
     field: String,
+}
+
+/// How `emit_list_control` attaches the list's container element during `#mount`.
+enum ListMountTarget<'a> {
+    /// Imperative backend: create a `display: contents` span (or SVG `<g>`/`<tspan>`).
+    CreateSpan,
+    /// Sole child of an element: render rows directly into the parent element.
+    ExistingParent(&'a ListContainer),
+    /// Template backend non-sole list: the template already holds the anchor
+    /// span and `resolveTemplateHoles` assigns `this.#nodeN`.
+    TemplateSpanHole,
 }
 
 struct VirtualListSpec {
@@ -8036,21 +8462,44 @@ fn dynamic_child_attribute_update(
     )
 }
 
+/// Minimum number of elements in a maximal static subtree before the
+/// imperative backend hoists it into a lazily parsed shared `<template>`.
+/// A 2-element subtree saves fewer bytes than importing `createTemplate` costs,
+/// while 3+ elements shrink both generated JS and bundled output (#453).
+const IMPERATIVE_STATIC_TEMPLATE_MIN_ELEMENTS: usize = 3;
+
 fn template_backend_eligibility(module: &ComponentModule) -> CompilerResult<()> {
-    if !module.form_controls.is_empty() {
-        return template_backend_ineligible(
-            "Form-associated components are not yet eligible for the template DOM backend.",
-            module.template.span,
-        );
-    }
-    template_element_eligibility(&module.template, &[])
+    template_element_eligibility(module, &module.template, &[])
 }
 
 fn template_element_eligibility(
+    module: &ComponentModule,
     element: &TemplateElement,
     ancestors: &[String],
 ) -> CompilerResult<()> {
-    if !is_template_safe_html_tag(&element.tag_name) {
+    if element.tag_name == "For" || element.tag_name == "Index" {
+        return validate_template_list_span_parent(ancestors, element.span);
+    }
+    let is_component_element = is_pascal_case_identifier(&element.tag_name);
+    let tag_name = if is_component_element {
+        let Some(component_import) = module
+            .component_imports
+            .iter()
+            .find(|component_import| component_import.local_name == element.tag_name)
+        else {
+            return template_backend_ineligible(
+                format!(
+                    "<{}> is not parser-safe for the template DOM backend yet.",
+                    element.tag_name
+                ),
+                element.span,
+            );
+        };
+        custom_element_tag_for_component(&component_import.imported_name, &module.package)?
+    } else {
+        element.tag_name.clone()
+    };
+    if !is_component_element && !is_template_safe_html_tag(&tag_name) {
         return template_backend_ineligible(
             format!(
                 "<{}> is not parser-safe for the template DOM backend yet.",
@@ -8059,28 +8508,7 @@ fn template_element_eligibility(
             element.span,
         );
     }
-    if element.tag_name == "button" && ancestors.iter().any(|tag_name| tag_name == "button") {
-        return template_backend_ineligible(
-            "Nested <button> elements are normalized by HTML template parsing.",
-            element.span,
-        );
-    }
-    if element.tag_name == "li" && has_open_template_list_item(ancestors) {
-        return template_backend_ineligible(
-            "Nested <li> elements without an intervening <ul> or <ol> are normalized by HTML template parsing.",
-            element.span,
-        );
-    }
-    if matches!(element.tag_name.as_str(), "dd" | "dt")
-        && ancestors
-            .iter()
-            .any(|tag_name| matches!(tag_name.as_str(), "dd" | "dt"))
-    {
-        return template_backend_ineligible(
-            "Nested <dd> and <dt> elements are normalized by HTML template parsing.",
-            element.span,
-        );
-    }
+    validate_template_html_nesting(element, &tag_name, ancestors)?;
     for attribute in &element.attributes {
         match attribute {
             TemplateAttribute::Spread { .. } => {}
@@ -8103,27 +8531,322 @@ fn template_element_eligibility(
             }
         }
     }
+    let lower_tag = tag_name.to_ascii_lowercase();
+    if sole_list_child(element).is_some() {
+        if matches!(lower_tag.as_str(), "table" | "colgroup" | "option") {
+            return template_backend_ineligible(
+                format!(
+                    "<{}> cannot hold a direct dynamic list in the template DOM backend.",
+                    element.tag_name
+                ),
+                element.span,
+            );
+        }
+        return Ok(());
+    }
     let mut child_ancestors = ancestors.to_owned();
-    child_ancestors.push(element.tag_name.clone());
+    child_ancestors.push(lower_tag.clone());
+    let disallow_text_children = matches!(
+        lower_tag.as_str(),
+        "table" | "colgroup" | "thead" | "tbody" | "tfoot" | "tr" | "select" | "optgroup"
+    );
     for child in &element.children {
         match child {
-            TemplateChild::Element(child) => template_element_eligibility(child, &child_ancestors)?,
+            TemplateChild::Element(child) => {
+                template_element_eligibility(module, child, &child_ancestors)?;
+            }
             TemplateChild::List(_) => {
-                return template_backend_ineligible(
-                    "Dynamic lists are not yet eligible for the template DOM backend.",
-                    element.span,
-                );
+                validate_template_list_span_parent(&child_ancestors, element.span)?;
             }
             TemplateChild::Expression(expression) => {
                 if expression.trim().is_empty() {
                     continue;
                 }
+                if disallow_text_children {
+                    return template_backend_ineligible(
+                        format!(
+                            "Dynamic text inside <{}> is normalized by HTML template parsing.",
+                            element.tag_name
+                        ),
+                        element.span,
+                    );
+                }
                 validate_child_expression(expression.trim(), element.span)?;
             }
-            TemplateChild::Text(_) => {}
+            TemplateChild::Text(text) => {
+                if disallow_text_children && jsx_text_literal(text).is_some() {
+                    return template_backend_ineligible(
+                        format!(
+                            "Text inside <{}> is normalized by HTML template parsing.",
+                            element.tag_name
+                        ),
+                        element.span,
+                    );
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn validate_template_list_span_parent(
+    ancestors: &[String],
+    span: Option<DiagnosticSpan>,
+) -> CompilerResult<()> {
+    if let Some(parent) = ancestors.last().map(String::as_str)
+        && matches!(
+            parent,
+            "table"
+                | "colgroup"
+                | "thead"
+                | "tbody"
+                | "tfoot"
+                | "tr"
+                | "select"
+                | "optgroup"
+                | "option"
+        )
+    {
+        return template_backend_ineligible(
+            format!(
+                "A non-sole dynamic list inside <{parent}> requires a <span> anchor that HTML template parsing would normalize."
+            ),
+            span,
+        );
+    }
+    Ok(())
+}
+
+/// Validates HTML5 tree-construction nesting rules so `template.innerHTML`
+/// produces the exact same DOM structure as imperative `createElement` calls.
+fn validate_template_html_nesting(
+    element: &TemplateElement,
+    tag_name: &str,
+    ancestors: &[String],
+) -> CompilerResult<()> {
+    let lower = tag_name.to_ascii_lowercase();
+    let parent = ancestors.last().map(String::as_str);
+
+    if is_void_html_element(&lower) && has_significant_children(element) {
+        return template_backend_ineligible(
+            format!("<{tag_name}> is a void element and cannot have children."),
+            element.span,
+        );
+    }
+    if lower == "button" && ancestors.iter().any(|tag| tag == "button") {
+        return template_backend_ineligible(
+            "Nested <button> elements are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if lower == "a" && ancestors.iter().any(|tag| tag == "a") {
+        return template_backend_ineligible(
+            "Nested <a> elements are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if lower == "form" && ancestors.iter().any(|tag| tag == "form") {
+        return template_backend_ineligible(
+            "Nested <form> elements are ignored by HTML template parsing.",
+            element.span,
+        );
+    }
+    if lower == "select" && ancestors.iter().any(|tag| tag == "select") {
+        return template_backend_ineligible(
+            "Nested <select> elements are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if lower == "li" && has_open_template_list_item(ancestors) {
+        return template_backend_ineligible(
+            "Nested <li> elements without an intervening <ul> or <ol> are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if matches!(lower.as_str(), "dd" | "dt")
+        && ancestors
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "dd" | "dt"))
+    {
+        return template_backend_ineligible(
+            "Nested <dd> and <dt> elements are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if matches!(lower.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+        && ancestors
+            .iter()
+            .any(|tag| matches!(tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6"))
+    {
+        return template_backend_ineligible(
+            "Nested heading elements are normalized by HTML template parsing.",
+            element.span,
+        );
+    }
+    if closes_open_p(&lower) && ancestors.iter().any(|tag| tag == "p") {
+        return template_backend_ineligible(
+            format!("<{tag_name}> inside <p> implicitly closes <p> during HTML template parsing."),
+            element.span,
+        );
+    }
+
+    // Strict table parent-child constraints prevent implicit `<tbody>`
+    // insertion and foster parenting.
+    match lower.as_str() {
+        "caption" | "colgroup" | "thead" | "tbody" | "tfoot" if parent != Some("table") => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> must be a direct child of <table> in the template DOM backend."
+                ),
+                element.span,
+            );
+        }
+        "col" if parent != Some("colgroup") => {
+            return template_backend_ineligible(
+                "<col> must be a direct child of <colgroup> in the template DOM backend.",
+                element.span,
+            );
+        }
+        "tr" if !matches!(parent, Some("thead" | "tbody" | "tfoot")) => {
+            return template_backend_ineligible(
+                "<tr> must be a direct child of <thead>, <tbody>, or <tfoot> in the template DOM backend.",
+                element.span,
+            );
+        }
+        "td" | "th" if parent != Some("tr") => {
+            return template_backend_ineligible(
+                format!("<{tag_name}> must be a direct child of <tr> in the template DOM backend."),
+                element.span,
+            );
+        }
+        "optgroup" if parent != Some("select") => {
+            return template_backend_ineligible(
+                "<optgroup> must be a direct child of <select> in the template DOM backend.",
+                element.span,
+            );
+        }
+        "option" if !matches!(parent, Some("select" | "optgroup")) => {
+            return template_backend_ineligible(
+                "<option> must be a direct child of <select> or <optgroup> in the template DOM backend.",
+                element.span,
+            );
+        }
+        _ => {}
+    }
+
+    // Restrict direct element children of table and select containers.
+    match parent {
+        Some("table")
+            if !matches!(
+                lower.as_str(),
+                "caption" | "colgroup" | "thead" | "tbody" | "tfoot"
+            ) =>
+        {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <table> is normalized by HTML template parsing."
+                ),
+                element.span,
+            );
+        }
+        Some("colgroup") if lower != "col" => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <colgroup> is normalized by HTML template parsing."
+                ),
+                element.span,
+            );
+        }
+        Some("thead" | "tbody" | "tfoot") if lower != "tr" => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <{}> is normalized by HTML template parsing.",
+                    parent.unwrap_or_default()
+                ),
+                element.span,
+            );
+        }
+        Some("tr") if !matches!(lower.as_str(), "td" | "th") => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <tr> is normalized by HTML template parsing."
+                ),
+                element.span,
+            );
+        }
+        Some("select") if !matches!(lower.as_str(), "option" | "optgroup" | "hr") => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <select> is normalized by HTML template parsing."
+                ),
+                element.span,
+            );
+        }
+        Some("optgroup") if lower != "option" => {
+            return template_backend_ineligible(
+                format!(
+                    "<{tag_name}> directly inside <optgroup> is normalized by HTML template parsing."
+                ),
+                element.span,
+            );
+        }
+        Some("option") => {
+            return template_backend_ineligible(
+                format!("<{tag_name}> inside <option> is normalized by HTML template parsing."),
+                element.span,
+            );
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+/// HTML start tags that implicitly close an open `<p>` element in HTML5
+/// tree construction ("in body" insertion mode).
+fn closes_open_p(lower_tag: &str) -> bool {
+    matches!(
+        lower_tag,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "dd"
+            | "details"
+            | "dialog"
+            | "dir"
+            | "div"
+            | "dl"
+            | "dt"
+            | "fieldset"
+            | "figcaption"
+            | "figure"
+            | "footer"
+            | "form"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "header"
+            | "hgroup"
+            | "hr"
+            | "li"
+            | "listing"
+            | "main"
+            | "menu"
+            | "nav"
+            | "ol"
+            | "p"
+            | "plaintext"
+            | "pre"
+            | "search"
+            | "section"
+            | "table"
+            | "ul"
+            | "xmp"
+    )
 }
 
 fn has_open_template_list_item(ancestors: &[String]) -> bool {
@@ -8153,21 +8876,33 @@ fn template_backend_ineligible(
 fn is_template_safe_html_tag(tag_name: &str) -> bool {
     matches!(
         tag_name,
-        "article"
+        "a" | "abbr"
+            | "address"
+            | "article"
             | "aside"
             | "b"
             | "blockquote"
             | "br"
             | "button"
+            | "caption"
+            | "cite"
             | "code"
+            | "col"
+            | "colgroup"
+            | "data"
             | "dd"
+            | "details"
+            | "dfn"
+            | "dialog"
             | "div"
             | "dl"
             | "dt"
             | "em"
+            | "fieldset"
             | "figcaption"
             | "figure"
             | "footer"
+            | "form"
             | "h1"
             | "h2"
             | "h3"
@@ -8175,25 +8910,52 @@ fn is_template_safe_html_tag(tag_name: &str) -> bool {
             | "h5"
             | "h6"
             | "header"
+            | "hgroup"
             | "hr"
+            | "i"
             | "img"
+            | "input"
+            | "kbd"
+            | "label"
+            | "legend"
             | "li"
             | "main"
             | "mark"
+            | "menu"
+            | "meter"
             | "nav"
             | "ol"
+            | "optgroup"
+            | "option"
             | "output"
+            | "p"
+            | "progress"
+            | "q"
             | "s"
+            | "samp"
+            | "search"
             | "section"
+            | "select"
+            | "slot"
             | "small"
             | "span"
             | "strong"
             | "sub"
+            | "summary"
             | "sup"
+            | "table"
+            | "tbody"
+            | "td"
+            | "tfoot"
+            | "th"
+            | "thead"
             | "time"
+            | "tr"
             | "u"
             | "ul"
-    )
+            | "var"
+            | "wbr"
+    ) || is_valid_custom_element_name(tag_name)
 }
 
 fn is_void_html_element(tag_name: &str) -> bool {
