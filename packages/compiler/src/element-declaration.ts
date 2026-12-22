@@ -16,6 +16,10 @@ export type NaosElementDeclarationInput = {
   formModel?: string | null
   tagName: string
   props?: readonly NativePropDefinition[]
+  /** Optional concrete TypeScript types for props (such as rich props), keyed by `propName`. */
+  propTypes?: Readonly<Record<string, string>>
+  /** Optional type declarations emitted before the element class declaration. */
+  preamble?: string
   events?: readonly NativeEventDefinition[]
 }
 
@@ -25,7 +29,14 @@ const PROP_TYPE_BY_KIND: Partial<Record<NaosPropKind, string>> = {
   string: "string",
 }
 
-function propType(prop: NativePropDefinition): string {
+function propType(
+  prop: NativePropDefinition,
+  propTypes?: Readonly<Record<string, string>>,
+): string {
+  const override = propTypes?.[prop.propName]?.trim()
+  if (override) {
+    return override
+  }
   // Rich props keep their authored TypeScript type only in the source module;
   // the standalone declaration cannot reference module-local names, so they
   // surface as `unknown` and consumers narrow at the call site.
@@ -150,6 +161,11 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
   const eventMapName = `${className}EventMap`
   const lines: string[] = []
 
+  const preamble = input.preamble?.trim()
+  if (preamble) {
+    lines.push(preamble, ``)
+  }
+
   lines.push(`declare class ${className} extends HTMLElement {`)
   if (input.formAssociated) {
     lines.push(
@@ -172,7 +188,7 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
     }
   }
   for (const prop of props) {
-    const type = propType(prop)
+    const type = propType(prop, input.propTypes)
     const accepted = Object.hasOwn(HTML_ELEMENT_MEMBER_PRIMITIVES, prop.propName)
       ? HTML_ELEMENT_MEMBER_PRIMITIVES[prop.propName]?.split(" ")
       : undefined

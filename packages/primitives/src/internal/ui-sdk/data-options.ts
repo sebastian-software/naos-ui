@@ -36,9 +36,10 @@ export type NaosPrimitiveVirtualOptions = {
   readonly overscan?: number
 }
 
-export type NaosRenderItem<T extends NaosCollectionItem = NaosCollectionItem> = (
-  item: T,
-) => Node | string
+export type NaosRenderItem<T extends NaosCollectionItem = NaosCollectionItem> = {
+  /** Bivariant so narrower item subtypes (`(item: MyItem) => Node`) assign to element `renderItem` props. */
+  bivarianceHack(item: T): Node | string
+}["bivarianceHack"]
 
 export type DataOptionState = {
   readonly blocked: boolean

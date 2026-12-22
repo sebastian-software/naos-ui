@@ -1261,7 +1261,7 @@ describe("fetchResource", () => {
 
   it("can revalidate after a cache mutation", async () => {
     const cache = new NaosResourceCache()
-    const fetcher = vi.fn(async () => (fetcher.mock.calls.length === 1 ? 1 : 3))
+    const fetcher = vi.fn(async (): Promise<number> => (fetcher.mock.calls.length === 1 ? 1 : 3))
     const resource = fetchResource("count", fetcher, { cache, lazy: false })
     await waitForSnapshot(resource, { data: 1, status: "success" })
 

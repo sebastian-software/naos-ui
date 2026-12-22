@@ -9,7 +9,9 @@ import { examples } from "./examples"
 describe("playground catalogue", () => {
   it("includes every public primitive in an editable example", () => {
     const tags = new Set(componentExamples.flatMap((example) => example.tags))
-    const entries = Object.keys(primitives.exports).filter((entry) => entry !== ".")
+    const entries = Object.keys(primitives.exports).filter(
+      (entry) => entry !== "." && !entry.endsWith(".json"),
+    )
     expect([...tags].sort()).toEqual(entries.map((entry) => "naos-" + entry.slice(2)).sort())
   })
 

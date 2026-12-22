@@ -12,7 +12,6 @@ import {
   type NaosManifest,
   type NaosManifestComponent,
   type NaosManifestComponentInput,
-  type NativeStyleImport,
   type DomBackend,
   type RenderDeclarativeShadowDomRequest,
   type RenderDeclarativeShadowDomResult,
@@ -28,8 +27,9 @@ export type NaosVitePluginOptions = {
   /** Modules to skip. Defaults to `/node_modules/`. */
   exclude?: FilterPattern
   /**
-   * Check at build time which components prerender to Declarative Shadow DOM
-   * and record it in the manifest. Defaults to `true`; `false` skips the check.
+   * Record shadow-DOM components as supporting Declarative Shadow DOM in the
+   * build manifest. Defaults to `true`; `false` records `false` for all
+   * components, and `{ include, exclude }` narrows which components are marked.
    */
   prerender?: boolean | NaosDeclarativeShadowDomPrerenderOptions
   /** Build manifest file name. Defaults to `"naos-manifest.json"`; `false` skips it. */
@@ -78,15 +78,10 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
       )
     : null
   const manifest = new Map<string, NaosManifestComponentInput>()
-  // The prerender result only feeds the build manifest, so dev skips it.
-  let isServe = false
 
   return {
     name: "naos:transform",
     enforce: "pre",
-    configResolved(config) {
-      isServe = config.command === "serve"
-    },
     async transform(code, id) {
       const filename = stripQuery(id)
       if (!filter(filename) || hasAssetQuery(id)) {
@@ -111,6 +106,9 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
           )
         }
 
+        // The compiler's DSD renderer sets `usesDeclarativeShadowDom` from
+        // `result.shadow`, so derive the manifest flag from transform metadata
+        // instead of running a discarded full DSD render per component (#434).
         manifest.set(filename, {
           className: result.className,
           exportName: result.exportName,
@@ -118,39 +116,8 @@ export function naos(options: NaosVitePluginOptions = {}): Plugin {
           package: result.package,
           shadow: result.shadow,
           tagName: result.tagName,
-          usesDeclarativeShadowDom: false,
+          usesDeclarativeShadowDom: Boolean(prerenderFilter?.(filename) && result.shadow),
         })
-
-        if (!isServe && prerenderFilter?.(filename)) {
-          try {
-            const inlineStyles = await resolveInlineStyles(this, result.styleImports, filename)
-            const prerendered = renderNaosDeclarativeShadowDom({
-              filename,
-              inlineStyles,
-              source: code,
-            })
-            manifest.set(filename, {
-              className: prerendered.className,
-              exportName: prerendered.exportName,
-              filename,
-              package: prerendered.package,
-              shadow: prerendered.shadow,
-              tagName: prerendered.tagName,
-              usesDeclarativeShadowDom: prerendered.usesDeclarativeShadowDom,
-            })
-          } catch (error) {
-            // Prerendering only decides the manifest's DSD flag; the compiled
-            // component is still valid, so a failure must not break the build.
-            const message = isNaosCompilerError(error)
-              ? formatNaosDiagnostics(error.diagnostics, filename)
-              : error instanceof Error
-                ? error.message
-                : String(error)
-            this.warn(
-              `Naos DSD prerender skipped for ${filename}; it is listed without Declarative Shadow DOM: ${message}`,
-            )
-          }
-        }
 
         return {
           code: result.code,
@@ -230,36 +197,6 @@ export function renderNaosDeclarativeShadowDom(
   request: RenderDeclarativeShadowDomRequest,
 ): RenderDeclarativeShadowDomResult {
   return renderDeclarativeShadowDom(request)
-}
-
-/** The slice of Vite's transform context that inline style resolution uses. */
-type InlineStyleContext = {
-  resolve(source: string, importer: string): Promise<{ id: string; external?: unknown } | null>
-  addWatchFile(id: string): void
-}
-
-async function resolveInlineStyles(
-  context: InlineStyleContext,
-  styleImports: readonly NativeStyleImport[],
-  filename: string,
-): Promise<Record<string, string> | undefined> {
-  if (styleImports.length === 0) {
-    return undefined
-  }
-
-  const inlineStyles: Record<string, string> = {}
-  for (const styleImport of styleImports) {
-    // Resolve through Vite so aliases and package specifiers work exactly as
-    // they do for the component's own import.
-    const resolved = await context.resolve(styleImport.source, filename)
-    if (!resolved || resolved.external) {
-      throw new Error(`Cannot resolve inline style import "${styleImport.source}".`)
-    }
-    const cssPath = stripQuery(resolved.id)
-    context.addWatchFile(cssPath)
-    inlineStyles[styleImport.localName] = await readFile(cssPath, "utf8")
-  }
-  return inlineStyles
 }
 
 /**

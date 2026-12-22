@@ -86,6 +86,54 @@ export type NaosResourceMutateOptions<Data, MutationData = Data> = {
   rollbackOnError?: boolean | ((error: unknown) => boolean)
 }
 
+/** Options for a direct cache-write mutation whose result is written as `Data`. */
+export type NaosResourceDirectMutateOptions<Data> = {
+  /** Data shown while the mutation runs. */
+  optimisticData?: Data | ((current: Data | undefined) => Data)
+  /** Write the mutation result directly into the cache (default `true`). */
+  populateCache?: true
+  /** Refetch after the mutation. Only fetch resources can refetch. */
+  revalidate?: boolean
+  /** Restore the previous data when the mutation fails. Defaults to `true`. */
+  rollbackOnError?: boolean | ((error: unknown) => boolean)
+}
+
+/**
+ * Options for a mutation whose result isn't cache data (a created item for a
+ * list resource, say). The result can't be written to the cache as-is, so
+ * `populateCache` must skip the write (`false`) or map it into cache data.
+ */
+export type NaosResourceForeignMutateOptions<Data, MutationData = Data> = Omit<
+  NaosResourceMutateOptions<Data, MutationData>,
+  "populateCache"
+> & {
+  /** Skip writing the mutation result (`false`) or map it into cache data. */
+  populateCache: false | ((result: MutationData, current: Data | undefined) => Data)
+}
+
+/** What `mutate()` accepts as `next`: a value, a promise, or an updater of the current data. */
+export type NaosResourceMutation<Data, MutationData = Data> =
+  | MutationData
+  | Promise<MutationData>
+  | ((current: Data | undefined) => MutationData | Promise<MutationData>)
+
+// Excludes `unknown` (and stays deferred for generic `Data` type parameters),
+// so `NaosResource<unknown>` and generic wrappers `<Data, Sub extends Data>`
+// bypass the literal-contextualizing overload and land on the generic overload.
+type ConcreteResourceData<Data> = unknown extends Data ? never : Data
+
+// Restores the mutable/union cache type when `<const MutationData extends Data>`
+// only narrowed literals (`"active"` -> `Filter`, `{ status: "open" }[]` -> `Item[]`,
+// `{ status: "idle" }` -> `View`), while preserving richer subtypes (`User & { token }`,
+// `User` on `User | null`).
+type DirectMutationResult<Data, MutationData> = [MutationData] extends [
+  string | number | boolean | bigint | symbol | readonly unknown[],
+]
+  ? Data
+  : [keyof MutationData] extends [keyof Data]
+    ? Data
+    : MutationData
+
 /** A cached resource handle. Call `dispose()` when no longer needed. */
 export type NaosResource<Data, Error = unknown> = {
   /** Normalized cache key, `undefined` for a disabled resource. */
@@ -96,12 +144,23 @@ export type NaosResource<Data, Error = unknown> = {
   subscribe(callback: () => void): () => void
   /** Fetch again, even when cached data is fresh. Fetch resources only. */
   refetch?(): Promise<Data>
-  /** Change the cached data, optionally optimistically. Resolves to the mutation result. */
+  /**
+   * Change the cached data, optionally optimistically. Resolves to the mutation result.
+   * When the mutation result isn't assignable to `Data`, pass `populateCache: false`
+   * or a `populateCache` mapper function.
+   */
+  mutate?<const MutationData extends ConcreteResourceData<Data> = ConcreteResourceData<Data>>(
+    next: unknown extends Data ? never : NaosResourceMutation<Data, MutationData>,
+    options?: NaosResourceDirectMutateOptions<Data>,
+  ): Promise<DirectMutationResult<Data, MutationData> | undefined>
+  /** Change the cached data from a foreign or mapped mutation result. */
   mutate?<MutationData = Data>(
-    next:
-      | MutationData
-      | Promise<MutationData>
-      | ((current: Data | undefined) => MutationData | Promise<MutationData>),
+    next: NaosResourceMutation<Data, MutationData>,
+    options: NaosResourceForeignMutateOptions<Data, MutationData>,
+  ): Promise<MutationData | undefined>
+  /** Change the cached data with a result assignable to `Data`. */
+  mutate?<MutationData extends Data>(
+    next: NaosResourceMutation<Data, MutationData>,
     options?: NaosResourceMutateOptions<Data, MutationData>,
   ): Promise<MutationData | undefined>
   /** Release this handle's hold on the cache entry and its fetch or subscription. */
@@ -379,13 +438,28 @@ export class NaosResourceCache {
    * Change the data of a key. `next` is a value, a promise, or a function of
    * the current data. Optimistic data rolls back on failure unless
    * `rollbackOnError` is `false`.
+   *
+   * When the mutation result isn't assignable to `Data`, pass `populateCache: false`
+   * or a `populateCache` mapper function.
    */
+  mutate<Data, MutationData = Data>(
+    key: string,
+    next: NaosResourceMutation<Data, MutationData>,
+    options: NaosResourceForeignMutateOptions<Data, MutationData>,
+  ): Promise<MutationData | undefined>
+  mutate<Data>(
+    key: string,
+    next: NaosResourceMutation<Data, Data>,
+    options?: NaosResourceDirectMutateOptions<Data>,
+  ): Promise<Data | undefined>
+  mutate<Data, MutationData extends Data>(
+    key: string,
+    next: NaosResourceMutation<Data, MutationData>,
+    options?: NaosResourceMutateOptions<Data, MutationData>,
+  ): Promise<MutationData | undefined>
   async mutate<Data, MutationData = Data>(
     key: string,
-    next:
-      | MutationData
-      | Promise<MutationData>
-      | ((current: Data | undefined) => MutationData | Promise<MutationData>),
+    next: NaosResourceMutation<Data, MutationData>,
     options: NaosResourceMutateOptions<Data, MutationData> = {},
   ): Promise<MutationData | undefined> {
     const previous = this.snapshot<Data>(key)
@@ -1100,14 +1174,22 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
       releaseFetch()
       releaseEntry()
     },
-    mutate(next, mutateOptions) {
-      return cache.mutate(resourceKey, next, mutateOptions).then(async (result) => {
-        if (mutateOptions?.revalidate) {
-          await refetch()
-        }
-        return result
-      })
-    },
+    mutate: ((
+      next: NaosResourceMutation<Data, unknown>,
+      mutateOptions?: NaosResourceMutateOptions<Data, unknown>,
+    ) =>
+      cache
+        .mutate<Data, unknown>(
+          resourceKey,
+          next,
+          mutateOptions as NaosResourceForeignMutateOptions<Data, unknown>,
+        )
+        .then(async (result) => {
+          if (mutateOptions?.revalidate) {
+            await refetch()
+          }
+          return result
+        })) as NaosResource<Data>["mutate"],
     refetch,
     snapshot() {
       return cache.snapshot<Data>(resourceKey)
@@ -1218,9 +1300,15 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
       releaseSubscription()
       releaseEntry()
     },
-    mutate(next, mutateOptions) {
-      return cache.mutate(normalized.key, next, mutateOptions)
-    },
+    mutate: ((
+      next: NaosResourceMutation<Data, unknown>,
+      mutateOptions?: NaosResourceMutateOptions<Data, unknown>,
+    ) =>
+      cache.mutate<Data, unknown>(
+        normalized.key,
+        next,
+        mutateOptions as NaosResourceForeignMutateOptions<Data, unknown>,
+      )) as NaosResource<Data, Error>["mutate"],
     snapshot() {
       return cache.snapshot<Data, Error>(normalized.key)
     },

@@ -14,20 +14,26 @@ export type NaosNavigation = {
  * A route matched against a URL, with typed params, search params and the
  * loader and action results. Mounted route elements receive it as `naosRoute`.
  */
-export type NaosRouteMatch<Route extends NaosRoute = NaosRoute> = {
+export type NaosRouteMatch<
+  Route extends NaosRoute = NaosRoute,
+  ParamsPath extends string = Route["path"],
+> = {
   readonly actionData?: unknown
   readonly data?: unknown
   readonly route: Route
   readonly url: URL
-  readonly params: NaosRouteParams<Route["path"]>
+  readonly params: NaosRouteParams<ParamsPath>
   readonly search: URLSearchParams
   readonly navigation: NaosNavigation
 }
 
 /** Arguments passed to a route `loader`. */
-export type NaosLoaderArgs<Route extends NaosRoute = NaosRoute> = {
+export type NaosLoaderArgs<
+  Route extends NaosRoute = NaosRoute,
+  ParamsPath extends string = Route["path"],
+> = {
   readonly navigation: NaosNavigation
-  readonly params: NaosRouteParams<Route["path"]>
+  readonly params: NaosRouteParams<ParamsPath>
   readonly request: Request
   readonly route: Route
   readonly search: URLSearchParams
@@ -43,8 +49,10 @@ export type NaosActionSubmission = {
 }
 
 /** Arguments passed to a route `action`: the loader arguments plus the submission. */
-export type NaosActionArgs<Route extends NaosRoute = NaosRoute> = NaosLoaderArgs<Route> &
-  NaosActionSubmission
+export type NaosActionArgs<
+  Route extends NaosRoute = NaosRoute,
+  ParamsPath extends string = Route["path"],
+> = NaosLoaderArgs<Route, ParamsPath> & NaosActionSubmission
 
 /**
  * Why a navigation ended without committing: a newer navigation took over, a
@@ -148,6 +156,81 @@ export type NaosCreateElementRoute<Path extends string = string> = NaosRouteBase
 /** A route record: a {@link NaosTagRoute} or a {@link NaosCreateElementRoute}. */
 export type NaosRoute<Path extends string = string> =
   NaosTagRoute<Path> | NaosCreateElementRoute<Path>
+
+/** A route created by {@link route}, keeping its literal path and nested `children` tuple. */
+export type NaosDefinedRoute<
+  Path extends string = string,
+  Children extends readonly NaosRoute[] = readonly [],
+> = NaosRoute<Path> & {
+  readonly children: Children
+}
+
+/** Child route helper passed to a {@link route} `children` callback, carrying parent path params. */
+export type NaosChildRouteBuilder<ParentPath extends string = "/"> = <
+  const Path extends string,
+  const Children extends readonly NaosRoute[] = readonly [],
+>(
+  path: Path,
+  definition: NaosRouteDefinition<Path, JoinRoutePath<ParentPath, Path>, Children>,
+) => NaosDefinedRoute<Path, Children>
+
+type NaosRouteDefinitionBase<
+  Path extends string,
+  FullPath extends string,
+  Children extends readonly NaosRoute[],
+> = {
+  /**
+   * Nested child routes. Pass an array of {@link route} calls, or a callback
+   * `(child) => [...]` whose `child()` helper threads this route's path params
+   * into child loaders, actions, guards and match callbacks.
+   */
+  readonly children?: Children | ((child: NaosChildRouteBuilder<FullPath>) => Children)
+  /** Handle a `data-naos-action` form or `router.submit()`. Return {@link redirect} to redirect. */
+  action?(args: NaosActionArgs<NaosRoute<Path>, FullPath>): Promise<unknown> | unknown
+  /** Load data for the route. The result is `naosRoute.data`. Abort work on `navigation.signal`. */
+  loader?(args: NaosLoaderArgs<NaosRoute<Path>, FullPath>): Promise<unknown> | unknown
+  /** Load the route's module, usually `() => import("./route.js")`. */
+  load?(navigation: NaosNavigation): Promise<unknown> | unknown
+  /** Where focus goes after this route commits. */
+  readonly focusTarget?: NaosFocusTarget
+  /**
+   * Explicit child outlet resolver. When absent, the router looks for
+   * `[data-naos-router-outlet]` in the route element's light DOM, then in its
+   * open shadow root.
+   */
+  outlet?(
+    element: HTMLElement,
+    match: NaosRouteMatch<NaosRoute<Path>, FullPath>,
+  ): Element | null | undefined
+  /** Properties to assign to the route element. */
+  props?(match: NaosRouteMatch<NaosRoute<Path>, FullPath>): Record<string, unknown>
+  /** Attributes to set on the route element. `null` removes one. */
+  attrs?(match: NaosRouteMatch<NaosRoute<Path>, FullPath>): Record<string, string | null>
+  /** Guard: `true` allows, `false` blocks, a URL or path redirects. */
+  canEnter?(
+    match: NaosRouteMatch<NaosRoute<Path>, FullPath>,
+  ): boolean | string | URL | Promise<boolean | string | URL>
+  /** Head metadata for this route. */
+  readonly meta?:
+    NaosRouteMeta | ((match: NaosRouteMatch<NaosRoute<Path>, FullPath>) => NaosRouteMeta)
+  /** Document title for this route. */
+  readonly title?: string | ((match: NaosRouteMatch<NaosRoute<Path>, FullPath>) => string)
+}
+
+/** Route definition accepted by {@link route}. */
+export type NaosRouteDefinition<
+  Path extends string = string,
+  FullPath extends string = Path,
+  Children extends readonly NaosRoute[] = readonly [],
+> =
+  | (NaosRouteDefinitionBase<Path, FullPath, Children> & {
+      readonly tag: string
+      readonly createElement?: never
+    })
+  | (NaosRouteDefinitionBase<Path, FullPath, Children> & {
+      readonly tag?: never
+      createElement(match: NaosRouteMatch<NaosRoute<Path>, FullPath>): HTMLElement
+    })
 
 /** A `notFound` or `error` route. Its `path` is optional. */
 export type NaosFallbackRoute =
@@ -298,7 +381,75 @@ type InternalRouterOptions<Routes extends readonly NaosRoute[]> = NaosRouterOpti
   readonly platform?: RouterPlatform
 }
 
-type RoutePath<Routes extends readonly NaosRoute[]> = Routes[number]["path"]
+type StripTrailingSlash<Path extends string> = Path extends "/"
+  ? "/"
+  : Path extends `${infer Head}/`
+    ? StripTrailingSlash<Head extends "" ? "/" : Head>
+    : Path
+
+type NormalizeRoutePath<Path extends string> = string extends Path
+  ? string
+  : Path extends "*"
+    ? "*"
+    : Path extends `/${string}`
+      ? StripTrailingSlash<Path>
+      : `/${StripTrailingSlash<Path>}`
+
+type JoinRoutePath<Base extends string, Path extends string> = string extends Base
+  ? string
+  : string extends Path
+    ? string
+    : Path extends "*"
+      ? NormalizeRoutePath<Base> extends "/"
+        ? "*"
+        : `${NormalizeRoutePath<Base>}/*`
+      : NormalizeRoutePath<Path> extends "/"
+        ? NormalizeRoutePath<Base>
+        : NormalizeRoutePath<Base> extends "/"
+          ? NormalizeRoutePath<Path>
+          : `${NormalizeRoutePath<Base>}${NormalizeRoutePath<Path>}`
+
+type NestedRoutePaths<
+  Routes extends readonly NaosRoute[],
+  Base extends string,
+> = Routes extends readonly []
+  ? never
+  : number extends Routes["length"]
+    ? Routes[number] extends infer Child extends NaosRoute
+      ? Child extends { readonly path: infer ChildPath extends string }
+        ? string extends ChildPath
+          ? never
+          : RouteEntryPath<Child, Base>
+        : never
+      : never
+    : {
+        [Index in keyof Routes]: Routes[Index] extends NaosRoute
+          ? RouteEntryPath<Routes[Index], Base>
+          : never
+      }[number]
+
+type RouteEntryPath<Route extends NaosRoute, Base extends string = "/"> = Route extends {
+  readonly path: infer Path extends string
+}
+  ? string extends Path
+    ? string
+    : JoinRoutePath<Base, Path> extends infer FullPath extends string
+      ? | FullPath
+        | (Exclude<Route["children"], undefined> extends infer Children extends readonly NaosRoute[]
+            ? NestedRoutePaths<Children, FullPath>
+            : never)
+      : never
+  : never
+
+type RoutePath<Routes extends readonly NaosRoute[]> = Routes extends readonly []
+  ? never
+  : number extends Routes["length"]
+    ? RouteEntryPath<Routes[number]>
+    : {
+        [Index in keyof Routes]: Routes[Index] extends NaosRoute
+          ? RouteEntryPath<Routes[Index]>
+          : never
+      }[number]
 
 type SplitPathParam<Param extends string> = Param extends `${infer Name}?`
   ? Name
@@ -448,10 +599,56 @@ type PrefetchEntry = {
   settled: boolean
 }
 
+/**
+ * Declare one route with a literal path and typed nested `children`.
+ *
+ * Pass `children` as an array of `route()` calls, or as a callback
+ * `(child) => [...]` so child `loader`, `action`, `canEnter`, `props`,
+ * `attrs`, `outlet`, `createElement`, `meta`, and `title` callbacks receive
+ * the merged parent and child path params.
+ *
+ * @example
+ * ```ts
+ * const routes = defineRoutes([
+ *   route("/products/:id", {
+ *     tag: "app-product",
+ *     loader: ({ params }) => params.id,
+ *     children: (child) => [
+ *       child("/", { tag: "app-product-overview" }),
+ *       child("/reviews/:reviewId", {
+ *         tag: "app-product-reviews",
+ *         loader: ({ params }) => [params.id, params.reviewId],
+ *       }),
+ *     ],
+ *   }),
+ * ])
+ * ```
+ */
+export function route<
+  const Path extends string,
+  const Children extends readonly NaosRoute[] = readonly [],
+>(
+  path: Path,
+  definition: NaosRouteDefinition<Path, NormalizeRoutePath<Path>, Children>,
+): NaosDefinedRoute<Path, Children> {
+  const { children, ...rest } = definition
+  const resolvedChildren = (
+    typeof children === "function"
+      ? children(route as NaosChildRouteBuilder<NormalizeRoutePath<Path>>)
+      : (children ?? [])
+  ) as Children
+  return {
+    ...rest,
+    path,
+    children: resolvedChildren,
+  } as NaosDefinedRoute<Path, Children>
+}
+
 // The mapped signature infers each route's path literal so loaders, actions,
-// and match callbacks get typed params contextually. Elements widen to
-// NaosRoute<Path> in the return type; code that needs the tag/createElement
-// subtype after defineRoutes narrows via "tag" in route.
+// and match callbacks get typed params contextually, while preserving any
+// `children` tuple built with `route()` for typed nested `href()`. Elements
+// widen to NaosRoute<Path> in the return type; code that needs the
+// tag/createElement subtype after defineRoutes narrows via "tag" in route.
 /**
  * Declare a route table. Returns `routes` unchanged, but infers each path
  * literal so loaders, actions and match callbacks get typed params.
@@ -470,9 +667,13 @@ type PrefetchEntry = {
  * ])
  * ```
  */
+export function defineRoutes<
+  const Routes extends readonly NaosDefinedRoute<string, readonly NaosRoute[]>[],
+>(routes: Routes): Routes
 export function defineRoutes<const Paths extends readonly string[]>(routes: {
   readonly [Index in keyof Paths]: NaosRoute<Paths[Index]>
-}): { readonly [Index in keyof Paths]: NaosRoute<Paths[Index]> } {
+}): { readonly [Index in keyof Paths]: NaosRoute<Paths[Index]> }
+export function defineRoutes(routes: readonly NaosRoute[]): readonly NaosRoute[] {
   return routes
 }
 

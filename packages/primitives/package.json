@@ -193,8 +193,11 @@
     "./toggle-item": {
       "types": "./dist/toggle-item.d.mts",
       "import": "./dist/toggle-item.mjs"
-    }
+    },
+    "./custom-elements.json": "./dist/custom-elements.json",
+    "./naos-manifest.json": "./dist/naos-manifest.json"
   },
+  "customElements": "./dist/custom-elements.json",
   "module": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
   "sideEffects": true,
