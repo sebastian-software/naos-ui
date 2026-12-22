@@ -499,11 +499,33 @@ export type NaosRouteParams<Path extends string> = string extends Path
         Partial<Record<OptionalPathParamName<PathParamSpec<Path>>, string>>
     >
 
+type CompiledPath = {
+  /** Non-null when the route path has no params or wildcards. */
+  readonly staticPath: string | null
+  exec(pathname: string): Readonly<Record<string, string>> | null
+}
+
 type RouteMatcher = {
   readonly route: NaosRoute
   /** Route chain from the outermost parent to the matched leaf. */
   readonly chain: readonly NaosRoute[]
+  readonly staticPath: string | null
   exec(pathname: string): Readonly<Record<string, string>> | null
+}
+
+type CompiledRouteTable = {
+  readonly matchers: readonly RouteMatcher[]
+  readonly staticRoutes: ReadonlyMap<
+    string,
+    { readonly index: number; readonly matcher: RouteMatcher }
+  >
+  readonly dynamicMatchers: readonly { readonly index: number; readonly matcher: RouteMatcher }[]
+}
+
+type MatchedRoute = {
+  readonly chain: readonly NaosRoute[]
+  readonly params: Readonly<Record<string, string>>
+  readonly route: NaosRoute
 }
 
 type RouteElement = HTMLElement & {
@@ -557,8 +579,16 @@ const ROUTER_EVENT_NAMES = new Set<string>([
 ])
 
 const MAX_REDIRECTS = 10
+const MAX_PARSED_HREF_CACHE = 1000
+const MAX_COMPILED_PATH_CACHE = 1024
+const COMPILED_PATH_CACHE = new Map<string, CompiledPath>()
+const COMPILED_ROUTE_TABLE_CACHE = new WeakMap<readonly NaosRoute[], CompiledRouteTable>()
+const SEEN_RENDER_ROUTE_ARRAYS = new WeakSet<readonly NaosRoute[]>()
+const EMPTY_ROUTE_CHAIN: readonly NaosRoute[] = []
+const NON_JSON_SNAPSHOT_ERROR = "App snapshot contains non-JSON data or an invalid expiry."
 const VIEWPORT_PREFETCH_SELECTOR = 'a[data-naos-prefetch="viewport"]'
 const SHADOW_ROOT_EVENTS = ["submit", "pointerover", "focusin"] as const
+const HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"])
 const SCROLL_STATE_KEY = "__naosScrollKey"
 /** sessionStorage item holding scroll positions per history entry. */
 const SCROLL_STORAGE_KEY = "naos-router:scroll-positions"
@@ -588,11 +618,19 @@ type ResolvedHead = {
   title?: string
 }
 
+type ParsedLinkHref = {
+  readonly internalPath: string
+  readonly prefixPath: string
+  readonly searchParams: URLSearchParams | null
+}
+
 /** A commit while it settles scroll, with the start() it belongs to. */
 type ScrollSettleOwner = { readonly generation: number }
 
 type PrefetchEntry = {
   readonly controller: AbortController
+  /** Route module loads running alongside the loaders, if any. */
+  readonly loadPromise: Promise<unknown> | null
   /** Loader data per route level, outermost layout first. */
   readonly promise: Promise<unknown[]>
   expiresAt: number
@@ -735,7 +773,7 @@ export class NaosRouter<
     { readonly promise: Promise<unknown>; readonly signal: AbortSignal }
   >()
   #initialTitle: string | null = null
-  #matchers: RouteMatcher[]
+  #routeTable: CompiledRouteTable
   #mountedLevels: MountedLevel[] = []
   #navigationId = 0
   #notFound: NaosFallbackRoute | null
@@ -756,10 +794,15 @@ export class NaosRouter<
   /** Prefetches still checking guards or loading modules, by URL. */
   #pendingPrefetches = new Map<AbortController, string>()
   #prefetchObserver: IntersectionObserver | null = null
-  /** Watches the link root (and discovered shadow roots) for inserted content. */
+  /** Watches the link root for inserted/removed content. */
   #domObserver: MutationObserver | null = null
-  /** Shadow roots already scanned for viewport links and watched for insertions. */
-  #observedShadowRoots = new WeakSet<ShadowRoot>()
+  /** Shadow roots already scanned once for viewport-prefetch links. */
+  #scannedViewportShadowRoots = new WeakSet<ShadowRoot>()
+  /** Currently active anchors from the last commit, for incremental updates. */
+  #activeLinks = new Set<HTMLAnchorElement>()
+  #activeLinksInitialized = false
+  #parsedHrefOrigin: string | null = null
+  #parsedHrefCache = new Map<string, ParsedLinkHref | null>()
   #prefetchTtl: number
   #activeViewTransition: NaosViewTransitionState | null = null
   #previousNativeScrollRestoration: History["scrollRestoration"] | null = null
@@ -785,14 +828,15 @@ export class NaosRouter<
   #scrollSettling: ScrollSettleOwner | null = null
   /** Scroll position per history entry, least recently saved first. */
   #scrollPositions = new Map<string, NaosScrollPosition>()
+  #scrollPositionsDirty = false
   #scrollRestoration: NaosScrollRestorationOptions | false
   #started = false
   #initialSnapshot: unknown
   #snapshotCache: NaosSnapshotCache | undefined
   #onSnapshotMismatch: ((reason: NaosSnapshotMismatchReason) => void) | undefined
   #hydrating = false
-  /** Open shadow roots inside the link root that carry the router's listeners. */
-  #shadowRoots = new Set<ShadowRoot>()
+  /** Open shadow roots inside the link root, mapped to their dedicated MutationObserver. */
+  #shadowRoots = new Map<ShadowRoot, MutationObserver | null>()
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
 
@@ -811,7 +855,7 @@ export class NaosRouter<
     this.#prefetchTtl = options.prefetchTtl ?? DEFAULT_PREFETCH_TTL
     this.#focusRestoration = normalizeFocusRestoration(options.focusRestoration)
     this.#scrollRestoration = normalizeScrollRestoration(options.scrollRestoration)
-    this.#matchers = compileRouteMatchers(options.routes)
+    this.#routeTable = getCompiledRouteTable(options.routes)
   }
 
   /** Match of the committed route, or `null` before the first commit. */
@@ -857,13 +901,14 @@ export class NaosRouter<
     this.#linkRoot?.removeEventListener("pointerover", this.#onPointerOver)
     this.#linkRoot?.removeEventListener("focusin", this.#onFocusIn)
     this.#platform.removeEventListener("popstate", this.#onPopState)
-    for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
+    for (const root of this.#shadowRoots.keys()) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
     this.#domObserver?.disconnect()
     this.#domObserver = null
-    this.#observedShadowRoots = new WeakSet()
+    this.#scannedViewportShadowRoots = new WeakSet()
     // A later start() restores this position like after a reload.
     this.#saveScrollBeforeLeaving()
+    this.#persistScrollPositions()
     this.#stopNativeScrollRestoration()
     this.#abortPrefetches(null)
     this.#prefetchCache.clear()
@@ -966,7 +1011,7 @@ export class NaosRouter<
 
     const fresh = this.#prefetchCache.get(url.href)
     if (fresh && Date.now() < fresh.expiresAt) {
-      await fresh.promise
+      await (fresh.loadPromise ? Promise.all([fresh.loadPromise, fresh.promise]) : fresh.promise)
       return
     }
 
@@ -990,8 +1035,9 @@ export class NaosRouter<
     // Until its loaders run (and it enters the cache), a superseding
     // navigation reaches this prefetch through the pending list.
     this.#pendingPrefetches.set(controller, url.href)
+    let guard: GuardOutcome
     try {
-      const guard = hasGuards(matched.chain)
+      guard = hasGuards(matched.chain)
         ? await this.#runGuards(
             matched.chain,
             match,
@@ -999,27 +1045,56 @@ export class NaosRouter<
             () => !controller.signal.aborted,
           )
         : "allow"
-      if (guard !== "allow" || controller.signal.aborted) return
-      await this.#loadRoutes(matched.chain, navigation)
-    } finally {
+    } catch (error) {
       this.#pendingPrefetches.delete(controller)
+      throw error
     }
-    if (controller.signal.aborted) return
+    if (guard !== "allow" || controller.signal.aborted) {
+      this.#pendingPrefetches.delete(controller)
+      return
+    }
 
-    if (!matched.chain.some((level) => level.loader) || this.#prefetchTtl <= 0) return
-    // Re-check after the module-load await. Rapid duplicate triggers that all
-    // suspended above resume one at a time; the first continuation runs the
-    // loader and writes the entry synchronously, so later ones dedup here.
+    const hasLoad = matched.chain.some((level) => level.load)
+    const hasLoader = matched.chain.some((level) => level.loader)
+    if (!hasLoader || this.#prefetchTtl <= 0) {
+      try {
+        await this.#loadRoutes(matched.chain, navigation)
+      } finally {
+        this.#pendingPrefetches.delete(controller)
+      }
+      return
+    }
+
+    this.#pendingPrefetches.delete(controller)
+    // Re-check after any guard await. Rapid duplicate triggers that all
+    // suspended above resume one at a time; the first continuation writes the
+    // entry synchronously, so later ones dedup here.
     const existing = this.#prefetchCache.get(url.href)
     if (existing && Date.now() < existing.expiresAt) {
-      await existing.promise
+      await (existing.loadPromise
+        ? Promise.all([existing.loadPromise, existing.promise])
+        : existing.promise)
       return
     }
 
     this.#pruneExpiredPrefetches()
+    let entry: PrefetchEntry | null = null
+    // Start module loads synchronously before loaders so call-start order is
+    // preserved while async network I/O overlaps.
+    const loadPromise = this.#loadRoutes(matched.chain, navigation)
+    const guardedLoad = hasLoad
+      ? loadPromise.catch((error: unknown) => {
+          controller.abort(error)
+          if (entry && this.#prefetchCache.get(url.href) === entry) {
+            this.#prefetchCache.delete(url.href)
+          }
+          throw error
+        })
+      : null
     const promise = this.#runLoaders(matched.chain, match)
-    const entry: PrefetchEntry = {
+    entry = {
       controller,
+      loadPromise: guardedLoad,
       promise,
       expiresAt: Date.now() + this.#prefetchTtl,
       settled: false,
@@ -1036,7 +1111,7 @@ export class NaosRouter<
         }
       },
     )
-    await promise
+    await (guardedLoad ? Promise.all([guardedLoad, promise]) : promise)
   }
 
   #consumePrefetchedData(url: URL): PrefetchEntry | null {
@@ -1124,17 +1199,22 @@ export class NaosRouter<
   ): NaosAppSnapshot | null {
     let value = this.#initialSnapshot
     this.#initialSnapshot = undefined
+    let parsedFromJson = false
     if (typeof value === "string") {
       try {
         value = JSON.parse(value)
+        parsedFromJson = true
       } catch {
         value = null
       }
     }
     if (value === undefined) return null
-    const reason = !isAppSnapshot(value)
-      ? "invalid"
-      : value.expiresAt <= Date.now()
+    if (!isAppSnapshotEnvelope(value) || (!parsedFromJson && !isJson(value))) {
+      this.#onSnapshotMismatch?.("invalid")
+      return null
+    }
+    const reason: NaosSnapshotMismatchReason | null =
+      value.expiresAt <= Date.now()
         ? "stale"
         : !this.#isSnapshotUrl(value.url, url)
           ? "url"
@@ -1147,8 +1227,8 @@ export class NaosRouter<
               : value.resources.length > 0 && !this.#snapshotCache
                 ? "cache"
                 : null
-    if (reason || !isAppSnapshot(value)) {
-      this.#onSnapshotMismatch?.(reason ?? "invalid")
+    if (reason) {
+      this.#onSnapshotMismatch?.(reason)
       return null
     }
     this.#snapshotCache?.hydrate(value.resources)
@@ -1312,16 +1392,51 @@ export class NaosRouter<
     if (!this.#started) return
     for (const root of roots) {
       if (!this.#shadowRoots.has(root)) {
-        this.#shadowRoots.add(root)
         for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
+        let observer: MutationObserver | null = null
+        if (this.#domObserver && typeof MutationObserver !== "undefined") {
+          observer = new MutationObserver(this.#onDomMutations)
+          observer.observe(root, { childList: true, subtree: true })
+        }
+        this.#shadowRoots.set(root, observer)
       }
-      if (this.#observedShadowRoots.has(root)) continue
-      this.#observedShadowRoots.add(root)
-      this.#domObserver?.observe(root, { childList: true, subtree: true })
+      if (this.#scannedViewportShadowRoots.has(root)) continue
+      this.#scannedViewportShadowRoots.add(root)
       // Only newly seen roots are scanned, so links that were already
       // prefetched (and unobserved) are not fetched again on every commit.
-      for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
-        this.#prefetchObserver?.observe(anchor)
+      if (this.#prefetchObserver) {
+        for (const anchor of root.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+          this.#prefetchObserver.observe(anchor)
+        }
+      }
+    }
+  }
+
+  #onDomMutations = (mutations: MutationRecord[]): void => {
+    // Removed component trees must not stay registered (and reachable)
+    // until the next commit. Skip when no shadow roots are tracked.
+    if (
+      this.#shadowRoots.size > 0 &&
+      mutations.some((mutation) => mutation.removedNodes.length > 0)
+    ) {
+      this.#pruneShadowRoots()
+    }
+    for (const mutation of mutations) {
+      if (mutation.addedNodes.length === 0) continue
+      if (!this.#isInsideLinkRoot(mutation.target)) continue
+      for (const added of mutation.addedNodes) {
+        if (!(added instanceof Element)) continue
+        if (this.#prefetchObserver) {
+          if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+          if (added.firstElementChild) {
+            for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+              this.#prefetchObserver.observe(anchor)
+            }
+          }
+        }
+        if (added.shadowRoot || added.firstElementChild) {
+          this.#discoverShadowRoots(openShadowRootsWithin(added))
+        }
       }
     }
   }
@@ -1330,26 +1445,7 @@ export class NaosRouter<
     const root = this.#linkRoot
     if (!root || typeof root.querySelectorAll !== "function") return
     if (typeof MutationObserver !== "undefined" && root instanceof Node) {
-      this.#domObserver = new MutationObserver((mutations) => {
-        // Removed component trees must not stay registered (and reachable)
-        // until the next commit.
-        if (mutations.some((mutation) => mutation.removedNodes.length > 0)) {
-          this.#pruneShadowRoots()
-        }
-        for (const mutation of mutations) {
-          if (!this.#isInsideLinkRoot(mutation.target)) continue
-          for (const added of mutation.addedNodes) {
-            if (!(added instanceof Element)) continue
-            if (this.#prefetchObserver) {
-              if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
-              for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
-                this.#prefetchObserver.observe(anchor)
-              }
-            }
-            this.#discoverShadowRoots(openShadowRootsWithin(added))
-          }
-        }
-      })
+      this.#domObserver = new MutationObserver(this.#onDomMutations)
       this.#domObserver.observe(root, { childList: true, subtree: true })
     }
     this.#discoverShadowRoots(openShadowRootsWithin(root))
@@ -1360,13 +1456,16 @@ export class NaosRouter<
    * is itself detached for a moment keeps its roots: they still belong to it.
    */
   #pruneShadowRoots(): void {
-    for (const root of this.#shadowRoots) {
+    for (const root of this.#shadowRoots.keys()) {
       if (!this.#isInsideLinkRoot(root.host)) this.#unwatchShadowRoot(root)
     }
   }
 
   #unwatchShadowRoot(root: ShadowRoot): void {
+    const observer = this.#shadowRoots.get(root)
+    if (observer === undefined) return
     this.#shadowRoots.delete(root)
+    observer?.disconnect()
     for (const type of SHADOW_ROOT_EVENTS) root.removeEventListener(type, this.#onShadowRootEvent)
   }
 
@@ -1632,22 +1731,57 @@ export class NaosRouter<
       }
 
       const snapshot = options.type === "load" ? this.#takeSnapshot(url, matched) : null
-      await this.#loadRoutes(levels, navigation)
-      if (!this.#isCurrent(navigation)) return null
-      const prefetched = matched && !snapshot ? this.#consumePrefetchedData(url) : null
-      if (prefetched && !prefetched.settled) {
-        // A consumed prefetch keeps running on its own controller; forward the
-        // consuming navigation's abort so superseding navigations cancel it.
-        navigation.signal.addEventListener("abort", () => prefetched.controller.abort(), {
-          once: true,
-        })
+      let levelData: unknown[]
+      if (snapshot) {
+        await this.#loadRoutes(levels, navigation)
+        if (!this.#isCurrent(navigation)) return null
+        levelData = [snapshot.data]
+      } else {
+        const prefetched = matched ? this.#consumePrefetchedData(url) : null
+        const abortPrefetch =
+          prefetched && !prefetched.settled ? () => prefetched.controller.abort() : null
+        if (abortPrefetch) {
+          // A consumed prefetch keeps running on its own controller; forward the
+          // consuming navigation's abort so superseding navigations cancel it.
+          navigation.signal.addEventListener("abort", abortPrefetch, { once: true })
+        }
+        const hasLoad = levels.some((level) => level.load)
+        if (!hasLoad) {
+          try {
+            levelData = prefetched
+              ? await prefetched.promise
+              : await this.#runLoaders(levels, matchWithoutData)
+          } finally {
+            if (abortPrefetch) navigation.signal.removeEventListener("abort", abortPrefetch)
+          }
+        } else {
+          const hasLoader = !prefetched && levels.some((level) => level.loader)
+          const linked = hasLoader ? createLinkedAbortController(navigation.signal) : null
+          const loaderMatch = linked
+            ? ({
+                ...matchWithoutData,
+                navigation: { ...navigation, signal: linked.controller.signal },
+              } satisfies NaosRouteMatch<Routes[number]>)
+            : matchWithoutData
+          // Start route module loads synchronously before loaders so call-start
+          // order is preserved while async network I/O overlaps.
+          const loadPromise = this.#loadRoutes(levels, navigation).catch((error: unknown) => {
+            linked?.controller.abort(error)
+            if (prefetched && !prefetched.settled) prefetched.controller.abort(error)
+            throw error
+          })
+          const dataPromise = prefetched
+            ? prefetched.promise
+            : this.#runLoaders(levels, loaderMatch)
+          try {
+            ;[, levelData] = await Promise.all([loadPromise, dataPromise])
+          } finally {
+            linked?.dispose()
+            if (abortPrefetch) navigation.signal.removeEventListener("abort", abortPrefetch)
+          }
+        }
+        if (!this.#isCurrent(navigation)) return null
       }
-      const levelData = snapshot
-        ? [snapshot.data]
-        : prefetched
-          ? await prefetched.promise
-          : await this.#runLoaders(levels, matchWithoutData)
-      if (!this.#isCurrent(navigation)) return null
 
       const match = {
         ...matchWithoutData,
@@ -1825,18 +1959,51 @@ export class NaosRouter<
       actionStarted = true
       this.#dispatchRouterEvent("naos:actionstart", { navigation, submission })
       if (!this.#isCurrent(navigation)) return null
-      await this.#loadRoutes(matched.chain, navigation)
-      if (!this.#isCurrent(navigation)) return null
 
       if (!route.action) {
         throw new Error(`Route "${route.path}" does not define an action.`)
       }
 
-      const actionData = await route.action({
-        ...this.#loaderArgs(route, matchWithoutData),
-        request: createActionRequest(url, navigation, submission),
-        ...submission,
-      })
+      const hasLoad = matched.chain.some((level) => level.load)
+      let actionData: unknown
+      if (!hasLoad) {
+        actionData = await route.action({
+          ...this.#loaderArgs(route, matchWithoutData),
+          request: createActionRequest(url, navigation, submission),
+          ...submission,
+        })
+      } else {
+        const linked = createLinkedAbortController(navigation.signal)
+        const actionNavigation: NaosNavigation = {
+          ...navigation,
+          signal: linked.controller.signal,
+        }
+        const actionMatch = {
+          ...matchWithoutData,
+          navigation: actionNavigation,
+        } satisfies NaosRouteMatch<Routes[number]>
+        // Start route module loads synchronously before the action so call-start
+        // order is preserved while async network I/O overlaps.
+        const loadPromise = this.#loadRoutes(matched.chain, navigation).catch((error: unknown) => {
+          linked.controller.abort(error)
+          throw error
+        })
+        const actionFn = route.action
+        const actionPromise = new Promise((resolve) =>
+          resolve(
+            actionFn({
+              ...this.#loaderArgs(route, actionMatch),
+              request: createActionRequest(url, actionNavigation, submission),
+              ...submission,
+            }),
+          ),
+        )
+        try {
+          ;[, actionData] = await Promise.all([loadPromise, actionPromise])
+        } finally {
+          linked.dispose()
+        }
+      }
       // An action may change what any loader returns (shared layouts
       // included), so prefetched loader data is no longer trustworthy.
       this.#dropPrefetchedData()
@@ -2418,21 +2585,13 @@ export class NaosRouter<
     }
   }
 
-  #findRoute(url: URL): {
-    readonly chain: readonly NaosRoute[]
-    readonly params: Readonly<Record<string, string>>
-    readonly route: NaosRoute
-  } | null {
+  #findRoute(url: URL): MatchedRoute | null {
     // Only pathnames are matched: a URL on another origin must not run this
     // app's guards and loaders.
     if (!this.#isSameOrigin(url)) return null
     const pathname = this.#toInternalPath(url)
     if (pathname === null) return null
-    for (const matcher of this.#matchers) {
-      const params = matcher.exec(pathname)
-      if (params) return { chain: matcher.chain, params, route: matcher.route }
-    }
-    return null
+    return matchRouteTable(this.#routeTable, pathname)
   }
 
   /** Loads every level's route module in parallel (layouts must be defined too). */
@@ -2529,6 +2688,36 @@ export class NaosRouter<
     this.outlet.dispatchEvent(outletEvent)
   }
 
+  #parseLinkHref(href: string, base: URL): ParsedLinkHref | null {
+    if (base.origin !== this.#parsedHrefOrigin) {
+      this.#parsedHrefOrigin = base.origin
+      this.#parsedHrefCache.clear()
+    }
+    const cacheable = isCacheableLinkHref(href)
+    if (cacheable) {
+      const cached = this.#parsedHrefCache.get(href)
+      if (cached !== undefined) return cached
+    }
+    // A malformed href is the page's problem, not a reason to fail a commit.
+    const linkUrl = parseUrl(href, base)
+    let parsed: ParsedLinkHref | null = null
+    if (linkUrl && linkUrl.origin === base.origin) {
+      const internalPath = this.#toInternalPath(linkUrl)
+      if (internalPath !== null) {
+        parsed = {
+          internalPath,
+          prefixPath: `${removeTrailingSlash(internalPath)}/`,
+          searchParams: linkUrl.search ? linkUrl.searchParams : null,
+        }
+      }
+    }
+    if (cacheable) {
+      if (this.#parsedHrefCache.size >= MAX_PARSED_HREF_CACHE) this.#parsedHrefCache.clear()
+      this.#parsedHrefCache.set(href, parsed)
+    }
+    return parsed
+  }
+
   #updateActiveLinks(url: URL): void {
     if (!this.#linkRoot || typeof this.#linkRoot.querySelectorAll !== "function") return
     const currentPath = this.#toInternalPath(url)
@@ -2537,41 +2726,57 @@ export class NaosRouter<
     const shadowRoots = openShadowRootsWithin(this.#linkRoot)
     // The same scan also covers forms in components that were just mounted,
     // and drops roots whose host has left the link root.
-    this.#pruneShadowRoots()
+    if (this.#shadowRoots.size > 0) this.#pruneShadowRoots()
     this.#discoverShadowRoots(shadowRoots)
-    const anchors = [
-      ...this.#linkRoot.querySelectorAll("a[href]"),
-      ...shadowRoots.flatMap((root) => [...root.querySelectorAll("a[href]")]),
-    ]
-    for (const anchor of anchors) {
-      const href = anchor.getAttribute("href")
-      if (!href) continue
-      // A malformed href is the page's problem, not a reason to fail a commit.
-      const linkUrl = parseUrl(href, url)
-      if (!linkUrl || linkUrl.origin !== url.origin) continue
-      const linkPath = this.#toInternalPath(linkUrl)
-      if (linkPath === null) continue
 
-      const matchMode =
-        anchor.getAttribute("data-naos-active-match") === "prefix" ? "prefix" : "exact"
-      // An exact link with a query (`/orders?status=open`) is only the
-      // current page while the URL has those parameters too, so two filters
-      // of one page don't both get aria-current. Prefix links mark sections.
-      const active =
-        matchMode === "prefix"
-          ? currentPath === linkPath || currentPath.startsWith(`${removeTrailingSlash(linkPath)}/`)
-          : currentPath === linkPath && hasSearchParams(url.searchParams, linkUrl.searchParams)
+    const nextActive = new Set<HTMLAnchorElement>()
+    const cleanUnseen = !this.#activeLinksInitialized
+    const updateRoot = (root: ParentNode) => {
+      for (const anchor of root.querySelectorAll("a[href]")) {
+        const href = anchor.getAttribute("href")
+        if (!href) continue
+        const parsed = this.#parseLinkHref(href, url)
+        if (!parsed) continue
 
-      if (active) {
-        anchor.setAttribute("data-active", "")
-        if (matchMode === "exact") anchor.setAttribute("aria-current", "page")
-      } else {
-        anchor.removeAttribute("data-active")
-        if (anchor.getAttribute("aria-current") === "page") {
-          anchor.removeAttribute("aria-current")
+        const matchMode =
+          anchor.getAttribute("data-naos-active-match") === "prefix" ? "prefix" : "exact"
+        // An exact link with a query (`/orders?status=open`) is only the
+        // current page while the URL has those parameters too, so two filters
+        // of one page don't both get aria-current. Prefix links mark sections.
+        const active =
+          matchMode === "prefix"
+            ? currentPath === parsed.internalPath || currentPath.startsWith(parsed.prefixPath)
+            : currentPath === parsed.internalPath &&
+              (parsed.searchParams === null ||
+                hasSearchParams(url.searchParams, parsed.searchParams))
+
+        if (active) {
+          nextActive.add(anchor as HTMLAnchorElement)
+          if (!anchor.hasAttribute("data-active")) anchor.setAttribute("data-active", "")
+          if (matchMode === "exact" && anchor.getAttribute("aria-current") !== "page") {
+            anchor.setAttribute("aria-current", "page")
+          }
+        } else if (cleanUnseen) {
+          if (anchor.hasAttribute("data-active")) anchor.removeAttribute("data-active")
+          if (anchor.getAttribute("aria-current") === "page") {
+            anchor.removeAttribute("aria-current")
+          }
         }
       }
     }
+
+    updateRoot(this.#linkRoot)
+    for (const root of shadowRoots) updateRoot(root)
+
+    for (const anchor of this.#activeLinks) {
+      if (nextActive.has(anchor)) continue
+      anchor.removeAttribute("data-active")
+      if (anchor.getAttribute("aria-current") === "page") {
+        anchor.removeAttribute("aria-current")
+      }
+    }
+    this.#activeLinks = nextActive
+    this.#activeLinksInitialized = true
   }
 
   /**
@@ -2830,12 +3035,21 @@ export class NaosRouter<
       if (this.#scrollPositions.size <= MAX_SCROLL_POSITIONS) break
       this.#scrollPositions.delete(oldest)
     }
-    this.#persistScrollPositions()
+    this.#scrollPositionsDirty = true
   }
 
   /** The document is about to unload (reload, or a visit elsewhere). */
   #onPageHide = (): void => {
     this.#saveScrollBeforeLeaving()
+    this.#persistScrollPositions()
+  }
+
+  /** The tab moved to the background: flush scroll positions before eviction. */
+  #onVisibilityChange = (): void => {
+    if (this.#platform.document.visibilityState === "hidden") {
+      this.#saveScrollBeforeLeaving()
+      this.#persistScrollPositions()
+    }
   }
 
   /**
@@ -2862,6 +3076,8 @@ export class NaosRouter<
   }
 
   #persistScrollPositions(): void {
+    if (!this.#scrollPositionsDirty) return
+    this.#scrollPositionsDirty = false
     const storage = this.#platform.storage
     if (!storage) return
     try {
@@ -2913,6 +3129,7 @@ export class NaosRouter<
     // The router restores positions itself, reloads included.
     this.#readPersistedScrollPositions()
     this.#platform.addEventListener("pagehide", this.#onPageHide)
+    this.#platform.document.addEventListener("visibilitychange", this.#onVisibilityChange)
     if (!("scrollRestoration" in this.#platform.history)) return
     this.#previousNativeScrollRestoration = this.#platform.history.scrollRestoration
     this.#platform.history.scrollRestoration = "manual"
@@ -2921,6 +3138,7 @@ export class NaosRouter<
 
   #stopNativeScrollRestoration(): void {
     this.#platform.removeEventListener("pagehide", this.#onPageHide)
+    this.#platform.document.removeEventListener("visibilitychange", this.#onVisibilityChange)
     if (
       this.#previousNativeScrollRestoration === null ||
       !("scrollRestoration" in this.#platform.history)
@@ -3040,11 +3258,90 @@ function findFocusTarget(
   return (
     resolveFocusTarget(route.focusTarget, match, routeElement) ??
     resolveFocusTarget(options.target, match, routeElement) ??
-    queryWithin(routeElement, "[autofocus]") ??
-    queryWithin(routeElement, "main") ??
-    queryWithin(routeElement, "h1,h2,h3,h4,h5,h6") ??
+    findDefaultFocusTarget(routeElement) ??
     outlet
   )
+}
+
+/**
+ * Single-pass priority-aware search for `[autofocus]` > `main` > `h1..h6`
+ * across `root`, its own open shadow root, its light DOM, and nested open
+ * shadow roots. Short-circuits immediately on `[autofocus]`.
+ */
+function findDefaultFocusTarget(root: Element): Element | null {
+  let mainCandidate: Element | null = null
+  let headingCandidate: Element | null = null
+
+  if (root.hasAttribute("autofocus")) return root
+  if (root.localName === "main") mainCandidate = root
+  else if (HEADING_TAGS.has(root.localName)) headingCandidate = root
+
+  const doc = root.ownerDocument
+  const showElement = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_ELEMENT : 1
+  const canWalk = Boolean(doc && typeof doc.createTreeWalker === "function")
+
+  const scanScope = (node: ParentNode, nestedShadows: ShadowRoot[]): Element | null => {
+    if (!node.firstElementChild) return null
+    if (canWalk && node instanceof Node) {
+      const walker = doc.createTreeWalker(node, showElement)
+      let current = walker.nextNode()
+      while (current) {
+        const element = current as Element
+        if (element.hasAttribute("autofocus")) return element
+        if (!mainCandidate) {
+          if (element.localName === "main") mainCandidate = element
+          else if (!headingCandidate && HEADING_TAGS.has(element.localName)) {
+            headingCandidate = element
+          }
+        }
+        if (element.shadowRoot) nestedShadows.push(element.shadowRoot)
+        current = walker.nextNode()
+      }
+      return null
+    }
+    for (const element of node.querySelectorAll("*")) {
+      if (element.hasAttribute("autofocus")) return element
+      if (!mainCandidate) {
+        if (element.localName === "main") mainCandidate = element
+        else if (!headingCandidate && HEADING_TAGS.has(element.localName)) {
+          headingCandidate = element
+        }
+      }
+      if (element.shadowRoot) nestedShadows.push(element.shadowRoot)
+    }
+    return null
+  }
+
+  const scanNestedDepthFirst = (shadows: ShadowRoot[]): Element | null => {
+    for (const shadowRoot of shadows) {
+      const deeper: ShadowRoot[] = []
+      const found = scanScope(shadowRoot, deeper)
+      if (found) return found
+      if (deeper.length > 0) {
+        const nestedFound = scanNestedDepthFirst(deeper)
+        if (nestedFound) return nestedFound
+      }
+    }
+    return null
+  }
+
+  const ownNested: ShadowRoot[] = []
+  if (root.shadowRoot) {
+    const found = scanScope(root.shadowRoot, ownNested)
+    if (found) return found
+  }
+
+  const lightNested: ShadowRoot[] = []
+  const foundInLight = scanScope(root, lightNested)
+  if (foundInLight) return foundInLight
+
+  const foundInOwnNested = scanNestedDepthFirst(ownNested)
+  if (foundInOwnNested) return foundInOwnNested
+
+  const foundInLightNested = scanNestedDepthFirst(lightNested)
+  if (foundInLightNested) return foundInLightNested
+
+  return mainCandidate ?? headingCandidate
 }
 
 function resolveFocusTarget(
@@ -3222,10 +3519,44 @@ function shadowRootsOnPath(event: Event, linkRoot: EventTarget | null): ShadowRo
   return roots
 }
 
+/** Whether `href` resolves independently of the current URL's pathname and query. */
+function isCacheableLinkHref(href: string): boolean {
+  const first = href.charCodeAt(0)
+  // Root-relative path ("/foo", excluding protocol-relative "//host" and "/\host").
+  if (first === 47) {
+    const second = href.charCodeAt(1)
+    return second !== 47 && second !== 92
+  }
+  return (
+    href.startsWith("http://") ||
+    href.startsWith("https://") ||
+    href.startsWith("HTTP://") ||
+    href.startsWith("HTTPS://")
+  )
+}
+
 /** Every open shadow root hosted at or below `root`, including nested ones. */
 function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
   const roots: ShadowRoot[] = []
+  const doc =
+    root instanceof Node ? (root.nodeType === 9 ? (root as Document) : root.ownerDocument) : null
+  const showElement = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_ELEMENT : 1
+  const canWalk = Boolean(doc && typeof doc.createTreeWalker === "function")
   const visit = (node: ParentNode) => {
+    if (!node.firstElementChild) return
+    if (canWalk && node instanceof Node) {
+      const walker = doc!.createTreeWalker(node, showElement)
+      let current = walker.nextNode()
+      while (current) {
+        const shadowRoot = (current as Element).shadowRoot
+        if (shadowRoot) {
+          roots.push(shadowRoot)
+          visit(shadowRoot)
+        }
+        current = walker.nextNode()
+      }
+      return
+    }
     for (const element of node.querySelectorAll("*")) {
       const shadowRoot = element.shadowRoot
       if (shadowRoot) {
@@ -3312,6 +3643,23 @@ function appendFormDataToUrl(url: URL, formData: FormData): URL {
   return next
 }
 
+function createLinkedAbortController(parent: AbortSignal): {
+  readonly controller: AbortController
+  dispose(): void
+} {
+  const controller = new AbortController()
+  if (parent.aborted) {
+    controller.abort(parent.reason)
+    return { controller, dispose: () => {} }
+  }
+  const onAbort = () => controller.abort(parent.reason)
+  parent.addEventListener("abort", onAbort, { once: true })
+  return {
+    controller,
+    dispose: () => parent.removeEventListener("abort", onAbort),
+  }
+}
+
 function createLoaderRequest(url: URL, navigation: NaosNavigation): Request {
   return new Request(url, {
     method: "GET",
@@ -3346,16 +3694,101 @@ function compileRouteMatchers(routes: readonly NaosRoute[]): RouteMatcher[] {
     for (const child of route.children ?? []) {
       visit(child, chain, fullPath)
     }
+    const compiled = getCompiledRoutePath(fullPath)
     matchers.push({
       chain,
-      exec: compileRoutePath(fullPath),
+      exec: compiled.exec,
       route,
+      staticPath: compiled.staticPath,
     })
   }
   for (const route of routes) {
-    visit(route, [], "/")
+    visit(route, EMPTY_ROUTE_CHAIN, "/")
   }
   return matchers
+}
+
+function getCompiledRouteTable(routes: readonly NaosRoute[]): CompiledRouteTable {
+  const cached = COMPILED_ROUTE_TABLE_CACHE.get(routes)
+  if (cached) return cached
+  const matchers = compileRouteMatchers(routes)
+  const staticRoutes = new Map<string, { readonly index: number; readonly matcher: RouteMatcher }>()
+  const dynamicMatchers: Array<{ readonly index: number; readonly matcher: RouteMatcher }> = []
+  for (let index = 0; index < matchers.length; index += 1) {
+    const matcher = matchers[index]!
+    if (matcher.staticPath !== null) {
+      if (!staticRoutes.has(matcher.staticPath)) {
+        staticRoutes.set(matcher.staticPath, { index, matcher })
+      }
+    } else {
+      dynamicMatchers.push({ index, matcher })
+    }
+  }
+  const table: CompiledRouteTable = { matchers, staticRoutes, dynamicMatchers }
+  COMPILED_ROUTE_TABLE_CACHE.set(routes, table)
+  return table
+}
+
+function matchRouteTable(table: CompiledRouteTable, pathname: string): MatchedRoute | null {
+  const staticHit = table.staticRoutes.get(pathname)
+  if (staticHit) {
+    for (const entry of table.dynamicMatchers) {
+      if (entry.index > staticHit.index) break
+      const params = entry.matcher.exec(pathname)
+      if (params) return { chain: entry.matcher.chain, params, route: entry.matcher.route }
+    }
+    return { chain: staticHit.matcher.chain, params: {}, route: staticHit.matcher.route }
+  }
+  for (const entry of table.dynamicMatchers) {
+    const params = entry.matcher.exec(pathname)
+    if (params) return { chain: entry.matcher.chain, params, route: entry.matcher.route }
+  }
+  return null
+}
+
+function matchRoutesShortCircuit(
+  routes: readonly NaosRoute[],
+  pathname: string,
+): MatchedRoute | null {
+  const visit = (
+    route: NaosRoute,
+    parents: readonly NaosRoute[],
+    basePath: string,
+  ): MatchedRoute | null => {
+    const fullPath = joinRoutePaths(basePath, route.path)
+    const chain = parents.length === 0 ? [route] : [...parents, route]
+    const children = route.children
+    if (children) {
+      for (let i = 0; i < children.length; i += 1) {
+        const childMatch = visit(children[i]!, chain, fullPath)
+        if (childMatch) return childMatch
+      }
+    }
+    const compiled = getCompiledRoutePath(fullPath)
+    const params =
+      compiled.staticPath !== null
+        ? pathname === compiled.staticPath
+          ? {}
+          : null
+        : compiled.exec(pathname)
+    if (params) return { chain, params, route }
+    return null
+  }
+  for (let i = 0; i < routes.length; i += 1) {
+    const hit = visit(routes[i]!, EMPTY_ROUTE_CHAIN, "/")
+    if (hit) return hit
+  }
+  return null
+}
+
+function matchRoutesForRender(routes: readonly NaosRoute[], pathname: string): MatchedRoute | null {
+  const cached = COMPILED_ROUTE_TABLE_CACHE.get(routes)
+  if (cached) return matchRouteTable(cached, pathname)
+  if (SEEN_RENDER_ROUTE_ARRAYS.has(routes)) {
+    return matchRouteTable(getCompiledRouteTable(routes), pathname)
+  }
+  SEEN_RENDER_ROUTE_ARRAYS.add(routes)
+  return matchRoutesShortCircuit(routes, pathname)
 }
 
 function joinRoutePaths(basePath: string, path: string): string {
@@ -3379,17 +3812,47 @@ function routeParamsKey(
   return JSON.stringify(names.map((name) => [name, params[name ?? ""] ?? null]))
 }
 
-function compileRoutePath(
-  path: string,
-): (pathname: string) => Readonly<Record<string, string>> | null {
-  // A regex matcher in every environment: one matching syntax, whatever
-  // URLPattern support the browser has.
-  const fallback = compileFallbackRoutePath(normalizeRoutePath(path))
-  return (pathname) => {
-    const match = fallback.regex.exec(pathname)
-    if (!match?.groups) return match ? {} : null
-    return normalizeGroups(match.groups)
+function getCompiledRoutePath(path: string): CompiledPath {
+  const normalized = normalizeRoutePath(path)
+  const cached = COMPILED_PATH_CACHE.get(normalized)
+  if (cached) return cached
+
+  let compiled: CompiledPath
+  if (normalized === "*") {
+    compiled = { staticPath: null, exec: () => ({}) }
+  } else {
+    const segments = normalized.split("/").filter(Boolean)
+    if (segments.length === 0) {
+      compiled = {
+        staticPath: "/",
+        exec: (pathname) => (pathname === "/" ? {} : null),
+      }
+    } else if (
+      !segments.some((segment) => segment === "*" || /^:([A-Za-z0-9_]+)([?*]?)$/u.test(segment))
+    ) {
+      const staticPath = `/${segments.join("/")}`
+      compiled = {
+        staticPath,
+        exec: (pathname) => (pathname === staticPath ? {} : null),
+      }
+    } else {
+      // A regex matcher in every environment: one matching syntax, whatever
+      // URLPattern support the browser has.
+      const fallback = compileFallbackRoutePath(normalized)
+      compiled = {
+        staticPath: null,
+        exec: (pathname) => {
+          const match = fallback.regex.exec(pathname)
+          if (!match?.groups) return match ? {} : null
+          return normalizeGroups(match.groups)
+        },
+      }
+    }
   }
+
+  if (COMPILED_PATH_CACHE.size >= MAX_COMPILED_PATH_CACHE) COMPILED_PATH_CACHE.clear()
+  COMPILED_PATH_CACHE.set(normalized, compiled)
+  return compiled
 }
 
 function compileFallbackRoutePath(path: string): { readonly regex: RegExp } {
@@ -3659,16 +4122,10 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
   const url = new URL(options.request.url)
   const basePath = normalizeBasePath(options.basePath ?? "/")
   const pathname = toInternalPath(url, basePath)
-  const matched =
-    pathname === null
-      ? undefined
-      : compileRouteMatchers(options.routes(cache))
-          .map((matcher) => ({ matcher, params: matcher.exec(pathname) }))
-          .find((item) => item.params !== null)
+  const matched = pathname === null ? null : matchRoutesForRender(options.routes(cache), pathname)
   if (!matched) throw new NaosRenderError(404, `No route matches ${url.pathname}.`)
-  if (matched.matcher.chain.length !== 1)
-    throw new Error("App rendering requires one matching flat route.")
-  const route = matched.matcher.route
+  if (matched.chain.length !== 1) throw new Error("App rendering requires one matching flat route.")
+  const route = matched.route
   if (!route.tag) throw new Error("App rendering requires a tagged route.")
   const navigation: NaosNavigation = {
     id: 0,
@@ -3680,7 +4137,7 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
   const match: NaosRouteMatch = {
     route,
     url,
-    params: matched.params!,
+    params: matched.params,
     search: url.searchParams,
     navigation,
   }
@@ -3695,8 +4152,33 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
       resolveRenderRedirect(guard, basePath, url),
     )
   }
-  await route.load?.(navigation)
-  const data = await route.loader?.({ ...match, request: options.request })
+  let data: unknown
+  if (route.load && route.loader) {
+    const linked = createLinkedAbortController(navigation.signal)
+    const loaderNavigation: NaosNavigation = { ...navigation, signal: linked.controller.signal }
+    const loaderRequest = new Request(options.request, { signal: linked.controller.signal })
+    const loadFn = route.load
+    const loaderFn = route.loader
+    // Start module load synchronously before loader so call-start order is
+    // preserved while async network I/O overlaps.
+    const loadPromise = new Promise((resolve) => resolve(loadFn(navigation))).catch(
+      (error: unknown) => {
+        linked.controller.abort(error)
+        throw error
+      },
+    )
+    const loaderPromise = new Promise((resolve) =>
+      resolve(loaderFn({ ...match, navigation: loaderNavigation, request: loaderRequest })),
+    )
+    try {
+      ;[, data] = await Promise.all([loadPromise, loaderPromise])
+    } finally {
+      linked.dispose()
+    }
+  } else {
+    await route.load?.(navigation)
+    data = await route.loader?.({ ...match, request: options.request })
+  }
   const result = { ...match, data: data ?? null, actionData: options.actionData ?? null }
   const html = await options.render(result, cache)
   const dehydrate = options.dehydrate
@@ -3709,9 +4191,7 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
     actionData: options.actionData ?? null,
     resources: dehydrate ? cache.dehydrate().filter(([key, value]) => dehydrate(key, value)) : [],
   }
-  if (!isAppSnapshot(snapshot))
-    throw new Error("App snapshot contains non-JSON data or an invalid expiry.")
-  const serializedSnapshot = JSON.stringify(snapshot).replace(/</gu, "\\u003c")
+  const serializedSnapshot = serializeAppSnapshot(snapshot)
   return { html, snapshot, serializedSnapshot }
 }
 
@@ -3723,6 +4203,48 @@ async function renderAppRequest<Cache extends NaosSnapshotCache>(
 function resolveRenderRedirect(to: string | URL, basePath: string, url: URL): string {
   if (to instanceof URL) return to.href
   return resolveAppUrl(to, basePath, url).href
+}
+
+/**
+ * Serializes `snapshot` to script-safe JSON while validating JSON-safety in a
+ * single pass (rejecting non-plain objects, `toJSON()` coercions, symbols,
+ * non-finite numbers, sparse/extra-keyed arrays, undefined/functions/bigints,
+ * and circular references).
+ */
+function serializeAppSnapshot(snapshot: NaosAppSnapshot): string {
+  if (typeof snapshot.expiresAt !== "number" || !Number.isFinite(snapshot.expiresAt)) {
+    throw new Error(NON_JSON_SNAPSHOT_ERROR)
+  }
+  try {
+    const json = JSON.stringify(snapshot, function (key, value) {
+      const raw = (this as Record<string, unknown>)[key]
+      if (raw === null || typeof raw === "string" || typeof raw === "boolean") return value
+      if (typeof raw === "number") {
+        if (!Number.isFinite(raw)) throw new Error(NON_JSON_SNAPSHOT_ERROR)
+        return value
+      }
+      if (typeof raw !== "object" || raw !== value) {
+        throw new Error(NON_JSON_SNAPSHOT_ERROR)
+      }
+      if (Array.isArray(raw)) {
+        if (Object.keys(raw).length !== raw.length) {
+          throw new Error(NON_JSON_SNAPSHOT_ERROR)
+        }
+      } else {
+        const prototype = Object.getPrototypeOf(raw)
+        if (prototype !== Object.prototype && prototype !== null) {
+          throw new Error(NON_JSON_SNAPSHOT_ERROR)
+        }
+      }
+      if (Object.getOwnPropertySymbols(raw).length > 0) {
+        throw new Error(NON_JSON_SNAPSHOT_ERROR)
+      }
+      return value
+    })
+    return json.replace(/</gu, "\\u003c")
+  } catch {
+    throw new Error(NON_JSON_SNAPSHOT_ERROR)
+  }
 }
 
 function isJson(value: unknown, seen = new Set<object>()): boolean {
@@ -3741,7 +4263,7 @@ function isJson(value: unknown, seen = new Set<object>()): boolean {
   return valid
 }
 
-function isAppSnapshot(value: unknown): value is NaosAppSnapshot {
+function isAppSnapshotEnvelope(value: unknown): value is NaosAppSnapshot {
   return (
     isRecord(value) &&
     value.version === 1 &&
@@ -3755,7 +4277,6 @@ function isAppSnapshot(value: unknown): value is NaosAppSnapshot {
     value.resources.every(
       (entry: unknown) =>
         Array.isArray(entry) && entry.length === 2 && typeof entry[0] === "string",
-    ) &&
-    isJson(value)
+    )
   )
 }

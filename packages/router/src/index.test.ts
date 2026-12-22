@@ -6420,3 +6420,611 @@ describe("view transitions that end without committing (#485)", () => {
     }
   })
 })
+
+describe("router performance optimizations (#543)", () => {
+  it("runs route load() and loader() in parallel on navigate while preserving call-start order", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const events: string[] = []
+    let resolveLoad = () => {}
+    let resolveLoader = (_value: { ok: boolean }) => {}
+    const loadGate = new Promise<void>((resolve) => {
+      resolveLoad = resolve
+    })
+    const loaderGate = new Promise<{ ok: boolean }>((resolve) => {
+      resolveLoader = resolve
+    })
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/parallel",
+          tag: "app-parallel-view",
+          load() {
+            events.push("load:start")
+            return loadGate.then(() => {
+              events.push("load:end")
+            })
+          },
+          loader() {
+            events.push("loader:start")
+            return loaderGate.then((value) => {
+              events.push("loader:end")
+              return value
+            })
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const pending = router.navigate("/parallel")
+    // Both started synchronously in load-before-loader order before load resolved.
+    expect(events).toEqual(["load:start", "loader:start"])
+
+    resolveLoader({ ok: true })
+    await waitForRouterWork()
+    expect(events).toEqual(["load:start", "loader:start", "loader:end"])
+
+    resolveLoad()
+    const match = await pending
+    expect(match?.data).toEqual({ ok: true })
+    expect(events).toEqual(["load:start", "loader:start", "loader:end", "load:end"])
+  })
+
+  it("aborts the loader signal and dispatches navigationerror when load() rejects during navigate", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    let rejectLoad = (_error: Error) => {}
+    let navSignal: AbortSignal | null = null
+    let reqSignal: AbortSignal | null = null
+    const loaderAborted = vi.fn()
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/broken-chunk",
+          tag: "app-broken-chunk",
+          load: () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectLoad = reject
+            }),
+          loader({ navigation, request }) {
+            navSignal = navigation.signal
+            reqSignal = request.signal
+            return new Promise<string>((_resolve, reject) => {
+              navigation.signal.addEventListener(
+                "abort",
+                () => {
+                  loaderAborted()
+                  reject(new Error("loader aborted"))
+                },
+                { once: true },
+              )
+            })
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const navErrors = vi.fn()
+    router.addEventListener("naos:navigationerror", navErrors)
+
+    const pending = router.navigate("/broken-chunk")
+    expect(navSignal).not.toBeNull()
+    expect(navSignal!.aborted).toBe(false)
+    expect(reqSignal!.aborted).toBe(false)
+
+    rejectLoad(new Error("chunk failed"))
+    await expect(pending).rejects.toThrow("chunk failed")
+    expect(navSignal!.aborted).toBe(true)
+    expect(reqSignal!.aborted).toBe(true)
+    expect(loaderAborted).toHaveBeenCalledTimes(1)
+    expect(navErrors).toHaveBeenCalledTimes(1)
+  })
+
+  it("runs load() and loader() concurrently during prefetch and aborts loader when load() rejects", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const starts: string[] = []
+    let rejectLoad = (_error: Error) => {}
+    const signals: { loader?: AbortSignal } = {}
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/prefetch-fail",
+          tag: "app-prefetch-fail",
+          load() {
+            starts.push("load")
+            return new Promise<void>((_resolve, reject) => {
+              rejectLoad = reject
+            })
+          },
+          loader({ navigation }) {
+            starts.push("loader")
+            signals.loader = navigation.signal
+            return new Promise<string>((_resolve, reject) => {
+              navigation.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              })
+            })
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const prefetching = router.prefetch("/prefetch-fail")
+    expect(starts).toEqual(["load", "loader"])
+    expect(signals.loader?.aborted).toBe(false)
+
+    rejectLoad(new Error("prefetch chunk failed"))
+    await expect(prefetching).rejects.toThrow("prefetch chunk failed")
+    expect(signals.loader?.aborted).toBe(true)
+  })
+
+  it("runs load() and action() concurrently during submit and aborts action when load() rejects", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const starts: string[] = []
+    let rejectLoad = (_error: Error) => {}
+    const signals: { action?: AbortSignal } = {}
+
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        {
+          path: "/submit-parallel",
+          tag: "app-submit-parallel",
+          load() {
+            starts.push("load")
+            return new Promise<void>((_resolve, reject) => {
+              rejectLoad = reject
+            })
+          },
+          action({ navigation }) {
+            starts.push("action")
+            signals.action = navigation.signal
+            return new Promise<string>((_resolve, reject) => {
+              navigation.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              })
+            })
+          },
+        },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    const submitting = router.submit("/submit-parallel", { formData: {}, method: "post" })
+    expect(starts).toEqual(["load", "action"])
+    expect(signals.action?.aborted).toBe(false)
+
+    rejectLoad(new Error("action chunk failed"))
+    await expect(submitting).rejects.toThrow("action chunk failed")
+    expect(signals.action?.aborted).toBe(true)
+  })
+
+  it("runs load() and loader() concurrently in renderApp and aborts loader when load() rejects", async () => {
+    class MemoryCache {
+      dehydrate(): ReadonlyArray<readonly [string, unknown]> {
+        return []
+      }
+      hydrate(): void {}
+    }
+
+    const starts: string[] = []
+    let resolveLoad = () => {}
+    let resolveLoader = (_value: string) => {}
+    const renderPromise = renderApp({
+      request: new Request("https://naos.test/ssr-parallel"),
+      Cache: MemoryCache,
+      routes: () => [
+        {
+          path: "/ssr-parallel",
+          tag: "app-ssr-parallel",
+          load() {
+            starts.push("load")
+            return new Promise<void>((resolve) => {
+              resolveLoad = resolve
+            })
+          },
+          loader() {
+            starts.push("loader")
+            return new Promise<string>((resolve) => {
+              resolveLoader = resolve
+            })
+          },
+        },
+      ],
+      render: ({ data }) => `<app-ssr-parallel>${String(data)}</app-ssr-parallel>`,
+      expiresAt: Date.now() + 60_000,
+    })
+
+    await waitForRouterWork()
+    expect(starts).toEqual(["load", "loader"])
+    resolveLoader("loaded")
+    resolveLoad()
+    const rendered = await renderPromise
+    expect(rendered.snapshot.data).toBe("loaded")
+
+    let rejectSsrLoad = (_error: Error) => {}
+    const ssrSignals: { loader?: AbortSignal } = {}
+    const failingRender = renderApp({
+      request: new Request("https://naos.test/ssr-fail"),
+      Cache: MemoryCache,
+      routes: () => [
+        {
+          path: "/ssr-fail",
+          tag: "app-ssr-fail",
+          load: () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectSsrLoad = reject
+            }),
+          loader({ navigation }) {
+            ssrSignals.loader = navigation.signal
+            return new Promise<string>((_resolve, reject) => {
+              navigation.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+                once: true,
+              })
+            })
+          },
+        },
+      ],
+      render: () => "<app-ssr-fail></app-ssr-fail>",
+      expiresAt: Date.now() + 60_000,
+    })
+
+    await waitForRouterWork()
+    expect(ssrSignals.loader?.aborted).toBe(false)
+    rejectSsrLoad(new Error("ssr chunk failed"))
+    await expect(failingRender).rejects.toThrow("ssr chunk failed")
+    expect(ssrSignals.loader?.aborted).toBe(true)
+  })
+
+  it("discovers built-in element open shadow roots and disconnects detached shadow observers", async () => {
+    const observers = new Map<Node, { readonly disconnect: ReturnType<typeof vi.fn> }>()
+    const RealMutationObserver = globalThis.MutationObserver
+    class TrackingMutationObserver extends RealMutationObserver {
+      readonly disconnectSpy = vi.fn(() => super.disconnect())
+      override observe(target: Node, options?: MutationObserverInit): void {
+        observers.set(target, { disconnect: this.disconnectSpy })
+        super.observe(target, options)
+      }
+      override disconnect(): void {
+        this.disconnectSpy()
+      }
+    }
+    vi.stubGlobal("MutationObserver", TrackingMutationObserver)
+
+    const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll")
+    const docQsaSpy = vi.spyOn(Document.prototype, "querySelectorAll")
+
+    try {
+      document.body.innerHTML = `<main data-outlet></main>`
+      const outlet = document.querySelector("[data-outlet]")
+      if (!outlet) throw new Error("Missing test outlet.")
+
+      // Built-in <div> with imperative attachShadow (not a hyphenated custom element).
+      const host = document.createElement("div")
+      const shadow = host.attachShadow({ mode: "open" })
+      shadow.innerHTML = `<form data-naos-action action="https://naos.test/builtin" method="post"><button>Go</button></form>`
+      document.body.append(host)
+
+      const action = vi.fn(() => ({ ok: true }))
+      const platform = setupPlatform("https://naos.test/")
+      const router = createRouter({
+        outlet,
+        routes: defineRoutes([
+          { path: "/builtin", tag: "app-builtin-shadow", action },
+          { path: "*", tag: "app-builtin-fallback" },
+        ] as const),
+        ...({ platform: platform.routerPlatform } as { platform: unknown }),
+      })
+      router.start()
+      try {
+        await waitForRouterWork()
+
+        // Built-in element shadow root was discovered and observed without wildcard scans.
+        const shadowTracker = observers.get(shadow)
+        expect(shadowTracker).toBeDefined()
+        expect(shadowTracker!.disconnect).not.toHaveBeenCalled()
+        expect(qsaSpy.mock.calls.some(([sel]) => sel === "*")).toBe(false)
+        expect(docQsaSpy.mock.calls.some(([sel]) => sel === "*")).toBe(false)
+
+        // Form inside built-in element's shadow root is intercepted.
+        const form = shadow.querySelector("form")!
+        const submitEvent = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+        form.dispatchEvent(submitEvent)
+        expect(submitEvent.defaultPrevented).toBe(true)
+        await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+
+        // Removing the host truly disconnects its dedicated MutationObserver.
+        host.remove()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(shadowTracker!.disconnect).toHaveBeenCalledTimes(1)
+
+        // Re-attaching a pooled host creates a fresh observer and restores form handling.
+        document.body.append(host)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        const reattachedTracker = observers.get(shadow)
+        expect(reattachedTracker).toBeDefined()
+        expect(reattachedTracker).not.toBe(shadowTracker)
+        expect(reattachedTracker!.disconnect).not.toHaveBeenCalled()
+      } finally {
+        router.stop()
+      }
+    } finally {
+      qsaSpy.mockRestore()
+      docQsaSpy.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("updates active links incrementally without touching unchanged inactive anchors", async () => {
+    document.body.innerHTML = `
+      <nav>
+        <a href="/a" data-a>A</a>
+        <a href="/b" data-b>B</a>
+        <a href="/idle-1" data-idle-1>Idle 1</a>
+        <a href="/idle-2" data-idle-2>Idle 2</a>
+      </nav>
+      <main data-outlet></main>
+    `
+    const outlet = document.querySelector("[data-outlet]")
+    const linkA = document.querySelector<HTMLAnchorElement>("[data-a]")
+    const linkB = document.querySelector<HTMLAnchorElement>("[data-b]")
+    const idle1 = document.querySelector<HTMLAnchorElement>("[data-idle-1]")
+    const idle2 = document.querySelector<HTMLAnchorElement>("[data-idle-2]")
+    if (!outlet || !linkA || !linkB || !idle1 || !idle2) {
+      throw new Error("Missing active-link test setup.")
+    }
+
+    const platform = setupPlatform("https://naos.test/a")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-inc-a" },
+        { path: "/b", tag: "app-inc-b" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    await router.navigate("/a")
+    expect(linkA.hasAttribute("data-active")).toBe(true)
+    expect(linkA.getAttribute("aria-current")).toBe("page")
+    expect(linkB.hasAttribute("data-active")).toBe(false)
+
+    const idle1Remove = vi.spyOn(idle1, "removeAttribute")
+    const idle2Remove = vi.spyOn(idle2, "removeAttribute")
+    const idle1Set = vi.spyOn(idle1, "setAttribute")
+    const idle2Set = vi.spyOn(idle2, "setAttribute")
+
+    await router.navigate("/b")
+    expect(linkA.hasAttribute("data-active")).toBe(false)
+    expect(linkA.getAttribute("aria-current")).toBeNull()
+    expect(linkB.hasAttribute("data-active")).toBe(true)
+    expect(linkB.getAttribute("aria-current")).toBe("page")
+    expect(idle1Remove).not.toHaveBeenCalled()
+    expect(idle2Remove).not.toHaveBeenCalled()
+    expect(idle1Set).not.toHaveBeenCalled()
+    expect(idle2Set).not.toHaveBeenCalled()
+  })
+
+  it("resolves default focus target priority [autofocus] > main > h1..h6 in a single pass", async () => {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    class AppFocusNestedAuto extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML = `<button autofocus data-auto>Auto</button>`
+      }
+    }
+    class AppFocusPriorityAll extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML = `
+          <h1>Heading</h1>
+          <main><p>Main</p></main>
+          <app-focus-nested-auto></app-focus-nested-auto>
+        `
+      }
+    }
+    class AppFocusMainOverHeading extends HTMLElement {
+      constructor() {
+        super()
+        this.attachShadow({ mode: "open" }).innerHTML = `
+          <h1>Heading first</h1>
+          <section><main><p>Main second</p></main></section>
+        `
+      }
+    }
+    for (const [tag, ctor] of [
+      ["app-focus-nested-auto", AppFocusNestedAuto],
+      ["app-focus-priority-all", AppFocusPriorityAll],
+      ["app-focus-main-over-heading", AppFocusMainOverHeading],
+    ] as const) {
+      if (!customElements.get(tag)) customElements.define(tag, ctor)
+    }
+
+    const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll")
+    const platform = setupPlatform("https://naos.test/")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/all", tag: "app-focus-priority-all" },
+        { path: "/main-vs-h1", tag: "app-focus-main-over-heading" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    try {
+      await router.navigate("/all")
+      const nested = outlet.firstElementChild?.shadowRoot?.querySelector("app-focus-nested-auto")
+      expect(nested?.shadowRoot?.activeElement?.hasAttribute("data-auto")).toBe(true)
+
+      await router.navigate("/main-vs-h1")
+      expect(outlet.firstElementChild?.shadowRoot?.activeElement?.tagName.toLowerCase()).toBe(
+        "main",
+      )
+
+      expect(qsaSpy.mock.calls.some(([sel]) => sel === "*")).toBe(false)
+    } finally {
+      qsaSpy.mockRestore()
+    }
+  })
+
+  it("short-circuits route matching in renderApp, preserves dynamic-before-static precedence, and validates snapshots in one pass", async () => {
+    class MemoryCache {
+      dehydrate(): ReadonlyArray<readonly [string, unknown]> {
+        return []
+      }
+      hydrate(): void {}
+    }
+
+    const untouchedPathGetter = vi.fn(() => "/never-reached")
+    const freshRoutes = (): readonly NaosRoute[] => [
+      { path: "/fast", tag: "app-fast", loader: () => ({ ok: true }) },
+      {
+        get path() {
+          return untouchedPathGetter()
+        },
+        tag: "app-never",
+      },
+    ]
+
+    const first = await renderApp({
+      request: new Request("https://naos.test/fast"),
+      Cache: MemoryCache,
+      routes: freshRoutes,
+      render: () => "<app-fast></app-fast>",
+      expiresAt: Date.now() + 60_000,
+    })
+    expect(first.snapshot.data).toEqual({ ok: true })
+    expect(untouchedPathGetter).not.toHaveBeenCalled()
+
+    // Dynamic route declared before a static route must keep winning on cached tables.
+    const staticRoutes = defineRoutes([
+      { path: "/:slug", tag: "app-dynamic", loader: ({ params }) => ({ dynamic: params.slug }) },
+      { path: "/about", tag: "app-static", loader: () => ({ static: true }) },
+    ] as const)
+    for (let i = 0; i < 3; i += 1) {
+      const rendered = await renderApp({
+        request: new Request("https://naos.test/about"),
+        Cache: MemoryCache,
+        routes: () => staticRoutes,
+        render: () => "<app-dynamic></app-dynamic>",
+        expiresAt: Date.now() + 60_000,
+      })
+      expect(rendered.snapshot.route).toBe("/:slug")
+      expect(rendered.snapshot.data).toEqual({ dynamic: "about" })
+    }
+
+    // Single-pass JSON-safety validation catches non-JSON edge cases.
+    const makeOpts = (actionData: unknown) => ({
+      request: new Request("https://naos.test/fast"),
+      Cache: MemoryCache,
+      routes: () => [{ path: "/fast", tag: "app-fast" }],
+      render: () => "<app-fast></app-fast>",
+      expiresAt: Date.now() + 60_000,
+      actionData,
+    })
+    const sparse: unknown[] = [1]
+    sparse[2] = 3
+    const withExtraProp = Object.assign([1], { extra: "bad" })
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+
+    for (const invalid of [
+      new Date(),
+      { toJSON: () => "coerced" },
+      { bad: Number.NaN },
+      { bad: undefined },
+      { [Symbol("k")]: 1 },
+      new Map(),
+      sparse,
+      withExtraProp,
+      circular,
+    ]) {
+      await expect(renderApp(makeOpts(invalid))).rejects.toThrow("non-JSON")
+    }
+
+    const nullProto = Object.assign(Object.create(null) as Record<string, unknown>, { a: 1 })
+    const okNullProto = await renderApp(makeOpts(nullProto))
+    expect(JSON.parse(okNullProto.serializedSnapshot).actionData).toEqual({ a: 1 })
+  })
+
+  it("defers scroll position sessionStorage writes until visibilitychange(hidden), pagehide, or stop()", async () => {
+    const setItem = vi.fn()
+    const items = new Map<string, string>()
+    const storage = {
+      getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        setItem(key, value)
+        items.set(key, value)
+      },
+    }
+    const platform = setupPlatform("https://naos.test/a", { storage })
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/a", tag: "app-defer-a" },
+        { path: "/b", tag: "app-defer-b" },
+        { path: "/c", tag: "app-defer-c" },
+      ] as const),
+      ...({ platform: platform.routerPlatform } as { platform: unknown }),
+    })
+
+    router.start()
+    await waitForRouterWork()
+    platform.setScroll({ x: 0, y: 120 })
+    await router.navigate("/b")
+    platform.setScroll({ x: 0, y: 340 })
+    await router.navigate("/c")
+
+    // SPA navigations kept positions in memory without synchronous storage writes.
+    expect(setItem).not.toHaveBeenCalled()
+
+    // Backgrounding the tab flushes pending scroll positions once.
+    const originalVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState")
+    try {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "hidden",
+      })
+      document.dispatchEvent(new Event("visibilitychange"))
+      expect(setItem).toHaveBeenCalledTimes(1)
+      const persisted = JSON.parse(items.get("naos-router:scroll-positions") ?? "[]") as Array<
+        [string, { x: number; y: number }]
+      >
+      expect(persisted.map(([, pos]) => pos.y)).toEqual([120, 340, 0])
+    } finally {
+      if (originalVisibility) Object.defineProperty(document, "visibilityState", originalVisibility)
+      else delete (document as { visibilityState?: string }).visibilityState
+      router.stop()
+    }
+  })
+})
