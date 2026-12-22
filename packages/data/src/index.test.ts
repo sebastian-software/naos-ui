@@ -2722,22 +2722,76 @@ describe("structural sharing and equality bail-out", () => {
     expect(protoResult.__proto__).toBe(protoPrev.__proto__)
   })
 
-  it("handles circular and shared references without overflowing the stack", () => {
-    type Node = { value: number; self?: Node; unchanged?: { label: string } }
-    const a: Node = { value: 1, unchanged: { label: "keep" } }
-    a.self = a
-    const b: Node = { value: 1, unchanged: { label: "keep" } }
-    b.self = b
+  it("returns next untouched when either value contains a cycle", () => {
+    type Graph = Record<string, unknown>
+    const self = (value: number): Graph => {
+      const a: Graph = { value, keep: { label: "keep" } }
+      a.self = a
+      return a
+    }
+    const mutual = (value: number): Graph => {
+      const a: Graph = { keep: { label: "keep" } }
+      const b: Graph = { value, a }
+      a.b = b
+      return a
+    }
+    const inArray = (value: number): Graph => {
+      const list: unknown[] = [{ label: "keep" }, value]
+      list.push(list)
+      return { list }
+    }
+    const nested = (value: number): Graph => {
+      const parent: Graph = { name: "parent" }
+      parent.children = [{ value, meta: { parent } }]
+      return { keep: { label: "keep" }, tree: { parent } }
+    }
 
-    const result = replaceEqualDeep(a, b)
-    expect(result.unchanged).toBe(a.unchanged)
-    expect(result.self).toBe(b)
+    for (const create of [self, mutual, inArray, nested]) {
+      const prev = create(1)
+      for (const next of [create(1), create(2)]) {
+        expect(replaceEqualDeep(prev, next)).toBe(next)
+      }
+    }
 
-    // Shared DAG references are not treated as cycles.
+    const looped = self(1)
+    expect((replaceEqualDeep(self(1), looped) as Graph).self).toBe(looped)
+
+    // Only prev is cyclic.
+    const finite = { value: 1, keep: { label: "keep" }, self: { value: 1, self: { value: 1 } } }
+    expect(replaceEqualDeep(self(1), finite)).toBe(finite)
+  })
+
+  it("returns next untouched when a value new in next refers back to it", () => {
+    type Graph = Record<string, unknown>
+    const keep = { label: "keep" }
+    const added: Graph = { keep: { ...keep } }
+    added.self = added
+    expect(replaceEqualDeep({ keep }, added)).toBe(added)
+
+    const replaced: Graph = { keep: { ...keep } }
+    replaced.child = { items: [{ parent: replaced }] }
+    expect(replaceEqualDeep({ keep, child: null }, replaced)).toBe(replaced)
+
+    const appended: unknown[] = [{ ...keep }]
+    appended.push(appended)
+    expect(replaceEqualDeep([keep], appended)).toBe(appended)
+  })
+
+  it("still shares repeated references that form no cycle", () => {
     const shared = { id: 1 }
-    const prevDag = [shared, shared]
-    const nextDag = [{ id: 1 }, { id: 1 }]
+    const prevDag = { list: [shared, shared], again: { shared } }
+    const nextShared = { id: 1 }
+    const nextDag = { list: [nextShared, nextShared], again: { shared: nextShared } }
     expect(replaceEqualDeep(prevDag, nextDag)).toBe(prevDag)
+
+    const extra = { shared: nextShared }
+    const changed = { ...nextDag, extra: [extra, extra] }
+    const result = replaceEqualDeep(prevDag, changed)
+    expect(result).not.toBe(changed)
+    expect(result).toEqual(changed)
+    expect(result.list).toBe(prevDag.list)
+    expect(result.again).toBe(prevDag.again)
+    expect(result.extra).toBe(changed.extra)
   })
 
   it("preserves unchanged references across SWR refetches and skips identical write notifications", async () => {

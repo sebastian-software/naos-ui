@@ -234,8 +234,11 @@ navigation to that URL consumes the cached result instead of re-running the
 loader. Prefetching never commits UI, an in-flight prefetch is aborted through
 its loader `AbortSignal` when a navigation to a different URL supersedes it,
 and a failed prefetch is dropped so the real navigation retries cleanly.
-An action that ran and `router.reload()` drop all prefetched loader data, so
-the next navigation loads fresh data.
+An action that ran (even if it, or a step after it, failed) and
+`router.reload()` drop all prefetched loader data, so the next navigation loads
+fresh data. Navigations and prefetches run `load` and `loader` in parallel; a
+submission waits for every level's `load` first, so an action never runs for a
+view that can't be shown.
 
 Anchors opt into declarative prefetch with `data-naos-prefetch`:
 

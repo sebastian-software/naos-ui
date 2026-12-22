@@ -269,44 +269,40 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       error: undefined,
     })
 
+    const fail = (error: unknown): void => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      initialController = undefined
+      setState({ status: "error", fetching: false, error })
+    }
+
     return runPageFetchWithRetry(
       fetcher,
       resourceArgument,
       { signal: controller.signal, cursor: undefined, direction: "initial" },
       options.retry,
-    ).then(
-      (result) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        initialController = undefined
-        nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
-        prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
-        const merged = mergePageItems(
-          EMPTY_ITEMS,
-          result.items,
-          "initial",
-          options.dedupeBy,
-          seenKeys,
-        )
-        setState({
-          status: "success",
-          items: merged,
-          hasMore: nextCursor !== undefined,
-          hasPrevious: prevCursor !== undefined,
-          fetching: false,
-          totalCount: result.totalCount,
-          error: undefined,
-        })
-      },
-      (error) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        initialController = undefined
-        setState({
-          status: "error",
-          fetching: false,
-          error,
-        })
-      },
-    )
+    ).then((result) => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      // Merging runs `dedupeBy`, which may throw: commit nothing before it.
+      let merged: readonly Item[]
+      try {
+        merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, seenKeys)
+      } catch (error) {
+        fail(error)
+        return
+      }
+      initialController = undefined
+      nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
+      prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
+      setState({
+        status: "success",
+        items: merged,
+        hasMore: nextCursor !== undefined,
+        hasPrevious: prevCursor !== undefined,
+        fetching: false,
+        totalCount: result.totalCount,
+        error: undefined,
+      })
+    }, fail)
   }
 
   function ensureStarted(): void {
@@ -337,38 +333,39 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
     nextController = controller
     setState({ fetchingMore: true, error: undefined })
 
+    const fail = (error: unknown): void => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      nextController = undefined
+      nextPromise = undefined
+      setState({ status: "error", fetchingMore: false, error })
+    }
+
     const promise = runPageFetchWithRetry(
       fetcher,
       resourceArgument,
       { signal: controller.signal, cursor, direction: "next" },
       options.retry,
-    ).then(
-      (result) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        nextController = undefined
-        nextPromise = undefined
-        nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
-        const merged = mergePageItems(state.items, result.items, "next", options.dedupeBy, seenKeys)
-        setState({
-          status: "success",
-          items: merged,
-          hasMore: nextCursor !== undefined,
-          fetchingMore: false,
-          totalCount: result.totalCount ?? state.totalCount,
-          error: undefined,
-        })
-      },
-      (error) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        nextController = undefined
-        nextPromise = undefined
-        setState({
-          status: "error",
-          fetchingMore: false,
-          error,
-        })
-      },
-    )
+    ).then((result) => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      let merged: readonly Item[]
+      try {
+        merged = mergePageItems(state.items, result.items, "next", options.dedupeBy, seenKeys)
+      } catch (error) {
+        fail(error)
+        return
+      }
+      nextController = undefined
+      nextPromise = undefined
+      nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
+      setState({
+        status: "success",
+        items: merged,
+        hasMore: nextCursor !== undefined,
+        fetchingMore: false,
+        totalCount: result.totalCount ?? state.totalCount,
+        error: undefined,
+      })
+    }, fail)
 
     nextPromise = promise
     return promise
@@ -386,44 +383,39 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
     prevController = controller
     setState({ fetchingPrevious: true, error: undefined })
 
+    const fail = (error: unknown): void => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      prevController = undefined
+      prevPromise = undefined
+      setState({ status: "error", fetchingPrevious: false, error })
+    }
+
     const promise = runPageFetchWithRetry(
       fetcher,
       resourceArgument,
       { signal: controller.signal, cursor, direction: "previous" },
       options.retry,
-    ).then(
-      (result) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        prevController = undefined
-        prevPromise = undefined
-        prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
-        const merged = mergePageItems(
-          state.items,
-          result.items,
-          "previous",
-          options.dedupeBy,
-          seenKeys,
-        )
-        setState({
-          status: "success",
-          items: merged,
-          hasPrevious: prevCursor !== undefined,
-          fetchingPrevious: false,
-          totalCount: result.totalCount ?? state.totalCount,
-          error: undefined,
-        })
-      },
-      (error) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        prevController = undefined
-        prevPromise = undefined
-        setState({
-          status: "error",
-          fetchingPrevious: false,
-          error,
-        })
-      },
-    )
+    ).then((result) => {
+      if (disposed || runGen !== generation || controller.signal.aborted) return
+      let merged: readonly Item[]
+      try {
+        merged = mergePageItems(state.items, result.items, "previous", options.dedupeBy, seenKeys)
+      } catch (error) {
+        fail(error)
+        return
+      }
+      prevController = undefined
+      prevPromise = undefined
+      prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined
+      setState({
+        status: "success",
+        items: merged,
+        hasPrevious: prevCursor !== undefined,
+        fetchingPrevious: false,
+        totalCount: result.totalCount ?? state.totalCount,
+        error: undefined,
+      })
+    }, fail)
 
     prevPromise = promise
     return promise

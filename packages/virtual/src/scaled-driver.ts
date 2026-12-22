@@ -369,6 +369,17 @@ export function scaledContainerDriver(
           : containerRect.left - left) + getScroll()
   }
 
+  /** Re-reads the container offset; returns whether it changed. */
+  function refreshOffset(): boolean {
+    const prev = containerOffset
+    measureOffset()
+    if (containerOffset === prev) return false
+    if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
+      pinnedToEnd = isAtEnd(getScroll())
+    }
+    return true
+  }
+
   function computeWindowLeading(winStart: number, winEnd: number): number {
     const count = layout.length()
     if (count === 0) return 0
@@ -417,7 +428,7 @@ export function scaledContainerDriver(
     return [start, end]
   }
 
-  function syncRange(notify: boolean, checkMetrics = false, refreshOffset = false): void {
+  function syncRange(notify: boolean, checkMetrics = false, fromScroll = false): void {
     const prevLogicalPos = logicalPos
     const prevAnchorDom = anchorDom
     const prevSyncedScaled = syncedScaled
@@ -435,28 +446,21 @@ export function scaledContainerDriver(
     ) {
       return
     }
-    if (refreshOffset && !sameRange) {
-      const prevOffset = containerOffset
-      measureOffset()
-      if (containerOffset !== prevOffset) {
-        if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-          pinnedToEnd = isAtEnd(getScroll())
-        }
-        logicalPos = prevLogicalPos
-        anchorDom = prevAnchorDom
-        syncedScaled = prevSyncedScaled
-        syncedInList = prevSyncedInList
-        smoothTarget = prevSmoothTarget
-        ;[nextStart, nextEnd] = computeRange()
-        nextLeading = computeWindowLeading(nextStart, nextEnd)
-        if (
-          nextStart === start &&
-          nextEnd === end &&
-          (!shouldCheckMetrics ||
-            (nextDomTotal === lastDomTotal && Math.abs(nextLeading - lastLeading) <= 0.5))
-        ) {
-          return
-        }
+    if (fromScroll && !sameRange && refreshOffset()) {
+      logicalPos = prevLogicalPos
+      anchorDom = prevAnchorDom
+      syncedScaled = prevSyncedScaled
+      syncedInList = prevSyncedInList
+      smoothTarget = prevSmoothTarget
+      ;[nextStart, nextEnd] = computeRange()
+      nextLeading = computeWindowLeading(nextStart, nextEnd)
+      if (
+        nextStart === start &&
+        nextEnd === end &&
+        (!shouldCheckMetrics ||
+          (nextDomTotal === lastDomTotal && Math.abs(nextLeading - lastLeading) <= 0.5))
+      ) {
+        return
       }
     }
     start = nextStart
@@ -628,12 +632,7 @@ export function scaledContainerDriver(
   function handleScrollEnd(): void {
     smoothTarget = null
     if (destroyed) return
-    const prevOffset = containerOffset
-    measureOffset()
-    const offsetChanged = containerOffset !== prevOffset
-    if (offsetChanged && anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(getScroll())
-    }
+    const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
       if (offsetChanged) syncRange(true)
       return
@@ -778,8 +777,13 @@ export function scaledContainerDriver(
     if (count === 0) return
     const clamped = Math.max(0, Math.min(count - 1, Math.floor(index)))
     const align = scrollOptions?.align ?? "nearest"
+    // Content before the list can change without a scroll or resize event.
+    const offsetChanged = refreshOffset()
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
-    if (targetLogical === null) return
+    if (targetLogical === null) {
+      if (offsetChanged) syncRange(true, true)
+      return
+    }
     const fromLogical = logicalScroll()
     if (pendingScroll !== null) {
       // This request wins over a correction still waiting for the render. The
@@ -838,8 +842,8 @@ export function scaledContainerDriver(
       if (anchor === "end" && viewportSize > 0) {
         pinnedToEnd = isAtEnd(lastScroll)
       }
-      syncRange(true, true)
     }
+    if (!smooth || offsetChanged) syncRange(true, true)
   }
 
   function segments(persistedIndices?: readonly number[]): NaosVirtualSegment[] {

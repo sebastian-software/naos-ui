@@ -47,6 +47,36 @@ function setOwnProperty(target: Record<string, unknown>, key: string, value: unk
   }
 }
 
+/** Returned up the whole traversal once it meets a cycle. */
+const CYCLE = Symbol("cycle")
+
+/**
+ * Returns `value`, which the result takes over from `next` as is, or `CYCLE`
+ * when it leads back to an ancestor: the result holds a copy of that ancestor,
+ * so the reference would point out of the result.
+ */
+function takeNext(value: unknown, nextAncestors: ReadonlySet<object>): unknown {
+  if (value === null || typeof value !== "object") {
+    return value
+  }
+  const seen = new Set<object>([value])
+  // Sets iterate over entries added during the loop.
+  for (const node of seen) {
+    if (nextAncestors.has(node)) {
+      return CYCLE
+    }
+    if (!isPlainArray(node) && !isPlainObject(node)) {
+      continue
+    }
+    for (const child of Object.values(node)) {
+      if (child !== null && typeof child === "object") {
+        seen.add(child)
+      }
+    }
+  }
+  return value
+}
+
 function replaceEqualDeepInner(
   prev: unknown,
   next: unknown,
@@ -56,12 +86,14 @@ function replaceEqualDeepInner(
   if (Object.is(prev, next)) {
     return prev
   }
-  if (prev === null || next === null || typeof prev !== "object" || typeof next !== "object") {
-    return next
-  }
-  return replaceEqualDeepObject(prev, next, prevAncestors, nextAncestors)
+  const shared =
+    prev === null || next === null || typeof prev !== "object" || typeof next !== "object"
+      ? next
+      : replaceEqualDeepObject(prev, next, prevAncestors, nextAncestors)
+  return shared === next ? takeNext(next, nextAncestors) : shared
 }
 
+/** Returns `prev`, `next`, a partially shared copy, or `CYCLE`. */
 function replaceEqualDeepObject(
   prev: object,
   next: object,
@@ -69,7 +101,7 @@ function replaceEqualDeepObject(
   nextAncestors: Set<object>,
 ): unknown {
   if (prevAncestors.has(prev) || nextAncestors.has(next)) {
-    return next
+    return CYCLE
   }
 
   const prevIsArray = isPlainArray(prev)
@@ -112,6 +144,9 @@ function replaceEqualDeepObject(
         if (prevHas && nextHas) {
           const prevItem = prevArray[i]
           const shared = replaceEqualDeepInner(prevItem, nextArray[i], prevAncestors, nextAncestors)
+          if (shared === CYCLE) {
+            return CYCLE
+          }
           copy[i] = shared
           if (Object.is(shared, prevItem)) {
             equalItems += 1
@@ -119,7 +154,11 @@ function replaceEqualDeepObject(
         } else if (!prevHas && !nextHas) {
           equalItems += 1
         } else if (nextHas) {
-          copy[i] = nextArray[i]
+          const added = takeNext(nextArray[i], nextAncestors)
+          if (added === CYCLE) {
+            return CYCLE
+          }
+          copy[i] = added
         }
       }
 
@@ -144,12 +183,19 @@ function replaceEqualDeepObject(
           prevAncestors,
           nextAncestors,
         )
+        if (shared === CYCLE) {
+          return CYCLE
+        }
         setOwnProperty(copy, key, shared)
         if (Object.is(shared, prevValue)) {
           equalItems += 1
         }
       } else {
-        setOwnProperty(copy, key, nextRecord[key])
+        const added = takeNext(nextRecord[key], nextAncestors)
+        if (added === CYCLE) {
+          return CYCLE
+        }
+        setOwnProperty(copy, key, added)
       }
     }
 
@@ -166,8 +212,9 @@ function replaceEqualDeepObject(
  * refetches and push subscription updates.
  *
  * Non-plain objects (`Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed
- * arrays, class instances, objects with symbol properties) and cyclic
- * references bail out cleanly and return `next`.
+ * arrays, class instances, objects with symbol properties) are taken from
+ * `next` as is. When the traversal meets a cycle, nothing is shared and the
+ * call returns `next` itself, so cyclic references stay intact.
  */
 export function replaceEqualDeep<T>(prev: unknown, next: T): T {
   if (Object.is(prev, next)) {
@@ -176,5 +223,6 @@ export function replaceEqualDeep<T>(prev: unknown, next: T): T {
   if (prev === null || next === null || typeof prev !== "object" || typeof next !== "object") {
     return next
   }
-  return replaceEqualDeepObject(prev, next, new Set(), new Set()) as T
+  const shared = replaceEqualDeepObject(prev, next, new Set(), new Set())
+  return shared === CYCLE ? next : (shared as T)
 }

@@ -3482,3 +3482,124 @@ describe("performance hot paths (#540)", () => {
     }
   })
 })
+
+describe("pre-2.0 audit regressions (#580)", () => {
+  /** Drivers over a list at `header()` px, all with 30px rows in a 300px viewport. */
+  function setupDrivers(header: () => number, options: { measured?: boolean } = {}) {
+    const createLayout = () => {
+      const layout = options.measured ? measuredLayout(30) : fixedLayout(30)
+      layout.setLength(1000)
+      return layout
+    }
+    const element = (create: typeof containerDriver, maxScrollSize?: number) => {
+      const scroller = createFakeElement("div", { clientHeight: 300 })
+      const list = createFakeElement("ul")
+      list.getBoundingClientRect = () => ({ top: header() - scroller.scrollTop }) as DOMRect
+      const onRange = vi.fn()
+      const driver = create(list as unknown as HTMLElement, {
+        layout: createLayout(),
+        scroller: scroller as unknown as HTMLElement,
+        overscan: 2,
+        onRange,
+        ...(maxScrollSize ? { maxScrollSize } : {}),
+      })
+      return { driver, onRange, top: () => scroller.scrollTop }
+    }
+    const win = {
+      scrollY: 0,
+      innerHeight: 300,
+      scrollTo: ({ top }: { top: number }) => {
+        win.scrollY = top
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    }
+    const windowList = createFakeElement("ul")
+    windowList.getBoundingClientRect = () => ({ top: header() - win.scrollY }) as DOMRect
+    ;(windowList as unknown as { ownerDocument: unknown }).ownerDocument = {
+      defaultView: win,
+      documentElement: { style: {} },
+    }
+    const onRange = vi.fn()
+    return [
+      element(containerDriver),
+      element(scaledContainerDriver),
+      // 30,000px of rows in a 10,000px scroll range.
+      element(scaledContainerDriver, 10_000),
+      {
+        driver: windowDriver(windowList as unknown as HTMLElement, {
+          layout: createLayout(),
+          overscan: 2,
+          onRange,
+        }),
+        onRange,
+        top: () => win.scrollY,
+      },
+    ]
+  }
+
+  it("scrolls to the row after content above the list changed height", () => {
+    for (const measured of [false, true]) {
+      for (const behavior of ["auto", "smooth"] as const) {
+        let header = 0
+        for (const { driver, top } of setupDrivers(() => header, { measured })) {
+          header = 0
+          driver.measure()
+          driver.scrollToIndex(10, { align: "start", behavior })
+          expect(top()).toBe(300)
+
+          // Neither a resize nor a scroll event reports the new header.
+          header = 200
+          driver.scrollToIndex(20, { align: "start", behavior })
+          // 600px stays in the 1:1 zone at the start of the scaled range.
+          expect(top()).toBe(800)
+          expect(driver.start).toBeLessThanOrEqual(20)
+          expect(driver.end).toBeGreaterThanOrEqual(30)
+          driver.destroy()
+        }
+      }
+    }
+  })
+
+  it("mounts the visible rows when the target needs no scroll after the list moved", () => {
+    let header = 3000
+    for (const { driver, onRange, top } of setupDrivers(() => header)) {
+      header = 3000
+      driver.measure()
+      driver.scrollToIndex(0, { align: "start" })
+      expect(top()).toBe(3000)
+      onRange.mockClear()
+
+      // The list moves up under the viewport, which now shows rows 16 to 26.
+      header = 2500
+      driver.scrollToIndex(20)
+      expect(top()).toBe(3000)
+      expect(onRange).toHaveBeenCalledTimes(1)
+      expect(driver.start).toBeLessThanOrEqual(16)
+      expect(driver.end).toBeGreaterThanOrEqual(27)
+      driver.destroy()
+    }
+  })
+
+  it("keeps row sizes and the total in sync across tiny measurement steps", () => {
+    const layout = measuredLayout(20)
+    layout.setLength(1)
+    for (let step = 1; step <= 2000; step += 1) {
+      layout.setSize(0, 20 + step * 0.005)
+      expect(Math.abs(layout.size(0) - layout.total())).toBeLessThan(1e-6)
+      expect(Math.abs(layout.size(0) - (20 + step * 0.005))).toBeLessThan(0.011)
+    }
+    expect(layout.total()).toBeCloseTo(30, 1)
+  })
+
+  it("counts rows measured within the threshold of the estimate toward the median", () => {
+    const layout = measuredLayout(20)
+    layout.setLength(20)
+    for (let index = 0; index < 4; index += 1) expect(layout.setSize(index, 20.005)).toBe(0)
+    for (let index = 4; index < 9; index += 1) layout.setSize(index, 40)
+    expect(layout.total()).toBe(4 * 20 + 5 * 40 + 11 * 20)
+    expect(layout.adoptMedian!(100)).toBe(true)
+    expect(layout.size(0)).toBe(20)
+    expect(layout.total()).toBe(4 * 20 + 16 * 40)
+  })
+})
