@@ -143,10 +143,24 @@ export function validateReleaseSet({
   }
 
   const compilerPackage = packageJsonByPath.get("packages/compiler")
-  const optionalDependencyNames = Object.keys(compilerPackage?.optionalDependencies ?? {}).sort()
+  const optionalDependencies = compilerPackage?.optionalDependencies ?? {}
+  const optionalDependencyNames = Object.keys(optionalDependencies).sort()
   check(
     arrayEquals(optionalDependencyNames, nativeTargets.map(({ name }) => name).sort()),
     "@naos-ui/compiler optionalDependencies must match native package matrix",
+    errors,
+  )
+  for (const { name } of nativeTargets) {
+    check(
+      optionalDependencies[name] === "workspace:*",
+      `@naos-ui/compiler optionalDependencies.${name} must use exact workspace:* locking`,
+      errors,
+    )
+  }
+  check(
+    typeof compilerPackage?.peerDependencies?.["@naos-ui/runtime"] === "string" &&
+      compilerPackage.peerDependencies["@naos-ui/runtime"].length > 0,
+    "@naos-ui/compiler must declare @naos-ui/runtime in peerDependencies",
     errors,
   )
 
@@ -183,9 +197,28 @@ export function validateReleaseSet({
   }
 
   const cargoToml = read("Cargo.toml")
+  const workspacePackageStart = cargoToml.indexOf("[workspace.package]")
+  const nextCargoSection =
+    workspacePackageStart === -1 ? -1 : cargoToml.indexOf("\n[", workspacePackageStart + 1)
+  const workspacePackageSection =
+    workspacePackageStart === -1
+      ? ""
+      : cargoToml.slice(
+          workspacePackageStart,
+          nextCargoSection === -1 ? undefined : nextCargoSection,
+        )
   check(
-    cargoToml.includes('version = "0.0.0"'),
-    "workspace Cargo version must stay aligned",
+    new RegExp(`^version\\s*=\\s*"${escapeRegExp(expectedVersion)}"\\s*$`, "m").test(
+      workspacePackageSection,
+    ),
+    `Cargo.toml [workspace.package].version must match product version ${expectedVersion}`,
+    errors,
+  )
+  const rustToolchain = read("rust-toolchain.toml")
+  const pinnedRustVersion = rustToolchain.match(/^channel\s*=\s*"(\d+\.\d+\.\d+)"\s*$/m)?.[1]
+  check(
+    typeof pinnedRustVersion === "string",
+    "rust-toolchain.toml must pin an exact Rust version",
     errors,
   )
   check(
@@ -232,6 +265,15 @@ export function validateReleaseSet({
   check(
     arrayEquals(releaseVersionFiles, expectedReleaseVersionFiles),
     "release-please version files must match the public release set",
+    errors,
+  )
+  const hasCargoVersionExtraFile = (releasePlease.packages?.["."]?.["extra-files"] ?? []).some(
+    ({ type, path, jsonpath }) =>
+      type === "toml" && path === "Cargo.toml" && jsonpath === "$.workspace.package.version",
+  )
+  check(
+    hasCargoVersionExtraFile,
+    "release-please must bump Cargo.toml [workspace.package].version",
     errors,
   )
 
@@ -314,6 +356,22 @@ export function validateReleaseSet({
     "release workflow must publish only coordinated naos-ui releases",
     errors,
   )
+  check(
+    releaseWorkflow.includes("git merge-base --is-ancestor HEAD origin/main"),
+    "release workflow must verify release commits are ancestors of origin/main",
+    errors,
+  )
+  if (pinnedRustVersion) {
+    const releaseRustToolchains = [
+      ...releaseWorkflow.matchAll(/^\s+toolchain:\s*"?([^"\s]+)"?/gm),
+    ].map(([, version]) => version)
+    check(
+      releaseRustToolchains.length > 0 &&
+        releaseRustToolchains.every((version) => version === pinnedRustVersion),
+      `release workflow must pin Rust toolchain ${pinnedRustVersion} from rust-toolchain.toml`,
+      errors,
+    )
+  }
   check(
     releaseWorkflow.includes("release-set:"),
     "release workflow must resolve the release inventory",
@@ -435,6 +493,10 @@ function splitJobs(jobsText) {
 
 function arrayEquals(left, right) {
   return left.length === right.length && left.every((value, index) => value === right[index])
+}
+
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 }
 
 function checkExportTypes(exports, packagePath, errors) {

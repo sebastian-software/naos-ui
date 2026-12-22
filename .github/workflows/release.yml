@@ -10,6 +10,16 @@ name: Release
 # main with dry_run=false (see docs/npm-publishing.md).
 
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/*release*"
+      - "release-please-config.json"
+      - "packages/compiler/scripts/build-native.mjs"
+      - "rust-toolchain.toml"
+  schedule:
+    # Weekly dry run catches runner, zigbuild, or toolchain drift before release day.
+    - cron: "0 6 * * 1"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -27,13 +37,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: npm-release
-  cancel-in-progress: false
+  group: npm-release-${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false')) && 'publish' || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   release-set:
     name: Resolve Release Inventory
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,7 +58,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Require release commit to be an ancestor of main
+        if: github.event_name == 'release'
+        run: |
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Release tag commit $(git rev-parse HEAD) is not an ancestor of origin/main."
+            exit 1
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -62,9 +82,9 @@ jobs:
 
   validate:
     name: Validate Release
-    # After release-set, so its main-only guard stops a bad dispatch first.
+    # After release-set, so its main-only and tag-ancestry guards stop a bad run first.
     needs: release-set
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -85,8 +105,10 @@ jobs:
           package-manager-cache: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: Install dependencies
@@ -131,8 +153,10 @@ jobs:
           package-manager-cache: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: ${{ matrix.rust_target }}
 
       - name: Install dependencies
@@ -184,9 +208,9 @@ jobs:
 
   js:
     name: JavaScript Packages
-    # After release-set, so its main-only guard stops a bad dispatch first.
+    # After release-set, so its main-only and tag-ancestry guards stop a bad run first.
     needs: release-set
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'naos-ui-v')
+    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'naos-ui-v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -207,8 +231,10 @@ jobs:
           package-manager-cache: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
           targets: wasm32-unknown-unknown
 
       - name: Install dependencies
@@ -237,7 +263,7 @@ jobs:
   publish:
     name: Publish to npm
     needs: [validate, native, js]
-    if: github.event_name == 'release' || inputs.dry_run == 'false'
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -276,7 +302,7 @@ jobs:
   publish-dry-run:
     name: Publish to npm (dry run)
     needs: [validate, native, js]
-    if: github.event_name == 'workflow_dispatch' && inputs.dry_run != 'false'
+    if: github.event_name == 'pull_request' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != 'false')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

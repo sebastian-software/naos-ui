@@ -4,9 +4,11 @@ import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
+import { rspack } from "@rspack/core"
 import { build as esbuildBuild, context as esbuildContext } from "esbuild"
 import { rollup } from "rollup"
 import { afterEach, describe, expect, it, vi } from "vitest"
+import webpack from "webpack"
 
 import { naosPlugin, naosUnpluginFactory } from "./index.js"
 
@@ -51,6 +53,89 @@ async function rollupCode(
   }
 }
 
+async function webpackCode(
+  entry: string,
+  options: Parameters<typeof naosPlugin.webpack>[0] = {},
+  mode: "development" | "production" | "none" = "development",
+): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "naos-unplugin-webpack-"))
+  try {
+    const compiler = webpack({
+      devtool: false,
+      entry,
+      experiments: { outputModule: true },
+      externals: [/^@naos-ui\//],
+      externalsType: "module",
+      mode,
+      optimization: { minimize: false },
+      output: { filename: "out.mjs", module: true, path: dir },
+      plugins: [naosPlugin.webpack(options)],
+    })
+    const stats = await new Promise<import("webpack").Stats>((resolvePromise, reject) => {
+      compiler.run((error, result) => {
+        compiler.close((closeError) => {
+          if (error || closeError) {
+            reject(error ?? closeError)
+            return
+          }
+          if (!result) {
+            reject(new Error("webpack returned no stats."))
+            return
+          }
+          resolvePromise(result)
+        })
+      })
+    })
+    if (stats.hasErrors()) {
+      throw new Error(stats.toString({ all: false, errors: true }))
+    }
+    return await readFile(join(dir, "out.mjs"), "utf8")
+  } finally {
+    await rm(dir, { force: true, recursive: true })
+  }
+}
+
+async function rspackCode(
+  entry: string,
+  options: Parameters<typeof naosPlugin.rspack>[0] = {},
+  mode: "development" | "production" | "none" = "development",
+): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "naos-unplugin-rspack-"))
+  try {
+    const compiler = rspack({
+      devtool: false,
+      entry,
+      externals: [/^@naos-ui\//],
+      externalsType: "module",
+      mode,
+      optimization: { minimize: false },
+      output: { filename: "out.mjs", module: true, path: dir },
+      plugins: [naosPlugin.rspack(options)],
+    })
+    const stats = await new Promise<import("@rspack/core").Stats>((resolvePromise, reject) => {
+      compiler.run((error, result) => {
+        compiler.close((closeError) => {
+          if (error || closeError) {
+            reject(error ?? closeError)
+            return
+          }
+          if (!result) {
+            reject(new Error("Rspack returned no stats."))
+            return
+          }
+          resolvePromise(result)
+        })
+      })
+    })
+    if (stats.hasErrors()) {
+      throw new Error(stats.toString({ all: false, errors: true }))
+    }
+    return await readFile(join(dir, "out.mjs"), "utf8")
+  } finally {
+    await rm(dir, { force: true, recursive: true })
+  }
+}
+
 /** The constant the generated `#isDevelopment()` returns, if it is one. */
 function developmentConstant(output: string): string | undefined {
   expect(output).toContain("#isDevelopment()")
@@ -58,8 +143,8 @@ function developmentConstant(output: string): string | undefined {
 }
 
 function assertCompiledCounter(output: string) {
-  expect(output).toMatch(/(?:__naos)?[Dd]efineComponent\("demo-counter"/)
-  expect(output).toMatch(/(?:__naos)?[Ee]mitter\(/)
+  expect(output).toMatch(/(?:__naos)?[Dd]efineComponent\)?\("demo-counter"/)
+  expect(output).toMatch(/(?:__naos)?[Ee]mitter\)?\(/)
   expect(output).toContain("data-count")
   // The ?inline CSS import is inlined as a string for the shared stylesheet.
   expect(output).toContain("--naos-control-border")
@@ -100,6 +185,14 @@ describe("naosPlugin", () => {
     } finally {
       await bundle.close()
     }
+  })
+
+  it("builds the counter component with webpack", async () => {
+    assertCompiledCounter(await webpackCode(counterEntry))
+  })
+
+  it("builds the counter component with Rspack", async () => {
+    assertCompiledCounter(await rspackCode(counterEntry))
   })
 
   it("emits plain JavaScript for TypeScript in handler and effect bodies", async () => {
@@ -373,6 +466,14 @@ export function Field() {
       expect(await transformWithMode("development")).toBe("true")
       // `none` leaves the decision to NODE_ENV.
       expect(await transformWithMode("none")).toBe("true")
+    })
+
+    it("follows webpack and Rspack build modes", async () => {
+      vi.stubEnv("NODE_ENV", "development")
+      expect(developmentConstant(await webpackCode(counterEntry, {}, "production"))).toBe("false")
+      expect(developmentConstant(await webpackCode(counterEntry, {}, "development"))).toBe("true")
+      expect(developmentConstant(await rspackCode(counterEntry, {}, "production"))).toBe("false")
+      expect(developmentConstant(await rspackCode(counterEntry, {}, "development"))).toBe("true")
     })
 
     it("reads NODE_ENV for Rollup", async () => {

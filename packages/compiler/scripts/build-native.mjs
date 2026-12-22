@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import { copyFileSync, existsSync, readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -92,6 +92,33 @@ if (profile === "release") {
 
 const cargoEnv = { ...process.env }
 
+const targetPath = path.join(packageDir, "naos-node.node")
+const workspaceFallbackPath = path.join(
+  repoRoot,
+  "packages",
+  "compiler",
+  "native",
+  "naos-node.node",
+)
+const cargoProbe = spawnSync(cargoExecutable, ["--version"], { stdio: "ignore" })
+if (cargoProbe.error?.code === "ENOENT") {
+  const existingBinary = [targetPath, workspaceFallbackPath].find((candidate) =>
+    existsSync(candidate),
+  )
+  if (!forcedTarget && existingBinary) {
+    console.warn(
+      `[build-native] ${cargoExecutable} not found - skipping native build for ${packageJson.name} and using existing binary at ${existingBinary}.`,
+    )
+    process.exit(0)
+  }
+  throw new Error(
+    [
+      `[build-native] ${cargoExecutable} not found and no prebuilt naos-node.node binary exists for ${packageJson.name}.`,
+      "Install a prebuilt binding with `pnpm fetch:native`, or install Rust from https://rustup.rs.",
+    ].join(" "),
+  )
+}
+
 // musl targets link statically by default, and a static binary can't be a
 // cdylib. Link musl dynamically so rustc emits the Node addon. Cargo ignores
 // RUSTFLAGS when CARGO_ENCODED_RUSTFLAGS is set, so extend whichever is in use.
@@ -117,7 +144,6 @@ const binaryName =
     ? "naos_node.dll"
     : `libnaos_node.${target.platform === "darwin" ? "dylib" : "so"}`
 const sourcePath = path.join(repoRoot, "target", rustTarget, profile, binaryName)
-const targetPath = path.join(packageDir, "naos-node.node")
 
 if (!existsSync(sourcePath)) {
   throw new Error(`Expected Naos native binary at ${sourcePath}`)

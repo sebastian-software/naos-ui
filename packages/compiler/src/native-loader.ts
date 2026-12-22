@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { isAbsolute, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -95,10 +95,12 @@ type NativeLoaderContext = {
   readonly bindingExists?: (path: string) => boolean
   readonly cwd?: string
   readonly env?: Partial<Record<string, string | undefined>>
+  readonly expectedVersion?: string
   readonly importMetaUrl?: string
   readonly platform?: string
   readonly report?: NativeProcessReport
   readonly requireBinding?: (specifier: string) => NativeBindings
+  readonly warn?: (message: string) => void
 }
 
 let loadedBindings: NativeBindings | null = null
@@ -173,15 +175,23 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
   const requireBinding =
     context.requireBinding ?? createRequire(context.importMetaUrl ?? import.meta.url)
   const bindingExists = context.bindingExists ?? existsSync
+  const expectedVersion =
+    "expectedVersion" in context
+      ? context.expectedVersion
+      : readCompilerPackageVersion(context.importMetaUrl)
+  const warn = context.warn ?? console.warn
+  const finish = (bindings: NativeBindings, source: string): NativeBindings => {
+    warnOnVersionMismatch(bindings, source, expectedVersion, warn)
+    return bindings
+  }
   const explicitBindingPath = env[NATIVE_BINDING_ENV]
 
   if (explicitBindingPath && explicitBindingPath.length > 0) {
     // A relative path is relative to where the command runs, not to this module.
-    return requireBinding(
-      isAbsolute(explicitBindingPath)
-        ? explicitBindingPath
-        : resolve(context.cwd ?? process.cwd(), explicitBindingPath),
-    )
+    const resolvedPath = isAbsolute(explicitBindingPath)
+      ? explicitBindingPath
+      : resolve(context.cwd ?? process.cwd(), explicitBindingPath)
+    return finish(requireBinding(resolvedPath), resolvedPath)
   }
 
   // The process report is only needed to tell glibc from musl, and building it
@@ -195,7 +205,7 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
   if (targets.length === 0) {
     let wasmError: unknown
     try {
-      return requireBinding(WASM_FALLBACK_PACKAGE)
+      return finish(requireBinding(WASM_FALLBACK_PACKAGE), WASM_FALLBACK_PACKAGE)
     } catch (error) {
       wasmError = error
     }
@@ -216,7 +226,7 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
   const packageErrors: unknown[] = []
   for (const target of targets) {
     try {
-      return requireBinding(target.packageName)
+      return finish(requireBinding(target.packageName), target.packageName)
     } catch (error) {
       packageErrors.push(error)
     }
@@ -224,12 +234,12 @@ export function loadNativeBindingsWithContext(context: NativeLoaderContext = {})
 
   const localBindingPath = localNativeBindingPath(context.importMetaUrl)
   if (bindingExists(localBindingPath)) {
-    return requireBinding(localBindingPath)
+    return finish(requireBinding(localBindingPath), localBindingPath)
   }
 
   let wasmError: unknown
   try {
-    return requireBinding(WASM_FALLBACK_PACKAGE)
+    return finish(requireBinding(WASM_FALLBACK_PACKAGE), WASM_FALLBACK_PACKAGE)
   } catch (error) {
     wasmError = error
   }
@@ -286,4 +296,45 @@ function sourceBuildGuidance(): string {
 
 function supportedPackageList(): string {
   return NATIVE_TARGETS.map((target) => target.packageName).join(", ")
+}
+
+function readCompilerPackageVersion(importMetaUrl = import.meta.url): string | undefined {
+  try {
+    const manifest = JSON.parse(
+      readFileSync(new URL("../package.json", importMetaUrl), "utf8"),
+    ) as { version?: unknown }
+    return typeof manifest.version === "string" && manifest.version.length > 0
+      ? manifest.version
+      : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function warnOnVersionMismatch(
+  bindings: NativeBindings,
+  source: string,
+  expectedVersion: string | undefined,
+  warn: (message: string) => void,
+): void {
+  if (!expectedVersion) {
+    return
+  }
+
+  let coreVersion: string | undefined
+  try {
+    coreVersion = bindings.getNativeInfo?.().coreVersion
+  } catch {
+    return
+  }
+
+  if (
+    typeof coreVersion === "string" &&
+    coreVersion.length > 0 &&
+    coreVersion !== expectedVersion
+  ) {
+    warn(
+      `[@naos-ui/compiler] Loaded native compiler binding (${source}) reports version ${coreVersion}, which differs from @naos-ui/compiler ${expectedVersion}. Install matching @naos-ui/compiler packages or run \`pnpm build:native\` in a workspace checkout.`,
+    )
+  }
 }

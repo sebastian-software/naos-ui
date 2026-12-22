@@ -1,8 +1,10 @@
 {
   "name": "naos-ui",
-  "image": "mcr.microsoft.com/devcontainers/typescript-node:22@sha256:db4c7b555fb582affb8c4ff31cd849a60076851a73cc1d22412b7a3f7961840b",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:24@sha256:d757292f5050d7b10bae4e0df80da615db98a68b6fdc412558caf24087452fd6",
   "features": {
-    "ghcr.io/devcontainers/features/rust:1": {}
+    "ghcr.io/devcontainers/features/rust:1": {
+      "targets": "wasm32-unknown-unknown"
+    }
   },
   "postCreateCommand": "corepack enable && pnpm install --frozen-lockfile && pnpm build:native",
   "customizations": {
