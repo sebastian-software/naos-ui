@@ -18,6 +18,7 @@ import {
   type NaosPrimitiveVirtualOptions,
   type NaosRenderItem,
 } from "./data-options.js"
+import { touchesItems } from "../behavior/item-mutations.js"
 import { primitiveId } from "./id.js"
 import { selectionArrowStep } from "./selection-key.js"
 
@@ -359,9 +360,9 @@ export function bindOptions(options: BindOptions) {
     onLabel?.(nextLabel)
   }
 
+  const itemTag = `naos-${kind}-item`
   const refreshLightDom = () => {
     if (dataItems !== undefined) return
-    const itemTag = `naos-${kind}-item`
     items = Array.from(element.querySelectorAll<HTMLElement>(`${itemTag}[value]`)).filter(
       (item) => item.closest(`naos-${kind}`) === element && key(item) !== "",
     )
@@ -412,7 +413,9 @@ export function bindOptions(options: BindOptions) {
     syncLabelsAfterRefresh()
   }
 
-  const observer = new MutationObserver(refreshLightDom)
+  const observer = new MutationObserver((records) => {
+    if (touchesItems(records, itemTag)) refreshLightDom()
+  })
   function ensureLightDomObserver(active: boolean) {
     if (active === observingLightDom) return
     observingLightDom = active
@@ -421,7 +424,6 @@ export function bindOptions(options: BindOptions) {
         attributes: true,
         attributeFilter: ["value", "disabled", "label"],
         childList: true,
-        characterData: true,
         subtree: true,
       })
     } else {

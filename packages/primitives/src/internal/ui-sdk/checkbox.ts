@@ -14,7 +14,6 @@ type Options = {
 // live checkedness on its property, independently of the checked attribute.
 export function createCheckboxBinding({ element, selected, mixed, flush, onChange }: Options) {
   let service: ReturnType<typeof checkbox> | null = null
-  let observer: MutationObserver | null = null
   let dirty = false
   let suppress = false
   let installed = false
@@ -94,9 +93,8 @@ export function createCheckboxBinding({ element, selected, mixed, flush, onChang
           onChange(next === true, next === "indeterminate")
         },
       })
-      observer = new MutationObserver(syncDefaults)
-      observer.observe(element, { attributes: true, attributeFilter: ["checked", "indeterminate"] })
     },
+    syncDefaults,
     toggle() {
       // Attribute reactions run in a microtask; consume pending defaults before
       // input so a same-task checked attribute change cannot be lost.
@@ -112,8 +110,6 @@ export function createCheckboxBinding({ element, selected, mixed, flush, onChang
       syncService()
     },
     disconnect() {
-      observer?.disconnect()
-      observer = null
       service?.destroy()
       service = null
     },

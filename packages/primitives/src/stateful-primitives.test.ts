@@ -295,30 +295,40 @@ describe("stateful primitives keep their state when moved in the DOM (#442)", ()
 })
 
 describe("naos-dropdown outside-press handling", () => {
-  it("registers one document pointerdown listener per connection (#441)", async () => {
+  it("attaches document pointerdown only while open and cleans up on close or disconnect (#441, #542)", async () => {
     const addListener = vi.spyOn(document, "addEventListener")
     const pointerdownSignals = () =>
       addListener.mock.calls
         .filter(([type]) => type === "pointerdown")
         .map(([, , options]) => (options as AddEventListenerOptions).signal)
-    const pointerdownListeners = () => pointerdownSignals().length
+    const activePointerdownListeners = () =>
+      pointerdownSignals().filter((signal) => signal && !signal.aborted).length
+
     const component = await mount("naos-dropdown")
-    expect(pointerdownListeners()).toBe(1)
+    expect(pointerdownSignals()).toHaveLength(0)
 
     const trigger = component.queryPart<HTMLButtonElement>("trigger")!
+    // Open and close 5 times (10 clicks): never leaks active listeners.
     for (let index = 0; index < 10; index += 1) {
       trigger.click()
       await flush()
+      expect(activePointerdownListeners()).toBe(index % 2 === 0 ? 1 : 0)
     }
-    expect(pointerdownListeners()).toBe(1)
+    expect(activePointerdownListeners()).toBe(0)
+
+    // Leave open, then move: the previous connection's listener is aborted and
+    // replaced by one active listener for the new connection.
+    trigger.click()
+    await flush()
+    expect(activePointerdownListeners()).toBe(1)
+    const beforeMove = pointerdownSignals().at(-1)
 
     await move(component.element)
-    expect(pointerdownListeners()).toBe(2)
-    // The first connection's listener is removed; the new one stays live.
-    const [first, second] = pointerdownSignals()
-    expect(first?.aborted).toBe(true)
-    expect(second?.aborted).toBe(false)
+    expect(beforeMove?.aborted).toBe(true)
+    expect(activePointerdownListeners()).toBe(1)
+
     component.unmount()
+    expect(activePointerdownListeners()).toBe(0)
   })
 
   it("closes on an outside press and refocuses the trigger", async () => {

@@ -11,10 +11,11 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import {
+  createNaosToggleGroupHostController,
   parseNaosToggleGroupValue,
   serializeNaosToggleGroupValue,
-  syncNaosToggleGroupItems,
   toggleGroupFormValue,
+  type NaosToggleGroupHostController,
 } from "./internal/ui-sdk/toggle-group.js"
 import { primitiveId } from "./internal/ui-sdk/id.js"
 import css from "./toggle-group.wc.css?inline"
@@ -41,6 +42,7 @@ export function NaosToggleGroup({
   value = "",
 }: NaosToggleGroupProps = {}) {
   const selected = state(parseNaosToggleGroupValue(value).slice(0, multiple ? undefined : 1))
+  const toggleGroupHost = state<NaosToggleGroupHostController | null>(null)
   const toggleGroupService = state<ReturnType<typeof toggleGroup> | null>(null)
   const toggleGroupApi = computed(() => toggleGroupService()?.api)
   const changed = event<{ value: string[] }>("naos-change")
@@ -70,14 +72,19 @@ export function NaosToggleGroup({
         defaultValue: selected(),
       }),
     )
+    toggleGroupHost.set(createNaosToggleGroupHostController({ host: host().element }))
   })
   onDisconnected(() => {
+    toggleGroupHost()?.destroy()
+    toggleGroupHost.set(null)
     toggleGroupService()?.destroy()
     toggleGroupService.set(null)
   })
   effect(() => {
     const service = toggleGroupService()
-    if (service == null) return
+    const collection = toggleGroupHost()
+    void selected()
+    if (service == null || collection == null) return
     service.setOptions({
       id: service.id,
       multiple,
@@ -89,12 +96,10 @@ export function NaosToggleGroup({
     })
     const api = service.api
     if (!multiple && selected().length > 1) api.setValue(selected().slice(0, 1))
-    return syncNaosToggleGroupItems({
+    collection.update({
       api,
       disabled,
-      host: host().element,
       multiple,
-      onRequestUpdate: () => host().update(),
       orientation,
     })
   })

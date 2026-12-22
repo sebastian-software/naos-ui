@@ -1,4 +1,5 @@
 import {
+  effect,
   event,
   formControl,
   host,
@@ -65,6 +66,11 @@ export function NaosCheckbox({
   })
   onDisconnected(() => {
     binding()?.disconnect()
+  })
+  effect(() => {
+    void checked
+    void indeterminate
+    binding()?.syncDefaults()
   })
 
   return (
