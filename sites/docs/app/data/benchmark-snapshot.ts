@@ -8,7 +8,7 @@
  * Source runs (perf round 1, December 2026, PR #243):
  *   pnpm bench --framework naos --samples 15 \
  *     --variant base=benchmarks/dist/baseline --variant exp=benchmarks/dist/integrated
- *   pnpm bench --interleave --samples 15 --dist benchmarks/dist/integrated-ref
+ *   pnpm bench --interleave --samples 15 --variant current=benchmarks/dist/integrated-ref
  *
  * The machine was under heavy load during these runs. Re-measure on a quiet
  * machine before quoting absolute milliseconds.

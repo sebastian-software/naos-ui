@@ -19,7 +19,10 @@ import { parseArgs } from "./args.mjs"
 import { HARNESS_SOURCE_URL } from "./page/harness.js"
 import { renderTable } from "./report.mjs"
 
-const { options, positionals } = parseArgs(process.argv.slice(2), { booleans: ["help"] })
+const { options, positionals } = parseArgs(process.argv.slice(2), {
+  booleans: ["help"],
+  values: ["top", "filter"],
+})
 if (options.help || positionals.length === 0) {
   console.log("Usage: node runner/profile-top.mjs <file.cpuprofile> [--top 25] [--filter text]")
   process.exit(positionals.length === 0 && !options.help ? 1 : 0)

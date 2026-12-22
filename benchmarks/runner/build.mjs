@@ -24,7 +24,10 @@ import { listOption, parseArgs } from "./args.mjs"
 const benchmarksDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const workspaceDir = resolve(benchmarksDir, "..")
 
-const { options } = parseArgs(process.argv.slice(2), { booleans: ["minify", "skip-deps", "help"] })
+const { options } = parseArgs(process.argv.slice(2), {
+  booleans: ["minify", "skip-deps", "help"],
+  values: ["label", "out", "framework"],
+})
 
 if (options.help) {
   console.log(

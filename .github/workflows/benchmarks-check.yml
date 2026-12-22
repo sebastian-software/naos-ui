@@ -1,0 +1,59 @@
+name: Benchmarks Check
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    name: Build, Type-Check & Smoke-Test Benchmarks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 11.28.13
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 26.13.1
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build local native binding
+        run: pnpm build:native
+
+      - name: Build workspace packages
+        run: pnpm build
+
+      - name: Type-check benchmark apps
+        run: pnpm --filter @naos-ui/benchmarks bench:type-check
+
+      - name: Build all benchmark apps
+        run: pnpm --filter @naos-ui/benchmarks bench:build --skip-deps
+
+      - name: Install Playwright Chromium
+        run: pnpm --filter @naos-ui/benchmarks exec playwright install --with-deps chromium
+
+      - name: Run one-sample benchmark smoke verification
+        run: >-
+          pnpm --filter @naos-ui/benchmarks bench --bench table,virtual-list
+          --framework naos,naos-cv,vanilla --ops create1k,create10k --samples 1

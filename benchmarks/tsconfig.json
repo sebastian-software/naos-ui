@@ -8,5 +8,11 @@
     "jsxImportSource": "@naos-ui/core",
     "types": ["node", "vite/client"]
   },
-  "include": ["apps/naos/**/*.ts", "apps/naos/**/*.tsx", "shared/**/*.d.ts"]
+  "include": [
+    "apps/naos/**/*.ts",
+    "apps/naos/**/*.tsx",
+    "apps/naos-cv/**/*.ts",
+    "apps/naos-cv/**/*.tsx",
+    "shared/**/*.d.ts"
+  ]
 }
