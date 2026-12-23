@@ -1,31 +1,5 @@
 import { computed, effect, For, host, Show, state, type ComponentOptions } from "@naos-ui/core"
-import "@naos-ui/primitives/checkbox"
-import "@naos-ui/primitives/date-picker"
-import "@naos-ui/primitives/editable"
-import "@naos-ui/primitives/number-input"
-import "@naos-ui/primitives/pin-input"
-import "@naos-ui/primitives/progress"
-import "@naos-ui/primitives/radio"
-import "@naos-ui/primitives/radio-group"
-import "@naos-ui/primitives/rating-group"
-import "@naos-ui/primitives/segmented-control"
-import "@naos-ui/primitives/segmented-item"
-import "@naos-ui/primitives/select"
-import "@naos-ui/primitives/select-item"
-import "@naos-ui/primitives/slider"
-import "@naos-ui/primitives/switch"
-import "@naos-ui/primitives/tags-input"
-import type { NaosDatePickerElement } from "@naos-ui/primitives/date-picker"
-import type { NaosEditableElement } from "@naos-ui/primitives/editable"
-import type { NaosNumberInputElement } from "@naos-ui/primitives/number-input"
-import type { NaosPinInputElement } from "@naos-ui/primitives/pin-input"
-import type { NaosProgressElement } from "@naos-ui/primitives/progress"
-import type { NaosRadioGroupElement } from "@naos-ui/primitives/radio-group"
-import type { NaosRatingGroupElement } from "@naos-ui/primitives/rating-group"
-import type { NaosSegmentedControlElement } from "@naos-ui/primitives/segmented-control"
-import type { NaosSelectElement } from "@naos-ui/primitives/select"
-import type { NaosSliderElement } from "@naos-ui/primitives/slider"
-import type { NaosTagsInputElement } from "@naos-ui/primitives/tags-input"
+import { ConfidenceRating } from "./confidence-rating.wc.tsx"
 import {
   computeReadiness,
   readFormEntries,
@@ -47,48 +21,6 @@ export function LaunchpadApp() {
 
   effect(() => {
     const root = host().root
-    const editable = root.querySelector<NaosEditableElement>("naos-editable")
-    if (editable) editable.label = "Release name"
-
-    const seg = root.querySelector<NaosSegmentedControlElement>("naos-segmented-control")
-    if (seg) seg.label = "Release channel"
-
-    const datePicker = root.querySelector<NaosDatePickerElement>("naos-date-picker")
-    if (datePicker) datePicker.label = "Target ship date"
-
-    const tags = root.querySelector<NaosTagsInputElement>("naos-tags-input")
-    if (tags) tags.label = "Rollout regions"
-
-    const slider = root.querySelector<NaosSliderElement>("naos-slider")
-    if (slider) slider.label = "Canary traffic percentage"
-
-    const num = root.querySelector<NaosNumberInputElement>("naos-number-input")
-    if (num) num.label = "Max concurrent regions"
-
-    const select = root.querySelector<NaosSelectElement>("naos-select")
-    if (select) select.label = "Rollback policy"
-
-    const rating = root.querySelector<NaosRatingGroupElement>("naos-rating-group")
-    if (rating) {
-      rating.label = "Release confidence"
-      rating.count = 5
-    }
-
-    const radioGroup = root.querySelector<NaosRadioGroupElement>("naos-radio-group")
-    if (radioGroup) {
-      radioGroup.label = "Deployment strategy"
-      radioGroup.orientation = "horizontal"
-    }
-
-    const pin = root.querySelector<NaosPinInputElement>("naos-pin-input")
-    if (pin) {
-      pin.label = "Approval PIN"
-      pin.count = 4
-    }
-
-    const progress = root.querySelector<NaosProgressElement>("naos-progress")
-    if (progress) progress.label = "Release readiness"
-
     const form = root.querySelector<HTMLFormElement>("[data-launchpad-form]")
     if (!form) return
     const sync = () => {
@@ -97,7 +29,6 @@ export function LaunchpadApp() {
       }, 0)
     }
 
-    form.addEventListener("naos-change", sync)
     form.addEventListener("input", sync)
     form.addEventListener("change", sync)
     form.addEventListener("reset", sync)
@@ -108,7 +39,6 @@ export function LaunchpadApp() {
 
     return () => {
       window.clearTimeout(settleTimer)
-      form.removeEventListener("naos-change", sync)
       form.removeEventListener("input", sync)
       form.removeEventListener("change", sync)
       form.removeEventListener("reset", sync)
@@ -123,8 +53,8 @@ export function LaunchpadApp() {
         <div>
           <h1 class="lp-title">Launchpad Release Configurator</h1>
           <p class="lp-subtitle">
-            12 Form-Associated Custom Elements inside one native &lt;form&gt; — live FormData,
-            &lt;fieldset disabled&gt;, native reset, and Shadow DOM CSS tokens.
+            Native controls and one form-associated Custom Element inside a single &lt;form&gt; —
+            live FormData, &lt;fieldset disabled&gt;, native reset, and Shadow DOM CSS tokens.
           </p>
         </div>
 
@@ -201,7 +131,7 @@ export function LaunchpadApp() {
             )
           }}
           onReset={() => {
-            submitBanner.set('Native <button type="reset"> restored all ElementInternals controls.')
+            submitBanner.set('Native <button type="reset"> restored every control to its default.')
             const root = host().root
             window.setTimeout(() => entries.set(readFormEntries(root)), 0)
           }}
@@ -210,86 +140,108 @@ export function LaunchpadApp() {
             <section class="lp-section">
               <h2 class="lp-section-title">1. Release identity</h2>
               <div class="field-grid">
-                <div class="field-item">
-                  <span class="field-label">Release name (naos-editable)</span>
-                  <naos-editable name="releaseName" value="v2.4.0-canary" required></naos-editable>
+                <label class="field-item">
+                  <span class="field-label">Release name</span>
+                  <input class="control" name="releaseName" value="v2.4.0-canary" required />
+                </label>
+
+                <div class="field-item" role="radiogroup" aria-labelledby="channel-label">
+                  <span class="field-label" id="channel-label">
+                    Release channel
+                  </span>
+                  <div class="segments">
+                    <label class="segment">
+                      <input type="radio" name="channel" value="canary" checked />
+                      Canary
+                    </label>
+                    <label class="segment">
+                      <input type="radio" name="channel" value="beta" />
+                      Beta
+                    </label>
+                    <label class="segment">
+                      <input type="radio" name="channel" value="stable" />
+                      Stable
+                    </label>
+                  </div>
                 </div>
 
-                <div class="field-item">
-                  <span class="field-label">Release channel (naos-segmented-control)</span>
-                  <naos-segmented-control name="channel" value="canary">
-                    <naos-segmented-item value="canary">Canary</naos-segmented-item>
-                    <naos-segmented-item value="beta">Beta</naos-segmented-item>
-                    <naos-segmented-item value="stable">Stable</naos-segmented-item>
-                  </naos-segmented-control>
-                </div>
+                <label class="field-item">
+                  <span class="field-label">Target ship date</span>
+                  <input class="control" type="date" name="shipDate" value="2026-12-18" />
+                </label>
 
-                <div class="field-item">
-                  <span class="field-label">Target ship date (naos-date-picker)</span>
-                  <naos-date-picker name="shipDate" value="2026-12-18"></naos-date-picker>
-                </div>
-
-                <div class="field-item">
-                  <span class="field-label">Rollout regions (naos-tags-input)</span>
-                  <naos-tags-input
-                    name="regions"
-                    value="eu-central,us-east"
-                    placeholder="Add region..."
-                  ></naos-tags-input>
-                </div>
+                <label class="field-item">
+                  <span class="field-label">Rollout regions</span>
+                  <input class="control" name="regions" value="eu-central, us-east" />
+                </label>
               </div>
             </section>
 
             <section class="lp-section">
               <h2 class="lp-section-title">2. Rollout &amp; safety policy</h2>
               <div class="field-grid">
-                <div class="field-item">
-                  <span class="field-label">Canary traffic % (naos-slider)</span>
-                  <naos-slider
+                <label class="field-item">
+                  <span class="field-label">Canary traffic (%)</span>
+                  <input
+                    class="range"
+                    type="range"
                     name="canaryTraffic"
-                    min={5}
-                    max={100}
-                    step={5}
-                    value={25}
-                  ></naos-slider>
-                </div>
+                    min="5"
+                    max="100"
+                    step="5"
+                    value="25"
+                  />
+                </label>
 
-                <div class="field-item">
-                  <span class="field-label">Max concurrent regions (naos-number-input)</span>
-                  <naos-number-input
+                <label class="field-item">
+                  <span class="field-label">Max concurrent regions</span>
+                  <input
+                    class="control"
+                    type="number"
                     name="maxConcurrency"
-                    min={1}
-                    max={12}
-                    step={1}
+                    min="1"
+                    max="12"
+                    step="1"
                     value="4"
-                  ></naos-number-input>
-                </div>
+                  />
+                </label>
+
+                <label class="field-item">
+                  <span class="field-label">Rollback policy</span>
+                  <select class="control" name="rollbackPolicy">
+                    <option value="error-budget">Auto on error budget breach</option>
+                    <option value="latency-p95">Auto on P95 latency &gt; 250ms</option>
+                    <option value="manual">Manual on-call approval</option>
+                  </select>
+                </label>
 
                 <div class="field-item">
-                  <span class="field-label">Rollback policy (naos-select)</span>
-                  <naos-select name="rollbackPolicy" value="error-budget">
-                    <naos-select-item value="error-budget">
-                      Auto on error budget breach
-                    </naos-select-item>
-                    <naos-select-item value="latency-p95">
-                      Auto on P95 latency &gt; 250ms
-                    </naos-select-item>
-                    <naos-select-item value="manual">Manual on-call approval</naos-select-item>
-                  </naos-select>
+                  <span class="field-label">Confidence score (custom element)</span>
+                  <ConfidenceRating name="confidence" label="Confidence score" />
                 </div>
 
-                <div class="field-item">
-                  <span class="field-label">Confidence score (naos-rating-group)</span>
-                  <naos-rating-group name="confidence" value={4}></naos-rating-group>
-                </div>
-
-                <div class="field-item field-item--full">
-                  <span class="field-label">Deployment strategy (naos-radio-group)</span>
-                  <naos-radio-group name="strategy" value="blue-green">
-                    <naos-radio value="rolling">Rolling</naos-radio>
-                    <naos-radio value="blue-green">Blue-Green</naos-radio>
-                    <naos-radio value="immutable">Immutable</naos-radio>
-                  </naos-radio-group>
+                <div
+                  class="field-item field-item--full"
+                  role="radiogroup"
+                  aria-labelledby="strategy-label"
+                >
+                  <span class="field-label" id="strategy-label">
+                    Deployment strategy
+                  </span>
+                  <div class="check-row">
+                    <label class="check">
+                      <input type="radio" name="strategy" value="rolling" />
+                      Rolling
+                    </label>
+                    <label class="check">
+                      <input type="radio" name="strategy" value="blue-green" checked />
+                      Blue-Green
+                    </label>
+                    <label class="check">
+                      <input type="radio" name="strategy" value="immutable" />
+                      Immutable
+                    </label>
+                  </div>
                 </div>
               </div>
             </section>
@@ -297,20 +249,33 @@ export function LaunchpadApp() {
             <section class="lp-section">
               <h2 class="lp-section-title">3. Sign-off &amp; verification</h2>
               <div class="field-grid">
-                <div class="field-item">
-                  <span class="field-label">Approval PIN (naos-pin-input)</span>
-                  <naos-pin-input name="approvalPin" value="4821"></naos-pin-input>
-                </div>
+                <label class="field-item">
+                  <span class="field-label">Approval PIN</span>
+                  <input
+                    class="control"
+                    name="approvalPin"
+                    value="4821"
+                    inputmode="numeric"
+                    pattern="[0-9]{4}"
+                    maxlength={4}
+                    autocomplete="off"
+                    title="Four digits"
+                  />
+                </label>
 
-                <div class="field-item">
-                  <span class="field-label">Safety guards (naos-switch &amp; naos-checkbox)</span>
+                <div class="field-item" role="group" aria-labelledby="guards-label">
+                  <span class="field-label" id="guards-label">
+                    Safety guards
+                  </span>
                   <div class="check-row">
-                    <naos-switch name="autoRollback" checked>
+                    <label class="check">
+                      <input type="checkbox" name="autoRollback" checked />
                       Auto-rollback enabled
-                    </naos-switch>
-                    <naos-checkbox name="qaSignoff" checked required>
+                    </label>
+                    <label class="check">
+                      <input type="checkbox" name="qaSignoff" checked required />
                       QA sign-off verified
-                    </naos-checkbox>
+                    </label>
                   </div>
                 </div>
               </div>
@@ -331,7 +296,7 @@ export function LaunchpadApp() {
                 Reset native form
               </button>
             </div>
-            <span class="entry-count">Zero form libraries · ElementInternals</span>
+            <span class="entry-count">Zero form libraries · formControl()</span>
           </div>
         </form>
 
@@ -354,7 +319,12 @@ export function LaunchpadApp() {
               <span>Release readiness</span>
               <span>{`${readiness()}%`}</span>
             </div>
-            <naos-progress value={readiness()} max={100}></naos-progress>
+            <progress
+              class="readiness-bar"
+              aria-label="Release readiness"
+              max={100}
+              value={readiness()}
+            />
           </div>
 
           <table class="formdata-table" data-formdata-table>

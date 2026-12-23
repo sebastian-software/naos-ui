@@ -20,14 +20,14 @@ Use the harness instead.
 
 ```ts
 import { mount } from "@naos-ui/testing"
-import "@naos-ui/primitives/button"
+import "@naos-ui/primitives/dialog"
 
-const component = await mount("naos-button", {
-  attrs: { "data-testid": "cta" },
-  props: { label: "Send" },
+const component = await mount("naos-dialog", {
+  attrs: { "data-testid": "delete" },
+  props: { label: "Delete" },
 })
 
-component.queryPart("control")?.textContent // "Send"
+component.queryPart("trigger")?.textContent // "Delete"
 component.unmount()
 ```
 

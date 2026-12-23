@@ -29,7 +29,8 @@ browser page.
 | PascalCase composition | `Toolbar` / `demo-toolbar` | TypeScript component imports, PascalCase JSX nesting, compiler-owned kebab-case Custom Element output |
 | CSS variable theming | `Counter` and `Toggle` | Host-provided CSS custom properties crossing Shadow DOM, with parts and state attributes as styling hooks |
 | Design-system primitives | `Disclosure` / `demo-disclosure`, `Field` / `demo-field` | Framework-free primitives with slots, parts, ARIA, `data-state`, typed events, and CSS custom properties |
-| Packaged primitives | `@naos-ui/primitives` / `naos-*` | First package-built primitive elements compiled from `.wc.tsx` sources, imported through package exports |
+| Packaged primitives | `@naos-ui/primitives` / `naos-*` | Headless dialog, popover, dropdown, menu, context menu, hover card, tooltip and toast, imported through package exports |
+| Custom form control | `Quantity` / `demo-quantity` | `formControl()` output that submits, resets, validates and follows a disabled fieldset |
 | Custom Element router | `@naos-ui/router` / `router-*` | URL-to-Custom-Element routing, lazy route hooks, loaders, actions, params/search exposure, active links, scroll/focus restoration, and not-found fallback |
 | Built-in list virtualization | `VirtualList` / `demo-virtual-list`, `VirtualChat` / `demo-virtual-chat` | `<For virtual>` compiled against `@naos-ui/virtual`: 100,000 fixed-height rows with generated ARIA positions, `scrollToIndex`, measured variable heights, `anchor: "end"` chat streaming, and `shiftNext()` prepend anchoring |
 | Declarative Shadow DOM | `Counter` and `Toggle` | Prerendered static HTML, `<template shadowrootmode="open">`, DSD-only hydration markers, delayed custom-element upgrade, post-upgrade interactivity |

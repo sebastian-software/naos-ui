@@ -9,28 +9,18 @@ const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const distDir = join(rootDir, "packages/primitives/dist")
 
 /**
- * Ceilings for the code a page loads up front (min+gzip, everything bundled).
- * Lazy chunks, such as the `@naos-ui/virtual` driver that option lists load
- * only when `virtual` is set, are reported but not counted (#455).
+ * Ceilings for the code a page loads up front (min+gzip, everything bundled),
+ * about 2-3% above the measured size. Lazy chunks, such as the positioning
+ * code `@ui-sdk/web/popover` loads when a popover first opens, are reported
+ * but not counted (#455).
  */
 export const primitiveSizeChecks = Object.freeze([
-  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 192 * 1024 },
-  // The hydration helpers moved into the runtime (#453): one small element
-  // pays for them once, every further element saves its own copy.
-  // 4.7 kB since #345: the runtime stops effect update loops and restores
-  // defaults for null prop writes (about 60 B).
-  { label: "button", modules: ["button"], budgetBytes: 4.7 * 1024 },
-  { label: "select + select-item", modules: ["select", "select-item"], budgetBytes: 30 * 1024 },
-  {
-    label: "combobox + combobox-item",
-    modules: ["combobox", "combobox-item"],
-    budgetBytes: 30 * 1024,
-  },
-  {
-    label: "listbox + listbox-item",
-    modules: ["listbox", "listbox-item"],
-    budgetBytes: 27.5 * 1024,
-  },
+  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 75 * 1024 },
+  { label: "dialog", modules: ["dialog"], budgetBytes: 11 * 1024 },
+  { label: "popover", modules: ["popover"], budgetBytes: 46.5 * 1024 },
+  { label: "menu + menu-item", modules: ["menu", "menu-item"], budgetBytes: 23 * 1024 },
+  { label: "tooltip", modules: ["tooltip"], budgetBytes: 17.5 * 1024 },
+  { label: "toast + toast-root", modules: ["toast", "toast-root"], budgetBytes: 34.5 * 1024 },
 ])
 
 export async function measurePrimitiveModules(modules) {

@@ -112,43 +112,6 @@ test.describe("naos-toast-root placement (#457)", () => {
   }
 })
 
-test.describe("naos-switch thumb stays inside its track (#449)", () => {
-  for (const dir of ["ltr", "rtl"]) {
-    test(`checked and unchecked in ${dir}`, async ({ page }) => {
-      await page.goto("/")
-      await page.evaluate((dir) => {
-        const area = document.createElement("div")
-        area.id = "switch-direction"
-        area.dir = dir
-        area.innerHTML = `<naos-switch label="Direction"></naos-switch>`
-        document.body.prepend(area)
-      }, dir)
-      const control = page.locator("#switch-direction naos-switch")
-      const track = control.locator("[part~='track']")
-      const thumb = control.locator("[part~='thumb']")
-      const thumbPosition = async () => {
-        const trackBox = (await track.boundingBox())!
-        const thumbBox = (await thumb.boundingBox())!
-        const inside =
-          thumbBox.x >= trackBox.x - 0.5 &&
-          thumbBox.x + thumbBox.width <= trackBox.x + trackBox.width + 0.5
-        if (!inside) return "outside"
-        const thumbCenter = thumbBox.x + thumbBox.width / 2
-        return thumbCenter < trackBox.x + trackBox.width / 2 ? "left" : "right"
-      }
-      const [off, on] = dir === "rtl" ? ["right", "left"] : ["left", "right"]
-
-      await expect.poll(thumbPosition).toBe(off)
-      await track.click()
-      await expect(track).toHaveAttribute("data-state", "checked")
-      await expect.poll(thumbPosition).toBe(on)
-      await track.click()
-      await expect(track).toHaveAttribute("data-state", "unchecked")
-      await expect.poll(thumbPosition).toBe(off)
-    })
-  }
-})
-
 test("naos-dropdown inside a shadow root keeps inside clicks and closes from its trigger (#297)", async ({
   page,
 }) => {

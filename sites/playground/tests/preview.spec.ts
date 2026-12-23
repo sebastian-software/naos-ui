@@ -86,7 +86,7 @@ test("opens a linked example, switches studio tabs and themes, and recovers afte
   const preview = page.frameLocator(ACTIVE_FRAME)
   const advance = preview.getByRole("button", { name: "Advance" })
   await advance.click()
-  await expect(preview.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50")
+  await expect(preview.getByRole("progressbar")).toHaveJSProperty("value", 50)
 
   // Switch stage theme to dark and inspect Compiled JS tab lazily
   await page.getByRole("button", { name: "Dark", exact: true }).click()
@@ -340,7 +340,7 @@ test("captures events and form data from the sandboxed preview", async ({ page }
         type="button"
         onClick={(event) =>
           event.currentTarget.dispatchEvent(
-            new CustomEvent("naos-press", { bubbles: true, composed: true, detail: { step: 2 } }),
+            new CustomEvent("naos-select", { bubbles: true, composed: true, detail: { step: 2 } }),
           )
         }
       >
@@ -354,7 +354,7 @@ test("captures events and form data from the sandboxed preview", async ({ page }
   await preview.getByRole("button", { name: "Press" }).click()
   await expect(page.locator("#event-badge")).toHaveText("1")
   await page.getByRole("tab", { name: /Events & FormData/ }).click()
-  await expect(page.locator("#event-log .event-type")).toHaveText(["naos-press"])
+  await expect(page.locator("#event-log .event-type")).toHaveText(["naos-select"])
   await expect(page.locator("#event-log .event-detail")).toHaveText(['{"step":2}'])
   await expect(page.locator("#formdata-output")).toContainText('"release": "v2"')
   await expect(page.locator("#formdata-output")).toContainText('"toString": "not a method"')

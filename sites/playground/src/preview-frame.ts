@@ -12,17 +12,11 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
   const observedEvents = [
     "change",
     "announce",
-    "naos-change",
-    "naos-input",
-    "naos-select",
-    "naos-press",
     "naos-open-change",
-    "naos-load-more",
-    "naos-submit",
-    "naos-cancel",
-    "naos-complete",
-    "naos-invalid",
+    "naos-select",
+    "naos-checked-change",
     "naos-create",
+    "naos-status-change",
   ]
 
   // preview.html is a public page, so anyone can frame it. Run code only
@@ -88,10 +82,12 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
     document.documentElement.dataset.viewport = viewport
   }
 
+  function report(event: Event) {
+    send({ type: "event", event: event.type, detail: describeDetail(event), forms: readForms() })
+  }
+
   for (const type of observedEvents) {
-    root.addEventListener(type, (event) => {
-      send({ type: "event", event: type, detail: describeDetail(event), forms: readForms() })
-    })
+    root.addEventListener(type, report)
   }
 
   // Errors the user's code throws after its module loaded: in constructors,
@@ -120,7 +116,12 @@ import type { FormSnapshot, FrameToHost, HostToFrame } from "./preview-protocol"
     } finally {
       URL.revokeObjectURL(moduleUrl)
     }
-    root?.replaceChildren(document.createElement(tagName))
+    const element = document.createElement(tagName)
+    root?.replaceChildren(element)
+    // A native control's change event stops at the shadow root it fires in.
+    element.shadowRoot?.addEventListener("change", (event) => {
+      if (!event.composed) report(event)
+    })
     send({ type: "mounted" })
   }
 

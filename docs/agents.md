@@ -2,7 +2,7 @@
 
 This guide is written for coding agents. When someone asks you to "create a
 Naos project", follow it step by step. It sets up a Vite app with one Naos
-component (`<app-counter>`) and one ready-made primitive (`<naos-button>`),
+component (`<app-counter>`) and one ready-made primitive (`<naos-dialog>`),
 then checks that the project type-checks and builds.
 
 The current copy is always at <https://naos-ui.dev/agents.md>. Its source is
@@ -132,7 +132,9 @@ export default defineConfig({
   </head>
   <body>
     <app-counter label="Naos"></app-counter>
-    <naos-button label="Primitive button" variant="primary"></naos-button>
+    <naos-dialog label="About this app" title="Built with Naos">
+      <p>This dialog comes from @naos-ui/primitives.</p>
+    </naos-dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
@@ -148,7 +150,7 @@ node_modules/
 ### `src/main.ts`
 
 ```ts
-import "@naos-ui/primitives/button"
+import "@naos-ui/primitives/dialog"
 import "./app-counter.wc.tsx"
 
 // app-counter.wc.tsx.d.ts, written by naos({ dts: true }), types the element
@@ -261,14 +263,15 @@ pnpm build
 
 Then confirm the build output:
 
-- `dist/index.html` contains `<app-counter` and `<naos-button`.
+- `dist/index.html` contains `<app-counter` and `<naos-dialog`.
 - A JavaScript file in `dist/assets/` contains `app-counter`.
 - `src/app-counter.wc.tsx.d.ts` is unchanged by the build. In a Git repository,
   `git diff --exit-code src/app-counter.wc.tsx.d.ts` must succeed.
 
 To check it in a browser, run `pnpm dev` and open the URL Vite prints
 (usually <http://localhost:5173/>). The page shows a button labelled
-`Naos: 0` that counts up on each click, and a styled `Primitive button`.
+`Naos: 0` that counts up on each click, and an `About this app`
+button that opens a dialog. Escape closes it.
 `pnpm dev` keeps running; stop it when you're done.
 
 ## 6. Report back
@@ -283,8 +286,12 @@ checks the types.
   function, then import it from `src/main.ts`. The plugin writes its
   `.wc.tsx.d.ts` on the next `pnpm dev` or `pnpm build`; commit it.
 - Use more primitives: import each by subpath, like
-  `import "@naos-ui/primitives/dialog"`. The
+  `import "@naos-ui/primitives/tooltip"`. The
   [component catalogue](https://naos-ui.dev/reference/components/) lists them.
+  They cover dialogs, popovers, menus, tooltips and toasts. For buttons and
+  form controls, use native HTML. Don't install `htmlplus` from npm: that
+  package is unrelated to the
+  [`htmlplus`](https://github.com/sebastian-software/htmlplus) repository.
 - Read [Authoring](https://naos-ui.dev/guide/authoring/) for props, state,
   events and control flow, and
   [Styling and DSD](https://naos-ui.dev/guide/styling-and-dsd/) for CSS and

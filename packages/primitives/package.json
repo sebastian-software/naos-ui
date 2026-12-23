@@ -1,7 +1,7 @@
 {
   "name": "@naos-ui/primitives",
   "version": "1.3.0",
-  "description": "Naos-authored primitive Web Components for design-system baselines.",
+  "description": "Headless Naos Custom Elements for dialogs, popovers, menus, tooltips, and toasts.",
   "license": "Apache-2.0",
   "type": "module",
   "naos": {
@@ -18,81 +18,21 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
     },
-    "./accordion": {
-      "types": "./dist/accordion.d.mts",
-      "import": "./dist/accordion.mjs"
-    },
-    "./accordion-item": {
-      "types": "./dist/accordion-item.d.mts",
-      "import": "./dist/accordion-item.mjs"
-    },
-    "./avatar": {
-      "types": "./dist/avatar.d.mts",
-      "import": "./dist/avatar.mjs"
-    },
-    "./button": {
-      "types": "./dist/button.d.mts",
-      "import": "./dist/button.mjs"
-    },
-    "./button-group": {
-      "types": "./dist/button-group.d.mts",
-      "import": "./dist/button-group.mjs"
-    },
-    "./checkbox": {
-      "types": "./dist/checkbox.d.mts",
-      "import": "./dist/checkbox.mjs"
-    },
-    "./collapsible": {
-      "types": "./dist/collapsible.d.mts",
-      "import": "./dist/collapsible.mjs"
-    },
-    "./combobox": {
-      "types": "./dist/combobox.d.mts",
-      "import": "./dist/combobox.mjs"
-    },
-    "./combobox-item": {
-      "types": "./dist/combobox-item.d.mts",
-      "import": "./dist/combobox-item.mjs"
-    },
     "./context-menu": {
       "types": "./dist/context-menu.d.mts",
       "import": "./dist/context-menu.mjs"
-    },
-    "./date-picker": {
-      "types": "./dist/date-picker.d.mts",
-      "import": "./dist/date-picker.mjs"
     },
     "./dialog": {
       "types": "./dist/dialog.d.mts",
       "import": "./dist/dialog.mjs"
     },
-    "./editable": {
-      "types": "./dist/editable.d.mts",
-      "import": "./dist/editable.mjs"
-    },
     "./dropdown": {
       "types": "./dist/dropdown.d.mts",
       "import": "./dist/dropdown.mjs"
     },
-    "./field": {
-      "types": "./dist/field.d.mts",
-      "import": "./dist/field.mjs"
-    },
-    "./file-upload": {
-      "types": "./dist/file-upload.d.mts",
-      "import": "./dist/file-upload.mjs"
-    },
     "./hover-card": {
       "types": "./dist/hover-card.d.mts",
       "import": "./dist/hover-card.mjs"
-    },
-    "./listbox": {
-      "types": "./dist/listbox.d.mts",
-      "import": "./dist/listbox.mjs"
-    },
-    "./listbox-item": {
-      "types": "./dist/listbox-item.d.mts",
-      "import": "./dist/listbox-item.mjs"
     },
     "./menu": {
       "types": "./dist/menu.d.mts",
@@ -102,73 +42,9 @@
       "types": "./dist/menu-item.d.mts",
       "import": "./dist/menu-item.mjs"
     },
-    "./number-input": {
-      "types": "./dist/number-input.d.mts",
-      "import": "./dist/number-input.mjs"
-    },
-    "./pin-input": {
-      "types": "./dist/pin-input.d.mts",
-      "import": "./dist/pin-input.mjs"
-    },
     "./popover": {
       "types": "./dist/popover.d.mts",
       "import": "./dist/popover.mjs"
-    },
-    "./progress": {
-      "types": "./dist/progress.d.mts",
-      "import": "./dist/progress.mjs"
-    },
-    "./radio": {
-      "types": "./dist/radio.d.mts",
-      "import": "./dist/radio.mjs"
-    },
-    "./radio-group": {
-      "types": "./dist/radio-group.d.mts",
-      "import": "./dist/radio-group.mjs"
-    },
-    "./rating-group": {
-      "types": "./dist/rating-group.d.mts",
-      "import": "./dist/rating-group.mjs"
-    },
-    "./segmented-control": {
-      "types": "./dist/segmented-control.d.mts",
-      "import": "./dist/segmented-control.mjs"
-    },
-    "./segmented-item": {
-      "types": "./dist/segmented-item.d.mts",
-      "import": "./dist/segmented-item.mjs"
-    },
-    "./select": {
-      "types": "./dist/select.d.mts",
-      "import": "./dist/select.mjs"
-    },
-    "./select-item": {
-      "types": "./dist/select-item.d.mts",
-      "import": "./dist/select-item.mjs"
-    },
-    "./slider": {
-      "types": "./dist/slider.d.mts",
-      "import": "./dist/slider.mjs"
-    },
-    "./switch": {
-      "types": "./dist/switch.d.mts",
-      "import": "./dist/switch.mjs"
-    },
-    "./tab": {
-      "types": "./dist/tab.d.mts",
-      "import": "./dist/tab.mjs"
-    },
-    "./tab-panel": {
-      "types": "./dist/tab-panel.d.mts",
-      "import": "./dist/tab-panel.mjs"
-    },
-    "./tabs": {
-      "types": "./dist/tabs.d.mts",
-      "import": "./dist/tabs.mjs"
-    },
-    "./tags-input": {
-      "types": "./dist/tags-input.d.mts",
-      "import": "./dist/tags-input.mjs"
     },
     "./tooltip": {
       "types": "./dist/tooltip.d.mts",
@@ -181,18 +57,6 @@
     "./toast-root": {
       "types": "./dist/toast-root.d.mts",
       "import": "./dist/toast-root.mjs"
-    },
-    "./toggle": {
-      "types": "./dist/toggle.d.mts",
-      "import": "./dist/toggle.mjs"
-    },
-    "./toggle-group": {
-      "types": "./dist/toggle-group.d.mts",
-      "import": "./dist/toggle-group.mjs"
-    },
-    "./toggle-item": {
-      "types": "./dist/toggle-item.d.mts",
-      "import": "./dist/toggle-item.mjs"
     },
     "./custom-elements.json": "./dist/custom-elements.json",
     "./naos-manifest.json": "./dist/naos-manifest.json"
@@ -216,7 +80,6 @@
     "@naos-ui/core": "workspace:^",
     "@naos-ui/motion": "workspace:^",
     "@naos-ui/runtime": "workspace:^",
-    "@naos-ui/virtual": "workspace:^",
     "@ui-sdk/core": "0.1.0-beta.14",
     "@ui-sdk/web": "0.1.0-beta.14"
   },

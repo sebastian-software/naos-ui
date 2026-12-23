@@ -11,16 +11,7 @@ export type PlaygroundExample = {
   kind?: "component"
 }
 
-const nativeFormExample = `import { host, state } from "@naos-ui/core"
-import "@naos-ui/primitives/button"
-import "@naos-ui/primitives/checkbox"
-import "@naos-ui/primitives/date-picker"
-import "@naos-ui/primitives/editable"
-import "@naos-ui/primitives/select"
-import "@naos-ui/primitives/select-item"
-import "@naos-ui/primitives/slider"
-import "@naos-ui/primitives/switch"
-import "@naos-ui/primitives/tags-input"
+const nativeFormExample = `import { state } from "@naos-ui/core"
 
 export const options = {
   styles: [
@@ -34,10 +25,22 @@ export const options = {
       border-radius: 0.75rem;
       background: var(--stage-card, #ffffff);
       box-shadow: 0 1px 3px rgb(15 23 42 / 0.05);
+      accent-color: var(--naos-focus-ring, #0d7468);
     }
     .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 0.85rem; }
+    .field { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.85rem; }
+    .field :is(input, select) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; font-weight: 400; }
+    .field :is(input:not([type="range"]), select) {
+      min-height: 2.3rem;
+      padding: 0.4rem 0.6rem;
+      border: 1px solid var(--stage-border, #cbd5e1);
+      border-radius: 0.45rem;
+      background: transparent;
+      color: inherit;
+    }
     .toggles { display: flex; flex-wrap: wrap; gap: 1rem; padding-top: 0.25rem; }
-    .actions { display: flex; gap: 0.6rem; padding-top: 0.35rem; border-top: 1px solid var(--stage-border, #e2e8f0); }
+    .toggles label { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .actions { display: flex; gap: 0.6rem; padding-top: 0.75rem; border-top: 1px solid var(--stage-border, #e2e8f0); }
     button {
       border: 1px solid #0d7468;
       border-radius: 0.45rem;
@@ -76,20 +79,35 @@ export function ReleaseForm() {
       }}
       onReset={() => payload.set("Form reset to attribute defaults.")}
     >
-      <naos-editable name="title" label="Release name" value="v1.2 Platform Release" />
+      <label class="field">
+        Release name
+        <input name="title" value="v1.2 Platform Release" required />
+      </label>
       <div class="grid-2">
-        <naos-select name="channel" label="Channel" value="beta">
-          <naos-select-item value="canary" label="Canary" />
-          <naos-select-item value="beta" label="Beta" />
-          <naos-select-item value="stable" label="Stable" />
-        </naos-select>
-        <naos-date-picker name="shipDate" label="Target date" value="2026-06-18" />
+        <label class="field">
+          Channel
+          <select name="channel">
+            <option value="beta">Beta</option>
+            <option value="canary">Canary</option>
+            <option value="stable">Stable</option>
+          </select>
+        </label>
+        <label class="field">
+          Target date
+          <input type="date" name="shipDate" value="2026-06-18" />
+        </label>
       </div>
-      <naos-tags-input name="tags" label="Scope tags" value="compiler,primitives,router" />
-      <naos-slider name="rollout" label="Staged rollout (%)" value="25" min="0" max="100" step="5" />
+      <label class="field">
+        Staged rollout (%)
+        <input type="range" name="rollout" value="25" min="0" max="100" step="5" />
+      </label>
       <div class="toggles">
-        <naos-switch name="dsd" value="enabled" label="Emit DSD HTML" checked />
-        <naos-checkbox name="notify" value="yes" label="Notify changelog" checked />
+        <label>
+          <input type="checkbox" name="dsd" value="enabled" checked /> Emit DSD HTML
+        </label>
+        <label>
+          <input type="checkbox" name="notify" value="yes" checked /> Notify changelog
+        </label>
       </div>
       <div class="actions">
         <button type="submit">Inspect FormData</button>
@@ -102,70 +120,80 @@ export function ReleaseForm() {
 `
 
 const shadowThemingExample = `import { state } from "@naos-ui/core"
-import "@naos-ui/primitives/button"
-import "@naos-ui/primitives/progress"
-import "@naos-ui/primitives/select"
-import "@naos-ui/primitives/select-item"
-import "@naos-ui/primitives/slider"
-import "@naos-ui/primitives/switch"
-import "@naos-ui/primitives/tabs"
-import "@naos-ui/primitives/tab"
-import "@naos-ui/primitives/tab-panel"
+import "@naos-ui/primitives/dialog"
+import "@naos-ui/primitives/menu"
+import "@naos-ui/primitives/menu-item"
+import "@naos-ui/primitives/popover"
 
 export const options = {
   styles: [
     \`
     :host { display: block; width: min(460px, 100%); font: 0.92rem/1.5 system-ui, sans-serif; }
     .shell {
-      --card-bg: #ffffff;
-      --card-fg: #0f172a;
-      --card-border: #dce3ec;
-      --naos-focus-ring: #0d7468;
-      --naos-button-primary-bg: #0d7468;
-      --naos-switch-checked-bg: #0d7468;
-      --naos-slider-range-bg: #0d7468;
-      --naos-progress-range-bg: #0d7468;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --line: #94a3b8;
+      --accent: #0d7468;
+      --accent-soft: #e6f6f3;
+      --naos-focus-ring: var(--accent);
+      --naos-dialog-bg: var(--surface);
+      --naos-dialog-fg: var(--text);
+      --naos-dialog-border: var(--line);
+      --naos-dialog-title-fg: var(--accent);
+      --naos-dialog-description-fg: var(--muted);
+      --naos-dialog-trigger-bg: var(--accent);
+      --naos-dialog-trigger-bg-hover: var(--accent);
+      --naos-dialog-trigger-border: var(--accent);
+      --naos-dialog-trigger-fg: var(--surface);
+      --naos-menu-bg: var(--surface);
+      --naos-menu-fg: var(--text);
+      --naos-menu-border: var(--line);
+      --naos-menu-trigger-bg: transparent;
+      --naos-menu-trigger-bg-hover: var(--accent-soft);
+      --naos-menu-trigger-border: var(--line);
+      --naos-menu-trigger-fg: var(--text);
+      --naos-menu-item-fg: var(--text);
+      --naos-menu-item-active-bg: var(--accent-soft);
+      --naos-menu-item-active-fg: var(--accent);
+      --naos-popover-bg: var(--surface);
+      --naos-popover-fg: var(--text);
+      --naos-popover-border: var(--line);
+      --naos-popover-title-fg: var(--accent);
+      --naos-popover-description-fg: var(--muted);
+      --naos-popover-trigger-bg: transparent;
+      --naos-popover-trigger-bg-hover: var(--accent-soft);
+      --naos-popover-trigger-border: var(--line);
+      --naos-popover-trigger-fg: var(--text);
       display: grid;
       gap: 1rem;
       padding: 1.25rem;
-      border: 1px solid var(--card-border);
+      border: 1px solid var(--line);
       border-radius: 0.75rem;
-      background: var(--card-bg);
-      color: var(--card-fg);
+      background: var(--surface);
+      color: var(--text);
       transition: background 180ms ease, color 180ms ease, border-color 180ms ease;
     }
     .shell[data-theme="obsidian"] {
-      --card-bg: #111827;
-      --card-fg: #f1f5f9;
-      --card-border: #334155;
-      --naos-focus-ring: #2dd4bf;
-      --naos-button-primary-bg: #14b8a6;
-      --naos-button-primary-fg: #042f2e;
-      --naos-switch-fg: #f1f5f9;
-      --naos-switch-checked-bg: #14b8a6;
-      --naos-slider-fg: #f1f5f9;
-      --naos-slider-range-bg: #14b8a6;
-      --naos-progress-fg: #f1f5f9;
-      --naos-progress-range-bg: #14b8a6;
-      --naos-select-fg: #f1f5f9;
-      --naos-select-label-fg: #f1f5f9;
-      --naos-select-bg: #1e293b;
-      --naos-select-border: #475569;
-      --naos-tabs-fg: #f1f5f9;
+      --surface: #111827;
+      --text: #f1f5f9;
+      --muted: #cbd5e1;
+      --line: #64748b;
+      --accent: #2dd4bf;
+      --accent-soft: #134e4a;
     }
     .shell[data-theme="indigo"] {
-      --card-bg: #faf8ff;
-      --card-fg: #1e1b4b;
-      --card-border: #ddd6fe;
-      --naos-focus-ring: #6d28d9;
-      --naos-button-primary-bg: #6d28d9;
-      --naos-switch-checked-bg: #6d28d9;
-      --naos-slider-range-bg: #6d28d9;
-      --naos-progress-range-bg: #6d28d9;
+      --surface: #faf8ff;
+      --text: #1e1b4b;
+      --muted: #5b5485;
+      --line: #a78bfa;
+      --accent: #6d28d9;
+      --accent-soft: #ede9fe;
     }
-    .swatches { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+    p { margin: 0; color: var(--muted); }
+    .swatches, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; }
     .swatch {
-      border: 1px solid var(--card-border, #cbd5e1);
+      border: 1px solid var(--line);
       border-radius: 999px;
       padding: 0.32rem 0.75rem;
       background: transparent;
@@ -173,19 +201,13 @@ export const options = {
       font: 600 0.8rem/1.2 inherit;
       cursor: pointer;
     }
-    .swatch[aria-pressed="true"] {
-      background: var(--naos-focus-ring, #0d7468);
-      border-color: var(--naos-focus-ring, #0d7468);
-      color: #ffffff;
-    }
-    .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; }
+    .swatch[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--surface); }
     \`,
   ],
 }
 
 export function ShadowThemeStudio() {
   const theme = state("teal")
-  const level = state(64)
 
   return (
     <section class="shell" data-theme={theme()}>
@@ -200,22 +222,15 @@ export function ShadowThemeStudio() {
           Studio Indigo
         </button>
       </div>
+      <p>One set of tokens reaches into every shadow root below. Open an overlay, then switch presets.</p>
       <div class="row">
-        <naos-switch label="Auto-sync tokens" checked />
-        <naos-button variant="primary" label="Publish theme" />
+        <naos-dialog label="Publish theme" title="Publish theme" description="The preset applies to every surface that reads these tokens." />
+        <naos-menu label="Export as">
+          <naos-menu-item value="css" label="CSS custom properties" />
+          <naos-menu-item value="json" label="Design tokens JSON" />
+        </naos-menu>
+        <naos-popover label="Token details" title="Inherited tokens">Custom properties cross the Shadow DOM boundary.</naos-popover>
       </div>
-      <naos-slider
-        label="Saturation target"
-        value={level()}
-        min="0"
-        max="100"
-        onNaosChange={(e) => level.set(Number(e.detail.value))}
-      />
-      <naos-progress label="Token coverage" value={level()} />
-      <naos-select label="Export format" value="css">
-        <naos-select-item value="css" label="CSS custom properties" />
-        <naos-select-item value="json" label="W3C Design Tokens JSON" />
-      </naos-select>
     </section>
   )
 }
@@ -683,24 +698,52 @@ export function VirtualRows() {
 }
 `
 
-const virtualComboboxExample = `import { effect, host, state } from "@naos-ui/core"
+const pagedSearchExample = `import { effect, For, state } from "@naos-ui/core"
 import { bindResource, paginatedResource } from "@naos-ui/data"
-import "@naos-ui/primitives/combobox"
 
 export const options = {
   styles: [
     \`
     :host { display: block; width: min(380px, 100%); font: 0.9rem/1.45 system-ui, sans-serif; color: var(--stage-fg, #0f172a); }
     section { display: grid; gap: 0.65rem; min-width: 0; }
-    naos-combobox { --naos-combobox-width: 100%; --naos-combobox-min-width: 100%; --naos-combobox-max-height: 14rem; --naos-combobox-option-height: 42px; }
+    label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.85rem; }
+    input {
+      box-sizing: border-box;
+      width: 100%;
+      min-height: 2.3rem;
+      padding: 0.4rem 0.6rem;
+      border: 1px solid var(--stage-border, #cbd5e1);
+      border-radius: 0.45rem;
+      background: var(--stage-card, #ffffff);
+      color: inherit;
+      font: inherit;
+      font-weight: 400;
+    }
+    ul {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      height: 14rem;
+      overflow-y: auto;
+      border: 1px solid var(--stage-border, #cbd5e1);
+      border-radius: 0.5rem;
+      background: var(--stage-card, #ffffff);
+    }
+    li {
+      display: grid;
+      align-content: center;
+      box-sizing: border-box;
+      height: 48px;
+      padding: 0 0.75rem;
+    }
+    small { font-size: 0.75rem; color: var(--stage-muted, #475569); }
     .meta { display: flex; justify-content: space-between; font-size: 0.8rem; font-variant-numeric: tabular-nums; color: var(--stage-muted, #475569); }
     \`,
   ],
 }
 
-export function AsyncCityCombobox() {
+export function PagedCitySearch() {
   const query = state("")
-  const selected = state("")
   const items = state([])
   const loading = state(false)
   const hasMore = state(false)
@@ -750,51 +793,42 @@ export function AsyncCityCombobox() {
     })
   })
 
-  effect(() => {
-    const box = host().root.querySelector("naos-combobox")
-    if (!box) return
-    const needle = query().trim().toLowerCase()
-    box.items = items()
-    box.virtual = { size: 42, overscan: 6 }
-    box.filter = false
-    box.loading = loading()
-    box.hasMore = hasMore()
-    box.renderItem = (item) => {
-      const wrap = document.createElement("span")
-      wrap.style.cssText = "display:grid;gap:2px"
-      const title = document.createElement("span")
-      const idx = needle ? item.label.toLowerCase().indexOf(needle) : -1
-      if (idx >= 0) {
-        const mark = document.createElement("mark")
-        mark.textContent = item.label.slice(idx, idx + needle.length)
-        title.append(item.label.slice(0, idx), mark, item.label.slice(idx + needle.length))
-      } else {
-        title.textContent = item.label
-      }
-      const sub = document.createElement("small")
-      sub.style.cssText = "font-size:0.75rem;opacity:0.7"
-      sub.textContent = item.description
-      wrap.append(title, sub)
-      return wrap
-    }
-  })
-
   return (
     <section>
-      <naos-combobox
-        label="Destination hub"
-        placeholder="Search 500 server-paged hubs..."
-        value={selected()}
-        onNaosInput={(e) => query.set(e.detail.inputValue)}
-        onNaosChange={(e) => selected.set(e.detail.value)}
-        onNaosLoadMore={() => {
-          const resource = resources().get(query().trim().toLowerCase())
-          if (resource) void resource.loadMore()
-        }}
-      />
+      <label>
+        Destination hub
+        <input
+          type="search"
+          placeholder="Search 500 server-paged hubs..."
+          value={query()}
+          onInput={(e) => query.set(e.currentTarget.value)}
+        />
+      </label>
+      <ul aria-label="Matching hubs" tabIndex={0}>
+        <For
+          each={items()}
+          virtual={{
+            size: 48,
+            overscan: 6,
+            scroller: "self",
+            onRangeChange: ({ end, count }) => {
+              if (!hasMore() || loading() || end < count - 5) return
+              const resource = resources().get(query().trim().toLowerCase())
+              if (resource) void resource.loadMore()
+            },
+          }}
+        >
+          {(item) => (
+            <li key={item.value}>
+              <span>{item.label}</span>
+              <small>{item.description}</small>
+            </li>
+          )}
+        </For>
+      </ul>
       <div class="meta">
         <span>Loaded: {items().length}</span>
-        <strong>{selected() ? \`Value: \${selected()}\` : "Pick an option"}</strong>
+        <strong>{loading() ? "Loading..." : hasMore() ? "Scroll for more" : "All loaded"}</strong>
       </div>
     </section>
   )
@@ -892,7 +926,7 @@ export const examples: readonly PlaygroundExample[] = [
     id: "native-form",
     label: "Native HTML form",
     description:
-      "Form-associated primitives participating in real FormData, submit, and reset without a form library.",
+      "Native controls inside one compiled component, with real FormData, submit, and reset.",
     category: "featured",
     source: nativeFormExample,
   },
@@ -929,12 +963,12 @@ export const examples: readonly PlaygroundExample[] = [
     source: virtualListExample,
   },
   {
-    id: "virtual-combobox",
-    label: "Async paged combobox",
+    id: "paged-search",
+    label: "Async paged search",
     description:
-      "<naos-combobox filter={false} virtual> driven by paginatedResource(), renderItem, and naos-load-more.",
+      "A native search input over paginatedResource(), with <For virtual> loading the next page as you scroll.",
     category: "data-virtual",
-    source: virtualComboboxExample,
+    source: pagedSearchExample,
   },
   {
     id: "counter",

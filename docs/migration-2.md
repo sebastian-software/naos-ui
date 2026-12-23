@@ -1,8 +1,13 @@
 # Migrating From 1.x to 2.0
 
-Naos 2.0 has one breaking change to the authoring API: props no longer reflect
-to HTML attributes unless you ask for it. This page shows what to change, and
-lists the update behavior to check if your code observes generated DOM.
+Naos 2.0 has two breaking changes:
+
+* Props no longer reflect to HTML attributes unless you ask for it.
+* `@naos-ui/primitives` only ships overlays. Its buttons, form controls,
+  lists, tabs and display elements are gone.
+
+This page shows what to change, and lists the update behavior to check if your
+code observes generated DOM.
 
 ## Upgrade the Packages
 
@@ -75,23 +80,72 @@ If only the component's own CSS needs the state, you can skip reflection: put a
 
 ### Primitives
 
-The `@naos-ui/primitives` elements opt in for the attributes they depend on:
+The `@naos-ui/primitives` elements opt in for the attributes they depend on.
+Menus, context menus, tooltips and hover cards reflect `disabled`, the two
+menus also reflect `label`, and `naos-menu-item` reflects the props its menu
+reads, such as `checked` and `value`.
 
-* Form controls reflect `disabled` and `name`.
-* Items of compound controls (options, tabs, segments, menu and accordion
-  items) reflect the props their parent reads, such as `disabled` and `value`.
-* Props that supply a form-reset default stay reflected: `checked` and
-  `indeterminate` on `naos-checkbox`, `checked` on `naos-switch` and `pressed`
-  on `naos-toggle`. A value set before the element first connects therefore
-  still becomes the default that `form.reset()` restores for `checked` and
-  `pressed`. After that, the property holds the live value and the attribute
-  holds the default, as on a native checkbox.
-
-Other props, such as `label` on `naos-button`, no longer appear as attributes
+Other props, such as `label` on `naos-dialog`, no longer appear as attributes
 when you set them from JavaScript. `custom-elements.json` in the package marks
-every reflected prop with `"reflects": true`. Style a control's state through
+every reflected prop with `"reflects": true`. Style an element's state through
 its parts and their `data-state`, not through a host attribute that isn't
 listed there.
+
+## Primitives Are Overlays Only
+
+In 2.0, `@naos-ui/primitives` is headless infrastructure for the parts that are
+hard to write by hand. It keeps eight families:
+
+| Family | Elements |
+| --- | --- |
+| Dialog | `naos-dialog` |
+| Popover | `naos-popover` |
+| Dropdown | `naos-dropdown` |
+| Menu | `naos-menu`, `naos-menu-item` |
+| Context menu | `naos-context-menu`, `naos-menu-item` |
+| Hover card | `naos-hover-card` |
+| Tooltip | `naos-tooltip` |
+| Toast | `naos-toast`, `naos-toast-root` |
+
+The other 25 families are removed, with their subpath exports, types and
+manifest entries. Component work on them continues in
+[`htmlplus`](https://github.com/sebastian-software/htmlplus), a styled
+component library. It isn't a drop-in replacement: tag names, props and events
+differ, and not every family below has a counterpart there yet. It isn't
+published to npm so far, and the `htmlplus` package on npm is an unrelated
+project, so follow the install steps in its README. Where HTML has a native element, that is often
+the shortest path.
+
+| Removed from `@naos-ui/primitives` | Native HTML to consider |
+| --- | --- |
+| `button`, `button-group` | `<button>`, a `role="group"` container |
+| `toggle`, `toggle-group` | `<button aria-pressed>`, a group of checkboxes |
+| `checkbox`, `switch` | `<input type="checkbox">`, with `role="switch"` for a switch |
+| `radio-group` (with `radio`), `segmented-control` | `<input type="radio">` in a `<fieldset>` |
+| `field` | `<label>` and `aria-describedby` |
+| `select`, `listbox` | `<select>`, with `multiple` for a list |
+| `combobox` | `<input list>` with `<datalist>` |
+| `number-input`, `slider`, `rating-group` | `<input type="number">`, `<input type="range">`, radio buttons |
+| `date-picker`, `file-upload` | `<input type="date">`, `<input type="file">` |
+| `pin-input`, `tags-input`, `editable` | `<input>` |
+| `accordion`, `collapsible` | `<details>`, with a shared `name` for an accordion |
+| `tabs` (with `tab` and `tab-panel`) | None |
+| `progress`, `avatar` | `<progress>`, `<img>` |
+
+What to do:
+
+1. Search your imports for `@naos-ui/primitives/` and your markup for `naos-`
+   tags from the table. A removed subpath fails when your bundler resolves it.
+   A removed tag stays in the page as an unknown element and does nothing, so
+   the markup search matters.
+2. Replace each one with native HTML or an `htmlplus` component.
+3. Building your own control? [`formControl()`](authoring.md#form-controls)
+   still compiles a component into a form-associated Custom Element.
+4. If you used the `virtual` mode of `select`, `listbox` or `combobox`, render
+   the rows with [`<For virtual>`](https://naos-ui.dev/guide/virtualization/).
+
+If you can't move yet, stay on `@naos-ui/primitives` 1.x together with the rest
+of the 1.x packages; the versions aren't meant to be mixed.
 
 ## Children Render After Their Parent's Effects
 

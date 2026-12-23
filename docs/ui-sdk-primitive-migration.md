@@ -11,8 +11,10 @@
 > shared behavior now lives in `src/internal/behavior` and
 > `src/internal/ui-sdk`. The fieldset bug the lab found (form values lost
 > after a fieldset is disabled and re-enabled) is fixed; the
-> "fieldset disabled state does not overwrite a control's own disabled state"
-> test in `examples/counter/tests/counter.spec.ts` covers it.
+> "a disabled fieldset disables a compiled form control without overwriting its
+> own state" test in `examples/counter/tests/form-control.spec.ts` covers it.
+> The form, selection and display families were later removed from
+> `@naos-ui/primitives` (#587).
 
 Planning snapshot: Naos 1.1.0 and `@ui-sdk/core` / `@ui-sdk/web` 0.1.0-beta.14, as inspected in `experiments/ui-sdk` and SDK source. The target is UI SDK, with Zag retiring after its last consumer migrates; plain native controls can remain. The lab’s recommendation to retain Zag is historical assessment, not the current direction. Migrate incrementally, using existing implementations as the behavioral oracle until each family passes its gates.
 

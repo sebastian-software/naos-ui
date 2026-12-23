@@ -6,13 +6,13 @@
   </head>
   <body>
     <form id="profile">
-      <naos-field id="name-field">
-        <label slot="label" for="display-name">Display name</label>
+      <div id="name-field">
+        <label for="display-name">Display name</label>
         <input id="display-name" name="name" value="Ada" required aria-describedby="name-hint" />
-        <span slot="hint" id="name-hint">Choose a public name.</span>
-        <span slot="error" id="name-error"></span>
-      </naos-field>
-      <naos-checkbox id="updates" name="updates" label="Receive updates" checked></naos-checkbox>
+        <span id="name-hint">Choose a public name.</span>
+        <span id="name-error"></span>
+      </div>
+      <label><input id="updates" type="checkbox" name="updates" checked /> Receive updates</label>
       <button type="submit">Save profile</button>
       <button type="reset">Reset profile</button>
       <output id="save-status" aria-live="polite"></output>

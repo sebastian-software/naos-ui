@@ -244,111 +244,7 @@ test("sparse pagedWindowResource pairs with <For virtual> without dense totalCou
   )
 })
 
-test("virtualized naos-listbox renders 10k data items with custom renderItem and keyboard navigation", async ({
-  page,
-}) => {
-  await page.goto("/")
-
-  const host = page.locator("#virtual-list-case #virtual-listbox-demo")
-  const content = host.locator("[part='content']")
-  const options = content.locator("[role='option']")
-
-  await expect(content).toHaveAttribute("data-virtual", "")
-  await expect.poll(() => options.count()).toBeGreaterThan(4)
-  expect(await options.count()).toBeLessThan(30)
-  await expect(options.first()).toHaveAttribute("aria-setsize", "10000")
-  await expect(options.first()).toHaveAttribute("aria-posinset", "1")
-  await expect(options.first().locator("[data-member-row='member-0']")).toBeVisible()
-
-  // Focus listbox, press End to jump across 10,000 unmounted items to member-9999, then select via Enter.
-  await content.focus()
-  await page.keyboard.press("End")
-  const lastOption = content.locator("[data-value='member-9999']")
-  await expect(lastOption).toBeVisible()
-  await expect(lastOption).toHaveAttribute("data-highlighted", "")
-  await expect(lastOption).toHaveAttribute("aria-posinset", "10000")
-  const lastId = await lastOption.getAttribute("id")
-  expect(lastId).toBeTruthy()
-  await expect(content).toHaveAttribute("aria-activedescendant", lastId!)
-
-  await page.keyboard.press("Enter")
-  await expect(lastOption).toHaveAttribute("aria-selected", "true")
-  await expect(page.locator("#virtual-listbox-event")).toHaveText("Selected members: member-9999")
-
-  // Press Home to jump back to member-0 and add it to the multiple selection.
-  await page.keyboard.press("Home")
-  const firstOption = content.locator("[data-value='member-0']")
-  await expect(firstOption).toBeVisible()
-  await page.keyboard.press("Enter")
-  await expect(firstOption).toHaveAttribute("aria-selected", "true")
-  await expect(page.locator("#virtual-listbox-event")).toHaveText(
-    "Selected members: member-9999, member-0",
-  )
-
-  // Confirm DOM stays windowed (< 30 rows out of 10,000).
-  expect(await options.count()).toBeLessThan(30)
-})
-
-test("virtualized naos-select opens 10k popup, navigates to End, and updates trigger label", async ({
-  page,
-}) => {
-  await page.goto("/")
-
-  const host = page.locator("#virtual-list-case #virtual-select-demo")
-  const trigger = host.locator("[part='trigger']")
-  const list = host.locator("[part='list']")
-  const options = list.locator("[role='option']")
-
-  await trigger.click()
-  await expect(host.locator("[part='content']")).toBeVisible()
-  await expect.poll(() => options.count()).toBeGreaterThan(3)
-  expect(await options.count()).toBeLessThan(30)
-  await expect(options.first()).toHaveAttribute("aria-setsize", "10000")
-
-  await page.keyboard.press("End")
-  const lastOption = list.locator("[data-value='dest-9999']")
-  await expect(lastOption).toBeVisible()
-  await expect(lastOption).toHaveAttribute("aria-posinset", "10000")
-
-  await page.keyboard.press("Enter")
-  await expect(host.locator("[part='value']")).toHaveText("Cluster #10000")
-  await expect(page.locator("#virtual-select-event")).toHaveText("Selected destination: dest-9999")
-  await expect(host.locator("[part='content']")).toBeHidden()
-})
-
-test("async paged naos-combobox searches server pages, highlights with renderItem, and loads page 2", async ({
-  page,
-}) => {
-  await page.goto("/")
-
-  const demo = page.locator("#virtual-list-case demo-virtual-combobox")
-  const combobox = demo.locator("naos-combobox")
-  const input = combobox.locator("[part='input']")
-  const list = combobox.locator("[part='list']")
-
-  // Initial page 1 loads 25 of 240 cities.
-  await expect(demo.locator("[data-city-loaded]")).toHaveText("25")
-  await expect(demo.locator("[data-city-total]")).toHaveText("240")
-
-  // Focus input and type "Neo" -> server-paged resource switches to 30 Neo* cities (25 on page 1),
-  // rendered with custom <mark> highlights via renderItem.
-  await input.click()
-  await input.fill("Neo")
-  await expect(demo.locator("[data-city-total]")).toHaveText("30")
-  await expect(demo.locator("[data-city-loaded]")).toHaveText("25")
-  await expect(list.locator("mark").first()).toHaveText("Neo")
-
-  // Navigate to the end of page 1 -> naos-load-more fetches the remaining 5 items -> 30 / 30 loaded.
-  await page.keyboard.press("End")
-  await expect(demo.locator("[data-city-loaded]")).toHaveText("30")
-
-  // Press Enter to select the highlighted match.
-  await page.keyboard.press("Enter")
-  await expect(demo.locator("[data-city-selected]")).toHaveText(/^city-\d{3}$/)
-  await expect(combobox.locator("[part='content']")).toBeHidden()
-})
-
-test("virtual demos and popups keep constant width while scrolling", async ({ page }) => {
+test("virtual list keeps a constant width while scrolling", async ({ page }) => {
   await page.goto("/")
 
   const measureWidth = async (locator: ReturnType<typeof page.locator>) => {
@@ -357,7 +253,6 @@ test("virtual demos and popups keep constant width while scrolling", async ({ pa
     return box!.width
   }
 
-  // 1. 100k fixed virtual list
   const fixedList = page.locator("#virtual-list-case demo-virtual-list ul")
   const fixedBefore = await measureWidth(fixedList)
   await fixedList.evaluate((el) => {
@@ -368,55 +263,4 @@ test("virtual demos and popups keep constant width while scrolling", async ({ pa
     .not.toBe("1")
   const fixedAfter = await measureWidth(fixedList)
   expect(Math.abs(fixedAfter - fixedBefore)).toBeLessThanOrEqual(0.5)
-
-  // 2. Virtualized naos-listbox (10k items)
-  const listboxContent = page.locator("#virtual-list-case #virtual-listbox-demo [part='content']")
-  const listboxBefore = await measureWidth(listboxContent)
-  await listboxContent.evaluate((el) => {
-    el.scrollTop = 220_000
-  })
-  await expect
-    .poll(() => listboxContent.locator("[role='option']").first().getAttribute("aria-posinset"))
-    .not.toBe("1")
-  const listboxAfter = await measureWidth(listboxContent)
-  expect(Math.abs(listboxAfter - listboxBefore)).toBeLessThanOrEqual(0.5)
-
-  // 3. Virtualized naos-select popup (10k items) matches trigger width and never shifts on scroll
-  const selectHost = page.locator("#virtual-list-case #virtual-select-demo")
-  const selectTrigger = selectHost.locator("[part='trigger']")
-  const selectContent = selectHost.locator("[part='content']")
-  const selectList = selectHost.locator("[part='list']")
-  const triggerWidth = await measureWidth(selectTrigger)
-  await selectTrigger.click()
-  await expect(selectContent).toBeVisible()
-  const selectBefore = await measureWidth(selectContent)
-  expect(Math.abs(selectBefore - triggerWidth)).toBeLessThanOrEqual(1)
-  await selectList.evaluate((el) => {
-    el.scrollTop = 210_000
-  })
-  await expect
-    .poll(() => selectList.locator("[role='option']").first().getAttribute("aria-posinset"))
-    .not.toBe("1")
-  const selectAfter = await measureWidth(selectContent)
-  expect(Math.abs(selectAfter - selectBefore)).toBeLessThanOrEqual(0.5)
-  await page.keyboard.press("Escape")
-
-  // 4. Async virtualized naos-combobox popup matches control width and never shifts on scroll
-  const comboHost = page.locator("#virtual-list-case demo-virtual-combobox naos-combobox")
-  const comboControl = comboHost.locator("[part='control']")
-  const comboContent = comboHost.locator("[part='content']")
-  const comboList = comboHost.locator("[part='list']")
-  const controlWidth = await measureWidth(comboControl)
-  await comboHost.locator("[part='input']").click()
-  await expect(comboContent).toBeVisible()
-  const comboBefore = await measureWidth(comboContent)
-  expect(Math.abs(comboBefore - controlWidth)).toBeLessThanOrEqual(1)
-  await comboList.evaluate((el) => {
-    el.scrollTop = 600
-  })
-  await expect(
-    page.locator("#virtual-list-case demo-virtual-combobox [data-city-loaded]"),
-  ).toHaveText("50")
-  const comboAfter = await measureWidth(comboContent)
-  expect(Math.abs(comboAfter - comboBefore)).toBeLessThanOrEqual(0.5)
 })

@@ -85,7 +85,7 @@ test.describe("Naos UI Showcase Hub", () => {
     await expect(select).toHaveValue(saved)
   })
 
-  test("Launchpad collects native FormData from ElementInternals controls, switches Shadow DOM themes, and locks fieldset", async ({
+  test("Launchpad collects native FormData from native and form-associated controls, switches Shadow DOM themes, and locks fieldset", async ({
     page,
   }) => {
     const pageErrors: string[] = []
@@ -96,10 +96,19 @@ test.describe("Naos UI Showcase Hub", () => {
     const app = page.locator("showcase-launchpad-app")
     await expect(app).toBeVisible()
 
-    // Native FormData table is populated from form-associated custom elements
+    // The FormData table reads native controls and the form-associated rating alike
     await expect(app.locator("[data-formdata-row='releaseName']")).toContainText("v2.4.0-canary")
     await expect(app.locator("[data-formdata-row='channel']")).toContainText("canary")
     await expect(app.locator("[data-formdata-row='regions']")).toContainText("eu-central")
+    await expect(app.locator("[data-formdata-row='confidence']")).toContainText("4")
+    await expect(app.locator("[data-formdata-count]")).toHaveText("12 entries")
+
+    // Edits show up live, from a native input and from the custom element
+    const releaseName = app.getByRole("textbox", { name: "Release name" })
+    await releaseName.fill("v2.4.0-canary.1")
+    await app.getByRole("radio", { name: "2 of 5" }).check()
+    await expect(app.locator("[data-formdata-row='releaseName']")).toContainText("v2.4.0-canary.1")
+    await expect(app.locator("[data-formdata-row='confidence']")).toContainText("2")
 
     // Switch live Shadow DOM theme preset
     await app.locator("[data-theme-preset='midnight']").click()
@@ -113,11 +122,17 @@ test.describe("Naos UI Showcase Hub", () => {
     // Lock fieldset disabled
     await app.locator("[data-lock-fieldset]").click()
     await expect(app.locator("[data-launchpad-submit]")).toBeDisabled()
+    await expect(releaseName).toBeDisabled()
+    await expect(app.getByRole("radio", { name: "2 of 5" })).toBeDisabled()
+    await expect(app.locator("[data-formdata-count]")).toHaveText("0 entries")
 
     // Unlock and reset native form
     await app.locator("[data-lock-fieldset]").click()
     await app.locator("[data-launchpad-reset]").click()
     await expect(app.locator("[data-launchpad-banner]")).toContainText("reset")
+    await expect(releaseName).toHaveValue("v2.4.0-canary")
+    await expect(app.locator("[data-formdata-row='confidence']")).toContainText("4")
+    await expect(app.locator("[data-formdata-count]")).toHaveText("12 entries")
     expect(pageErrors).toEqual([])
   })
 

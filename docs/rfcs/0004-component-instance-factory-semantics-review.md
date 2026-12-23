@@ -195,7 +195,7 @@ RFC lernen will — und sie hat mit der Syntaxfrage nichts zu tun.
 In mehreren Primitives stehen Lese-Ausdrücke ohne Verwendung:
 
 - [menu.wc.tsx:66-67](../../packages/primitives/src/menu.wc.tsx): `void expanded()` / `void highlighted()`
-- [combobox.wc.tsx:100-102](../../packages/primitives/src/combobox.wc.tsx): `void selected()` / `void input()` / `void open()`
+- [combobox.wc.tsx:100-102](https://github.com/sebastian-software/naos-ui/blob/b5f79dd72af296115b21f88b6aeb0b37fd3ded12/packages/primitives/src/combobox.wc.tsx): `void selected()` / `void input()` / `void open()`
 
 Gemeint sind sie offensichtlich als Dependency-Marker („führe diesen Effect aus,
 wenn sich das ändert"). **Funktional bewirken sie heute aber nichts**: Da
@@ -206,7 +206,7 @@ gibt. Sie verschwinden (oder werden bedeutungstragend), sobald der Compiler
 Dependencies kennt.
 
 Verwandtes Symptom: `void form` / `void name` in
-[combobox.wc.tsx:63](../../packages/primitives/src/combobox.wc.tsx) — hier
+[combobox.wc.tsx:63](https://github.com/sebastian-software/naos-ui/blob/b5f79dd72af296115b21f88b6aeb0b37fd3ded12/packages/primitives/src/combobox.wc.tsx) — hier
 unterdrückt `void` einen „unused"-Lint, weil `formControl({…})` als deklarative
 Compiler-Direktive aufgerufen wird, deren Rückgabewert ungenutzt bleibt. Auch das
 ist Compiler-Reibung, die in die Authoring-Quelle durchschlägt.
@@ -279,7 +279,7 @@ als Feld mit Dirty-Flag generiert werden, invalidiert durch seine Quellen.
 
 **Effekt auf Primitives.** Spürbar bei mehrfach gelesenen oder verketteten
 computed (z. B. `comboboxApi` wird in View und Effects mehrfach gelesen,
-[combobox.wc.tsx](../../packages/primitives/src/combobox.wc.tsx)).
+[combobox.wc.tsx](https://github.com/sebastian-software/naos-ui/blob/b5f79dd72af296115b21f88b6aeb0b37fd3ded12/packages/primitives/src/combobox.wc.tsx)).
 
 **Grenze/Risiko.** ADR 0006 verlangt reine computed — Voraussetzung für
 Memoisierung. Unreine computed müssten diagnostiziert werden.

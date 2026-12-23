@@ -15,7 +15,7 @@ Three complete applications authored in `.wc.tsx` with zero React, Vue, or Angul
 | App | Link | Highlights |
 | --- | --- | --- |
 | **Relay** | [Open Relay](../../showcase/) | `@naos-ui/router` lazy routes & loaders, `@naos-ui/data` optimistic mutations with rollback, `@naos-ui/motion` FLIP sprint queue (`moveBefore()`), `<naos-dialog>`, and a 10,000-row virtual backlog. |
-| **Launchpad** | [Open Launchpad](../../showcase/?app=launchpad) | 12 Form-Associated Custom Elements (`ElementInternals`) inside one native `<form>`, live `new FormData(form)` table, `<fieldset disabled>`, native `<button type="reset">`, and 4 live `--naos-*` Shadow DOM themes. |
+| **Launchpad** | [Open Launchpad](../../showcase/?app=launchpad) | Native controls and a `formControl()` star rating inside one native `<form>`, live `new FormData(form)` table, `<fieldset disabled>`, native `<button type="reset">`, and 4 live `--naos-*` Shadow DOM themes. |
 | **Pulse** | [Open Pulse](../../showcase/?app=pulse) | Live `subscriptionResource()` telemetry stream, 100,000-row virtualized log console with severity filters & jump controls, and a variable-height bottom-anchored incident chat with history prepend. |
 | **Hydration** | [Open DSD + Code Splitting](../../showcase/hydration.html) | Prerendered `<template shadowrootmode="open">` HTML at 0 kB route JS, `#naos-snapshot` cache hydration, verified in-place DOM/ShadowRoot upgrade, hover-prefetch, and lazy-loaded route chunks. |
 
@@ -33,9 +33,9 @@ The original verification fixtures remain live as direct compiler and Declarativ
 | State and events | [Reactive counter](../../demos/#counter-case) | `state()`, `computed()`, `effect()`, and typed native `CustomEvent` dispatch. |
 | Slots and parts | [Primitive toggle](../../demos/#toggle-case) | `part`, `slot`, `data-state`, ARIA, `Show`, keyed `.map()`, `on()`, and `host()`. |
 | CSS variables | [Theming](../../demos/#theme-case) | Host-provided CSS custom properties cross the Shadow DOM boundary. |
-| Packaged primitives | [Primitive package](../../demos/#primitive-package-case) | `@naos-ui/primitives` imports compiled `.wc.tsx` package components. |
+| Packaged primitives | [Primitive package](../../demos/#primitive-package-case) | Dialogs, popovers, menus, tooltips and toasts imported from `@naos-ui/primitives` as compiled elements. |
 | Router package | [Custom Element router](../../demos/#router-case) | `@naos-ui/router` maps browser URLs to native Custom Element views with loaders and action forms. |
-| List virtualization | [Built-in virtualization](../../demos/#virtual-list-case) | `<For virtual>` compiles to `@naos-ui/virtual` for 100k fixed rows, measured chat feeds (`anchor: "end"`, `shiftNext()`), cursor-paged async feeds (`onRangeChange` + `paginatedResource()`), and data-backed virtual `<naos-listbox>`, `<naos-select>`, and `<naos-combobox>` with `renderItem`. Editable in the Playground ([virtual list](../../playground/?example=virtual-list), [async combobox](../../playground/?example=virtual-combobox)). |
+| List virtualization | [Built-in virtualization](../../demos/#virtual-list-case) | `<For virtual>` compiles to `@naos-ui/virtual` for 100k fixed rows, measured chat feeds (`anchor: "end"`, `shiftNext()`), cursor-paged async feeds (`onRangeChange` + `paginatedResource()`), and sparse offset paging (`pagedWindowResource()`). Editable in the Playground ([virtual list](../../playground/?example=virtual-list), [async paged search](../../playground/?example=paged-search)). |
 | Static DSD | [DSD page](../../demos/dsd.html) | Explicit prerender output with `<template shadowrootmode="open">`. |
 | Hydration behavior | [Delayed upgrade](../../demos/dsd.html?delayUpgrade=1) | Static DOM is useful before upgrade and hydrates after the client module loads. |
 

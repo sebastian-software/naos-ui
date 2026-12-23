@@ -23,8 +23,8 @@ come from the TSDoc on each export.
 | `@naos-ui/data`          | Experimental | Optional fetch, paging and subscription resources for Custom Element data loading. |
 | `@naos-ui/data-convex`   | Experimental | Optional Convex adapter for `@naos-ui/data` resources.                             |
 | `@naos-ui/motion`        | Experimental | Framework-free motion kernels used by generated output and primitives.             |
-| `@naos-ui/virtual`       | Experimental | List virtualization engine used by `<For virtual>` and data-backed primitives.     |
-| `@naos-ui/primitives`    | Experimental | Primitive Custom Elements.                                                         |
+| `@naos-ui/virtual`       | Experimental | List virtualization engine used by `<For virtual>`.                               |
+| `@naos-ui/primitives`    | Experimental | Headless overlay, dialog, tooltip and toast Custom Elements.                       |
 | `@naos-ui/testing`       | Experimental | Mount, flush, and inspect helpers for component tests.                             |
 | `@naos-ui/compiler`      | Preview      | Node wrapper around the native compiler.                                           |
 | `@naos-ui/compiler-*`    | Preview      | Platform-specific optional native compiler bindings.                               |
@@ -223,8 +223,9 @@ as Internal.
 
 ## `@naos-ui/primitives`
 
-Experimental primitive Custom Elements. Import the package root to register
-every element, or a subpath such as `@naos-ui/primitives/button` for one. The
+Experimental headless overlay Custom Elements: dialog, popover, dropdown, menu,
+context menu, hover card, tooltip and toast. Import the package root to register
+every element, or a subpath such as `@naos-ui/primitives/dialog` for one. The
 [element reference](../sites/docs/app/routes/reference/api.mdx#naos-uiprimitives)
 lists each element's attributes and events; a test checks those tables against
 the compiler's metadata. The [primitives README](../packages/primitives/README.md)

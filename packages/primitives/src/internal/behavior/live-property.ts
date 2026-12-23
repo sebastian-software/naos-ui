@@ -42,8 +42,7 @@ function getInstanceMap(proto: object, name: string): WeakMap<object, LiveProper
 
 /**
  * Makes `element[name]` read and write the component's live state instead of
- * its initial-only prop (#301), like checkbox and toggle already do for
- * `checked` and `pressed`. The attribute keeps supplying the initial and reset
+ * its initial-only prop (#301). The attribute keeps supplying the initial
  * value. Install it from `onConnected`. Later connections keep the first
  * accessor, so read anything per-connection inside `get` and `set`.
  *
