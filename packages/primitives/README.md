@@ -99,7 +99,9 @@ popover and tooltip returns whether the element is open right now, also after
 the user opened or dismissed it. Writing the property opens or closes the
 element without firing `naos-open-change`, the way a script write to a native
 control fires no `change` event. The `open` attribute supplies the initial
-state. A disabled menu, context menu, tooltip or hover card ignores
+state. A compiled parent that binds `open={isOpen()}` writes the live state as
+well, each time the bound value changes; a value that stays the same does not
+undo what the user did since, so update it from `naos-open-change`. A disabled menu, context menu, tooltip or hover card ignores
 `.open = true`.
 
 ## Events bubble

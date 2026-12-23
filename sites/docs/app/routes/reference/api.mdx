@@ -105,7 +105,9 @@ element's built-in text is described in [Language and text](#language-and-text).
 Once connected, context menu, dialog, dropdown, hover card, menu, popover and
 tooltip expose their live state as `.open`. Writing it opens or closes the
 element without firing `naos-open-change`, like a script write to a native
-control. The attribute supplies the initial state.
+control. The attribute supplies the initial state. A parent component that binds
+`open={isOpen()}` opens or closes the element each time the bound value changes,
+also without the event.
 
 Every event bubbles and is composed, and the overlays share
 names such as `naos-open-change`. A listener on a `<naos-dialog>` also hears
