@@ -1,0 +1,38 @@
+:host {
+  display: block;
+}
+
+.stars {
+  display: inline-flex;
+  gap: 0.15rem;
+}
+
+.star {
+  position: relative;
+  color: var(--naos-border-strong, #b9ae97);
+  font-size: 1.5rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.star[data-active="true"] {
+  color: var(--naos-accent, #866026);
+}
+
+.star:has(input:focus-visible) {
+  outline: 2px solid var(--naos-focus-ring, #866026);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.star:has(input:disabled) {
+  cursor: not-allowed;
+}
+
+input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}

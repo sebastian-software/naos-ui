@@ -1,39 +1,15 @@
 // @vitest-environment happy-dom
 import { flush, mount } from "@naos-ui/testing"
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
-import "../dist/checkbox.mjs"
-import "../dist/combobox.mjs"
-import "../dist/combobox-item.mjs"
+import "../dist/context-menu.mjs"
 import "../dist/dialog.mjs"
-import "../dist/select.mjs"
-import "../dist/select-item.mjs"
-import "../dist/slider.mjs"
-import "../dist/switch.mjs"
-import "../dist/toggle.mjs"
+import "../dist/dropdown.mjs"
+import "../dist/hover-card.mjs"
+import "../dist/menu.mjs"
+import "../dist/popover.mjs"
+import "../dist/tooltip.mjs"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
-import { createBinaryControlBinding } from "./internal/ui-sdk/binary-control.js"
-import { createCheckboxBinding } from "./internal/ui-sdk/checkbox.js"
-
-beforeAll(() => {
-  if (typeof HTMLElement.prototype.attachInternals !== "function") {
-    HTMLElement.prototype.attachInternals = function attachInternals() {
-      return {
-        form: null,
-        labels: [] as unknown as NodeList,
-        shadowRoot: null,
-        states: new Set(),
-        validationMessage: "",
-        validity: { valid: true } as ValidityState,
-        willValidate: false,
-        checkValidity: () => true,
-        reportValidity: () => true,
-        setFormValue: () => {},
-        setValidity: () => {},
-      } as unknown as ElementInternals
-    }
-  }
-})
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -47,71 +23,46 @@ async function move(element: HTMLElement) {
   await flush()
 }
 
-const representativePrimitives: ReadonlyArray<{
-  tag: string
-  props: readonly string[]
-  markup?: string
-}> = [
-  { tag: "naos-checkbox", props: ["checked", "indeterminate"] },
-  { tag: "naos-switch", props: ["checked"] },
-  { tag: "naos-toggle", props: ["pressed"] },
-  { tag: "naos-dialog", props: ["open"] },
-  {
-    tag: "naos-select",
-    props: ["value"],
-    markup: `<naos-select-item value="one" label="One"></naos-select-item>
-      <naos-select-item value="two" label="Two"></naos-select-item>`,
-  },
-  {
-    tag: "naos-combobox",
-    props: ["value"],
-    markup: `<naos-combobox-item value="one" label="One"></naos-combobox-item>
-      <naos-combobox-item value="two" label="Two"></naos-combobox-item>`,
-  },
-  { tag: "naos-slider", props: ["value"] },
-]
+const overlayTags = [
+  "naos-context-menu",
+  "naos-dialog",
+  "naos-dropdown",
+  "naos-hover-card",
+  "naos-menu",
+  "naos-popover",
+  "naos-tooltip",
+] as const
+
+type Overlay = HTMLElement & { open: boolean }
+
+// Non-modal: happy-dom fires a synchronous close when a modal dialog re-opens.
+const overlayAttrs = (tag: string): Record<string, string> =>
+  tag === "naos-dialog" ? { modal: "false" } : {}
 
 describe("prototype-backed live host properties (#542)", () => {
-  it.each(representativePrimitives)(
-    "$tag defines $props on its class prototype once and never on instances",
-    async ({ tag, props, markup }) => {
+  it.each(overlayTags)(
+    "%s defines open on its class prototype once and never on instances",
+    async (tag) => {
       const defineSpy = vi.spyOn(Object, "defineProperty")
       const definePropsSpy = vi.spyOn(Object, "defineProperties")
-      const elements: HTMLElement[] = []
-
-      for (let index = 0; index < 10; index += 1) {
-        const element = document.createElement(tag)
-        if (markup) element.innerHTML = markup
-        document.body.append(element)
-        elements.push(element)
-      }
+      const elements = Array.from({ length: 10 }, () => document.createElement(tag))
+      document.body.append(...elements)
       await flush()
 
       const proto = Object.getPrototypeOf(elements[0]!) as object
-      const instanceSet = new Set<object>(elements)
+      for (const element of elements) expect(Object.hasOwn(element, "open")).toBe(false)
+      const descriptor = Object.getOwnPropertyDescriptor(proto, "open")
+      expect(descriptor?.get).toBeTypeOf("function")
+      expect(descriptor?.set).toBeTypeOf("function")
+      expect(
+        defineSpy.mock.calls.filter(([target, key]) => target === proto && key === "open"),
+      ).toHaveLength(1)
 
-      for (const name of props) {
-        for (const element of elements) {
-          expect(Object.hasOwn(element, name)).toBe(false)
-        }
-        const protoDescriptor = Object.getOwnPropertyDescriptor(proto, name)
-        expect(protoDescriptor?.get).toBeTypeOf("function")
-        expect(protoDescriptor?.set).toBeTypeOf("function")
-
-        const protoCalls = defineSpy.mock.calls.filter(
-          ([target, key]) => target === proto && key === name,
-        )
-        expect(protoCalls).toHaveLength(1)
+      const instances = new Set<object>(elements)
+      for (const spy of [defineSpy, definePropsSpy]) {
+        const calls = spy.mock.calls as unknown as Array<[object]>
+        expect(calls.filter(([target]) => instances.has(target))).toHaveLength(0)
       }
-
-      const instanceDefineCalls = defineSpy.mock.calls.filter(([target]) =>
-        instanceSet.has(target as object),
-      )
-      const instanceDefinePropsCalls = definePropsSpy.mock.calls.filter(([target]) =>
-        instanceSet.has(target as object),
-      )
-      expect(instanceDefineCalls).toHaveLength(0)
-      expect(instanceDefinePropsCalls).toHaveLength(0)
     },
   )
 
@@ -210,57 +161,28 @@ describe("prototype-backed live host properties (#542)", () => {
     expect(originalSets).toHaveLength(1)
   })
 
-  it("preserves pre-connect reads and writes on real primitives after prototype installation", async () => {
-    // Checkbox: mount one so prototype is patched, then configure a second before connect.
-    const firstCheckbox = await mount("naos-checkbox")
-    const cb = document.createElement("naos-checkbox") as HTMLElement & {
-      checked: boolean
-      indeterminate: boolean
-    }
-    expect(cb.checked).toBe(false)
-    expect(cb.indeterminate).toBe(false)
-    cb.checked = true
-    cb.indeterminate = true
-    expect(cb.checked).toBe(true)
-    expect(cb.indeterminate).toBe(true)
+  it.each(overlayTags)(
+    "%s keeps .open written before it connects, once the prototype accessor exists",
+    async (tag) => {
+      // The first instance installs the accessor; the second is configured before it connects.
+      const first = await mount(tag, { attrs: overlayAttrs(tag) })
+      const element = document.createElement(tag) as Overlay
+      for (const [name, value] of Object.entries(overlayAttrs(tag))) {
+        element.setAttribute(name, value)
+      }
+      expect(element.open).toBe(false)
+      element.open = true
+      expect(element.open).toBe(true)
 
-    const mountedCb = await mount(cb)
-    expect(Object.hasOwn(cb, "checked")).toBe(false)
-    expect(Object.hasOwn(cb, "indeterminate")).toBe(false)
-    expect(cb.checked).toBe(true)
-    expect(cb.indeterminate).toBe(true)
-    firstCheckbox.unmount()
-    mountedCb.unmount()
-
-    // Select: configure .value before connect, then verify live updates after connect.
-    const firstSelect = await mount("naos-select")
-    const select = document.createElement("naos-select") as HTMLElement & { value: string }
-    select.innerHTML = `<naos-select-item value="one" label="One"></naos-select-item>
-      <naos-select-item value="two" label="Two"></naos-select-item>`
-    expect(select.value).toBe("")
-    select.value = "two"
-    expect(select.value).toBe("two")
-
-    const mountedSelect = await mount(select)
-    expect(Object.hasOwn(select, "value")).toBe(false)
-    expect(select.value).toBe("two")
-    expect(mountedSelect.queryPart("value")?.textContent).toBe("Two")
-    firstSelect.unmount()
-    mountedSelect.unmount()
-
-    // Dialog: configure .open before connect, then verify live reads/writes after connect.
-    const firstDialog = await mount("naos-dialog")
-    const dialog = document.createElement("naos-dialog") as HTMLElement & { open: boolean }
-    expect(dialog.open).toBe(false)
-    dialog.open = true
-    expect(dialog.open).toBe(true)
-
-    const mountedDialog = await mount(dialog)
-    expect(Object.hasOwn(dialog, "open")).toBe(false)
-    expect(dialog.open).toBe(true)
-    firstDialog.unmount()
-    mountedDialog.unmount()
-  })
+      const component = await mount(element)
+      expect(Object.hasOwn(element, "open")).toBe(false)
+      expect(element.open).toBe(true)
+      expect(component.queryPart("trigger")?.getAttribute("aria-expanded") ?? "true").toBe("true")
+      expect((first.element as Overlay).open).toBe(false)
+      component.unmount()
+      first.unmount()
+    },
+  )
 
   it("adopts pre-upgrade own properties and removes the shadowing own property", () => {
     class UpgradeControl extends HTMLElement {
@@ -299,98 +221,16 @@ describe("prototype-backed live host properties (#542)", () => {
     expect(el.value).toBe("pre-upgrade-value")
   })
 
-  it("adopts pre-upgrade own properties with Boolean coercion in checkbox and binary-control bindings", () => {
-    class FakeCheckboxHost extends HTMLElement {}
-    customElements.define("test-live-prop-checkbox-host", FakeCheckboxHost)
-
-    const cbHost = new FakeCheckboxHost() as HTMLElement & {
-      checked: boolean
-      indeterminate: boolean
-    }
-    Object.defineProperty(cbHost, "checked", {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value: "truthy-string",
-    })
-    Object.defineProperty(cbHost, "indeterminate", {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value: 1,
-    })
-
-    let selectedValue = false
-    let mixedValue = false
-    const selected = Object.assign(() => selectedValue, {
-      set(next: boolean) {
-        selectedValue = next
-      },
-    })
-    const mixed = Object.assign(() => mixedValue, {
-      set(next: boolean) {
-        mixedValue = next
-      },
-    })
-    const cbBinding = createCheckboxBinding({
-      element: cbHost,
-      selected,
-      mixed,
-      flush() {},
-      onChange() {},
-    })
-    cbBinding.connect()
-
-    expect(Object.hasOwn(cbHost, "checked")).toBe(false)
-    expect(Object.hasOwn(cbHost, "indeterminate")).toBe(false)
-    expect(cbHost.checked).toBe(true)
-    expect(cbHost.indeterminate).toBe(true)
-
-    cbHost.checked = 0 as unknown as boolean
-    cbHost.indeterminate = "" as unknown as boolean
-    expect(cbHost.checked).toBe(false)
-    expect(cbHost.indeterminate).toBe(false)
-    cbBinding.disconnect()
-
-    class FakeToggleHost extends HTMLElement {}
-    customElements.define("test-live-prop-toggle-host", FakeToggleHost)
-
-    const toggleHost = new FakeToggleHost() as HTMLElement & { pressed: boolean }
-    Object.defineProperty(toggleHost, "pressed", {
-      configurable: true,
-      enumerable: true,
-      writable: true,
-      value: "yes",
-    })
-
-    let activeValue = false
-    const active = Object.assign(() => activeValue, {
-      set(next: boolean) {
-        activeValue = next
-      },
-    })
-    const toggleBinding = createBinaryControlBinding({
-      element: toggleHost,
-      property: "pressed",
-      active,
-      flush() {},
-      onChange() {},
-      create() {
-        return {
-          set() {
-            return true
-          },
-          destroy() {},
-        }
-      },
-    })
-    toggleBinding.connect()
-
-    expect(Object.hasOwn(toggleHost, "pressed")).toBe(false)
-    expect(toggleHost.pressed).toBe(true)
-    toggleHost.pressed = 0 as unknown as boolean
-    expect(toggleHost.pressed).toBe(false)
-    toggleBinding.disconnect()
+  it.each(overlayTags)("%s coerces .open to a boolean", async (tag) => {
+    const component = await mount(tag, { attrs: overlayAttrs(tag) })
+    const element = component.element as Overlay
+    element.open = "yes" as unknown as boolean
+    await flush()
+    expect(element.open).toBe(true)
+    element.open = 0 as unknown as boolean
+    await flush()
+    expect(element.open).toBe(false)
+    component.unmount()
   })
 
   it("keeps the first registered accessor across repeated installLiveProperty calls (reconnect)", () => {
@@ -423,109 +263,25 @@ describe("prototype-backed live host properties (#542)", () => {
     expect(secondState).toBe(false)
   })
 
-  it("preserves live state across live writes and disconnect/reconnect on real primitives", async () => {
-    // Checkbox
-    const cbComp = await mount("naos-checkbox")
-    const cb = cbComp.element as HTMLElement & { checked: boolean; indeterminate: boolean }
-    cb.checked = true
-    cb.indeterminate = true
-    await flush()
-    expect(cb.checked).toBe(true)
-    expect(cb.indeterminate).toBe(true)
-    expect(cb.hasAttribute("checked")).toBe(false)
-    expect(Object.hasOwn(cb, "checked")).toBe(false)
-    expect(Object.hasOwn(cb, "indeterminate")).toBe(false)
+  it.each(overlayTags)(
+    "%s keeps live state across writes and a reconnect, without touching the attribute",
+    async (tag) => {
+      const component = await mount(tag, { attrs: overlayAttrs(tag) })
+      const element = component.element as Overlay
+      element.open = true
+      await flush()
+      expect(element.open).toBe(true)
+      expect(element.hasAttribute("open")).toBe(false)
+      expect(Object.hasOwn(element, "open")).toBe(false)
 
-    await move(cb)
-    expect(cb.checked).toBe(true)
-    expect(cb.indeterminate).toBe(true)
-    cbComp.unmount()
-
-    // Switch
-    const swComp = await mount("naos-switch")
-    const sw = swComp.element as HTMLElement & { checked: boolean }
-    sw.checked = true
-    await flush()
-    expect(sw.checked).toBe(true)
-    expect(sw.hasAttribute("checked")).toBe(false)
-    expect(Object.hasOwn(sw, "checked")).toBe(false)
-
-    await move(sw)
-    expect(sw.checked).toBe(true)
-    swComp.unmount()
-
-    // Toggle
-    const toggleComp = await mount("naos-toggle")
-    const toggle = toggleComp.element as HTMLElement & { pressed: boolean }
-    toggle.pressed = true
-    await flush()
-    expect(toggle.pressed).toBe(true)
-    expect(toggle.hasAttribute("pressed")).toBe(false)
-    expect(Object.hasOwn(toggle, "pressed")).toBe(false)
-
-    await move(toggle)
-    expect(toggle.pressed).toBe(true)
-    toggleComp.unmount()
-
-    // Dialog (non-modal so happy-dom doesn't fire a synchronous close during :modal reopen)
-    const dialogComp = await mount("naos-dialog", { attrs: { modal: "false" } })
-    const dialog = dialogComp.element as HTMLElement & { open: boolean }
-    dialog.open = true
-    await flush()
-    expect(dialog.open).toBe(true)
-    expect(dialog.hasAttribute("open")).toBe(false)
-    expect(Object.hasOwn(dialog, "open")).toBe(false)
-
-    await move(dialog)
-    expect(dialog.open).toBe(true)
-    dialog.open = false
-    await flush()
-    expect(dialog.open).toBe(false)
-    dialogComp.unmount()
-
-    // Select
-    const select = document.createElement("naos-select") as HTMLElement & { value: string }
-    select.innerHTML = `<naos-select-item value="one" label="One"></naos-select-item>
-      <naos-select-item value="two" label="Two"></naos-select-item>`
-    const selectComp = await mount(select)
-    select.value = "two"
-    await flush()
-    expect(select.value).toBe("two")
-    expect(select.hasAttribute("value")).toBe(false)
-    expect(Object.hasOwn(select, "value")).toBe(false)
-
-    await move(select)
-    expect(select.value).toBe("two")
-    selectComp.unmount()
-
-    // Combobox
-    const combobox = document.createElement("naos-combobox") as HTMLElement & { value: string }
-    combobox.innerHTML = `<naos-combobox-item value="one" label="One"></naos-combobox-item>
-      <naos-combobox-item value="two" label="Two"></naos-combobox-item>`
-    const comboboxComp = await mount(combobox)
-    combobox.value = "two"
-    await flush()
-    expect(combobox.value).toBe("two")
-    expect(combobox.hasAttribute("value")).toBe(false)
-    expect(Object.hasOwn(combobox, "value")).toBe(false)
-
-    await move(combobox)
-    expect(combobox.value).toBe("two")
-    comboboxComp.unmount()
-
-    // Slider
-    const sliderComp = await mount("naos-slider")
-    const slider = sliderComp.element as HTMLElement & { value: number }
-    slider.value = 75
-    await flush()
-    expect(slider.value).toBe(75)
-    expect(slider.hasAttribute("value")).toBe(false)
-    expect(Object.hasOwn(slider, "value")).toBe(false)
-
-    await move(slider)
-    expect(slider.value).toBe(75)
-    sliderComp.unmount()
-  })
+      await move(element)
+      expect(element.open).toBe(true)
+      element.open = false
+      await flush()
+      expect(element.open).toBe(false)
+      component.unmount()
+    },
+  )
 
   it("delegates to inherited prototype descriptors on subclasses before connect", () => {
     class BaseControl extends HTMLElement {

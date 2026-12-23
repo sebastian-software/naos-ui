@@ -6,18 +6,20 @@ order: 2
 
 # Components
 
-The `@naos-ui/primitives` package ships {{count}} custom elements, including the parts of compound controls. Choose an example to edit its source and try the controls. Tags listed together can be used in the same composition.
+The `@naos-ui/primitives` package ships {{count}} custom elements, covering dialogs, popovers, menus, hints and toasts. Choose an example to edit its source and try it. Tags listed together can be used in the same composition. For buttons and form controls, use native HTML or [`htmlplus`](https://github.com/sebastian-software/htmlplus).
 
 {{examples}}
 
 ## Use a component in your app
 
-Import a component to register its tag. For compound components, import the parent and the child elements you use.
+Import a component to register its tag. For menus and toasts, import the parent and the child elements you use.
 
 ```ts
-import "@naos-ui/primitives/switch"
+import "@naos-ui/primitives/dialog"
 ```
 
 ```html
-<naos-switch name="updates" label="Email updates" checked></naos-switch>
+<naos-dialog label="Delete draft" title="Delete this draft?">
+  <p>You can’t undo this.</p>
+</naos-dialog>
 ```

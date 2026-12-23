@@ -192,28 +192,26 @@ Create a `.wc.tsx` file and import it from your app.
 import "./counter.wc.tsx"
 ```
 
-Use the first packaged primitives when you want a compiled baseline UI surface.
+Use the packaged primitives for the overlay behavior that is hard to write by hand.
 Import each element you use from its own subpath, so a page only ships those
 elements:
 
 ```ts
-import "@naos-ui/primitives/button"
-import "@naos-ui/primitives/select"
-import "@naos-ui/primitives/select-item"
+import "@naos-ui/primitives/dialog"
+import "@naos-ui/primitives/tooltip"
 ```
 
 The package entry, `import "@naos-ui/primitives"`, registers every element,
-which is about 185 kB min+gzip. Use it only when a page really needs all of
+which is about 73 kB min+gzip. Use it only when a page really needs all of
 them, such as a component gallery.
 
-The primitive package ships experimental actions, form controls, collections,
-overlays, and feedback elements; the form controls are form-associated Custom
-Elements. See the
+The package ships eight headless families: dialog, popover, dropdown, menu,
+context menu, hover card, tooltip and toast. For buttons, form controls, tabs
+and display elements, use native HTML or the styled components in
+[`htmlplus`](https://github.com/sebastian-software/htmlplus). See the
 [primitives README](packages/primitives/README.md) and the
-[component catalogue](https://naos-ui.dev/reference/components/) for the
-current list. All primitives remain experimental until labels, validation,
-disabled propagation, and cross-browser form behavior are fully documented and
-tested.
+[component catalogue](https://naos-ui.dev/reference/components/) for details.
+All primitives remain experimental.
 
 Run the example.
 
@@ -326,7 +324,7 @@ Foundations
   @naos-ui/compiler-*    Platform-specific optional native compiler bindings
 
 Optional layers and adapters
-  @naos-ui/primitives    Accessible native Custom Element primitives
+  @naos-ui/primitives    Headless overlays: dialog, popover, menus, tooltip, toast
   @naos-ui/testing       Mount, flush, and inspect helpers for component tests
   @naos-ui/router        Tiny platform router for Custom Element app shells
   @naos-ui/vite          Vite transform and build manifest integration

@@ -8,7 +8,7 @@ test("a profile field distinguishes edits, blur, local validation, server errors
   const name = form.getByRole("textbox", { name: "Display name" })
   const field = form.locator("#name-field")
   const checkbox = form.getByRole("checkbox", { name: "Receive updates" })
-  const updates = form.locator("naos-checkbox")
+  const updates = form.locator("#updates")
   const save = form.getByRole("button", { name: "Save profile" })
   let requests = 0
   await page.route("**/api/profile", (route) => {
@@ -102,5 +102,5 @@ test("reset and immediate resubmission validate the restored values", async ({ p
     ["updates", "on"],
   ])
   await expect(name).toHaveAccessibleDescription("Choose another name.")
-  await expect(form.locator("naos-field")).toHaveAttribute("data-dirty", "false")
+  await expect(form.locator("#name-field")).toHaveAttribute("data-dirty", "false")
 })

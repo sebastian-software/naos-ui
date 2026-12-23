@@ -11,13 +11,14 @@ minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
 
 ```ts
 import { mount } from "@naos-ui/testing"
-import "@naos-ui/primitives/button"
+import "@naos-ui/primitives/dialog"
 
-const component = await mount("naos-button", { props: { label: "Send" } })
-const presses = component.capture<{ variant: string }>("naos-press")
+const component = await mount("naos-dialog", { props: { label: "Delete" } })
+const changes = component.capture<{ open: boolean }>("naos-open-change")
 
-component.queryPart<HTMLButtonElement>("control")?.click()
-presses.count // 1
+component.queryPart("trigger")?.textContent // "Delete"
+component.queryPart<HTMLButtonElement>("trigger")?.click()
+changes.count // 1
 
 component.unmount()
 ```

@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest"
 
-import { nextCheckboxState } from "./checkbox.js"
-import { consumeNaosContext, createNaosContext, provideNaosContext } from "./context.js"
 import {
   nextDisclosureOpen,
   shouldCloseDisclosureForKey,
   shouldIgnoreOutsidePointer,
 } from "./disclosure.js"
-import { clampNumberInputValue } from "./number-range.js"
 import {
   createNaosOverlayLayerStack,
   getNaosOverlayGeometryStyle,
@@ -25,111 +22,8 @@ import {
   settleNaosPresenceSnapshot,
   waitForNaosPresenceExit,
 } from "./presence.js"
-import { tabsValueForKey } from "./tabs.js"
-import { nextTogglePressed, toggleFormValue } from "./toggle.js"
-
-class TestCustomEvent<Detail> extends Event {
-  readonly detail: Detail
-
-  constructor(type: string, init: CustomEventInit<Detail>) {
-    super(type, init)
-    this.detail = init.detail as Detail
-  }
-}
-
-class TestEventTarget implements EventTarget {
-  parent: TestEventTarget | null = null
-  private listeners = new Map<string, Set<EventListenerOrEventListenerObject>>()
-
-  addEventListener(
-    type: string,
-    listener: EventListenerOrEventListenerObject | null,
-    _options?: AddEventListenerOptions | boolean,
-  ) {
-    if (listener == null) return
-    let listeners = this.listeners.get(type)
-    if (listeners == null) {
-      listeners = new Set()
-      this.listeners.set(type, listeners)
-    }
-    listeners.add(listener)
-  }
-
-  dispatchEvent(event: Event) {
-    for (const listener of this.listeners.get(event.type) ?? []) {
-      if (typeof listener === "function") listener.call(this, event)
-      else listener.handleEvent(event)
-    }
-    if (event.bubbles && !event.cancelBubble) {
-      this.parent?.dispatchEvent(event)
-    }
-    return !event.defaultPrevented
-  }
-
-  removeEventListener(
-    type: string,
-    listener: EventListenerOrEventListenerObject | null,
-    _options?: EventListenerOptions | boolean,
-  ) {
-    if (listener == null) return
-    this.listeners.get(type)?.delete(listener)
-  }
-}
 
 describe("primitive behavior kernels", () => {
-  it("provides and consumes DOM-native context-request values", async () => {
-    const originalCustomEvent = globalThis.CustomEvent
-    globalThis.CustomEvent = TestCustomEvent as unknown as typeof CustomEvent
-
-    const context = createNaosContext<string>("test-context")
-    const providerTarget = new TestEventTarget()
-    const consumerTarget = new TestEventTarget()
-    consumerTarget.parent = providerTarget
-    const received: string[] = []
-
-    const provider = provideNaosContext({
-      context,
-      host: providerTarget,
-      value: "initial",
-    })
-    const cleanup = consumeNaosContext({
-      callback(value) {
-        received.push(value)
-      },
-      context,
-      element: consumerTarget,
-      subscribe: true,
-    })
-
-    await Promise.resolve()
-    provider.setValue("next")
-    provider.setValue("again")
-    cleanup()
-    provider.setValue("ignored")
-    provider.destroy()
-    globalThis.CustomEvent = originalCustomEvent
-
-    expect(received).toEqual(["initial", "next", "again"])
-  })
-
-  it("toggles pressed state and form value", () => {
-    expect(nextTogglePressed(false)).toBe(true)
-    expect(nextTogglePressed(true)).toBe(false)
-    expect(toggleFormValue(true, "on")).toBe("on")
-    expect(toggleFormValue(false, "on")).toBeNull()
-  })
-
-  it("clears checkbox indeterminate state before toggling normally", () => {
-    expect(nextCheckboxState({ checked: false, indeterminate: true })).toEqual({
-      checked: true,
-      indeterminate: false,
-    })
-    expect(nextCheckboxState({ checked: true, indeterminate: false })).toEqual({
-      checked: false,
-      indeterminate: false,
-    })
-  })
-
   it("maps disclosure transitions", () => {
     expect(nextDisclosureOpen(false)).toBe(true)
     expect(shouldCloseDisclosureForKey("Escape")).toBe(true)
@@ -296,34 +190,5 @@ describe("primitive behavior kernels", () => {
       globalThis.requestAnimationFrame = originalRequestAnimationFrame
       globalThis.cancelAnimationFrame = originalCancelAnimationFrame
     }
-  })
-
-  it("maps tab keyboard movement", () => {
-    const values = ["first", "second", "third"]
-
-    expect(tabsValueForKey("first", "ArrowRight", values)).toBe("second")
-    expect(tabsValueForKey("first", "ArrowLeft", values)).toBe("third")
-    expect(tabsValueForKey("second", "Home", values)).toBe("first")
-    expect(tabsValueForKey("second", "End", values)).toBe("third")
-    expect(tabsValueForKey("second", "ArrowDown", values)).toBeNull()
-    expect(tabsValueForKey("second", "ArrowDown", values, "vertical")).toBe("third")
-  })
-})
-
-describe("number input range (#304)", () => {
-  it("leaves values alone without a range", () => {
-    expect(clampNumberInputValue("250", undefined, undefined)).toBe("250")
-    expect(clampNumberInputValue("-5", undefined, undefined)).toBe("-5")
-  })
-
-  it("clamps an initial value into a set range", () => {
-    expect(clampNumberInputValue("250", 0, 100)).toBe("100")
-    expect(clampNumberInputValue("-5", 0, undefined)).toBe("0")
-    expect(clampNumberInputValue("42", 0, 100)).toBe("42")
-  })
-
-  it("passes empty and non-numeric values through", () => {
-    expect(clampNumberInputValue("", 0, 100)).toBe("")
-    expect(clampNumberInputValue("abc", 0, 100)).toBe("abc")
   })
 })

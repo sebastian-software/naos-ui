@@ -1,12 +1,10 @@
 import { bindAction, bindFormStatus, formAction } from "@naos-ui/actions"
-import "@naos-ui/primitives/checkbox"
-import "@naos-ui/primitives/field"
 
 const form = document.querySelector<HTMLFormElement>("#profile")!
-const field = form.querySelector("naos-field")!
+const field = form.querySelector<HTMLElement>("#name-field")!
 const name = form.querySelector<HTMLInputElement>("#display-name")!
 const error = form.querySelector<HTMLElement>("#name-error")!
-const updates = form.querySelector("naos-checkbox")!
+const updates = form.querySelector<HTMLInputElement>("#updates")!
 const status = form.querySelector<HTMLOutputElement>("#save-status")!
 const revisionKey = "_profileRevision"
 let revision = 0
@@ -26,7 +24,7 @@ function renderName(dirty = name.value !== name.defaultValue) {
 }
 
 function renderCheckbox() {
-  updates.dataset.dirty = String(updates.checked !== updates.hasAttribute("checked"))
+  updates.dataset.dirty = String(updates.checked !== updates.defaultChecked)
 }
 
 name.addEventListener("input", () => {
@@ -42,7 +40,7 @@ name.addEventListener("invalid", () => {
   attempted = true
   renderName()
 })
-updates.addEventListener("naos-change", renderCheckbox)
+updates.addEventListener("change", renderCheckbox)
 updates.addEventListener("focusout", () => {
   updates.dataset.touched = "true"
 })

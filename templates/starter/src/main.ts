@@ -1,4 +1,4 @@
-import "@naos-ui/primitives/button"
+import "@naos-ui/primitives/dialog"
 import "./app-counter.wc.tsx"
 
 // app-counter.wc.tsx.d.ts, written by naos({ dts: true }), types the element

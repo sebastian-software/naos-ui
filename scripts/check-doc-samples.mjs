@@ -685,7 +685,7 @@ function resolveWorkspaceSpecifier(specifier, packageMap) {
     if (specifier.startsWith(`${pkgName}/`)) {
       const subpath = `./${specifier.slice(pkgName.length + 1)}`
       if (info.subpaths.has(subpath)) return info.subpaths.get(subpath)
-      // Fallback for wildcard subpaths like @naos-ui/primitives/button -> dist/button.d.mts
+      // Fallback for wildcard subpaths like @naos-ui/primitives/dialog -> dist/dialog.d.mts
       const bare = specifier.slice(pkgName.length + 1)
       for (const candidate of [
         resolve(info.dir, "dist", `${bare}.d.mts`),

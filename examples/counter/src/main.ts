@@ -1,7 +1,7 @@
 import "./demo.css"
 // This demo page renders every primitive, so it uses the package entry, which
 // registers all of them. Apps should import elements by subpath instead, e.g.
-// `import "@naos-ui/primitives/button"` (#455).
+// `import "@naos-ui/primitives/dialog"` (#455).
 import "@naos-ui/primitives"
 import { autoLayout } from "@naos-ui/motion"
 import { createRouter, defineRoutes, type NaosRouteMatch } from "@naos-ui/router"
@@ -11,12 +11,12 @@ import "./effect-lifecycle-list.wc.tsx"
 import "./field.wc.tsx"
 import "./list-reconciler-probe.wc.tsx"
 import "./note-form.wc.tsx"
+import "./quantity.wc.tsx"
 import "./reactivity-probe.wc.tsx"
 import "./style-probe.wc.tsx"
 import "./toolbar.wc.tsx"
 import "./toggle.wc.tsx"
 import "./virtual-chat-demo.wc.tsx"
-import "./virtual-combobox-demo.wc.tsx"
 import "./virtual-list-demo.wc.tsx"
 import "./virtual-paged-demo.wc.tsx"
 import "./virtual-window-demo.wc.tsx"
@@ -29,8 +29,8 @@ const counterEvent = document.querySelector("#counter-event")
 const disclosureEvent = document.querySelector("#disclosure-event")
 const fieldEvent = document.querySelector("#field-event")
 const primitiveEvent = document.querySelector("#primitive-event")
-const primitiveForm = document.querySelector("#primitive-form")
-const primitiveFormEvent = document.querySelector("#primitive-form-event")
+const quantityForm = document.querySelector("#quantity-form-demo")
+const quantityEvent = document.querySelector("#quantity-event")
 const toggleEvent = document.querySelector("#toggle-event")
 const routerEvent = document.querySelector("#router-event")
 const routerOutlet = document.querySelector("#router-outlet")
@@ -334,119 +334,32 @@ document.addEventListener("field-change", (event) => {
   }
 })
 
-document.addEventListener("naos-change", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-open-change", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-edit-change", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-submit", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-cancel", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-create", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-status-change", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-select", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-document.addEventListener("naos-press", (event) => {
-  if (event instanceof CustomEvent) {
-    const value = JSON.stringify(event.detail)
-    document.body.dataset.lastPrimitive = value
-    if (primitiveEvent) {
-      primitiveEvent.textContent = `Last primitive event: ${value}`
-    }
-  }
-})
-
-if (primitiveForm instanceof HTMLFormElement) {
-  const formatEntry = ([name, entry]: [string, FormDataEntryValue]) =>
-    `${name}:${entry instanceof File ? entry.name : String(entry)}`
-
-  primitiveForm.addEventListener("submit", (event) => {
-    event.preventDefault()
-    const entries = [...new FormData(primitiveForm).entries()]
-    const value = entries.length > 0 ? entries.map(formatEntry).join(", ") : "none"
-    document.body.dataset.lastPrimitiveForm = value
-    if (primitiveFormEvent) {
-      primitiveFormEvent.textContent = `Last primitive form data: ${value}`
+for (const type of [
+  "naos-create",
+  "naos-open-change",
+  "naos-select",
+  "naos-status-change",
+] as const) {
+  document.addEventListener(type, (event) => {
+    if (event instanceof CustomEvent) {
+      const value = JSON.stringify(event.detail)
+      document.body.dataset.lastPrimitive = value
+      if (primitiveEvent) {
+        primitiveEvent.textContent = `Last primitive event: ${value}`
+      }
     }
   })
+}
 
-  primitiveForm.addEventListener("reset", () => {
-    setTimeout(() => {
-      const entries = [...new FormData(primitiveForm).entries()]
-      const value = entries.length > 0 ? entries.map(formatEntry).join(", ") : "none"
-      document.body.dataset.lastPrimitiveForm = value
-      if (primitiveFormEvent) {
-        primitiveFormEvent.textContent = `Last primitive form data: ${value}`
-      }
-    }, 50)
+if (quantityForm instanceof HTMLFormElement) {
+  quantityForm.addEventListener("submit", (event) => {
+    event.preventDefault()
+    const entries = [...new FormData(quantityForm)].map(
+      ([name, entry]) => `${name}:${String(entry)}`,
+    )
+    if (quantityEvent) {
+      quantityEvent.textContent = `Last form data: ${entries.join(", ")}`
+    }
   })
 }
 
@@ -469,106 +382,5 @@ if (autoLayoutList instanceof HTMLElement) {
     item.dataset.autoLayoutItem = `item-${index}`
     item.textContent = `Item ${index}`
     autoLayoutList.append(item)
-  })
-}
-
-type VirtualMemberItem = {
-  readonly value: string
-  readonly label: string
-  readonly description: string
-  readonly initials: string
-  readonly role: string
-  readonly disabled?: boolean
-}
-
-const virtualListbox = document.querySelector("#virtual-listbox-demo") as
-  | (HTMLElement & {
-      items?: readonly VirtualMemberItem[]
-      virtual?: boolean | { size?: number; estimate?: number; overscan?: number }
-      renderItem?: (item: VirtualMemberItem) => Node | string
-    })
-  | null
-const virtualListboxEvent = document.querySelector("#virtual-listbox-event")
-
-if (virtualListbox) {
-  const names = [
-    ["Ada Lovelace", "AL", "Core"],
-    ["Grace Hopper", "GH", "Compiler"],
-    ["Alan Turing", "AT", "Runtime"],
-    ["Margaret Hamilton", "MH", "Systems"],
-    ["Donald Knuth", "DK", "Algorithms"],
-  ] as const
-
-  virtualListbox.items = Array.from({ length: 10_000 }, (_, index) => {
-    const [name, initials, role] = names[index % names.length]!
-    return {
-      value: `member-${index}`,
-      label: `${name} #${index + 1}`,
-      description: `${role} · member-${index}`,
-      initials,
-      role,
-      disabled: index === 2,
-    }
-  })
-  virtualListbox.virtual = { size: 44, overscan: 4 }
-  virtualListbox.renderItem = (item) => {
-    const row = document.createElement("span")
-    row.dataset.memberRow = item.value
-    row.style.cssText =
-      "display:flex;align-items:center;justify-content:space-between;gap:0.5rem;width:100%;font-size:0.84rem;"
-
-    const left = document.createElement("span")
-    left.style.cssText = "display:flex;align-items:center;gap:0.5rem;min-width:0;"
-
-    const avatar = document.createElement("span")
-    avatar.textContent = item.initials
-    avatar.style.cssText =
-      "display:inline-grid;place-items:center;width:1.5rem;height:1.5rem;border-radius:999px;background:#ccfbf1;color:#115e59;font-size:0.7rem;font-weight:700;flex:none;"
-
-    const title = document.createElement("span")
-    title.textContent = item.label
-    title.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"
-
-    const tag = document.createElement("span")
-    tag.textContent = item.role
-    tag.style.cssText = "font-size:0.72rem;color:#475569;flex:none;"
-
-    left.append(avatar, title)
-    row.append(left, tag)
-    return row
-  }
-
-  virtualListbox.addEventListener("naos-change", (event) => {
-    const detail = (event as CustomEvent<{ value: string[] }>).detail
-    if (virtualListboxEvent) {
-      virtualListboxEvent.textContent =
-        detail.value.length > 0
-          ? `Selected members: ${detail.value.join(", ")}`
-          : "Selected members: none"
-    }
-  })
-}
-
-const virtualSelect = document.querySelector("#virtual-select-demo") as
-  | (HTMLElement & {
-      items?: ReadonlyArray<{ value: string; label: string; description?: string }>
-      virtual?: boolean | { size?: number; estimate?: number; overscan?: number }
-    })
-  | null
-const virtualSelectEvent = document.querySelector("#virtual-select-event")
-
-if (virtualSelect) {
-  const zones = ["EU-West", "EU-Central", "US-East", "AP-Tokyo"] as const
-  virtualSelect.items = Array.from({ length: 10_000 }, (_, index) => ({
-    value: `dest-${index}`,
-    label: `Cluster #${index + 1}`,
-    description: zones[index % zones.length],
-  }))
-  virtualSelect.virtual = { size: 42, overscan: 4 }
-  virtualSelect.addEventListener("naos-change", (event) => {
-    const detail = (event as CustomEvent<{ value: string }>).detail
-    if (virtualSelectEvent) {
-      virtualSelectEvent.textContent = `Selected destination: ${detail.value || "none"}`
-    }
   })
 }

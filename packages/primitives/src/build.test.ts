@@ -11,18 +11,24 @@ const { version: packageVersion } = JSON.parse(
 
 describe("@naos-ui/primitives build output", () => {
   it("ships compiled component modules without Vite-only CSS imports", () => {
-    const button = readFileSync(join(distRoot, "button.mjs"), "utf8")
+    const dropdown = readFileSync(join(distRoot, "dropdown.mjs"), "utf8")
 
-    expect(button).toContain('__naosDefineComponent("naos-button"')
-    expect(button).toContain("const css =")
-    expect(button).not.toContain("?inline")
+    expect(dropdown).toContain('__naosDefineComponent("naos-dropdown"')
+    expect(dropdown).toContain("const css =")
+    expect(dropdown).not.toContain("?inline")
   })
 
-  it("loads @naos-ui/virtual on demand instead of bundling it with option lists (#455)", () => {
-    const dataOptions = readFileSync(join(distRoot, "internal/ui-sdk/data-options.js"), "utf8")
-
-    expect(dataOptions).not.toMatch(/^\s*import\b[^;]*from\s*["']@naos-ui\/virtual["']/m)
-    expect(dataOptions).toContain('import("@naos-ui/virtual")')
+  it("doesn't depend on the virtualization engine or ship form-associated elements (#587)", () => {
+    const { dependencies } = JSON.parse(
+      readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"),
+    ) as { dependencies: Record<string, string> }
+    expect(dependencies).not.toHaveProperty("@naos-ui/virtual")
+    for (const path of readdirSync(distRoot, { encoding: "utf8", recursive: true })) {
+      if (!/\.m?js$/.test(path)) continue
+      const compiled = readFileSync(join(distRoot, path), "utf8")
+      expect(compiled, path).not.toContain("@naos-ui/virtual")
+      expect(compiled, path).not.toContain("formAssociated = true")
+    }
   })
 
   it("ships a package-stable component manifest", () => {
@@ -40,59 +46,31 @@ describe("@naos-ui/primitives build output", () => {
     })
     expect(manifest.components).toContainEqual(
       expect.objectContaining({
-        importPath: "src/button.wc.tsx",
-        tagName: "naos-button",
+        importPath: "src/dialog.wc.tsx",
+        tagName: "naos-dialog",
       }),
     )
   })
 
-  it("exports every first-version primitive from the package entry", () => {
+  it("exports every primitive from the package entry", () => {
     const index = readFileSync(join(distRoot, "index.mjs"), "utf8")
 
-    expect(index).toContain('export * from "./accordion.mjs"')
-    expect(index).toContain('export * from "./accordion-item.mjs"')
-    expect(index).toContain('export * from "./avatar.mjs"')
-    expect(index).toContain('export * from "./button.mjs"')
-    expect(index).toContain('export * from "./button-group.mjs"')
-    expect(index).toContain('export * from "./checkbox.mjs"')
-    expect(index).toContain('export * from "./collapsible.mjs"')
-    expect(index).toContain('export * from "./combobox.mjs"')
-    expect(index).toContain('export * from "./combobox-item.mjs"')
-    expect(index).toContain('export * from "./context-menu.mjs"')
-    expect(index).toContain('export * from "./date-picker.mjs"')
-    expect(index).toContain('export * from "./dialog.mjs"')
-    expect(index).toContain('export * from "./editable.mjs"')
-    expect(index).toContain('export * from "./dropdown.mjs"')
-    expect(index).toContain('export * from "./field.mjs"')
-    expect(index).toContain('export * from "./file-upload.mjs"')
-    expect(index).toContain('export * from "./hover-card.mjs"')
-    expect(index).toContain('export * from "./listbox.mjs"')
-    expect(index).toContain('export * from "./listbox-item.mjs"')
-    expect(index).toContain('export * from "./menu.mjs"')
-    expect(index).toContain('export * from "./menu-item.mjs"')
-    expect(index).toContain('export * from "./number-input.mjs"')
-    expect(index).toContain('export * from "./pin-input.mjs"')
-    expect(index).toContain('export * from "./popover.mjs"')
-    expect(index).toContain('export * from "./progress.mjs"')
-    expect(index).toContain('export * from "./radio.mjs"')
-    expect(index).toContain('export * from "./radio-group.mjs"')
-    expect(index).toContain('export * from "./rating-group.mjs"')
-    expect(index).toContain('export * from "./segmented-control.mjs"')
-    expect(index).toContain('export * from "./segmented-item.mjs"')
-    expect(index).toContain('export * from "./select.mjs"')
-    expect(index).toContain('export * from "./select-item.mjs"')
-    expect(index).toContain('export * from "./slider.mjs"')
-    expect(index).toContain('export * from "./switch.mjs"')
-    expect(index).toContain('export * from "./tab.mjs"')
-    expect(index).toContain('export * from "./tab-panel.mjs"')
-    expect(index).toContain('export * from "./tabs.mjs"')
-    expect(index).toContain('export * from "./tags-input.mjs"')
-    expect(index).toContain('export * from "./tooltip.mjs"')
-    expect(index).toContain('export * from "./toast.mjs"')
-    expect(index).toContain('export * from "./toast-root.mjs"')
-    expect(index).toContain('export * from "./toggle.mjs"')
-    expect(index).toContain('export * from "./toggle-group.mjs"')
-    expect(index).toContain('export * from "./toggle-item.mjs"')
+    expect(index.trim().split("\n").toSorted()).toEqual(
+      [
+        "context-menu",
+        "dialog",
+        "dropdown",
+        "hover-card",
+        "menu",
+        "menu-item",
+        "popover",
+        "toast",
+        "toast-root",
+        "tooltip",
+      ]
+        .map((name) => `export * from "./${name}.mjs"`)
+        .toSorted(),
+    )
   })
 
   it("keeps primitive behavior kernels private but available to compiled components", () => {
@@ -102,7 +80,6 @@ describe("@naos-ui/primitives build output", () => {
     const index = readFileSync(join(distRoot, "index.mjs"), "utf8")
     const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
     const tooltipComponent = readFileSync(join(distRoot, "tooltip.mjs"), "utf8")
-    const context = readFileSync(join(distRoot, "internal", "behavior", "context.js"), "utf8")
     const overlay = readFileSync(join(distRoot, "internal", "behavior", "overlay.js"), "utf8")
     const presence = readFileSync(join(distRoot, "internal", "behavior", "presence.js"), "utf8")
 
@@ -116,8 +93,6 @@ describe("@naos-ui/primitives build output", () => {
     expect(popover).toContain('from "./internal/behavior/overlay.js"')
     expect(popover).toContain('from "./internal/behavior/presence.js"')
     expect(tooltipComponent).toContain('from "./internal/behavior/presence.js"')
-    expect(context).toContain("context-request")
-    expect(context).toContain("createNaosContext")
     expect(overlay).toContain("getNaosOverlayStateAttributes")
     expect(presence).toContain('from "@naos-ui/motion"')
     expect(presence).toContain("springMotionTokenClassName")
@@ -147,48 +122,15 @@ describe("@naos-ui/primitives build output", () => {
     expect(Object.keys(dependencies).filter((name) => name.startsWith("@zag-js/"))).toEqual([])
   })
 
-  it("builds native feedback and UI SDK disclosure controls without the Zag adapters", () => {
-    for (const name of ["avatar", "progress", "collapsible", "toggle"]) {
-      const compiled = readFileSync(join(distRoot, `${name}.mjs`), "utf8")
-      expect(compiled).toContain(`__naosDefineComponent("naos-${name}"`)
-      expect(compiled).not.toContain("./internal/zag/")
-      expect(compiled).not.toContain("@naos-ui/core")
-      if (name === "collapsible" || name === "toggle") {
-        expect(compiled).toContain(`from "@ui-sdk/core/${name}"`)
-      }
-    }
-  })
-
-  it("uses the SDK checkbox behavior in its private binding", () => {
-    const binding = readFileSync(join(distRoot, "internal/ui-sdk/checkbox.js"), "utf8")
-    expect(binding).toContain("@ui-sdk/core/checkbox")
-    expect(binding).not.toContain("@zag-js/")
-  })
-
-  it("builds migrated controls through their SDK entry points without Zag adapters", () => {
+  it("builds migrated primitives through their SDK entry points without Zag adapters", () => {
     const components = {
-      checkbox: "./internal/ui-sdk/checkbox.js",
-      "radio-group": "@ui-sdk/core/radio",
-      "segmented-control": "@ui-sdk/core/segmented-control",
-      select: "./internal/ui-sdk/options.js",
-      listbox: "./internal/ui-sdk/options.js",
-      combobox: "./internal/ui-sdk/options.js",
-      "number-input": "@ui-sdk/web/number-input",
-      "toggle-group": "@ui-sdk/core/toggle",
-      switch: "@ui-sdk/core/switch",
-      editable: "./internal/behavior/editable.js",
-      "tags-input": "./internal/behavior/tags-input.js",
-      "file-upload": "./internal/ui-sdk/file-upload.js",
-      "rating-group": "@ui-sdk/core/rating",
-      slider: "@ui-sdk/web/slider",
       tooltip: "./internal/ui-sdk/hover.js",
       "hover-card": "./internal/ui-sdk/hover.js",
+      popover: "@ui-sdk/web/popover",
       "toast-root": "@ui-sdk/web/toast",
       toast: "./internal/ui-sdk/toast.js",
       menu: "./internal/ui-sdk/menu.js",
       "context-menu": "./internal/ui-sdk/menu.js",
-      "pin-input": "@ui-sdk/core/otp-input",
-      "date-picker": "@ui-sdk/web/date-picker",
     }
     for (const [name, adapter] of Object.entries(components)) {
       const compiled = readFileSync(join(distRoot, `${name}.mjs`), "utf8")
@@ -205,24 +147,6 @@ describe("@naos-ui/primitives build output", () => {
     expect(compiled).not.toContain("@ui-sdk/")
   })
 
-  it("backs accordion with the private UI SDK adapter", () => {
-    const compiled = readFileSync(join(distRoot, "accordion.mjs"), "utf8")
-    const adapter = readFileSync(join(distRoot, "internal", "behavior", "accordion.js"), "utf8")
-
-    expect(compiled).toContain('from "./internal/behavior/accordion.js"')
-    expect(compiled).not.toContain("./internal/zag/")
-    expect(adapter).toContain('from "@ui-sdk/core/accordion"')
-  })
-
-  it("backs tabs with the private UI SDK adapter", () => {
-    const compiled = readFileSync(join(distRoot, "tabs.mjs"), "utf8")
-    const adapter = readFileSync(join(distRoot, "internal", "behavior", "tabs-sdk.js"), "utf8")
-
-    expect(compiled).toContain('from "./internal/behavior/tabs-sdk.js"')
-    expect(compiled).not.toContain("./internal/zag/")
-    expect(adapter).toContain('from "@ui-sdk/core/tabs"')
-  })
-
   it("backs popover with the UI SDK adapter", () => {
     const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
 
@@ -233,121 +157,66 @@ describe("@naos-ui/primitives build output", () => {
     expect(popover).not.toContain("type NaosZagPopoverService")
   })
 
-  it("emits form-associated custom control output", () => {
-    const checkbox = readFileSync(join(distRoot, "checkbox.mjs"), "utf8")
-    const combobox = readFileSync(join(distRoot, "combobox.mjs"), "utf8")
-    const datePicker = readFileSync(join(distRoot, "date-picker.mjs"), "utf8")
-    const editable = readFileSync(join(distRoot, "editable.mjs"), "utf8")
-    const fileUpload = readFileSync(join(distRoot, "file-upload.mjs"), "utf8")
-    const listbox = readFileSync(join(distRoot, "listbox.mjs"), "utf8")
-    const numberInput = readFileSync(join(distRoot, "number-input.mjs"), "utf8")
-    const pinInput = readFileSync(join(distRoot, "pin-input.mjs"), "utf8")
-    const radioGroup = readFileSync(join(distRoot, "radio-group.mjs"), "utf8")
-    const ratingGroup = readFileSync(join(distRoot, "rating-group.mjs"), "utf8")
-    const segmentedControl = readFileSync(join(distRoot, "segmented-control.mjs"), "utf8")
-    const select = readFileSync(join(distRoot, "select.mjs"), "utf8")
-    const slider = readFileSync(join(distRoot, "slider.mjs"), "utf8")
-    const switchComponent = readFileSync(join(distRoot, "switch.mjs"), "utf8")
-    const tagsInput = readFileSync(join(distRoot, "tags-input.mjs"), "utf8")
-    const toggle = readFileSync(join(distRoot, "toggle.mjs"), "utf8")
-    const toggleGroup = readFileSync(join(distRoot, "toggle-group.mjs"), "utf8")
-
-    for (const source of [
-      checkbox,
-      combobox,
-      datePicker,
-      editable,
-      fileUpload,
-      listbox,
-      numberInput,
-      pinInput,
-      radioGroup,
-      ratingGroup,
-      segmentedControl,
-      select,
-      slider,
-      switchComponent,
-      tagsInput,
-      toggle,
-      toggleGroup,
-    ]) {
-      expect(source).toContain("static formAssociated = true")
-      expect(source).toContain("this.#internals = this.attachInternals()")
-      expect(source).toContain("this.#internals.setFormValue")
-      expect(source).toContain("formResetCallback()")
-      expect(source).toContain("formDisabledCallback(disabled)")
-    }
-  })
-
   it("maps common DOM listener attribute names in package output", () => {
     const dropdown = readFileSync(join(distRoot, "dropdown.mjs"), "utf8")
-    const tabs = readFileSync(join(distRoot, "tabs.mjs"), "utf8")
+    const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
 
     // Handlers without an invocation-signal parameter install plain listeners.
     expect(dropdown).toContain('.addEventListener("keydown", (__naosEvent) => {')
-    expect(tabs).toContain("__naosApplySpreadAttributes")
-    expect(tabs).not.toContain('"key-down": "keydown"')
     expect(dropdown).not.toContain('"key-down"')
-    expect(tabs).not.toContain('addEventListener("key-down"')
+    expect(popover).toContain('.addEventListener("openchange"')
+    expect(popover).not.toContain('"key-down"')
   })
 
   it("ships element declarations with typed props, events, and tag names", () => {
-    const toggle = readFileSync(join(distRoot, "toggle.d.mts"), "utf8")
+    const tooltip = readFileSync(join(distRoot, "tooltip.d.mts"), "utf8")
 
-    expect(toggle).toContain("declare class NaosToggleElement extends HTMLElement {")
-    expect(toggle).toContain("export type { NaosToggleElement };")
-    expect(toggle).toContain("pressed: boolean;")
-    expect(toggle).toContain("label: string;")
-    expect(toggle).toContain('"naos-change": CustomEvent<{ pressed: boolean }>;')
-    expect(toggle).toContain('"naos-toggle": NaosToggleElement;')
+    expect(tooltip).toContain("declare class NaosTooltipElement extends HTMLElement {")
+    expect(tooltip).toContain("export type { NaosTooltipElement };")
+    expect(tooltip).toContain("open: boolean;")
+    expect(tooltip).toContain("openDelay: number;")
+    expect(tooltip).toContain('"naos-open-change": CustomEvent<{ open: boolean }>;')
+    expect(tooltip).toContain('"naos-tooltip": NaosTooltipElement;')
   })
 
   it("type-checks a consumer against the generated element declarations", () => {
     const consumerPath = join(distRoot, "__type-probe.ts")
     const consumerSource = `
-      const created = document.createElement("naos-toggle")
-      created.pressed = true
-      created.label = "Power"
-      created.addEventListener("naos-change", (event) => {
-        const pressed: boolean = event.detail.pressed
-        void pressed
+      const created = document.createElement("naos-dialog")
+      created.open = true
+      created.label = "Review"
+      created.addEventListener("naos-open-change", (event) => {
+        const open: boolean = event.detail.open
+        void open
       })
-      // @ts-expect-error - pressed is a boolean prop
-      created.pressed = "yes"
+      // @ts-expect-error - open is a boolean prop
+      created.open = "yes"
       // @ts-expect-error - label is a string prop
       created.label = 5
 
-      const queried = document.querySelector("naos-toggle")
+      const queried = document.querySelector("naos-menu")
       if (queried) {
         const label: string = queried.label
         void label
+        queried.addEventListener("naos-select", (event) => {
+          const value: string = event.detail.value
+          void value
+        })
       }
 
-      const select = document.createElement("naos-select")
-      select.items = [{ value: "a", label: "Alpha" }]
-      select.items = undefined
-      select.renderItem = (item) => item.label
-      select.virtual = true
-      select.virtual = { size: 40, overscan: 6 }
-      // @ts-expect-error - items must be NaosCollectionItem[]
-      select.items = ["not-an-item"]
-      // @ts-expect-error - virtual must be boolean or virtual options
-      select.virtual = "always"
+      const toast = document.createElement("naos-toast")
+      toast.type = "success"
+      toast.i18n = { dismiss: "Verwerfen" }
+      toast.i18n = undefined
+      // @ts-expect-error - i18n takes strings
+      toast.i18n = { dismiss: 5 }
+      // @ts-expect-error - duration is a number prop
+      toast.duration = "long"
 
-      const combobox = document.createElement("naos-combobox")
-      combobox.items = [{ value: "b", label: "Beta", keywords: ["second"] }]
-      combobox.filter = (item, query) => item.label.includes(query)
-      combobox.renderItem = (item) => document.createTextNode(item.value)
-      combobox.virtual = { estimate: 36 }
-      // @ts-expect-error - filter must be a valid NaosCollectionFilter
-      combobox.filter = 42
-
-      const listbox = document.createElement("naos-listbox")
-      listbox.items = [{ value: "c", label: "Gamma", disabled: true }]
-      listbox.renderItem = (item) => item.label
-      listbox.virtual = false
-      // @ts-expect-error - renderItem must return Node | string
-      listbox.renderItem = () => 123
+      const region = document.createElement("naos-toast-root")
+      region.i18n = { close: "Schließen" }
+      // @ts-expect-error - unknown i18n key
+      region.i18n = { dismiss: "Schließen" }
     `
 
     // index.d.mts only re-exports "./*.mjs" specifiers, which do not resolve
@@ -379,22 +248,19 @@ describe("@naos-ui/primitives build output", () => {
     expect(messages).toEqual([])
   })
 
-  it("emits concrete prop types instead of unknown for select, combobox, listbox, and all primitives (#349)", () => {
+  it("emits concrete prop types instead of unknown for all primitives (#349)", () => {
     const declarationFiles = readdirSync(distRoot).filter(
       (file) => file.endsWith(".d.mts") && file !== "index.d.mts",
     )
-    expect(declarationFiles.length).toBeGreaterThanOrEqual(44)
+    expect(declarationFiles.length).toBe(10)
     for (const file of declarationFiles) {
       const content = readFileSync(join(distRoot, file), "utf8")
       expect(content, file).not.toMatch(/:\s*unknown;/)
     }
 
-    for (const name of ["select", "combobox", "listbox"]) {
-      const content = readFileSync(join(distRoot, `${name}.d.mts`), "utf8")
-      expect(content, name).toContain("items: readonly NaosCollectionItem[] | undefined;")
-      expect(content, name).toContain("renderItem: NaosRenderItem | undefined;")
-      expect(content, name).toContain("virtual: boolean | NaosPrimitiveVirtualOptions;")
-    }
+    const toast = readFileSync(join(distRoot, "toast.d.mts"), "utf8")
+    expect(toast).toContain("i18n: Partial<NaosToastI18n> | undefined;")
+    expect(toast).toContain("export type NaosToastI18n = {")
   })
 
   it("ships a valid Custom Elements Manifest and exports both manifests in package.json (#349)", () => {
@@ -443,44 +309,36 @@ describe("@naos-ui/primitives build output", () => {
     expect(cem.schemaVersion).toBe("1.0.0")
     expect(cem.modules).toHaveLength(naosManifest.components.length)
 
-    const selectModule = cem.modules.find((mod) => mod.path === "dist/select.mjs")
-    expect(selectModule).toBeDefined()
-    const selectDecl = selectModule?.declarations[0]
-    expect(selectDecl).toMatchObject({
+    const toastModule = cem.modules.find((mod) => mod.path === "dist/toast.mjs")
+    expect(toastModule?.declarations[0]).toMatchObject({
       kind: "class",
-      name: "NaosSelectElement",
-      tagName: "naos-select",
+      name: "NaosToastElement",
+      tagName: "naos-toast",
       customElement: true,
     })
-    expect(selectDecl?.members).toEqual(
+    expect(toastModule?.declarations[0]?.members).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          name: "items",
-          type: { text: "readonly NaosCollectionItem[] | undefined" },
-        }),
-        expect.objectContaining({
-          name: "renderItem",
-          type: { text: "NaosRenderItem | undefined" },
-        }),
-        expect.objectContaining({
-          name: "virtual",
-          type: { text: "boolean | NaosPrimitiveVirtualOptions" },
+          name: "i18n",
+          type: { text: "Partial<NaosToastI18n> | undefined" },
         }),
       ]),
     )
-    expect(selectDecl?.events).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "naos-change" }),
-        expect.objectContaining({ name: "naos-open-change" }),
-      ]),
+
+    const popoverModule = cem.modules.find((mod) => mod.path === "dist/popover.mjs")
+    const popoverDecl = popoverModule?.declarations[0]
+    expect(popoverDecl?.events).toEqual([
+      { name: "naos-open-change", type: { text: "CustomEvent<{ open: boolean }>" } },
+    ])
+    expect(popoverDecl?.slots).toEqual(
+      expect.arrayContaining([{ name: "" }, { name: "title" }, { name: "trigger" }]),
     )
-    expect(selectDecl?.slots).toEqual(expect.arrayContaining([{ name: "item" }]))
-    expect(selectDecl?.cssParts).toEqual(
-      expect.arrayContaining([{ name: "trigger" }, { name: "list" }]),
+    expect(popoverDecl?.cssParts).toEqual(
+      expect.arrayContaining([{ name: "content" }, { name: "trigger" }]),
     )
-    expect(selectModule?.exports).toEqual(
+    expect(popoverModule?.exports).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ kind: "custom-element-definition", name: "naos-select" }),
+        expect.objectContaining({ kind: "custom-element-definition", name: "naos-popover" }),
       ]),
     )
 
@@ -493,9 +351,9 @@ describe("@naos-ui/primitives build output", () => {
         expect.objectContaining({ name: "type", attribute: "type", reflects: true }),
       ]),
     )
-    const buttonDecl = cem.modules.find((mod) => mod.path === "dist/button.mjs")?.declarations[0]
-    const buttonLabel = buttonDecl?.members?.find((member) => member.name === "label") as
-      { reflects?: boolean } | undefined
-    expect(buttonLabel?.reflects).toBeUndefined()
+    const dialogDecl = cem.modules.find((mod) => mod.path === "dist/dialog.mjs")?.declarations[0]
+    const dialogLabel = dialogDecl?.members?.find((member) => member.name === "label")
+    expect(dialogLabel).toBeDefined()
+    expect(dialogLabel).not.toHaveProperty("reflects")
   })
 })

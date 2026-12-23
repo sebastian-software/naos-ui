@@ -260,156 +260,17 @@ dispatch native CustomEvents.</code></pre>
           <p class="case-kicker">Use case 08</p>
           <h2 id="primitive-package-title">Packaged primitives</h2>
           <p>
-            The first <code>@naos-ui/primitives</code> package ships compiled Naos-authored Web
-            Components. These are package imports, not local demo fixtures.
+            The <code>@naos-ui/primitives</code> package ships headless overlay infrastructure as
+            compiled Naos-authored Web Components. These are package imports, not local demo fixtures.
           </p>
           <ul>
-            <li>
-              Buttons, toggles, checkbox, field, tabs, and dropdown share parts and state
-              attributes.
-            </li>
-            <li>The package build compiles <code>.wc.tsx</code> sources before publishing.</li>
-            <li>
-              Checkbox and toggle use the compiler-owned Form-Associated Custom Element spike.
-            </li>
+            <li>Dialog, popover, dropdown and menus handle focus, dismissal and layering.</li>
+            <li>Tooltip and hover card open on hover and focus with configurable delays.</li>
+            <li>Toasts share one queue that a single toast root renders.</li>
           </ul>
         </div>
         <div class="case-surface package-surface">
           <div class="primitive-stack">
-            <form id="primitive-form" class="primitive-form">
-              <naos-field label="Release checklist">
-                <div class="primitive-row">
-                  <naos-checkbox name="docs" value="reviewed" label="Docs reviewed"></naos-checkbox>
-                  <naos-toggle name="preview" value="enabled" label="Publish preview"></naos-toggle>
-                  <naos-switch
-                    name="notify"
-                    value="enabled"
-                    label="Notify team"
-                    checked
-                  ></naos-switch>
-                </div>
-                <span slot="hint">Checkbox, toggle, and switch contribute native FormData.</span>
-              </naos-field>
-              <naos-radio-group name="audience" label="Release audience" orientation="horizontal">
-                <naos-radio value="stable" label="Stable"></naos-radio>
-                <naos-radio value="beta" label="Beta"></naos-radio>
-                <naos-radio value="canary" label="Canary" disabled></naos-radio>
-              </naos-radio-group>
-              <naos-toggle-group name="channels" label="Release channels" value="web" multiple>
-                <naos-toggle-item value="web" label="Web"></naos-toggle-item>
-                <naos-toggle-item value="docs" label="Docs"></naos-toggle-item>
-                <naos-toggle-item value="cli" label="CLI" disabled></naos-toggle-item>
-              </naos-toggle-group>
-              <naos-segmented-control name="cadence" label="Release cadence" value="weekly">
-                <naos-segmented-item value="daily" label="Daily"></naos-segmented-item>
-                <naos-segmented-item value="weekly" label="Weekly"></naos-segmented-item>
-                <naos-segmented-item value="monthly" label="Monthly"></naos-segmented-item>
-                <naos-segmented-item value="frozen" label="Frozen" disabled></naos-segmented-item>
-              </naos-segmented-control>
-              <naos-select
-                name="region"
-                label="Release region"
-                value="eu"
-                placeholder="Choose region"
-              >
-                <naos-select-item value="us" label="United States"></naos-select-item>
-                <naos-select-item value="eu" label="Europe"></naos-select-item>
-                <naos-select-item value="apac" label="APAC"></naos-select-item>
-                <naos-select-item value="hold" label="On hold" disabled></naos-select-item>
-              </naos-select>
-              <naos-listbox name="lane" label="Release lane" value="review">
-                <naos-listbox-item value="dev" label="Development"></naos-listbox-item>
-                <naos-listbox-item value="review" label="Review"></naos-listbox-item>
-                <naos-listbox-item value="frozen" label="Frozen" disabled></naos-listbox-item>
-                <naos-listbox-item value="audit" label="Audit"></naos-listbox-item>
-              </naos-listbox>
-              <naos-combobox
-                name="owner"
-                label="Release owner"
-                value="ops"
-                placeholder="Search owner"
-              >
-                <naos-combobox-item value="ops" label="Operations"></naos-combobox-item>
-                <naos-combobox-item value="docs" label="Docs team"></naos-combobox-item>
-                <naos-combobox-item value="qa" label="QA"></naos-combobox-item>
-                <naos-combobox-item value="blocked" label="Blocked" disabled></naos-combobox-item>
-              </naos-combobox>
-              <naos-number-input
-                name="approvals"
-                label="Required approvals"
-                value="2"
-                min="1"
-                max="5"
-                step="1"
-              ></naos-number-input>
-              <naos-pin-input
-                name="release-code"
-                label="Release code"
-                value="123"
-                count="4"
-                otp
-              ></naos-pin-input>
-              <naos-tags-input
-                name="release-tags"
-                label="Release tags"
-                value="docs,preview"
-                placeholder="Add tag"
-              ></naos-tags-input>
-              <naos-file-upload
-                name="release-file"
-                label="Release file"
-                accept=".txt"
-              ></naos-file-upload>
-              <naos-date-picker
-                name="release-date"
-                label="Release date"
-                value="2026-06-18"
-              ></naos-date-picker>
-              <naos-editable
-                name="release-note"
-                label="Release note"
-                value="Launch checklist"
-              ></naos-editable>
-              <naos-rating-group
-                name="release-rating"
-                label="Release rating"
-                value="3"
-              ></naos-rating-group>
-              <naos-slider
-                name="confidence"
-                label="Release confidence"
-                value="40"
-                min="0"
-                max="100"
-                step="10"
-              ></naos-slider>
-              <div class="primitive-row">
-                <button type="submit" class="native-action">Read FormData</button>
-                <button type="reset" class="native-action secondary">Reset</button>
-              </div>
-            </form>
-            <output id="primitive-form-event">Last primitive form data: none</output>
-
-            <naos-button-group label="Primitive actions">
-              <naos-button variant="primary" label="Build"></naos-button>
-              <naos-button variant="ghost" label="Preview"></naos-button>
-            </naos-button-group>
-
-            <naos-tabs value="contract">
-              <naos-tab value="contract" label="Contract"></naos-tab>
-              <naos-tab value="behavior" label="Behavior"></naos-tab>
-              <naos-tab value="forms" label="Forms"></naos-tab>
-              <naos-tab-panel value="contract">
-                Parts, slots, data-state, and CSS variables.
-              </naos-tab-panel>
-              <naos-tab-panel value="behavior">
-                Behavior stays inside Naos-authored kernels or native controls.
-              </naos-tab-panel>
-              <naos-tab-panel value="forms">
-                Checkbox and toggle submit through ElementInternals.
-              </naos-tab-panel>
-            </naos-tabs>
-
             <naos-dropdown label="Package notes">
               <p>Dropdown is experimental and compiler-compatible in this first pass.</p>
             </naos-dropdown>
@@ -426,22 +287,6 @@ dispatch native CustomEvents.</code></pre>
               <naos-menu-item value="assign" label="Assign owner"></naos-menu-item>
               <naos-menu-item value="archive" label="Archive" disabled></naos-menu-item>
             </naos-context-menu>
-
-            <naos-collapsible label="Release notes">
-              The trigger opens and closes the release notes.
-            </naos-collapsible>
-
-            <naos-accordion label="Release checklist details" value="quality">
-              <naos-accordion-item value="quality" label="Quality gates">
-                Browser, docs, and package-release checks must be green.
-              </naos-accordion-item>
-              <naos-accordion-item value="handoff" label="Handoff">
-                Commit focused slices before moving to the next primitive.
-              </naos-accordion-item>
-              <naos-accordion-item value="blocked" label="Blocked" disabled>
-                Disabled accordion items remain focus-safe.
-              </naos-accordion-item>
-            </naos-accordion>
 
             <naos-popover label="Deployment hint" title="Before release">
               Confirm that package docs, browser tests, and release metadata are aligned before
@@ -464,14 +309,6 @@ dispatch native CustomEvents.</code></pre>
               title="Operations"
               text="The operations team owns the release checklist and rollback plan."
             ></naos-hover-card>
-
-            <naos-progress label="Release progress" value="80"></naos-progress>
-
-            <naos-avatar
-              alt="Operations"
-              fallback="OP"
-              src="data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%20viewBox%3D%220%200%2080%2080%22%3E%3Crect%20width%3D%2280%22%20height%3D%2280%22%20fill%3D%22%230f766e%22/%3E%3C/svg%3E"
-            ></naos-avatar>
 
             <naos-toast
               label="Show release toast"
@@ -500,6 +337,27 @@ dispatch native CustomEvents.</code></pre>
         </header>
         <div class="case-surface">
           <demo-note-form></demo-note-form>
+        </div>
+      </section>
+
+      <section class="demo-case" id="form-control-case" aria-labelledby="form-control-title">
+        <div class="case-copy">
+          <p class="case-kicker">Form-associated output</p>
+          <h2 id="form-control-title">Custom form control</h2>
+          <p>
+            <code>formControl()</code> compiles a component into a form-associated Custom Element
+            that submits, resets, validates and follows a disabled fieldset like a native control.
+          </p>
+        </div>
+        <div class="case-surface">
+          <form id="quantity-form-demo" class="primitive-form">
+            <demo-quantity name="seats" label="Seats" min="1"></demo-quantity>
+            <div class="primitive-row">
+              <button type="submit" class="native-action">Read FormData</button>
+              <button type="reset" class="native-action secondary">Reset</button>
+            </div>
+          </form>
+          <output id="quantity-event">Last form data: none</output>
         </div>
       </section>
 
@@ -659,42 +517,6 @@ style={{ "--probe-level": String(level()) }}</code></pre>
               Sparse offset-paged window (pagedWindowResource + &lt;For virtual&gt;)
             </h3>
             <demo-virtual-window></demo-virtual-window>
-          </div>
-          <div class="virtual-demo-block">
-            <h3 class="virtual-demo-heading">
-              Virtualized &lt;naos-listbox&gt; (10,000 items + custom renderItem)
-            </h3>
-            <naos-listbox
-              id="virtual-listbox-demo"
-              name="virtual-members"
-              label="Workspace members (10,000)"
-              multiple
-              style="
-                --naos-listbox-width: 100%;
-                --naos-listbox-max-height: 14rem;
-                --naos-listbox-option-height: 44px;
-              "
-            ></naos-listbox>
-            <output id="virtual-listbox-event">Selected members: none</output>
-          </div>
-          <div class="virtual-demo-block">
-            <h3 class="virtual-demo-heading">
-              Virtualized &lt;naos-select&gt; (10,000 items) &amp; async paged &lt;naos-combobox&gt;
-            </h3>
-            <naos-select
-              id="virtual-select-demo"
-              name="virtual-country"
-              label="Destination (10,000 options)"
-              placeholder="Choose destination"
-              style="
-                --naos-select-width: 100%;
-                --naos-select-min-width: 100%;
-                --naos-select-max-height: 14rem;
-                --naos-select-option-height: 42px;
-              "
-            ></naos-select>
-            <output id="virtual-select-event">Selected destination: none</output>
-            <demo-virtual-combobox></demo-virtual-combobox>
           </div>
         </div>
       </section>

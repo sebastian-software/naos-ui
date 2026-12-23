@@ -1,7 +1,7 @@
 /**
  * Whether any record adds, removes or changes an element matching `selector`.
- * Collections observe their subtree, so this skips edits inside item content,
- * such as text changing in a tab panel, which need no rebind (#348).
+ * Menus observe their subtree, so this skips edits inside item content,
+ * such as a badge changing its text, which need no rebind (#348).
  */
 export function touchesItems(records: readonly MutationRecord[], selector: string): boolean {
   return records.some((record) => {

@@ -75,7 +75,7 @@ describe("primitives element reference", () => {
   const rows = referenceRows()
 
   it("has exactly one row per compiled element", () => {
-    expect(elements.size, "compiled elements").toBeGreaterThan(40)
+    expect(elements.size, "compiled elements").toBe(10)
     const tags = rows.map((row) => row.tag)
     expect(new Set(tags).size, "duplicate rows").toBe(tags.length)
     expect(tags.toSorted()).toEqual([...elements.keys()].toSorted())

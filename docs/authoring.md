@@ -371,7 +371,7 @@ parent's effects, because Naos flushes parents before their children; with
 `host().flushSync()` it renders before them. A parent effect that reads a
 child's rendered output should therefore wait for the child's own update.
 Dynamic attributes of a custom element written as a lowercase tag, such as
-`<naos-button label={label()}>`, take the same path; an element that is not a
+`<naos-dialog label={label()}>`, take the same path; an element that is not a
 Naos component gets plain attribute writes.
 
 Rich props (arrays, objects, functions) reach the child as properties, since
@@ -724,20 +724,12 @@ return (
 
 ### Element-scoped behavior in a keyed row
 
-The slider binds its style observer to a statically declared thumb input.
-A native element ref resolves that input during mount or hydration.
-`onConnected` installs the observer on the resolved input, and
-`onDisconnected` releases it. The ref identifies the node. The connection
-callbacks own the lifetime, including disconnecting and reconnecting the
-same slider.
-
-A keyed list can render one `naos-slider` per row. Removing a row disconnects
-its slider while the list stays connected. The [browser regression](../examples/counter/tests/slider-attachment.spec.ts)
-counts one observer installation on the original thumb, one cleanup on
-removal and a fresh installation on the next thumb. A removed input can
-then retain its own inline styles. The [adapter](../packages/primitives/src/internal/ui-sdk/slider.ts)
-takes the input directly, so the component can use the ref in place of a
-shadow-root selector.
+A component can own behavior for one of its elements, such as an observer on an
+input. Give the element a `ref`, start the observer in `onConnected` and stop it
+in `onDisconnected`. The ref identifies the node. The connection callbacks own
+the lifetime, including disconnecting and reconnecting the same component. When
+a keyed list renders one such component per row, removing a row disconnects that
+component while the list stays connected.
 
 Inside `<For>`, a callback ref can register a row element and return a cleanup
 function. For example, an option can participate in keyboard navigation while

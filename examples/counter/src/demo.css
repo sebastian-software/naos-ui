@@ -164,19 +164,14 @@ output {
 demo-counter,
 demo-disclosure,
 demo-field,
+demo-quantity,
 demo-toggle,
 demo-toolbar,
-naos-button,
-naos-button-group,
-naos-checkbox,
 naos-dropdown,
-naos-field,
-naos-tabs,
 router-home-view,
 router-not-found-view,
 router-product-view,
-router-settings-view,
-naos-toggle {
+router-settings-view {
   justify-self: start;
 }
 
@@ -190,8 +185,6 @@ naos-toggle {
 
 .primitive-surface demo-disclosure,
 .primitive-surface demo-field,
-.primitive-surface naos-field,
-.primitive-surface naos-tabs,
 .primitive-surface naos-dropdown {
   width: 100%;
 }

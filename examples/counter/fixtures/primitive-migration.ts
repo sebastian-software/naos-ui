@@ -1,8 +1,4 @@
-import "@naos-ui/primitives/combobox"
-import "@naos-ui/primitives/combobox-item"
 import "@naos-ui/primitives/popover"
-import "@naos-ui/primitives/select"
-import "@naos-ui/primitives/select-item"
 
 const events = document.createElement("pre")
 events.id = "primitive-events"
@@ -18,7 +14,7 @@ const eventLog: Array<{
   bubbles: boolean
   composed: boolean
 }> = []
-for (const type of ["naos-open-change", "naos-change"]) {
+for (const type of ["naos-open-change"]) {
   // Capture non-bubbling events too, so a propagation regression is visible.
   document.addEventListener(
     type,

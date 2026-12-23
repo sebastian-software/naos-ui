@@ -192,11 +192,11 @@ try {
     assertIncludes(assetText, "CustomEvent")
     assertIncludes(assetText, "change")
     assertIncludes(assetText, "data-count")
-    assertIncludes(assetText, "naos-button")
-    assertIncludes(assetText, "--naos-button-bg")
+    assertIncludes(assetText, "naos-dialog")
+    assertIncludes(assetText, "--naos-dialog-bg")
     const indexHtml = await readFile(join(appDir, "dist", "index.html"), "utf8")
     assertIncludes(indexHtml, smokeTagName)
-    assertIncludes(indexHtml, "naos-button")
+    assertIncludes(indexHtml, "naos-dialog")
   })
 
   console.log(`[fresh-project] ok: temporary project built successfully at ${appDir}`)
@@ -288,7 +288,7 @@ for (const { exportName, tagName } of manifest.components) {
   await writeFile(
     join(projectDir, "verify-primitives.mts"),
     `import { NaosPopover } from "@naos-ui/primitives/popover"
-import { NaosSelect } from "@naos-ui/primitives"
+import { NaosDialog } from "@naos-ui/primitives"
 
 export function observePopover(popover: InstanceType<typeof NaosPopover>) {
   popover.addEventListener("naos-open-change", (event) => {
@@ -297,8 +297,8 @@ export function observePopover(popover: InstanceType<typeof NaosPopover>) {
   })
 }
 
-export function readSelect(select: InstanceType<typeof NaosSelect>): string {
-  return select.value
+export function readDialog(dialog: InstanceType<typeof NaosDialog>): boolean {
+  return dialog.open
 }
 `,
   )

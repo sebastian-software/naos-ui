@@ -9,8 +9,7 @@ const built = (directory, name) => resolve(directory, `${name}.mjs`)
 const directory = process.argv[2]
 const variants = {
   popover: ["popover"],
-  select: ["select", "select-item"],
-  combined: ["popover", "select", "select-item"],
+  menu: ["menu", "menu-item"],
   all: ["index"],
 }
 const sizes = {}

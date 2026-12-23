@@ -16,10 +16,6 @@
   --naos-accent-contrast: #ffffff;
   --naos-accent-soft: #f4ecda;
   --naos-focus-ring: #866026;
-  --naos-button-primary-bg: #866026;
-  --naos-switch-checked-bg: #866026;
-  --naos-slider-range-bg: #866026;
-  --naos-progress-range-bg: #866026;
   --naos-surface: #faf9f4;
   --naos-surface-subtle: #f3efe3;
   --naos-border: #ddd6c6;
@@ -35,6 +31,7 @@
 }
 
 .launchpad-surface[data-theme="midnight"] {
+  color-scheme: dark;
   --lp-bg: #0f172a;
   --lp-subtle: #162033;
   --lp-border: #293548;
@@ -47,6 +44,7 @@
   --naos-accent: #14b8a6;
   --naos-accent-contrast: #042f2e;
   --naos-accent-soft: rgba(20, 184, 166, 0.18);
+  --naos-focus-ring: #2dd4bf;
   --naos-surface: #1e293b;
   --naos-surface-subtle: #0f172a;
   --naos-border: #334155;
@@ -69,6 +67,7 @@
   --naos-accent: #4338ca;
   --naos-accent-contrast: #ffffff;
   --naos-accent-soft: #eef2ff;
+  --naos-focus-ring: #4338ca;
   --naos-surface: #ffffff;
   --naos-surface-subtle: #f8fafc;
   --naos-border: #c7d2fe;
@@ -91,6 +90,7 @@
   --naos-accent: #b45309;
   --naos-accent-contrast: #ffffff;
   --naos-accent-soft: #fef3c7;
+  --naos-focus-ring: #b45309;
   --naos-surface: #fffdf9;
   --naos-surface-subtle: #f5efe6;
   --naos-border: #d6ccc0;
@@ -245,6 +245,93 @@
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--lp-muted);
+}
+
+.control {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 36px;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--naos-border-strong);
+  border-radius: var(--naos-radius);
+  background: var(--naos-surface);
+  color: var(--naos-text);
+  font: inherit;
+  font-size: 0.8125rem;
+}
+
+.range,
+.readiness-bar {
+  width: 100%;
+}
+
+.range,
+.check input,
+.readiness-bar {
+  accent-color: var(--naos-accent);
+}
+
+.range {
+  min-height: 36px;
+  margin: 0;
+}
+
+.control:focus-visible,
+.range:focus-visible,
+.check input:focus-visible,
+.segment:has(input:focus-visible) {
+  outline: 2px solid var(--naos-focus-ring);
+  outline-offset: 2px;
+}
+
+.segments {
+  display: flex;
+  padding: 2px;
+  border: 1px solid var(--naos-border);
+  border-radius: var(--naos-radius);
+  background: var(--naos-surface-subtle);
+}
+
+.segment {
+  position: relative;
+  flex: 1;
+  padding: 0.4rem 0.5rem;
+  border-radius: calc(var(--naos-radius) - 1px);
+  color: var(--naos-text-muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+
+.segment:has(input:checked) {
+  background: var(--naos-accent);
+  color: var(--naos-accent-contrast);
+}
+
+.segment input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--naos-text);
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+
+.check input {
+  margin: 0;
+}
+
+.lp-fieldset[disabled] :is(.control, .range, .segment, .check) {
+  cursor: not-allowed;
 }
 
 .check-row {

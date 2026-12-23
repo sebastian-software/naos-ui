@@ -2,13 +2,10 @@ import { expect, test, type Locator, type Page } from "@playwright/test"
 
 import { focusIsInside, mountModes, mountPrimitives } from "./mount-modes.js"
 
-// The key interaction checks for overlay and form primitives, run once in the
+// The key interaction checks for the overlay primitives, run once in the
 // light DOM and once inside another element's open shadow root (#343). Naos
 // apps render primitives in their components' shadow roots, where outside
 // presses are retargeted and the document can't see the focused element.
-
-const formData = (form: Locator, name: string) =>
-  form.evaluate((element, name) => new FormData(element as HTMLFormElement).getAll(name), name)
 
 const recordEvents = (element: Locator, type: string) =>
   element.evaluate((node, type) => {
@@ -239,120 +236,6 @@ for (const mode of mountModes) {
       })
     }
 
-    test("select picks by keyboard and pointer, dismisses outside and keeps its form value", async ({
-      page,
-    }) => {
-      const host = await mountPrimitives(
-        page,
-        mode,
-        `<form id="form">
-           <naos-select name="region" value="eu" label="Region">
-             <naos-select-item value="eu" label="Europe">Europe</naos-select-item>
-             <naos-select-item value="other" label="Other" disabled>Other</naos-select-item>
-             <naos-select-item value="na" label="North America">North America</naos-select-item>
-             <naos-select-item value="sa" label="South America">South America</naos-select-item>
-           </naos-select>
-           <button type="reset">Reset</button>
-         </form>
-         <button id="outside" type="button" style="${outsideStyle}">Outside</button>`,
-      )
-      const form = host.locator("#form")
-      const select = form.locator("naos-select")
-      const trigger = select.getByRole("combobox", { name: "Region" })
-      const content = select.locator("[part~='content']")
-      const item = (value: string) => select.locator(`naos-select-item[value="${value}"]`)
-
-      await expect(trigger).toContainText("Europe")
-      await expect.poll(() => formData(form, "region")).toEqual(["eu"])
-      await trigger.press("ArrowDown")
-      await expect(content).toBeVisible()
-      await expect(item("eu")).toHaveAttribute("data-highlighted", "")
-      await page.keyboard.press("ArrowDown")
-      await expect(item("na")).toHaveAttribute("data-highlighted", "")
-      await page.keyboard.press("Enter")
-      await expect(content).toBeHidden()
-      await expect(trigger).toContainText("North America")
-      await expect(trigger).toBeFocused()
-      await expect.poll(() => formData(form, "region")).toEqual(["na"])
-
-      await trigger.click()
-      await expect(content).toBeVisible()
-      await item("sa").click()
-      await expect(content).toBeHidden()
-      await expect(trigger).toContainText("South America")
-      await expect.poll(() => formData(form, "region")).toEqual(["sa"])
-
-      await trigger.click()
-      await expect(content).toBeVisible()
-      await host.locator("#outside").click()
-      await expect(content).toBeHidden()
-      await expect.poll(() => formData(form, "region")).toEqual(["sa"])
-
-      await form.getByRole("button", { name: "Reset" }).click()
-      await expect.poll(() => formData(form, "region")).toEqual(["eu"])
-      await expect(trigger).toContainText("Europe")
-    })
-
-    test("combobox filters, picks by keyboard and pointer, reverts outside and keeps its form value", async ({
-      page,
-    }) => {
-      const host = await mountPrimitives(
-        page,
-        mode,
-        `<form id="form">
-           <naos-combobox name="team" value="docs" label="Team">
-             <naos-combobox-item value="docs" label="Docs team">Docs team</naos-combobox-item>
-             <naos-combobox-item value="ops" label="Operations">Operations</naos-combobox-item>
-             <naos-combobox-item value="design" label="Design">Design</naos-combobox-item>
-           </naos-combobox>
-           <button type="reset">Reset</button>
-         </form>
-         <button id="outside" type="button" style="${outsideStyle}">Outside</button>`,
-      )
-      const form = host.locator("#form")
-      const combo = form.locator("naos-combobox")
-      const input = combo.getByRole("combobox", { name: "Team" })
-      const item = (value: string) => combo.locator(`naos-combobox-item[value="${value}"]`)
-
-      await expect(input).toHaveValue("Docs team")
-      await expect.poll(() => formData(form, "team")).toEqual(["docs"])
-      await input.fill("")
-      await input.pressSequentially("o")
-      await expect(input).toHaveAttribute("aria-expanded", "true")
-      await expect(item("design")).toBeHidden()
-      // The first label that starts with the query is highlighted.
-      await expect(item("ops")).toHaveAttribute("data-highlighted", "")
-      // Focus stays in the input while the listbox is open.
-      await expect(input).toBeFocused()
-      await page.keyboard.press("ArrowUp")
-      await expect(item("docs")).toHaveAttribute("data-highlighted", "")
-      await page.keyboard.press("ArrowDown")
-      await expect(item("ops")).toHaveAttribute("data-highlighted", "")
-      await expect(input).toBeFocused()
-      await page.keyboard.press("Enter")
-      await expect(input).toHaveAttribute("aria-expanded", "false")
-      await expect(input).toHaveValue("Operations")
-      await expect.poll(() => formData(form, "team")).toEqual(["ops"])
-
-      await input.fill("missing team")
-      await expect(input).toHaveAttribute("aria-expanded", "true")
-      await host.locator("#outside").click()
-      await expect(input).toHaveAttribute("aria-expanded", "false")
-      await expect(input).toHaveValue("Operations")
-      await expect.poll(() => formData(form, "team")).toEqual(["ops"])
-
-      await input.click()
-      await expect(input).toHaveAttribute("aria-expanded", "true")
-      await item("design").click()
-      await expect(input).toHaveAttribute("aria-expanded", "false")
-      await expect(input).toHaveValue("Design")
-      await expect.poll(() => formData(form, "team")).toEqual(["design"])
-
-      await form.getByRole("button", { name: "Reset" }).click()
-      await expect.poll(() => formData(form, "team")).toEqual(["docs"])
-      await expect(input).toHaveValue("Docs team")
-    })
-
     for (const tag of ["naos-tooltip", "naos-hover-card"]) {
       test(`${tag} opens on focus and hover and closes on Escape and leave`, async ({ page }) => {
         const host = await mountPrimitives(page, mode, `<${tag} id="hover">Description</${tag}>`)
@@ -380,51 +263,5 @@ for (const mode of mountModes) {
         await expect(content).toBeHidden()
       })
     }
-
-    test("form controls report validity, block submit, submit their values and reset", async ({
-      page,
-    }) => {
-      const host = await mountPrimitives(
-        page,
-        mode,
-        `<form id="form">
-           <naos-editable name="nick" required label="Nickname"></naos-editable>
-           <naos-checkbox name="terms" value="yes" label="Terms"></naos-checkbox>
-           <button type="reset">Reset</button>
-         </form>`,
-      )
-      const form = host.locator("#form")
-      await recordEvents(form, "submit")
-      await form.evaluate((element) =>
-        element.addEventListener("submit", (event) => event.preventDefault()),
-      )
-      const validity = () =>
-        form.evaluate((element: HTMLFormElement) => ({
-          form: element.checkValidity(),
-          nickMissing: (element.elements.namedItem("nick") as HTMLInputElement).validity
-            .valueMissing,
-        }))
-      const submit = () => form.evaluate((element: HTMLFormElement) => element.requestSubmit())
-
-      expect(await validity()).toEqual({ form: false, nickMissing: true })
-      await submit()
-      await expect(form).toHaveAttribute("data-log", "[]")
-
-      // The blocked submit focuses the invalid editable, which starts editing.
-      const nick = form.getByRole("textbox", { name: "Nickname" })
-      await expect(nick).toBeVisible()
-      await nick.fill("Ada")
-      await form.getByRole("button", { name: "Save Nickname" }).click()
-      await form.getByRole("checkbox", { name: "Terms" }).click()
-      await expect.poll(validity).toEqual({ form: true, nickMissing: false })
-      await expect.poll(() => formData(form, "nick")).toEqual(["Ada"])
-      await expect.poll(() => formData(form, "terms")).toEqual(["yes"])
-      await submit()
-      await expect(form).toHaveAttribute("data-log", "[null]")
-
-      await form.getByRole("button", { name: "Reset" }).click()
-      await expect.poll(() => formData(form, "terms")).toEqual([])
-      await expect.poll(validity).toEqual({ form: false, nickMissing: true })
-    })
   })
 }

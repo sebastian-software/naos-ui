@@ -13,13 +13,13 @@ describe("parseFrameMessage", () => {
     expect(
       parseFrameMessage({
         type: "event",
-        event: "naos-press",
+        event: "naos-select",
         detail: "{}",
         forms: [{ name: "a", tags: ["x", "y"] }],
       }),
     ).toEqual({
       type: "event",
-      event: "naos-press",
+      event: "naos-select",
       detail: "{}",
       forms: [{ name: "a", tags: ["x", "y"] }],
     })

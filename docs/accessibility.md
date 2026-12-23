@@ -16,51 +16,28 @@ same component.
 
 ## Labels and Form Controls
 
-The form primitives (checkbox, combobox, date picker, editable, file upload,
-listbox, number input, pin input, radio group, rating group, segmented
-control, select, slider, switch, tags input, toggle and toggle group) are
-form-associated: they submit through `ElementInternals`, reset, and follow a
-disabled fieldset.
+`@naos-ui/primitives` has no form controls. Use native inputs with a `<label>`,
+or a component library such as
+[`htmlplus`](https://github.com/sebastian-software/htmlplus).
 
-Their accessible name comes from their own `label` prop (or attribute) or the
-label slot, rendered inside the shadow root:
+A component you write with `formControl()` is form-associated: it submits
+through `ElementInternals`, resets, and follows a disabled fieldset. You own its
+accessible name. A `<label for>` outside the component, or an `aria-label` on the
+host element, doesn't name a control inside the shadow root, so take a `label`
+prop or a slot and render it next to the control.
 
-```html
-<naos-checkbox name="terms" label="Accept the terms"></naos-checkbox>
-<naos-switch name="alerts">Email alerts</naos-switch>
-```
-
-Current gaps, which keep these primitives experimental:
-
-- A `<label for>` outside the component, or an `aria-label` on the host
-  element, doesn't name the inner control. Use `label` or the slot instead.
-- `<naos-field>` adds its slotted hint (or, while `invalid`, its error) to
-  each slotted control's `aria-describedby`, sets `aria-invalid`, and
-  disables the controls while it is `disabled`. It doesn't link its own
-  `label` to the control; slot a `<label for>` next to a native control
-  instead. On a Naos form primitive, `disabled` reaches the inner control
-  through the element's `disabled` prop, but `aria-describedby` and
-  `aria-invalid` stay on the host element.
-- When you set no label, controls fall back to generic names such as
-  "Checkbox", "Switch" or "Slider". Always set one.
+Every overlay takes its trigger's text from its `label` prop. Without one it
+falls back to a generic name such as "Open dialog" or "Options". Always set it.
 
 ## Keyboard
 
-Each interactive primitive handles its own keyboard model. Tabs, radio group,
-segmented control and toggle group use roving focus with the arrow keys, Home
-and End. Radio group, segmented control and a single-select toggle group move
-on all four arrow keys; a multi-select toggle group stays on its own axis.
-Accordion keeps every header button in the Tab order and also moves
-focus between headers with the arrow keys, Home and End. Each accordion
-trigger sits in a heading whose level comes from `heading-level` (default 3).
-In right-to-left text, Left and Right follow the reading direction in radio
-group, segmented control, toggle group, accordion, rating group, pin input and
-tags input. Tabs built from `<naos-tab>` children don't swap them yet. Menu, context menu, select and listbox use arrow-key navigation and typeahead
-from `@ui-sdk/core`; combobox uses arrow keys and filters through its text
-input instead of typeahead. Slider, number
-input and date picker use the `@ui-sdk/web` elements' keyboard handling.
-Escape closes overlays. The browser tests in `examples/counter/tests/` check
-it for dialog, popover, menu and the hover overlays.
+Menu and context menu move between items with the arrow keys, Home and End, and
+jump to an item as you type, using `@ui-sdk/core`. Enter and Space activate the
+highlighted item. Shift+F10 opens a context menu from its trigger.
+
+Escape closes every overlay, one layer at a time when they are nested. The
+browser tests in `examples/counter/tests/` check the keyboard behavior of the
+dialog, popover, dropdown, menus, tooltip and hover card.
 
 ## Focus
 
@@ -84,33 +61,26 @@ it for dialog, popover, menu and the hover overlays.
 
 ## Active Descendants Across Shadow Roots
 
-Menu, select, combobox and listbox keep focus on one element and point
-`aria-activedescendant` at the active option. When options are authored in
-light DOM, an ID reference from inside the shadow root can't reach them, so
-the primitives set `ariaActiveDescendantElement` where the browser supports
-it. In browsers without that property they fall back to the ID, which
-assistive technology can't resolve across the shadow boundary. Data-backed
-and virtual items render in the same shadow root, so their ID references
-work.
+Menu and context menu keep focus on the menu itself and point
+`aria-activedescendant` at the highlighted item. Items are authored in light DOM,
+where an ID reference from inside the shadow root can't reach them, so the
+primitives set `ariaActiveDescendantElement` where the browser supports it. In
+browsers without that property they fall back to the ID, which assistive
+technology can't resolve across the shadow boundary.
 
 ## Motion
 
 `@naos-ui/motion` and the primitives' enter and exit animations follow
-`prefers-reduced-motion` by default. Dialog, popover, tooltip, hover card and
-switch also turn off their CSS transitions under reduced motion, the
-indeterminate progress animation stops, and the router skips view
-transitions.
+`prefers-reduced-motion` by default. Dialog, popover, tooltip and hover card
+also turn off their CSS transitions under reduced motion, and the router skips
+view transitions.
 
 ## Language and Built-In Text
 
-Accessible names and announcements the primitives write themselves are
-English by default: the date picker's "Choose date" and month buttons, the
-number input's "Increase …"/"Decrease …" buttons, the tags input's
-announcements, and others. Elements with such text take an `i18n` property
-with replacements; keys you leave out stay English. The date picker, progress
-and the file sizes in file upload format in the nearest `lang` around the
-element (looking out through shadow roots). Date picker and progress also
-take a `locale` that overrides it. The
+The only accessible text the primitives write themselves is in toasts: the close
+button's "Dismiss" and "Dismiss notification". `naos-toast` and
+`naos-toast-root` take an `i18n` property with replacements; keys you leave out
+stay English. The
 [API reference](../sites/docs/app/routes/reference/api.mdx#language-and-text)
 lists the keys.
 

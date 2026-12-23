@@ -208,7 +208,7 @@ const showcaseApps = [
     href: "showcase/?app=launchpad",
     kicker: "App 02 · Forms & Tokens",
     name: "Launchpad — Native Form Studio",
-    line: "12 Form-Associated Custom Elements inside one native <form> with live FormData inspection, <fieldset disabled>, native reset, and live --naos-* Shadow DOM themes.",
+    line: "Native controls and a formControl() star rating inside one <form> with live FormData inspection, <fieldset disabled>, native reset, and live --naos-* Shadow DOM themes.",
   },
   {
     href: "showcase/?app=pulse",
@@ -231,8 +231,8 @@ const showcaseApps = [
   {
     href: "reference/components/",
     kicker: "Design-System Primitives",
-    name: "44 Native Primitives",
-    line: "Accessible dialog, select, combobox, date picker, tabs, slider, tags input, and more — all authored in Naos TSX with ElementInternals form support.",
+    name: "Headless Overlay Primitives",
+    line: "Accessible dialogs, popovers, dropdowns, menus, tooltips, hover cards, and toasts — headless overlay infrastructure, authored in Naos TSX.",
   },
 ]
 

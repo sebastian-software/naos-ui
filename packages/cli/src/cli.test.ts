@@ -1049,7 +1049,7 @@ export function TextField({ disabled = false, value = "" }: TextFieldProps = {})
 }
 `,
       "city-search.wc.tsx": `import { effect, host, state } from "@naos-ui/core"
-import type { NaosComboboxElement } from "@naos-ui/primitives/combobox"
+import type { NaosPopoverElement } from "@naos-ui/primitives/popover"
 import { getSearchResource, type CityOption } from "./city-search.resource.ts"
 
 export function CitySearch() {
@@ -1057,15 +1057,16 @@ export function CitySearch() {
   const items = state<readonly CityOption[]>([])
 
   effect(() => {
-    const box = host().root.querySelector<NaosComboboxElement>("naos-combobox")!
-    box.items = items()
+    const box = host().root.querySelector<NaosPopoverElement>("naos-popover")!
+    box.open = items().length > 0
     void getSearchResource(query())
   })
 
   return (
-    <naos-combobox
-      onNaosInput={(e: Event) =>
-        query.set((e as CustomEvent<{ inputValue: string }>).detail.inputValue)
+    <naos-popover
+      label="Cities"
+      onNaosOpenChange={(e: Event) =>
+        query.set((e as CustomEvent<{ open: boolean }>).detail.open ? "all" : "")
       }
     />
   )
@@ -1083,7 +1084,7 @@ export function CitySearch() {
         await expect(runCli(["compile", input, "-o", output], io)).resolves.toBe(0)
         expect(io.stderrText()).toBe("")
         const code = await readFile(join(root, output), "utf8")
-        expect(code).not.toMatch(/ as (HTMLInputElement|CustomEvent)|<NaosComboboxElement>/)
+        expect(code).not.toMatch(/ as (HTMLInputElement|CustomEvent)|<NaosPopoverElement>/)
         expect(code).not.toContain("CityOption")
         await expect(
           promisify(execFile)(process.execPath, ["--check", join(root, output)]),

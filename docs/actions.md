@@ -157,9 +157,8 @@ again.
 ## Field state and validation
 
 The profile form example keeps presentation state in the application.
-`naos-field` supplies slots for a label, control, hint and error. The native
-input owns its value and constraint validation. The checkbox owns its live
-checkedness and contributes its value through the browser's form machinery.
+Its controls are native: the input owns its value and constraint validation, and
+the checkbox owns its checkedness.
 
 | Interaction                       | Field behavior in the profile form                                                                                                                                    |
 | --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -173,16 +172,13 @@ checkedness and contributes its value through the browser's form machinery.
 Use a real label with `for` pointing to the input in the same tree. Put
 `aria-invalid` and `aria-describedby` on the focusable input. When a message
 is visible, point the description to the error. Restore the hint when the
-message clears. The checkbox takes its accessible name from its own label or
-slotted content. A server field error is presentation state, so the user can
+message clears. A server field error is presentation state, so the user can
 retry the same value. Transport failures belong in the form's status output.
 
 The [profile form](../examples/counter/field-state.html) and its
 [event handlers](../examples/counter/src/profile-form.ts) show the complete
 wiring. The [browser tests](../examples/counter/tests/field-state.spec.ts)
 supply the profile endpoint and check the accessible name and description.
-The [checkbox contract](../packages/primitives/README.md#checkbox-value-ownership)
-covers reset, submission and reconnection.
 
 ## Out of Scope
 
