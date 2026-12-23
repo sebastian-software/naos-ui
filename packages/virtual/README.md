@@ -19,6 +19,8 @@ pnpm add @naos-ui/virtual
   lists taller than browser element-height limits)
 - Direction-aware overscan, `scrollToIndex`, `anchor: "end"` for chat and
   streaming feeds, and `AbortSignal` teardown
+- `data-naos-virtual="off"` on the list, its scroller, or an element between
+  them renders every row
 - Segmented spacer math that keeps persisted (focused or active) rows at their
   true scroll coordinates in normal flow
 - Zero runtime dependencies and `sideEffects: false`

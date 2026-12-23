@@ -11,10 +11,21 @@ function isContained(element: Element): boolean {
 
 function composedParent(node: Node): Node | null {
   const parent = node.parentNode
-  if (parent && parent.nodeType === 11 && "host" in parent) {
-    return (parent as ShadowRoot).host
-  }
-  return parent
+  return (parent?.nodeType === 11 && (parent as ShadowRoot).host) || parent
+}
+
+/**
+ * Whether `data-naos-virtual="off"` is set on the list, its scroller, or an
+ * element between them. An unsized `overflow: auto` wrapper the driver moved
+ * past still opts its list out (#521).
+ */
+export function isVirtualOff(container: Element, scroller: Element): boolean {
+  let node: Node | null = scroller
+  do {
+    if ((node as Element).getAttribute?.("data-naos-virtual") === "off") return true
+    node = node === scroller ? container : composedParent(node)
+  } while (node && node !== scroller)
+  return false
 }
 
 /**
@@ -50,10 +61,12 @@ export function resolveScroller(
       // Without a height, an `overflow: auto` box grows with its rows and never
       // scrolls, so every row would render. While it holds a list taller than
       // two viewports without overflowing, it doesn't count (#341). A hidden
-      // frame (no viewport height) keeps it.
+      // frame (no viewport height) keeps it. An inline list can report a tiny
+      // `offsetHeight`; its client rect covers the rows inside it (#521).
       !(
         (node as Element).clientHeight >= (node as Element).scrollHeight &&
-        container.offsetHeight > (2 * innerHeight || Infinity)
+        Math.max(container.offsetHeight, container.getBoundingClientRect().height || 0) >
+          2 * (doc?.defaultView?.innerHeight || Infinity)
       )
     ) {
       return node as HTMLElement
@@ -61,9 +74,9 @@ export function resolveScroller(
     node = composedParent(node)
   }
 
-  return root
-    ? ((doc.scrollingElement as HTMLElement | null) ?? root)
-    : (container.parentElement ?? container)
+  return (
+    (doc?.scrollingElement as HTMLElement | null) ?? root ?? container.parentElement ?? container
+  )
 }
 
 /**
@@ -99,12 +112,10 @@ export function resolveHorizontalScroller(
  */
 export function resolveFocusedChild(container: Element): Element | null {
   const root = container.getRootNode() as Document | ShadowRoot
-  let active = root.activeElement
-  if (!active || active === container || !container.contains(active)) return null
-  while (active.parentElement && active.parentElement !== container) {
-    active = active.parentElement
-  }
-  return active.parentElement === container ? active : null
+  let active = root.activeElement!
+  if (active === container || !container.contains(active)) return null
+  while (active.parentElement !== container) active = active.parentElement!
+  return active
 }
 
 /**
@@ -116,16 +127,13 @@ export function watchPinnedFocusOut(
   onLeave: () => void,
   signal?: AbortSignal,
 ): () => void {
-  let active = true
   const stop = (): void => {
-    if (!active) return
-    active = false
     row.removeEventListener("focusout", handleFocusOut)
     signal?.removeEventListener("abort", stop)
   }
   const handleFocusOut = (event: Event): void => {
     const related = (event as FocusEvent).relatedTarget as Node | null
-    if (related && row.contains(related)) return
+    if (row.contains(related)) return
     stop()
     onLeave()
   }

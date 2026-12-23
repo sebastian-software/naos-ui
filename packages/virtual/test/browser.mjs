@@ -1122,6 +1122,51 @@ try {
         footer.remove()
         window.scrollTo({ top: 0, behavior: "instant" })
       }
+
+      // #521: the list end and the footer are both on screen. Rows below the
+      // reader turn out smaller and scaling stops, or taller and it starts;
+      // the row below the viewport's top edge stays where it is.
+      for (const [kind, count, raw, index, height] of [
+        ["stop", 2789, 99_410, 2773, 1],
+        ["start", 2770, 99_600, 2767, 236],
+      ]) {
+        const header = document.createElement("div")
+        header.style.height = "1000px"
+        const list = document.createElement("div")
+        const footer = document.createElement("div")
+        footer.style.height = "5000px"
+        document.body.append(header, list, footer)
+        const layout = V.measuredLayout(36)
+        layout.setLength(count)
+        const heights = new Map()
+        const { driver } = mount({
+          create: V.scaledContainerDriver,
+          layout,
+          list,
+          rowSize: (i) => heights.get(i) ?? 36,
+          options: { scroller: document.scrollingElement, maxScrollSize: 100_000 },
+        })
+        await settle()
+        window.scrollTo({ top: 1000 + raw, behavior: "instant" })
+        await settle()
+        const before = rowEdge(list, index, "top")
+        const totalBefore = layout.total()
+        for (let i = index; i < count; i += 1) {
+          heights.set(i, height)
+          const row = list.querySelector(`[data-i="${i}"]`)
+          if (row) row.style.height = `${height}px`
+        }
+        await settle()
+        result[`scaledEnd_${kind}`] = {
+          crossed: totalBefore > 100_000 !== layout.total() > 100_000,
+          moved: Math.round(rowEdge(list, index, "top") - before),
+        }
+        driver.destroy()
+        header.remove()
+        list.remove()
+        footer.remove()
+        window.scrollTo({ top: 0, behavior: "instant" })
+      }
       return result
     })
     await page3.close()
@@ -1160,6 +1205,13 @@ try {
       1000 + 100_000 + 2000,
       "#341: measuring a scaled list's last rows leaves a reader in the footer",
     )
+    for (const kind of ["stop", "start"]) {
+      assert.deepEqual(
+        p2[`scaledEnd_${kind}`],
+        { crossed: true, moved: 0 },
+        `#521: rows keep their place at the list end when scaling ${kind}s`,
+      )
+    }
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
 
     // Browser gaps from #382 and the persisted-key rescan from #386, on a fresh page.
@@ -1269,6 +1321,63 @@ try {
               return rect.top <= top && rect.bottom > top
             })?.dataset.id ?? null
           panel.remove()
+        }
+
+        // #521: a `height: 100%` list in such a panel. Its rows spill out of it
+        // without resizing any element, and the panel starts to scroll.
+        {
+          const panel = document.createElement("div")
+          panel.style.cssText = "height:1500px;overflow-y:auto"
+          const feed = document.createElement(docTag)
+          feed.style.height = "100%"
+          panel.append(feed)
+          document.body.append(panel)
+          const list = feed.shadowRoot.querySelector("ul")
+          list.style.height = "100%"
+          await settle()
+          feed.items = Array.from({ length: 20_000 }, (_, i) => ({ id: i }))
+          await settle()
+          panel.scrollTop = 1000 * 36
+          await settle()
+          const top = panel.getBoundingClientRect().top
+          result.spillMounted = mountedRows(list).length
+          result.spillTopRow =
+            mountedRows(list).find((row) => {
+              const rect = row.getBoundingClientRect()
+              return rect.top <= top && rect.bottom > top
+            })?.dataset.id ?? null
+          panel.remove()
+        }
+
+        // #521: `data-naos-virtual="off"` on an unsized wrapper renders every
+        // row, also once the list follows the document.
+        {
+          const wrapper = document.createElement("div")
+          wrapper.style.overflowY = "auto"
+          wrapper.setAttribute("data-naos-virtual", "off")
+          const feed = document.createElement(docTag)
+          feed.items = Array.from({ length: 300 }, (_, i) => ({ id: i }))
+          wrapper.append(feed)
+          document.body.append(wrapper)
+          await settle()
+          result.wrapperOffMounted = mountedRows(feed.shadowRoot.querySelector("ul")).length
+          wrapper.remove()
+        }
+
+        // #521: an inline list element with block rows still counts as tall.
+        {
+          const wrapper = document.createElement("div")
+          wrapper.style.overflowY = "auto"
+          const list = document.createElement("x-inline-list")
+          const block = document.createElement("div")
+          block.style.height = "50000px"
+          list.append(block)
+          wrapper.append(list)
+          document.body.append(wrapper)
+          result.inlineDisplay = getComputedStyle(list).display
+          result.inlineFollowsDocument =
+            globalThis.__naosVirtual.resolveScroller(list) === document.scrollingElement
+          wrapper.remove()
         }
 
         // #382: `scroller: "parent"` in a document-scrolled page with content growing above.
@@ -1508,6 +1617,18 @@ try {
       `#341: a tall sized panel mounted ${gaps.tallPanelMounted} rows`,
     )
     assert.equal(gaps.tallPanelTopRow, "1000", "#341: a tall sized panel keeps its own scrolling")
+    assert.ok(
+      gaps.spillMounted > 0 && gaps.spillMounted < 80,
+      `#521: a list with rows spilling out of it mounted ${gaps.spillMounted} rows`,
+    )
+    assert.equal(
+      gaps.spillTopRow,
+      "1000",
+      "#521: the panel scrolls rows that spill out of the list",
+    )
+    assert.equal(gaps.wrapperOffMounted, 300, "#521: an unsized wrapper opts its list out")
+    assert.equal(gaps.inlineDisplay, "inline")
+    assert.ok(gaps.inlineFollowsDocument, "#521: an inline list in an unsized wrapper")
     assert.equal(gaps.docGrowRowTop, 0, "#382: document-scrolled list follows a grown header")
     assert.equal(gaps.docGrowFilled, true, "#382: document-scrolled list fills the viewport")
     assert.deepEqual(

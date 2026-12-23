@@ -1,4 +1,4 @@
-import { resolveHorizontalScroller, resolveScroller } from "./dom.js"
+import { isVirtualOff, resolveHorizontalScroller, resolveScroller } from "./dom.js"
 import { computeVirtualSegments } from "./segments.js"
 import type {
   NaosVirtualDriver,
@@ -94,6 +94,7 @@ export function scaledContainerDriver(
   let end = 0
   let lastDomTotal = Math.min(layout.total(), maxScrollSize)
   let lastLeading = 0
+  let checkedTotal = 0
   let viewportSize = 0
   let containerOffset = 0
   let lastScroll = getScroll()
@@ -115,19 +116,15 @@ export function scaledContainerDriver(
   // interpolate between the logical start and the exact target.
   let smoothTarget: { fromDom: number; fromLogical: number; dom: number; logical: number } | null =
     null
-  // Whether the last sync was scaled, and whether the reader was inside the
-  // list's DOM range then: when scaling ends without a length change (a
-  // measured batch shrank the list), the DOM still sits at the scaled spot.
+  // Whether the last sync was scaled: when scaling ends without a length change
+  // (a measured batch shrank the list), the DOM still sits at the scaled spot.
   let syncedScaled = false
-  let syncedInList = false
+  // The measurer's correction still waiting for a scroll to end, and how much
+  // of it the position already includes: snapping to a list edge meanwhile
+  // reads the edge of the new layout, so the flush must not count it again.
+  let deferredJump = 0
+  let includedJump = 0
   let destroyed = Boolean(signal?.aborted)
-
-  function isVirtualDisabled(): boolean {
-    return (
-      scroller.getAttribute?.("data-naos-virtual") === "off" ||
-      container.getAttribute?.("data-naos-virtual") === "off"
-    )
-  }
 
   function isScaled(): boolean {
     return layout.total() > maxScrollSize
@@ -191,19 +188,18 @@ export function scaledContainerDriver(
     if (!isScaled()) {
       if (syncedScaled) {
         syncedScaled = false
-        if (syncedInList && pendingScroll !== Infinity && layout.length() > 0) {
-          deferScroll(clampLogical(logicalPos) + containerOffset, true)
+        const raw = rawScroll()
+        // How far the reader was past the scaled list's last scroll position.
+        const past = raw - Math.max(0, maxScrollSize - viewportSize)
+        if (past > 0) {
+          // The list end is on screen, or above it: the DOM position stays, and
+          // the correction makes up for what it is off by. Without one,
+          // `keepRowsAtListEnd()` does.
+          includedJump += raw - (logicalPos + past)
+        } else if (raw >= 0 && pendingScroll !== Infinity && layout.length() > 0) {
+          deferScroll(logicalPos + containerOffset, true)
           anchorDom = currentDomContentScroll()
           // Unclamped: a measured batch corrects from where the reader was.
-          return logicalPos
-        }
-        // How far a footer reader was past the list's capped DOM end.
-        const past = rawScroll() - Math.max(0, maxScrollSize - viewportSize)
-        if (!syncedInList && past > 0) {
-          // From a footer: continue from there, so a measured batch corrects
-          // from there too.
-          logicalPos += past
-          anchorDom = currentDomContentScroll()
           return logicalPos
         }
       }
@@ -220,7 +216,6 @@ export function scaledContainerDriver(
       logicalPos = Math.max(0, logicalPos - Math.max(0, rawScroll() - maxDomScroll()))
     }
     syncedScaled = true
-    syncedInList = isInList(true)
     const dom = currentDomContentScroll()
     if (dom !== anchorDom) {
       const delta = dom - anchorDom
@@ -243,9 +238,17 @@ export function scaledContainerDriver(
             (target.logical - target.fromLogical)
       } else {
         smoothTarget = null
+        const end = maxDomScroll() - 1
         if (dom <= 0) {
           logicalPos = 0
-        } else if (dom >= maxDomScroll() - 1) {
+          includedJump = deferredJump
+        } else if (dom >= end) {
+          // A reader who was at the end already moves with it, by whatever the
+          // new layout moved it.
+          includedJump =
+            deferredJump !== 0 && anchorDom >= end
+              ? includedJump + maxLogicalScroll() - logicalPos
+              : deferredJump
           logicalPos = maxLogicalScroll()
         } else if (Math.abs(delta) <= viewportSize * SCALED_STEP_VIEWPORTS) {
           // Keyboard, wheel and touch steps (#377).
@@ -253,9 +256,12 @@ export function scaledContainerDriver(
         } else {
           // Scrollbar drags move by the mapped distance, so any drift from
           // earlier 1:1 steps doesn't turn into a jump.
-          logicalPos = Number.isNaN(delta)
-            ? domToLogical(dom)
-            : clampLogical(logicalPos + domToLogical(dom) - domToLogical(anchorDom))
+          if (Number.isNaN(delta)) {
+            logicalPos = domToLogical(dom)
+            includedJump = deferredJump
+          } else {
+            logicalPos = clampLogical(logicalPos + domToLogical(dom) - domToLogical(anchorDom))
+          }
         }
       }
       anchorDom = dom
@@ -289,6 +295,45 @@ export function scaledContainerDriver(
    */
   function overhang(pos: number, max: number): number {
     return isScaled() ? Math.min(0, pos) + Math.max(0, pos - max) : 0
+  }
+
+  /**
+   * Position of the viewport top in the list, for the measurer. Outside a
+   * scaled list, positions continue 1:1 past its edges, so a correction made
+   * while the reader is in a header or footer keeps them there instead of
+   * moving them to the list's edge (#341).
+   */
+  function readerPosition(): number {
+    return syncLogical() + overhang(rawScroll(), maxDomScroll())
+  }
+
+  /** Sets the position from `readerPosition()` and returns the matching scroller position. */
+  function anchorReader(px: number): number {
+    return anchorLogical(px) + overhang(px, maxLogicalScroll())
+  }
+
+  /**
+   * After rows below the viewport top changed size, keeps the rows in place for
+   * a reader who sees the list end with content after it. The measurer has
+   * nothing to correct there, but a scaled list pins its last rows to its
+   * capped DOM end, so they would move with it (#521).
+   */
+  function keepRowsAtListEnd(): void {
+    if (!isScaled() && !syncedScaled) return
+    // Before the change, which the next `syncRange()` picks up.
+    const domEnd = lastDomTotal
+    const position = readerPosition()
+    // Read after it: scaling that just ended leaves its offset here.
+    const px = position - includedJump
+    const raw = rawScroll()
+    if (
+      raw < domEnd &&
+      (raw > maxDomScroll() || px > maxLogicalScroll()) &&
+      pendingScroll === null &&
+      !smoothTarget
+    ) {
+      deferScroll(anchorReader(px), true)
+    }
   }
 
   /** Whether the viewport top is inside the list (with `bounded`, also not past its DOM range). */
@@ -344,10 +389,9 @@ export function scaledContainerDriver(
 
   /** Where the list starts in the scroller. Content before it can change without a resize. */
   function measureOffset(): void {
-    if (scroller === container || viewportSize === 0) {
-      containerOffset = 0
-      return
-    }
+    if (scroller === container) containerOffset = 0
+    // A collapsed scroller keeps its scroll position, so it keeps the offset too.
+    if (scroller === container || viewportSize === 0) return
     const containerRect = container.getBoundingClientRect()
     const rect = isRoot ? undefined : scroller.getBoundingClientRect()
     // From the scroller's padding edge (borders and a leading scrollbar aren't
@@ -397,7 +441,7 @@ export function scaledContainerDriver(
   function computeRange(): readonly [number, number] {
     const count = layout.length()
     if (count === 0) return [0, 0]
-    if (isVirtualDisabled()) return [0, count]
+    if (isVirtualOff(container, scroller)) return [0, count]
     if (viewportSize <= 0) {
       const limit = Math.min(count, Math.max(1, baseOverscan * 2))
       return anchor === "end" ? [count - limit, count] : [0, limit]
@@ -432,7 +476,7 @@ export function scaledContainerDriver(
     const prevLogicalPos = logicalPos
     const prevAnchorDom = anchorDom
     const prevSyncedScaled = syncedScaled
-    const prevSyncedInList = syncedInList
+    const prevIncludedJump = includedJump
     const prevSmoothTarget = smoothTarget
     let [nextStart, nextEnd] = computeRange()
     const nextDomTotal = domTotal()
@@ -450,7 +494,7 @@ export function scaledContainerDriver(
       logicalPos = prevLogicalPos
       anchorDom = prevAnchorDom
       syncedScaled = prevSyncedScaled
-      syncedInList = prevSyncedInList
+      includedJump = prevIncludedJump
       smoothTarget = prevSmoothTarget
       ;[nextStart, nextEnd] = computeRange()
       nextLeading = computeWindowLeading(nextStart, nextEnd)
@@ -567,19 +611,15 @@ export function scaledContainerDriver(
 
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     horizontal,
-    // Outside a scaled list, positions continue 1:1 past its edges, so a
-    // correction made while the reader is in a header or footer keeps them
-    // there instead of moving them to the list's edge (#341).
-    getScrollOffset: () => syncLogical() + overhang(rawScroll(), maxDomScroll()),
-    setScrollOffset(px) {
+    getScrollOffset: readerPosition,
+    setScrollOffset(px, correction) {
+      const position = correction ? px - includedJump : px
+      deferredJump = includedJump = 0
       if (anchor === "end" && pinnedToEnd) {
         scheduleEnd(true)
         return
       }
-      const next = Math.max(
-        0,
-        Math.min(maxScroll(isRoot), anchorLogical(px) + overhang(px, maxLogicalScroll())),
-      )
+      const next = Math.max(0, Math.min(maxScroll(isRoot), anchorReader(position)))
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next
@@ -602,7 +642,12 @@ export function scaledContainerDriver(
       return isScaled() ? target : targetScroll(target) - containerOffset
     },
     // Moves outside the window can change spacers without moving the window.
-    onLayoutChanged: () => {
+    onLayoutChanged(jump = 0) {
+      deferredJump = jump
+      if (jump === 0) {
+        keepRowsAtListEnd()
+        includedJump = 0
+      }
       lastLeading = NaN
       syncRange(true, true)
     },
@@ -679,25 +724,39 @@ export function scaledContainerDriver(
   }
 
   /**
-   * Re-resolves the scroller: an unsized `overflow: auto` ancestor stops
-   * counting once it grows with its rows (#341). Scrollers it leaves stay
-   * observed, so it comes back when one starts to overflow. A measurer keeps its
-   * `scrollend` listener on the first scroller; its fallback timer ends
-   * deferred corrections instead.
+   * Re-resolves the scroller and measures it: an unsized `overflow: auto`
+   * ancestor stops counting once it grows with its rows (#341). Scrollers it
+   * leaves stay observed, so it comes back when one starts to overflow. A
+   * measurer keeps its `scrollend` listener on the first scroller; its fallback
+   * timer ends deferred corrections instead.
    */
   function followScroller(): void {
-    if (target !== "parent") return
     const next = resolve()
-    if (next === scroller) return
+    if (next === scroller) {
+      measureGeometry()
+      return
+    }
     listen(false)
     bind(next)
     listen(true)
     resizeObserver?.observe(next)
-    // Scrolls queued for the old scroller don't apply here; re-read the
-    // scaled position from the new one.
+    // Scrolls queued for the old scroller don't apply here, except to the list
+    // end; re-read the scaled position from the new one.
+    const toEnd = pendingScroll === Infinity
     dropPendingScroll()
     smoothTarget = null
     anchorDom = Number.NaN
+    containerOffset = 0
+    measureGeometry()
+    if (toEnd) scheduleEnd()
+  }
+
+  /**
+   * Rows can spill out of a list with its own height and make an ancestor
+   * scroll without resizing any element, so no ResizeObserver fires (#521).
+   */
+  function followSpilledRows(): void {
+    if (container.scrollHeight > container.clientHeight) handleResize()
   }
 
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
@@ -715,7 +774,6 @@ export function scaledContainerDriver(
       return
     }
     followScroller()
-    measureGeometry()
     syncRange(true, Boolean(measurer))
   }
 
@@ -741,6 +799,10 @@ export function scaledContainerDriver(
     // Not in content after the list (a document footer).
     const inListRange = isInList(true)
     const shiftDelta = layout.setLength(count, shift)
+    if (!horizontal && target === "parent" && layout.total() !== checkedTotal) {
+      checkedTotal = layout.total()
+      queueMicrotask(followSpilledRows)
+    }
     if (layout.length() === 0) {
       // Corrections queued for the old rows would otherwise land on whatever
       // fills the list next. A shift below still applies to the removal.
@@ -751,7 +813,7 @@ export function scaledContainerDriver(
       // Past the list's end, positions continue 1:1, like a measured
       // correction's: a footer reader moves only with the list's DOM end.
       const px = Math.max(0, logical + past + shiftDelta)
-      const next = anchorLogical(px) + overhang(px, maxLogicalScroll())
+      const next = anchorReader(px)
       // The position is already in the new mode.
       syncedScaled = isScaled()
       scrollOverride = next
@@ -921,7 +983,6 @@ export function scaledContainerDriver(
     measure() {
       if (destroyed) return
       followScroller()
-      measureGeometry()
       syncRange(true, true)
     },
     destroy,

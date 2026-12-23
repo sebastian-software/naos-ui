@@ -34,8 +34,7 @@ export function computeVirtualSegments(
   const segments: NaosVirtualSegment[] = []
   let endPx = 0
   for (let i = 0; i < runs.length;) {
-    const runStart = runs[i]![0]
-    let runEnd = runs[i]![1]
+    let [runStart, runEnd] = runs[i]!
     while (++i < runs.length && runs[i]![0] <= runEnd) {
       if (runs[i]![1] > runEnd) runEnd = runs[i]![1]
     }
