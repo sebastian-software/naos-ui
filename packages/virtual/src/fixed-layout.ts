@@ -26,10 +26,9 @@ export function fixedLayout(
   let count = 0
 
   function setLength(nextCount: number, shift = false): number {
-    const prev = count
-    const prevTotal = shift ? total() : 0
+    const prevTotal = total()
     count = nextCount > 0 && nextCount < Infinity ? Math.floor(nextCount) : 0
-    return !shift || count === prev ? 0 : total() - prevTotal
+    return shift ? total() - prevTotal : 0
   }
 
   function size(index: number): number {

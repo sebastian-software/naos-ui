@@ -217,8 +217,7 @@ export function measuredLayout(
 
   function range(startPx: number, endPx: number): readonly [number, number] {
     if (count === 0 || endPx <= startPx) return [0, 0]
-    const rawStart = bitFindIndex(startPx - paddingStart + gap)
-    const start = rawStart >= count ? count : rawStart
+    const start = bitFindIndex(startPx - paddingStart + gap)
 
     let end: number
     if (endPx <= paddingStart) {
@@ -228,9 +227,7 @@ export function measuredLayout(
       const idx = bitFindIndex(target)
       end = idx < count && bitPrefixSum(idx) < target ? idx + 1 : idx
     }
-    if (end < start) end = start
-    if (end > count) end = count
-    return [start, end]
+    return [start, Math.max(start, end)]
   }
 
   function adoptMedian(viewportPx: number): boolean {
@@ -245,9 +242,8 @@ export function measuredLayout(
     if (samples.length < MIN_MEDIAN_SAMPLES) return false
 
     samples.sort((a, b) => a - b)
-    const mid = samples.length >> 1
-    const median =
-      samples.length % 2 === 1 ? samples[mid]! : (samples[mid - 1]! + samples[mid]!) / 2
+    // Both middle samples are the same one for an odd count.
+    const median = (samples[(samples.length - 1) >> 1]! + samples[samples.length >> 1]!) / 2
     medianAdopted = true
 
     if (median > 0 && Math.abs(median - estimate) >= 1) {
@@ -282,7 +278,7 @@ export function measuredLayout(
       if (destroyed || pendingJump === 0) return
       const delta = pendingJump
       pendingJump = 0
-      hooks.setScrollOffset(hooks.getScrollOffset() + delta)
+      hooks.setScrollOffset(hooks.getScrollOffset() + delta, delta)
       alignAt = hooks.getScrollOffset()
     }
 
@@ -394,9 +390,7 @@ export function measuredLayout(
         if (--pendingAlign.remaining <= 0) pendingAlign = null
       }
 
-      if (changed) {
-        hooks.onLayoutChanged()
-      }
+      if (changed) hooks.onLayoutChanged(pendingJump)
     }
 
     const ro = globalThis.ResizeObserver ? new ResizeObserver(applyMeasurements) : undefined
@@ -421,7 +415,7 @@ export function measuredLayout(
             layoutChangeQueued = true
             queueMicrotask(() => {
               layoutChangeQueued = false
-              if (!destroyed) hooks.onLayoutChanged()
+              if (!destroyed) hooks.onLayoutChanged(pendingJump)
             })
           }
         }

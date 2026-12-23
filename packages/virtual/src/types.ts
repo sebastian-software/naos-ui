@@ -17,12 +17,17 @@ export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
   horizontal?: boolean
   getScrollOffset(): number
-  setScrollOffset(px: number): void
+  /** Scrolls to `px`. `correction` is the jump that `px` adds to `getScrollOffset()`, if any. */
+  setScrollOffset(px: number, correction?: number): void
   getViewportSize(): number
   isAnchorEnd(): boolean
   isPinnedToEnd(): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
-  onLayoutChanged(): void
+  /**
+   * Row sizes changed. `deferredJump` is the part of the correction for rows
+   * above the viewport that still waits for a scroll to end.
+   */
+  onLayoutChanged(deferredJump?: number): void
 }
 
 /** Row measurement attached by a measured layout. Drivers call it; apps don't. */

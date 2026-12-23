@@ -1,4 +1,4 @@
-import { resolveScroller } from "./dom.js"
+import { isVirtualOff, resolveScroller } from "./dom.js"
 import { computeVirtualSegments } from "./segments.js"
 import type {
   NaosVirtualDriver,
@@ -58,6 +58,7 @@ export function containerDriver(
   let end = 0
   let lastTotal = layout.total()
   let lastLeading = 0
+  let checkedTotal = 0
   let viewportSize = 0
   let containerOffset = 0
   let lastScrollTop = getTop()
@@ -91,21 +92,16 @@ export function containerDriver(
   function computeRange(): readonly [number, number] {
     const count = layout.length()
     if (count === 0) return [0, 0]
-    if (
-      scroller.getAttribute("data-naos-virtual") === "off" ||
-      container.getAttribute("data-naos-virtual") === "off"
-    ) {
-      return [0, count]
-    }
-    if (viewportSize <= 0) {
-      const limit = Math.min(count, Math.max(1, baseOverscan * 2))
+    if (isVirtualOff(container, scroller)) return [0, count]
+    if (!viewportSize) {
+      const limit = Math.min(count, baseOverscan * 2 || 1)
       return isEnd ? [count - limit, count] : [0, limit]
     }
 
     const scrollTop = Math.max(0, (scrollOverride ?? getTop()) - containerOffset)
     const [visStart, visEnd] = layout.range(scrollTop, scrollTop + viewportSize)
 
-    const sampleSize = layout.size(visStart < count ? visStart : count - 1) || 1
+    const sampleSize = layout.size(Math.min(visStart, count - 1)) || 1
     const aheadCount = Math.max(baseOverscan, Math.ceil(viewportSize / 3 / sampleSize))
     const before = direction < 0 ? aheadCount : baseOverscan
     const after = direction < 0 ? baseOverscan : aheadCount
@@ -167,14 +163,13 @@ export function containerDriver(
     pendingScrollTop = null
     scrollOverride = null
     if (destroyed || target === null) return
-    const clamped =
-      target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
+    const clamped = Math.min(maxScroll(!isRoot || target < Infinity), target)
     scroller.scrollTop = clamped
-    lastScrollTop = getTop() || clamped
+    lastScrollTop = getTop()
   }
 
   function schedulePostRenderScroll(targetTop: number, afterFlush = false): void {
-    const next = targetTop === Infinity ? Infinity : Math.max(0, targetTop)
+    const next = Math.max(0, targetTop)
     scrollOverride = next === Infinity ? maxScroll() : next
     const hadPending = pendingScrollTop !== null
     pendingScrollTop = next
@@ -212,7 +207,7 @@ export function containerDriver(
       if (Math.abs(getTop() - nextTop) > 1) {
         schedulePostRenderScroll(nextTop, true)
       } else {
-        lastScrollTop = getTop() || nextTop
+        lastScrollTop = getTop()
       }
     },
     getViewportSize: () => viewportSize,
@@ -230,7 +225,6 @@ export function containerDriver(
   })
 
   function handleScroll(): void {
-    if (destroyed) return
     scrollOverride = null
     const currentTop = getTop()
     if (currentTop !== lastScrollTop) {
@@ -243,18 +237,15 @@ export function containerDriver(
   }
 
   function handleScrollEnd(): void {
-    if (!destroyed && refreshOffset()) syncRange(true)
+    if (refreshOffset()) syncRange(true)
   }
 
   let resizeObserver: ResizeObserver | undefined
 
   function destroy(): void {
-    if (destroyed) return
     destroyed = true
-    pendingScrollTop = scrollOverride = null
     listen(false)
     resizeObserver?.disconnect()
-    resizeObserver = undefined
     measurer?.destroy()
     signal?.removeEventListener("abort", destroy)
   }
@@ -275,9 +266,8 @@ export function containerDriver(
     if (
       !isRoot &&
       scroller !== container &&
-      Array.isArray(entries) &&
-      entries[0] &&
-      entries.every((e) => e.target === container) &&
+      // Only a ResizeObserver passes entries; a window `resize` passes its event.
+      (entries as ResizeObserverEntry[] | undefined)?.every?.((e) => e.target === container) &&
       scroller.scrollHeight > scroller.clientHeight
     ) {
       return
@@ -286,17 +276,15 @@ export function containerDriver(
     // once it grows with its rows (#341). A measurer keeps its `scrollend`
     // listener on the first scroller; its fallback timer ends deferred
     // corrections instead.
-    if (target === "parent") {
-      const next = resolveScroller(container)
-      if (next !== scroller) {
-        listen(false)
-        bind(next)
-        listen(true)
-        resizeObserver?.observe(next)
-      }
+    const next = resolveScroller(container, target)
+    if (next !== scroller) {
+      listen(false)
+      bind(next)
+      listen(true)
+      resizeObserver?.observe(next)
     }
     measureGeometry()
-    syncRange(true, Boolean(measurer))
+    syncRange(true, true)
   }
 
   if (!destroyed) {
@@ -312,6 +300,15 @@ export function containerDriver(
 
   function setLength(count: number, shift = false): void {
     const shiftDelta = layout.setLength(count, shift)
+    if (layout.total() !== checkedTotal) {
+      checkedTotal = layout.total()
+      // Rows can spill out of a list with its own height and make an ancestor
+      // scroll without resizing any element, so no ResizeObserver fires (#521).
+      // Runs once they rendered, before a scroll scheduled below.
+      queueMicrotask(() => {
+        if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
+      })
+    }
     // Prepends push the reader's content down only once the list starts at or
     // above the viewport top.
     if (shift && shiftDelta !== 0 && viewportSize > 0 && getTop() >= containerOffset) {
@@ -319,7 +316,7 @@ export function containerDriver(
     } else if (isEnd && pinnedToEnd && count > 0 && viewportSize > 0) {
       schedulePostRenderScroll(Infinity)
     }
-    syncRange(false, Boolean(measurer))
+    syncRange(false, true)
   }
 
   function scrollToIndex(index: number, scrollOptions?: NaosVirtualScrollToOptions): void {
@@ -333,7 +330,7 @@ export function containerDriver(
     if (nextTop !== null) {
       const requested = scrollOptions?.behavior ?? "auto"
       const behavior: ScrollBehavior =
-        requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY)?.matches
+        requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
           ? "auto"
           : requested
 
@@ -343,10 +340,8 @@ export function containerDriver(
       measurer?.onScrollTo(clamped, align, behavior === "smooth")
 
       if (behavior !== "smooth") {
-        lastScrollTop = getTop() || nextTop
-        if (isEnd && viewportSize > 0) {
-          pinnedToEnd = isAtEnd(lastScrollTop)
-        }
+        lastScrollTop = getTop()
+        updatePinEnd(lastScrollTop)
       }
     }
     syncRange(true)
