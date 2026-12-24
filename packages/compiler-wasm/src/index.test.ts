@@ -69,7 +69,7 @@ describe.skipIf(!wasmModuleAvailable)("@naos-ui/compiler-wasm", () => {
         }`,
     })
     expect(result.formAssociated).toBe(true)
-    expect(result.code).toContain("setCustomValidity(message)")
+    expect(result.code).toContain("__naosDefineForm(this, {")
   })
 
   it.skipIf(!nativeBindingAvailable)("matches the native binding output", () => {

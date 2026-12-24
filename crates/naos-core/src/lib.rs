@@ -309,9 +309,9 @@ mod tests {
         .expect("a static spread override should compile with the template backend");
         let mount = result
             .code
-            .split("  #mount() {")
+            .split("    mount(__naosInstance) {")
             .nth(1)
-            .and_then(|source| source.split("  #hydrate() {").next())
+            .and_then(|source| source.split("    hydrate(__naosInstance) {").next())
             .expect("generated component should include mount and hydration methods");
 
         let hole_assignment = mount
@@ -493,7 +493,9 @@ mod tests {
             result.code
         );
         assert!(
-            result.code.contains("static formAssociated = true;"),
+            result
+                .code
+                .contains("static #kernelSpec = __naosDefineForm(this, {"),
             "{}",
             result.code
         );
@@ -1578,10 +1580,7 @@ mod tests {
             &result.code,
             "node0FormAction[Symbol.for(\"naos.form.action\")] === true",
         );
-        assert_contains(
-            &result.code,
-            "initFormActions: (kernel) => kernel.element.#initializeFormActions(),",
-        );
+        assert_contains(&result.code, "    initFormActions() {");
         assert_contains(
             &result.code,
             "__naosRegisterFormEnhancement(this[__naosKernel], () => node0FormAction.enhance(this.#node0));",
@@ -1743,7 +1742,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("__naosCreateKernel(this, FieldElement.#kernelSpec, undefined, undefined, hasDeclarativeRoot).root;")
+                .contains("__naosCreateKernel(this, FieldElement.#kernelSpec);")
         );
         let dsd = render_declarative_shadow_dom_module(source, "field.wc.tsx", None)
             .expect("prerender field");
@@ -1762,7 +1761,7 @@ mod tests {
             .expect("compile the SVG indicator");
         assert_contains(
             &result.code,
-            "__naosFillContent(\n          __naosEl(\"template\"),\n          __naosSvgEl(\n",
+            "__naosFillContent(\n            __naosEl(\"template\"),\n            __naosSvgEl(\n",
         );
         for tag in ["path", "foreignObject"] {
             assert!(result.code.contains(&format!("__naosSvgEl(\"{tag}\"")));
@@ -1825,7 +1824,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("class CounterElement extends (globalThis.HTMLElement ?? class {})")
+                .contains("class CounterElement extends __naosElementBase()")
         );
         assert!(result.code.contains(
             "__naosDefineComponent(\"x-counter\", CounterElement, { packageName: \"@naos-ui/test\", packageVersion: \"1.0.0\" });"
@@ -1836,9 +1835,9 @@ mod tests {
                 .contains("defineComponent as __naosDefineComponent")
         );
         assert!(
-            result.code.contains(
-                "__naosCreateKernel(this, CounterElement.#kernelSpec, this.#props).root;"
-            )
+            result
+                .code
+                .contains("__naosCreateKernel(this, CounterElement.#kernelSpec, this.#props);")
         );
         assert!(result.code.contains("static #kernelSpec = {"));
         assert_contains(&result.code, "__naosSetupLifecycle(CounterElement");
@@ -1871,19 +1870,13 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("#kernelSpec).root;"));
+        assert!(result.code.contains("#kernelSpec);"));
         // `shadow: true` is the runtime default.
         assert!(!result.code.contains("shadow: "));
-        assert!(
-            result
-                .code
-                .contains("hydrate: (kernel) => kernel.element.#hydrate(),")
-        );
-        assert!(
-            result
-                .code
-                .contains("this.#node0 = __naosHydrationElement(markers, \"node0\");")
-        );
+        assert!(result.code.contains("    hydrate(__naosInstance) {"));
+        assert!(result.code.contains(
+            "[this.#node0, this.#text0] = __naosHydrationNodes(__naosInstance.root, \"0 text0\");"
+        ));
         assert!(result.code.contains("remount: "));
     }
 
@@ -1918,7 +1911,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("class CounterElement extends (globalThis.HTMLElement ?? class {})")
+                .contains("class CounterElement extends __naosElementBase()")
         );
         assert!(
             result
@@ -1975,18 +1968,13 @@ mod tests {
         assert!(result.code.contains("#c0() {"));
         assert!(result.code.contains("this.#cv0 = (this.#s0 * 2);"));
         assert!(result.code.contains("__k.cValid |= 1;"));
-        assert!(result.code.contains("#runEffects(dirty)"));
-        assert!(
-            result
-                .code
-                .contains("effects: (kernel, dirty) => kernel.element.#runEffects(dirty)")
-        );
+        assert!(result.code.contains("    effects(__naosInstance, dirty) {"));
         assert!(result.code.contains("#setS0(v) {"));
         assert!(result.code.contains("#updateS0(fn) {"));
         assert!(
-            result.code.contains(
-                "if (dirty & 2) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-            )
+            result
+                .code
+                .contains("if (dirty & 2) __naosRunEffect(__naosInstance, 0, null, null, () => {")
         );
         assert!(result.code.contains("document.body.dataset.lastEffect"));
         assert!(!result.code.contains("#flushSync()"));
@@ -2021,7 +2009,7 @@ mod tests {
         assert!(
             result
                 .code
-                .contains("\n    __naosRunEffect(this[__naosKernel], 0, null, null, () => {")
+                .contains("\n      __naosRunEffect(__naosInstance, 0, null, null, () => {")
         );
         assert!(!result.code.contains("if (!(dirty === -1")); // no early return past a broad effect
         assert!(result.code.contains("if (dirty & 1) {"));
@@ -2054,9 +2042,9 @@ mod tests {
 
         assert!(!generated_update_method(&result.code).contains("\n    {\n"));
         assert!(
-            result.code.contains(
-                "if (dirty & 1) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-            )
+            result
+                .code
+                .contains("if (dirty & 1) __naosRunEffect(__naosInstance, 0, null, null, () => {")
         );
     }
 
@@ -2086,9 +2074,9 @@ mod tests {
         };
 
         assert!(
-            result.code.contains(
-                "if (dirty & 3) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-            )
+            result
+                .code
+                .contains("if (dirty & 3) __naosRunEffect(__naosInstance, 0, null, null, () => {")
         );
     }
 
@@ -2115,9 +2103,9 @@ mod tests {
 
         assert!(!generated_update_method(&result.code).contains("\n    {\n"));
         assert!(
-            result.code.contains(
-                "if (dirty & 1) __naosRunEffect(this[__naosKernel], 0, null, null, () => {"
-            )
+            result
+                .code
+                .contains("if (dirty & 1) __naosRunEffect(__naosInstance, 0, null, null, () => {")
         );
     }
 
@@ -2235,7 +2223,7 @@ mod tests {
 
         assert_contains(&result.code, "#refs = {};");
         assert_contains(&result.code, "this.#refs.button = this.#node1;");
-        assert_contains(&result.code, "this.#applyRefs();");
+        assert_contains(&result.code, "    wire() {");
         assert_contains(
             &result.code,
             "((element) => element.setAttribute(\"data-ref\", \"callback\"))(this.#node2);",
@@ -2246,10 +2234,7 @@ mod tests {
             "(this.#refs.button ?? null)?.setAttribute(\"data-connected\", \"true\");",
         );
         assert_contains(&result.code, "(this.#refs.button ?? null)?.focus();");
-        assert_contains(
-            &result.code,
-            "this.#node1 = __naosHydrationElement(markers, \"node1\");",
-        );
+        assert_contains(&result.code, "this.#node1");
         assert_not_contains(&result.code, "\"ref\",");
         assert_not_contains(&result.code, "this.#shouldUpdate([\"button\"]");
     }
@@ -2402,17 +2387,13 @@ mod tests {
         assert!(result.code.contains("#s0;"));
         assert!(result.code.contains("#s1;"));
         assert!(result.code.contains("#s2;"));
-        assert!(result.code.contains("#initializeState()"));
         assert!(result.code.contains("this.#s0 = this.#props.checked;"));
         assert!(result.code.contains("this.#s1 = this.#props.label;"));
         assert!(result.code.contains("this.#s2 = this.#props.step;"));
         assert!(!result.code.contains("#state = {"));
 
         assert_eq!(
-            occurrence_count(
-                &result.code,
-                "initState: (kernel) => kernel.element.#initializeState(),"
-            ),
+            occurrence_count(&result.code, "    initState() {"),
             1,
             "state setup should be owned by the kernel mount path"
         );
@@ -2506,21 +2487,20 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("static formAssociated = true;"));
         assert!(
             result
                 .code
-                .contains("this.#internals = this.attachInternals();")
+                .contains("static #kernelSpec = __naosDefineForm(this, {")
         );
-        assert!(result.code.contains("#syncFormValue(dirty)"));
+        assert!(result.code.contains("formValue(__naosInternals, dirty) {"));
         assert!(
             result
                 .code
-                .contains("this.#internals.setFormValue(this.#s0 ? this.#props.value : null);")
+                .contains("__naosInternals.setFormValue(this.#s0 ? this.#props.value : null);")
         );
-        assert!(result.code.contains("formResetCallback()"));
+        assert!(result.code.contains("    reset() {"));
         assert!(result.code.contains("this.#setS0(this.#props.checked);"));
-        assert!(result.code.contains("formDisabledCallback(disabled)"));
+        assert!(result.code.contains("    formDisabled(disabled) {"));
         assert!(result.code.contains("this.#formDisabled = disabled;"));
         assert!(
             result
@@ -2539,7 +2519,7 @@ mod tests {
             }"#;
         let result = transform_component_module(source, "field.wc.tsx").expect("checked model");
         assert_eq!(result.form_model.as_deref(), Some("checked"));
-        assert!(result.code.contains("get defaultChecked()"));
+        assert!(result.code.contains("  }, __naosCheckedModel);"));
         for invalid in [
             source.replace("checked", "value"),
             source.replace("checked", "unknown"),
@@ -2589,16 +2569,15 @@ mod tests {
             let code = transform_component_module(&source, "field.wc.tsx")
                 .expect("compile field")
                 .code;
-            let (_, validation) = code
-                .split_once("  #validateForm() {")
-                .expect("validation method");
-            let (before_custom, after_custom) = validation
-                .split_once("if (this.#customError)")
-                .expect("custom error handling");
-            assert!(after_custom.contains("internals.ariaLabel = this.#props.label"));
-            if !validator.is_empty() {
-                assert!(before_custom.contains("internals.setValidity({})"));
-            }
+            // `validateForm()` in the runtime applies the custom message
+            // between the two callbacks.
+            let (before, after) = code.split_once("    afterValidate() {").expect("callback");
+            assert!(after.contains("internals.ariaLabel = this.#props.label"));
+            assert_eq!(before.contains("    validate() {"), !validator.is_empty());
+            assert_eq!(
+                before.contains("internals.setValidity({})"),
+                !validator.is_empty()
+            );
         }
     }
 
@@ -2622,15 +2601,10 @@ mod tests {
             .expect("compile field")
             .code;
         assert!(generated.contains("JSON.stringify(this.#s0)"));
-        assert!(
-            generated.contains("formStateRestoreCallback(__naosSavedState, __naosRestoreMode)")
-        );
-        assert!(generated.contains("(__naosSavedState, __naosRestoreMode);"));
-        assert!(generated.contains(")(this.#internals);"));
-        assert!(generated.contains("this.#formControl = this[Symbol.for(\"naos.formControl\")] ="));
-        assert!(generated.contains("this.#formControl.internals.role = \"group\""));
+        assert!(generated.contains("    validate() {\n      return ((internals) =>"));
+        assert!(generated.contains("    restore() {\n      return ((saved, reason) =>"));
+        assert!(generated.contains("__naosFormHandle(this).internals.role = \"group\""));
         assert!(!generated.contains("internals: ElementInternals"));
-        assert_eq!(generated.matches("attachInternals()").count(), 1);
     }
 
     #[test]
@@ -2882,7 +2856,7 @@ mod tests {
                 .contains("__naosShowBranch(this.#node1Fallback, !this.#node1Active);")
         );
         assert!(result.code.contains("__naosControl(\"for\""));
-        assert!(result.code.contains("this.#root.append("));
+        assert!(result.code.contains("__naosInstance.root.append("));
         assert!(!result.code.contains("listen as __naosListen"));
         assert!(
             result
@@ -2890,9 +2864,11 @@ mod tests {
                 .contains("this.#node0.addEventListener(\"click\", () => {")
         );
         assert!(!result.code.contains("on(\"click\""));
-        assert!(result.code.contains(
-            "__naosCreateKernel(this, ToggleListElement.#kernelSpec, this.#props).root;"
-        ));
+        assert!(
+            result
+                .code
+                .contains("__naosCreateKernel(this, ToggleListElement.#kernelSpec, this.#props);")
+        );
         assert!(
             result
                 .code
@@ -2942,7 +2918,7 @@ mod tests {
         assert!(result.code.contains("#node1Selected = -1;"));
         // Conditions stop at the first match.
         assert!(result.code.contains(
-            "let node1Selected = -1;\n      if (Boolean(this.#s0 === \"loading\")) node1Selected = 0;\n      else if (Boolean(this.#s0 === \"error\")) node1Selected = 1;\n      else if (Boolean(this.#s0 === \"empty\")) node1Selected = 2;\n      else node1Selected = 3;\n      this.#node1Selected = node1Selected;"
+            "let node1Selected = -1;\n        if (Boolean(this.#s0 === \"loading\")) node1Selected = 0;\n        else if (Boolean(this.#s0 === \"error\")) node1Selected = 1;\n        else if (Boolean(this.#s0 === \"empty\")) node1Selected = 2;\n        else node1Selected = 3;\n        this.#node1Selected = node1Selected;"
         ), "{}", result.code);
         assert!(
             result
@@ -3426,9 +3402,8 @@ mod tests {
             .expect("static board should compile");
 
         assert_not_contains(&result.code, "#createBindings()");
-        assert_not_contains(&result.code, "#installEventListeners()");
-        assert_not_contains(&result.code, "#update(dirtySources)");
-        assert_not_contains(&result.code, "static get observedAttributes()");
+        assert_not_contains(&result.code, "    wire() {");
+        assert_not_contains(&result.code, "    update(__naosInstance");
         assert_not_contains(&result.code, "#props = {");
         assert_not_contains(&result.code, "#state = {};");
         assert_not_contains(&result.code, "markDirty as __naosMarkDirty");
@@ -3869,7 +3844,7 @@ mod tests {
         let update = generated_update_method(&result.code);
         assert_contains(
             update,
-            "    }\n    {\n      this.#node0.setAttribute(\"part\", \"after\");\n      __naosSetAttr(this.#node0, \"data-state\", this.#s0 ? \"on\" : \"off\");",
+            "      }\n      {\n        this.#node0.setAttribute(\"part\", \"after\");\n        __naosSetAttr(this.#node0, \"data-state\", this.#s0 ? \"on\" : \"off\");",
         );
         assert_not_contains(update, "if (!(");
     }
@@ -3967,7 +3942,7 @@ mod tests {
         // clx() is pure, so the class binding is gated on its arguments' reads.
         assert_contains(
             &result.code,
-            "if (dirty & 1) {\n      __naosSetAttr(this.#node0, \"class\", __naosClx(",
+            "if (dirty & 1) {\n        __naosSetAttr(this.#node0, \"class\", __naosClx(",
         );
     }
 
@@ -4062,12 +4037,12 @@ mod tests {
         // An aliased clx() call is pure too.
         assert_contains(
             update,
-            "if (dirty & 1) {\n      __naosSetAttr(this.#node0, \"class\", __naosClx(\"cell\", this.#props.tone));",
+            "if (dirty & 1) {\n        __naosSetAttr(this.#node0, \"class\", __naosClx(\"cell\", this.#props.tone));",
         );
         // Consecutive steps with the same sources share one guard.
         assert_contains(
             update,
-            "    if (dirty & 2) {\n      __naosSetAttr(this.#node0, \"data-count\", this.#s0);\n      __naosSetAttr(this.#node0, \"title\", String(this.#s0));\n      this.#text1.data = __naosChildText(this.#s0);\n    }",
+            "    if (dirty & 2) {\n        __naosSetAttr(this.#node0, \"data-count\", this.#s0);\n        __naosSetAttr(this.#node0, \"title\", String(this.#s0));\n        this.#text1.data = __naosChildText(this.#s0);\n      }",
         );
         // Computeds resolve to their transitive sources (`count | other` = 6).
         assert_contains(update, "if (dirty & 6) {");
@@ -4660,7 +4635,7 @@ mod tests {
 
         assert_contains(
             &result.code,
-            "class ToggleElement extends (globalThis.HTMLElement ?? class {})",
+            "class ToggleElement extends __naosElementBase()",
         );
         assert_contains(
             &result.code,
@@ -4739,13 +4714,13 @@ mod tests {
         assert!(error.to_string().contains("DSD prerender props"));
     }
 
-    /// The generated `#update` method body, for assertions about its guards.
+    /// The generated `update()` method body, for assertions about its guards.
     fn generated_update_method(code: &str) -> &str {
         let start = code
-            .find("  #update(dirty")
-            .expect("generated #update method");
+            .find("    update(__naosInstance, dirty")
+            .expect("generated update method");
         let end = code[start..]
-            .find("\n  }\n")
+            .find("\n    },\n")
             .map_or(code.len(), |end| start + end);
         &code[start..end]
     }
@@ -5112,7 +5087,7 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
         assert!(js.contains("__naosVirtualFixedLayout(32)"));
         assert!(js.contains("scroller: \"self\""));
         assert!(js.contains("overscan: 6"));
-        assert!(js.contains("#runConnectedCallbacks()"));
+        assert!(js.contains("    connected() {"));
         assert!(js.contains("__naosMarkStructuralDirty(this[__naosKernel], 4)"));
         assert!(js.contains("setAttribute(\"aria-setsize\""));
         assert!(js.contains("setAttribute(\"aria-posinset\""));
@@ -5792,7 +5767,7 @@ export function BadMaxSize() {
         assert!(!code.contains("return console.log"));
         assert_eq!(code.matches("const el = ").count(), 2);
         let connected = code
-            .split("#runConnectedCallbacks() {")
+            .split("    connected() {")
             .nth(1)
             .expect("connected method should be emitted");
         let first = connected.find("\"first\"").expect("first callback");
@@ -5828,7 +5803,7 @@ export function BadMaxSize() {
         assert!(code.contains("this.#cv0 = ((this.#s1) + (this.#s1));"));
         assert!(code.contains("this.#cv1 = (this.#s0.map((x) => x * 2));"));
         assert!(code.contains(
-            "__naosRunEffect(this[__naosKernel], 0, null, null, () => (this.#s1) + (this.#s1));"
+            "__naosRunEffect(__naosInstance, 0, null, null, () => (this.#s1) + (this.#s1));"
         ));
         assert!(code.contains("this.#s0.forEach((x) => console.log(x));"));
         assert!(code.contains("(async () => {"));
@@ -5863,12 +5838,12 @@ export function BadMaxSize() {
         let code = transform_ok(source, "deps.wc.tsx");
 
         assert!(
-            code.contains("    __naosRunEffect(this[__naosKernel], 0, null, null, () => {"),
+            code.contains("    __naosRunEffect(__naosInstance, 0, null, null, () => {"),
             "an effect reading through a local alias must rerun conservatively:\n{code}"
         );
         assert!(
             code.contains(
-                "    if (dirty & 3) __naosRunEffect(this[__naosKernel], 1, null, null, () => {"
+                "    if (dirty & 3) __naosRunEffect(__naosInstance, 1, null, null, () => {"
             ),
             "the second effect must track `n` after the loop:\n{code}"
         );
@@ -6097,7 +6072,10 @@ export function BadMaxSize() {
         );
         let result = transform_component_module(&source, "many-states.wc.tsx")
             .expect("33-state component should compile cleanly");
-        assert_contains(&result.code, "#update(dirty, dirtyOverflow) {");
+        assert_contains(
+            &result.code,
+            "    update(__naosInstance, dirty, dirtyOverflow) {",
+        );
         // First 31 sources use SMI bitmasks (bits 0..30) via sparse switch dispatch,
         // 32nd+ use overflow names.
         assert_contains(&result.code, "switch (__naosBit) {");

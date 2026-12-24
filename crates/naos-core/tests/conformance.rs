@@ -46,7 +46,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "reactive-counter.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/reactive-counter.wc.tsx"),
         snippets: &[
-            "class ReactiveCounterElement extends (globalThis.HTMLElement ?? class {})",
+            "class ReactiveCounterElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-reactive-counter\", ReactiveCounterElement, { packageName: ",
             "__naosPropsSpec({",
             "this.#cv0 = (this.#s0 * 2);",
@@ -62,13 +62,13 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "composition-toggle-list.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/composition-toggle-list.wc.tsx"),
         snippets: &[
-            "class CompositionToggleListElement extends (globalThis.HTMLElement ?? class {})",
+            "class CompositionToggleListElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-composition-toggle-list\", CompositionToggleListElement, { packageName: ",
             "__naosHostApi(this[__naosKernel])",
             "this.#node0.addEventListener(\"click\", () => {",
             "__naosControl(\n",
             "__naosControl(\"for\"",
-            "this.#root.append(",
+            "__naosInstance.root.append(",
             "__naosSetAttr(this.#node0, \"aria-pressed\"",
         ],
         expected_dependency_guards: "",
@@ -78,7 +78,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         source: include_str!("fixtures/conformance/accepted/styled-slots.wc.tsx"),
         snippets: &[
             "import css from \"./styled-slots.css?inline\";",
-            "class StyledSlotsElement extends (globalThis.HTMLElement ?? class {})",
+            "class StyledSlotsElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-styled-slots\", StyledSlotsElement, { packageName: ",
             "const __naosComponentStyles = __naosLazySheet([css]);",
             "styles: __naosComponentStyles,",
@@ -92,7 +92,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "typed-props.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/typed-props.wc.tsx"),
         snippets: &[
-            "class TypedPropsElement extends (globalThis.HTMLElement ?? class {})",
+            "class TypedPropsElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-typed-props\", TypedPropsElement, { packageName: ",
             // Annotation-derived kinds: boolean without a default is
             // presence-based; rich props never observe or reflect attributes.
@@ -105,7 +105,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "dependency-ast-edge-cases.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/dependency-ast-edge-cases.wc.tsx"),
         snippets: &[
-            "class DependencyAstEdgeCasesElement extends (globalThis.HTMLElement ?? class {})",
+            "class DependencyAstEdgeCasesElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-dependency-ast-edge-cases\", DependencyAstEdgeCasesElement, { packageName: ",
             // The list is the section's only child, so its rows render into it.
             "this.#node0 = this.#node1 = __naosEl(",
@@ -146,7 +146,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "switch-match.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/switch-match.wc.tsx"),
         snippets: &[
-            "class SwitchMatchStatusElement extends (globalThis.HTMLElement ?? class {})",
+            "class SwitchMatchStatusElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-switch-match-status\", SwitchMatchStatusElement, { packageName: ",
             "\"switch\",",
             "Selected",
@@ -157,7 +157,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "index-list.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/index-list.wc.tsx"),
         snippets: &[
-            "class IndexListElement extends (globalThis.HTMLElement ?? class {})",
+            "class IndexListElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-index-list\", IndexListElement, { packageName: ",
             "\"data-index\", node1Record.v0 = __naos_v0",
         ],
@@ -167,7 +167,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "event-options-ref.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/event-options-ref.wc.tsx"),
         snippets: &[
-            "class EventOptionsRefElement extends (globalThis.HTMLElement ?? class {})",
+            "class EventOptionsRefElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-event-options-ref\", EventOptionsRefElement, { packageName: ",
             "passive: true",
             "once: true",
@@ -179,10 +179,9 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         filename: "form-control.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/form-control.wc.tsx"),
         snippets: &[
-            "class FormControlFieldElement extends (globalThis.HTMLElement ?? class {})",
+            "class FormControlFieldElement extends __naosElementBase()",
             "__naosDefineComponent(\"x-form-control-field\", FormControlFieldElement, { packageName: ",
-            "static formAssociated = true;",
-            "formResetCallback()",
+            "    reset() {",
         ],
         expected_dependency_guards: "",
     },

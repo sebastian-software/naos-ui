@@ -36,11 +36,47 @@ struct Lookups {
     texts: BTreeSet<String>,
 }
 
+/// The markers `hydrate()` looks up, each paired with the field it fills.
+pub(super) fn hydrated_fields(code: &str) -> Vec<(String, String)> {
+    let Some((before, after)) = code.split_once("] = __naosHydrationNodes(__naosInstance.root, \"")
+    else {
+        return Vec::new();
+    };
+    let fields = before.rsplit('[').next().unwrap_or_default();
+    let names = after.split('"').next().unwrap_or_default();
+    let fields: Vec<&str> = fields.split(", ").collect();
+    let names: Vec<&str> = names.split(' ').collect();
+    assert_eq!(fields.len(), names.len(), "{code}");
+    fields
+        .iter()
+        .zip(names)
+        .map(|(field, name)| {
+            let marker = if name.starts_with("text") {
+                name.to_owned()
+            } else {
+                format!("node{name}")
+            };
+            (field.trim_start_matches("this.#").to_owned(), marker)
+        })
+        .collect()
+}
+
+/// Whether `hydrate()` fills `field` from the marker of the same name.
+pub(super) fn hydrates(code: &str, field: &str) -> bool {
+    hydrated_fields(code)
+        .iter()
+        .any(|(name, marker)| name == field && marker == field)
+}
+
 fn lookups(code: &str) -> Lookups {
-    Lookups {
-        nodes: delimited(code, "__naosHydrationElement(markers, \"", "\""),
-        texts: delimited(code, "__naosHydrationText(markers, \"", "\""),
-    }
+    let (texts, nodes) = hydrated_fields(code)
+        .into_iter()
+        .map(|(field, marker)| {
+            assert_eq!(field, marker, "{code}");
+            marker
+        })
+        .partition(|marker| marker.starts_with("text"));
+    Lookups { nodes, texts }
 }
 
 /// Checks one component and returns whether it could be prerendered.

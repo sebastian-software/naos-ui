@@ -199,19 +199,26 @@ afterAll(() => {
   if (directory) rmSync(directory, { force: true, recursive: true })
 })
 
+/** The names a component hydrates: `3` for the element `node3`, `text2` for a text. */
+function hydrationLookups(code: string): string[] {
+  const names = code.match(/__naosHydrationNodes\(__naosInstance\.root, "([^"]*)"\)/)?.[1]
+  expect(names).toBeDefined()
+  return names!.split(" ")
+}
+
 describe("hydration markers for components with static rows (#452)", () => {
   it("marks and looks up only the nodes read after mount", () => {
     const { code, html } = compile(boardSource, "board")
 
+    const lookups = hydrationLookups(code)
     // p (title), button (listener), input (ref), the two Show branches, the
     // list container and the bound textarea. The list field reuses its
     // container's.
-    expect(count(code, "__naosHydrationElement(markers,")).toBe(7)
+    expect(lookups.filter((name) => !name.startsWith("text"))).toHaveLength(7)
     // {label} in the paragraph, {count()} in the button and in <strong>.
-    expect(count(code, '__naosHydrationText(markers, "')).toBe(3)
+    expect(lookups.filter((name) => name.startsWith("text"))).toHaveLength(3)
     // The bound textarea's text, through its parent element.
-    expect(count(code, "__naosHydrationChildText(markers, this.#")).toBe(1)
-    expect(count(code, "__naosHydrationMarkers(this.#root")).toBe(1)
+    expect(count(code, "__naosHydrationChildText(__naosInstance, this.#")).toBe(1)
     // One private field per looked-up node or text, none for the static rows.
     expect(code.match(/^ {2}#(?:node|text)\d+\w*;$/gm)).toHaveLength(12)
     // The static heading text (text0) is never stored as a private field, and
@@ -219,7 +226,8 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(code).not.toContain("#text0")
     expect(code).not.toContain("data !== ")
     expect(code).toContain("__naosCreateTemplate`<h2>Static heading</h2>")
-    const mountBody = code.split("  #mount() {")[1]?.split("  #hydrate() {")[0] ?? ""
+    const mountBody = code.split("    mount(__naosInstance) {")[1]?.split("    hydrate(")[0]
+    expect(mountBody).toBeDefined()
     expect(mountBody).not.toContain('__naosEl("li"')
     expect(mountBody).not.toContain('__naosEl("ul"')
 
@@ -239,7 +247,7 @@ describe("hydration markers for components with static rows (#452)", () => {
     const long = compile(boardSource, "board")
     expect(count(long.html, "data-naos-")).toBe(count(short.html, "data-naos-"))
     expect(count(long.html, "<!--naos:")).toBe(count(short.html, "<!--naos:"))
-    expect(count(long.code, "__naosHydration")).toBe(count(short.code, "__naosHydration"))
+    expect(hydrationLookups(long.code)).toHaveLength(hydrationLookups(short.code).length)
   })
 
   it("hydrates the dynamic parts on the server nodes in one tree walk with exact structural equivalence", async () => {
@@ -398,8 +406,7 @@ describe("hydration markers for components with static rows (#452)", () => {
   it("hydrates prerendered markup with the template backend", async () => {
     const { code, html, tagName } = compile(panelSource, "panel", "template")
     expect(code).toContain("__naosCreateTemplate`")
-    expect(count(code, "__naosHydrationElement(markers,")).toBe(1)
-    expect(count(code, "__naosHydrationText(markers,")).toBe(1)
+    expect(hydrationLookups(code)).toHaveLength(2)
     expect(count(html, "data-naos-node=")).toBe(1)
     expect(count(html, "data-naos-text=")).toBe(0)
     expect(count(html, "<!--naos:text")).toBe(1)
@@ -467,7 +474,7 @@ describe("hydration markers for components with static rows (#452)", () => {
     `
     const { code, html, tagName } = compile(richSource, "rich-template", "template")
     expect(code).toContain("__naosCreateTemplate`")
-    expect(code).toContain("static formAssociated = true;")
+    expect(code).toContain("__naosDefineForm(this, {")
     expect(code).toContain("__naosReconcileKeyedList")
     expect(html).not.toContain("data-naos-text")
 

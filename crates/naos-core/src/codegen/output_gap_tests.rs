@@ -1,6 +1,7 @@
 //! Regression tests for child text (#320), `<select value>` ordering (#237),
 //! and the small output gaps of #372.
 
+use super::hydration_marker_tests::hydrates;
 use crate::{
     DomBackend, PackageContext, render_declarative_shadow_dom_module, transform_component_module,
     transform_component_module_with_dom_backend,
@@ -137,7 +138,7 @@ fn select_value_should_apply_after_its_list_options() {
         .find("const node1Items = __naosListItems(this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("if (dirty & 3) {\n      __naosSetValue(this.#node0, this.#s1);")
+        .find("if (dirty & 3) {\n        __naosSetValue(this.#node0, this.#s1);")
         .unwrap_or_else(|| panic!("select value should also run when the options change\n{code}"));
     assert!(
         list < value,
@@ -315,10 +316,7 @@ fn mathml_should_keep_svg_and_lowercase_names() {
         );
     }
     // SVG `<title>` text hydrates through its own marker, as in the DSD.
-    assert!(
-        code.contains(r#"__naosHydrationText(markers, "text0")"#),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text0"), "{code}");
     let html = render(source, None);
     assert!(html.contains(r#"<!--naos:text0-->x<!--/-->"#), "{html}");
 }
@@ -369,4 +367,67 @@ fn switch_prerender_should_show_one_branch_at_most() {
     }
     assert!(hidden("node9Content"), "{html}");
     assert!(hidden("node9Fallback"), "{html}");
+}
+
+#[test]
+fn host_members_should_resolve_without_the_host_api() {
+    let code = transform(
+        r#"
+        import { host, onConnected } from "@naos-ui/core";
+        export function Probe() {
+          onConnected(() => {
+            host().element.title = host().id;
+            host().root.addEventListener("click", () => {}, { signal: host().signal });
+          });
+          return <p onClick={function () { host().element.click(); }}>x</p>;
+        }
+    "#,
+    );
+    let code = one_line(&code);
+    assert!(
+        code.contains("this.title = __naosHostId(this[__naosKernel])"),
+        "{code}"
+    );
+    assert!(
+        code.contains("this[__naosKernel].root.addEventListener("),
+        "{code}"
+    );
+    assert!(
+        code.contains("signal: __naosLifecycleSignal(this[__naosKernel])"),
+        "{code}"
+    );
+    // A plain function has its own `this`.
+    assert!(code.contains("__naosSelf.click()"), "{code}");
+}
+
+#[test]
+fn host_members_should_keep_the_handle_where_it_is_needed() {
+    let probe = |body: &str| {
+        one_line(&transform(&format!(
+            r#"
+            import {{ host, onConnected }} from "@naos-ui/core";
+            export function Probe() {{
+              onConnected(() => {{ {body} }});
+              return <p>x</p>;
+            }}
+        "#
+        )))
+    };
+    // `this = …` would not parse, so the write stays on the handle.
+    let written = probe("(host() as any).element = null;");
+    assert!(!written.contains("this = null"), "{written}");
+    assert!(written.contains(".element = null"), "{written}");
+    // Everything else on the handle still comes from the host API.
+    let updated = probe("host().update();");
+    assert!(updated.contains("hostApi as __naosHostApi"), "{updated}");
+    // A local variable of the same name is not the import.
+    let shadowed = probe("const host = () => ({ element: 1 }); console.log(host().element);");
+    assert!(
+        shadowed.contains("console.log(host().element)"),
+        "{shadowed}"
+    );
+    // Without a use of the handle itself, its API is not imported.
+    let element = probe("host().element.focus();");
+    assert!(element.contains("this.focus()"), "{element}");
+    assert!(!element.contains("__naosHostApi"), "{element}");
 }

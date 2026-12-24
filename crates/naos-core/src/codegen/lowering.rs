@@ -17,8 +17,8 @@ use oxc_ast::ast::{
     CatchClause, Class, ComputedMemberExpression, Declaration, Expression, ForInStatement,
     ForOfStatement, ForStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
     MethodDefinition, ObjectProperty, PrivateFieldExpression, Program, PropertyDefinition,
-    Statement, StaticBlock, StaticMemberExpression, SwitchStatement, TaggedTemplateExpression,
-    VariableDeclarationKind,
+    SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, SwitchStatement,
+    TaggedTemplateExpression, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -68,7 +68,6 @@ pub(super) struct LoweringUsage {
     pub(super) uses_host_call: bool,
     pub(super) uses_host_escaped: bool,
     pub(super) uses_clx: bool,
-    pub(super) uses_form_control: bool,
     /// Fragments lowered so far. It lives with the recorded usage because a
     /// cached fragment records none: its accesses are already in this record.
     lowered: BTreeMap<LoweringKey, (LoweredCode, BTreeSet<String>)>,
@@ -412,6 +411,45 @@ impl<'e> LoweringVisitor<'e> {
         }
     }
 
+    /// Resolves the members of `host()` that need no runtime object, so a
+    /// component that reads its element does not load the whole host API.
+    fn lower_host_member(&mut self, member: &StaticMemberExpression<'_>) -> bool {
+        let Expression::CallExpression(call) = member.object.get_inner_expression() else {
+            return false;
+        };
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return false;
+        };
+        if member.optional
+            || call.optional
+            || !call.arguments.is_empty()
+            || self.is_shadowed(callee.name.as_str())
+            || !matches!(
+                self.env.bindings.get(callee.name.as_str()),
+                Some(ComponentBinding::Host)
+            )
+        {
+            return false;
+        }
+        let property = member.property.name.as_str();
+        if !matches!(property, "element" | "id" | "root" | "signal") {
+            return false;
+        }
+        let recv = self.receiver();
+        let replacement = match property {
+            "element" => recv.to_owned(),
+            "id" => format!("__naosHostId({recv}[__naosKernel])"),
+            "root" => format!("{recv}[__naosKernel].root"),
+            _ => format!("__naosLifecycleSignal({recv}[__naosKernel])"),
+        };
+        self.edits.push(TextEdit {
+            start: member.span.start as usize,
+            end: member.span.end as usize,
+            replacement,
+        });
+        true
+    }
+
     fn lower_value_ref(&mut self, name: &str) -> Option<String> {
         if self.is_shadowed(name) {
             return None;
@@ -451,8 +489,7 @@ impl<'e> LoweringVisitor<'e> {
                 format!("{recv}.#hostFn()")
             }
             ComponentBinding::FormControl => {
-                usage.uses_form_control = true;
-                format!("{recv}.#formControl")
+                format!("__naosFormHandle({recv})")
             }
         })
     }
@@ -799,8 +836,21 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
             });
             return;
         }
+        if self.lower_host_member(member) {
+            return;
+        }
         // Only visit the object; `member.property` is a property name, not a variable reference.
         self.visit_expression(&member.object);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        // Writing to `host().element` itself has no effect, but `this = …`
+        // would not parse.
+        if let SimpleAssignmentTarget::StaticMemberExpression(member) = target {
+            self.visit_expression(&member.object);
+        } else {
+            walk::walk_simple_assignment_target(self, target);
+        }
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
