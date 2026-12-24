@@ -322,8 +322,8 @@ export type KernelSpec = {
   // function hand out the authored callback for one call.
   formValue?(internals: ElementInternals, dirty: DirtySources, overflow?: DirtySources): void
   formDisabled?(disabled: boolean): void
-  validate?(): (internals: ElementInternals) => unknown
-  afterValidate?(): (internals: ElementInternals) => unknown
+  validate?(internals: ElementInternals): unknown
+  afterValidate?(internals: ElementInternals): unknown
   reset?(): () => unknown
   restore?(): (state: unknown, mode: unknown) => unknown
   /** Set by {@link defineFormModel}. */
@@ -576,7 +576,8 @@ export function createKernel(
   const usesShadowRoot = spec.shadow ?? true
   const root = usesShadowRoot
     ? (existingRoot ??
-      element.attachShadow({ mode: "open", delegatesFocus: !!spec.delegatesFocus }))
+      // Omitted unless set, so a subclass can add its own default.
+      element.attachShadow({ mode: "open", ...(spec.delegatesFocus && { delegatesFocus: true }) }))
     : element
   const declarative = usesDeclarativeRoot ?? spec.usesDeclarativeRoot ?? Boolean(existingRoot)
 
@@ -799,22 +800,27 @@ export function defineProps(
 /** The dirty mask that marks every source, as generated bitmask callbacks read it. */
 const ALL_DIRTY = -1 as unknown as DirtySources
 
-/** Writes the submission value where it changed, then validates. */
-function syncForm(element: FormElement, dirty: DirtySources, overflow?: DirtySources): void {
-  const form = element[F]
-  form.spec.formValue!.call(element, form.internals, dirty, overflow)
-  validateForm(element, form)
+/** `spec.syncFormValue`: writes the submission value where it changed, then validates. */
+function syncForm(
+  this: FormElement,
+  _kernel: Kernel | undefined,
+  dirty: DirtySources,
+  overflow?: DirtySources,
+): void {
+  const form = this[F]
+  form.spec.formValue!.call(this, form.internals, dirty, overflow)
+  validateForm(this, form)
 }
 
 function validateForm(element: FormElement, form: FormState): void {
   const { internals, spec } = form
-  const anchor = spec.validate?.call(element)(internals) as HTMLElement | undefined
+  const anchor = spec.validate?.call(element, internals) as HTMLElement | undefined
   // The validator may have changed the message.
   const { error } = form
   if (error) {
     internals.setValidity({ customError: true }, error, anchor?.nodeType === 1 ? anchor : undefined)
   }
-  spec.afterValidate?.call(element)(internals)
+  spec.afterValidate?.call(element, internals)
 }
 
 function flushAll(kernel: Kernel): void {
@@ -839,8 +845,7 @@ export function defineForm(
   elementConstructor: CustomElementConstructor,
   spec: KernelSpec,
 ): KernelSpec {
-  spec.syncFormValue = (kernel, dirty, overflow) =>
-    syncForm(kernel.element as FormElement, dirty, overflow)
+  spec.syncFormValue = syncForm
   ;(elementConstructor as { formAssociated?: boolean }).formAssociated = true
   for (const name of ["form", "labels", "validity", "validationMessage", "willValidate"] as const) {
     Object.defineProperty(elementConstructor.prototype, name, {
@@ -960,7 +965,7 @@ export function defineFormModel(
     markAllDirty(kernel)
     // A parent's `value` write batches like a prop write (#238).
     if (kernel.mounted) flushPropChange(kernel)
-    else syncForm(kernel.element as FormElement, ALL_DIRTY)
+    else syncForm.call(kernel.element as FormElement, kernel, ALL_DIRTY)
   }
   // Takes over what was written before the upgrade.
   spec.adoptFormValue = (element) => {
@@ -1017,7 +1022,7 @@ export function defineFormModel(
     this[F].value = undefined
     resetForm.call(this)
     // The accessors work before the first connect, and so does a reset.
-    if (!this[K].mounted) syncForm(this, ALL_DIRTY)
+    if (!this[K].mounted) syncForm.call(this, undefined, ALL_DIRTY)
   })
   return spec
 }
@@ -1033,7 +1038,7 @@ export function formHandle(element: HTMLElement): FormHandle {
     internals: form.internals,
     // Only a form model tells assigned values from the attribute.
     ...(form.spec.adoptFormValue && { isValueDirty: () => form.value !== undefined }),
-    sync: () => syncForm(element as FormElement, ALL_DIRTY),
+    sync: () => syncForm.call(element as FormElement, undefined, ALL_DIRTY),
   })
 }
 

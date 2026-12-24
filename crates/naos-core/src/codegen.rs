@@ -2724,24 +2724,36 @@ impl<'a> CodeGenerator<'a> {
         )
         .map_err(format_error)?;
         writeln!(code, "    }},").map_err(format_error)?;
-        for (name, callback) in [
-            ("validate", &form_control.validate_callback),
-            ("afterValidate", &form_control.after_validate_callback),
-            ("reset", &form_control.reset_callback),
-            ("restore", &form_control.restore_callback),
+        // Validation runs with every update, so it calls the authored function
+        // itself instead of handing out a new one each time.
+        let internals = "__naosInternals";
+        for (name, parameter, callback) in [
+            ("validate", internals, &form_control.validate_callback),
+            (
+                "afterValidate",
+                internals,
+                &form_control.after_validate_callback,
+            ),
+            ("reset", "", &form_control.reset_callback),
+            ("restore", "", &form_control.restore_callback),
         ] {
             let Some(callback) = callback else {
                 continue;
             };
             let (lowered, snapshots, uses_self) = self.lower_callback_body(callback, &[]);
-            writeln!(code, "    {name}() {{").map_err(format_error)?;
+            writeln!(code, "    {name}({parameter}) {{").map_err(format_error)?;
             if uses_self {
                 writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
             }
             for snapshot in snapshots {
                 writeln!(code, "      {snapshot}").map_err(format_error)?;
             }
-            writeln!(code, "      return ({lowered});").map_err(format_error)?;
+            let call = if parameter.is_empty() {
+                String::new()
+            } else {
+                format!("({parameter})")
+            };
+            writeln!(code, "      return ({lowered}){call};").map_err(format_error)?;
             writeln!(code, "    }},").map_err(format_error)?;
         }
         if self.form_disabled_applies() {

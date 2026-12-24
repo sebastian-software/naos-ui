@@ -121,10 +121,9 @@ describe("defineForm", () => {
       },
       validate() {
         note("validate", this)
-        return () => {}
       },
       afterValidate() {
-        return () => note("after", this)
+        note("after", this)
       },
       reset() {
         return () => note("reset", this)
@@ -167,7 +166,7 @@ describe("defineForm", () => {
   it("keeps a custom message until it is cleared", () => {
     const { register, tag } = define({
       formValue() {},
-      validate: () => (internals: ElementInternals) => internals.setValidity({}),
+      validate: (internals: ElementInternals) => internals.setValidity({}),
     })
     register()
     const { element, internals } = create(tag)
@@ -183,12 +182,12 @@ describe("defineForm", () => {
     let clear = false
     const { register, tag } = define({
       formValue() {},
-      validate() {
+      validate(internals) {
         if (clear) {
           clear = false
           ;(this as unknown as FieldElement).setCustomValidity("")
         }
-        return (internals: ElementInternals) => internals.setValidity({})
+        internals.setValidity({})
       },
     } as Spec)
     register()
@@ -220,6 +219,23 @@ describe("defineForm", () => {
     const assigned = document.createElement("x-form-assigned")
     expect(handleOf(assigned)).toMatchObject({ custom: true, formAssociated: true })
     expect(runtime.formHandle(assigned)).not.toHaveProperty("custom")
+  })
+})
+
+describe("createKernel", () => {
+  it("passes `delegatesFocus` only when the component sets it", () => {
+    const seen: ShadowRootInit[] = []
+    for (const delegatesFocus of [undefined, true]) {
+      const { register, tag, Field } = define({ delegatesFocus, formValue() {} } as Spec)
+      Field.prototype.attachShadow = function (init) {
+        seen.push(init)
+        return HTMLElement.prototype.attachShadow.call(this, init)
+      }
+      register()
+      create(tag)
+    }
+    // A subclass may add its own default in front of these.
+    expect(seen).toEqual([{ mode: "open" }, { delegatesFocus: true, mode: "open" }])
   })
 })
 

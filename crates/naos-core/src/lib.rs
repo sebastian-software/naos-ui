@@ -2571,9 +2571,14 @@ mod tests {
                 .code;
             // `validateForm()` in the runtime applies the custom message
             // between the two callbacks.
-            let (before, after) = code.split_once("    afterValidate() {").expect("callback");
+            let (before, after) = code
+                .split_once("    afterValidate(__naosInternals) {")
+                .expect("callback");
             assert!(after.contains("internals.ariaLabel = this.#props.label"));
-            assert_eq!(before.contains("    validate() {"), !validator.is_empty());
+            assert_eq!(
+                before.contains("    validate(__naosInternals) {"),
+                !validator.is_empty()
+            );
             assert_eq!(
                 before.contains("internals.setValidity({})"),
                 !validator.is_empty()
@@ -2601,7 +2606,9 @@ mod tests {
             .expect("compile field")
             .code;
         assert!(generated.contains("JSON.stringify(this.#s0)"));
-        assert!(generated.contains("    validate() {\n      return ((internals) =>"));
+        assert!(
+            generated.contains("    validate(__naosInternals) {\n      return ((internals) =>")
+        );
         assert!(generated.contains("    restore() {\n      return ((saved, reason) =>"));
         assert!(generated.contains("__naosFormHandle(this).internals.role = \"group\""));
         assert!(!generated.contains("internals: ElementInternals"));
