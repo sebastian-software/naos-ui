@@ -1515,6 +1515,64 @@ export function listen(
   }
 }
 
+/** Links the root element of a list row with delegated listeners to its record. */
+export const ROW = Symbol("naos.row")
+
+/** The record of the row in `container` that holds `node`, if it is still attached. */
+function rowRecord(container: Node, node: Node | null): unknown {
+  while (node && node.parentNode !== container) node = node.parentNode
+  return (node as { [ROW]?: unknown } | null)?.[ROW]
+}
+
+/**
+ * Installs one listener per event type for all rows of a list (#224).
+ *
+ * `handlers` maps the record property that holds a row element to the handler
+ * of that element. The container listener runs in the capture phase, before
+ * the event reaches any row, and adds the real listeners to the elements on
+ * the event's path. The browser then calls them like directly installed ones,
+ * so target, `currentTarget`, order, `stopPropagation()` and events that do
+ * not bubble need no emulation.
+ *
+ * The listeners stay on the elements an event has reached; adding the same
+ * function again has no effect. Removing them after a dispatch would take them
+ * away from an outer event when a handler dispatches a nested one. Rows need
+ * no cleanup: a handler only runs while its row is in the container.
+ */
+export function delegateRows<Rec>(
+  container: Element,
+  type: string,
+  handlers: Record<string, (event: Event, record: Rec) => void>,
+): void {
+  const listeners = Object.entries(handlers).map(
+    ([target, handler]) =>
+      [
+        target,
+        (event: Event) => {
+          const record = rowRecord(container, event.currentTarget as Node)
+          if (record) handler(event, record as Rec)
+        },
+      ] as const,
+  )
+  container.addEventListener(
+    type,
+    (event) => {
+      const path = event.composedPath() as Node[]
+      let record: Record<string, unknown> | undefined
+      for (let index = path.indexOf(container) - 1; index >= 0; index -= 1) {
+        const node = path[index]!
+        // Slots between the container and its row are on the path as well.
+        if (node.parentNode === container) record = rowRecord(container, node) as typeof record
+        if (!record) continue
+        for (const [target, listener] of listeners) {
+          if (record[target] === node) node.addEventListener(type, listener)
+        }
+      }
+    },
+    true,
+  )
+}
+
 /**
  * Runs one generated effect with cleanup and dependency gating. Effects of a
  * host that disconnected earlier in the pass are skipped; a throwing effect is

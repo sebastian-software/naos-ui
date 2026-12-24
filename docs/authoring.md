@@ -516,6 +516,32 @@ cache when state or prop writes mark a source dirty. Computed values can be used
 in text bindings, dynamic attributes, `<Show when={...}>`, keyed `.map()` list
 expressions, events, and effects.
 
+### Pure helper calls
+
+The compiler can't see what an imported helper reads, so a binding, computed
+value or effect that calls one runs on every update. If the helper only reads
+its arguments, say so with a `/* @__PURE__ */` comment directly in front of the
+call. The expression then runs again only when something in its arguments
+changes:
+
+```tsx snippet
+import { formatTotal, visibleItems } from "./items.js"
+
+const visible = computed(() => /* @__PURE__ */ visibleItems(items(), query()))
+
+<p>{/* @__PURE__ */ formatTotal(visible().length)}</p>
+```
+
+`/* #__PURE__ */` works the same way; both are the annotations bundlers already
+use. The comment is a promise the compiler doesn't check. A helper that reads
+a store, the clock or a module variable must not carry it, or the binding shows
+an old value.
+
+The comment covers one call. Annotate nested calls such as `outer(inner(a()))`
+separately, and wrap a call that starts a chain: `(/* @__PURE__ */ format(a())).trim()`.
+If a component contains the same expression more than once, annotate every
+occurrence.
+
 ## Effects And Host Lifecycle
 
 Effects are scoped to a host connection. They run after the element first
@@ -768,8 +794,8 @@ other content next to the container, and change the list through its items.
 
 A row is built once per key and then patched. Two things follow:
 
-* Its event listeners are installed once, when the row is created, and read the
-  row's current item and index when they run. Updating or moving the row does
+* Its event listeners are installed once and read the row's current item and
+  index when they run. Updating or moving the row does
   not install them again. A `once` listener therefore fires once for as long as
   the row exists, not once per update or reconnect, and an update doesn't abort
   the signal of a handler that is still running. That signal aborts when
@@ -778,6 +804,17 @@ A row is built once per key and then patched. Two things follow:
   other code changes an attribute of the row or a prop of a child component in
   it, that change stays until the value the parent passes changes. To put the
   parent in charge again, change the item, or change its key to build a new row.
+
+For common bubbling events such as `click`, `input` and `keydown`, the rows of a
+list share one listener on the list's container. Handlers behave as if they were
+installed on the row element: `currentTarget`, bubbling order and
+`stopPropagation()` are the same. These handlers keep a listener per row:
+
+* handlers for other events, including custom events and events that don't bubble
+* handlers with `on()` options, or that can read their abort signal, such as a
+  handler passed by reference (`onClick={save}`)
+* handlers on an element that has a `ref`, a spread or a child component inside,
+  and handlers on a component itself
 
 PascalCase child components are rewritten to inferred Custom Element tags.
 Direct `.wc` imports are preserved as side-effect imports so the generated child

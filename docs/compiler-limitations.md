@@ -297,7 +297,9 @@ does a tagged template with an imported tag.
 Expressions that cannot be parsed or whose direct calls cannot be classified,
 such as imported helpers, fall back to broad reruns. That fallback is
 conservative: it may rerun an effect or recompute a binding, but it does not
-skip a known state, prop, or computed dependency. Broad text and plain
+skip a known state, prop, or computed dependency. A `/* @__PURE__ */` comment
+in front of the call limits it to the dependencies of its arguments; see
+[Pure helper calls](./authoring.md#pure-helper-calls). Broad text and plain
 attribute bindings compare the result with the current DOM value and write
 only when it differs.
 

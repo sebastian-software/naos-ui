@@ -24,10 +24,10 @@ use crate::error::{
 use crate::model::{
     AttributeValue, CompileMode, ComponentModule, DeclarativeShadowDomRenderResult, DiagnosticSpan,
     EventDefinition, FormControlDefinition, KeyedSelectorDefinition, PackageContext,
-    PropDefinition, PropKind, TemplateAttribute, TemplateChild, TemplateElement, TemplateList,
-    TemplateListKey, TemplateListKind, TemplateListMotion, TemplateListVirtual,
-    TemplateListVirtualAnchor, TemplateListVirtualLayout, TemplateListVirtualScaled,
-    TemplateListVirtualScroller, TransformResult,
+    PropDefinition, PropKind, TemplateAttribute, TemplateChild, TemplateElement,
+    TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
+    TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
+    TemplateListVirtualScaled, TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -50,7 +50,7 @@ use dependencies::{
 };
 pub(crate) use dependencies::{
     IdentifierUse, identifier_uses_from_arguments, identifier_uses_from_expression,
-    identifier_uses_from_statements,
+    identifier_uses_from_statements, merge_pure_calls,
 };
 use lowering::{LoweredCode, LoweringEnv, LoweringUsage};
 pub(crate) use static_eval::{StaticExpr, lower_static_expr};
@@ -792,6 +792,7 @@ struct CodeGenerator<'a> {
     uses_inert_document: bool,
     uses_duplicate_key_warning: bool,
     uses_list_event_listeners: bool,
+    uses_delegated_rows: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
     virtual_lists: Vec<VirtualListSpec>,
@@ -880,6 +881,7 @@ impl<'a> CodeGenerator<'a> {
             uses_inert_document: false,
             uses_duplicate_key_warning: false,
             uses_list_event_listeners: false,
+            uses_delegated_rows: false,
             uses_static_listen: false,
             uses_row_refs: false,
             virtual_lists: Vec::new(),
@@ -2022,6 +2024,10 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_event_listeners() {
             kernel_helpers.push("listen as __naosListen");
+        }
+        if self.uses_delegated_rows {
+            kernel_helpers.push("delegateRows as __naosDelegateRows");
+            kernel_helpers.push("ROW as __naosRow");
         }
         if self.uses_row_refs {
             kernel_helpers.push("createRowRef as __naosCreateRowRef");
@@ -4515,7 +4521,11 @@ impl<'a> CodeGenerator<'a> {
         if row_has_custom {
             self.uses_inert_document = true;
         }
-        if row_template.uses_event_abort_signals {
+        if row_template
+            .listeners
+            .iter()
+            .any(|listener| !listener.delegated)
+        {
             self.uses_list_event_listeners = true;
         }
         let uses_flip = matches!(renderer.motion, Some(TemplateListMotion::Flip));
@@ -4665,6 +4675,8 @@ impl<'a> CodeGenerator<'a> {
                 create_body.push(line.clone());
             }
         }
+        // Delegated handlers by event type, as `target: handler` entries.
+        let mut delegated: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for listener in &row_template.listeners {
             let takes_signal =
                 handler_takes_signal_with_metadata(&listener.handler_expression, self.metadata);
@@ -4693,6 +4705,32 @@ impl<'a> CodeGenerator<'a> {
                 create_uses_self |= lowered.uses_self_alias;
                 lowered.code
             });
+            let mut handler_body = Vec::new();
+            if lowered_body.uses_self_alias {
+                handler_body.push("  const __naosSelf = this;".to_owned());
+            }
+            if let Some(env) = self.lowering_env.as_ref() {
+                for prop_name in &captured {
+                    handler_body.push(format!(
+                        "  const {prop_name} = {};",
+                        env.prop_read_expression(prop_name, "this")
+                    ));
+                }
+            }
+            for line in &scope_lines {
+                handler_body.push(format!("  {line}"));
+            }
+            handler_body.push(format!("  {}", lowered_body.code));
+            if listener.delegated {
+                let handlers = delegated.entry(&listener.event_name).or_default();
+                handlers.push(format!(
+                    "  {}: (__naosEvent, {record_variable}) => {{",
+                    listener.target
+                ));
+                handlers.extend(handler_body.into_iter().map(|line| format!("  {line}")));
+                handlers.push("  },".to_owned());
+                continue;
+            }
             create_body.push(format!(
                 "{record_variable}.{} = __naosListen(this[__naosKernel], {}, \"{}\", {} => {{",
                 listener.dispose_property,
@@ -4700,25 +4738,25 @@ impl<'a> CodeGenerator<'a> {
                 listener.event_name,
                 listener_parameters(takes_signal)
             ));
-            if lowered_body.uses_self_alias {
-                create_body.push("  const __naosSelf = this;".to_owned());
-            }
-            if let Some(env) = self.lowering_env.as_ref() {
-                for prop_name in &captured {
-                    create_body.push(format!(
-                        "  const {prop_name} = {};",
-                        env.prop_read_expression(prop_name, "this")
-                    ));
-                }
-            }
-            for line in &scope_lines {
-                create_body.push(format!("  {line}"));
-            }
-            create_body.push(format!("  {}", lowered_body.code));
+            create_body.extend(handler_body);
             create_body.push(format!(
                 "}}, {});",
                 lowered_options.as_deref().unwrap_or("undefined")
             ));
+        }
+        if !delegated.is_empty() {
+            self.uses_delegated_rows = true;
+            create_body.push(format!(
+                "{}[__naosRow] = {record_variable};",
+                row_template.root_variable
+            ));
+            for (event_name, handlers) in delegated {
+                self.listener_lines.push(format!(
+                    "__naosDelegateRows(this.#{field}, \"{event_name}\", {{"
+                ));
+                self.listener_lines.extend(handlers);
+                self.listener_lines.push("});".to_owned());
+            }
         }
         if !is_virtual {
             for binding in &row_template.bindings {
@@ -5732,7 +5770,6 @@ impl<'a> CodeGenerator<'a> {
             prototype_lines: build.prototype_lines,
             walk_lines,
             record_properties: build.record_properties,
-            uses_event_abort_signals: !build.listeners.is_empty(),
             uses_self_alias: build.uses_self_alias,
             bindings: build.bindings,
             listeners: build.listeners,
@@ -6271,11 +6308,18 @@ impl<'a> CodeGenerator<'a> {
                 "{variable}Listener{}Dispose",
                 identifier_fragment(&event_name)
             );
-            build.nodes[node].needed = true;
-            build
-                .record_properties
-                .push(format!("{dispose_property}: null"));
+            let delegated = !is_component_element
+                && row_event_is_delegable(element, &event_name, event_handler, self.metadata);
+            if delegated {
+                list_row_target(build, node);
+            } else {
+                build.nodes[node].needed = true;
+                build
+                    .record_properties
+                    .push(format!("{dispose_property}: null"));
+            }
             build.listeners.push(ListRowListener {
+                delegated,
                 target: variable,
                 dispose_property,
                 event_name,
@@ -8864,12 +8908,69 @@ impl ListDuplicateKeys {
     }
 }
 
+/// Whether a row listener can move to one listener on the list container
+/// (#224). Everything the container could change stays on the row element:
+///
+/// - Only common native events that bubble. Custom events stay, because a
+///   child can emit one while its row is being removed. Frequent events such
+///   as `pointermove` would run the container listener on every dispatch, and
+///   `wheel` or `touchstart` on the container would slow scrolling down.
+/// - Handlers with listener options or the per-invocation abort signal need
+///   their own registration.
+/// - On an element with a `ref`, a spread or custom element code, other
+///   listeners on that element could depend on running after this one.
+/// - Custom elements inside the element can dispatch a native event name while
+///   they disconnect, when the row has already left the container.
+fn row_event_is_delegable(
+    element: &TemplateElement,
+    event_name: &str,
+    handler: &TemplateEventHandler,
+    metadata: Option<&AstMetadata>,
+) -> bool {
+    matches!(
+        event_name,
+        "click"
+            | "dblclick"
+            | "input"
+            | "change"
+            | "keydown"
+            | "keyup"
+            | "pointerdown"
+            | "pointerup"
+            | "mousedown"
+            | "mouseup"
+            | "focusin"
+            | "focusout"
+    ) && handler.options_expression.is_none()
+        && !handler_takes_signal_with_metadata(&handler.handler_expression, metadata)
+        && !template_element_has_custom_elements(element)
+        && !element.attributes.iter().any(|attribute| match attribute {
+            TemplateAttribute::Spread { .. } => true,
+            TemplateAttribute::Named { name, .. } => name == "ref" || name == "is",
+        })
+        // `onDblClick` next to `onDblclick` is two listeners for one event.
+        && element
+            .attributes
+            .iter()
+            .filter(|attribute| {
+                matches!(attribute, TemplateAttribute::Named { name, .. }
+                    if event_name_from_attribute(name).as_deref() == Some(event_name))
+            })
+            .count()
+            == 1
+}
+
 fn list_dispose_lines(row_template: &ListRowTemplate, stale_record_variable: &str) -> Vec<String> {
     let mut dispose_lines = Vec::new();
     for binding in &row_template.refs {
         dispose_lines.push(format!("{stale_record_variable}.{}();", binding.property));
     }
-    for listener in &row_template.listeners {
+    // Delegated listeners belong to the container; the row has none to remove.
+    for listener in row_template
+        .listeners
+        .iter()
+        .filter(|listener| !listener.delegated)
+    {
         dispose_lines.push(format!(
             "{stale_record_variable}.{}();",
             listener.dispose_property
@@ -8883,7 +8984,6 @@ struct ListRowTemplate {
     prototype_lines: Vec<String>,
     walk_lines: Vec<String>,
     record_properties: Vec<String>,
-    uses_event_abort_signals: bool,
     uses_self_alias: bool,
     bindings: Vec<ListRowBinding>,
     listeners: Vec<ListRowListener>,
@@ -8977,6 +9077,8 @@ impl RowRefBinding {
 }
 
 struct ListRowListener {
+    /// Handled through one listener on the list container (#224).
+    delegated: bool,
     target: String,
     dispose_property: String,
     event_name: String,
@@ -10304,6 +10406,8 @@ mod form_action_tests;
 mod html_text_tests;
 #[cfg(test)]
 mod hydration_marker_tests;
+#[cfg(test)]
+mod row_event_tests;
 
 #[cfg(test)]
 mod output_gap_tests;
