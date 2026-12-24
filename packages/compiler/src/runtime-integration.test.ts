@@ -333,8 +333,9 @@ async function mountBoard() {
 }
 
 describe("compiled components on the shared runtime", () => {
-  it("emits plain row listeners only for handlers that cannot read the signal", () => {
-    expect(boardCode).toMatch(
+  it("keeps a listener per row only for handlers that can read the signal", () => {
+    expect(boardCode).toMatch(/__naosDelegateRows\(this\.#\w+, "click", \{/)
+    expect(boardCode).not.toMatch(
       /__naosListen\(this\[__naosKernel\], [\w.]+, "click", \(__naosEvent\) => \{/,
     )
     expect(boardCode).toMatch(

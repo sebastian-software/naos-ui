@@ -20,6 +20,7 @@ const helperModule = `
 export const log = []
 export function record(entry) { log.push(entry) }
 export const show = (accessor) => "v" + accessor()
+export const sum = (from, ...values) => { log.push(from); return values.reduce((a, b) => a + b, 0) }
 `
 
 const sources = {
@@ -77,6 +78,32 @@ export function Props({ label = "a" }: PropsProps = {}) {
     return () => document.removeEventListener("probe-label", onLabel)
   })
   return <p>{label}</p>
+}
+`,
+  pure: `
+import { computed, effect, For, Show, state } from "@naos-ui/core"
+import { sum } from "./helpers.js"
+
+export function Pure() {
+  const a = state(1)
+  const b = state(2)
+  const c = state(3)
+  const total = computed(() => /* @__PURE__ */ sum("computed", a(), b()))
+  effect(() => { /* #__PURE__ */ sum("effect", a()) })
+  return (
+    <div title={/* @__PURE__ */ sum("attribute", a(), b())}>
+      <button class="a" onClick={() => a.set(a() + 10)}>a</button>
+      <button class="b" onClick={() => b.set(b() + 10)}>b</button>
+      <button class="c" onClick={() => c.set(c() + 10)}>c</button>
+      <i>{/* @__PURE__ */ sum("text", a(), b())}</i>
+      <u>{total()}</u>
+      <Show when={/* @__PURE__ */ sum("when", b()) > 0}><s>shown</s></Show>
+      <For each={[/* @__PURE__ */ sum("each", b())]}>{(row) => <b key={row}>{row}</b>}</For>
+      <em>{sum("unmarked", a())}</em>
+      <q>{/* @__PURE__ */ sum("both", a())}</q><q>{sum("both", a())}</q>
+      <small>{c()}</small>
+    </div>
+  )
 }
 `,
 } as const
@@ -149,6 +176,30 @@ describe("compiled reactive dependencies", () => {
     await view.click("button")
     expect(root.querySelector("i")!.textContent).toBe("11,12")
     expect(root.querySelector("u")!.textContent).toBe("v11")
+  })
+
+  it("re-runs calls annotated as pure only when an argument changes (#232)", async () => {
+    const view = mount("pure")
+    const root = view.element.shadowRoot!
+    const ran = () => [...new Set(log.splice(0) as unknown as string[])].sort()
+    await tick()
+    ran()
+
+    await view.click(".c")
+    expect(root.querySelector("small")!.textContent).toBe("13")
+    // The same expression without the annotation is not covered by it.
+    expect(ran()).toEqual(["both", "unmarked"])
+
+    await view.click(".b")
+    expect(ran()).toEqual(["attribute", "both", "computed", "each", "text", "unmarked", "when"])
+    expect(root.querySelector("i")!.textContent).toBe("13")
+    expect(root.querySelector("u")!.textContent).toBe("13")
+    expect(root.querySelector("b")!.textContent).toBe("12")
+    expect(root.querySelector("div")!.title).toBe("13")
+
+    await view.click(".a")
+    expect(ran()).toEqual(["attribute", "both", "computed", "effect", "text", "unmarked"])
+    expect(root.querySelector("i")!.textContent).toBe("23")
   })
 
   it("does not re-run effects for reads inside listeners and timers (#441)", async () => {

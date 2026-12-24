@@ -2593,20 +2593,17 @@ mod tests {
             code,
             "this.#node9.addEventListener(\"click\", (__naosEvent) => {",
         );
-        // Row listeners stay disposable; only the wrapper arity changes.
+        // A row handler that cannot observe the signal moves to the list
+        // container; one that can keeps its own disposable listener.
+        assert_contains(code, "__naosDelegateRows(this.#node");
         let row_listeners = code
             .lines()
             .filter(|line| {
                 line.contains("ListenerclickDispose = __naosListen(this[__naosKernel], ")
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            row_listeners.len(),
-            2,
-            "both row listeners remain disposable"
-        );
-        assert!(row_listeners[0].ends_with("\"click\", (__naosEvent) => {"));
-        assert!(row_listeners[1].ends_with("\"click\", (__naosEvent, __naosEventSignal) => {"));
+        assert_eq!(row_listeners.len(), 1);
+        assert!(row_listeners[0].ends_with("\"click\", (__naosEvent, __naosEventSignal) => {"));
     }
 
     #[test]

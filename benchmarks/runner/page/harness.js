@@ -504,7 +504,10 @@ export function installHarness(target) {
   function todoContext() {
     const root = requireElement(findRoot(".new-todo"), ".new-todo input")
     const input = root.querySelector(".new-todo")
-    const items = () => [...root.querySelectorAll(".todo-list li")].filter((item) => !item.hidden)
+    // `closest`, not `item.hidden`: a framework may keep the last row mounted
+    // in a hidden ancestor (an inactive Naos `<Show>` branch does).
+    const items = () =>
+      [...root.querySelectorAll(".todo-list li")].filter((item) => !item.closest("[hidden]"))
     const toggle = (item) => requireElement(deepFirst(item, ".toggle"), ".toggle checkbox")
     const destroy = (item) => requireElement(deepFirst(item, ".destroy"), ".destroy button")
     const title = (item) => deepText(requireElement(deepFirst(item, "label"), "todo label")).trim()

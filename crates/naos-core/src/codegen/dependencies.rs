@@ -158,7 +158,7 @@ impl<'a> DependencyContext<'a> {
         for identifier in identifier_uses {
             if identifier.is_local_call {
                 // A local bound to some other value may alias any function.
-                unknown |= !identifier.is_deferred;
+                unknown |= !identifier.is_deferred && !identifier.is_pure_call;
                 continue;
             }
             if identifier.is_deferred {
@@ -229,7 +229,12 @@ impl<'a> DependencyContext<'a> {
             {
                 continue;
             }
-            if identifier.is_call && !is_allowed_dependency_call(&identifier.name) {
+            // `/* @__PURE__ */ helper(a())` is the author's promise that the
+            // helper reads only its arguments; their reads are collected too.
+            if identifier.is_call
+                && !identifier.is_pure_call
+                && !is_allowed_dependency_call(&identifier.name)
+            {
                 unknown = true;
             }
         }
@@ -320,6 +325,17 @@ pub(crate) struct IdentifierUse {
     /// A call to a local binding that holds something other than a function
     /// defined in the source, such as an alias of an imported helper.
     pub(crate) is_local_call: bool,
+    /// The call is annotated with `/* @__PURE__ */` or `/* #__PURE__ */` (#232).
+    pub(crate) is_pure_call: bool,
+}
+
+/// Combines the uses of two occurrences of the same expression text. The text
+/// does not include a leading annotation, so the occurrences can disagree; a
+/// call then counts as pure only when every occurrence declares it.
+pub(crate) fn merge_pure_calls(uses: &mut [IdentifierUse], other: &[IdentifierUse]) {
+    for (index, identifier) in uses.iter_mut().enumerate() {
+        identifier.is_pure_call &= other.get(index).is_some_and(|other| other.is_pure_call);
+    }
 }
 
 /// Runs the dependency visitor directly on an already-parsed OXC [`Expression`].
@@ -568,6 +584,7 @@ impl DependencyVisitor {
             is_member_object,
             is_deferred: self.deferred_depth > 0,
             is_local_call,
+            is_pure_call: false,
         });
     }
 
@@ -648,7 +665,11 @@ impl<'a> Visit<'a> for DependencyVisitor {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(identifier) = call.callee.get_identifier_reference() {
             self.note_reference(identifier.name.as_str());
+            let recorded = self.identifiers.len();
             self.record(identifier.name.as_str(), true, false);
+            if let Some(callee) = self.identifiers.get_mut(recorded) {
+                callee.is_pure_call = call.pure;
+            }
         } else {
             self.visit_expression(&call.callee);
         }
@@ -1140,6 +1161,36 @@ mod tests {
                 "switch (1) { case 1: const count = 1; void count; break }\nconsole.log(count())"
             ),
             known(&["count"])
+        );
+    }
+
+    #[test]
+    fn pure_annotations_should_limit_imported_calls_to_their_arguments() {
+        for body in [
+            "[/* @__PURE__ */ helper(open(), count())]",
+            "[/* #__PURE__ */ helper(open(), count())]",
+            "[/* @__PURE__ */ helper(open(), () => count())]",
+            "[/* @__PURE__ */ helper([open, count])]",
+            "[/* @__PURE__ */ helper(open(), /* @__PURE__ */ other(count()))]",
+            "[/* @__PURE__ */ helper(open()) + count()]",
+            "const run = helper; [/* @__PURE__ */ run(open(), count())]",
+            "[(/* @__PURE__ */ helper(open())).trim(), count()]",
+        ] {
+            assert_eq!(dependencies(body), known(&["count", "open"]), "{body}");
+        }
+        // The annotation covers one call and never hides an accessor read.
+        for body in [
+            "[/* @__PURE__ */ helper(other(open()))]",
+            "[/* @__PURE__ */ helper(open()) + other(count())]",
+            "[/* @__PURE__ */ helper(open()), helper(open())]",
+            "[/* @__PURE__ */ helper(open()).trim()]",
+            "[/* PURE */ helper(open())]",
+        ] {
+            assert_eq!(dependencies(body), ReactiveDependencies::Unknown, "{body}");
+        }
+        assert_eq!(
+            dependencies("[/* @__PURE__ */ doubled(), /* @__PURE__ */ open()]"),
+            known(&["count", "open"])
         );
     }
 

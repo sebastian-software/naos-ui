@@ -17,7 +17,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 use crate::codegen::{
     HandlerMeta, IdentifierUse, StaticExpr, handler_meta_from_ast, identifier_uses_from_arguments,
     identifier_uses_from_expression, identifier_uses_from_statements, is_row_local_key_from_ast,
-    lower_static_expr, static_style_object_entries_from_ast, validate_child_expression_ast,
+    lower_static_expr, merge_pure_calls, static_style_object_entries_from_ast,
+    validate_child_expression_ast,
 };
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP,
@@ -106,6 +107,27 @@ pub(crate) struct AstMetadata {
     pub(crate) static_exprs: HashMap<String, Option<StaticExpr>>,
 }
 
+/// Records the uses of one occurrence of an expression. Repeated text is
+/// analyzed again only when a purity annotation could differ.
+fn record_uses(
+    recorded: &mut HashMap<String, Vec<IdentifierUse>>,
+    key: &str,
+    collect: impl FnOnce() -> Vec<IdentifierUse>,
+) {
+    if key.is_empty() {
+        return;
+    }
+    match recorded.get_mut(key) {
+        Some(uses) if uses.iter().any(|identifier| identifier.is_pure_call) => {
+            merge_pure_calls(uses, &collect());
+        }
+        Some(_) => {}
+        None => {
+            recorded.insert(key.to_owned(), collect());
+        }
+    }
+}
+
 impl Default for AstMetadata {
     fn default() -> Self {
         Self::new(AnalysisMode::Codegen { sourcemap: true })
@@ -132,13 +154,9 @@ impl AstMetadata {
         if !self.mode.collect_codegen_metadata() {
             return;
         }
-        let trimmed = key.trim();
-        if !trimmed.is_empty() && !self.identifier_uses.contains_key(trimmed) {
-            self.identifier_uses.insert(
-                trimmed.to_owned(),
-                identifier_uses_from_expression(expression),
-            );
-        }
+        record_uses(&mut self.identifier_uses, key.trim(), || {
+            identifier_uses_from_expression(expression)
+        });
     }
 
     pub(crate) fn record_effect_uses(
@@ -149,28 +167,22 @@ impl AstMetadata {
         if !self.mode.collect_codegen_metadata() {
             return;
         }
-        if !self.effect_identifier_uses.contains_key(callback_key) {
-            let uses = if let Some(expression) = arrow.get_expression() {
+        record_uses(&mut self.effect_identifier_uses, callback_key, || {
+            if let Some(expression) = arrow.get_expression() {
                 identifier_uses_from_expression(expression)
             } else {
                 identifier_uses_from_statements(&arrow.body.statements)
-            };
-            self.effect_identifier_uses
-                .insert(callback_key.to_owned(), uses);
-        }
+            }
+        });
     }
 
     pub(crate) fn record_arguments_uses(&mut self, key: &str, arguments: &[Argument<'_>]) {
         if !self.mode.collect_codegen_metadata() {
             return;
         }
-        let trimmed = key.trim();
-        if !trimmed.is_empty() && !self.identifier_uses.contains_key(trimmed) {
-            self.identifier_uses.insert(
-                trimmed.to_owned(),
-                identifier_uses_from_arguments(arguments),
-            );
-        }
+        record_uses(&mut self.identifier_uses, key.trim(), || {
+            identifier_uses_from_arguments(arguments)
+        });
     }
 
     pub(crate) fn record_handler_meta(&mut self, key: &str, expression: &Expression<'_>) {
