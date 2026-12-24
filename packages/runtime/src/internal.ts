@@ -1525,23 +1525,22 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
 }
 
 /**
- * The native `parentNode` getter. A form looks up every property name among its
- * fields first, so `form.parentNode` costs time per field and returns a field
- * of that name. Undefined without a DOM.
+ * `node.parentNode`, but safe for forms and documents. They look up a property
+ * name among their named elements first. That costs time per field of a form,
+ * and an element named "parentNode" would hide the parent. A symbol skips that
+ * lookup, and so does the getter of the prototype.
  */
-const nativeParentNode =
-  typeof Node === "undefined"
-    ? undefined
-    : Object.getOwnPropertyDescriptor(Node.prototype, "parentNode")?.get
+function parentOf(node: Node): Node | null {
+  const tag = (node as { [Symbol.toStringTag]?: string })[Symbol.toStringTag]
+  return tag === "HTMLFormElement" || tag === "HTMLDocument"
+    ? (Reflect.get(Object.getPrototypeOf(node) as object, "parentNode", node) as Node | null)
+    : node.parentNode
+}
 
 /** Walks up the composed tree (light DOM and shadow hosts) to find the nearest Naos ancestor. */
 function computeDepth(element: HTMLElement): number {
   let node: Node | null = element
-  while (
-    (node =
-      (nativeParentNode ? (nativeParentNode.call(node) as Node | null) : node.parentNode) ??
-      (node.nodeType === 11 ? (node as ShadowRoot).host : null))
-  ) {
+  while ((node = parentOf(node) ?? (node.nodeType === 11 ? (node as ShadowRoot).host : null))) {
     const parentKernel = (node as KernelElement)[K]
     if (parentKernel) return parentKernel.depth + 1
   }
@@ -2060,7 +2059,8 @@ export const ROW = Symbol("naos.row")
 
 /** The record of the row in `container` that holds `node`, if it is still attached. */
 function rowRecord(container: Node, node: Node | null): unknown {
-  while (node && node.parentNode !== container) node = node.parentNode
+  let parent: Node | null
+  while (node && (parent = parentOf(node)) !== container) node = parent
   return (node as { [ROW]?: unknown } | null)?.[ROW]
 }
 
@@ -2102,7 +2102,7 @@ export function delegateRows<Rec>(
       for (let index = path.indexOf(container) - 1; index >= 0; index -= 1) {
         const node = path[index]!
         // Slots between the container and its row are on the path as well.
-        if (node.parentNode === container) record = rowRecord(container, node) as typeof record
+        if (parentOf(node) === container) record = rowRecord(container, node) as typeof record
         if (!record) continue
         for (const [target, listener] of listeners) {
           if (record[target] === node) node.addEventListener(type, listener)
