@@ -4644,8 +4644,22 @@ impl<'a> CodeGenerator<'a> {
             .any(|guard| *guard != ReactiveDependencies::Unknown && *guard != list_base_deps);
 
         let scope_lines = list_row_binding_scope_lines(renderer, &record_variable);
-        let item_accessor_line = matches!(renderer.kind, TemplateListKind::IndexKeyed)
-            .then(|| format!("const {} = {record_variable}.item;", renderer.item_name));
+        let is_index_keyed = matches!(renderer.kind, TemplateListKind::IndexKeyed);
+        // A child that gets the `<Index>` accessor itself only updates when
+        // the prop changes, so every update hands it a new one.
+        let renews_accessor = is_index_keyed
+            && row_template
+                .bindings
+                .iter()
+                .any(|binding| binding.write.passes_to_child(&renderer.item_name));
+        let new_accessor = format!("{record_variable}.item = () => {record_variable}.value;");
+        let item_accessor_line = is_index_keyed.then(|| {
+            if renews_accessor {
+                format!("const {} = {new_accessor}", renderer.item_name)
+            } else {
+                format!("const {} = {record_variable}.item;", renderer.item_name)
+            }
+        });
 
         // Emit `#createRecord`: clones prototype, walks dynamic holes, installs
         // row listeners, and initializes row bindings in one place.
@@ -4672,17 +4686,15 @@ impl<'a> CodeGenerator<'a> {
         record_properties.push(format!("value: {value_parameter}"));
         record_properties.push(format!("index: {loop_index_variable}"));
         record_properties.extend(row_template.record_properties.iter().cloned());
-        if matches!(renderer.kind, TemplateListKind::IndexKeyed) {
+        if is_index_keyed {
             record_properties.push("item: null".to_owned());
         }
         create_body.push(format!(
             "const {record_variable} = {{ {} }};",
             record_properties.join(", ")
         ));
-        if matches!(renderer.kind, TemplateListKind::IndexKeyed) {
-            create_body.push(format!(
-                "{record_variable}.item = () => {record_variable}.value;"
-            ));
+        if is_index_keyed && !renews_accessor {
+            create_body.push(new_accessor);
         }
         // Listener options are evaluated once, when the row is created.
         let listener_options = row_template
@@ -5841,7 +5853,7 @@ impl<'a> CodeGenerator<'a> {
     ) {
         let index = build.bindings.len();
         let cache_property = format!("v{index}");
-        if let Some(initial) = write.initial_cache() {
+        if let Some(initial) = write.initial_cache(!build.guards.is_empty()) {
             build
                 .record_properties
                 .push(format!("{cache_property}: {initial}"));
@@ -7331,11 +7343,18 @@ fn mentions_identifier(source: &str, name: &str) -> bool {
 }
 
 fn has_identifier(source: &str, name: &str) -> bool {
-    source.match_indices(name).any(|(start, _)| {
+    identifier_ends(source, name).next().is_some()
+}
+
+/// Where each occurrence of the identifier `name` in `source` ends.
+fn identifier_ends(source: &str, name: &str) -> impl Iterator<Item = usize> {
+    source.match_indices(name).filter_map(|(start, matched)| {
+        let end = start + matched.len();
         let before = source[..start].chars().next_back();
-        let after = source[start + name.len()..].chars().next();
-        !before.is_some_and(is_dependency_identifier_char)
-            && !after.is_some_and(is_dependency_identifier_char)
+        let after = source[end..].chars().next();
+        (!before.is_some_and(is_dependency_identifier_char)
+            && !after.is_some_and(is_dependency_identifier_char))
+        .then_some(end)
     })
 }
 
@@ -9109,13 +9128,31 @@ struct ListRowBinding {
 }
 
 impl ListRowWrite {
+    /// Whether this hands the function `accessor` itself to a child component,
+    /// rather than the value it returns.
+    fn passes_to_child(&self, accessor: &str) -> bool {
+        let Self::Attribute {
+            child_component: true,
+            expression,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        expression.contains("\\u")
+            || identifier_ends(expression, accessor)
+                .any(|end| !expression[end..].trim_start().starts_with('('))
+    }
+
     /// The cached value of a row that has not been bound yet: what its
     /// prototype holds, so the first pass writes only what differs. A child
     /// component and an attribute the prototype already carries are always
     /// written: `false` still sets the prop of a Naos child that never had the
-    /// attribute (#287).
-    fn initial_cache(&self) -> Option<&'static str> {
+    /// attribute (#287). So is a `guarded` binding, because a ref may have
+    /// changed the node by the time its branch is first shown.
+    fn initial_cache(&self, guarded: bool) -> Option<&'static str> {
         match self {
+            Self::Text { .. } | Self::Attribute { .. } if guarded => Some("undefined"),
             Self::Text { .. } => Some("\"\""),
             Self::Attribute {
                 child_component,

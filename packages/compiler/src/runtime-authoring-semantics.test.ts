@@ -321,6 +321,115 @@ export function DirtyRows() {
     expect(errors).toEqual([])
   })
 
+  it("reserves the dirty names of a component with more than 31 sources too", async () => {
+    const states = Array.from({ length: 33 }, (_, index) => `s${index}`)
+    const source = `
+import { For, state } from "@naos-ui/core"
+const dirtyOverflow = "authored"
+export function ManySources() {
+  ${states.map((name) => `const ${name} = state("${name}")`).join("\n  ")}
+  const rows = state([1])
+  return (
+    <div>
+      <button onClick={() => s32.set("new")}>change</button>
+      <p>{${states.map((name) => `${name}()`).join(" + ")}}</p>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row} title={dirtyOverflow}>{s32()}{row}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "many-sources")
+    expect(code).toContain("__naosDirtyOverflow")
+    const { errors, root } = await mount(code, tagName)
+    expect(query(root, "li").outerHTML).toBe('<li title="authored">s321</li>')
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(query(root, "li").outerHTML).toBe('<li title="authored">new1</li>')
+    expect(errors).toEqual([])
+  })
+
+  it("updates a child that gets the accessor of an <Index> row", async () => {
+    const child = compile(
+      `
+export function IndexReader({ read }: { read?: () => string } = {}) {
+  return <p>{read ? read() : ""}</p>
+}
+`,
+      "index-reader",
+    )
+    const reader = `${child.tagName}-${nextTag++}`
+    expect(await load(child.code, child.tagName, reader)).toEqual([])
+    const source = `
+import { Index, state } from "@naos-ui/core"
+export function IndexParent() {
+  const names = state(["Ana"])
+  return (
+    <div>
+      <button onClick={() => names.set([names()[0] === "Ana" ? "Bob" : "Cy"])}>next</button>
+      <Index each={names()}>
+        {(name) => <li title={name()}><${reader} read={name} /></li>}
+      </Index>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "index-parent")
+    const { errors, root } = await mount(code, tagName)
+    for (const expected of ["Ana", "Bob", "Cy"]) {
+      expect(query<HTMLElement>(root, "li").title).toBe(expected)
+      expect(query(query(root, reader).shadowRoot!, "p").textContent).toBe(expected)
+      query<HTMLElement>(root, "button").click()
+      await tick()
+      await tick()
+    }
+    expect(errors).toEqual([])
+  })
+
+  it("writes every binding of a row branch when it is first shown", async () => {
+    const source = `
+import { For, Show, state } from "@naos-ui/core"
+export function RowBranch() {
+  const open = state(false)
+  const rows = state([{ id: 1, tabIndex: null, label: "" }])
+  return (
+    <div>
+      <button onClick={() => open.set(true)}>open</button>
+      <ul>
+        <For each={rows()}>
+          {(row) => (
+            <li
+              key={row.id}
+              ref={(item) => {
+                const link = item?.querySelector("a")
+                if (!link || open()) return
+                link.setAttribute("tabindex", "-1")
+                link.firstChild.data = "waiting"
+              }}
+            >
+              <Show when={open()}>
+                <a href="/detail" tabindex={row.tabIndex}>{row.label}</a>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "row-branch")
+    const { errors, root } = await mount(code, tagName)
+    expect(query(root, "a").outerHTML).toBe('<a href="/detail" tabindex="-1">waiting</a>')
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(query(root, "a").outerHTML).toBe('<a href="/detail"></a>')
+    expect(errors).toEqual([])
+  })
+
   it("evaluates a comma expression to its last value", async () => {
     // TypeScript wants parentheses here, but the compiler accepts it.
     const source = `
