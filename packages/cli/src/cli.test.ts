@@ -1214,7 +1214,7 @@ export function CitySearch() {
         expect(prodIo.stdoutText()).not.toContain("#isDevelopment")
         expect(prodIo.stdoutText()).not.toContain("warnDuplicateKey")
         expect(prodIo.stdoutText()).not.toContain("console.debug")
-        expect(prodIo.stdoutText()).toContain("this.#remount();")
+        expect(prodIo.stdoutText()).toContain("remount: true")
 
         const devIo = createIo(root)
         await expect(

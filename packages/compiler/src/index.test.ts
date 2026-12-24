@@ -461,13 +461,13 @@ export function List() {
     expect(prod.code).not.toContain("import.meta.env")
     expect(prod.code).not.toContain("warnDuplicateKey")
     expect(prod.code).not.toContain("console.debug")
-    expect(prod.code).toContain("this.#remount();")
+    expect(prod.code).toContain("remount: true")
 
     expect(dev.code).not.toContain("#isDevelopment")
     expect(dev.code).not.toContain("import.meta.env")
     expect(dev.code).toContain("warnDuplicateKey")
     expect(dev.code).toContain("console.debug")
-    expect(dev.code).not.toContain("#remount()")
+    expect(dev.code).not.toContain("remount:")
 
     expect(auto.code).not.toContain("#isDevelopment")
     expect(auto.code).toContain("import.meta.env?.DEV ?? true")

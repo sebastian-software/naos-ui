@@ -385,12 +385,13 @@ function collectEvents(events) {
 
 function collectReflectedProps(compiled) {
   const reflected = new Set()
-  const propsBlock = compiled.match(/props:\s*\{([\s\S]*?)\n\s*\},/)
-  if (!propsBlock) return reflected
-  for (const match of propsBlock[1].matchAll(
-    /^\s*([A-Za-z_$][A-Za-z0-9_$]*):\s*\{[^}]*\breflect:\s*true\b[^}]*\}/gm,
+  // The last argument of `propsSpec()` lists what differs from the defaults.
+  const details = compiled.match(/\n\}, \[[^\]]*\], \{\n([\s\S]*?)\n\}\);/)
+  if (!details) return reflected
+  for (const match of details[1].matchAll(
+    /^\s*([A-Za-z_$][A-Za-z0-9_$]*):\s*\{([^}]*\breflect:\s*true\b[^}]*)\}/gm,
   )) {
-    reflected.add(match[1])
+    reflected.add(match[2].match(/\bname:\s*"([^"]+)"/)?.[1] ?? match[1])
   }
   return reflected
 }

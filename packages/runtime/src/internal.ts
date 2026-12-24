@@ -234,6 +234,11 @@ export type KernelSpec = {
   >
   /** Maps a state source to the keyed selectors that depend on it. */
   keyedSelectors?: Record<string, readonly string[]>
+  /**
+   * Whether a hydration mismatch rebuilds the DOM with `mount()` instead of
+   * throwing. Output of earlier compilers does this in its own `hydrate()`.
+   */
+  remount?: boolean
   /** True when generated callbacks accept `(kernel, dirtyMask, dirtyOverflow)`. */
   bitmask?: boolean
   styles?: LazyStyleSheet
@@ -366,6 +371,12 @@ function ensureCold(kernel: Kernel): KernelCold {
 }
 
 type KernelElement = HTMLElement & { [K]?: Kernel }
+type LifecycleElement = KernelElement & {
+  connectedCallback?(): void
+  disconnectedCallback?(): void
+  connectedMoveCallback?(): void
+  attributeChangedCallback?(name: string, previous: string | null, next: string | null): void
+}
 type StateAccessor<Value> = (() => Value) & {
   set(value: Value): void
   update(updater: (value: Value) => Value): void
@@ -438,7 +449,7 @@ const syncChildFlushes: Kernel[] = []
 let reflectingElement: Element | null = null
 
 /**
- * Creates the per-instance state record.
+ * Creates the per-instance state record and stores it on the element.
  *
  * `spec` is usually one static object per generated class. Generated
  * constructors pass their own prop record so the kernel does not allocate a
@@ -465,6 +476,7 @@ export function createKernel(
     declarative ? F_DECLARATIVE_ROOT : 0,
     props ?? { ...spec.defaults },
   )
+  ;(element as KernelElement)[K] = kernel
   if (state !== undefined) ensureCold(kernel).state = state
   applyPendingAttrRemovals(kernel)
   return kernel
@@ -526,11 +538,110 @@ export function lifecycleSignal(kernel: Kernel): AbortSignal {
       : new AbortController()).signal
 }
 
-/** Defines compiler-described props without adding a base-class API surface. */
+/**
+ * Installs the custom element reactions that only call into the kernel. With
+ * `moved`, a `moveBefore()` calls it instead of a disconnect/connect pair.
+ */
+export function setupLifecycle(
+  elementConstructor: CustomElementConstructor,
+  moved?: typeof connectedMove,
+): void {
+  const prototype = elementConstructor.prototype as LifecycleElement
+  prototype.connectedCallback = function () {
+    connect(this[K]!)
+  }
+  prototype.disconnectedCallback = function () {
+    disconnect(this[K]!)
+  }
+  if (moved) {
+    prototype.connectedMoveCallback = function () {
+      moved(this[K]!)
+    }
+  }
+}
+
+/** What {@link propsSpec} cannot derive from a prop's name, kind and default. */
+export type PropDetails = {
+  /** The public name of a renamed prop. */
+  name?: string
+  attribute?: string
+  reflect?: boolean
+  cMask?: number
+}
+
+/**
+ * How props of one kind read a property value and, unless the prop is
+ * property-only, an attribute value. Both restore `fallback()`, the declared
+ * default, where they find nothing usable.
+ */
+export type PropKind = (
+  fallback: () => unknown,
+) => [coerce: PropSpec["coerce"], parse?: NonNullable<PropSpec["parse"]>]
+
+export const stringProp: PropKind = (fallback) => [
+  (value) => (value == null ? "" : String(value)),
+  (value) => value ?? fallback(),
+]
+
+/** Presence means true, but `"false"` turns a boolean prop off (#287). */
+export const booleanProp: PropKind = () => [Boolean, (value) => value !== null && value !== "false"]
+
+export const numberProp: PropKind = (fallback) => {
+  const read = (value: unknown) => (Number.isFinite(Number(value)) ? Number(value) : fallback())
+  // `Number(null)` and `Number("")` are 0, so both restore the default.
+  return [read, (value) => (value?.trim() ? read(value) : fallback())]
+}
+
+/** Any value, uncoerced; without `parse` the prop observes no attribute. */
+export const richProp: PropKind = () => [(value) => value]
+
+/**
+ * Completes a component spec with its prop and attribute tables. `kinds` has
+ * one entry per entry of `spec.defaults`, in the same order. A default that is
+ * no literal is a getter there, so that every use evaluates it anew.
+ */
+export function propsSpec(
+  spec: KernelSpec,
+  kinds: readonly PropKind[],
+  details: Record<string, PropDetails> = {},
+): KernelSpec {
+  const props: NonNullable<KernelSpec["props"]> = (spec.props = {})
+  const attrs: NonNullable<KernelSpec["attrs"]> = (spec.attrs = {})
+  Object.keys(spec.defaults!).forEach((source, index) => {
+    const [coerce, parse] = kinds[index]!(() => spec.defaults![source])
+    const definition = {
+      attribute: source.replace(/[A-Z]/g, "-$&").toLowerCase(),
+      // Sources past the 31 SMI bits are marked dirty by name.
+      bit: index < 31 ? 1 << index : 0,
+      coerce,
+      parse: parse!,
+      prop: source,
+      source,
+      ...details[source],
+    }
+    props[definition.name ?? source] = definition
+    if (parse) attrs[definition.attribute] = definition
+  })
+  return spec
+}
+
+/**
+ * Installs the public prop accessors on a component class, and the attribute
+ * observation unless the class brings its own.
+ */
 export function defineProps(
   elementConstructor: CustomElementConstructor,
-  spec: Pick<KernelSpec, "props">,
+  spec: Pick<KernelSpec, "props" | "attrs">,
 ): void {
+  ;(elementConstructor as { observedAttributes?: readonly string[] }).observedAttributes ??=
+    Object.keys(spec.attrs ?? {})
+  ;(elementConstructor.prototype as LifecycleElement).attributeChangedCallback ??= function (
+    name,
+    previous,
+    next,
+  ) {
+    attrChanged(this[K]!, name, previous, next)
+  }
   for (const [name, definition] of Object.entries(spec.props ?? {})) {
     Object.defineProperty(elementConstructor.prototype, name, {
       configurable: true,
@@ -977,7 +1088,13 @@ function prepareDom(kernel: Kernel): void {
     }
     kernel.spec.initState?.(kernel)
     if (kernel.flags & F_DECLARATIVE_ROOT) {
-      kernel.spec.hydrate?.(kernel)
+      try {
+        kernel.spec.hydrate?.(kernel)
+      } catch (error) {
+        if (!kernel.spec.remount) throw error
+        kernel.root.replaceChildren()
+        kernel.spec.mount!(kernel)
+      }
     } else if (kernel.spec.mount) {
       postUpgradeMountDepth += 1
       try {
@@ -1623,6 +1740,85 @@ export function childText(value: unknown): string {
   return value == null || typeof value === "boolean" ? "" : String(value)
 }
 
+/** Attribute names and values in turn, or `0` for none. */
+type BuildAttributes = readonly string[] | 0
+type BuildChild = Node | string
+
+/**
+ * Fills a new element of a generated `#mount()` or list row prototype. Every
+ * child is appended on its own, so each string becomes one text node, also an
+ * empty one that a binding fills later.
+ */
+function build<Built extends Element>(
+  element: Built,
+  attributes: BuildAttributes,
+  children: readonly BuildChild[],
+): Built {
+  if (attributes) {
+    for (let index = 0; index < attributes.length; index += 2) {
+      element.setAttribute(attributes[index] as string, attributes[index + 1] as string)
+    }
+  }
+  for (const child of children) element.append(child)
+  return element
+}
+
+/** Creates an HTML element with its static attributes and children. */
+export function el(
+  tag: string,
+  attributes: BuildAttributes = 0,
+  ...children: BuildChild[]
+): HTMLElement {
+  return build(document.createElement(tag), attributes, children)
+}
+
+/** `el()` in the inert document, where custom elements do not upgrade. */
+export function inertEl(
+  tag: string,
+  attributes: BuildAttributes = 0,
+  ...children: BuildChild[]
+): HTMLElement {
+  return build(inertDocument().createElement(tag), attributes, children)
+}
+
+/** `el()` for an SVG element. */
+export function svgEl(
+  tag: string,
+  attributes: BuildAttributes = 0,
+  ...children: BuildChild[]
+): Element {
+  return build(document.createElementNS("http://www.w3.org/2000/svg", tag), attributes, children)
+}
+
+/** `el()` for a MathML element. */
+export function mathEl(
+  tag: string,
+  attributes: BuildAttributes = 0,
+  ...children: BuildChild[]
+): Element {
+  return build(
+    document.createElementNS("http://www.w3.org/1998/Math/MathML", tag),
+    attributes,
+    children,
+  )
+}
+
+/**
+ * Creates the `display: contents` span around a control-flow branch or a
+ * list. `kind` is its `data-naos-control` value, if it has one.
+ */
+export function control(kind: string | 0 = 0, ...children: BuildChild[]): HTMLElement {
+  const container = document.createElement("span")
+  // Through CSSOM: a strict `style-src` blocks a `style` attribute.
+  container.style.display = "contents"
+  return build(container, kind ? ["data-naos-control", kind] : 0, children)
+}
+
+/** Creates a text node that the component keeps a reference to. */
+export function text(value = ""): Text {
+  return document.createTextNode(value)
+}
+
 /** Writes or removes one native attribute using JSX's nullish/falsy semantics. */
 export function setAttr(element: Element, name: string, value: unknown, removeFalse = true): void {
   if (value == null || (removeFalse && value === false)) {
@@ -1643,6 +1839,76 @@ export function setAttrNS(element: Element, namespace: string, name: string, val
   } else {
     element.setAttributeNS(namespace, name, String(value))
   }
+}
+
+/**
+ * The string an attribute binding writes, or `null` when it removes the
+ * attribute. List rows cache this value to skip unchanged writes.
+ */
+export function attrValue(value: unknown, removeFalse = true): string | null {
+  return value == null || (removeFalse && value === false) ? null : String(value)
+}
+
+/** Maps `true` and `false` to the keywords of an enumerated attribute, such as `spellcheck`. */
+export function attrKeyword(value: unknown, on: string, off: string): unknown {
+  return value === true ? on : value === false ? off : value
+}
+
+/**
+ * `setAttr()` for a binding that reruns on every flush: compares with the
+ * attribute's current DOM value, so an unchanged value records no mutation.
+ */
+export function diffAttr(element: Element, name: string, value: unknown, removeFalse = true): void {
+  const next = attrValue(value, removeFalse)
+  if (element.getAttribute(name) !== next) setAttr(element, name, next)
+}
+
+/**
+ * Writes a boolean attribute together with its live property (`disabled`,
+ * `checked`, `selected`): once the user changed the control, only the property
+ * decides what it shows (#222).
+ */
+export function setBoolean(element: Element, name: string, value: unknown): void {
+  const next = Boolean(value)
+  setAttr(element, name, next)
+  ;(element as unknown as Record<string, unknown>)[name] = next
+}
+
+/** Writes a form control's `value` attribute together with its live property. */
+export function setValue(element: Element, value: unknown): void {
+  setAttr(element, "value", value)
+  ;(element as HTMLInputElement).value = attrValue(value) ?? ""
+}
+
+/**
+ * Shows or hides the container of a `<Show>`/`<Switch>` branch. An inline
+ * `display: contents` overrides the browser's `[hidden]` rule, so the semantic
+ * state and the effective display stay in sync. A branch whose visibility did
+ * not change is not written.
+ */
+export function showBranch(element: HTMLElement, visible: boolean): void {
+  if (element.hidden === visible) {
+    element.hidden = !visible
+    element.style.display = visible ? "contents" : "none"
+  }
+}
+
+/** `showBranch()` for the `<g>`/`<tspan>` containers SVG uses, which have no `hidden`. */
+export function showSvgBranch(element: SVGElement, visible: boolean): void {
+  if ((element.style.display === "none") === visible) {
+    element.style.display = visible ? "" : "none"
+  }
+}
+
+/** The rows of a list expression: nullish renders none, iterables become arrays. */
+export function listItems<Item>(source: Iterable<Item> | null | undefined): readonly Item[] {
+  if (Array.isArray(source)) return source as readonly Item[]
+  return source == null ? [] : Array.from(source)
+}
+
+/** Empty per-node cache for `applySpreadAttributes()`. */
+export function spreadCache(): SpreadAttributeCache {
+  return { names: new Set(), listeners: new Map(), styles: new Set(), raw: false }
 }
 
 /** Joins JSX class values while preserving the authoring `clx()` semantics. */
@@ -2897,8 +3163,10 @@ export function unregisterKeyedBinding(
 export function defineComponent(
   tagName: string,
   elementConstructor: CustomElementConstructor,
-  metadata: ComponentMetadata,
+  /** Output of earlier compilers repeats the tag name in it. */
+  owner: Omit<ComponentMetadata, "tagName"> & Partial<ComponentMetadata>,
 ): void {
+  const metadata: ComponentMetadata = { ...owner, tagName }
   Object.defineProperty(elementConstructor, metadataKey, {
     configurable: true,
     value: Object.freeze(metadata),

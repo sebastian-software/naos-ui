@@ -220,8 +220,8 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(code).not.toContain("data !== ")
     expect(code).toContain("__naosCreateTemplate`<h2>Static heading</h2>")
     const mountBody = code.split("  #mount() {")[1]?.split("  #hydrate() {")[0] ?? ""
-    expect(mountBody).not.toContain('document.createElement("li")')
-    expect(mountBody).not.toContain('document.createElement("ul")')
+    expect(mountBody).not.toContain('__naosEl("li"')
+    expect(mountBody).not.toContain('__naosEl("ul"')
 
     // The prerender carries markers for the exact looked-up nodes and texts
     // only, with zero wrapper spans (Show anchor drops its unused node marker).
@@ -375,6 +375,24 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(String(endResult.errors[0])).toMatch(
       /Naos hydration mismatch for <.+>: expected text for <!--naos:text\d+-->/,
     )
+  })
+
+  it("mounts anew after a mismatch in production", async () => {
+    const { code, html, tagName } = compile(boardSource, "board")
+    const production = code.replace("remount: !(import.meta.env?.DEV ?? true)", "remount: true")
+    expect(production).not.toBe(code)
+    const broken = html.replace(/<button data-naos-node="node\d+"/, "<button")
+    const { errors, root } = await hydrate(production, broken, tagName)
+    expect(errors).toEqual([])
+    // One fresh tree replaces the prerendered one, and its bindings work.
+    expect(root.querySelectorAll("section.board")).toHaveLength(1)
+    expect(root.querySelector("[data-naos-node]")).toBeNull()
+    const button = root.querySelector("button")!
+    expect(button.textContent).toBe("Clicks 0")
+    button.click()
+    await tick()
+    expect(button.textContent).toBe("Clicks 1")
+    expect(root.querySelector("input")!.getAttribute("data-connected")).toBe("true")
   })
 
   it("hydrates prerendered markup with the template backend", async () => {

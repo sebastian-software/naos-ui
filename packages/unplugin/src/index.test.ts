@@ -143,7 +143,7 @@ function compiledMode(output: string): "development" | "production" | "auto" {
   if (output.includes("import.meta.env")) {
     return "auto"
   }
-  return output.includes("#remount()") ? "production" : "development"
+  return /\bremount: ?(?:true|!0)/.test(output) ? "production" : "development"
 }
 
 function assertCompiledCounter(output: string) {
@@ -352,9 +352,8 @@ export function Field() {
       const output = await readFile(outfile, "utf8")
       expect(output).not.toContain("import.meta.env")
       expect(output).not.toContain("#isDevelopment")
-      // Production hydration catches and remounts directly without a dev throw branch.
-      expect(output).toMatch(/catch\{this\.#\w+\(\)\}/)
-      expect(output).not.toMatch(/catch\(\w+\)\{if\(/)
+      // A production build tells the kernel to remount after a hydration mismatch.
+      expect(output).toContain("remount:!0")
     })
 
     it("follows esbuild's process.env.NODE_ENV define", async () => {
@@ -418,7 +417,7 @@ export function Field() {
           await development.rebuild(),
         ]
         const prodOutput = productionResult.outputFiles?.[0]?.text ?? ""
-        expect(prodOutput).toMatch(/catch\{this\.#\w+\(\)\}/)
+        expect(prodOutput).toContain("remount:!0")
         expect(prodOutput).not.toContain("import.meta.env")
         expect(compiledMode(developmentResult.outputFiles?.[0]?.text ?? "")).toBe("development")
       } finally {

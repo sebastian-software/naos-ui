@@ -39,6 +39,7 @@ use crate::strip_types::TypeErasurePlan;
 use serde_json::Value as JsonValue;
 
 mod dependencies;
+mod dom_build;
 mod lowering;
 mod static_eval;
 
@@ -52,6 +53,7 @@ pub(crate) use dependencies::{
     IdentifierUse, identifier_uses_from_arguments, identifier_uses_from_expression,
     identifier_uses_from_statements, merge_pure_calls,
 };
+use dom_build::{DomChild, DomOp, dom_build_lines, dom_expression_lines};
 use lowering::{LoweredCode, LoweringEnv, LoweringUsage};
 pub(crate) use static_eval::{StaticExpr, lower_static_expr};
 use static_eval::{StaticValue, evaluate_expression_with_metadata};
@@ -646,6 +648,27 @@ struct TemplateWalkNode {
     fields: Vec<String>,
 }
 
+/// Runtime helpers behind single generated DOM writes, imported when called.
+const WRITE_HELPERS: &[&str] = &[
+    "attrKeyword as __naosAttrKeyword",
+    "attrValue as __naosAttrValue",
+    "control as __naosControl",
+    "diffAttr as __naosDiffAttr",
+    "el as __naosEl",
+    "inertEl as __naosInertEl",
+    "listItems as __naosListItems",
+    "mathEl as __naosMathEl",
+    "setAttr as __naosSetAttr",
+    "setAttrNS as __naosSetAttrNS",
+    "setBoolean as __naosSetBoolean",
+    "setValue as __naosSetValue",
+    "showBranch as __naosShowBranch",
+    "showSvgBranch as __naosShowSvgBranch",
+    "spreadCache as __naosSpreadCache",
+    "svgEl as __naosSvgEl",
+    "text as __naosText",
+];
+
 const TEMPLATE_WALK_INLINE_MAX_STEP: usize = 4;
 
 fn emit_template_walk_node(
@@ -762,7 +785,7 @@ struct CodeGenerator<'a> {
     /// Text fields hydrated as the only child of a text-only element
     /// (`<textarea>`, `<style>`, ...), with that element's node field.
     parent_text_fields: Vec<(String, String)>,
-    mount_lines: Vec<String>,
+    mount_ops: Vec<DomOp>,
     ref_lines: Vec<String>,
     listener_lines: Vec<String>,
     form_enhancement_lines: Vec<String>,
@@ -780,16 +803,12 @@ struct CodeGenerator<'a> {
     /// attributes in their namespaces (#508).
     foreign_attribute_owner: bool,
     uses_motion_flip: bool,
-    uses_set_attr: bool,
-    /// Whether a bound namespaced attribute writes through `setAttrNS()`.
-    uses_set_attr_ns: bool,
     uses_set_child_attr: bool,
     uses_set_child_prop: bool,
     /// Whether a child expression renders through `childText()` (#320).
     uses_child_text: bool,
     uses_list_reconciliation: bool,
     uses_reconcile_keyed_list: bool,
-    uses_inert_document: bool,
     uses_duplicate_key_warning: bool,
     uses_list_event_listeners: bool,
     uses_delegated_rows: bool,
@@ -859,7 +878,7 @@ impl<'a> CodeGenerator<'a> {
             text_fields: Vec::new(),
             static_text_fields: Vec::new(),
             parent_text_fields: Vec::new(),
-            mount_lines: Vec::new(),
+            mount_ops: Vec::new(),
             ref_lines: Vec::new(),
             listener_lines: Vec::new(),
             form_enhancement_lines: Vec::new(),
@@ -871,14 +890,11 @@ impl<'a> CodeGenerator<'a> {
             element_form_method_implicit: false,
             foreign_attribute_owner: false,
             uses_motion_flip: false,
-            uses_set_attr: false,
-            uses_set_attr_ns: false,
             uses_set_child_attr: false,
             uses_set_child_prop: false,
             uses_child_text: false,
             uses_list_reconciliation: false,
             uses_reconcile_keyed_list: false,
-            uses_inert_document: false,
             uses_duplicate_key_warning: false,
             uses_list_event_listeners: false,
             uses_delegated_rows: false,
@@ -940,14 +956,12 @@ impl<'a> CodeGenerator<'a> {
             self.serialize_imperative_static_element(root, &mut html)?;
             let template_index = self.static_templates.len();
             self.static_templates.push(html);
-            self.mount_lines.push(format!(
-                "this.#root.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
-                escape_js_template_literal(&self.static_templates[template_index])
-            ));
+            self.mount_ops
+                .push(self.static_template_append("this.#root", template_index));
         } else {
             let root_variable = self.emit_element(root)?;
-            self.mount_lines
-                .push(format!("this.#root.append({root_variable});"));
+            self.mount_ops
+                .push(DomOp::append_node("this.#root", &root_variable));
         }
         self.push_inspect_steps();
         self.prelower_component_bodies();
@@ -1294,7 +1308,6 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_module(&self) -> CompilerResult<String> {
         let mut code = String::new();
-        self.emit_runtime_imports(&mut code)?;
         self.emit_style_imports(&mut code)?;
         self.emit_component_imports(&mut code)?;
         self.emit_module_statements(&mut code)?;
@@ -1324,6 +1337,20 @@ impl<'a> CodeGenerator<'a> {
         self.emit_update(&mut code)?;
         self.emit_list_methods(&mut code)?;
         writeln!(code, "}}").map_err(format_error)?;
+        writeln!(
+            code,
+            "__naosSetupLifecycle({}{});",
+            self.module.class_name,
+            // `moveBefore()` (keyed list reorders) keeps this element
+            // connected; refresh the cached scheduler depth without a
+            // disconnect/connect pair (#534).
+            if self.moves_without_lifecycle() {
+                ", __naosConnectedMove"
+            } else {
+                ""
+            }
+        )
+        .map_err(format_error)?;
         if !self.module.props.is_empty() {
             writeln!(
                 code,
@@ -1333,7 +1360,10 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
         }
         self.emit_exports(&mut code)?;
-        Ok(code)
+        let mut module = String::with_capacity(code.len() + 1024);
+        self.emit_runtime_imports(&mut module, &code)?;
+        module.push_str(&code);
+        Ok(module)
     }
 
     /// Module code outside the component, in source order, before the
@@ -1362,15 +1392,19 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_component_imports(&self, code: &mut String) -> CompilerResult<()> {
-        let mut sources = Vec::new();
+        // `emit_style_imports()` already loads the modules it names.
+        let mut seen: BTreeSet<&str> = self
+            .module
+            .style_imports
+            .iter()
+            .map(|style_import| style_import.source.as_str())
+            .collect();
+        let mut emitted = false;
         for component_import in &self.module.component_imports {
-            if sources
-                .iter()
-                .any(|source| source == &component_import.source)
-            {
+            if !seen.insert(&component_import.source) {
                 continue;
             }
-            sources.push(component_import.source.clone());
+            emitted = true;
             writeln!(
                 code,
                 "import \"{}\";",
@@ -1378,7 +1412,7 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
-        if !sources.is_empty() {
+        if emitted {
             writeln!(code).map_err(format_error)?;
         }
         Ok(())
@@ -1425,15 +1459,15 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_template_root(&mut self, root: &TemplateElement) -> CompilerResult<()> {
-        // Attribute emission can add mount lines for static values that follow
-        // a spread. Keep those lines in `self.mount_lines`; `#mount()` emits
+        // Attribute emission can add mount steps for static values that follow
+        // a spread. Keep those steps in `self.mount_ops`; `#mount()` emits
         // the clone and direct firstChild/nextSibling hole walk ahead of them.
-        let mount_lines_before_template = std::mem::take(&mut self.mount_lines);
+        let mount_ops_before_template = std::mem::take(&mut self.mount_ops);
         let mut plan = TemplatePlan::default();
         self.serialize_template_element(root, vec![0], &mut plan)?;
-        let template_attribute_mount_lines = std::mem::take(&mut self.mount_lines);
-        self.mount_lines = mount_lines_before_template;
-        self.mount_lines.extend(template_attribute_mount_lines);
+        let template_attribute_mount_ops = std::mem::take(&mut self.mount_ops);
+        self.mount_ops = mount_ops_before_template;
+        self.mount_ops.extend(template_attribute_mount_ops);
         self.template_plan = Some(plan);
         Ok(())
     }
@@ -1930,15 +1964,6 @@ impl<'a> CodeGenerator<'a> {
             .and_then(|form| form.model)
     }
 
-    fn has_observed_attributes(&self) -> bool {
-        self.form_model().is_some()
-            || self
-                .module
-                .props
-                .iter()
-                .any(|prop| prop.kind != PropKind::Rich)
-    }
-
     /// A disconnect/connect pair re-runs effects and lifecycle callbacks, aborts
     /// `host().signal` and in-flight handler signals, and re-initializes form
     /// enhancements and row refs. Without any of those, a `moveBefore()` can
@@ -1954,25 +1979,37 @@ impl<'a> CodeGenerator<'a> {
             && !template_handlers_may_use_signal(&self.module.template, self.metadata)
     }
 
-    fn emit_runtime_imports(&self, code: &mut String) -> CompilerResult<()> {
+    fn emit_runtime_imports(&self, code: &mut String, body: &str) -> CompilerResult<()> {
         let usage = self.lowering_usage.borrow();
         let mut kernel_helpers = vec![
-            "K as __naosKernel",
-            "connect as __naosConnect",
             "createKernel as __naosCreateKernel",
-            "disconnect as __naosDisconnect",
+            "setupLifecycle as __naosSetupLifecycle",
         ];
+        if body.contains("[__naosKernel]") {
+            kernel_helpers.push("K as __naosKernel");
+        }
         if self.moves_without_lifecycle() {
             kernel_helpers.push("connectedMove as __naosConnectedMove");
         }
         if self.module.options.define {
             kernel_helpers.push("defineComponent as __naosDefineComponent");
         }
-        if self.has_observed_attributes() {
+        if self.form_model().is_some() {
             kernel_helpers.push("attrChanged as __naosAttrChanged");
         }
         if !self.module.props.is_empty() {
             kernel_helpers.push("defineProps as __naosDefineProps");
+            kernel_helpers.push("propsSpec as __naosPropsSpec");
+            for (kind, helper) in [
+                (PropKind::String, "stringProp as __naosStringProp"),
+                (PropKind::Boolean, "booleanProp as __naosBooleanProp"),
+                (PropKind::Number, "numberProp as __naosNumberProp"),
+                (PropKind::Rich, "richProp as __naosRichProp"),
+            ] {
+                if self.module.props.iter().any(|prop| prop.kind == kind) {
+                    kernel_helpers.push(helper);
+                }
+            }
         }
         if self.module.connected_callbacks.len() > 1 || self.module.disconnected_callbacks.len() > 1
         {
@@ -2038,20 +2075,11 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_list_reconciliation {
             kernel_helpers.push("reconcileKeyedNodes as __naosReconcileKeyedNodes");
         }
-        if self.uses_inert_document {
-            kernel_helpers.push("inertDocument as __naosInertDocument");
-        }
         if self.uses_duplicate_key_warning {
             kernel_helpers.push("warnDuplicateKey as __naosWarnDuplicateKey");
         }
         if !self.list_keyed_registrations.is_empty() {
             kernel_helpers.push("registerKeyedList as __naosRegisterKeyedList");
-        }
-        if self.uses_set_attr {
-            kernel_helpers.push("setAttr as __naosSetAttr");
-        }
-        if self.uses_set_attr_ns {
-            kernel_helpers.push("setAttrNS as __naosSetAttrNS");
         }
         if self.uses_set_child_attr {
             kernel_helpers.push("setChildAttr as __naosSetChildAttr");
@@ -2105,6 +2133,11 @@ impl<'a> CodeGenerator<'a> {
             kernel_helpers.push("markStructuralDirty as __naosMarkStructuralDirty");
             kernel_helpers.push("scheduleFlush as __naosScheduleFlush");
         }
+        // The body is emitted first, so it says which of these it calls.
+        kernel_helpers.extend(WRITE_HELPERS.iter().filter_map(|helper| {
+            let (_, local) = helper.split_once(" as ")?;
+            body.contains(&format!("{local}(")).then_some(*helper)
+        }));
         writeln!(
             code,
             "import {{ {} }} from \"@naos-ui/runtime/internal\";",
@@ -2187,82 +2220,96 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_kernel_spec(&self, code: &mut String) -> CompilerResult<()> {
-        writeln!(code, "const __naosComponentSpec = {{").map_err(format_error)?;
-        writeln!(code, "  shadow: {},", self.module.options.shadow).map_err(format_error)?;
+        let props = &self.module.props;
+        if props.is_empty() {
+            writeln!(code, "const __naosComponentSpec = {{").map_err(format_error)?;
+        } else {
+            writeln!(code, "const __naosComponentSpec = __naosPropsSpec({{")
+                .map_err(format_error)?;
+        }
+        if !self.module.options.shadow {
+            writeln!(code, "  shadow: false,").map_err(format_error)?;
+        }
         writeln!(code, "  bitmask: true,").map_err(format_error)?;
-        if !self.module.uses_host_helpers {
-            // Without `host()` nothing can read the instance id, so connecting
-            // skips the root-local order lookup.
-            writeln!(code, "  hostId: false,").map_err(format_error)?;
-        }
-        writeln!(code, "  defaults: {{").map_err(format_error)?;
-        for prop in &self.module.props {
-            writeln!(
-                code,
-                "    {}: {},",
-                prop.local_name,
-                default_value_for_prop(prop)
-            )
-            .map_err(format_error)?;
-        }
-        writeln!(code, "  }},").map_err(format_error)?;
-        writeln!(code, "  props: {{").map_err(format_error)?;
-        for (prop_index, prop) in self.module.props.iter().enumerate() {
-            let bit_part = if prop_index < 31 {
-                format!(" bit: {},", 1u32 << prop_index)
-            } else {
-                String::new()
-            };
-            let c_mask = self.computed_invalidation_mask(&prop.local_name);
-            let c_mask_part = if self.module.computed.is_empty() {
-                String::new()
-            } else {
-                format!(" cMask: {c_mask},")
-            };
-            let reflect_part = if prop.reflect { ", reflect: true" } else { "" };
-            writeln!(
-                code,
-                "    {}: {{ source: \"{}\", attribute: \"{}\",{bit_part}{c_mask_part} coerce: (value) => {}{reflect_part} }},",
-                prop.prop_name,
-                prop.local_name,
-                prop.attribute_name,
-                setter_parse_expression(prop),
-            )
-            .map_err(format_error)?;
-        }
-        writeln!(code, "  }},").map_err(format_error)?;
-        writeln!(code, "  attrs: {{").map_err(format_error)?;
-        for (prop_index, prop) in self.module.props.iter().enumerate() {
-            if prop.kind == PropKind::Rich {
-                continue;
+        // An `auto` build decides in the bundler; development builds report
+        // the mismatch instead.
+        match self.mode {
+            CompileMode::Development => {}
+            CompileMode::Production => {
+                writeln!(code, "  remount: true,").map_err(format_error)?;
             }
-            let bit_part = if prop_index < 31 {
-                format!(" bit: {},", 1u32 << prop_index)
-            } else {
-                String::new()
-            };
-            let c_mask = self.computed_invalidation_mask(&prop.local_name);
-            let c_mask_part = if self.module.computed.is_empty() {
-                String::new()
-            } else {
-                format!(" cMask: {c_mask},")
-            };
-            writeln!(
-                code,
-                "    \"{}\": {{ prop: \"{}\",{bit_part}{c_mask_part} parse: (value) => {} }},",
-                prop.attribute_name,
-                prop.local_name,
-                attr_parse_expression(prop, "value")
-            )
-            .map_err(format_error)?;
+            CompileMode::Auto => {
+                writeln!(code, "  remount: !(import.meta.env?.DEV ?? true),")
+                    .map_err(format_error)?;
+            }
         }
-        writeln!(code, "  }},").map_err(format_error)?;
         if !self.module.options.styles.is_empty() {
             writeln!(code, "  styles: __naosComponentStyles,").map_err(format_error)?;
         }
-        writeln!(code, "}};").map_err(format_error)?;
-        writeln!(code).map_err(format_error)?;
+        if props.is_empty() {
+            writeln!(code, "}};\n").map_err(format_error)?;
+            return Ok(());
+        }
+        writeln!(code, "  defaults: {{").map_err(format_error)?;
+        for prop in props {
+            let default = default_value_for_prop(prop);
+            if is_literal_default(&default) {
+                writeln!(code, "    {}: {default},", prop.local_name).map_err(format_error)?;
+            } else {
+                // Every instance evaluates its own arrays, objects, calls and
+                // module state.
+                writeln!(code, "    get {}() {{", prop.local_name).map_err(format_error)?;
+                writeln!(code, "      return {default};").map_err(format_error)?;
+                writeln!(code, "    }},").map_err(format_error)?;
+            }
+        }
+        writeln!(code, "  }},").map_err(format_error)?;
+        let kinds = props
+            .iter()
+            .map(|prop| match prop.kind {
+                PropKind::String => "__naosStringProp",
+                PropKind::Boolean => "__naosBooleanProp",
+                PropKind::Number => "__naosNumberProp",
+                PropKind::Rich => "__naosRichProp",
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        write!(code, "}}, [{kinds}]").map_err(format_error)?;
+        let details = props
+            .iter()
+            .filter_map(|prop| self.prop_details(prop))
+            .collect::<Vec<_>>();
+        if !details.is_empty() {
+            writeln!(code, ", {{").map_err(format_error)?;
+            for detail in details {
+                writeln!(code, "  {detail},").map_err(format_error)?;
+            }
+            write!(code, "}}").map_err(format_error)?;
+        }
+        writeln!(code, ");\n").map_err(format_error)?;
         Ok(())
+    }
+
+    /// What `propsSpec()` cannot derive from a prop's name, kind and default.
+    fn prop_details(&self, prop: &PropDefinition) -> Option<String> {
+        let mut details = Vec::new();
+        if prop.prop_name != prop.local_name {
+            details.push(format!("name: \"{}\"", escape_js_string(&prop.prop_name)));
+        }
+        if prop.attribute_name != default_attribute_name(&prop.local_name) {
+            details.push(format!(
+                "attribute: \"{}\"",
+                escape_js_string(&prop.attribute_name)
+            ));
+        }
+        if prop.reflect {
+            details.push("reflect: true".to_owned());
+        }
+        let c_mask = self.computed_invalidation_mask(&prop.local_name);
+        if !self.module.computed.is_empty() && c_mask != 0 {
+            details.push(format!("cMask: {c_mask}"));
+        }
+        (!details.is_empty()).then(|| format!("{}: {{ {} }}", prop.local_name, details.join(", ")))
     }
 
     fn emit_style_imports(&self, code: &mut String) -> CompilerResult<()> {
@@ -2282,7 +2329,8 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_observed_attributes(&self, code: &mut String) -> CompilerResult<()> {
-        if !self.has_observed_attributes() {
+        // `defineProps()` derives the list from the props otherwise.
+        if self.form_model().is_none() {
             return Ok(());
         }
         let attributes = self
@@ -2329,17 +2377,8 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         if !self.module.props.is_empty() {
-            writeln!(code, "  #props = {{").map_err(format_error)?;
-            for prop in &self.module.props {
-                writeln!(
-                    code,
-                    "    {}: {},",
-                    prop.local_name,
-                    default_value_for_prop(prop)
-                )
+            writeln!(code, "  #props = {{ ...__naosComponentSpec.defaults }};")
                 .map_err(format_error)?;
-            }
-            writeln!(code, "  }};").map_err(format_error)?;
         }
         for index in 0..self.module.states.len() {
             writeln!(code, "  #s{index};").map_err(format_error)?;
@@ -2402,11 +2441,7 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         for field in &self.spread_fields {
-            writeln!(
-                code,
-                "  #{field} = {{ names: new Set(), listeners: new Map(), styles: new Set(), raw: false }};"
-            )
-            .map_err(format_error)?;
+            writeln!(code, "  #{field} = __naosSpreadCache();").map_err(format_error)?;
         }
         for field in &self.style_cache_fields {
             writeln!(code, "  #{field} = {{ styles: new Set(), raw: false }};")
@@ -2565,12 +2600,13 @@ impl<'a> CodeGenerator<'a> {
         );
         writeln!(
             code,
-            "    const kernel = __naosCreateKernel({});",
+            "    this.#root = __naosCreateKernel({}).root;",
             arguments.join(", ")
         )
         .map_err(format_error)?;
-        writeln!(code, "    this.#root = kernel.root;").map_err(format_error)?;
-        writeln!(code, "    this[__naosKernel] = kernel;").map_err(format_error)?;
+        if !self.list_keyed_registrations.is_empty() {
+            writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
+        }
         for registration in &self.list_keyed_registrations {
             writeln!(code, "    {registration}").map_err(format_error)?;
         }
@@ -2588,31 +2624,16 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_lifecycle(&self, code: &mut String) -> CompilerResult<()> {
-        writeln!(code, "  connectedCallback() {{").map_err(format_error)?;
-        writeln!(code, "    __naosConnect(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  disconnectedCallback() {{").map_err(format_error)?;
-        writeln!(code, "    __naosDisconnect(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        if self.moves_without_lifecycle() {
-            // `moveBefore()` (keyed list reorders) keeps this element connected;
-            // refresh cached scheduler depth without a disconnect/connect pair (#534).
-            writeln!(
-                code,
-                "  connectedMoveCallback() {{ __naosConnectedMove(this[__naosKernel]); }}"
-            )
-            .map_err(format_error)?;
-        }
-        if self.has_observed_attributes() {
+        // `setupLifecycle()` and `defineProps()` install the callbacks that
+        // only call into the kernel.
+        if let Some(model) = self.form_model() {
+            let live = model.properties().0;
             writeln!(
                 code,
                 "  attributeChangedCallback(name, oldValue, newValue) {{"
             )
             .map_err(format_error)?;
-            if let Some(model) = self.form_model() {
-                let live = model.properties().0;
-                writeln!(code, "    if (name === '{live}') {{ if (oldValue !== newValue && this.#currentValue === undefined) this.#syncModel(); return; }}").map_err(format_error)?;
-            }
+            writeln!(code, "    if (name === '{live}') {{ if (oldValue !== newValue && this.#currentValue === undefined) this.#syncModel(); return; }}").map_err(format_error)?;
             writeln!(
                 code,
                 "    __naosAttrChanged(this[__naosKernel], name, oldValue, newValue);"
@@ -3028,24 +3049,10 @@ impl<'a> CodeGenerator<'a> {
             for line in walk_lines {
                 writeln!(code, "    {line}").map_err(format_error)?;
             }
-            for line in &self.mount_lines {
-                if let Some(field) = Self::mount_field_write(line)
-                    && self.is_elided(field)
-                {
-                    continue;
-                }
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
+            self.emit_mount_ops(code)?;
             writeln!(code, "    this.#root.append(fragment);").map_err(format_error)?;
         } else {
-            for line in &self.mount_lines {
-                if let Some(field) = Self::mount_field_write(line)
-                    && self.is_elided(field)
-                {
-                    continue;
-                }
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
+            self.emit_mount_ops(code)?;
         }
         if !self.ref_lines.is_empty() {
             writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
@@ -3057,69 +3064,25 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    /// The field a `#mount` line only writes, as in `this.#node3 = node3;`
-    /// or `this.#text1 = holes[1];`: the value reads no field and calls
-    /// nothing, so leaving the line out of the probe hides no read.
-    fn mount_field_write(line: &str) -> Option<&str> {
-        let (field, value) = line.strip_prefix("this.#")?.split_once(" = ")?;
-        let value = value.strip_suffix(';')?;
-        (!value.contains('#') && !value.contains('(')).then_some(field)
+    fn emit_mount_ops(&self, code: &mut String) -> CompilerResult<()> {
+        for statement in dom_build_lines(&self.mount_ops, |field| self.is_elided(field)) {
+            for line in statement.lines() {
+                writeln!(code, "    {line}").map_err(format_error)?;
+            }
+        }
+        Ok(())
     }
 
     fn emit_hydration(&self, code: &mut String) -> CompilerResult<()> {
         writeln!(code, "  #hydrate() {{").map_err(format_error)?;
-        match self.mode {
-            CompileMode::Development => {
-                self.emit_hydration_lookups(code, "    ")?;
-                if !self.ref_lines.is_empty() {
-                    writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
-                }
-                if !self.listener_lines.is_empty() {
-                    writeln!(code, "    this.#installEventListeners();").map_err(format_error)?;
-                }
-                writeln!(code, "  }}").map_err(format_error)?;
-            }
-            CompileMode::Production => {
-                writeln!(code, "    try {{").map_err(format_error)?;
-                self.emit_hydration_lookups(code, "      ")?;
-                if !self.ref_lines.is_empty() {
-                    writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
-                }
-                if !self.listener_lines.is_empty() {
-                    writeln!(code, "      this.#installEventListeners();").map_err(format_error)?;
-                }
-                writeln!(code, "    }} catch {{").map_err(format_error)?;
-                writeln!(code, "      this.#remount();").map_err(format_error)?;
-                writeln!(code, "    }}").map_err(format_error)?;
-                writeln!(code, "  }}").map_err(format_error)?;
-                writeln!(code, "  #remount() {{").map_err(format_error)?;
-                writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
-                writeln!(code, "    this.#mount();").map_err(format_error)?;
-                writeln!(code, "  }}").map_err(format_error)?;
-            }
-            CompileMode::Auto => {
-                writeln!(code, "    try {{").map_err(format_error)?;
-                self.emit_hydration_lookups(code, "      ")?;
-                if !self.ref_lines.is_empty() {
-                    writeln!(code, "      this.#applyRefs();").map_err(format_error)?;
-                }
-                if !self.listener_lines.is_empty() {
-                    writeln!(code, "      this.#installEventListeners();").map_err(format_error)?;
-                }
-                writeln!(code, "    }} catch (error) {{").map_err(format_error)?;
-                writeln!(code, "      if (import.meta.env?.DEV ?? true) {{")
-                    .map_err(format_error)?;
-                writeln!(code, "        throw error;").map_err(format_error)?;
-                writeln!(code, "      }}").map_err(format_error)?;
-                writeln!(code, "      this.#remount();").map_err(format_error)?;
-                writeln!(code, "    }}").map_err(format_error)?;
-                writeln!(code, "  }}").map_err(format_error)?;
-                writeln!(code, "  #remount() {{").map_err(format_error)?;
-                writeln!(code, "    this.#root.replaceChildren();").map_err(format_error)?;
-                writeln!(code, "    this.#mount();").map_err(format_error)?;
-                writeln!(code, "  }}").map_err(format_error)?;
-            }
+        self.emit_hydration_lookups(code, "    ")?;
+        if !self.ref_lines.is_empty() {
+            writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
         }
+        if !self.listener_lines.is_empty() {
+            writeln!(code, "    this.#installEventListeners();").map_err(format_error)?;
+        }
+        writeln!(code, "  }}").map_err(format_error)?;
         if !self.listener_lines.is_empty() {
             writeln!(code, "  #installEventListeners() {{").map_err(format_error)?;
             for line in &self.listener_lines {
@@ -3426,7 +3389,10 @@ impl<'a> CodeGenerator<'a> {
                 )
             })
             .collect::<Vec<_>>();
-        if let Some(early_return) = self.dirty_early_return_line(&effect_dependencies) {
+        // The guard of a single effect already is the early return.
+        if effect_dependencies.len() > 1
+            && let Some(early_return) = self.dirty_early_return_line(&effect_dependencies)
+        {
             writeln!(code, "    {early_return}").map_err(format_error)?;
         }
         for (index, dependencies) in effect_dependencies.iter().enumerate() {
@@ -3487,13 +3453,7 @@ impl<'a> CodeGenerator<'a> {
             .iter()
             .map(|step| step.dependencies.clone())
             .collect::<Vec<_>>();
-        if let Some(early_return) = self.dirty_early_return_line(&step_dependencies) {
-            writeln!(code, "    {early_return}").map_err(format_error)?;
-        }
-        if self.update_uses_self_alias {
-            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
-        }
-
+        let early_return = self.dirty_early_return_line(&step_dependencies);
         // Any target node written by steps with different dependency sets
         // acts as a barrier so writes to the same DOM node never reorder.
         let mut node_dep_sets: BTreeMap<&str, &ReactiveDependencies> = BTreeMap::new();
@@ -3518,6 +3478,11 @@ impl<'a> CodeGenerator<'a> {
                     .is_some_and(|node| !conflicting_nodes.contains(node))
         };
 
+        let mut body = String::new();
+        let mut blocks = 0;
+        // Consecutive groups with the same dependencies, waiting for a
+        // different one, so they share one guard.
+        let mut pending: Option<(&ReactiveDependencies, Vec<&UpdateStep>)> = None;
         let mut cursor = 0;
         while cursor < self.update_steps.len() {
             if !is_groupable(&self.update_steps[cursor]) {
@@ -3532,7 +3497,7 @@ impl<'a> CodeGenerator<'a> {
                     end += 1;
                 }
                 let slice: Vec<&UpdateStep> = self.update_steps[cursor..end].iter().collect();
-                self.emit_update_group(code, dependencies, &slice, "    ")?;
+                blocks += self.queue_update_group(&mut body, &mut pending, dependencies, slice)?;
                 cursor = end;
                 continue;
             }
@@ -3573,6 +3538,8 @@ impl<'a> CodeGenerator<'a> {
             }
 
             if single_bit_groups.len() >= 8 {
+                blocks += self.flush_update_group(&mut body, pending.take())? + 1;
+                let code = &mut body;
                 let combined_mask: u32 = single_bit_groups
                     .iter()
                     .fold(0, |acc, (mask, _)| acc | *mask);
@@ -3596,16 +3563,56 @@ impl<'a> CodeGenerator<'a> {
                 writeln!(code, "      }}").map_err(format_error)?;
                 writeln!(code, "    }}").map_err(format_error)?;
                 for (deps, steps) in other_groups {
-                    self.emit_update_group(code, deps, &steps, "    ")?;
+                    blocks += self.queue_update_group(&mut body, &mut pending, deps, steps)?;
                 }
             } else {
                 for (deps, steps) in groups {
-                    self.emit_update_group(code, deps, &steps, "    ")?;
+                    blocks += self.queue_update_group(&mut body, &mut pending, deps, steps)?;
                 }
             }
         }
+        blocks += self.flush_update_group(&mut body, pending)?;
+        // The guard of a single block already is the early return.
+        if let Some(early_return) = early_return.filter(|_| blocks > 1) {
+            writeln!(code, "    {early_return}").map_err(format_error)?;
+        }
+        if self.update_uses_self_alias {
+            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
+        }
+        code.push_str(&body);
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
+    }
+
+    /// Adds `steps` to the pending group when both have the same
+    /// dependencies; otherwise emits the pending group first. Returns the
+    /// number of emitted blocks.
+    fn queue_update_group<'s>(
+        &self,
+        code: &mut String,
+        pending: &mut Option<(&'s ReactiveDependencies, Vec<&'s UpdateStep>)>,
+        dependencies: &'s ReactiveDependencies,
+        steps: Vec<&'s UpdateStep>,
+    ) -> CompilerResult<usize> {
+        if let Some((pending_dependencies, pending_steps)) = pending
+            && *pending_dependencies == dependencies
+        {
+            pending_steps.extend(steps);
+            return Ok(0);
+        }
+        self.flush_update_group(code, pending.replace((dependencies, steps)))
+    }
+
+    fn flush_update_group(
+        &self,
+        code: &mut String,
+        group: Option<(&ReactiveDependencies, Vec<&UpdateStep>)>,
+    ) -> CompilerResult<usize> {
+        let Some((dependencies, steps)) = group else {
+            return Ok(0);
+        };
+        self.emit_update_group(code, dependencies, &steps, "    ")?;
+        Ok(1)
     }
 
     fn emit_update_group(
@@ -3660,17 +3667,11 @@ impl<'a> CodeGenerator<'a> {
                 |version| format!("\"{}\"", escape_js_string(version)),
             );
             writeln!(
-            code,
-            "const __naosComponentMetadata = Object.freeze({{ packageName: \"{}\", packageVersion: {}, tagName: \"{}\" }});",
-            escape_js_string(&self.module.package.name),
-            package_version,
-            escape_js_string(&self.module.tag_name)
-        )
-        .map_err(format_error)?;
-            writeln!(
                 code,
-                "__naosDefineComponent(\"{}\", {}, __naosComponentMetadata);",
-                self.module.tag_name, self.module.class_name
+                "__naosDefineComponent(\"{}\", {}, {{ packageName: \"{}\", packageVersion: {package_version} }});",
+                escape_js_string(&self.module.tag_name),
+                self.module.class_name,
+                escape_js_string(&self.module.package.name),
             )
             .map_err(format_error)?;
         }
@@ -3751,26 +3752,32 @@ impl<'a> CodeGenerator<'a> {
         tag_name: &str,
         variable: &str,
         namespace: ElementNamespace,
-    ) -> String {
+    ) -> DomOp {
         // The HTML parser lowercases `<sVg>`; build the same element.
         let tag_name = if is_svg_root(tag_name) {
             "svg"
         } else {
             tag_name
         };
-        let tag = escape_js_string(tag_name);
-        match namespace {
-            ElementNamespace::Svg => format!(
-                "const {variable} = document.createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\");"
-            ),
-            // The parser lowercases MathML names, which have no mixed case.
-            ElementNamespace::MathMl => format!(
-                "const {variable} = document.createElementNS(\"http://www.w3.org/1998/Math/MathML\", \"{}\");",
-                tag.to_ascii_lowercase()
-            ),
-            ElementNamespace::Html => {
-                format!("const {variable} = document.createElement(\"{tag}\");")
-            }
+        DomOp::Element {
+            variable: variable.to_owned(),
+            tag: match namespace {
+                // The parser lowercases MathML names, which have no mixed case.
+                ElementNamespace::MathMl => tag_name.to_ascii_lowercase(),
+                ElementNamespace::Html | ElementNamespace::Svg => tag_name.to_owned(),
+            },
+            namespace,
+        }
+    }
+
+    /// Appends a clone of a static template to `parent`.
+    fn static_template_append(&self, parent: &str, template_index: usize) -> DomOp {
+        DomOp::Append {
+            parent: parent.to_owned(),
+            child: DomChild::Expression(format!(
+                "(__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true)",
+                escape_js_template_literal(&self.static_templates[template_index])
+            )),
         }
     }
 
@@ -3804,10 +3811,9 @@ impl<'a> CodeGenerator<'a> {
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let namespace = self.element_namespace(&tag_name, element);
         self.node_fields.push(field.clone());
-        self.mount_lines
+        self.mount_ops
             .push(self.create_dom_element(&tag_name, &variable, namespace));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
+        self.mount_ops.push(DomOp::field(&field, &variable));
 
         let field_reference = format!("this.#{field}");
         let mut follows_spread = false;
@@ -3852,9 +3858,12 @@ impl<'a> CodeGenerator<'a> {
             && let Some(next_row_index) = self.virtual_thead_row_index.as_mut()
         {
             if !element_has_named_attribute(element, "aria-rowindex") {
-                self.mount_lines.push(format!(
-                    "{variable}.setAttribute(\"aria-rowindex\", \"{next_row_index}\");"
-                ));
+                self.mount_ops.push(DomOp::Attribute {
+                    target: variable.clone(),
+                    name: "aria-rowindex".to_owned(),
+                    value: format!("\"{next_row_index}\""),
+                    namespace: None,
+                });
             }
             *next_row_index += 1;
         }
@@ -4019,10 +4028,8 @@ impl<'a> CodeGenerator<'a> {
                 }
                 let template_index = self.static_templates.len();
                 self.static_templates.push(html);
-                self.mount_lines.push(format!(
-                    "{parent_variable}.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
-                    escape_js_template_literal(&self.static_templates[template_index])
-                ));
+                self.mount_ops
+                    .push(self.static_template_append(parent_variable, template_index));
             } else if run_start == index {
                 self.emit_child(parent_variable, &children[index], parent_span)?;
                 index += 1;
@@ -4044,14 +4051,14 @@ impl<'a> CodeGenerator<'a> {
         match child {
             TemplateChild::Element(child_element) => {
                 let child_variable = self.emit_element(child_element)?;
-                self.mount_lines
-                    .push(format!("{parent_variable}.append({child_variable});"));
+                self.mount_ops
+                    .push(DomOp::append_node(parent_variable, &child_variable));
             }
             TemplateChild::List(renderer) => {
                 let child_variable =
                     self.emit_list_control(renderer, ListMountTarget::CreateSpan)?;
-                self.mount_lines
-                    .push(format!("{parent_variable}.append({child_variable});"));
+                self.mount_ops
+                    .push(DomOp::append_node(parent_variable, &child_variable));
             }
             TemplateChild::Expression(expression) => {
                 self.emit_expression(parent_variable, expression, parent_span)?;
@@ -4232,21 +4239,21 @@ impl<'a> CodeGenerator<'a> {
         self.mark_field_read(&fallback_field);
         self.control_state_fields
             .push((active_field.clone(), "false"));
-        self.mount_lines
-            .extend(container.create_lines(&variable, Some("show")));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
-        self.mount_lines
-            .extend(container.create_lines(&content_variable, None));
-        self.mount_lines
-            .push(format!("this.#{content_field} = {content_variable};"));
-        self.mount_lines
-            .extend(container.create_lines(&fallback_variable, None));
-        self.mount_lines
-            .push(format!("this.#{fallback_field} = {fallback_variable};"));
-        self.mount_lines.push(format!(
-            "{variable}.append({content_variable}, {fallback_variable});"
-        ));
+        self.mount_ops
+            .push(DomOp::control(&variable, container, Some("show")));
+        self.mount_ops.push(DomOp::field(&field, &variable));
+        self.mount_ops
+            .push(DomOp::control(&content_variable, container, None));
+        self.mount_ops
+            .push(DomOp::field(&content_field, &content_variable));
+        self.mount_ops
+            .push(DomOp::control(&fallback_variable, container, None));
+        self.mount_ops
+            .push(DomOp::field(&fallback_field, &fallback_variable));
+        self.mount_ops
+            .push(DomOp::append_node(&variable, &content_variable));
+        self.mount_ops
+            .push(DomOp::append_node(&variable, &fallback_variable));
 
         // The condition is evaluated before the branches' own steps, which
         // run only while their branch is active.
@@ -4258,12 +4265,12 @@ impl<'a> CodeGenerator<'a> {
                 format!("{active} = Boolean({when_lowered});"),
                 control_flow_visibility_update(
                     &format!("this.#{content_field}"),
-                    &format!("!{active}"),
+                    &active,
                     container,
                 ),
                 control_flow_visibility_update(
                     &format!("this.#{fallback_field}"),
-                    &active,
+                    &format!("!{active}"),
                     container,
                 ),
             ],
@@ -4325,14 +4332,12 @@ impl<'a> CodeGenerator<'a> {
                     self.serialize_imperative_static_element(fallback, &mut html)?;
                     let template_index = self.static_templates.len();
                     self.static_templates.push(html);
-                    self.mount_lines.push(format!(
-                        "{fallback_variable}.append((__naosStatic{template_index} ??= __naosCreateTemplate`{}`).content.cloneNode(true));",
-                        escape_js_template_literal(&self.static_templates[template_index])
-                    ));
+                    self.mount_ops
+                        .push(self.static_template_append(fallback_variable, template_index));
                 } else {
                     let fallback_child = self.emit_element(fallback)?;
-                    self.mount_lines
-                        .push(format!("{fallback_variable}.append({fallback_child});"));
+                    self.mount_ops
+                        .push(DomOp::append_node(fallback_variable, &fallback_child));
                 }
             }
             AttributeValue::Static(value) => {
@@ -4368,10 +4373,9 @@ impl<'a> CodeGenerator<'a> {
         self.node_fields.push(field.clone());
         self.control_state_fields
             .push((selected_field.clone(), "-1"));
-        self.mount_lines
-            .extend(container.create_lines(&variable, Some("switch")));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
+        self.mount_ops
+            .push(DomOp::control(&variable, container, Some("switch")));
+        self.mount_ops.push(DomOp::field(&field, &variable));
 
         let mut branch_fields = Vec::new();
         for match_index in 0..matches.len() {
@@ -4379,12 +4383,12 @@ impl<'a> CodeGenerator<'a> {
             let branch_field = format!("{field}Match{match_index}");
             self.node_fields.push(branch_field.clone());
             self.mark_field_read(&branch_field);
-            self.mount_lines
-                .extend(container.create_lines(&branch_variable, None));
-            self.mount_lines
-                .push(format!("this.#{branch_field} = {branch_variable};"));
-            self.mount_lines
-                .push(format!("{variable}.append({branch_variable});"));
+            self.mount_ops
+                .push(DomOp::control(&branch_variable, container, None));
+            self.mount_ops
+                .push(DomOp::field(&branch_field, &branch_variable));
+            self.mount_ops
+                .push(DomOp::append_node(&variable, &branch_variable));
             branch_fields.push(branch_field);
         }
 
@@ -4415,7 +4419,7 @@ impl<'a> CodeGenerator<'a> {
         for (match_index, branch_field) in branch_fields.iter().enumerate() {
             update_lines.push(control_flow_visibility_update(
                 &format!("this.#{branch_field}"),
-                &format!("{selected} !== {match_index}"),
+                &format!("{selected} === {match_index}"),
                 container,
             ));
         }
@@ -4495,7 +4499,6 @@ impl<'a> CodeGenerator<'a> {
         let order_field = format!("{field}Order");
         let create_method = format!("{field}CreateRecord");
         let patch_method = format!("{field}PatchRecord");
-        let source_variable = format!("{field}Source");
         let items_variable = format!("{field}Items");
         let previous_records_variable = format!("{field}Previous");
         let next_records_variable = format!("{field}NextRecords");
@@ -4518,9 +4521,6 @@ impl<'a> CodeGenerator<'a> {
             renderer,
         )?;
         let row_has_custom = template_element_has_custom_elements(&renderer.template);
-        if row_has_custom {
-            self.uses_inert_document = true;
-        }
         if row_template
             .listeners
             .iter()
@@ -4552,17 +4552,16 @@ impl<'a> CodeGenerator<'a> {
             ListMountTarget::ExistingParent(container) => {
                 // The list owns every child of its parent element, so the rows go
                 // straight into it (`tbody > tr`, not `tbody > span > tr`).
-                self.mount_lines
-                    .push(format!("this.#{field} = {};", container.variable));
+                self.mount_ops
+                    .push(DomOp::field(&field, &container.variable));
                 self.node_aliases
                     .push((field.clone(), container.field.clone()));
             }
             ListMountTarget::CreateSpan => {
                 let container = self.control_container();
-                self.mount_lines
-                    .extend(container.create_lines(&variable, Some("for")));
-                self.mount_lines
-                    .push(format!("this.#{field} = {variable};"));
+                self.mount_ops
+                    .push(DomOp::control(&variable, container, Some("for")));
+                self.mount_ops.push(DomOp::field(&field, &variable));
             }
             ListMountTarget::TemplateSpanHole => {
                 // The template already contains the `display: contents` anchor
@@ -4578,27 +4577,40 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("let {row_prototype};"));
         self.module_prelude_lines
             .push(format!("function {row_factory}() {{"));
-        self.module_prelude_lines
-            .push(format!("  if ({row_prototype} === undefined) {{"));
-        if row_has_custom {
+        let mut build = dom_expression_lines(
+            &row_template.prototype_ops,
+            row_has_custom,
+            &row_template.root_variable,
+        );
+        let prototype = format!("({row_prototype} ??= {})", build.pop().unwrap_or_default());
+        // Statements before the last one only exist for shapes that one
+        // expression cannot build, so they run once with the prototype.
+        if build.is_empty() {
+            let clone = if row_has_custom {
+                format!("return document.importNode({prototype}, true);")
+            } else {
+                format!("return {prototype}.cloneNode(true);")
+            };
             self.module_prelude_lines
-                .push("    const document = __naosInertDocument();".to_owned());
-        }
-        for line in &row_template.prototype_lines {
-            self.module_prelude_lines.push(format!("    {line}"));
-        }
-        self.module_prelude_lines.push(format!(
-            "    {row_prototype} = {};",
-            row_template.root_variable
-        ));
-        self.module_prelude_lines.push("  }".to_owned());
-        if row_has_custom {
-            self.module_prelude_lines.push(format!(
-                "  return document.importNode({row_prototype}, true);"
-            ));
+                .extend(clone.lines().map(|line| format!("  {line}")));
         } else {
             self.module_prelude_lines
-                .push(format!("  return {row_prototype}.cloneNode(true);"));
+                .push(format!("  if (!{row_prototype}) {{"));
+            for statement in build {
+                self.module_prelude_lines
+                    .extend(statement.lines().map(|line| format!("    {line}")));
+            }
+            self.module_prelude_lines.extend(
+                format!("{prototype};")
+                    .lines()
+                    .map(|line| format!("    {line}")),
+            );
+            self.module_prelude_lines.push("  }".to_owned());
+            self.module_prelude_lines.push(if row_has_custom {
+                format!("  return document.importNode({row_prototype}, true);")
+            } else {
+                format!("  return {row_prototype}.cloneNode(true);")
+            });
         }
         self.module_prelude_lines.push("}".to_owned());
 
@@ -4637,7 +4649,7 @@ impl<'a> CodeGenerator<'a> {
             format!("#{create_method}({value_parameter}, {loop_index_variable})")
         };
         let mut create_body = Vec::new();
-        let mut create_uses_self = row_template.uses_self_alias;
+        let mut create_uses_self = false;
         create_body.push(format!(
             "const {} = {row_factory}();",
             row_template.root_variable
@@ -4665,16 +4677,14 @@ impl<'a> CodeGenerator<'a> {
                 "{record_variable}.item = () => {record_variable}.value;"
             ));
         }
-        let create_needs_scope = !is_virtual
-            || row_template
-                .listeners
-                .iter()
-                .any(|listener| listener.options_expression.is_some());
-        if create_needs_scope {
-            for line in &scope_lines {
-                create_body.push(line.clone());
-            }
-        }
+        // Listener options are evaluated once, when the row is created.
+        let listener_options = row_template
+            .listeners
+            .iter()
+            .filter_map(|listener| listener.options_expression.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        create_body.extend(used_scope_lines(&scope_lines, &listener_options));
         // Delegated handlers by event type, as `target: handler` entries.
         let mut delegated: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for listener in &row_template.listeners {
@@ -4717,7 +4727,7 @@ impl<'a> CodeGenerator<'a> {
                     ));
                 }
             }
-            for line in &scope_lines {
+            for line in used_scope_lines(&scope_lines, &lowered_body.code) {
                 handler_body.push(format!("  {line}"));
             }
             handler_body.push(format!("  {}", lowered_body.code));
@@ -4758,18 +4768,19 @@ impl<'a> CodeGenerator<'a> {
                 self.listener_lines.push("});".to_owned());
             }
         }
-        if !is_virtual {
-            for binding in &row_template.bindings {
-                create_body.extend(binding.create_lines(&record_variable));
-                if let Some(keyed) = &binding.keyed
-                    && let Some(key_prop) = &keyed.key_property
-                {
-                    create_body.push(format!(
-                        "{record_variable}.{key_prop} = {};",
-                        keyed.key_expression
-                    ));
-                }
-            }
+        if !row_template.bindings.is_empty() {
+            // The caches hold what the prototype holds, so the first pass
+            // writes only values that differ from it.
+            let full_pass = if !use_external_dirty {
+                ""
+            } else if self.has_overflow_sources() {
+                ", -1, null"
+            } else {
+                ", -1"
+            };
+            create_body.push(format!(
+                "this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{full_pass});"
+            ));
         }
         create_body.push(format!("return {record_variable};"));
         let mut method = vec![format!("{create_sig} {{")];
@@ -4812,13 +4823,12 @@ impl<'a> CodeGenerator<'a> {
         {
             let keyed_method = format!("{field}Keyed{group_index}");
             let mut keyed_body = Vec::new();
-            for line in &scope_lines {
-                keyed_body.push(line.clone());
-            }
             for binding_index in binding_indices {
                 keyed_body
                     .extend(row_template.bindings[binding_index].update_lines(&record_variable));
             }
+            let scope = used_scope_lines(&scope_lines, &keyed_body.join("\n"));
+            keyed_body.splice(0..0, scope);
             let mut method_lines = vec![format!("#{keyed_method}({record_variable}) {{")];
             if row_template.uses_self_alias {
                 method_lines.push("  const __naosSelf = this;".to_owned());
@@ -4923,10 +4933,7 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!("const {driver_variable} = this.#{field}Virtual;"));
             virtual_update_lines.push(format!("if ({driver_variable}) {{"));
             virtual_update_lines.push(format!(
-                "  const {source_variable} = ({lowered_each}) ?? [];"
-            ));
-            virtual_update_lines.push(format!(
-                "  const {items_variable} = Array.isArray({source_variable}) ? {source_variable} : Array.from({source_variable});"
+                "  const {items_variable} = __naosListItems({lowered_each});"
             ));
             let is_measured = matches!(
                 virtual_config.layout,
@@ -5165,22 +5172,6 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!(
                 "        {record_variable} = this.#{create_method}({item_value}, {loop_index_variable});"
             ));
-            if let Some(line) = &item_accessor_line {
-                virtual_update_lines.push(format!("        {line}"));
-            }
-            for binding in &row_template.bindings {
-                for line in binding.create_lines(&record_variable) {
-                    virtual_update_lines.push(format!("        {line}"));
-                }
-                if let Some(keyed) = &binding.keyed
-                    && let Some(key_prop) = &keyed.key_property
-                {
-                    virtual_update_lines.push(format!(
-                        "        {record_variable}.{key_prop} = {};",
-                        keyed.key_expression
-                    ));
-                }
-            }
             virtual_update_lines.push("      } else {".to_owned());
             virtual_update_lines.push(format!("        {retained_variable} += 1;"));
             virtual_update_lines.push(format!(
@@ -5292,16 +5283,11 @@ impl<'a> CodeGenerator<'a> {
                     |duplicates| duplicates.rows_expression(&next_records_variable),
                 );
                 virtual_update_lines.push(format!("  for (const {record_variable} of {rows}) {{"));
-                for line in list_row_binding_scope_lines(renderer, &record_variable) {
-                    virtual_update_lines.push(format!("    {line}"));
-                }
-                for binding in &row_template.refs {
-                    virtual_update_lines.push(format!(
-                        "    {record_variable}.{}({});",
-                        binding.property,
-                        binding.argument()
-                    ));
-                }
+                virtual_update_lines.extend(
+                    row_ref_lines(renderer, &row_template.refs, &record_variable)
+                        .into_iter()
+                        .map(|line| format!("    {line}")),
+                );
                 virtual_update_lines.push("  }".to_owned());
             }
 
@@ -5380,12 +5366,9 @@ impl<'a> CodeGenerator<'a> {
 
         // Non-virtual list update: array-first two-ended reconciliation for
         // item-keyed `<For>` and direct prefix/tail array sync for `<Index>` (#533).
-        let mut update_lines = vec![
-            format!("const {source_variable} = ({lowered_each}) ?? [];"),
-            format!(
-                "const {items_variable} = Array.isArray({source_variable}) ? {source_variable} : Array.from({source_variable});"
-            ),
-        ];
+        let mut update_lines = vec![format!(
+            "const {items_variable} = __naosListItems({lowered_each});"
+        )];
         if uses_flip {
             let flip_changed = format!("{field}FlipChanged");
             update_lines.push(format!("let {flip_rects_variable};"));
@@ -5488,14 +5471,11 @@ impl<'a> CodeGenerator<'a> {
             update_lines.push(format!(
                 "for (const {record_variable} of this.#{records_field}) {{"
             ));
-            update_lines.extend(list_row_binding_scope_lines(renderer, &record_variable));
-            for binding in &row_template.refs {
-                update_lines.push(format!(
-                    "  {record_variable}.{}({});",
-                    binding.property,
-                    binding.argument()
-                ));
-            }
+            update_lines.extend(
+                row_ref_lines(renderer, &row_template.refs, &record_variable)
+                    .into_iter()
+                    .map(|line| format!("  {line}")),
+            );
             update_lines.push("}".to_owned());
         }
         if uses_flip {
@@ -5737,7 +5717,7 @@ impl<'a> CodeGenerator<'a> {
             index_name: renderer.index_name.clone(),
             row_key_raw,
             next_index: 0,
-            prototype_lines: Vec::new(),
+            prototype_ops: Vec::new(),
             nodes: Vec::new(),
             record_properties: Vec::new(),
             record_targets: BTreeSet::new(),
@@ -5767,7 +5747,7 @@ impl<'a> CodeGenerator<'a> {
         list_row_walk(&build.nodes, root, &mut walk_lines);
         Ok(ListRowTemplate {
             root_variable: build.nodes[root].variable.clone(),
-            prototype_lines: build.prototype_lines,
+            prototype_ops: build.prototype_ops,
             walk_lines,
             record_properties: build.record_properties,
             uses_self_alias: build.uses_self_alias,
@@ -5853,11 +5833,11 @@ impl<'a> CodeGenerator<'a> {
         follows_spread: bool,
     ) {
         let index = build.bindings.len();
-        let cache_property = format!("{}Value{index}", build.prefix);
-        if !matches!(write, ListRowWrite::Statement(_)) {
+        let cache_property = format!("v{index}");
+        if let Some(initial) = write.initial_cache() {
             build
                 .record_properties
-                .push(format!("{cache_property}: undefined"));
+                .push(format!("{cache_property}: {initial}"));
         }
         let (uses_row_local, external_deps) = if follows_spread {
             (true, ReactiveDependencies::Unknown)
@@ -5876,7 +5856,7 @@ impl<'a> CodeGenerator<'a> {
                 let key_property = if matches_row_key {
                     None
                 } else {
-                    let prop = format!("{}Key{index}", build.prefix);
+                    let prop = format!("k{index}");
                     build.record_properties.push(format!("{prop}: undefined"));
                     Some(prop)
                 };
@@ -5906,11 +5886,12 @@ impl<'a> CodeGenerator<'a> {
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let namespace = self.element_namespace(&tag_name, element);
         build
-            .prototype_lines
+            .prototype_ops
             .push(self.create_dom_element(&tag_name, &variable, namespace));
         let node = build.nodes.len();
         build.nodes.push(ListRowNode {
             variable: variable.clone(),
+            property: format!("n{index}"),
             children: Vec::new(),
             content: false,
             needed: false,
@@ -5979,9 +5960,9 @@ impl<'a> CodeGenerator<'a> {
                 )),
                 _ => {
                     let child_node = self.emit_list_row_element(child_element, build)?;
-                    build.prototype_lines.push(format!(
-                        "{parent}.append({});",
-                        build.nodes[child_node].variable
+                    build.prototype_ops.push(DomOp::append_node(
+                        parent,
+                        &build.nodes[child_node].variable,
                     ));
                     build.nodes[node].children.push(child_node);
                     Ok(())
@@ -6019,8 +6000,7 @@ impl<'a> CodeGenerator<'a> {
         }
         validate_child_expression_with_metadata(trimmed, span, self.metadata)?;
         let text_node = list_row_text_node(build, node, parent, "");
-        let target = build.nodes[text_node].variable.clone();
-        list_row_target(build, text_node);
+        let target = list_row_target(build, text_node);
         let lowered = self.lower_row_expr(trimmed, build);
         let value = self.child_text(&lowered);
         self.push_list_row_binding(
@@ -6050,12 +6030,12 @@ impl<'a> CodeGenerator<'a> {
         let show_variable = build.nodes[show].variable.clone();
         let content = list_row_control_node(build, show, &show_variable, container, None);
         let fallback = list_row_control_node(build, show, &show_variable, container, None);
-        list_row_target(build, content);
-        list_row_target(build, fallback);
+        let content_property = list_row_target(build, content);
+        let fallback_property = list_row_target(build, fallback);
         let content_variable = build.nodes[content].variable.clone();
         let fallback_variable = build.nodes[fallback].variable.clone();
         let record = build.record_variable.clone();
-        let active_property = format!("{show_variable}Active");
+        let active_property = format!("a{}", &build.nodes[show].property[1..]);
         build
             .record_properties
             .push(format!("{active_property}: false"));
@@ -6064,13 +6044,13 @@ impl<'a> CodeGenerator<'a> {
             ListRowWrite::Statement(format!(
                 "{active} = Boolean({when_lowered}); {} {}",
                 control_flow_visibility_update(
-                    &format!("{record}.{content_variable}"),
-                    &format!("!{active}"),
+                    &format!("{record}.{content_property}"),
+                    &active,
                     container,
                 ),
                 control_flow_visibility_update(
-                    &format!("{record}.{fallback_variable}"),
-                    &active,
+                    &format!("{record}.{fallback_property}"),
+                    &format!("!{active}"),
                     container,
                 ),
             )),
@@ -6159,7 +6139,7 @@ impl<'a> CodeGenerator<'a> {
             })
             .collect::<Vec<_>>();
         let record = build.record_variable.clone();
-        let selected_property = format!("{switch_variable}Selected");
+        let selected_property = format!("s{}", &build.nodes[switch].property[1..]);
         build
             .record_properties
             .push(format!("{selected_property}: -1"));
@@ -6189,8 +6169,8 @@ impl<'a> CodeGenerator<'a> {
         for (match_index, &branch) in branches.iter().enumerate() {
             statement.push(' ');
             statement.push_str(&control_flow_visibility_update(
-                &format!("{record}.{}", build.nodes[branch].variable),
-                &format!("{selected} !== {match_index}"),
+                &format!("{record}.{}", build.nodes[branch].property),
+                &format!("{selected} === {match_index}"),
                 container,
             ));
         }
@@ -6230,6 +6210,7 @@ impl<'a> CodeGenerator<'a> {
     ) -> CompilerResult<()> {
         let span = element.span;
         let variable = build.nodes[node].variable.clone();
+        let node_index = build.nodes[node].property[1..].to_owned();
         let record = build.record_variable.clone();
         let (name, value) = match attribute {
             TemplateAttribute::Named { name, value } => (name, value),
@@ -6241,17 +6222,17 @@ impl<'a> CodeGenerator<'a> {
                     ));
                 }
                 self.uses_spread_attributes = true;
-                let spread_cache = format!("{variable}Spread{}", build.bindings.len());
-                build.record_properties.push(format!(
-                    "{spread_cache}: {{ names: new Set(), listeners: new Map(), styles: new Set(), raw: false }}"
-                ));
-                list_row_target(build, node);
+                let spread_cache = format!("x{}", build.bindings.len());
+                build
+                    .record_properties
+                    .push(format!("{spread_cache}: __naosSpreadCache()"));
+                let target = list_row_target(build, node);
                 let (uses_row_local, external_deps) =
                     self.row_expression_deps(expression, &build.item_name, &build.index_name, true);
                 let lowered = self.lower_row_expr(expression, build);
                 build.push_binding(
                     ListRowWrite::Statement(format!(
-                        "__naosApplySpreadAttributes({record}.{variable}, {record}.{spread_cache}, {lowered});"
+                        "__naosApplySpreadAttributes({record}.{target}, {record}.{spread_cache}, {lowered});"
                     )),
                     String::new(),
                     None,
@@ -6278,7 +6259,7 @@ impl<'a> CodeGenerator<'a> {
                 ));
             }
             self.uses_row_refs = true;
-            let property = format!("{variable}Ref");
+            let property = format!("r{node_index}");
             build.nodes[node].needed = true;
             build.record_properties.push(format!(
                 "{property}: __naosCreateRowRef(this[__naosKernel], {variable})"
@@ -6304,23 +6285,21 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             };
-            let dispose_property = format!(
-                "{variable}Listener{}Dispose",
-                identifier_fragment(&event_name)
-            );
+            let dispose_property = format!("l{}", build.listeners.len());
             let delegated = !is_component_element
                 && row_event_is_delegable(element, &event_name, event_handler, self.metadata);
-            if delegated {
-                list_row_target(build, node);
+            let target = if delegated {
+                list_row_target(build, node)
             } else {
                 build.nodes[node].needed = true;
                 build
                     .record_properties
                     .push(format!("{dispose_property}: null"));
-            }
+                variable
+            };
             build.listeners.push(ListRowListener {
                 delegated,
-                target: variable,
+                target,
                 dispose_property,
                 event_name,
                 handler_expression: event_handler.handler_expression.clone(),
@@ -6337,17 +6316,17 @@ impl<'a> CodeGenerator<'a> {
                 return Err(unsupported_at("Unreachable style value shape.", span));
             };
             self.uses_style_objects = true;
-            let style_cache = format!("{variable}StyleCache");
+            let style_cache = format!("c{node_index}");
             build.record_properties.push(format!(
                 "{style_cache}: {{ styles: new Set(), raw: false }}"
             ));
-            list_row_target(build, node);
+            let target = list_row_target(build, node);
             let lowered = self.lower_row_expr(expression, build);
             self.push_list_row_binding(
                 build,
                 expression,
                 ListRowWrite::Statement(format!(
-                    "__naosApplyStyleValue({record}.{variable}, {record}.{style_cache}, ({lowered}));"
+                    "__naosApplyStyleValue({record}.{target}, {record}.{style_cache}, ({lowered}));"
                 )),
                 follows_spread,
             );
@@ -6362,17 +6341,17 @@ impl<'a> CodeGenerator<'a> {
                     AttributeValue::Static(value) => format!("\"{}\"", escape_js_string(value)),
                     _ => "\"\"".to_owned(),
                 };
-                build.prototype_lines.push(set_attribute_statement(
-                    &variable,
-                    &attribute_name,
-                    &value,
+                build.prototype_ops.push(DomOp::Attribute {
+                    target: variable.clone(),
+                    name: attribute_name.clone(),
+                    value: value.clone(),
                     namespace,
-                ));
+                });
                 if follows_spread {
-                    list_row_target(build, node);
+                    let target = list_row_target(build, node);
                     build.push_binding(
                         ListRowWrite::Statement(set_attribute_statement(
-                            &format!("{record}.{variable}"),
+                            &format!("{record}.{target}"),
                             &attribute_name,
                             &value,
                             namespace,
@@ -6385,7 +6364,7 @@ impl<'a> CodeGenerator<'a> {
                 }
             }
             AttributeValue::Expression(expression) => {
-                list_row_target(build, node);
+                let target_property = list_row_target(build, node);
                 let lowered = self.lower_row_expr(expression, build);
                 let reapplied = attribute_name == "disabled"
                     || attribute_name == "value"
@@ -6402,7 +6381,7 @@ impl<'a> CodeGenerator<'a> {
                     has_spread_attribute(element),
                 );
                 let write = if reapplied {
-                    let target = format!("{record}.{variable}");
+                    let target = format!("{record}.{target_property}");
                     ListRowWrite::Statement(if child_writer {
                         self.child_component_attribute_update(
                             &target,
@@ -6412,14 +6391,8 @@ impl<'a> CodeGenerator<'a> {
                             &lowered,
                         )
                     } else {
-                        if namespace.is_some() {
-                            self.uses_set_attr_ns = true;
-                        } else {
-                            self.uses_set_attr = true;
-                        }
                         dynamic_attribute_update(
                             &target,
-                            &variable,
                             &element.tag_name,
                             &attribute_name,
                             &lowered,
@@ -6436,7 +6409,7 @@ impl<'a> CodeGenerator<'a> {
                         self.uses_set_child_attr = true;
                     }
                     ListRowWrite::Attribute {
-                        target: variable,
+                        target: target_property,
                         name: attribute_name.clone(),
                         prop: (child_writer && attribute_name != *name).then(|| name.clone()),
                         expression: lowered,
@@ -6573,11 +6546,6 @@ impl<'a> CodeGenerator<'a> {
                 &event_handler.handler_expression,
                 self.metadata,
             );
-            let raw_body = handler_body_with_metadata(
-                &event_handler.handler_expression,
-                takes_signal.then_some("__naosEventSignal"),
-                self.metadata,
-            );
             let captured = self
                 .lowering_env
                 .as_ref()
@@ -6588,6 +6556,30 @@ impl<'a> CodeGenerator<'a> {
                         true,
                     )
                 });
+            // An inline arrow function that cannot observe the signal is the
+            // listener itself. Anything else is evaluated and called per event.
+            if !takes_signal
+                && captured.is_empty()
+                && handler_is_arrow_function(&event_handler.handler_expression, self.metadata)
+            {
+                let lowered = self.lower_expr(event_handler.handler_expression.trim(), &[]);
+                if !lowered.uses_self_alias {
+                    let options = match &event_handler.options_expression {
+                        Some(options) => format!(", {}", self.lower_expr(options, &[]).code),
+                        None => String::new(),
+                    };
+                    self.listener_lines.push(format!(
+                        "{field_reference}.addEventListener(\"{event_name}\", {}{options});",
+                        lowered.code
+                    ));
+                    return Ok(());
+                }
+            }
+            let raw_body = handler_body_with_metadata(
+                &event_handler.handler_expression,
+                takes_signal.then_some("__naosEventSignal"),
+                self.metadata,
+            );
             let shadowed: Vec<&str> = captured.iter().map(String::as_str).collect();
             let lowered_body = self.lower_expr(&raw_body, &shadowed);
             if takes_signal {
@@ -6742,12 +6734,12 @@ impl<'a> CodeGenerator<'a> {
                     AttributeValue::Static(value) => format!("\"{}\"", escape_js_string(value)),
                     _ => "\"\"".to_owned(),
                 };
-                self.mount_lines.push(set_attribute_statement(
-                    variable,
-                    &attribute_name,
-                    &value,
+                self.mount_ops.push(DomOp::Attribute {
+                    target: variable.to_owned(),
+                    name: attribute_name.clone(),
+                    value: value.clone(),
                     namespace,
-                ));
+                });
                 if follows_spread {
                     self.mark_field_read(field_name);
                     self.push_update_line(
@@ -6795,11 +6787,6 @@ impl<'a> CodeGenerator<'a> {
                         &lowered_expr,
                     )
                 } else {
-                    if namespace.is_some() {
-                        self.uses_set_attr_ns = true;
-                    } else {
-                        self.uses_set_attr = true;
-                    }
                     let diffed = (dependencies == ReactiveDependencies::Unknown
                         && !self.element_has_spread)
                         .then(|| {
@@ -6815,7 +6802,6 @@ impl<'a> CodeGenerator<'a> {
                     diffed.unwrap_or_else(|| {
                         dynamic_attribute_update(
                             field_reference,
-                            field_name,
                             element_tag,
                             &attribute_name,
                             &lowered_expr,
@@ -6896,23 +6882,18 @@ impl<'a> CodeGenerator<'a> {
             .push((field.clone(), parent_field.to_owned()));
         if is_static {
             let literal = format!("\"{}\"", escape_js_string(&static_value));
-            self.mount_lines.push(format!(
-                "const {variable} = document.createTextNode({literal});"
-            ));
-            self.mount_lines
-                .push(format!("this.#{field} = {variable};"));
-            self.mount_lines
-                .push(format!("{parent_variable}.append({variable});"));
+            self.mount_ops.push(DomOp::text(&variable, &literal));
+            self.mount_ops.push(DomOp::field(&field, &variable));
+            self.mount_ops
+                .push(DomOp::append_node(parent_variable, &variable));
             self.static_text_fields.push((field, literal));
             return Ok(());
         }
         let expression = parts.join(" + ");
-        self.mount_lines
-            .push(format!("const {variable} = document.createTextNode(\"\");"));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
-        self.mount_lines
-            .push(format!("{parent_variable}.append({variable});"));
+        self.mount_ops.push(DomOp::text(&variable, "\"\""));
+        self.mount_ops.push(DomOp::field(&field, &variable));
+        self.mount_ops
+            .push(DomOp::append_node(parent_variable, &variable));
         let dependencies = expressions
             .into_iter()
             .fold(ReactiveDependencies::Known(BTreeSet::new()), |acc, expr| {
@@ -6941,13 +6922,10 @@ impl<'a> CodeGenerator<'a> {
         // is created with its value at mount and needs no update step;
         // hydration re-asserts it once in case the server markup differs.
         let literal = format!("\"{}\"", escape_js_string(&value));
-        self.mount_lines.push(format!(
-            "const {variable} = document.createTextNode({literal});"
-        ));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
-        self.mount_lines
-            .push(format!("{parent_variable}.append({variable});"));
+        self.mount_ops.push(DomOp::text(&variable, &literal));
+        self.mount_ops.push(DomOp::field(&field, &variable));
+        self.mount_ops
+            .push(DomOp::append_node(parent_variable, &variable));
         self.static_text_fields.push((field, literal));
     }
 
@@ -6967,12 +6945,10 @@ impl<'a> CodeGenerator<'a> {
         let variable = format!("text{index}");
         let field = format!("text{index}");
         self.text_fields.push(field.clone());
-        self.mount_lines
-            .push(format!("const {variable} = document.createTextNode(\"\");"));
-        self.mount_lines
-            .push(format!("this.#{field} = {variable};"));
-        self.mount_lines
-            .push(format!("{parent_variable}.append({variable});"));
+        self.mount_ops.push(DomOp::text(&variable, "\"\""));
+        self.mount_ops.push(DomOp::field(&field, &variable));
+        self.mount_ops
+            .push(DomOp::append_node(parent_variable, &variable));
         let dependencies = self.dependencies_for_expression(trimmed);
         let lowered = self.lower_update_expr(trimmed);
         let text = self.child_text(&lowered);
@@ -8243,15 +8219,13 @@ fn enumerated_boolean_keywords(name: &str) -> Option<(&'static str, &'static str
     }
 }
 
-/// `const {value_variable} = ...;` for a bound attribute value. An enumerated
-/// attribute maps `true` and `false` to its keywords first (see
-/// [`enumerated_boolean_keywords`]); other values pass through unchanged.
-fn attribute_value_declaration(value_variable: &str, name: &str, expression: &str) -> String {
+/// The value of a bound attribute. An enumerated attribute maps `true` and
+/// `false` to its keywords first (see [`enumerated_boolean_keywords`]); other
+/// values pass through unchanged.
+fn attribute_value(name: &str, expression: &str) -> String {
     match enumerated_boolean_keywords(name) {
-        Some((on, off)) => format!(
-            "const {value_variable}Raw = {expression}; const {value_variable} = {value_variable}Raw === true ? \"{on}\" : {value_variable}Raw === false ? \"{off}\" : {value_variable}Raw;"
-        ),
-        None => format!("const {value_variable} = {expression};"),
+        Some((on, off)) => format!("__naosAttrKeyword({expression}, \"{on}\", \"{off}\")"),
+        None => expression.to_owned(),
     }
 }
 
@@ -8432,22 +8406,17 @@ fn control_flow_display(hidden: bool) -> &'static str {
 
 fn control_flow_visibility_update(
     target: &str,
-    hidden_expression: &str,
+    visible_expression: &str,
     container: ControlContainer,
 ) -> String {
-    if container.is_svg() {
-        // SVG elements have no `hidden` attribute; `display: none` alone
-        // hides a `<g>` or `<tspan>` and everything inside it.
-        return format!(
-            "if (({target}.style.display === \"none\") !== ({hidden_expression})) {target}.style.display = ({hidden_expression}) ? \"none\" : \"\";"
-        );
-    }
-    // An inline `display: contents` overrides the browser's default `[hidden]`
-    // rule, so keep the semantic state and the effective display in sync.
-    // Branches whose visibility did not change are not written again.
-    format!(
-        "if ({target}.hidden !== ({hidden_expression})) {{ {target}.hidden = {hidden_expression}; {target}.style.display = {target}.hidden ? \"none\" : \"contents\"; }}"
-    )
+    // SVG elements have no `hidden` attribute; `display: none` alone hides a
+    // `<g>` or `<tspan>` and everything inside it.
+    let helper = if container.is_svg() {
+        "__naosShowSvgBranch"
+    } else {
+        "__naosShowBranch"
+    };
+    format!("{helper}({target}, {visible_expression});")
 }
 
 /// The element that holds a control-flow branch or a list's rows. HTML uses a
@@ -8480,28 +8449,6 @@ impl ControlContainer {
 
     fn is_svg(self) -> bool {
         self != Self::Html
-    }
-
-    /// Client statements that create the container as `variable`, marked
-    /// with `data-naos-control` when `control` is given.
-    fn create_lines(self, variable: &str, control: Option<&str>) -> Vec<String> {
-        let tag = self.tag_name();
-        let mut lines = if self.is_svg() {
-            vec![format!(
-                "const {variable} = document.createElementNS(\"http://www.w3.org/2000/svg\", \"{tag}\");"
-            )]
-        } else {
-            vec![
-                format!("const {variable} = document.createElement(\"{tag}\");"),
-                format!("{variable}.style.display = \"contents\";"),
-            ]
-        };
-        if let Some(control) = control {
-            lines.push(format!(
-                "{variable}.setAttribute(\"data-naos-control\", \"{control}\");"
-            ));
-        }
-        lines
     }
 
     /// Prerendered start tag of a control-flow or list container.
@@ -8605,30 +8552,6 @@ fn escape_raw_text(value: &str, tag_name: &str) -> String {
     }
     output.push_str(rest);
     output
-}
-
-/// Parses the attribute value held by the generated variable `value`. The name
-/// is interpolated instead of replaced afterwards, so an authored default that
-/// contains it stays as written (#579).
-fn attr_parse_expression(prop: &PropDefinition, value: &str) -> String {
-    match prop.kind {
-        PropKind::String => {
-            format!("{value} ?? {}", default_value_for_prop(prop))
-        }
-        // Presence means true, but `"false"` means false, so HTML can turn
-        // off a boolean prop that defaults to `true` (#287).
-        PropKind::Boolean => format!("{value} !== null && {value} !== \"false\""),
-        // A missing or blank attribute falls back to the default instead of
-        // `Number(null)` and `Number("")`, which are both 0.
-        PropKind::Number => {
-            let default_value = default_value_for_prop(prop);
-            format!(
-                "{value} !== null && {value}.trim() !== \"\" && Number.isFinite(Number({value})) ? Number({value}) : {default_value}"
-            )
-        }
-        // Rich props are property-only and never observe attributes.
-        PropKind::Rich => value.to_owned(),
-    }
 }
 
 fn required_expression_attribute<'a>(
@@ -8814,6 +8737,43 @@ fn count_static_table_header_rows(element: &TemplateElement) -> Option<u32> {
     Some(count)
 }
 
+/// The `const` lines of a row scope whose name `code` mentions.
+fn used_scope_lines(scope_lines: &[String], code: &str) -> Vec<String> {
+    scope_lines
+        .iter()
+        .filter(|line| {
+            line.strip_prefix("const ")
+                .and_then(|line| line.split_once(" = "))
+                .is_none_or(|(name, _)| mentions_identifier(code, name))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Calls every callback ref of a row with its current value.
+fn row_ref_lines(
+    renderer: &ListRenderer,
+    refs: &[RowRefBinding],
+    record_variable: &str,
+) -> Vec<String> {
+    let calls = refs
+        .iter()
+        .map(|binding| {
+            format!(
+                "{record_variable}.{}({});",
+                binding.property,
+                binding.argument()
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut lines = used_scope_lines(
+        &list_row_binding_scope_lines(renderer, record_variable),
+        &calls.join("\n"),
+    );
+    lines.extend(calls);
+    lines
+}
+
 /// Rows of an item-keyed list update whose key an earlier row of the same
 /// update already used (#236). Each such row gets a record of its own that
 /// stays out of the records map, so it renders like any other row instead of
@@ -8981,7 +8941,7 @@ fn list_dispose_lines(row_template: &ListRowTemplate, stale_record_variable: &st
 
 struct ListRowTemplate {
     root_variable: String,
-    prototype_lines: Vec<String>,
+    prototype_ops: Vec<DomOp>,
     walk_lines: Vec<String>,
     record_properties: Vec<String>,
     uses_self_alias: bool,
@@ -8999,7 +8959,7 @@ struct ListRowBuild {
     /// to detect when a keyed selector reuses `rec.key` directly (#533).
     row_key_raw: Option<String>,
     next_index: usize,
-    prototype_lines: Vec<String>,
+    prototype_ops: Vec<DomOp>,
     nodes: Vec<ListRowNode>,
     record_properties: Vec<String>,
     record_targets: BTreeSet<usize>,
@@ -9051,6 +9011,9 @@ impl ListRowBuild {
 /// One node of a list row prototype, in document order.
 struct ListRowNode {
     variable: String,
+    /// Its name on the row record. Minifiers keep property names, so these
+    /// are short: `n0` for an element, `t1` for a text node.
+    property: String,
     children: Vec<usize>,
     /// A `<template>` keeps its children in `.content`.
     content: bool,
@@ -9133,18 +9096,33 @@ struct ListRowBinding {
     external_deps: ReactiveDependencies,
 }
 
+impl ListRowWrite {
+    /// The cached value of a row that has not been bound yet: what its
+    /// prototype holds, so the first pass writes only what differs. A child
+    /// component and an attribute the prototype already carries are always
+    /// written: `false` still sets the prop of a Naos child that never had the
+    /// attribute (#287).
+    fn initial_cache(&self) -> Option<&'static str> {
+        match self {
+            Self::Text { .. } => Some("\"\""),
+            Self::Attribute {
+                child_component,
+                initially_present,
+                ..
+            } => Some(if *child_component || *initially_present {
+                "undefined"
+            } else {
+                "null"
+            }),
+            Self::Statement(_) => None,
+        }
+    }
+}
+
 impl ListRowBinding {
-    /// Writes a new row's value; its prototype holds no dynamic attribute or text.
-    fn create_lines(&self, record: &str) -> Vec<String> {
-        self.guarded(self.unguarded_create_lines(record))
-    }
-
-    /// Re-evaluates a retained row's value and writes it only when it changed.
+    /// Evaluates a row's value and writes it only when it changed.
     fn update_lines(&self, record: &str) -> Vec<String> {
-        self.guarded(self.unguarded_update_lines(record))
-    }
-
-    fn guarded(&self, lines: Vec<String>) -> Vec<String> {
+        let lines = self.unguarded_update_lines(record);
         let Some(guard) = &self.guard else {
             return lines;
         };
@@ -9155,64 +9133,15 @@ impl ListRowBinding {
         wrapped
     }
 
-    fn unguarded_create_lines(&self, record: &str) -> Vec<String> {
-        let cache = &self.cache_property;
-        match &self.write {
-            ListRowWrite::Text { target, value } => vec![
-                format!("const {cache} = {value};"),
-                format!("{record}.{cache} = {cache};"),
-                format!("if ({cache} !== \"\") {record}.{target}.data = {cache};"),
-            ],
-            ListRowWrite::Attribute {
-                target,
-                name,
-                prop,
-                expression,
-                remove_false,
-                initially_present,
-                child_component,
-                namespace,
-            } => {
-                let mut lines = list_row_attribute_value_lines(
-                    cache,
-                    name,
-                    expression,
-                    *remove_false,
-                    *child_component,
-                );
-                let element = format!("{record}.{target}");
-                let set = set_attribute_statement(&element, name, cache, *namespace);
-                lines.push(format!("{record}.{cache} = {cache};"));
-                if *child_component {
-                    // Written even when absent: `false` still sets the prop of
-                    // a Naos child that never had the attribute, which is how
-                    // a boolean prop that defaults to `true` gets `false` (#287).
-                    lines.push(format!(
-                        "__naosSetChildAttr({element}, \"{}\", {cache}{});",
-                        escape_js_string(name),
-                        child_prop_argument(prop.as_deref())
-                    ));
-                } else if *initially_present {
-                    let remove = remove_attribute_statement(&element, name, *namespace);
-                    lines.push(format!("if ({cache} === null) {remove} else {set}"));
-                } else {
-                    lines.push(format!("if ({cache} !== null) {set}"));
-                }
-                lines
-            }
-            ListRowWrite::Statement(line) => vec![line.clone()],
-        }
-    }
-
     fn unguarded_update_lines(&self, record: &str) -> Vec<String> {
         let cache = &self.cache_property;
+        // Reserved, so it never shadows an authored name in the row scope.
+        let local = format!("__naos_{cache}");
+        let changed = format!("if ({local} !== {record}.{cache})");
         match &self.write {
             ListRowWrite::Text { target, value } => vec![
-                format!("const {cache} = {value};"),
-                format!("if ({cache} !== {record}.{cache}) {{"),
-                format!("  {record}.{cache} = {cache};"),
-                format!("  {record}.{target}.data = {cache};"),
-                "}".to_owned(),
+                format!("const {local} = {value};"),
+                format!("{changed} {record}.{target}.data = {record}.{cache} = {local};"),
             ],
             ListRowWrite::Attribute {
                 target,
@@ -9224,34 +9153,23 @@ impl ListRowBinding {
                 namespace,
                 ..
             } => {
-                let mut lines = list_row_attribute_value_lines(
-                    cache,
-                    name,
-                    expression,
-                    *remove_false,
-                    *child_component,
-                );
+                let value =
+                    list_row_attribute_value(name, expression, *remove_false, *child_component);
                 let element = format!("{record}.{target}");
+                let next = format!("{record}.{cache} = {local}");
                 let write = if *child_component {
                     format!(
-                        "  __naosSetChildAttr({element}, \"{}\", {cache}{});",
+                        "__naosSetChildAttr({element}, \"{}\", {next}{});",
                         escape_js_string(name),
                         child_prop_argument(prop.as_deref())
                     )
                 } else {
-                    format!(
-                        "  if ({cache} === null) {} else {}",
-                        remove_attribute_statement(&element, name, *namespace),
-                        set_attribute_statement(&element, name, cache, *namespace)
-                    )
+                    set_attr_call(&element, &escape_js_string(name), &next, "", *namespace)
                 };
-                lines.extend([
-                    format!("if ({cache} !== {record}.{cache}) {{"),
-                    format!("  {record}.{cache} = {cache};"),
-                    write,
-                    "}".to_owned(),
-                ]);
-                lines
+                vec![
+                    format!("const {local} = {value};"),
+                    format!("{changed} {write}"),
+                ]
             }
             ListRowWrite::Statement(line) => vec![line.clone()],
         }
@@ -9262,33 +9180,28 @@ impl ListRowBinding {
 /// A Naos child also gets `false` itself, which `setChildAttr()` tells apart.
 /// An enumerated attribute on a native element writes its keyword for `true`
 /// and `false` (see [`enumerated_boolean_keywords`]).
-fn list_row_attribute_value_lines(
-    cache: &str,
+fn list_row_attribute_value(
     name: &str,
     expression: &str,
     remove_false: bool,
     child_component: bool,
-) -> Vec<String> {
-    let keywords = enumerated_boolean_keywords(name).filter(|_| !child_component);
-    let value = if let Some((on, off)) = keywords {
-        format!(
-            "{cache}Raw === true ? \"{on}\" : {cache}Raw === false ? \"{off}\" : {cache}Raw == null ? null : String({cache}Raw)"
-        )
-    } else if remove_false && child_component {
+) -> String {
+    let expression = expression.trim();
+    if remove_false && child_component {
         // A Naos child tells `false` (set the prop false) from `null` and
         // `undefined` (restore its default), so the cache keeps `false`. It
         // also keeps arrays, objects and functions for rich props (#230), so
         // a new value is written and the same one is not.
-        format!("{cache}Raw ?? null")
-    } else if remove_false {
-        format!("{cache}Raw == null || {cache}Raw === false ? null : String({cache}Raw)")
-    } else {
-        format!("{cache}Raw == null ? null : String({cache}Raw)")
-    };
-    vec![
-        format!("const {cache}Raw = {};", expression.trim()),
-        format!("const {cache} = {value};"),
-    ]
+        return format!("({expression}) ?? null");
+    }
+    let remove_false = if remove_false { "" } else { ", false" };
+    if child_component {
+        return format!("__naosAttrValue({expression}{remove_false})");
+    }
+    format!(
+        "__naosAttrValue({}{remove_false})",
+        attribute_value(name, expression)
+    )
 }
 
 fn list_row_text_node(
@@ -9298,17 +9211,19 @@ fn list_row_text_node(
     value: &str,
 ) -> usize {
     let variable = format!("{}Text{}", build.prefix, build.next_index);
+    let property = format!("t{}", build.next_index);
     build.next_index += 1;
-    build.prototype_lines.push(format!(
-        "const {variable} = document.createTextNode(\"{}\");",
-        escape_js_string(value)
+    build.prototype_ops.push(DomOp::text(
+        &variable,
+        &format!("\"{}\"", escape_js_string(value)),
     ));
     build
-        .prototype_lines
-        .push(format!("{parent_expression}.append({variable});"));
+        .prototype_ops
+        .push(DomOp::append_node(parent_expression, &variable));
     let node = build.nodes.len();
     build.nodes.push(ListRowNode {
         variable,
+        property,
         children: Vec::new(),
         content: false,
         needed: false,
@@ -9323,19 +9238,21 @@ fn list_row_control_node(
     parent: usize,
     parent_expression: &str,
     container: ControlContainer,
-    control: Option<&str>,
+    control: Option<&'static str>,
 ) -> usize {
     let variable = format!("{}Node{}", build.prefix, build.next_index);
+    let property = format!("n{}", build.next_index);
     build.next_index += 1;
     build
-        .prototype_lines
-        .extend(container.create_lines(&variable, control));
+        .prototype_ops
+        .push(DomOp::control(&variable, container, control));
     build
-        .prototype_lines
-        .push(format!("{parent_expression}.append({variable});"));
+        .prototype_ops
+        .push(DomOp::append_node(parent_expression, &variable));
     let node = build.nodes.len();
     build.nodes.push(ListRowNode {
         variable,
+        property,
         children: Vec::new(),
         content: false,
         needed: false,
@@ -9344,14 +9261,17 @@ fn list_row_control_node(
     node
 }
 
-/// Keeps a handle to a row node on the record, for bindings that update it.
-fn list_row_target(build: &mut ListRowBuild, node: usize) {
+/// Keeps a handle to a row node on the record, for bindings that update it,
+/// and returns its record property.
+fn list_row_target(build: &mut ListRowBuild, node: usize) -> String {
     build.nodes[node].needed = true;
+    let property = build.nodes[node].property.clone();
     if build.record_targets.insert(node) {
         build
             .record_properties
-            .push(build.nodes[node].variable.clone());
+            .push(format!("{property}: {}", build.nodes[node].variable));
     }
+    property
 }
 
 fn list_row_subtree_needed(nodes: &[ListRowNode], node: usize) -> bool {
@@ -9624,17 +9544,44 @@ fn list_renderer_child<'a>(
     Ok(renderer)
 }
 
-fn setter_parse_expression(prop: &PropDefinition) -> String {
-    match prop.kind {
-        PropKind::String => "value == null ? \"\" : String(value)".to_owned(),
-        PropKind::Boolean => "Boolean(value)".to_owned(),
-        PropKind::Number => {
-            let default_value = default_value_for_prop(prop);
-            format!("Number.isFinite(Number(value)) ? Number(value) : {default_value}")
+/// The attribute name `propsSpec()` derives from a prop's name.
+fn default_attribute_name(name: &str) -> String {
+    let mut attribute = String::with_capacity(name.len() + 2);
+    for ch in name.chars() {
+        if ch.is_ascii_uppercase() {
+            attribute.push('-');
         }
-        // Rich props accept any value uncoerced.
-        PropKind::Rich => "value".to_owned(),
+        attribute.push(ch.to_ascii_lowercase());
     }
+    attribute
+}
+
+/// Whether a default is a primitive literal, so that one evaluation serves
+/// every instance.
+fn is_literal_default(default: &str) -> bool {
+    let default = default.trim();
+    if matches!(default, "true" | "false" | "null" | "undefined") {
+        return true;
+    }
+    if default.starts_with(|first: char| first.is_ascii_digit() || matches!(first, '-' | '.')) {
+        // `parse()` also takes `-inf`, which is an identifier here.
+        return !default.contains("inf") && default.parse::<f64>().is_ok();
+    }
+    let mut characters = default.chars();
+    let Some(quote @ ('"' | '\'')) = characters.next() else {
+        return false;
+    };
+    let mut escaped = false;
+    for character in characters.by_ref() {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == quote {
+            break;
+        }
+    }
+    characters.next().is_none()
 }
 
 fn default_value_for_prop(prop: &PropDefinition) -> String {
@@ -9703,21 +9650,6 @@ fn set_attribute_statement(
     }
 }
 
-/// `target.removeAttribute(name);`, or `removeAttributeNS()` with the local
-/// name when `namespace` is given.
-fn remove_attribute_statement(target: &str, name: &str, namespace: Option<&str>) -> String {
-    match namespace {
-        Some(namespace) => {
-            let local_name = name.split_once(':').map_or(name, |(_, local)| local);
-            format!(
-                "{target}.removeAttributeNS(\"{namespace}\", \"{}\");",
-                escape_js_string(local_name)
-            )
-        }
-        None => format!("{target}.removeAttribute(\"{}\");", escape_js_string(name)),
-    }
-}
-
 /// The `setAttr()` call for a bound attribute, or `setAttrNS()` when the
 /// attribute is namespaced. `remove_false` is the optional trailing argument.
 fn set_attr_call(
@@ -9745,37 +9677,28 @@ fn live_checkedness_property(tag_name: &str, name: &str) -> bool {
 
 fn dynamic_attribute_update(
     target: &str,
-    target_key: &str,
     tag_name: &str,
     name: &str,
     expression: &str,
     namespace: Option<&str>,
 ) -> String {
-    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
-    if live_checkedness_property(tag_name, name) {
-        return format!(
-            "const {value_variable} = Boolean({expression}); __naosSetAttr({target}, \"{name}\", {value_variable}); {target}.{name} = {value_variable};"
-        );
-    }
-    if name == "disabled" {
-        return format!(
-            "const {value_variable} = {expression}; __naosSetAttr({target}, \"disabled\", Boolean({value_variable})); {target}.disabled = Boolean({value_variable});"
-        );
-    }
-    if name.starts_with("aria-") {
-        return format!(
-            "const {value_variable} = {expression}; __naosSetAttr({target}, \"{name}\", {value_variable}, false);"
-        );
+    if name == "disabled" || live_checkedness_property(tag_name, name) {
+        return format!("__naosSetBoolean({target}, \"{name}\", {expression});");
     }
     if name == "value" {
-        return format!(
-            "const {value_variable} = {expression}; __naosSetAttr({target}, \"value\", {value_variable}); {target}.value = {value_variable} == null || {value_variable} === false ? \"\" : String({value_variable});"
-        );
+        return format!("__naosSetValue({target}, {expression});");
     }
-    format!(
-        "{} {}",
-        attribute_value_declaration(&value_variable, name, expression),
-        set_attr_call(target, name, &value_variable, "", namespace)
+    let remove_false = if name.starts_with("aria-") {
+        ", false"
+    } else {
+        ""
+    };
+    set_attr_call(
+        target,
+        name,
+        &attribute_value(name, expression),
+        remove_false,
+        namespace,
     )
 }
 
@@ -9808,28 +9731,24 @@ fn diffed_attribute_update(
     ) {
         return None;
     }
-    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
-    let (removed, remove_false) = if name.starts_with("aria-") {
-        (format!("{value_variable} == null"), ", false")
-    } else {
-        (
-            format!("{value_variable} == null || {value_variable} === false"),
-            "",
-        )
+    let value = attribute_value(name, expression);
+    let Some(namespace) = namespace else {
+        let remove_false = if name.starts_with("aria-") {
+            ", false"
+        } else {
+            ""
+        };
+        return Some(format!(
+            "__naosDiffAttr({target}, \"{name}\", {value}{remove_false});"
+        ));
     };
     // A namespaced attribute is read by namespace and local name, so an
     // un-namespaced attribute with the same qualified name doesn't match.
-    let current = match namespace {
-        Some(namespace) => format!(
-            "{target}.getAttributeNS(\"{namespace}\", \"{}\")",
-            name.split_once(':').map_or(name, |(_, local)| local)
-        ),
-        None => format!("{target}.getAttribute(\"{name}\")"),
-    };
+    let value_variable = format!("{target_key}_{}_value", identifier_fragment(name));
+    let local_name = name.split_once(':').map_or(name, |(_, local)| local);
     Some(format!(
-        "{} if ({current} !== ({removed} ? null : String({value_variable}))) {}",
-        attribute_value_declaration(&value_variable, name, expression),
-        set_attr_call(target, name, &value_variable, remove_false, namespace)
+        "const {value_variable} = {value}; if ({target}.getAttributeNS(\"{namespace}\", \"{local_name}\") !== ({value_variable} == null || {value_variable} === false ? null : String({value_variable}))) {}",
+        set_attr_call(target, name, &value_variable, "", Some(namespace))
     ))
 }
 
@@ -10918,12 +10837,17 @@ fn callback_body_source(callback: &str) -> &str {
 pub(crate) struct HandlerMeta {
     pub(crate) takes_signal: bool,
     pub(crate) call_shape: HandlerCallShape,
+    pub(crate) is_arrow: bool,
 }
 
 pub(crate) fn handler_meta_from_ast(expression: &Expression<'_>) -> HandlerMeta {
     HandlerMeta {
         takes_signal: handler_takes_signal_from_ast(expression),
         call_shape: handler_call_shape_from_ast(expression),
+        is_arrow: matches!(
+            expression.without_parentheses(),
+            Expression::ArrowFunctionExpression(_)
+        ),
     }
 }
 
@@ -11016,6 +10940,25 @@ fn handler_call_shape(expression: &str) -> HandlerCallShape {
         return HandlerCallShape::WrappedCallee;
     }
     handler_call_shape_from_ast(&parsed)
+}
+
+fn handler_is_arrow_function(expression: &str, metadata: Option<&AstMetadata>) -> bool {
+    if let Some(meta) = metadata.and_then(|meta| {
+        meta.handler_meta
+            .get(expression)
+            .or_else(|| meta.handler_meta.get(expression.trim()))
+    }) {
+        return meta.is_arrow;
+    }
+    let allocator = Allocator::default();
+    Parser::new(&allocator, expression.trim(), SourceType::tsx())
+        .parse_expression()
+        .is_ok_and(|expression| {
+            matches!(
+                expression.without_parentheses(),
+                Expression::ArrowFunctionExpression(_)
+            )
+        })
 }
 
 fn handler_takes_signal_with_metadata(expression: &str, metadata: Option<&AstMetadata>) -> bool {
@@ -11293,7 +11236,6 @@ mod dependency_tests {
         assert!(code.contains("shadow: false,"));
         assert!(code.contains("__naosLazySheet([\":x-light-probe { display: block; }\"])"));
         assert!(code.contains("styles: __naosComponentStyles,"));
-        assert!(code.contains("__naosConnect(this[__naosKernel]);"));
         assert!(!code.contains("adoptedStyleSheets"));
     }
 
