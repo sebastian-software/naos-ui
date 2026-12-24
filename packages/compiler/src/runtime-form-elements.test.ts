@@ -280,6 +280,32 @@ describe("defineFormModel", () => {
     expect(element.validationMessage).toBe("Early")
   })
 
+  it("answers a subclass that asks while the internals are attached", () => {
+    for (const [name, tag] of [
+      ["value", "x-form-early-value"],
+      ["checked", "x-form-early-checked"],
+    ] as const) {
+      const { Field } = define(model(name), `${name}Model`)
+      const seen: unknown[] = []
+      class Sub extends Field {
+        override attachInternals() {
+          const self = this as unknown as FieldElement
+          const internals = super.attachInternals()
+          seen.push(self[name], handleOf(self))
+          self[name] = name === "value" ? "early" : true
+          seen.push(self[name])
+          return internals
+        }
+      }
+      customElements.define(tag, Sub)
+      const { element, internals } = create(tag)
+      expect(seen).toEqual(name === "value" ? ["", undefined, "early"] : [false, undefined, true])
+      // The handle is complete once the element exists.
+      expect(handleOf(element).internals).toBe(internals)
+      expect(handleOf(element).isValueDirty!()).toBe(true)
+    }
+  })
+
   it("coerces a checked value and reads the attribute as a flag", () => {
     const { register, tag } = define(model("checked"), "checkedModel")
     register()

@@ -460,7 +460,8 @@ type KernelElement = HTMLElement & { [K]?: Kernel }
  * read the native members while the kernel attaches the shadow root.
  */
 type FormState = {
-  readonly internals: ElementInternals
+  /** Unset only while `attachInternals()` runs, which a subclass can override. */
+  internals: ElementInternals
   readonly spec: KernelSpec
   /** Created on first use. */
   handle: FormHandle | undefined
@@ -858,7 +859,7 @@ export function defineForm(
   Object.defineProperty(elementConstructor.prototype, formKey, {
     configurable: true,
     get(this: FormElement) {
-      return formHandle(this)
+      return this[F].internals && formHandle(this)
     },
     // Replaces it for outside readers; the component keeps its own.
     set(this: FormElement, value: unknown) {
@@ -914,13 +915,14 @@ export function createFormKernel(
   spec: KernelSpec,
   props?: Record<string, unknown>,
 ): Kernel {
-  ;(element as FormElement)[F] = {
+  const form = ((element as FormElement)[F] = {
     error: "",
     handle: undefined,
-    internals: element.attachInternals(),
     spec,
     value: undefined,
-  }
+  } as unknown as FormState)
+  // After the state, so that an overridden `attachInternals()` can read the value.
+  form.internals = element.attachInternals()
   spec.adoptFormValue?.(element)
   return createKernel(element, spec, props)
 }
