@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.0.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.0.0...naos-ui-v2.0.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **runtime:** read past form fields named like DOM properties ([#600](https://github.com/sebastian-software/naos-ui/issues/600)) ([e1e9b99](https://github.com/sebastian-software/naos-ui/commit/e1e9b9912c480b07b5f821de356c5de55cf03caa))
+* **virtual:** keep scrollToIndex target across deferred post-render scrolls ([#598](https://github.com/sebastian-software/naos-ui/issues/598)) ([1e23387](https://github.com/sebastian-software/naos-ui/commit/1e23387cd8f2a3fae225c3d545b2dc0708d96b5a))
+
+
+### Performance Improvements
+
+* **compiler,runtime:** cut generated component code by 25% gzipped ([#592](https://github.com/sebastian-software/naos-ui/issues/592)) ([8cb179d](https://github.com/sebastian-software/naos-ui/commit/8cb179dbec1d9fc062b6fd2ac5de5cb6850bc89c))
+* **compiler,runtime:** share form, hydration and host code in the runtime ([#596](https://github.com/sebastian-software/naos-ui/issues/596)) ([e4db63e](https://github.com/sebastian-software/naos-ui/commit/e4db63efd7f5b7c712b6506f2cfdd9b09800b030))
+* **runtime:** find the parent component without searching form fields ([#599](https://github.com/sebastian-software/naos-ui/issues/599)) ([d8eff19](https://github.com/sebastian-software/naos-ui/commit/d8eff19608513bcfd889f17cae019c4acc40f599))
+
 ## [2.0.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.3.0...naos-ui-v2.0.0) (2026-12-24)
 
 

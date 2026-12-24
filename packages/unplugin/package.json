@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/unplugin",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Bundler-agnostic Naos component transform for Vite, Rollup, esbuild, webpack, and Rspack.",
   "license": "Apache-2.0",
   "type": "module",
