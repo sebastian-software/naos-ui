@@ -432,10 +432,13 @@ export function measuredLayout(
         indexByElement.delete(element)
         ro?.unobserve(element)
       },
-      onScroll(): void {
-        if (deferringJump) bumpScrollEndFallback()
-        else if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1)
-          pendingAlign = null
+      onScroll(programmatic?: boolean): void {
+        if (deferringJump) {
+          if (!programmatic) bumpScrollEndFallback()
+        } else if (pendingAlign) {
+          if (programmatic) alignAt = hooks.getScrollOffset()
+          else if (Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
+        }
       },
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }
