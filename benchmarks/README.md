@@ -120,9 +120,21 @@ function names are readable.
 | `components`       | mount 1,000 / 10,000 small stateful components, update props on all, update state on all, unmount              |
 | `bindings`         | one component with 2,000 bindings over 20 state sources; one source changes per tick (fine-grained update)                                        |
 | `virtual-list`     | fixed-height virtualized list of 10k / 100k / 1M rows: mount, page scroll, fling to end, jump to middle, filter 10%, update every 10th row (`<For virtual>`) |
+| `form`             | registration form with 48 / 480 validated fields, one component per field: open, close, type, fill in and submit, show 320 errors, reset, add fields |
+| `chat`             | five conversations of 200 messages: switch, type, send, and a reply that streams in 200 chunks               |
+| `news`             | server-rendered page with 100 articles: hydrate, save an article, filter, load 100 more                        |
+| `dbmon`            | 100 database rows whose data is completely replaced on every tick                                              |
 
-`vanilla` implements `table` and `todomvc` by hand (template cloning, event
-delegation, direct node writes) as the practical speed floor.
+`vanilla` implements `table`, `todomvc`, `form`, `chat`, `news` and `dbmon` by
+hand (template cloning, event delegation, direct node writes) as the practical
+speed floor.
+
+The last four benchmarks are written for this suite. Their scenarios are
+common in other suites: the benchmark apps of
+[Octane](https://github.com/octanejs/octane) gave the idea for the form, the
+streaming chat and the hydrated news page, and `dbmon` is the classic database
+monitor demo. No code was taken over, and the numbers are not comparable with
+those of other suites.
 
 For `virtual-list`, two comparison apps live alongside `apps/naos/virtual-list`:
 
@@ -133,11 +145,14 @@ For `virtual-list`, two comparison apps live alongside `apps/naos/virtual-list`:
 
 ### Reference frameworks
 
-`table` and `todomvc` are also implemented in other frameworks, each in
-`apps/<framework>/`. The table apps are ports of the keyed implementations in
+`table`, `todomvc`, `form`, `chat`, `news` and `dbmon` are also implemented in
+other frameworks, each in `apps/<framework>/` (`ivi` and `blockdom` only have
+the table). The table apps are ports of the keyed implementations in
 [js-framework-benchmark](https://github.com/krausest/js-framework-benchmark)
-and keep their optimizations; the TodoMVC apps are written for this suite,
-with one component per item like the Naos app.
+and keep their optimizations; the other apps are written for this suite,
+with one component per item, field, message or article like the Naos apps.
+They use the data model of the framework's TodoMVC app: immutable data for
+React, Lit and Naos, a signal or ref per value that changes for the others.
 
 | framework   | packages                                 | table (ported from)                                                 | todomvc data model                                          |
 | ----------- | ---------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------- |
@@ -179,6 +194,30 @@ The exact versions are the ones in `pnpm-lock.yaml`. Notes:
   deeply reactive alternatives (a Solid store, `$state([])`, `ref([])`) were
   slower in script time for add, complete and delete: up to 4 times for
   Solid, up to 2.6 times for Svelte and up to 1.4 times for Vue.
+- **`form`.** Fields are controlled and validated on every edit. Submitting
+  reads the values from `new FormData(form)`. Naos and Lit fields are
+  form-associated custom elements with their own shadow root, which belong to
+  the form only when they are in the same tree. The Naos app therefore renders
+  them directly in its own shadow root, and the participant component of the
+  Lit app renders into its light DOM. Naos keeps all branches of a `<Switch>`
+  in the DOM, so it has a component per kind of field instead of one that
+  branches.
+- **`chat`.** The driver plays the server and dispatches every chunk as a
+  window event. It sends them in one task and only drains microtasks in
+  between, so the React app applies each chunk with `flushSync`; otherwise it
+  would render the whole reply once.
+- **`news`.** The server HTML is rendered at build time (`renderOnServer` in
+  `runner/vite-build.mjs`) and both sides generate the articles from
+  `shared/news-data.js`, so no serialized state is sent. Naos prerenders single
+  components and neither lists nor nested components. Its page consists of 100
+  article elements with declarative shadow DOM in the slot of an app element
+  (`apps/naos/news/prerender.mjs`), and filtering hides articles instead of
+  removing them. Its server HTML does not mark the active filter yet, because
+  the prerenderer leaves comparisons to the client. The driver starts the hydration and checks that the served
+  nodes are still in place afterwards. React hydrates inside `flushSync`
+  because it would start in a later task.
+- **`dbmon`.** Naos does not support a list inside a list row, so its app
+  writes out the five query columns.
 - **React** applies the change of a controlled checkbox synchronously, so the
   `complete100` loop renders once per interaction even without a microtask
   in between. The `add100` loop is batched into one render.
@@ -227,9 +266,9 @@ included.
 Every result is verified against a complete model, not a spot check: each
 row's id, label and selection class, each todo's title, state and checkbox
 plus counter, filter and toggle-all, each component's label, value and
-active class, all four bindings of every cell. The row and card data comes
-from `shared/data.js` (the runner generates the expected values with the same
-module), so a single wrong, stale or misplaced node fails the operation
+active class, all four bindings of every cell, each field, message, article and
+query. The data comes from the modules in `shared/` (the runner generates the
+expected values with the same modules), so a single wrong, stale or misplaced node fails the operation
 instead of producing a fast number. Warmup steps are checked the same way.
 
 Verification runs at the end of `script`, before the frame is rendered, and
@@ -297,7 +336,8 @@ benchmarks/
   runner/run.mjs                  runner (pnpm bench)
   runner/build.mjs                builds all frameworks into a variant (pnpm bench:build)
   runner/page/harness.js          in-page driver + timing, injected by the runner
-  runner/expected.mjs             expected rows/cards (from shared/data.js) for verification
+  runner/expected.mjs             expected content (from shared/) for verification
+  runner/vite-build.mjs           shared Vite settings and server rendering at build time
   runner/profile-top.mjs          .cpuprofile summary
   dist/<label>/                   built variants (gitignored)
     bench-manifest.json           label, git sha, mode, apps with content hashes
@@ -388,6 +428,48 @@ appears) but pays for the extra frame.
   source `i % 20` through four bindings: text content = value, attribute
   `data-value` = value, class `even` or `odd` by parity, inline style
   `--level` = `value % 10`.
+
+**`form`** (see `shared/form-data.js`)
+
+- Buttons `#open-small` (4 participants), `#open-large` (40), `#add` (one more
+  participant), `#close` (none).
+- A `form` with `.participant` per participant, `.participant-title` and its
+  12 `.field` elements in the order of `fields`. Each has `data-field` with the
+  key, a `.field-label`, its `.control` (three radio buttons for `contact`) and
+  `.field-error` with the message of `fieldError`, plus the class
+  `field--invalid` while there is one.
+- `.progress` (`n of m required fields filled`), `.error-count`, `.submit`,
+  `.reset` (empties all fields and keeps the participants) and `.result`:
+  `Please fix n errors`, or what `submitForm` returns.
+
+**`chat`** (see `shared/chat-data.js`)
+
+- `.tab` per conversation (`tab--active` for the current one) and `.message`
+  per message with `.message-author`, the class `message--own` for the user's
+  messages and one `.message-block` per block (`message-block--code` for code).
+- `.composer`, `.composer-count` (`n / 2000`) and `.send`, which is disabled
+  without a text and while a reply arrives. Sending adds the message and an
+  empty reply; the chunks come through `subscribeToChunks`.
+- `.status`: `n messages`, or `Assistant is typing…` until the last chunk.
+
+**`news`** (see `shared/news-data.js`)
+
+- The built page contains the server-rendered articles. The app calls
+  `whenHydrationStarts` and hydrates in its callback.
+- `.article` per article with `.article-title`, `.article-meta`,
+  `.article-excerpt` and `.bookmark` (`Save` or `Saved`, with `aria-pressed`).
+  Articles of other categories are removed or `hidden`.
+- `.filter` buttons (`All` and the categories, `aria-pressed` for the active
+  one), `#load-more` (100 more articles), `.article-count` (`n articles`) and
+  `.saved-count` (`n saved`).
+
+**`dbmon`** (see `shared/dbmon-data.js`)
+
+- Buttons `#mount` (tick 0), `#tick` (next tick) and `#unmount`. Take the rows
+  from `databasesAt(tick)`.
+- `.dbmon tbody tr` per database with seven cells: the name, the count in an
+  element with the class `countClass`, and five queries with the class
+  `className`, the elapsed time as text and the statement in `.popover`.
 
 **`virtual-list`**
 

@@ -1,0 +1,28 @@
+:host {
+  display: block;
+}
+
+.message {
+  border-bottom: 1px solid #eee;
+  padding: 8px 12px;
+}
+
+.message--own {
+  background: #f3f7ff;
+}
+
+.message-author {
+  font-weight: 700;
+}
+
+.message-block {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
+.message-block--code {
+  background: #f6f6f6;
+  font: 13px/1.4 ui-monospace, monospace;
+  padding: 6px;
+  white-space: pre-wrap;
+}

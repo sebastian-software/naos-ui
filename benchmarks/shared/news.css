@@ -1,0 +1,28 @@
+.news {
+  font: 16px/1.4 system-ui, sans-serif;
+  margin: 0 auto;
+  max-width: 1200px;
+}
+
+.news-header {
+  align-items: baseline;
+  border-bottom: 2px solid #222;
+  display: flex;
+  gap: 24px;
+}
+
+.filters {
+  display: flex;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.filter[aria-pressed="true"] {
+  font-weight: 700;
+}
+
+.articles {
+  display: grid;
+  gap: 24px;
+  grid-template-columns: repeat(3, 1fr);
+}

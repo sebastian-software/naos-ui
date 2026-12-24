@@ -1,0 +1,23 @@
+.registration-app {
+  font: 15px/1.4 system-ui, sans-serif;
+}
+
+.participant {
+  border: 1px solid #ccc;
+  display: grid;
+  gap: 8px 16px;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 0 0 12px;
+  padding: 12px;
+}
+
+.participant-title {
+  font-weight: 700;
+}
+
+.summary,
+.actions {
+  display: flex;
+  gap: 16px;
+  padding: 8px 0;
+}

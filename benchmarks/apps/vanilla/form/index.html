@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vanilla · Form</title>
+    <link rel="stylesheet" href="../../../shared/form.css" />
+    <link rel="stylesheet" href="../../../shared/form-field.css" />
+  </head>
+  <body>
+    <section class="registration-app">
+      <div class="toolbar">
+        <button type="button" id="open-small">Small form</button>
+        <button type="button" id="open-large">Large form</button>
+        <button type="button" id="add">Add participant</button>
+        <button type="button" id="close">Close</button>
+      </div>
+      <form class="registration" novalidate>
+        <div class="summary">
+          <span class="progress">0 of 0 required fields filled</span>
+          <span class="error-count">0 errors</span>
+        </div>
+        <div class="participants"></div>
+        <div class="actions">
+          <button type="submit" class="submit">Submit</button>
+          <button type="button" class="reset">Reset</button>
+          <output class="result"></output>
+        </div>
+      </form>
+    </section>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vanilla · Chat</title>
+    <link rel="stylesheet" href="../../../shared/chat.css" />
+    <link rel="stylesheet" href="../../../shared/chat-message.css" />
+  </head>
+  <body>
+    <section class="chat">
+      <nav class="tabs"></nav>
+      <div class="messages"></div>
+      <p class="status"> </p>
+      <form class="chat-form">
+        <textarea class="composer" aria-label="Message"></textarea>
+        <span class="composer-count">0 / 2000</span>
+        <button type="submit" class="send" disabled>Send</button>
+      </form>
+    </section>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

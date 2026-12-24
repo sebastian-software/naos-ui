@@ -56,7 +56,7 @@ if (options.help) {
     [
       "Usage: pnpm bench [options]",
       "  --variant name=/abs/dir   built variant directory (repeatable; default current=dist/current)",
-      "  --bench a,b               only these benchmarks (table, table-components, todomvc, components, bindings, virtual-list)",
+      "  --bench a,b               only these benchmarks (table, table-components, todomvc, components, bindings, virtual-list, form, chat, news, dbmon)",
       "  --framework a,b           only these frameworks (naos, vanilla, ...)",
       "  --ops a,b                 only these operations (op or bench/op)",
       `  --samples N               samples per operation and variant (default ${DEFAULT_SAMPLES})`,
@@ -200,7 +200,7 @@ for (const app of firstApps) {
 
 // --------------------------------------------------------------- sampling
 
-/** Expected rows and cards (from shared/data.js) that the driver verifies against. */
+/** Expected content (from the modules in shared/) that the driver verifies against. */
 const expected = await expectedData()
 
 // The sourceURL names the driver's frames in CPU profiles (see profile-top.mjs).

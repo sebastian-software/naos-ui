@@ -1389,6 +1389,755 @@ export function installHarness(target) {
     }
   }
 
+  // ----------------------------------------------- form, chat, news, dbmon
+
+  /** Every match for `selector` in document order, piercing open shadow roots. */
+  function deepAll(selector, node = document, found = []) {
+    for (const element of (node.shadowRoot ?? node).querySelectorAll("*")) {
+      if (element.matches(selector)) found.push(element)
+      if (element.shadowRoot) deepAll(selector, element, found)
+    }
+    return found
+  }
+
+  const deepOne = (selector) => requireElement(deepFirst(document, selector), selector)
+
+  /** Whether `element` or one of its ancestors, across shadow roots, has `hidden`. */
+  function isHidden(element) {
+    if (element.closest("[hidden]")) return true
+    const { host } = element.getRootNode()
+    return host ? isHidden(host) : false
+  }
+
+  /** Text directly inside `element`, without that of its child elements. */
+  const ownText = (element) =>
+    [...element.childNodes]
+      .map((node) => (node.nodeType === 3 ? node.data : ""))
+      .join("")
+      .trim()
+
+  /** Text of the first match, with all whitespace runs collapsed. */
+  const textOf = (selector) => deepText(deepOne(selector)).replace(/\s+/g, " ").trim()
+
+  /** Compares named values; the first difference as text, null when all are equal. */
+  function difference(where, pairs) {
+    for (const [name, actual, expected] of pairs) {
+      if (actual !== expected)
+        return `${where}: expected ${name} ${JSON.stringify(expected)}, found ${JSON.stringify(actual)}`
+    }
+    return null
+  }
+
+  /** Runs `action` for 0 .. count - 1 and lets every one of them flush on its own. */
+  async function stepped(count, action) {
+    for (let index = 0; index < count; index += 1) {
+      action(index)
+      await drain()
+    }
+  }
+
+  /**
+   * Sets the value the way a user edit does: past the property that React
+   * defines on the element to track what it has written itself.
+   */
+  function enterValue(control, value) {
+    const { set } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(control), "value")
+    set.call(control, value)
+    control.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true }))
+  }
+
+  // ------------------------------------------------------------------ dbmon
+
+  function dbmonContext(data) {
+    /** Compares every cell with tick `tick`; without a tick the table must be empty. */
+    const matches = (tick) => {
+      const model = tick === undefined ? [] : data.ticks[tick]
+      const rows = deepAll(".dbmon tbody tr")
+      if (rows.length !== model.length) return `expected ${model.length} rows, found ${rows.length}`
+      for (let index = 0; index < rows.length; index += 1) {
+        const [name, count, ...queries] = rows[index].children
+        const database = model[index]
+        const label = count.firstElementChild
+        const failure =
+          difference(`row ${index + 1}`, [
+            ["cells", rows[index].children.length, 7],
+            ["name", deepText(name).trim(), database.name],
+            ["count", deepText(label).trim(), String(database.count)],
+            ["count class", label.className, database.countClass],
+          ]) ??
+          queries
+            .map((cell, position) => {
+              const query = database.queries[position]
+              const popover = requireElement(deepFirst(cell, ".popover"), ".popover in a query")
+              return difference(`row ${index + 1}, query ${position + 1}`, [
+                ["class", cell.className, query.className],
+                ["elapsed", ownText(cell), query.elapsed],
+                ["statement", deepText(popover).trim(), query.statement],
+              ])
+            })
+            .find(Boolean)
+        if (failure) return failure
+      }
+      return null
+    }
+    return { button: (id) => deepOne(`#${id}`), check: (tick) => () => matches(tick), matches }
+  }
+
+  function dbmonBench() {
+    /** Shows tick 0 and then runs three warmup ticks. */
+    async function start(data) {
+      const context = dbmonContext(data)
+      await step(() => context.button("mount").click(), context.check(0))
+      const target = context.button("tick")
+      for (let tick = 1; tick <= 3; tick += 1) await step(() => target.click(), context.check(tick))
+      return { context, target }
+    }
+    return {
+      ready: () => Boolean(findRoot("#tick")),
+      ops: {
+        mount: {
+          label: "show 100 databases",
+          throttle: 1,
+          async setup(data) {
+            const context = dbmonContext(data)
+            for (let index = 0; index < WARMUP; index += 1) {
+              await step(() => context.button("mount").click(), context.check(0))
+              await step(() => context.button("unmount").click(), context.check())
+            }
+            return { context, target: context.button("mount") }
+          },
+          reps: 3,
+          between: ({ context }) => step(() => context.button("unmount").click(), context.check()),
+          run: ({ target }) => target.click(),
+          verify: ({ context }) => context.matches(0),
+        },
+        tick: {
+          label: "new data for all 100 databases",
+          throttle: 4,
+          setup: start,
+          reps: 10,
+          run: ({ target }) => target.click(),
+          verify: ({ context }, rep) => context.matches(4 + rep),
+        },
+        tick20: {
+          label: "20 ticks in a row (one flush per tick)",
+          throttle: 1,
+          setup: start,
+          run: ({ target }) => stepped(20, () => target.click()),
+          verify: ({ context }) => context.matches(23),
+        },
+      },
+    }
+  }
+
+  // ------------------------------------------------------------------- chat
+
+  function chatContext(data) {
+    const composer = () => deepOne(".composer")
+    const send = () => deepOne(".send")
+    /** What the app must show; the ops change it together with the app. */
+    const model = {
+      active: 0,
+      conversations: data.conversations.map((conversation) => conversation.slice()),
+      draft: "",
+      streaming: false,
+    }
+    const messages = () => model.conversations[model.active]
+    const matches = () => {
+      const all = deepAll(".message")
+      const expected = messages()
+      const count = model.draft.length
+      const failure = difference("chat", [
+        ["messages", all.length, expected.length],
+        ["draft", composer().value, model.draft],
+        ["draft length", textOf(".composer-count"), `${count} / 2000`],
+        ["send disabled", send().disabled, count === 0 || model.streaming],
+        [
+          "status",
+          textOf(".status"),
+          model.streaming ? "Assistant is typing…" : `${expected.length} messages`,
+        ],
+        [
+          "active tab",
+          deepAll(".tab").findIndex((tab) => tab.classList.contains("tab--active")),
+          model.active,
+        ],
+        ["active tabs", deepAll(".tab--active").length, 1],
+      ])
+      if (failure) return failure
+      for (let index = 0; index < all.length; index += 1) {
+        const { author, blocks } = expected[index]
+        const rendered = [...all[index].querySelectorAll(".message-block")]
+        const wrong =
+          difference(`message ${index + 1}`, [
+            ["author", deepText(all[index].querySelector(".message-author")).trim(), author],
+            ["own", all[index].classList.contains("message--own"), author === "You"],
+            ["blocks", rendered.length, blocks.length],
+          ]) ??
+          rendered
+            .map((block, position) =>
+              difference(`message ${index + 1}, block ${position + 1}`, [
+                ["text", deepText(block), blocks[position].text],
+                ["code", block.classList.contains("message-block--code"), blocks[position].code],
+              ]),
+            )
+            .find(Boolean)
+        if (wrong) return wrong
+      }
+      return null
+    }
+    return {
+      /** Plays the server: one chunk of the reply. */
+      chunk(chunk) {
+        const { blocks } = messages().at(-1)
+        if (chunk.start) blocks.push({ code: chunk.start === "code", text: chunk.text })
+        else blocks.at(-1).text += chunk.text
+        if (chunk.end) model.streaming = false
+        window.dispatchEvent(new CustomEvent("bench-chunk", { detail: chunk }))
+      },
+      matches,
+      send() {
+        messages().push(
+          { author: "You", blocks: [{ code: false, text: model.draft }] },
+          { author: "Assistant", blocks: [] },
+        )
+        model.draft = ""
+        model.streaming = true
+        send().click()
+      },
+      switchTo(index) {
+        model.active = index
+        deepAll(".tab")[index].click()
+      },
+      type(text) {
+        model.draft = text
+        enterValue(composer(), text)
+      },
+    }
+  }
+
+  function chatBench() {
+    const question = "Can you check the numbers for the last release, please?"
+    /** Sends a message; the reply is still to come. */
+    async function ask(context) {
+      await step(() => context.type(question), context.matches)
+      await step(() => context.send(), context.matches)
+    }
+    return {
+      ready: () => Boolean(findRoot(".composer")),
+      ops: {
+        switch: {
+          label: "switch between conversations of 200 messages",
+          throttle: 1,
+          async setup(data) {
+            const context = chatContext(data)
+            for (let index = 1; index <= WARMUP; index += 1)
+              await step(() => context.switchTo(index % 5), context.matches)
+            return { context }
+          },
+          reps: 5,
+          run: ({ context }, rep) => context.switchTo((rep + 1) % 5),
+          verify: ({ context }) => context.matches(),
+        },
+        stream: {
+          label: "reply arrives in 200 chunks (one flush per chunk)",
+          throttle: 1,
+          async setup(data) {
+            const context = chatContext(data)
+            await ask(context)
+            await step(() => data.chunks.forEach(context.chunk), context.matches)
+            await ask(context)
+            return { chunks: data.chunks, context }
+          },
+          reps: 3,
+          between: ({ context }) => ask(context),
+          run: ({ chunks, context }) =>
+            stepped(chunks.length, (index) => context.chunk(chunks[index])),
+          verify: ({ context }) => context.matches(),
+        },
+        type: {
+          label: "type 50 characters (one flush per character)",
+          throttle: 4,
+          async setup(data) {
+            const context = chatContext(data)
+            for (let length = 1; length <= WARMUP; length += 1)
+              await step(() => context.type(question.slice(0, length)), context.matches)
+            await step(() => context.type(""), context.matches)
+            return { context }
+          },
+          reps: 5,
+          between: ({ context }) => step(() => context.type(""), context.matches),
+          run: ({ context }) => stepped(50, (index) => context.type(question.slice(0, index + 1))),
+          verify: ({ context }) => context.matches(),
+        },
+        send20: {
+          label: "send 20 messages with a short reply each",
+          throttle: 1,
+          async setup(data) {
+            const context = chatContext(data)
+            await ask(context)
+            await step(() => data.chunks.forEach(context.chunk), context.matches)
+            return { context }
+          },
+          reps: 3,
+          run: ({ context }) =>
+            stepped(60, (index) => {
+              if (index % 3 === 0) context.type(`${question} ${index}`)
+              else if (index % 3 === 1) context.send()
+              else context.chunk({ end: true, start: "text", text: "They look fine." })
+            }),
+          verify: ({ context }) => context.matches(),
+        },
+      },
+    }
+  }
+
+  // ------------------------------------------------------------------- form
+
+  function formContext(data) {
+    const button = (id) => deepOne(`#${id}`)
+    /** What the app must show; the ops change it together with the app. */
+    const model = { participants: [], result: "", submitted: false }
+    const blank = () => Object.fromEntries(data.fields.map(({ key }) => [key, ""]))
+    const reset = (participants) => {
+      model.participants = participants
+      model.result = ""
+      model.submitted = false
+    }
+    /** Error of a field that is empty or has a valid value (or `invalid`, see `type`). */
+    const errorOf = (field, value) => {
+      if (value === "") return model.submitted && field.required ? field.requiredMessage : ""
+      return field.key === "email" && !/@.+\../.test(value) ? field.invalidMessage : ""
+    }
+    const errorText = (count) => (count === 1 ? "1 error" : `${count} errors`)
+
+    const controls = (element) => [...element.querySelectorAll(".control")]
+    const readValue = (field, element) => {
+      if (field.kind === "radio" || field.kind === "checkbox")
+        return controls(element).find((control) => control.checked)?.value ?? ""
+      return controls(element)[0].value
+    }
+    const fieldElement = (participant, key) =>
+      requireElement(
+        deepAll(`.field[data-field="${key}"]`, deepAll(".participant")[participant])[0],
+        `field ${key}`,
+      )
+
+    const matches = () => {
+      const rendered = deepAll(".participant")
+      if (rendered.length !== model.participants.length)
+        return `expected ${model.participants.length} participants, found ${rendered.length}`
+      let errors = 0
+      let filled = 0
+      let required = 0
+      for (let index = 0; index < rendered.length; index += 1) {
+        const values = model.participants[index]
+        const elements = deepAll(".field", rendered[index])
+        const failure = difference(`participant ${index + 1}`, [
+          [
+            "title",
+            deepText(rendered[index].querySelector(".participant-title")).trim(),
+            `Participant ${index + 1}`,
+          ],
+          ["fields", elements.length, data.fields.length],
+        ])
+        if (failure) return failure
+        for (let position = 0; position < elements.length; position += 1) {
+          const field = data.fields[position]
+          const element = elements[position]
+          const error = errorOf(field, values[field.key])
+          if (error) errors += 1
+          if (field.required) required += 1
+          if (field.required && values[field.key] !== "") filled += 1
+          const wrong = difference(`participant ${index + 1}, ${field.key}`, [
+            ["field", element.dataset.field, field.key],
+            ["label", deepText(element.querySelector(".field-label")).trim(), field.label],
+            ["value", readValue(field, element), values[field.key]],
+            ["error", deepText(element.querySelector(".field-error")).trim(), error],
+            ["invalid class", element.classList.contains("field--invalid"), error !== ""],
+          ])
+          if (wrong) return wrong
+        }
+      }
+      return difference("form", [
+        ["progress", textOf(".progress"), `${filled} of ${required} required fields filled`],
+        ["error count", textOf(".error-count"), errorText(errors)],
+        ["result", textOf(".result"), model.result],
+      ])
+    }
+
+    return {
+      add() {
+        model.participants.push(blank())
+        button("add").click()
+      },
+      close() {
+        reset([])
+        button("close").click()
+      },
+      fields: data.fields,
+      matches,
+      open(size) {
+        reset(Array.from({ length: size === "small" ? 4 : 40 }, blank))
+        button(`open-${size}`).click()
+      },
+      reset() {
+        reset(model.participants.map(blank))
+        deepOne(".reset").click()
+      },
+      samples: data.samples,
+      submit() {
+        model.submitted = true
+        let errors = 0
+        let values = 0
+        for (const participant of model.participants) {
+          for (const field of data.fields) {
+            if (errorOf(field, participant[field.key])) errors += 1
+            if (participant[field.key] !== "") values += 1
+          }
+        }
+        model.result = errors > 0 ? `Please fix ${errorText(errors)}` : `Sent ${values} values`
+        deepOne(".submit").click()
+      },
+      /** The control(s) of a field, looked up before the measurement. */
+      target: (participant, field) => ({
+        controls: controls(fieldElement(participant, field.key)),
+        field,
+        participant,
+      }),
+      /** One user edit that leaves the field with `value`. */
+      enter({ controls: [first, ...others], field, participant }, value) {
+        const values = model.participants[participant]
+        if (values[field.key] === value) return
+        values[field.key] = value
+        if (field.kind === "radio")
+          [first, ...others].find((control) => control.value === value).click()
+        else if (field.kind === "checkbox") first.click()
+        else {
+          enterValue(first, value)
+          first.dispatchEvent(new Event("change", { bubbles: true }))
+        }
+      },
+    }
+  }
+
+  function formBench() {
+    /** The edits that fill every field of `count` participants with their sample values. */
+    const edits = (context, count) =>
+      Array.from({ length: count }, (_, participant) =>
+        context.fields.map((field) => ({
+          target: context.target(participant, field),
+          value: context.samples[participant][field.key],
+        })),
+      ).flat()
+    const fill = (context, list) =>
+      step(() => {
+        for (const { target, value } of list) context.enter(target, value)
+      }, context.matches)
+
+    const openOp = (size, fields, reps) => ({
+      label: `open a form with ${fields} fields`,
+      throttle: 1,
+      async setup(data) {
+        const context = formContext(data)
+        for (let index = 0; index < 3; index += 1) {
+          await step(() => context.open(size), context.matches)
+          await step(() => context.close(), context.matches)
+        }
+        return { context }
+      },
+      reps,
+      between: ({ context }) => step(() => context.close(), context.matches),
+      run: ({ context }) => context.open(size),
+      verify: ({ context }) => context.matches(),
+    })
+
+    return {
+      ready: () => Boolean(findRoot("#open-small")),
+      ops: {
+        "open-small": openOp("small", 48, 5),
+        "open-large": openOp("large", 480, 3),
+        "close-large": {
+          label: "close a form with 480 fields",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            for (let index = 0; index < 3; index += 1) {
+              await step(() => context.open("large"), context.matches)
+              await step(() => context.close(), context.matches)
+            }
+            await step(() => context.open("large"), context.matches)
+            return { context }
+          },
+          reps: 3,
+          between: ({ context }) => step(() => context.open("large"), context.matches),
+          run: ({ context }) => context.close(),
+          verify: ({ context }) => context.matches(),
+        },
+        type: {
+          label: "type an email address into a form with 480 fields",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            const email = context.fields.find((field) => field.key === "email")
+            await step(() => context.open("large"), context.matches)
+            // Warmup with the invalid states in between: the error comes and goes.
+            for (let length = 1; length <= 25; length += 1) {
+              await step(
+                () =>
+                  context.enter(context.target(4, email), "warm.up@example.com".slice(0, length)),
+                context.matches,
+              )
+            }
+            const targets = [19, 20, 21, 22, 23].map((participant) =>
+              context.target(participant, email),
+            )
+            return { address: "ada.hopper@example.com", context, targets }
+          },
+          reps: 5,
+          run: ({ address, context, targets }, rep) =>
+            stepped(address.length, (index) =>
+              context.enter(targets[rep], address.slice(0, index + 1)),
+            ),
+          verify: ({ context }) => context.matches(),
+        },
+        "fill-small": {
+          label: "fill in and submit a form with 48 fields (one flush per field)",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            await step(() => context.open("small"), context.matches)
+            const list = edits(context, 4)
+            for (let index = 0; index < 3; index += 1) {
+              await fill(context, list)
+              await step(() => context.submit(), context.matches)
+              await step(() => context.reset(), context.matches)
+            }
+            return { context, list }
+          },
+          reps: 5,
+          between: ({ context }) => step(() => context.reset(), context.matches),
+          run: ({ context, list }) =>
+            stepped(list.length + 1, (index) => {
+              if (index === list.length) context.submit()
+              else context.enter(list[index].target, list[index].value)
+            }),
+          verify: ({ context }) => context.matches(),
+        },
+        "submit-invalid": {
+          label: "submit an empty form with 480 fields (320 errors)",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            await step(() => context.open("large"), context.matches)
+            for (let index = 0; index < 3; index += 1) {
+              await step(() => context.submit(), context.matches)
+              await step(() => context.reset(), context.matches)
+            }
+            return { context }
+          },
+          reps: 5,
+          between: ({ context }) => step(() => context.reset(), context.matches),
+          run: ({ context }) => context.submit(),
+          verify: ({ context }) => context.matches(),
+        },
+        reset: {
+          label: "reset a filled-in form with 480 fields",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            await step(() => context.open("large"), context.matches)
+            const list = edits(context, 40)
+            await fill(context, list)
+            await step(() => context.reset(), context.matches)
+            await fill(context, list)
+            return { context, list }
+          },
+          reps: 3,
+          between: ({ context, list }) => fill(context, list),
+          run: ({ context }) => context.reset(),
+          verify: ({ context }) => context.matches(),
+        },
+        add10: {
+          label: "add 10 participants to a form with 480 fields",
+          throttle: 1,
+          async setup(data) {
+            const context = formContext(data)
+            await step(() => context.open("large"), context.matches)
+            for (let index = 0; index < 3; index += 1)
+              await step(() => context.add(), context.matches)
+            return { context }
+          },
+          reps: 3,
+          run: ({ context }) => stepped(10, () => context.add()),
+          verify: ({ context }) => context.matches(),
+        },
+      },
+    }
+  }
+
+  // ------------------------------------------------------------------- news
+
+  function newsContext(data) {
+    const titles = () => deepAll(".article-title")
+    /** The server-rendered nodes: hydration has to keep them. */
+    const served = titles()
+    const model = { category: "All", count: 100, saved: new Set() }
+    const shown = () =>
+      data.articles
+        .slice(0, model.count)
+        .filter(({ category }) => model.category === "All" || category === model.category)
+    const visible = () => deepAll(".article").filter((article) => !isHidden(article))
+    const content = (element, article, index) =>
+      difference(
+        `article ${index + 1}`,
+        ["title", "meta", "excerpt"].map((part) => [
+          part,
+          deepText(
+            requireElement(element.querySelector(`.article-${part}`), `.article-${part}`),
+          ).trim(),
+          article[part],
+        ]),
+      )
+
+    const matches = () => {
+      const articles = visible()
+      const expected = shown()
+      const active = deepAll(".filter").filter(
+        (filter) => filter.getAttribute("aria-pressed") === "true",
+      )
+      const failure = difference("news", [
+        ["articles", articles.length, expected.length],
+        ["article count", textOf(".article-count"), `${expected.length} articles`],
+        ["saved count", textOf(".saved-count"), `${model.saved.size} saved`],
+        ["active filters", active.length, 1],
+        ["filter", deepText(active[0]).trim(), model.category],
+      ])
+      if (failure) return failure
+      for (let index = 0; index < articles.length; index += 1) {
+        const bookmark = requireElement(articles[index].querySelector(".bookmark"), ".bookmark")
+        const saved = model.saved.has(expected[index].id)
+        const wrong =
+          content(articles[index], expected[index], index) ??
+          difference(`article ${index + 1}`, [
+            ["bookmark", deepText(bookmark).trim(), saved ? "Saved" : "Save"],
+            ["pressed", bookmark.getAttribute("aria-pressed"), String(saved)],
+          ])
+        if (wrong) return wrong
+      }
+      return null
+    }
+    return {
+      /** Toggles the bookmark of the visible article at `index`. */
+      bookmark(index) {
+        const { id } = shown()[index]
+        if (!model.saved.delete(id)) model.saved.add(id)
+        visible()[index].querySelector(".bookmark").click()
+      },
+      filter(category) {
+        model.category = category
+        deepAll(".filter")
+          .find((filter) => deepText(filter).trim() === category)
+          .click()
+      },
+      hydrate: () => window.dispatchEvent(new Event("bench-hydrate")),
+      kept() {
+        const now = titles()
+        return served.length === 100 && served.every((title, index) => title === now[index])
+          ? null
+          : "hydration did not keep the server-rendered articles"
+      },
+      loadMore() {
+        model.count += 100
+        deepOne("#load-more").click()
+      },
+      matches,
+      /** The server-rendered page has to show the content before any script runs. */
+      servedContent() {
+        const articles = deepAll(".article")
+        if (articles.length !== model.count)
+          return `expected ${model.count} served articles, found ${articles.length}`
+        return articles
+          .map((article, index) => content(article, data.articles[index], index))
+          .find(Boolean)
+      },
+    }
+  }
+
+  function newsBench() {
+    async function hydrated(data) {
+      const context = newsContext(data)
+      await step(
+        () => context.hydrate(),
+        () => context.kept() ?? context.matches(),
+      )
+      return context
+    }
+    return {
+      ready: () => document.documentElement.dataset.benchReady === "true",
+      ops: {
+        hydrate: {
+          label: "hydrate a page with 100 articles, then save one",
+          throttle: 1,
+          async setup(data) {
+            const context = newsContext(data)
+            const failure = context.servedContent()
+            if (failure) throw new Error(`benchmark setup check failed: ${failure}`)
+            return { context }
+          },
+          async run(state) {
+            state.context.hydrate()
+            // Nested components may hydrate one microtask after the other.
+            for (let index = 0; index < 5; index += 1) await drain()
+            state.context.bookmark(49)
+            await drain()
+          },
+          verify: ({ context }) => context.kept() ?? context.matches(),
+        },
+        bookmark: {
+          label: "save an article",
+          throttle: 4,
+          async setup(data) {
+            const context = await hydrated(data)
+            for (let index = 0; index < WARMUP; index += 1)
+              await step(() => context.bookmark(index), context.matches)
+            return { context }
+          },
+          reps: 10,
+          run: ({ context }, rep) => context.bookmark(20 + rep),
+          verify: ({ context }) => context.matches(),
+        },
+        filter: {
+          label: "filter 100 articles by category and back",
+          throttle: 1,
+          async setup(data) {
+            const context = await hydrated(data)
+            for (const category of ["Science", "All", "Sports", "All"])
+              await step(() => context.filter(category), context.matches)
+            return { context }
+          },
+          reps: 6,
+          run: ({ context }, rep) =>
+            context.filter(["Business", "All", "Culture", "All", "Science", "All"][rep]),
+          verify: ({ context }) => context.matches(),
+        },
+        "load-more": {
+          label: "show 100 more articles",
+          throttle: 1,
+          async setup(data) {
+            const context = await hydrated(data)
+            for (let index = 0; index < 2; index += 1)
+              await step(() => context.loadMore(), context.matches)
+            return { context }
+          },
+          reps: 3,
+          run: ({ context }) => context.loadMore(),
+          verify: ({ context }) => context.matches(),
+        },
+      },
+    }
+  }
+
   // ----------------------------------------------------------------- public
 
   const benches = {
@@ -1398,6 +2147,10 @@ export function installHarness(target) {
     components: componentsBench(),
     bindings: bindingsBench(),
     "virtual-list": virtualListBench(),
+    form: formBench(),
+    chat: chatBench(),
+    news: newsBench(),
+    dbmon: dbmonBench(),
   }
 
   function operation(bench, op) {
@@ -1414,7 +2167,7 @@ export function installHarness(target) {
     /**
      * Warmup + state preparation; everything up to the measured interaction.
      * `data` is the expected output of shared/data.js (see `expectedData` in
-     * run.mjs): `{ rows: string[], cards: { label, value }[] }`, indexed by id - 1.
+     * run.mjs), for the rows and cards indexed by id - 1.
      */
     async setup(bench, op, data) {
       const definition = operation(bench, op)

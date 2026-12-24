@@ -5,29 +5,31 @@ import { fileURLToPath } from "node:url"
 
 import { svelte } from "@sveltejs/vite-plugin-svelte"
 
-import { buildStaticApp } from "../../runner/vite-build.mjs"
+import { buildStaticApp, prerendered, renderOnServer } from "../../runner/vite-build.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-const benches = ["table", "todomvc"]
+const benches = ["table", "todomvc", "form", "chat", "news", "dbmon"]
+
+const createPlugin = () =>
+  svelte({
+    compilerOptions: {
+      runes: true,
+      // The markup is fixed by the benchmark contract (click targets without href etc.).
+      warningFilter: (warning) => !warning.code.startsWith("a11y"),
+    },
+    configFile: false,
+  })
 
 export async function build({ outDir, minify }) {
   const built = []
   for (const bench of benches) {
-    await buildStaticApp({
-      minify,
-      outDir: join(outDir, bench),
-      plugins: [
-        svelte({
-          compilerOptions: {
-            runes: true,
-            // The markup is fixed by the benchmark contract (click targets without href etc.).
-            warningFilter: (warning) => !warning.code.startsWith("a11y"),
-          },
-          configFile: false,
-        }),
-      ],
-      root: resolve(here, bench),
-    })
+    const root = resolve(here, bench)
+    const plugins = [createPlugin()]
+    if (bench === "news")
+      plugins.push(
+        prerendered(await renderOnServer({ entry: "server.js", plugins: [createPlugin()], root })),
+      )
+    await buildStaticApp({ minify, outDir: join(outDir, bench), plugins, root })
     built.push({ bench, path: `${bench}/` })
   }
   return built

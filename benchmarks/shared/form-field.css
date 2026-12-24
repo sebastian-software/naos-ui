@@ -1,0 +1,31 @@
+:host {
+  display: block;
+}
+
+.field-label {
+  display: block;
+  font-size: 13px;
+}
+
+.field .control {
+  border: 1px solid #888;
+  box-sizing: border-box;
+  font: inherit;
+}
+
+.field input.control:not([type="radio"], [type="checkbox"]),
+.field select.control,
+.field textarea.control {
+  width: 100%;
+}
+
+.field--invalid .control {
+  border-color: #b00020;
+}
+
+.field-error {
+  color: #b00020;
+  font-size: 12px;
+  margin: 0;
+  min-height: 17px;
+}
