@@ -4,11 +4,11 @@ use std::collections::{HashMap, HashSet};
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BinaryExpression, BindingPattern, CallExpression,
-    Declaration, ExportDefaultDeclarationKind, Expression, Function, FunctionBody,
-    ImportDeclarationSpecifier, ImportOrExportKind, JSXAttributeItem, JSXAttributeValue, JSXChild,
-    JSXElement, JSXExpression, ModuleExportName, ObjectPropertyKind, Program, PropertyKey,
-    Statement, VariableDeclarationKind,
+    Argument, ArrowFunctionExpression, BinaryExpression, BindingIdentifier, BindingPattern,
+    CallExpression, Declaration, ExportDefaultDeclarationKind, Expression, Function, FunctionBody,
+    IdentifierReference, ImportDeclarationSpecifier, ImportOrExportKind, JSXAttributeItem,
+    JSXAttributeValue, JSXChild, JSXElement, JSXExpression, ModuleExportName, ObjectPropertyKind,
+    Program, PropertyKey, Statement, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -21,7 +21,7 @@ use crate::codegen::{
     validate_child_expression_ast,
 };
 use crate::error::{
-    CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP,
+    CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP, DIAGNOSTIC_CODE_RESERVED_NAME,
     DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS, DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK,
     DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
     DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
@@ -30,9 +30,9 @@ use crate::error::{
     DIAGNOSTIC_HINT_EFFECT_CALLBACK, DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_FACTORY_RESULT,
     DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP,
     DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_MODULE_CODE,
-    DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT,
-    ParseErrorDetail, removed_authoring_api_with_span, unsupported, unsupported_with_code,
-    unsupported_with_code_and_span,
+    DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_RESERVED_NAME, DIAGNOSTIC_HINT_SETUP_STATEMENT,
+    DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail, removed_authoring_api_with_span, unsupported,
+    unsupported_with_code, unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
@@ -362,6 +362,7 @@ pub(crate) fn analyze_module(
 
     reject_excessive_nesting(&parsed.program)?;
     reject_removed_apis_in_program(&parsed.program)?;
+    reject_reserved_names(&parsed.program)?;
     let type_erasure = if mode.collect_type_erasure() {
         TypeErasurePlan::from_program(source, &parsed.program)
     } else {
@@ -3188,6 +3189,49 @@ fn reject_removed_apis_in_program(program: &Program<'_>) -> CompilerResult<()> {
     let mut visitor = RemovedAuthoringApiVisitor { error: None };
     visitor.visit_program(program);
     visitor.error.map_or(Ok(()), Err)
+}
+
+/// How every name starts that generated code puts next to authored code.
+const RESERVED_NAME_PREFIX: &str = "__naos";
+
+/// Rejects authored variables that a generated helper import or local could
+/// collide with. Strings, properties and exported names are free to use it.
+fn reject_reserved_names(program: &Program<'_>) -> CompilerResult<()> {
+    let mut visitor = ReservedNameVisitor { found: None };
+    visitor.visit_program(program);
+    visitor.found.map_or(Ok(()), |(name, span)| {
+        Err(unsupported_with_code_and_span(
+            DIAGNOSTIC_CODE_RESERVED_NAME,
+            format!(
+                "`{name}` starts with `__naos`, which is reserved for names in generated code."
+            ),
+            DIAGNOSTIC_HINT_RESERVED_NAME,
+            SourceSpan::from_oxc(span).to_diagnostic(),
+        ))
+    })
+}
+
+struct ReservedNameVisitor {
+    found: Option<(String, Span)>,
+}
+
+impl ReservedNameVisitor {
+    /// `name` is decoded, so an escaped spelling counts as well.
+    fn check(&mut self, name: &str, span: Span) {
+        if self.found.is_none() && name.starts_with(RESERVED_NAME_PREFIX) {
+            self.found = Some((name.to_owned(), span));
+        }
+    }
+}
+
+impl<'a> Visit<'a> for ReservedNameVisitor {
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        self.check(identifier.name.as_str(), identifier.span);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        self.check(identifier.name.as_str(), identifier.span);
+    }
 }
 
 struct RemovedAuthoringApiVisitor {

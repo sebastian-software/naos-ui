@@ -106,6 +106,18 @@ struct Node<'a> {
     content: Vec<&'a DomChild>,
 }
 
+impl Node<'_> {
+    fn is_custom_element(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Element {
+                tag,
+                namespace: ElementNamespace::Html,
+            } if tag.contains('-')
+        )
+    }
+}
+
 /// Renders `ops` as JavaScript statements. Fields for which `elided` returns
 /// true get no assignment.
 pub(super) fn dom_build_lines(ops: &[DomOp], elided: impl Fn(&str) -> bool) -> Vec<String> {
@@ -134,14 +146,12 @@ pub(super) fn dom_build_lines(ops: &[DomOp], elided: impl Fn(&str) -> bool) -> V
     build.lines
 }
 
-/// Renders the detached tree under `root`: the last line is the expression
-/// that creates it, after any statements it needs first. `inert` creates its
-/// HTML elements in the inert document, where custom elements do not upgrade.
-pub(super) fn dom_expression_lines(ops: &[DomOp], inert: bool, root: &str) -> Vec<String> {
+/// Renders the detached tree under `root` as the expression that creates it.
+/// `inert` creates its HTML elements in the inert document, where custom
+/// elements do not upgrade.
+pub(super) fn dom_expression(ops: &[DomOp], inert: bool, root: &str) -> String {
     let (mut build, _) = Build::collect(ops, inert, |_| false);
-    let value = build.child(&DomChild::Node(root.to_owned()));
-    build.lines.push(value);
-    build.lines
+    build.child(&DomChild::Node(root.to_owned()))
 }
 
 struct Build<'a> {
@@ -244,8 +254,23 @@ impl<'a> Build<'a> {
         (build, statements)
     }
 
-    /// The expression for one child. Elements a single call cannot build are
-    /// first created by statements of their own.
+    /// Whether creating the node behind `child` runs a custom element's
+    /// constructor.
+    fn constructs(&self, child: &DomChild) -> bool {
+        let DomChild::Node(variable) = child else {
+            return false;
+        };
+        self.nodes.get(variable.as_str()).is_some_and(|node| {
+            node.is_custom_element()
+                || node
+                    .children
+                    .iter()
+                    .chain(&node.content)
+                    .any(|child| self.constructs(child))
+        })
+    }
+
+    /// The expression that creates one child with everything in it.
     fn child(&mut self, child: &DomChild) -> String {
         let variable = match child {
             DomChild::Expression(expression) => return expression.clone(),
@@ -254,38 +279,47 @@ impl<'a> Build<'a> {
         let Some(node) = self.nodes.remove(variable) else {
             return variable.to_owned();
         };
+        // Arguments run before the call they belong to. Constructors and
+        // attribute reactions must run in document order, so a custom element
+        // that holds others is created first and filled afterwards.
+        let fill = !self.inert
+            && node.is_custom_element()
+            && node.children.iter().any(|child| self.constructs(child));
         let children = node
             .children
             .iter()
             .map(|child| self.child(child))
             .collect::<Vec<_>>();
-        let call = self.creation(&node, children);
-        let mut expression = String::new();
-        for field in &node.fields {
-            expression.push_str(&format!("this.#{field} = "));
+        let mut expression = if fill {
+            let element = self.creation(&node, Vec::new());
+            call_with("__naosFill(", element, children)
+        } else {
+            self.creation(&node, children)
+        };
+        if !node.namespaced.is_empty() {
+            let attributes = node
+                .namespaced
+                .iter()
+                .map(|(name, value, namespace)| {
+                    format!("\"{namespace}\", \"{}\", {value}", escape_js_string(name))
+                })
+                .collect();
+            expression = call_with("__naosSetAttrsNS(", expression, attributes);
         }
-        expression.push_str(&call);
-        if node.namespaced.is_empty() && node.content.is_empty() {
-            return expression;
+        if !node.content.is_empty() {
+            let content = node
+                .content
+                .iter()
+                .map(|child| self.child(child))
+                .collect::<Vec<_>>();
+            expression = call_with("__naosFillContent(", expression, content);
         }
-        let content = node
-            .content
+        let fields = node
+            .fields
             .iter()
-            .map(|child| self.child(child))
-            .collect::<Vec<_>>();
-        self.lines.push(format!("const {variable} = {expression};"));
-        for (name, value, namespace) in node.namespaced {
-            self.lines.push(set_attribute_statement(
-                variable,
-                name,
-                value,
-                Some(namespace),
-            ));
-        }
-        if !content.is_empty() {
-            self.push_call(&format!("{variable}.content.append("), &content, ");");
-        }
-        variable.to_owned()
+            .map(|field| format!("this.#{field} = "))
+            .collect::<String>();
+        fields + &expression
     }
 
     fn creation(&self, node: &Node<'_>, children: Vec<String>) -> String {
@@ -347,6 +381,11 @@ impl<'a> Build<'a> {
     fn push_call(&mut self, open: &str, arguments: &[String], close: &str) {
         self.lines.push(call(open, arguments, close));
     }
+}
+
+fn call_with(open: &str, first: String, mut rest: Vec<String>) -> String {
+    rest.insert(0, first);
+    call(open, &rest, ")")
 }
 
 /// `open` + arguments + `close`, with one argument per line once it gets long.

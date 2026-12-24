@@ -219,30 +219,55 @@ export function Counted({ foo = ++next, bar = host() }: { foo?: number; bar?: nu
     expect(element.foo).toBe(3)
   })
 
-  it("runs a module that uses names like the generated ones", async () => {
+  it("creates nested custom elements in document order", async () => {
+    const log: string[] = []
+    for (const name of ["order-outer", "order-middle", "order-inner", "order-last"]) {
+      customElements.define(
+        name,
+        class extends HTMLElement {
+          static observedAttributes = ["mark"]
+          constructor() {
+            super()
+            log.push(`new ${name}`)
+          }
+          attributeChangedCallback(_name: string, _previous: string | null, next: string | null) {
+            log.push(`${name} ${next}`)
+          }
+        },
+      )
+    }
     const source = `
-import { For, state } from "@naos-ui/core"
-const __naosEl = 42
-function __naosListItems() { return "ok" }
-export function Reserved() {
-  const rows = state([{ id: 1, name: "a" }])
+export function Ordered() {
   return (
-    <div>
-      <p>{__naosEl}{__naosListItems()}</p>
-      <ul>
-        <For each={rows()}>
-          {(__naos_v0) => <li key={__naos_v0.id}>{__naos_v0.name}</li>}
-        </For>
-      </ul>
-    </div>
+    <section>
+      <order-outer mark="1">
+        <p>
+          <order-middle mark="2">
+            <template><order-inner mark="3" /></template>
+          </order-middle>
+        </p>
+        <order-inner mark="4" />
+      </order-outer>
+      <order-last mark="5" />
+    </section>
   )
 }
 `
-    const { code, tagName } = compile(source, "reserved")
-    const { errors, root } = await mount(code, tagName)
+    const { code, tagName } = compile(source, "ordered")
+    const { errors } = await mount(code, tagName)
     expect(errors).toEqual([])
-    expect(query(root, "p").textContent).toBe("42ok")
-    expect(query(root, "li").textContent).toBe("a")
+    expect(log).toEqual([
+      "new order-outer",
+      "order-outer 1",
+      "new order-middle",
+      "order-middle 2",
+      "new order-inner",
+      "order-inner 3",
+      "new order-inner",
+      "order-inner 4",
+      "new order-last",
+      "order-last 5",
+    ])
   })
 
   it("keeps the row in scope of handlers that name it indirectly", async () => {

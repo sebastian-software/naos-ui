@@ -53,7 +53,7 @@ pub(crate) use dependencies::{
     IdentifierUse, identifier_uses_from_arguments, identifier_uses_from_expression,
     identifier_uses_from_statements, merge_pure_calls,
 };
-use dom_build::{DomChild, DomOp, dom_build_lines, dom_expression_lines};
+use dom_build::{DomChild, DomOp, dom_build_lines, dom_expression};
 use lowering::{LoweredCode, LoweringEnv, LoweringUsage};
 pub(crate) use static_eval::{StaticExpr, lower_static_expr};
 use static_eval::{StaticValue, evaluate_expression_with_metadata};
@@ -168,46 +168,6 @@ pub fn transform_component_module_with_options(
 /// eligible for the complete component, code generation fails, or component
 /// code uses non-erasable TypeScript syntax.
 pub fn transform_component_module_with_mode(
-    source: &str,
-    filename: &str,
-    package: &PackageContext,
-    dom_backend: DomBackend,
-    sourcemap: bool,
-    mode: CompileMode,
-) -> CompilerResult<TransformResult> {
-    let transform =
-        |source: &str| transform_source(source, filename, package, dom_backend, sourcemap, mode);
-    let mut result = transform(source)?;
-    // Generated names start with `__naos`. When the module contains that text
-    // itself, they switch to a prefix it does not use, so they cannot collide.
-    // All prefixes have the same length, which keeps the source map valid.
-    if source.contains(GENERATED_PREFIX)
-        && let Some((authored, generated)) = unused_prefixes(source)
-    {
-        let renamed = transform(&source.replace(GENERATED_PREFIX, &authored))?;
-        result.code = renamed
-            .code
-            .replace(GENERATED_PREFIX, &generated)
-            .replace(&authored, GENERATED_PREFIX);
-        if let (Some(map), Some(renamed)) = (&mut result.map, renamed.map) {
-            map.mappings = renamed.mappings;
-        }
-    }
-    Ok(result)
-}
-
-/// How every name that generated code introduces next to authored code starts.
-const GENERATED_PREFIX: &str = "__naos";
-
-/// Two prefixes as long as [`GENERATED_PREFIX`] that `source` does not contain.
-fn unused_prefixes(source: &str) -> Option<(String, String)> {
-    let mut unused = (0..100)
-        .map(|number| format!("__na{number:02}"))
-        .filter(|prefix| !source.contains(prefix));
-    Some((unused.next()?, unused.next()?))
-}
-
-fn transform_source(
     source: &str,
     filename: &str,
     package: &PackageContext,
@@ -695,11 +655,14 @@ const WRITE_HELPERS: &[&str] = &[
     "control as __naosControl",
     "diffAttr as __naosDiffAttr",
     "el as __naosEl",
+    "fill as __naosFill",
+    "fillContent as __naosFillContent",
     "inertEl as __naosInertEl",
     "listItems as __naosListItems",
     "mathEl as __naosMathEl",
     "setAttr as __naosSetAttr",
     "setAttrNS as __naosSetAttrNS",
+    "setAttrsNS as __naosSetAttrsNS",
     "setBoolean as __naosSetBoolean",
     "setValue as __naosSetValue",
     "showBranch as __naosShowBranch",
@@ -4633,41 +4596,18 @@ impl<'a> CodeGenerator<'a> {
             .push(format!("let {row_prototype};"));
         self.module_prelude_lines
             .push(format!("function {row_factory}() {{"));
-        let mut build = dom_expression_lines(
+        let prototype = dom_expression(
             &row_template.prototype_ops,
             row_has_custom,
             &row_template.root_variable,
         );
-        let prototype = format!("({row_prototype} ??= {})", build.pop().unwrap_or_default());
-        // Statements before the last one only exist for shapes that one
-        // expression cannot build, so they run once with the prototype.
-        if build.is_empty() {
-            let clone = if row_has_custom {
-                format!("return document.importNode({prototype}, true);")
-            } else {
-                format!("return {prototype}.cloneNode(true);")
-            };
-            self.module_prelude_lines
-                .extend(clone.lines().map(|line| format!("  {line}")));
+        let clone = if row_has_custom {
+            format!("return document.importNode(({row_prototype} ??= {prototype}), true);")
         } else {
-            self.module_prelude_lines
-                .push(format!("  if (!{row_prototype}) {{"));
-            for statement in build {
-                self.module_prelude_lines
-                    .extend(statement.lines().map(|line| format!("    {line}")));
-            }
-            self.module_prelude_lines.extend(
-                format!("{prototype};")
-                    .lines()
-                    .map(|line| format!("    {line}")),
-            );
-            self.module_prelude_lines.push("  }".to_owned());
-            self.module_prelude_lines.push(if row_has_custom {
-                format!("  return document.importNode({row_prototype}, true);")
-            } else {
-                format!("  return {row_prototype}.cloneNode(true);")
-            });
-        }
+            format!("return ({row_prototype} ??= {prototype}).cloneNode(true);")
+        };
+        self.module_prelude_lines
+            .extend(clone.lines().map(|line| format!("  {line}")));
         self.module_prelude_lines.push("}".to_owned());
 
         // Compute externalDirty gating metadata for `#patchRecord` (#533).
@@ -9196,7 +9136,7 @@ impl ListRowBinding {
 
     fn unguarded_update_lines(&self, record: &str) -> Vec<String> {
         let cache = &self.cache_property;
-        // Never shadows an authored name, see `GENERATED_PREFIX`.
+        // Reserved, so it never shadows an authored name in the row scope.
         let local = format!("__naos_{cache}");
         let changed = format!("if ({local} !== {record}.{cache})");
         match &self.write {

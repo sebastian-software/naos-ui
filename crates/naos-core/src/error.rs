@@ -38,6 +38,7 @@ pub(crate) const DIAGNOSTIC_HINT_SETUP_STATEMENT: &str = "Component setup keeps 
 pub(crate) const DIAGNOSTIC_HINT_MODULE_CODE: &str = "Module code outside the component runs once per module, like any ES module code. Keep markup in the component's returned template and refer to the component by its tag.";
 pub(crate) const DIAGNOSTIC_HINT_COMPONENT_NAME: &str = "Name the component with ASCII letters and digits, for example `FooBar`; the tag name is derived from it.";
 pub(crate) const DIAGNOSTIC_HINT_PROP_TYPES: &str = "Align the prop's TypeScript annotation and its default literal; string, boolean, and number props observe HTML attributes while other types stay property-only.";
+pub(crate) const DIAGNOSTIC_HINT_RESERVED_NAME: &str = "Rename the variable, function, parameter, or import, for example by dropping the `__naos` prefix.";
 pub(crate) const DIAGNOSTIC_HINT_REFLECT_PROP: &str = "List only declared string, boolean, or number prop names in `options.reflect`, or pass a boolean literal.";
 
 pub(crate) const DIAGNOSTIC_CODE_DSD_INPUT: &str = "NAOS_DSD_INPUT";
@@ -73,6 +74,7 @@ pub(crate) const DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX: &str = "NAOS_UNSUPPORTED_SY
 pub(crate) const DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH: &str = "NAOS_PROP_TYPE_MISMATCH";
 pub(crate) const DIAGNOSTIC_CODE_PROP_NAME_CONFLICT: &str = "NAOS_PROP_NAME_CONFLICT";
 pub(crate) const DIAGNOSTIC_CODE_INVALID_REFLECT_PROP: &str = "NAOS_INVALID_REFLECT_PROP";
+pub(crate) const DIAGNOSTIC_CODE_RESERVED_NAME: &str = "NAOS_RESERVED_NAME";
 pub(crate) const DIAGNOSTIC_CODE_NESTING_TOO_DEEP: &str = "NAOS_NESTING_TOO_DEEP";
 
 /// Base URL of the diagnostic catalog. Every catalog row carries an anchor

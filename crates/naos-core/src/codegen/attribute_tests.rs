@@ -354,15 +354,16 @@ fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
         let code = transform(source, backend);
         assert_valid_module(&code);
         for expected in [
-            format!("node2.setAttributeNS({XLINK}, \"xlink:href\", \"#static\");"),
-            format!("node2.setAttributeNS({XML}, \"xml:space\", \"preserve\");"),
+            "__naosSetAttrsNS(\n".to_owned(),
+            format!("{XLINK}, \"xlink:href\", \"#static\",\n"),
+            format!("{XML}, \"xml:space\", \"preserve\"\n"),
             format!("__naosSetAttrNS(this.#node3, {XLINK}, \"xlink:href\", this.#s0);"),
             format!("__naosSetAttrNS(this.#node3, {XML}, \"xml:lang\", this.#props.lang);"),
-            format!("for5Node0.setAttributeNS({XML}, \"xml:lang\", \"fr\");"),
+            format!("{XML}, \"xml:lang\", \"fr\")"),
             format!(
                 "if (__naos_v0 !== node5Record.v0) __naosSetAttrNS(node5Record.n0, {XLINK}, \"xlink:href\", node5Record.v0 = __naos_v0);"
             ),
-            format!("for7Node0.setAttributeNS({XLINK}, \"xlink:href\", \"#s\");"),
+            format!("{XLINK}, \"xlink:href\", \"#s\")"),
             format!(
                 "if (__naos_v0 !== node7Record.v0) __naosSetAttrNS(node7Record.n0, {XML}, \"xml:space\", node7Record.v0 = __naos_v0);"
             ),

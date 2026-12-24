@@ -15,6 +15,27 @@ beforeAll(async () => {
   runtime = (await import(/* @vite-ignore */ pathToFileURL(entry).href)) as Runtime
 })
 
+describe("lifecycle reactions", () => {
+  it("are methods like those of a class: writable, not enumerable", () => {
+    class Host extends HTMLElement {}
+    runtime.setupLifecycle(Host, runtime.connectedMove)
+    runtime.defineProps(Host, { attrs: {}, props: {} } as never)
+    const names = [
+      "connectedCallback",
+      "disconnectedCallback",
+      "connectedMoveCallback",
+      "attributeChangedCallback",
+    ]
+    for (const name of names) {
+      expect(Object.getOwnPropertyDescriptor(Host.prototype, name)).toMatchObject({
+        configurable: true,
+        enumerable: false,
+        writable: true,
+      })
+    }
+  })
+})
+
 describe("element builders", () => {
   it("builds nested HTML with one text node per string", () => {
     const { el, text } = runtime
@@ -50,6 +71,29 @@ describe("element builders", () => {
     expect(show.style.display).toBe("contents")
     expect(show.getAttribute("data-naos-control")).toBe("show")
     expect(branch.hasAttribute("data-naos-control")).toBe(false)
+  })
+})
+
+describe("builders for elements that must exist before their children", () => {
+  it("fills an element and a template's content", () => {
+    const { el, fill, fillContent } = runtime
+    const card = el("x-card", ["part", "card"])
+    expect(fill(card, "a", el("b"), "")).toBe(card)
+    expect(card.outerHTML).toBe('<x-card part="card">a<b></b></x-card>')
+    expect(card.childNodes).toHaveLength(3)
+    const template = el("template") as HTMLTemplateElement
+    expect(fillContent(template, el("i"), "x")).toBe(template)
+    expect(template.childNodes).toHaveLength(0)
+    expect(template.content.childNodes).toHaveLength(2)
+  })
+
+  it("sets static namespaced attributes", () => {
+    const { setAttrsNS, svgEl } = runtime
+    const xlink = "http://www.w3.org/1999/xlink"
+    const xml = "http://www.w3.org/XML/1998/namespace"
+    const use = setAttrsNS(svgEl("use"), xlink, "xlink:href", "#a", xml, "xml:lang", "en")
+    expect(use.getAttributeNS(xlink, "href")).toBe("#a")
+    expect(use.getAttributeNS(xml, "lang")).toBe("en")
   })
 })
 

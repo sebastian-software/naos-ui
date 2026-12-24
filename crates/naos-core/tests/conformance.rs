@@ -190,6 +190,14 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
 
 const REJECTED_FIXTURES: &[RejectedFixture] = &[
     RejectedFixture {
+        filename: "reserved-name.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/reserved-name.wc.tsx"),
+        code: "NAOS_RESERVED_NAME",
+        message: "`__naosLabel` starts with `__naos`",
+        hint: "Rename the variable",
+        span_starts_with: Some("__naosLabel"),
+    },
+    RejectedFixture {
         filename: "removed-signal.wc.tsx",
         source: include_str!("fixtures/conformance/rejected/removed-signal.wc.tsx"),
         code: "NAOS_REMOVED_AUTHORING_API",

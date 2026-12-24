@@ -371,11 +371,11 @@ function ensureCold(kernel: Kernel): KernelCold {
 }
 
 type KernelElement = HTMLElement & { [K]?: Kernel }
-type LifecycleElement = KernelElement & {
-  connectedCallback?(): void
-  disconnectedCallback?(): void
-  connectedMoveCallback?(): void
-  attributeChangedCallback?(name: string, previous: string | null, next: string | null): void
+type Reactions = {
+  connectedCallback(): void
+  disconnectedCallback(): void
+  connectedMoveCallback(): void
+  attributeChangedCallback(name: string, previous: string | null, next: string | null): void
 }
 type StateAccessor<Value> = (() => Value) & {
   set(value: Value): void
@@ -546,18 +546,30 @@ export function setupLifecycle(
   elementConstructor: CustomElementConstructor,
   moved?: typeof connectedMove,
 ): void {
-  const prototype = elementConstructor.prototype as LifecycleElement
-  prototype.connectedCallback = function () {
+  defineReaction(elementConstructor, "connectedCallback", function () {
     connect(this[K]!)
-  }
-  prototype.disconnectedCallback = function () {
+  })
+  defineReaction(elementConstructor, "disconnectedCallback", function () {
     disconnect(this[K]!)
-  }
+  })
   if (moved) {
-    prototype.connectedMoveCallback = function () {
+    defineReaction(elementConstructor, "connectedMoveCallback", function () {
       moved(this[K]!)
-    }
+    })
   }
+}
+
+/** Adds a reaction the way a class body would: writable, but not enumerable. */
+function defineReaction<Name extends keyof Reactions>(
+  elementConstructor: CustomElementConstructor,
+  name: Name,
+  value: (this: KernelElement, ...values: Parameters<Reactions[Name]>) => void,
+): void {
+  Object.defineProperty(elementConstructor.prototype, name, {
+    configurable: true,
+    value,
+    writable: true,
+  })
 }
 
 /** What {@link propsSpec} cannot derive from a prop's name, kind and default. */
@@ -641,12 +653,10 @@ export function defineProps(
       get: () => Object.keys(spec.attrs ?? {}),
     })
   }
-  ;(elementConstructor.prototype as LifecycleElement).attributeChangedCallback ??= function (
-    name,
-    previous,
-    next,
-  ) {
-    attrChanged(this[K]!, name, previous, next)
+  if (!(elementConstructor.prototype as Partial<Reactions>).attributeChangedCallback) {
+    defineReaction(elementConstructor, "attributeChangedCallback", function (name, previous, next) {
+      attrChanged(this[K]!, name, previous, next)
+    })
   }
   for (const [name, definition] of Object.entries(spec.props ?? {})) {
     Object.defineProperty(elementConstructor.prototype, name, {
@@ -1766,6 +1776,36 @@ function build<Built extends Element>(
     }
   }
   for (const child of children) element.append(child)
+  return element
+}
+
+/**
+ * Adds children to an element that had to exist before them: they are created
+ * while the call's arguments run, so custom elements construct in document
+ * order.
+ */
+export function fill<Filled extends Element>(element: Filled, ...children: BuildChild[]): Filled {
+  return build(element, 0, children)
+}
+
+/** Fills the `content` of a new `<template>`. */
+export function fillContent(element: HTMLElement, ...children: BuildChild[]): HTMLElement {
+  ;(element as HTMLTemplateElement).content.append(...children)
+  return element
+}
+
+/** Sets static namespaced attributes: namespace, name and value in turn. */
+export function setAttrsNS<Target extends Element>(
+  element: Target,
+  ...attributes: readonly string[]
+): Target {
+  for (let index = 0; index < attributes.length; index += 3) {
+    element.setAttributeNS(
+      attributes[index] as string,
+      attributes[index + 1] as string,
+      attributes[index + 2] as string,
+    )
+  }
   return element
 }
 

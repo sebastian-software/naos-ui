@@ -386,7 +386,7 @@ function collectEvents(events) {
 function collectReflectedProps(compiled) {
   const reflected = new Set()
   // The last argument of `propsSpec()` lists what differs from the defaults.
-  const details = compiled.match(/\n\}, \[[^\]]*\], \{\n([\s\S]*?)\n\}\);/)
+  const details = compiled.match(/\n\}, \[[\s\S]*?\], \{\n([\s\S]*?)\n\}\);/)
   if (!details) return reflected
   for (const match of details[1].matchAll(
     /^\s*([\p{ID_Start}_$][\p{ID_Continue}$]*):\s*\{([^}]*\breflect:\s*true\b[^}]*)\}/gmu,

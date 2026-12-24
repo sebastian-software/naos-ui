@@ -142,8 +142,9 @@ mod tests {
         DIAGNOSTIC_CODE_COMPONENT_TEMPLATE_REQUIRED, DIAGNOSTIC_CODE_DSD_INPUT,
         DIAGNOSTIC_CODE_INVALID_DOM_BACKEND, DIAGNOSTIC_CODE_INVALID_REFLECT_PROP,
         DIAGNOSTIC_CODE_PROP_NAME_CONFLICT, DIAGNOSTIC_CODE_PROP_TYPE_MISMATCH,
-        DIAGNOSTIC_CODE_REMOVED_AUTHORING_API, DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
-        DIAGNOSTIC_CODE_TEMPLATE_PARSE, DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+        DIAGNOSTIC_CODE_REMOVED_AUTHORING_API, DIAGNOSTIC_CODE_RESERVED_NAME,
+        DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_TEMPLATE_PARSE,
+        DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
         DIAGNOSTIC_CODE_UNSUPPORTED_COMPUTED_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
         DIAGNOSTIC_CODE_UNSUPPORTED_EFFECT_CALLBACK, DIAGNOSTIC_CODE_UNSUPPORTED_EVENT_HANDLER,
         DIAGNOSTIC_CODE_UNSUPPORTED_FACTORY_RENDER, DIAGNOSTIC_CODE_UNSUPPORTED_FUNCTION_PROPS,
@@ -597,6 +598,7 @@ mod tests {
                 DIAGNOSTIC_CODE_REMOVED_AUTHORING_API,
                 "NAOS_REMOVED_AUTHORING_API",
             ),
+            (DIAGNOSTIC_CODE_RESERVED_NAME, "NAOS_RESERVED_NAME"),
             (DIAGNOSTIC_CODE_TEMPLATE_PARSE, "NAOS_TEMPLATE_PARSE"),
             (
                 DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE,
@@ -1415,46 +1417,74 @@ mod tests {
     }
 
     #[test]
-    fn generated_names_should_avoid_the_names_a_module_uses() {
+    fn variables_with_the_prefix_of_generated_names_should_be_rejected() {
+        for (statement, value) in [
+            ("const __naosEl = 42;", "1"),
+            ("const __na\\u006fsEl = 42;", "1"),
+            ("function __naosListItems() { return 1; }", "1"),
+            ("import { card as __naosCard } from \"./card\";", "1"),
+            ("const read = (__naos_v0: number) => __naos_v0;", "1"),
+            ("", "__naosDev"),
+        ] {
+            let source =
+                format!("{statement}\nexport function Demo() {{ return <p>{{{value}}}</p>; }}");
+            let error = transform_component_module(&source, "demo.wc.tsx")
+                .expect_err("a reserved name should be rejected");
+            let diagnostic = &error.diagnostics("demo.wc.tsx")[0];
+            assert_eq!(diagnostic.code, "NAOS_RESERVED_NAME", "{source}");
+            assert_contains(&diagnostic.message, "`__naos");
+            assert!(diagnostic.span.is_some(), "{source}");
+        }
+    }
+
+    #[test]
+    fn names_and_text_that_only_contain_the_generated_prefix_should_stay_as_written() {
         let source = r#"
-            import { For, state } from "@naos-ui/core";
-            const __naosEl = 42;
-            function __naosListItems() { return "ok"; }
-            export function Demo({ label: __naosLabel = "x" }: { label?: string } = {}) {
-              const rows = state([{ id: 1, name: "a" }]);
+            import { event } from "@naos-ui/core";
+            import { __naosCard as card } from "./card";
+            const foo__naosBar = { __naosKey: "__naos text" };
+            export function Sample__naosCard({ foo__naosProp = "x" }: { foo__naosProp?: string } = {}) {
+              const changed = event<number>("__naos-change");
               return (
-                <div title={__naosLabel}>
-                  <p>{__naosEl}{__naosListItems()}</p>
-                  <ul>
-                    <For each={rows()}>
-                      {(__naos_v0) => <li key={__naos_v0.id}>{__naos_v0.name}</li>}
-                    </For>
-                  </ul>
-                </div>
+                <button data-__naos={foo__naosProp} onClick={() => changed.emit(foo__naosBar.__naosKey.length)}>
+                  &#95;_naos &#111; {card}
+                </button>
               );
             }
         "#;
-        let result = transform_component_module(source, "demo.wc.tsx")
-            .expect("reserved-looking names should compile");
-        assert_contains(&result.code, "const __naosEl = 42;");
-        assert_contains(&result.code, "el as __na01El");
-        assert_contains(&result.code, "listItems as __na01ListItems");
-        assert_contains(&result.code, "const __na01_v0 = ");
-        assert_not_contains(&result.code, "__na00");
-        assert_not_contains(&result.code, " as __naos");
-        assert_eq!(result.props[0].local_name, "__naosLabel");
+        let result = transform_component_module(source, "sample.wc.tsx")
+            .expect("names that only contain the prefix should compile");
+        for expected in [
+            "import { __naosCard as card } from \"./card\";",
+            "const foo__naosBar = { __naosKey: \"__naos text\" };",
+            "class Sample__naosCard",
+            "\"__naos-change\"",
+            "\"data-__naos\"",
+            "\"__naos o \"",
+        ] {
+            assert_contains(&result.code, expected);
+        }
+        assert_eq!(result.props[0].local_name, "foo__naosProp");
+    }
 
-        // Everything else, the source map included, is as for other names.
-        let plain = transform_component_module(&source.replace("__naos", "__user"), "demo.wc.tsx")
-            .expect("ordinary names should compile");
-        assert_eq!(
-            plain.code.replace("__naos", "__na01"),
-            result.code.replace("__naos", "__user")
-        );
-        assert_eq!(
-            plain.map.map(|map| map.mappings),
-            result.map.map(|map| map.mappings)
-        );
+    #[test]
+    fn nested_custom_elements_should_be_created_in_document_order() {
+        let source = r#"
+            export function Nest() {
+              return (
+                <x-outer class="a">
+                  <p><x-inner onClick={() => {}}><b>text</b></x-inner></p>
+                </x-outer>
+              );
+            }
+        "#;
+        let code = transform_component_module(source, "nest.wc.tsx")
+            .expect("nested custom elements should compile")
+            .code;
+        // Only the element that holds another custom element needs the helper.
+        assert_contains(&code, "__naosFill(\n");
+        assert_eq!(code.matches("__naosFill(").count(), 1, "{code}");
+        assert_contains(&code, "__naosEl(\"x-outer\", [\"class\", \"a\"]),");
     }
 
     #[test]
@@ -1728,7 +1758,7 @@ mod tests {
             .expect("compile the SVG indicator");
         assert_contains(
             &result.code,
-            "node1.content.append(\n      __naosSvgEl(\n        \"svg\"",
+            "__naosFillContent(\n          __naosEl(\"template\"),\n          __naosSvgEl(\n",
         );
         for tag in ["path", "foreignObject"] {
             assert!(result.code.contains(&format!("__naosSvgEl(\"{tag}\"")));
