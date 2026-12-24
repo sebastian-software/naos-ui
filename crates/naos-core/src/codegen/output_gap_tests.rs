@@ -377,7 +377,7 @@ fn host_members_should_resolve_without_the_host_api() {
         export function Probe() {
           onConnected(() => {
             host().element.title = host().id;
-            host().root.addEventListener("click", () => {}, { signal: host().signal });
+            host().root.addEventListener("click", () => {});
           });
           return <p onClick={function () { host().element.click(); }}>x</p>;
         }
@@ -390,10 +390,6 @@ fn host_members_should_resolve_without_the_host_api() {
     );
     assert!(
         code.contains("this[__naosKernel].root.addEventListener("),
-        "{code}"
-    );
-    assert!(
-        code.contains("signal: __naosLifecycleSignal(this[__naosKernel])"),
         "{code}"
     );
     // A plain function has its own `this`.
@@ -430,6 +426,12 @@ fn host_members_should_keep_the_handle_where_it_is_needed() {
     let element = probe("host().element.focus();");
     assert!(element.contains("this.focus()"), "{element}");
     assert!(!element.contains("__naosHostApi"), "{element}");
+    let signal = probe("save(host().signal);");
+    assert!(
+        signal.contains("save(__naosLifecycleSignal(this[__naosKernel]))"),
+        "{signal}"
+    );
+    assert!(!signal.contains("__naosHostApi"), "{signal}");
 }
 
 /// Compiles a statement inside `onConnected()`; the output has to parse.
@@ -526,41 +528,32 @@ fn new_should_construct_the_authored_target_not_a_lowered_helper() {
 }
 
 /// The handle creates the signal with its first use. A component that can ask
-/// for it while it disconnects has to keep that, or the signal is born aborted.
+/// for it later has to keep that, or it may get one that was never live.
 #[test]
-fn host_access_should_keep_the_handle_if_the_signal_may_be_read_during_disconnect() {
-    let component = |hooks: &str, handler: &str| {
+fn host_access_should_keep_the_handle_if_the_component_can_reach_the_signal() {
+    let component = |hook: &str| {
         one_line(&transform(&format!(
             r#"
-            import {{ host, on, onConnected, onDisconnected }} from "@naos-ui/core";
+            import {{ effect, host, onConnected, onDisconnected }} from "@naos-ui/core";
             export function Probe() {{
               onConnected(() => {{ host().element.title = "ready"; }});
-              {hooks}
-              return <button onClick={{{handler}}}>x</button>;
+              {hook}
+              return <p>x</p>;
             }}
         "#
         )))
     };
-    let plain = "() => {}";
-    let with_signal = "on((event, signal) => save(signal))";
-    let reads_signal = "onDisconnected(() => { save(host().signal); });";
-    let escapes = "onDisconnected(() => { save(host()); });";
-    for (hooks, handler) in [
-        (reads_signal, plain),
-        (escapes, plain),
-        ("onConnected(() => { save(host().signal); });", with_signal),
+    for hook in [
+        "onDisconnected(() => { save(host().signal); });",
+        "onDisconnected(() => { save(host()); });",
+        "effect(() => () => { save(host().signal); });",
+        "onConnected(() => { save(() => host().signal); });",
     ] {
-        let code = component(hooks, handler);
+        let code = component(hook);
         assert!(code.contains("this.#host().element.title"), "{code}");
         assert!(!code.contains("__naosLifecycleSignal"), "{code}");
     }
-    for (hooks, handler) in [
-        ("onDisconnected(() => { host().root.append(); });", plain),
-        ("onConnected(() => { save(host().signal); });", plain),
-        ("", with_signal),
-    ] {
-        let code = component(hooks, handler);
-        assert!(code.contains("this.title = "), "{code}");
-        assert!(!code.contains("__naosHostApi"), "{code}");
-    }
+    let code = component("onDisconnected(() => { host().root.append(host().id); });");
+    assert!(code.contains("this.title = "), "{code}");
+    assert!(!code.contains("__naosHostApi"), "{code}");
 }

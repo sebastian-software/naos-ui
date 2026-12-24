@@ -846,8 +846,6 @@ struct CodeGenerator<'a> {
     lowering_env: Option<LoweringEnv>,
     /// See [`Self::host_signal_needs_handle`].
     keeps_host_handle: bool,
-    /// True when an event handler asks for its abort signal.
-    handlers_take_signal: bool,
     /// Tracks which private reactive fields/methods/helpers are actually used.
     lowering_usage: RefCell<LoweringUsage>,
     /// Pre-lowered `computed()` bodies (indexed by `module.computed`).
@@ -934,7 +932,6 @@ impl<'a> CodeGenerator<'a> {
             dependency_cache,
             lowering_env: None,
             keeps_host_handle: false,
-            handlers_take_signal: false,
             lowering_usage: RefCell::new(LoweringUsage::default()),
             lowered_computeds: Vec::new(),
             update_uses_self_alias: false,
@@ -992,14 +989,13 @@ impl<'a> CodeGenerator<'a> {
     }
 
     /// The handle creates `host().signal` with its first use, whatever it is
-    /// used for. A signal that is first requested while the host disconnects is
-    /// already aborted, so direct access may only skip the handle if no code of
-    /// the component can ask for the signal at that time.
+    /// used for. Requested only after the host disconnected, the signal is
+    /// already aborted and shared by all connections. So direct access may only
+    /// skip the handle in a component that cannot reach the signal.
     fn host_signal_needs_handle(&self) -> bool {
         let usage = self.lowering_usage.borrow();
         usage.bypasses_host
             && (usage.reads_host_signal || usage.uses_host_call || usage.uses_host_escaped)
-            && (self.handlers_take_signal || !self.module.disconnected_callbacks.is_empty())
     }
 
     fn generate_members(&mut self, root: &TemplateElement) -> CompilerResult<()> {
@@ -4394,7 +4390,6 @@ impl<'a> CodeGenerator<'a> {
         for listener in &row_template.listeners {
             let takes_signal =
                 handler_takes_signal_with_metadata(&listener.handler_expression, self.metadata);
-            self.handlers_take_signal |= takes_signal;
             let raw_body = handler_body_with_metadata(
                 &listener.handler_expression,
                 takes_signal.then_some("__naosEventSignal"),
@@ -6251,7 +6246,6 @@ impl<'a> CodeGenerator<'a> {
                 &event_handler.handler_expression,
                 self.metadata,
             );
-            self.handlers_take_signal |= takes_signal;
             let captured = self
                 .lowering_env
                 .as_ref()

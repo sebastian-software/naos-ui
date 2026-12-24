@@ -208,6 +208,18 @@ describe("defineForm", () => {
     const element = document.createElement("x-form-shadowed")
     expect(handleOf(element)).toBeUndefined()
     expect(runtime.formHandle(element).internals).toBeInstanceOf(Internals)
+
+    class Assigned extends Field {
+      constructor() {
+        super()
+        const self = this as unknown as Record<symbol, unknown>
+        self[publicKey] = { ...handleOf(this), custom: true }
+      }
+    }
+    customElements.define("x-form-assigned", Assigned)
+    const assigned = document.createElement("x-form-assigned")
+    expect(handleOf(assigned)).toMatchObject({ custom: true, formAssociated: true })
+    expect(runtime.formHandle(assigned)).not.toHaveProperty("custom")
   })
 })
 

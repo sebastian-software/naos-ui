@@ -855,6 +855,10 @@ export function defineForm(
     get(this: FormElement) {
       return formHandle(this)
     },
+    // Replaces it for outside readers; the component keeps its own.
+    set(this: FormElement, value: unknown) {
+      Object.defineProperty(this, formKey, { configurable: true, value, writable: true })
+    },
   })
   for (const name of ["checkValidity", "reportValidity"] as const) {
     defineMethod(elementConstructor, name, function (this: FormElement) {

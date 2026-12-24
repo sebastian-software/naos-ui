@@ -84,10 +84,16 @@ export function Teardown() {
 }
 `,
   signal: `
-import { host, onConnected, onDisconnected } from "@naos-ui/core"
+import { effect, host, onConnected, onDisconnected } from "@naos-ui/core"
 import { record } from "./log.js"
 
+const seen = new Set()
+
 export function Signal() {
+  effect(() => () => {
+    seen.add(host().signal)
+    record("signals " + seen.size)
+  })
   onConnected(() => {
     host().element.title = "ready"
   })
@@ -227,7 +233,10 @@ describe("compiled component lifecycle edge cases", () => {
     const { element } = mount("signal")
     expect(element.title).toBe("ready")
     element.remove()
-    expect(log).toEqual(["disconnected false", "abort"])
+    expect(log).toEqual(["disconnected false", "abort", "signals 1"])
+    document.body.append(element)
+    element.remove()
+    expect(log.at(-1)).toBe("signals 2")
   })
 
   it("keeps running later effects when an earlier effect throws", async () => {
