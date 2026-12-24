@@ -1,6 +1,7 @@
 //! Regression tests for child text (#320), `<select value>` ordering (#237),
 //! and the small output gaps of #372.
 
+use super::hydration_marker_tests::hydrates;
 use crate::{
     DomBackend, PackageContext, render_declarative_shadow_dom_module, transform_component_module,
     transform_component_module_with_dom_backend,
@@ -137,7 +138,7 @@ fn select_value_should_apply_after_its_list_options() {
         .find("const node1Items = __naosListItems(this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("if (dirty & 3) {\n      __naosSetValue(this.#node0, this.#s1);")
+        .find("if (dirty & 3) {\n        __naosSetValue(this.#node0, this.#s1);")
         .unwrap_or_else(|| panic!("select value should also run when the options change\n{code}"));
     assert!(
         list < value,
@@ -315,10 +316,7 @@ fn mathml_should_keep_svg_and_lowercase_names() {
         );
     }
     // SVG `<title>` text hydrates through its own marker, as in the DSD.
-    assert!(
-        code.contains(r#"__naosHydrationText(markers, "text0")"#),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text0"), "{code}");
     let html = render(source, None);
     assert!(html.contains(r#"<!--naos:text0-->x<!--/-->"#), "{html}");
 }
@@ -369,4 +367,193 @@ fn switch_prerender_should_show_one_branch_at_most() {
     }
     assert!(hidden("node9Content"), "{html}");
     assert!(hidden("node9Fallback"), "{html}");
+}
+
+#[test]
+fn host_members_should_resolve_without_the_host_api() {
+    let code = transform(
+        r#"
+        import { host, onConnected } from "@naos-ui/core";
+        export function Probe() {
+          onConnected(() => {
+            host().element.title = host().id;
+            host().root.addEventListener("click", () => {});
+          });
+          return <p onClick={function () { host().element.click(); }}>x</p>;
+        }
+    "#,
+    );
+    let code = one_line(&code);
+    assert!(
+        code.contains("this.title = __naosHostId(this[__naosKernel])"),
+        "{code}"
+    );
+    assert!(
+        code.contains("this[__naosKernel].root.addEventListener("),
+        "{code}"
+    );
+    // A plain function has its own `this`.
+    assert!(code.contains("__naosSelf.click()"), "{code}");
+}
+
+#[test]
+fn host_members_should_keep_the_handle_where_it_is_needed() {
+    let probe = |body: &str| {
+        one_line(&transform(&format!(
+            r#"
+            import {{ host, onConnected }} from "@naos-ui/core";
+            export function Probe() {{
+              onConnected(() => {{ {body} }});
+              return <p>x</p>;
+            }}
+        "#
+        )))
+    };
+    // `this = …` would not parse, so the write stays on the handle.
+    let written = probe("(host() as any).element = null;");
+    assert!(!written.contains("this = null"), "{written}");
+    assert!(written.contains(".element = null"), "{written}");
+    // Everything else on the handle still comes from the host API.
+    let updated = probe("host().update();");
+    assert!(updated.contains("hostApi as __naosHostApi"), "{updated}");
+    // A local variable of the same name is not the import.
+    let shadowed = probe("const host = () => ({ element: 1 }); console.log(host().element);");
+    assert!(
+        shadowed.contains("console.log(host().element)"),
+        "{shadowed}"
+    );
+    // Without a use of the handle itself, its API is not imported.
+    let element = probe("host().element.focus();");
+    assert!(element.contains("this.focus()"), "{element}");
+    assert!(!element.contains("__naosHostApi"), "{element}");
+    let signal = probe("save(host().signal);");
+    assert!(
+        signal.contains("save(__naosLifecycleSignal(this[__naosKernel]))"),
+        "{signal}"
+    );
+    assert!(!signal.contains("__naosHostApi"), "{signal}");
+}
+
+/// Compiles a statement inside `onConnected()`; the output has to parse.
+fn connected(body: &str) -> String {
+    let code = transform(&format!(
+        r#"
+        import {{ host, onConnected, state }} from "@naos-ui/core";
+        export function Probe() {{
+          const count = state(0);
+          onConnected(() => {{ {body} }});
+          return <p>{{count()}}</p>;
+        }}
+    "#
+    ));
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &code, oxc_span::SourceType::mjs()).parse();
+    assert!(
+        !parsed.panicked && parsed.errors.is_empty(),
+        "{:?}\n{code}",
+        parsed.errors
+    );
+    one_line(&code)
+}
+
+#[test]
+fn lowered_operands_should_stay_apart_from_the_keyword_before_them() {
+    let code = connected("console.log(typeof(host()).id, (() => { return(host()).element })())");
+    assert!(code.contains("typeof __naosHostId("), "{code}");
+    assert!(code.contains("return this"), "{code}");
+    let code = connected("console.log(typeof(count)())");
+    assert!(code.contains("typeof this.#s0"), "{code}");
+}
+
+#[test]
+fn writing_or_deleting_a_host_member_should_only_touch_the_handle() {
+    for body in [
+        "delete (host() as any).root;",
+        "delete ((host() as any).root);",
+        "(function () { delete (host() as any).element; })();",
+        "(host().element as any) = null;",
+        "[(host() as any).root] = [1];",
+        "for ((host() as any).id of [1]) {}",
+        "(host() as any).id++;",
+    ] {
+        let code = connected(body);
+        assert!(code.contains(".#host()"), "{body}\n{code}");
+        assert!(!code.contains("[__naosKernel].root"), "{body}\n{code}");
+    }
+    // A property of the element itself is still reached directly.
+    let code = connected("delete (host().element as any).label;");
+    assert!(code.contains("delete (this ).label"), "{code}");
+}
+
+#[test]
+fn authored_arrows_should_not_see_the_arguments_of_generated_methods() {
+    let code = connected("console.log(arguments[0], { arguments })");
+    assert!(
+        code.contains("console.log([][0], { arguments: [] })"),
+        "{code}"
+    );
+    let code = connected("(function () { console.log(arguments[0]); })(1)");
+    assert!(code.contains("console.log(arguments[0])"), "{code}");
+    // A computed class key runs outside the class.
+    let code = connected("class A { [arguments[0]]() { return arguments; } [arguments[1]] = 1; }");
+    assert!(
+        code.contains("class A { [[][0]]() { return arguments; } [[][1]] = 1; }"),
+        "{code}"
+    );
+}
+
+#[test]
+fn authored_arrows_without_bindings_should_not_see_the_arguments_either() {
+    let result = one_line(&transform(
+        r#"
+        import { onConnected } from "@naos-ui/core";
+        export function Probe() {
+          onConnected(() => { console.log(arguments[0]); });
+          return <p>static</p>;
+        }
+    "#,
+    ));
+    assert!(result.contains("console.log([][0])"), "{result}");
+}
+
+#[test]
+fn new_should_construct_the_authored_target_not_a_lowered_helper() {
+    let code = connected("new(host()).id.constructor(host().id)");
+    assert!(
+        code.contains("new(__naosHostId(this[__naosKernel])).constructor(__naosHostId("),
+        "{code}"
+    );
+    let code = connected("new (host()).signal.constructor.Thing()");
+    assert!(code.contains("new (__naosLifecycleSignal("), "{code}");
+}
+
+/// The handle creates the signal with its first use. A component that can ask
+/// for it later has to keep that, or it may get one that was never live.
+#[test]
+fn host_access_should_keep_the_handle_if_the_component_can_reach_the_signal() {
+    let component = |hook: &str| {
+        one_line(&transform(&format!(
+            r#"
+            import {{ effect, host, onConnected, onDisconnected }} from "@naos-ui/core";
+            export function Probe() {{
+              onConnected(() => {{ host().element.title = "ready"; }});
+              {hook}
+              return <p>x</p>;
+            }}
+        "#
+        )))
+    };
+    for hook in [
+        "onDisconnected(() => { save(host().signal); });",
+        "onDisconnected(() => { save(host()); });",
+        "effect(() => () => { save(host().signal); });",
+        "onConnected(() => { save(() => host().signal); });",
+    ] {
+        let code = component(hook);
+        assert!(code.contains("this.#host().element.title"), "{code}");
+        assert!(!code.contains("__naosLifecycleSignal"), "{code}");
+    }
+    let code = component("onDisconnected(() => { host().root.append(host().id); });");
+    assert!(code.contains("this.title = "), "{code}");
+    assert!(!code.contains("__naosHostApi"), "{code}");
 }

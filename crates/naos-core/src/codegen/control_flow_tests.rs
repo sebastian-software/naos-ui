@@ -32,13 +32,13 @@ fn render(source: &str, props: Option<&str>) -> String {
     }
 }
 
-/// The generated `#update` method body.
+/// The generated `update()` method body.
 fn update_method(code: &str) -> &str {
     let start = code
-        .find("  #update(dirty")
-        .expect("generated #update method");
+        .find("    update(__naosInstance, dirty")
+        .expect("generated update method");
     let end = code[start..]
-        .find("\n  }\n")
+        .find("\n    },\n")
         .map_or(code.len(), |end| start + end);
     &code[start..end]
 }
@@ -101,7 +101,7 @@ fn nested_show_branches_should_combine_their_guards() {
     let update = update_method(&update);
     assert!(
         update.contains(
-            "if (this.#node1Active) {\n        this.#node2Active = Boolean(this.#s0.address);"
+            "if (this.#node1Active) {\n          this.#node2Active = Boolean(this.#s0.address);"
         ),
         "{update}"
     );

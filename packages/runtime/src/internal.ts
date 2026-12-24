@@ -12,7 +12,7 @@ export const K = Symbol("naos.kernel")
 /**
  * Hydration markers inside a native template live in its inert content fragment.
  * Output of earlier compilers looks up each marker with this; current output
- * resolves them all at once with {@link hydrationMarkers}.
+ * resolves them all at once with {@link hydrationNodes}.
  */
 export function findHydrationMarker(root: ParentNode, selector: string): Element | null {
   const match = root.querySelector(selector)
@@ -44,6 +44,14 @@ export type HydrationMarkers = Map<string, Node> & {
 export function hydrationMarkers(root: ParentNode): HydrationMarkers {
   const markers: HydrationMarkers = new Map()
   markers.root = root
+  eachMarker(root, (name, node) => {
+    if (!markers.has(name)) markers.set(name, node)
+  })
+  return markers
+}
+
+/** Visits the marked nodes in the order that {@link hydrationMarkers} describes. */
+function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void): void {
   const scopes: Node[] = [root]
   for (let scope; (scope = scopes.pop());) {
     const templates: ParentNode[] = []
@@ -63,18 +71,17 @@ export function hydrationMarkers(root: ParentNode): HydrationMarkers {
         const data = (node as Comment).data
         if (data.startsWith("naos:")) name = data.slice(5)
       }
-      if (name !== null && !markers.has(name)) markers.set(name, node)
+      if (name !== null) visit(name, node)
     }
     // Popped first to last: each template's content, then its own templates.
     scopes.push(...templates.reverse())
   }
-  return markers
 }
 
-function hydrationMismatch(markers: HydrationMarkers, reason: string): Error {
+function hydrationMismatch(owner: { root?: ParentNode }, reason: string): Error {
   // A light-DOM root is the host element itself; a shadow root has no
   // localName. Reading localName first keeps a `host` prop out of the way.
-  const root = markers.root as (ParentNode & { host?: Element; localName?: string }) | undefined
+  const root = owner.root as (ParentNode & { host?: Element; localName?: string }) | undefined
   return new Error(
     `Naos hydration mismatch for <${root?.localName ?? root?.host?.localName}>: ${reason}.`,
   )
@@ -82,9 +89,16 @@ function hydrationMismatch(markers: HydrationMarkers, reason: string): Error {
 
 /** The prerendered element carrying `data-naos-node="<marker>"`. */
 export function hydrationElement(markers: HydrationMarkers, marker: string): Element {
-  const element = markers.get(marker)
+  return markedElement(markers, marker, markers.get(marker))
+}
+
+function markedElement(
+  owner: { root?: ParentNode },
+  marker: string,
+  element: Node | undefined,
+): Element {
   if (!element || element.nodeType !== 1) {
-    throw hydrationMismatch(markers, `missing [data-naos-node="${marker}"]`)
+    throw hydrationMismatch(owner, `missing [data-naos-node="${marker}"]`)
   }
   return element as Element
 }
@@ -95,16 +109,19 @@ export function hydrationElement(markers: HydrationMarkers, marker: string): Ele
  * mount structurally; an empty range gets a new empty text node.
  */
 export function hydrationText(markers: HydrationMarkers, marker: string): Text {
-  const start = markers.get(marker)
+  return markedText(markers, marker, markers.get(marker))
+}
+
+function markedText(owner: { root?: ParentNode }, marker: string, start: Node | undefined): Text {
   if (!start || start.nodeType !== 8) {
-    throw hydrationMismatch(markers, `missing <!--naos:${marker}-->`)
+    throw hydrationMismatch(owner, `missing <!--naos:${marker}-->`)
   }
   let node = start.nextSibling
   // 3 is Node.TEXT_NODE, 8 is Node.COMMENT_NODE.
   const hasText = node?.nodeType === 3
   const end = hasText ? node!.nextSibling : node
   if (end?.nodeType !== 8 || (end as Comment).data !== "/") {
-    throw hydrationMismatch(markers, `expected text for <!--naos:${marker}-->`)
+    throw hydrationMismatch(owner, `expected text for <!--naos:${marker}-->`)
   }
   if (!hasText) (start as ChildNode).after((node = document.createTextNode("")))
   ;(start as ChildNode).remove()
@@ -116,7 +133,7 @@ export function hydrationText(markers: HydrationMarkers, marker: string): Text {
  * The single text child of a text-only element (`<textarea>`, `<style>`, ...).
  * An empty parent gets a new empty text node.
  */
-export function hydrationChildText(markers: HydrationMarkers, parent: Element): Text {
+export function hydrationChildText(markers: { root?: ParentNode }, parent: Element): Text {
   let node = parent.firstChild
   if (!node) parent.append((node = document.createTextNode("")))
   // 3 is Node.TEXT_NODE.
@@ -124,6 +141,44 @@ export function hydrationChildText(markers: HydrationMarkers, parent: Element): 
     throw hydrationMismatch(markers, `expected one text child in <${parent.localName}>`)
   }
   return node as Text
+}
+
+/** The markers behind each `names` list, since every instance passes the same one. */
+const markerIndexes = /* @__PURE__ */ new Map<string, Map<string, number>>()
+
+/**
+ * Resolves the nodes of a prerendered component in one pass. `names` lists
+ * them separated by spaces: `3` is the element marked `node3`, `text2` the text
+ * of that marker, and `>0` the only text child of the first element in the
+ * list. They resolve in that order, since adopting a text removes its marker
+ * comments, which a mismatch in an earlier one has to see. A list with `>`
+ * needs {@link hydrationChildText}, which other components can then omit.
+ */
+export function hydrationNodes(
+  root: ParentNode,
+  names: string,
+  childText?: typeof hydrationChildText,
+): KernelNode[] {
+  let indexes = markerIndexes.get(names)
+  if (!indexes) {
+    indexes = new Map(
+      names.split(" ").map((name, index) => [/^\d/.test(name) ? `node${name}` : name, index]),
+    )
+    markerIndexes.set(names, indexes)
+  }
+  const nodes: Node[] = []
+  eachMarker(root, (name, node) => {
+    const index = indexes.get(name)
+    if (index !== undefined) nodes[index] ??= node
+  })
+  const owner = { root }
+  indexes.forEach((index, name) => {
+    nodes[index] =
+      name[0] === ">"
+        ? childText!(owner, nodes[+name.slice(1)] as Element)
+        : (name[0] === "t" ? markedText : markedElement)(owner, name, nodes[index])
+  })
+  return nodes as KernelNode[]
 }
 
 export type DirtySources = ReadonlySet<string> | null
@@ -215,6 +270,17 @@ export function resolveTemplateHoles(
   })
 }
 
+type AttrSpec = {
+  prop: string
+  bit?: number
+  cMask?: number
+  parse(value: string | null): unknown
+}
+
+/**
+ * What the runtime needs from a component. It calls every callback with the
+ * element as `this`. Output of earlier compilers finds it on the kernel.
+ */
 export type KernelSpec = {
   /** A Custom Element can opt into light DOM without changing kernel APIs. */
   shadow?: boolean
@@ -228,10 +294,7 @@ export type KernelSpec = {
   hostId?: boolean
   defaults?: Record<string, unknown>
   props?: Record<string, PropSpec>
-  attrs?: Record<
-    string,
-    { prop: string; bit?: number; cMask?: number; parse(value: string | null): unknown }
-  >
+  attrs?: Record<string, AttrSpec>
   /** Maps a state source to the keyed selectors that depend on it. */
   keyedSelectors?: Record<string, readonly string[]>
   /**
@@ -242,15 +305,29 @@ export type KernelSpec = {
   /** True when generated callbacks accept `(kernel, dirtyMask, dirtyOverflow)`. */
   bitmask?: boolean
   styles?: LazyStyleSheet
+  delegatesFocus?: boolean
   initState?(kernel: Kernel): void
   mount?(kernel: Kernel): void
+  /** Finds the prerendered nodes. Absent when the component needs none of them. */
   hydrate?(kernel: Kernel): void
+  /** Applies refs and adds listeners once the nodes are mounted or hydrated. */
+  wire?(kernel: Kernel): void
   initFormActions?(kernel: Kernel): void
   update?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
   effects?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
   syncFormValue?(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void
   connected?(kernel: Kernel): void
   disconnected?(kernel: Kernel): void
+  // The remaining callbacks belong to `formControl()`. Those that return a
+  // function hand out the authored callback for one call.
+  formValue?(internals: ElementInternals, dirty: DirtySources, overflow?: DirtySources): void
+  formDisabled?(disabled: boolean): void
+  validate?(internals: ElementInternals): unknown
+  afterValidate?(internals: ElementInternals): unknown
+  reset?(): () => unknown
+  restore?(): (state: unknown, mode: unknown) => unknown
+  /** Set by {@link defineFormModel}. */
+  adoptFormValue?(element: HTMLElement): void
 }
 
 const F_MOUNTED = 1
@@ -315,7 +392,14 @@ export class KernelCold {
   declare runKeyed?: (kernel: Kernel) => void
   /** Selector/key pairs whose row bindings run in the next flush. */
   declare keyedPending?: unknown[] | null
-  declare internals?: ElementInternals
+}
+
+/** Mirrors `FormControlHandle` of `@naos-ui/core`. */
+type FormHandle = {
+  isValueDirty?(): boolean
+  readonly internals: ElementInternals
+  sync(): void
+  readonly formAssociated: true
 }
 
 /**
@@ -371,18 +455,36 @@ function ensureCold(kernel: Kernel): KernelCold {
 }
 
 type KernelElement = HTMLElement & { [K]?: Kernel }
-type Reactions = {
-  connectedCallback(): void
-  disconnectedCallback(): void
-  connectedMoveCallback(): void
-  attributeChangedCallback(name: string, previous: string | null, next: string | null): void
+/**
+ * What a form control keeps besides its kernel. It exists first: a subclass can
+ * read the native members while the kernel attaches the shadow root.
+ */
+type FormState = {
+  /** Unset only while `attachInternals()` runs, which a subclass can override. */
+  internals: ElementInternals
+  readonly spec: KernelSpec
+  /** Created on first use. */
+  handle: FormHandle | undefined
+  /** The message of `setCustomValidity()`. */
+  error: string
+  /** The assigned value of a form model; `undefined` follows the attribute. */
+  value: string | boolean | undefined
+}
+
+type FormElement = HTMLElement & {
+  [K]: Kernel
+  [F]: FormState
+  readonly [formKey]: FormHandle | undefined
 }
 type StateAccessor<Value> = (() => Value) & {
   set(value: Value): void
   update(updater: (value: Value) => Value): void
 }
 
-const metadataKey = Symbol.for("naos.component.metadata")
+const metadataKey = /* @__PURE__ */ Symbol.for("naos.component.metadata")
+/** `formControlKey` of `@naos-ui/core`. */
+const formKey: unique symbol = /* @__PURE__ */ Symbol.for("naos.formControl")
+const F: unique symbol = /* @__PURE__ */ Symbol("naos.form")
 type KeyedUpdate = () => void
 
 /** Keyed-selector row bindings by selector name, then by key. */
@@ -434,6 +536,13 @@ let connectFormHook: ((kernel: Kernel, enhancements: Array<() => () => void>) =>
 let beginUpdateHook: ((cold: KernelCold) => void) | undefined
 let finishUpdateHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let abortUpdateHook: ((cold: KernelCold) => void) | undefined
+// Only components with props, and parents that write them, need these.
+let adoptPropsHook: ((kernel: Kernel) => void) | undefined
+let attrChangedHook: typeof attrChanged | undefined
+let reflectAdoptedHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
+let attrRemovalsHook: ((kernel: Kernel) => void) | undefined
+let liveWritesHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
+let flushChildrenHook: ((start: number) => void) | undefined
 let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) => void) | undefined
 
 /**
@@ -466,7 +575,11 @@ export function createKernel(
 ): Kernel {
   const existingRoot = element.shadowRoot
   const usesShadowRoot = spec.shadow ?? true
-  const root = usesShadowRoot ? (existingRoot ?? element.attachShadow({ mode: "open" })) : element
+  const root = usesShadowRoot
+    ? (existingRoot ??
+      // Omitted unless set, so a subclass can add its own default.
+      element.attachShadow({ mode: "open", ...(spec.delegatesFocus && { delegatesFocus: true }) }))
+    : element
   const declarative = usesDeclarativeRoot ?? spec.usesDeclarativeRoot ?? Boolean(existingRoot)
 
   const kernel = new Kernel(
@@ -478,8 +591,16 @@ export function createKernel(
   )
   ;(element as KernelElement)[K] = kernel
   if (state !== undefined) ensureCold(kernel).state = state
-  applyPendingAttrRemovals(kernel)
+  attrRemovalsHook?.(kernel)
   return kernel
+}
+
+/**
+ * The class a generated element extends. Without a DOM the module still loads,
+ * so the check runs per class and not once for the runtime.
+ */
+export function elementBase(): typeof HTMLElement {
+  return globalThis.HTMLElement ?? class {}
 }
 
 /**
@@ -546,24 +667,24 @@ export function setupLifecycle(
   elementConstructor: CustomElementConstructor,
   moved?: typeof connectedMove,
 ): void {
-  defineReaction(elementConstructor, "connectedCallback", function () {
+  defineMethod(elementConstructor, "connectedCallback", function (this: KernelElement) {
     connect(this[K]!)
   })
-  defineReaction(elementConstructor, "disconnectedCallback", function () {
+  defineMethod(elementConstructor, "disconnectedCallback", function (this: KernelElement) {
     disconnect(this[K]!)
   })
   if (moved) {
-    defineReaction(elementConstructor, "connectedMoveCallback", function () {
+    defineMethod(elementConstructor, "connectedMoveCallback", function (this: KernelElement) {
       moved(this[K]!)
     })
   }
 }
 
-/** Adds a reaction the way a class body would: writable, but not enumerable. */
-function defineReaction<Name extends keyof Reactions>(
+/** Adds a method the way a class body would: writable, but not enumerable. */
+function defineMethod<This, Values extends unknown[]>(
   elementConstructor: CustomElementConstructor,
-  name: Name,
-  value: (this: KernelElement, ...values: Parameters<Reactions[Name]>) => void,
+  name: string,
+  value: (this: This, ...values: Values) => unknown,
 ): void {
   Object.defineProperty(elementConstructor.prototype, name, {
     configurable: true,
@@ -646,6 +767,8 @@ export function defineProps(
   elementConstructor: CustomElementConstructor,
   spec: Pick<KernelSpec, "props" | "attrs">,
 ): void {
+  adoptPropsHook = adoptUpgradeProps
+  attrChangedHook = attrChanged
   if (!(elementConstructor as { observedAttributes?: readonly string[] }).observedAttributes) {
     // A new array per read, since a subclass may change the one it gets.
     Object.defineProperty(elementConstructor, "observedAttributes", {
@@ -653,10 +776,14 @@ export function defineProps(
       get: () => Object.keys(spec.attrs ?? {}),
     })
   }
-  if (!(elementConstructor.prototype as Partial<Reactions>).attributeChangedCallback) {
-    defineReaction(elementConstructor, "attributeChangedCallback", function (name, previous, next) {
-      attrChanged(this[K]!, name, previous, next)
-    })
+  if (!("attributeChangedCallback" in elementConstructor.prototype)) {
+    defineMethod(
+      elementConstructor,
+      "attributeChangedCallback",
+      function (this: KernelElement, name: string, previous: string | null, next: string | null) {
+        attrChanged(this[K]!, name, previous, next)
+      },
+    )
   }
   for (const [name, definition] of Object.entries(spec.props ?? {})) {
     Object.defineProperty(elementConstructor.prototype, name, {
@@ -669,6 +796,256 @@ export function defineProps(
       },
     })
   }
+}
+
+/** The dirty mask that marks every source, as generated bitmask callbacks read it. */
+const ALL_DIRTY = -1 as unknown as DirtySources
+
+/** `spec.syncFormValue`: writes the submission value where it changed, then validates. */
+function syncForm(
+  this: FormElement,
+  _kernel: Kernel | undefined,
+  dirty: DirtySources,
+  overflow?: DirtySources,
+): void {
+  const form = this[F]
+  form.spec.formValue!.call(this, form.internals, dirty, overflow)
+  validateForm(this, form)
+}
+
+function validateForm(element: FormElement, form: FormState): void {
+  const { internals, spec } = form
+  const anchor = spec.validate?.call(element, internals) as HTMLElement | undefined
+  // The validator may have changed the message.
+  const { error } = form
+  if (error) {
+    internals.setValidity({ customError: true }, error, anchor?.nodeType === 1 ? anchor : undefined)
+  }
+  spec.afterValidate?.call(element, internals)
+}
+
+function flushAll(kernel: Kernel): void {
+  markAllDirty(kernel)
+  flushSync(kernel)
+}
+
+function resetForm(this: FormElement): void {
+  const kernel = this[K]
+  const { reset, initState } = kernel.spec
+  if (reset) reset.call(this)()
+  else run(kernel, initState)
+  flushAll(kernel)
+}
+
+/**
+ * Makes a component class form-associated and adds the native members that all
+ * `formControl()` elements have in common. `formValue()` and the callbacks
+ * after it in the spec hold what differs. Returns the spec.
+ */
+export function defineForm(
+  elementConstructor: CustomElementConstructor,
+  spec: KernelSpec,
+): KernelSpec {
+  spec.syncFormValue = syncForm
+  ;(elementConstructor as { formAssociated?: boolean }).formAssociated = true
+  for (const name of ["form", "labels", "validity", "validationMessage", "willValidate"] as const) {
+    Object.defineProperty(elementConstructor.prototype, name, {
+      configurable: true,
+      get(this: FormElement) {
+        return this[F].internals[name]
+      },
+    })
+  }
+  Object.defineProperty(elementConstructor.prototype, formKey, {
+    configurable: true,
+    get(this: FormElement) {
+      return formHandle(this)
+    },
+    // Replaces it for outside readers; the component keeps its own.
+    set(this: FormElement, value: unknown) {
+      Object.defineProperty(this, formKey, { configurable: true, value, writable: true })
+    },
+  })
+  for (const name of ["checkValidity", "reportValidity"] as const) {
+    defineMethod(elementConstructor, name, function (this: FormElement) {
+      return this[F].internals[name]()
+    })
+  }
+  defineMethod(
+    elementConstructor,
+    "setCustomValidity",
+    function (this: FormElement, message: unknown) {
+      const form = this[F]
+      const next = String(message)
+      if (!next && form.error) form.internals.setValidity({})
+      form.error = next
+      validateForm(this, form)
+    },
+  )
+  defineMethod(elementConstructor, "formResetCallback", resetForm)
+  const { restore } = spec
+  if (restore) {
+    defineMethod(
+      elementConstructor,
+      "formStateRestoreCallback",
+      function (this: FormElement, state: unknown, mode: unknown) {
+        restore.call(this)(state, mode)
+        flushAll(this[K])
+      },
+    )
+  }
+  defineMethod(
+    elementConstructor,
+    "formDisabledCallback",
+    function (this: FormElement, disabled: boolean) {
+      const { formDisabled } = this[K].spec
+      if (formDisabled) {
+        formDisabled.call(this, disabled)
+        markAllDirty(this[K])
+      }
+      flushSync(this[K])
+    },
+  )
+  return spec
+}
+
+/** {@link createKernel} for a class prepared by {@link defineForm}. */
+export function createFormKernel(
+  element: HTMLElement,
+  spec: KernelSpec,
+  props?: Record<string, unknown>,
+): Kernel {
+  const form = ((element as FormElement)[F] = {
+    error: "",
+    handle: undefined,
+    spec,
+    value: undefined,
+  } as unknown as FormState)
+  // After the state, so that an overridden `attachInternals()` can read the value.
+  form.internals = element.attachInternals()
+  // Whatever was assigned until now gives way to the component's handle.
+  delete (element as { [formKey]?: unknown })[formKey]
+  spec.adoptFormValue?.(element)
+  return createKernel(element, spec, props)
+}
+
+/** The property pair of a form value, whose attribute holds the default. */
+export type FormModel = {
+  live: string
+  initial: string
+  coerce(value: unknown): string | boolean
+  read(element: HTMLElement): string | boolean
+  write(element: HTMLElement, value: unknown): void
+}
+
+export const valueModel: FormModel = {
+  live: "value",
+  initial: "defaultValue",
+  coerce: (value) => String(value ?? ""),
+  read: (element) => element.getAttribute("value") ?? "",
+  write: (element, value) => element.setAttribute("value", String(value)),
+}
+
+export const checkedModel: FormModel = {
+  live: "checked",
+  initial: "defaultChecked",
+  coerce: Boolean,
+  read: (element) => element.hasAttribute("checked"),
+  write: (element, value) => element.toggleAttribute("checked", Boolean(value)),
+}
+
+/**
+ * {@link defineForm} for a component whose form value is a public property. An
+ * assigned value wins over the attribute until the form resets.
+ */
+export function defineFormModel(
+  elementConstructor: CustomElementConstructor,
+  spec: KernelSpec,
+  { live, initial, coerce, read, write }: FormModel,
+): KernelSpec {
+  const syncModel = (kernel: Kernel | undefined) => {
+    // A write from inside the constructor; the first connect syncs it.
+    if (!kernel) return
+    markAllDirty(kernel)
+    // A parent's `value` write batches like a prop write (#238).
+    if (kernel.mounted) flushPropChange(kernel)
+    else syncForm.call(kernel.element as FormElement, kernel, ALL_DIRTY)
+  }
+  // Takes over what was written before the upgrade.
+  spec.adoptFormValue = (element) => {
+    const own = element as unknown as Record<string, unknown>
+    const form = (element as FormElement)[F]
+    for (const name of [initial, live]) {
+      if (!Object.hasOwn(own, name)) continue
+      const value = own[name]
+      delete own[name]
+      if (name === live) form.value = coerce(value)
+      else write(element, value)
+    }
+  }
+  defineForm(elementConstructor, spec)
+  Object.defineProperties(elementConstructor.prototype, {
+    [initial]: {
+      configurable: true,
+      get(this: FormElement) {
+        return read(this)
+      },
+      set(this: FormElement, value: unknown) {
+        write(this, value)
+      },
+    },
+    [live]: {
+      configurable: true,
+      get(this: FormElement) {
+        return this[F].value ?? (this as unknown as Record<string, unknown>)[initial]
+      },
+      set(this: FormElement, value: unknown) {
+        const form = this[F]
+        const next = coerce(value)
+        if (next === form.value) return
+        form.value = next
+        syncModel(this[K])
+      },
+    },
+  })
+  Object.defineProperty(elementConstructor, "observedAttributes", {
+    configurable: true,
+    get: () => [...Object.keys(spec.attrs ?? {}), live],
+  })
+  defineMethod(
+    elementConstructor,
+    "attributeChangedCallback",
+    function (this: FormElement, name: string, previous: string | null, next: string | null) {
+      const kernel = this[K]
+      if (name !== live) {
+        attrChangedHook?.(kernel, name, previous, next)
+      } else if (previous !== next && this[F].value === undefined) syncModel(kernel)
+    },
+  )
+  defineMethod(elementConstructor, "formResetCallback", function (this: FormElement) {
+    this[F].value = undefined
+    resetForm.call(this)
+    // The accessors work before the first connect, and so does a reset.
+    if (!this[K].mounted) syncForm.call(this, undefined, ALL_DIRTY)
+  })
+  return spec
+}
+
+/**
+ * What `formControl()` returns inside the component. It does not read the public
+ * `formKey` member, which a subclass can redefine. `undefined` until the element
+ * has its internals.
+ */
+export function formHandle(element: HTMLElement): FormHandle | undefined {
+  const form = (element as FormElement)[F]
+  if (!form.internals) return
+  return (form.handle ??= {
+    formAssociated: true,
+    internals: form.internals,
+    // Only a form model tells assigned values from the attribute.
+    ...(form.spec.adoptFormValue && { isValueDirty: () => form.value !== undefined }),
+    sync: () => syncForm.call(element as FormElement, undefined, ALL_DIRTY),
+  })
 }
 
 /**
@@ -751,6 +1128,7 @@ function adoptUpgradeProps(kernel: Kernel): void {
     kernel.props[source] =
       value == null && primitive ? kernel.spec.defaults?.[source] : definition.coerce(value)
     if (definition.reflect && definition.attribute) {
+      reflectAdoptedHook = reflectAdoptedProps
       ;(ensureCold(kernel).adoptedReflections ??= []).push(name)
     }
   }
@@ -840,21 +1218,22 @@ function dropAdoptedReflection(kernel: Kernel, attribute: string): void {
 }
 
 /**
- * Writes the prop behind an observed attribute from its attribute value, or
- * restores the prop's declared default.
+ * Writes the prop behind an observed attribute from its attribute value. With
+ * `restore` it writes a copy of the prop's declared default instead; the caller
+ * passes {@link freshDefault}, so that components without child props omit it.
  */
 function applyAttr(
   kernel: Kernel,
   name: string,
   value: string | null,
-  restoreDefault = false,
+  restore?: typeof freshDefault,
 ): void {
   const definition = kernel.spec.attrs?.[name]
   if (!definition) return
 
   dropAdoptedReflection(kernel, name)
-  const nextValue = restoreDefault
-    ? freshDefault(kernel.spec.defaults?.[definition.prop])
+  const nextValue = restore
+    ? restore(kernel.spec.defaults?.[definition.prop])
     : definition.parse(value)
   if (Object.is(kernel.props[definition.prop], nextValue)) return
   kernel.props[definition.prop] = nextValue
@@ -886,6 +1265,7 @@ export function flushPropChange(kernel: Kernel): void {
   }
   if (kernel.flags & F_PROP_FLUSH_QUEUED) return
   kernel.flags |= F_PROP_FLUSH_QUEUED
+  flushChildrenHook = flushSyncChildren
   syncChildFlushes.push(kernel)
 }
 
@@ -966,6 +1346,7 @@ export function setChildAttr(
             kernel.flags & F_MOUNTED &&
             hasLiveProperty(kernel, property)
           ) {
+            liveWritesHook = applyLiveWrites
             ;(ensureCold(kernel).liveWrites ??= new Map()).set(property, nextValue)
           }
         }
@@ -994,7 +1375,10 @@ export function setChildAttr(
       const pending = pendingAttrRemovals.get(element)
       if (next !== null || restoresDefault) pending?.delete(name)
       else if (pending) pending.add(name)
-      else pendingAttrRemovals.set(element, new Set([name]))
+      else {
+        attrRemovalsHook = applyPendingAttrRemovals
+        pendingAttrRemovals.set(element, new Set([name]))
+      }
     }
     // An observed attribute write with an unchanged value is a no-op for a Naos child.
     const unchanged = kernel !== undefined && element.getAttribute(name) === next
@@ -1008,7 +1392,7 @@ export function setChildAttr(
       // The removal's reaction would parse the absent attribute, so the prop
       // is written here instead.
       if (!unchanged) removeAttributeQuietly(kernel!, name)
-      applyAttr(kernel!, name, null, restoresDefault)
+      applyAttr(kernel!, name, null, restoresDefault ? freshDefault : undefined)
     }
   } finally {
     batchingChild = previous
@@ -1102,25 +1486,29 @@ function prepareDom(kernel: Kernel): void {
       adoptStyles(kernel)
       kernel.flags |= F_STYLES_ADOPTED
     }
-    kernel.spec.initState?.(kernel)
+    const { spec } = kernel
+    run(kernel, spec.initState)
     if (kernel.flags & F_DECLARATIVE_ROOT) {
       try {
-        kernel.spec.hydrate?.(kernel)
+        run(kernel, spec.hydrate)
+        run(kernel, spec.wire)
       } catch (error) {
-        if (!kernel.spec.remount) throw error
+        if (!spec.remount) throw error
         kernel.root.replaceChildren()
-        kernel.spec.mount!(kernel)
+        run(kernel, spec.mount)
+        run(kernel, spec.wire)
       }
-    } else if (kernel.spec.mount) {
+    } else if (spec.mount) {
       postUpgradeMountDepth += 1
       try {
-        kernel.spec.mount(kernel)
+        run(kernel, spec.mount)
+        run(kernel, spec.wire)
       } finally {
         postUpgradeMountDepth -= 1
       }
     }
     // Hydration can remount before returning. Initialize against the final nodes.
-    kernel.spec.initFormActions?.(kernel)
+    run(kernel, spec.initFormActions)
     prepared = true
   } finally {
     kernel.flags &= ~F_DOM_PREPARING
@@ -1162,7 +1550,7 @@ export function connect(kernel: Kernel): void {
   // Connects and disconnects alternate, so an odd count means connected.
   const connection = ++kernel.connection
   if (!(kernel.flags & (F_MOUNTED | F_DOM_PREPARING))) {
-    if (kernel.spec.props && postUpgradeMountDepth === 0) adoptUpgradeProps(kernel)
+    if (kernel.spec.props && postUpgradeMountDepth === 0) adoptPropsHook?.(kernel)
     prepareDom(kernel)
     kernel.flags |= F_MOUNTED
     // Mounting a child that removed this host left it disconnected.
@@ -1189,7 +1577,7 @@ export function connect(kernel: Kernel): void {
   if (cold?.formEnhancements) connectFormHook?.(kernel, cold.formEnhancements)
   runCallback(kernel, kernel.spec.connected)
   const afterCold = kernel.cold
-  if (afterCold?.adoptedReflections) reflectAdoptedProps(kernel, afterCold)
+  if (afterCold?.adoptedReflections) reflectAdoptedHook?.(kernel, afterCold)
   flushSync(kernel)
 }
 
@@ -1232,13 +1620,18 @@ export function disconnect(kernel: Kernel): void {
   if (cold.effectCleanups) cleanupEffectsHook?.(kernel, cold, connection)
 }
 
+/** Calls a generated callback the way the class body's own methods run. */
+function run(kernel: Kernel, callback: ((kernel: Kernel) => void) | undefined): void {
+  callback?.call(kernel.element, kernel)
+}
+
 /** Runs a generated lifecycle callback, reporting instead of propagating its error. */
 export function runCallback(
   kernel: Kernel,
   callback: ((kernel: Kernel) => void) | undefined,
 ): void {
   try {
-    callback?.(kernel)
+    run(kernel, callback)
   } catch (error) {
     reportError(kernel, error)
   }
@@ -1427,7 +1820,7 @@ export function flush(kernel: Kernel): void {
         : (overflow ?? emptyDirtySet)
     const extra = bitmask ? overflow : null
     runUpdatePass(kernel, dirty, extra)
-    kernel.spec.syncFormValue?.(kernel, dirty, extra)
+    kernel.spec.syncFormValue?.call(kernel.element, kernel, dirty, extra)
     // A host moved while rendering already ran its effects in the reconnect.
     const effects = kernel.spec.effects
     if (effects && kernel.flags & F_EFFECTS_CONNECTED && kernel.connection === connection) {
@@ -1435,7 +1828,7 @@ export function flush(kernel: Kernel): void {
       const outerPass = effectCold.effectPass
       effectCold.effectPass = connection
       try {
-        effects(kernel, dirty, extra)
+        effects.call(kernel.element, kernel, dirty, extra)
       } finally {
         effectCold.effectPass = outerPass
       }
@@ -1453,7 +1846,7 @@ export function flush(kernel: Kernel): void {
 
   if (didFail) reportError(kernel, flushError)
   const liveCold = kernel.cold
-  if (liveCold?.liveWrites) applyLiveWrites(kernel, liveCold)
+  if (liveCold?.liveWrites) liveWritesHook?.(kernel, liveCold)
 }
 
 /** Runs the generated bindings, then flushes any synchronously-batched children once. */
@@ -1461,12 +1854,12 @@ function runUpdatePass(kernel: Kernel, dirty: DirtySources, overflow: DirtySourc
   const syncStart = syncChildFlushes.length
   updatePassDepth += 1
   try {
-    kernel.spec.update?.(kernel, dirty, overflow)
+    kernel.spec.update?.call(kernel.element, kernel, dirty, overflow)
     const cold = kernel.cold
     if (cold?.keyedPending) cold.runKeyed?.(kernel)
   } finally {
     updatePassDepth -= 1
-    if (syncChildFlushes.length > syncStart) flushSyncChildren(syncStart)
+    if (syncChildFlushes.length > syncStart) flushChildrenHook?.(syncStart)
   }
 }
 
@@ -1761,7 +2154,7 @@ type BuildAttributes = readonly string[] | 0
 type BuildChild = Node | string
 
 /**
- * Fills a new element of a generated `#mount()` or list row prototype. Every
+ * Fills a new element of a generated `mount()` or list row prototype. Every
  * child is appended on its own, so each string becomes one text node, also an
  * empty one that a binding fills later.
  */
@@ -3401,7 +3794,7 @@ export function reportError(kernel: Kernel, error: unknown): void {
  * server-rendered and hydrated instances agree. Until then only the `id`
  * attribute is known.
  */
-function hostId(kernel: Kernel): string {
+export function hostId(kernel: Kernel): string {
   // An odd connection count means connected; a detached host has no root order.
   if (!kernel.cold?.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
   return kernel.cold?.hostId || kernel.element.id

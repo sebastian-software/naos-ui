@@ -2,6 +2,7 @@
 //! Declarative Shadow DOM serializer has to follow.
 
 use super::escape_raw_text;
+use super::hydration_marker_tests::{hydrates, hydrates_child_text};
 use crate::{
     DeclarativeShadowDomRenderResult, DomBackend, PackageContext,
     render_declarative_shadow_dom_module, render_declarative_shadow_dom_module_with_inline_styles,
@@ -249,28 +250,19 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
 #[test]
 fn client_should_hydrate_text_only_children_through_their_parent() {
     let code = transform(TEXT_ONLY);
+    assert!(hydrates_child_text(&code, "text0", "node1"), "{code}");
+    assert!(hydrates_child_text(&code, "text1", "node2"), "{code}");
     assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node1);"),
-        "{code}"
-    );
-    assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node2);"),
+        code.contains("hydrationChildText as __naosHydrationChildText"),
         "{code}"
     );
     // The static textarea text is never updated: no field, no lookup.
     assert!(!code.contains("#text4"), "{code}");
     assert!(!code.contains("#node5"), "{code}");
-    assert!(
-        code.contains(r#"this.#text5 = __naosHydrationText(markers, "text5");"#),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text5"), "{code}");
     // `<title>Hello {label}!</title>` is one text node on the client too.
     assert!(
         code.contains(r#""Hello " + __naosChildText(this.#props.label) + "!""#),
-        "{code}"
-    );
-    assert!(
-        code.contains("hydrationText as __naosHydrationText"),
         "{code}"
     );
 }
@@ -376,10 +368,7 @@ fn dsd_static_show_fallback_text_should_keep_text_markers_aligned() {
     );
     let code = transform(source);
     assert!(code.contains(r#"__naosControl(0, " ")"#), "{code}");
-    assert!(
-        code.contains(r#"this.#text2 = __naosHydrationText(markers, "text2");"#),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text2"), "{code}");
 }
 
 #[test]
@@ -437,14 +426,8 @@ fn dsd_svg_text_should_use_comment_markers_and_keep_siblings_inside_svg() {
     assert!(!html.contains("data-naos-text"), "{html}");
 
     let code = transform(source);
-    assert!(
-        code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
-        "{code}"
-    );
-    assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(markers, this.#node4);"),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text0"), "{code}");
+    assert!(hydrates_child_text(&code, "text1", "node4"), "{code}");
 }
 
 #[test]
@@ -502,10 +485,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         code.contains(r#"this.#node2 = __naosEl("textarea", "#),
         "{code}"
     );
-    assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(markers, this.#node2);"),
-        "{code}"
-    );
+    assert!(hydrates_child_text(&code, "text0", "node2"), "{code}");
 
     let plaintext = r#"
         export function A() {
@@ -561,14 +541,8 @@ fn mixed_case_svg_should_match_between_server_and_client() {
     );
     let code = transform(source);
     assert!(code.contains(r#"__naosSvgEl("svg""#), "{code}");
-    assert!(
-        code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
-        "{code}"
-    );
-    assert!(
-        !code.contains("__naosHydrationChildText(markers, this.#"),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text0"), "{code}");
+    assert!(!code.contains(">0"), "{code}");
 }
 
 #[test]
@@ -994,10 +968,7 @@ fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
     assert!(html.contains("<i>\u{a0}x </i>"), "{html}");
     // The space before `{noun()}` is a text node on both sides, so the
     // prerendered marker matches the client's hydration lookup.
-    assert!(
-        code.contains(r#"this.#text2 = __naosHydrationText(markers, "text2");"#),
-        "{code}"
-    );
+    assert!(hydrates(&code, "text2"), "{code}");
 }
 
 #[test]

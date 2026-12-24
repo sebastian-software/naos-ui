@@ -16,13 +16,15 @@ use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BlockStatement, CallExpression,
     CatchClause, Class, ComputedMemberExpression, Declaration, Expression, ForInStatement,
     ForOfStatement, ForStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
-    MethodDefinition, ObjectProperty, PrivateFieldExpression, Program, PropertyDefinition,
-    Statement, StaticBlock, StaticMemberExpression, SwitchStatement, TaggedTemplateExpression,
+    MethodDefinition, NewExpression, ObjectProperty, PrivateFieldExpression, Program,
+    PropertyDefinition, PropertyKey, SimpleAssignmentTarget, Statement, StaticBlock,
+    StaticMemberExpression, SwitchStatement, TaggedTemplateExpression, UnaryExpression,
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::model::{ComponentModule, PropKind};
@@ -36,6 +38,8 @@ pub(super) struct LoweringEnv {
     form_disabled_prop: Option<String>,
     /// Declared custom event names indexed by event index.
     event_names: Vec<String>,
+    /// Compiles every `host()` to the handle instead of direct access.
+    pub(super) keeps_host_handle: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,8 +71,11 @@ pub(super) struct LoweringUsage {
     pub(super) selectors_escaped: BTreeSet<usize>,
     pub(super) uses_host_call: bool,
     pub(super) uses_host_escaped: bool,
+    /// `host().element`, `.id` or `.root` were read without the handle.
+    pub(super) bypasses_host: bool,
+    /// `host().signal` was read without the handle.
+    pub(super) reads_host_signal: bool,
     pub(super) uses_clx: bool,
-    pub(super) uses_form_control: bool,
     /// Fragments lowered so far. It lives with the recorded usage because a
     /// cached fragment records none: its accesses are already in this record.
     lowered: BTreeMap<LoweringKey, (LoweredCode, BTreeSet<String>)>,
@@ -147,6 +154,7 @@ impl LoweringEnv {
             bindings,
             form_disabled_prop,
             event_names,
+            keeps_host_handle: false,
         }
     }
 
@@ -199,7 +207,9 @@ impl LoweringEnv {
             };
             (code, BTreeSet::new())
         };
-        if self.bindings.is_empty() || source.trim().is_empty() {
+        // `arguments` is lowered in components without bindings as well.
+        let may_use_arguments = source.contains("arguments") || source.contains("\\u");
+        if (self.bindings.is_empty() && !may_use_arguments) || source.trim().is_empty() {
             return unchanged();
         }
         let key = LoweringKey {
@@ -338,11 +348,19 @@ fn apply_edits(
         if asi_guarded_starts.contains(&edit.start) && needs_asi_semicolon(&edit.replacement) {
             out.push(';');
         }
+        // `typeof(host()).id` only separates its tokens with the parenthesis.
+        if out.ends_with(is_identifier_char) && edit.replacement.starts_with(is_identifier_char) {
+            out.push(' ');
+        }
         out.push_str(&edit.replacement);
         cursor = edit.end;
     }
     out.push_str(&source[cursor..]);
     out
+}
+
+fn is_identifier_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '$')
 }
 
 struct LoweringVisitor<'e> {
@@ -351,6 +369,8 @@ struct LoweringVisitor<'e> {
     usage: &'e RefCell<LoweringUsage>,
     scopes: Vec<BTreeSet<String>>,
     non_arrow_depth: usize,
+    /// Inside the callee of `new`, which would end at a lowered call.
+    in_new_callee: bool,
     uses_self_alias: bool,
     edits: Vec<TextEdit>,
     asi_guarded_starts: BTreeSet<usize>,
@@ -370,6 +390,7 @@ impl<'e> LoweringVisitor<'e> {
             usage,
             scopes: vec![initial],
             non_arrow_depth: 0,
+            in_new_callee: false,
             uses_self_alias: false,
             edits: Vec::new(),
             asi_guarded_starts: BTreeSet::new(),
@@ -412,14 +433,86 @@ impl<'e> LoweringVisitor<'e> {
         }
     }
 
+    /// Visits an operand that is written or deleted. For `host().element` that
+    /// only affects the handle; `this = …` and `delete this` would not parse.
+    fn visit_reference(&mut self, expression: &Expression<'_>) {
+        if let Expression::StaticMemberExpression(member) = expression.get_inner_expression() {
+            self.visit_expression(&member.object);
+        } else {
+            self.visit_expression(expression);
+        }
+    }
+
+    /// `new __naosFormHandle(this).x()` would construct the helper, not `x`.
+    fn as_operand(&self, replacement: String) -> String {
+        if self.in_new_callee && replacement.ends_with(')') && !replacement.starts_with('(') {
+            format!("({replacement})")
+        } else {
+            replacement
+        }
+    }
+
+    /// Resolves the members of `host()` that need no runtime object, so a
+    /// component that reads its element does not load the whole host API.
+    fn lower_host_member(&mut self, member: &StaticMemberExpression<'_>) -> bool {
+        let Expression::CallExpression(call) = member.object.get_inner_expression() else {
+            return false;
+        };
+        let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
+            return false;
+        };
+        if self.env.keeps_host_handle
+            || member.optional
+            || call.optional
+            || !call.arguments.is_empty()
+            || self.is_shadowed(callee.name.as_str())
+            || !matches!(
+                self.env.bindings.get(callee.name.as_str()),
+                Some(ComponentBinding::Host)
+            )
+        {
+            return false;
+        }
+        let property = member.property.name.as_str();
+        if !matches!(property, "element" | "id" | "root" | "signal") {
+            return false;
+        }
+        {
+            let mut usage = self.usage.borrow_mut();
+            if property == "signal" {
+                usage.reads_host_signal = true;
+            } else {
+                usage.bypasses_host = true;
+            }
+        }
+        let recv = self.receiver();
+        let replacement = match property {
+            "element" => recv.to_owned(),
+            "id" => format!("__naosHostId({recv}[__naosKernel])"),
+            "root" => format!("{recv}[__naosKernel].root"),
+            _ => format!("__naosLifecycleSignal({recv}[__naosKernel])"),
+        };
+        let replacement = self.as_operand(replacement);
+        self.edits.push(TextEdit {
+            start: member.span.start as usize,
+            end: member.span.end as usize,
+            replacement,
+        });
+        true
+    }
+
     fn lower_value_ref(&mut self, name: &str) -> Option<String> {
         if self.is_shadowed(name) {
             return None;
         }
+        if name == "arguments" && self.non_arrow_depth == 0 {
+            // It would read what the runtime passes to the generated method.
+            return Some("[]".to_owned());
+        }
         let binding = *self.env.bindings.get(name)?;
         let recv = self.receiver();
         let mut usage = self.usage.borrow_mut();
-        Some(match binding {
+        let replacement = match binding {
             ComponentBinding::Prop(_) => self.env.prop_read_expression(name, recv),
             ComponentBinding::State(idx) => {
                 usage.states_escaped.insert(idx);
@@ -451,10 +544,18 @@ impl<'e> LoweringVisitor<'e> {
                 format!("{recv}.#hostFn()")
             }
             ComponentBinding::FormControl => {
-                usage.uses_form_control = true;
-                format!("{recv}.#formControl")
+                format!("__naosFormHandle({recv})")
             }
-        })
+        };
+        drop(usage);
+        Some(self.as_operand(replacement))
+    }
+
+    /// A computed key runs in the scope around the class, with its `this`.
+    fn visit_class_key(&mut self, key: &PropertyKey<'_>) {
+        self.non_arrow_depth -= 1;
+        self.visit_property_key(key);
+        self.non_arrow_depth += 1;
     }
 
     fn push_scope(&mut self, names: BTreeSet<String>) {
@@ -627,14 +728,14 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
 
     fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
         if method.computed {
-            self.visit_property_key(&method.key);
+            self.visit_class_key(&method.key);
         }
         self.visit_function(&method.value, ScopeFlags::empty());
     }
 
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
         if property.computed {
-            self.visit_property_key(&property.key);
+            self.visit_class_key(&property.key);
         }
         if let Some(value) = &property.value {
             self.visit_expression(value);
@@ -799,8 +900,36 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
             });
             return;
         }
+        if self.lower_host_member(member) {
+            return;
+        }
         // Only visit the object; `member.property` is a property name, not a variable reference.
         self.visit_expression(&member.object);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let SimpleAssignmentTarget::StaticMemberExpression(member) = target {
+            self.visit_expression(&member.object);
+        } else if let Some(expression) = target.get_expression() {
+            self.visit_reference(expression);
+        } else {
+            walk::walk_simple_assignment_target(self, target);
+        }
+    }
+
+    fn visit_new_expression(&mut self, expression: &NewExpression<'a>) {
+        let outer = std::mem::replace(&mut self.in_new_callee, true);
+        self.visit_expression(&expression.callee);
+        self.in_new_callee = outer;
+        self.visit_arguments(&expression.arguments);
+    }
+
+    fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {
+        if expression.operator == UnaryOperator::Delete {
+            self.visit_reference(&expression.argument);
+        } else {
+            walk::walk_unary_expression(self, expression);
+        }
     }
 
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {

@@ -23,11 +23,11 @@ use crate::error::{
 };
 use crate::model::{
     AttributeValue, CompileMode, ComponentModule, DeclarativeShadowDomRenderResult, DiagnosticSpan,
-    EventDefinition, FormControlDefinition, KeyedSelectorDefinition, PackageContext,
-    PropDefinition, PropKind, TemplateAttribute, TemplateChild, TemplateElement,
-    TemplateEventHandler, TemplateList, TemplateListKey, TemplateListKind, TemplateListMotion,
-    TemplateListVirtual, TemplateListVirtualAnchor, TemplateListVirtualLayout,
-    TemplateListVirtualScaled, TemplateListVirtualScroller, TransformResult,
+    EventDefinition, KeyedSelectorDefinition, PackageContext, PropDefinition, PropKind,
+    TemplateAttribute, TemplateChild, TemplateElement, TemplateEventHandler, TemplateList,
+    TemplateListKey, TemplateListKind, TemplateListMotion, TemplateListVirtual,
+    TemplateListVirtualAnchor, TemplateListVirtualLayout, TemplateListVirtualScaled,
+    TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -662,7 +662,11 @@ const WRITE_HELPERS: &[&str] = &[
     "el as __naosEl",
     "fill as __naosFill",
     "fillContent as __naosFillContent",
+    "formHandle as __naosFormHandle",
+    "hydrationNodes as __naosHydrationNodes",
+    "hostId as __naosHostId",
     "inertEl as __naosInertEl",
+    "lifecycleSignal as __naosLifecycleSignal",
     "listItems as __naosListItems",
     "mathEl as __naosMathEl",
     "setAttr as __naosSetAttr",
@@ -676,6 +680,18 @@ const WRITE_HELPERS: &[&str] = &[
     "svgEl as __naosSvgEl",
     "text as __naosText",
 ];
+
+/// The runtime's description of a form model: its import and local name.
+fn form_model_helper(model: crate::model::FormValueModel) -> (&'static str, &'static str) {
+    match model {
+        crate::model::FormValueModel::Value => {
+            ("valueModel as __naosValueModel", "__naosValueModel")
+        }
+        crate::model::FormValueModel::Checked => {
+            ("checkedModel as __naosCheckedModel", "__naosCheckedModel")
+        }
+    }
+}
 
 const TEMPLATE_WALK_INLINE_MAX_STEP: usize = 4;
 
@@ -828,17 +844,19 @@ struct CodeGenerator<'a> {
     dependency_cache: DependencyCache,
     /// OXC AST lowering environment for direct reactive member accesses (#531).
     lowering_env: Option<LoweringEnv>,
+    /// See [`Self::host_signal_needs_handle`].
+    keeps_host_handle: bool,
     /// Tracks which private reactive fields/methods/helpers are actually used.
     lowering_usage: RefCell<LoweringUsage>,
     /// Pre-lowered `computed()` bodies (indexed by `module.computed`).
     lowered_computeds: Vec<LoweredCode>,
-    /// True when any expression lowered inside `#update()` needs `const __naosSelf = this;`.
+    /// True when any expression lowered inside `update()` needs `const __naosSelf = this;`.
     update_uses_self_alias: bool,
-    /// True when any ref callback lowered inside `#applyRefs()` needs `const __naosSelf = this;`.
+    /// True when any ref callback lowered inside `wire()` needs `const __naosSelf = this;`.
     ref_uses_self_alias: bool,
     /// True when any `<form action={...}>` expression needs `const __naosSelf = this;`.
     form_action_uses_self_alias: bool,
-    /// Node and text fields read after `#mount()`, recorded directly during
+    /// Node and text fields read after `mount()`, recorded directly during
     /// code generation so `generate()` emits the module only once.
     read_fields: BTreeSet<String>,
     /// Node and text fields nothing reads after mount. They get no private
@@ -913,6 +931,7 @@ impl<'a> CodeGenerator<'a> {
             virtual_thead_row_index: None,
             dependency_cache,
             lowering_env: None,
+            keeps_host_handle: false,
             lowering_usage: RefCell::new(LoweringUsage::default()),
             lowered_computeds: Vec::new(),
             update_uses_self_alias: false,
@@ -952,8 +971,38 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn generate(&mut self, root: &TemplateElement) -> CompilerResult<String> {
+        self.generate_members(root)?;
+        if self.host_signal_needs_handle() {
+            let mut generator = Self::with_dependency_cache(
+                self.module,
+                self.metadata,
+                std::mem::take(&mut self.dependency_cache),
+            )
+            .with_mode(self.mode);
+            generator.template_backend = self.template_backend;
+            generator.keeps_host_handle = true;
+            *self = generator;
+            self.generate_members(root)?;
+        }
+        self.elided_fields = self.unread_node_fields();
+        self.emit_module()
+    }
+
+    /// The handle creates `host().signal` with its first use, whatever it is
+    /// used for. Requested only after the host disconnected, the signal is
+    /// already aborted and shared by all connections. So direct access may only
+    /// skip the handle in a component that cannot reach the signal.
+    fn host_signal_needs_handle(&self) -> bool {
+        let usage = self.lowering_usage.borrow();
+        usage.bypasses_host
+            && (usage.reads_host_signal || usage.uses_host_call || usage.uses_host_escaped)
+    }
+
+    fn generate_members(&mut self, root: &TemplateElement) -> CompilerResult<()> {
         self.collect_element_refs(root)?;
-        self.lowering_env = Some(LoweringEnv::new(self.module, &self.element_ref_names));
+        let mut env = LoweringEnv::new(self.module, &self.element_ref_names);
+        env.keeps_host_handle = self.keeps_host_handle;
+        self.lowering_env = Some(env);
         if self.template_backend {
             self.emit_template_root(root)?;
         } else if self
@@ -965,17 +1014,15 @@ impl<'a> CodeGenerator<'a> {
             let template_index = self.static_templates.len();
             self.static_templates.push(html);
             self.mount_ops
-                .push(self.static_template_append("this.#root", template_index));
+                .push(self.static_template_append("__naosInstance.root", template_index));
         } else {
             let root_variable = self.emit_element(root)?;
             self.mount_ops
-                .push(DomOp::append_node("this.#root", &root_variable));
+                .push(DomOp::append_node("__naosInstance.root", &root_variable));
         }
         self.push_inspect_steps();
         self.prelower_component_bodies();
-
-        self.elided_fields = self.unread_node_fields();
-        self.emit_module()
+        Ok(())
     }
 
     /// Lowers non-template component bodies (state initializers, effects,
@@ -1072,7 +1119,7 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
-    /// Lowers a template expression used in `#update()`. If the expression
+    /// Lowers a template expression used in `update()`. If the expression
     /// contains a nested function capturing component props (e.g. a callback
     /// prop `<Child onPick={() => pick(label)} />`), snapshots only those props.
     fn lower_update_expr(&mut self, source: &str) -> String {
@@ -1307,15 +1354,6 @@ impl<'a> CodeGenerator<'a> {
             .collect()
     }
 
-    /// Node and text fields read after mount. The prerender marks exactly
-    /// these, and `#hydrate()` looks up only these.
-    fn hydrated_fields(&self) -> impl Iterator<Item = &String> {
-        self.node_fields
-            .iter()
-            .chain(&self.text_fields)
-            .filter(|field| !self.elided_fields.contains(field.as_str()))
-    }
-
     fn is_elided(&self, field: &str) -> bool {
         self.elided_fields.contains(field)
     }
@@ -1331,24 +1369,13 @@ impl<'a> CodeGenerator<'a> {
         self.emit_module_prelude(&mut code)?;
         writeln!(
             code,
-            "class {} extends (globalThis.HTMLElement ?? class {{}}) {{",
+            "class {} extends __naosElementBase() {{",
             self.module.class_name
         )
         .map_err(format_error)?;
-        self.emit_form_associated_flag(&mut code)?;
-        self.emit_observed_attributes(&mut code)?;
         self.emit_fields(&mut code)?;
         self.emit_constructor(&mut code)?;
-        self.emit_lifecycle(&mut code)?;
-        self.emit_prop_accessors(&mut code)?;
-        self.emit_state_initializer(&mut code)?;
-        self.emit_form_callbacks(&mut code)?;
-        self.emit_mount(&mut code)?;
-        self.emit_hydration(&mut code)?;
-        self.emit_form_enhancements(&mut code)?;
         self.emit_bindings(&mut code)?;
-        self.emit_effects(&mut code)?;
-        self.emit_update(&mut code)?;
         self.emit_list_methods(&mut code)?;
         writeln!(code, "}}").map_err(format_error)?;
         writeln!(
@@ -1474,7 +1501,7 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_template_root(&mut self, root: &TemplateElement) -> CompilerResult<()> {
         // Attribute emission can add mount steps for static values that follow
-        // a spread. Keep those steps in `self.mount_ops`; `#mount()` emits
+        // a spread. Keep those steps in `self.mount_ops`; `mount()` emits
         // the clone and direct firstChild/nextSibling hole walk ahead of them.
         let mount_ops_before_template = std::mem::take(&mut self.mount_ops);
         let mut plan = TemplatePlan::default();
@@ -1996,7 +2023,12 @@ impl<'a> CodeGenerator<'a> {
     fn emit_runtime_imports(&self, code: &mut String, body: &str) -> CompilerResult<()> {
         let usage = self.lowering_usage.borrow();
         let mut kernel_helpers = vec![
-            "createKernel as __naosCreateKernel",
+            if self.module.form_controls.is_empty() {
+                "createKernel as __naosCreateKernel"
+            } else {
+                "createFormKernel as __naosCreateFormKernel"
+            },
+            "elementBase as __naosElementBase",
             "setupLifecycle as __naosSetupLifecycle",
         ];
         if body.contains("[__naosKernel]") {
@@ -2008,8 +2040,11 @@ impl<'a> CodeGenerator<'a> {
         if self.module.options.define {
             kernel_helpers.push("defineComponent as __naosDefineComponent");
         }
-        if self.form_model().is_some() {
-            kernel_helpers.push("attrChanged as __naosAttrChanged");
+        if let Some(model) = self.form_model() {
+            kernel_helpers.push("defineFormModel as __naosDefineFormModel");
+            kernel_helpers.push(form_model_helper(model).0);
+        } else if !self.module.form_controls.is_empty() {
+            kernel_helpers.push("defineForm as __naosDefineForm");
         }
         if !self.module.props.is_empty() {
             kernel_helpers.push("defineProps as __naosDefineProps");
@@ -2116,34 +2151,13 @@ impl<'a> CodeGenerator<'a> {
         if !self.form_enhancement_lines.is_empty() {
             kernel_helpers.push("registerFormEnhancement as __naosRegisterFormEnhancement");
         }
-        if self.uses_hydration_markers() {
-            kernel_helpers.push("hydrationMarkers as __naosHydrationMarkers");
-        }
-        if self.uses_hydration_element() {
-            kernel_helpers.push("hydrationElement as __naosHydrationElement");
-        }
-        if self.uses_hydration_text() {
-            kernel_helpers.push("hydrationText as __naosHydrationText");
-        }
-        if self.uses_hydration_child_text() {
-            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
-        }
         if self.template_plan.is_some() || !self.static_templates.is_empty() {
             kernel_helpers.push("createTemplate as __naosCreateTemplate");
-        }
-        if !self.module.form_controls.is_empty() {
-            kernel_helpers.push("flushSync as __naosFlushSync");
-            kernel_helpers.push("markAllDirty as __naosMarkAllDirty");
-            if self.form_model().is_some() {
-                // A parent's `value` write batches like a prop write (#238).
-                kernel_helpers.push("flushPropChange as __naosFlushPropChange");
-            }
         }
         if !self.module.options.styles.is_empty() {
             kernel_helpers.push("lazySheet as __naosLazySheet");
         }
         if !self.virtual_lists.is_empty() {
-            kernel_helpers.push("lifecycleSignal as __naosLifecycleSignal");
             kernel_helpers.push("markStructuralDirty as __naosMarkStructuralDirty");
             kernel_helpers.push("scheduleFlush as __naosScheduleFlush");
         }
@@ -2152,6 +2166,10 @@ impl<'a> CodeGenerator<'a> {
             let (_, local) = helper.split_once(" as ")?;
             body.contains(&format!("{local}(")).then_some(*helper)
         }));
+        // The generated code hands this one to `__naosHydrationNodes()`.
+        if body.contains(", __naosHydrationChildText)") {
+            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
+        }
         writeln!(
             code,
             "import {{ {} }} from \"@naos-ui/runtime/internal\";",
@@ -2243,6 +2261,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if !self.module.options.shadow {
             writeln!(code, "  shadow: false,").map_err(format_error)?;
+        }
+        if self.module.options.delegates_focus {
+            writeln!(code, "  delegatesFocus: true,").map_err(format_error)?;
         }
         writeln!(code, "  bitmask: true,").map_err(format_error)?;
         // An `auto` build decides in the bundler; development builds report
@@ -2350,53 +2371,13 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn emit_observed_attributes(&self, code: &mut String) -> CompilerResult<()> {
-        // `defineProps()` derives the list from the props otherwise.
-        if self.form_model().is_none() {
-            return Ok(());
-        }
-        let attributes = self
-            .module
-            .props
-            .iter()
-            .filter(|prop| prop.kind != PropKind::Rich)
-            .map(|prop| format!("\"{}\"", prop.attribute_name))
-            .chain(
-                self.form_model()
-                    .map(|model| format!("\"{}\"", model.properties().0)),
-            )
-            .collect::<Vec<_>>()
-            .join(", ");
-        writeln!(code, "  static get observedAttributes() {{").map_err(format_error)?;
-        writeln!(code, "    return [{attributes}];").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        Ok(())
-    }
-
-    fn emit_form_associated_flag(&self, code: &mut String) -> CompilerResult<()> {
-        if self.module.form_controls.is_empty() {
-            return Ok(());
-        }
-        writeln!(code, "  static formAssociated = true;").map_err(format_error)?;
-        Ok(())
-    }
-
     fn emit_fields(&self, code: &mut String) -> CompilerResult<()> {
         let usage = self.lowering_usage.borrow();
-        writeln!(code, "  #root;").map_err(format_error)?;
         if !self.element_ref_names.is_empty() {
             writeln!(code, "  #refs = {{}};").map_err(format_error)?;
         }
-        if self.form_model().is_some() {
-            writeln!(code, "  #currentValue;").map_err(format_error)?;
-        }
-        if !self.module.form_controls.is_empty() {
-            writeln!(code, "  #customError = \"\";").map_err(format_error)?;
-            writeln!(code, "  #internals;").map_err(format_error)?;
+        if self.form_disabled_applies() {
             writeln!(code, "  #formDisabled = false;").map_err(format_error)?;
-            if usage.uses_form_control {
-                writeln!(code, "  #formControl;").map_err(format_error)?;
-            }
         }
         if !self.module.props.is_empty() {
             write!(code, "  #props = {{ ...__naosComponentSpec.defaults").map_err(format_error)?;
@@ -2493,150 +2474,65 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    /// One kernel spec per class: the lifecycle callbacks reach the instance
-    /// through `kernel.element`, so constructing an element allocates no spec
-    /// copy and no per-instance callback closures.
+    /// One kernel spec per class. The runtime calls its methods with the
+    /// element as `this`; inside the class body they reach private members, so
+    /// constructing an element allocates no spec copy and no closures.
     fn emit_static_kernel_spec(&self, code: &mut String) -> CompilerResult<()> {
-        let dirty_params = self.dirty_params();
-        let dirty_sig = format!("(kernel, {dirty_params})");
-        writeln!(code, "  static #kernelSpec = {{").map_err(format_error)?;
+        let (open, close) = match self.form_model() {
+            Some(model) => (
+                "__naosDefineFormModel(this, {",
+                format!("}}, {})", form_model_helper(model).1),
+            ),
+            None if self.module.form_controls.is_empty() => ("{", "}".to_owned()),
+            None => ("__naosDefineForm(this, {", "})".to_owned()),
+        };
+        writeln!(code, "  static #kernelSpec = {open}").map_err(format_error)?;
         writeln!(code, "    ...__naosComponentSpec,").map_err(format_error)?;
-        let mut callbacks = Vec::new();
-        if !self.module.states.is_empty() {
-            callbacks.push((
-                "initState",
-                "(kernel)".to_owned(),
-                "#initializeState()".to_owned(),
-            ));
-        }
-        callbacks.push(("mount", "(kernel)".to_owned(), "#mount()".to_owned()));
-        callbacks.push(("hydrate", "(kernel)".to_owned(), "#hydrate()".to_owned()));
-        if !self.form_enhancement_lines.is_empty() {
-            callbacks.push((
-                "initFormActions",
-                "(kernel)".to_owned(),
-                "#initializeFormActions()".to_owned(),
-            ));
-        }
-        if !self.update_steps.is_empty() {
-            callbacks.push((
-                "update",
-                dirty_sig.clone(),
-                format!("#update({dirty_params})"),
-            ));
-        }
-        if !self.module.effects.is_empty() {
-            callbacks.push((
-                "effects",
-                dirty_sig.clone(),
-                format!("#runEffects({dirty_params})"),
-            ));
-        }
-        if !self.module.form_controls.is_empty() {
-            callbacks.push((
-                "syncFormValue",
-                dirty_sig,
-                format!("#syncFormValue({dirty_params})"),
-            ));
-        }
-        if !self.module.connected_callbacks.is_empty() || !self.virtual_lists.is_empty() {
-            callbacks.push((
-                "connected",
-                "(kernel)".to_owned(),
-                "#runConnectedCallbacks()".to_owned(),
-            ));
-        }
-        if !self.module.disconnected_callbacks.is_empty() {
-            callbacks.push((
-                "disconnected",
-                "(kernel)".to_owned(),
-                "#runDisconnectedCallbacks()".to_owned(),
-            ));
-        }
-        for (name, parameters, call) in callbacks {
-            writeln!(code, "    {name}: {parameters} => kernel.element.{call},")
-                .map_err(format_error)?;
-        }
-        writeln!(code, "  }};").map_err(format_error)?;
+        self.emit_state_initializer(code)?;
+        self.emit_mount(code)?;
+        self.emit_hydrate(code)?;
+        self.emit_wire(code)?;
+        self.emit_form_enhancements(code)?;
+        self.emit_form_spec(code)?;
+        self.emit_connected_method(code)?;
+        self.emit_lifecycle_callback_method(
+            code,
+            "disconnected",
+            &self.module.disconnected_callbacks,
+        )?;
+        self.emit_effects(code)?;
+        self.emit_update(code)?;
+        writeln!(code, "  {close};").map_err(format_error)?;
         Ok(())
     }
 
     fn emit_constructor(&self, code: &mut String) -> CompilerResult<()> {
-        let usage = self.lowering_usage.borrow();
         self.emit_static_kernel_spec(code)?;
         writeln!(code, "  constructor() {{").map_err(format_error)?;
         writeln!(code, "    super();").map_err(format_error)?;
-        if !self.module.form_controls.is_empty() {
-            writeln!(code, "    this.#internals = this.attachInternals();")
-                .map_err(format_error)?;
-            let model_handle = if self.form_model().is_some() {
-                ", isValueDirty: () => this.#currentValue !== undefined"
-            } else {
-                ""
-            };
-            let form_field = if usage.uses_form_control {
-                "this.#formControl = "
-            } else {
-                ""
-            };
-            writeln!(code, "    {form_field}this[Symbol.for(\"naos.formControl\")] = {{ formAssociated: true, internals: this.#internals, sync: () => this.#syncFormValue(-1){model_handle} }};").map_err(format_error)?;
-            if let Some(model) = self.form_model() {
-                let (live, default) = model.properties();
-                let boolean = model == crate::model::FormValueModel::Checked;
-                let reflect = if boolean {
-                    "toggleAttribute"
-                } else {
-                    "setAttribute"
-                };
-                let coerce = if boolean {
-                    "Boolean(value)"
-                } else {
-                    "String(value ?? \"\")"
-                };
-                writeln!(code, "    if (Object.hasOwn(this, '{default}')) {{ const value = this.{default}; delete this.{default}; this.{reflect}('{live}', {}); }}", if boolean { "Boolean(value)" } else { "String(value)" }).map_err(format_error)?;
-                writeln!(code, "    if (Object.hasOwn(this, '{live}')) {{ const value = this.{live}; delete this.{live}; this.#currentValue = {coerce}; }}").map_err(format_error)?;
-            }
-        }
-        if self.module.options.delegates_focus {
-            writeln!(
-                code,
-                "    const hasDeclarativeRoot = Boolean(this.shadowRoot);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "    if (!hasDeclarativeRoot) this.attachShadow({{ mode: \"open\", delegatesFocus: true }});").map_err(format_error)?;
-        }
         // The kernel shares the element's own prop record; state lives directly
         // in private `#s*` fields without a `#state` object allocation.
-        let mut arguments = vec![
-            "this".to_owned(),
-            format!("{}.#kernelSpec", self.module.class_name),
-        ];
-        let optional_arguments = [
-            (!self.module.props.is_empty()).then_some("this.#props"),
-            None,
-            self.module
-                .options
-                .delegates_focus
-                .then_some("hasDeclarativeRoot"),
-        ];
-        let used_arguments = optional_arguments
-            .iter()
-            .rposition(Option::is_some)
-            .map_or(0, |index| index + 1);
-        arguments.extend(
-            optional_arguments[..used_arguments]
-                .iter()
-                .map(|argument| argument.unwrap_or("undefined").to_owned()),
-        );
         writeln!(
             code,
-            "    this.#root = __naosCreateKernel({}).root;",
-            arguments.join(", ")
+            "    {}{}(this, {}.#kernelSpec{});",
+            if self.list_keyed_registrations.is_empty() {
+                ""
+            } else {
+                "const kernel = "
+            },
+            if self.module.form_controls.is_empty() {
+                "__naosCreateKernel"
+            } else {
+                "__naosCreateFormKernel"
+            },
+            self.module.class_name,
+            if self.module.props.is_empty() {
+                ""
+            } else {
+                ", this.#props"
+            }
         )
         .map_err(format_error)?;
-        if !self.list_keyed_registrations.is_empty() {
-            writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
-        }
         for registration in &self.list_keyed_registrations {
             writeln!(code, "    {registration}").map_err(format_error)?;
         }
@@ -2653,38 +2549,11 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn emit_lifecycle(&self, code: &mut String) -> CompilerResult<()> {
-        // `setupLifecycle()` and `defineProps()` install the callbacks that
-        // only call into the kernel.
-        if let Some(model) = self.form_model() {
-            let live = model.properties().0;
-            writeln!(
-                code,
-                "  attributeChangedCallback(name, oldValue, newValue) {{"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "    if (name === '{live}') {{ if (oldValue !== newValue && this.#currentValue === undefined) this.#syncModel(); return; }}").map_err(format_error)?;
-            writeln!(
-                code,
-                "    __naosAttrChanged(this[__naosKernel], name, oldValue, newValue);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "  }}").map_err(format_error)?;
-        }
-        self.emit_connected_method(code)?;
-        self.emit_lifecycle_callback_method(
-            code,
-            "#runDisconnectedCallbacks",
-            &self.module.disconnected_callbacks,
-        )?;
-        Ok(())
-    }
-
     fn emit_connected_method(&self, code: &mut String) -> CompilerResult<()> {
         if self.module.connected_callbacks.is_empty() && self.virtual_lists.is_empty() {
             return Ok(());
         }
-        writeln!(code, "  #runConnectedCallbacks() {{").map_err(format_error)?;
+        writeln!(code, "    connected() {{").map_err(format_error)?;
         for spec in &self.virtual_lists {
             let field = &spec.field;
             let layout_expr = match &spec.config.layout {
@@ -2715,33 +2584,33 @@ impl<'a> CodeGenerator<'a> {
                 _ => String::new(),
             };
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
-            writeln!(code, "    this.#{field}Virtual?.destroy();").map_err(format_error)?;
+            writeln!(code, "      this.#{field}Virtual?.destroy();").map_err(format_error)?;
             match spec.config.scroller {
                 TemplateListVirtualScroller::Window => {
                     writeln!(
                         code,
-                        "    this.#{field}Virtual = __naosVirtualWindowDriver(this.#{field}, {{ layout: {layout_expr},{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "      this.#{field}Virtual = __naosVirtualWindowDriver(this.#{field}, {{ layout: {layout_expr},{overscan_part}{anchor_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
                 TemplateListVirtualScroller::Parent => {
                     writeln!(
                         code,
-                        "    this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"parent\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
                 TemplateListVirtualScroller::SelfContainer => {
                     writeln!(
                         code,
-                        "    this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
+                        "      this.#{field}Virtual = {driver_fn}(this.#{field}, {{ layout: {layout_expr}, scroller: \"self\",{overscan_part}{anchor_part}{max_size_part} signal: __naosLifecycleSignal(this[__naosKernel]), onRange: () => {{ __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }});"
                     )
                     .map_err(format_error)?;
                 }
             }
         }
         self.emit_lifecycle_callback_lines(code, &self.module.connected_callbacks)?;
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
@@ -2754,9 +2623,9 @@ impl<'a> CodeGenerator<'a> {
         if callbacks.is_empty() {
             return Ok(());
         }
-        writeln!(code, "  {name}() {{").map_err(format_error)?;
+        writeln!(code, "    {name}() {{").map_err(format_error)?;
         self.emit_lifecycle_callback_lines(code, callbacks)?;
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
@@ -2785,18 +2654,13 @@ impl<'a> CodeGenerator<'a> {
             if isolate {
                 writeln!(
                     code,
-                    "    __naosRunCallback(this[__naosKernel], () => {invoke});"
+                    "      __naosRunCallback(this[__naosKernel], () => {invoke});"
                 )
                 .map_err(format_error)?;
             } else {
-                writeln!(code, "    {invoke};").map_err(format_error)?;
+                writeln!(code, "      {invoke};").map_err(format_error)?;
             }
         }
-        Ok(())
-    }
-
-    fn emit_prop_accessors(&self, code: &mut String) -> CompilerResult<()> {
-        let _ = code;
         Ok(())
     }
 
@@ -2810,256 +2674,117 @@ impl<'a> CodeGenerator<'a> {
             .iter()
             .map(|state| self.lower_expr(&state.initial_value, &[]))
             .collect();
-        writeln!(code, "  #initializeState() {{").map_err(format_error)?;
+        writeln!(code, "    initState() {{").map_err(format_error)?;
         if lowered.iter().any(|item| item.uses_self_alias) {
-            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
+            writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
         }
         for (index, item) in lowered.iter().enumerate() {
-            writeln!(code, "    this.#s{index} = {};", item.code).map_err(format_error)?;
+            writeln!(code, "      this.#s{index} = {};", item.code).map_err(format_error)?;
         }
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
-    fn emit_form_callbacks(&self, code: &mut String) -> CompilerResult<()> {
+    /// The parts of `formControl()` that differ between components. The
+    /// runtime's `defineForm()` holds everything around them. A method that
+    /// returns an authored callback evaluates its prop snapshots per call.
+    fn emit_form_spec(&self, code: &mut String) -> CompilerResult<()> {
         let Some(form_control) = self.module.form_controls.first() else {
             return Ok(());
         };
-
-        if let Some(model) = form_control.model {
-            let (live, default) = model.properties();
-            let (read, write, coerce) = match model {
-                crate::model::FormValueModel::Value => (
-                    "this.getAttribute('value') ?? ''",
-                    "this.setAttribute('value', String(value))",
-                    "String(value ?? '')",
-                ),
-                crate::model::FormValueModel::Checked => (
-                    "this.hasAttribute('checked')",
-                    "this.toggleAttribute('checked', Boolean(value))",
-                    "Boolean(value)",
-                ),
-            };
-            writeln!(code, "  get {default}() {{ return {read}; }}").map_err(format_error)?;
-            writeln!(code, "  set {default}(value) {{ {write}; }}").map_err(format_error)?;
-            writeln!(
-                code,
-                "  get {live}() {{ return this.#currentValue ?? this.{default}; }}"
-            )
-            .map_err(format_error)?;
-            writeln!(
-                code,
-                "  set {live}(value) {{ const next = {coerce}; if (next === this.#currentValue) return; this.#currentValue = next; this.#syncModel(); }}"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "  #syncModel() {{").map_err(format_error)?;
-            writeln!(code, "    const kernel = this[__naosKernel];").map_err(format_error)?;
-            writeln!(code, "    __naosMarkAllDirty(kernel);").map_err(format_error)?;
-            writeln!(
-                code,
-                "    if (kernel.mounted) __naosFlushPropChange(kernel); else this.#syncFormValue(-1);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "  }}").map_err(format_error)?;
-        }
-        for name in [
-            "form",
-            "labels",
-            "validity",
-            "validationMessage",
-            "willValidate",
-        ] {
-            writeln!(code, "  get {name}() {{ return this.#internals.{name}; }}")
-                .map_err(format_error)?;
-        }
-        for name in ["checkValidity", "reportValidity"] {
-            writeln!(code, "  {name}() {{ return this.#internals.{name}(); }}")
-                .map_err(format_error)?;
-        }
-        writeln!(code, "  setCustomValidity(message) {{").map_err(format_error)?;
-        writeln!(code, "    const next = String(message);").map_err(format_error)?;
-        writeln!(
-            code,
-            "    if (!next && this.#customError) this.#internals.setValidity({{}});"
-        )
-        .map_err(format_error)?;
-        writeln!(code, "    this.#customError = next;").map_err(format_error)?;
-        writeln!(code, "    this.#validateForm();").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        self.emit_sync_form_value(code, form_control)?;
-        self.emit_form_reset_callback(code, form_control)?;
-        self.emit_form_disabled_callback(code, form_control)?;
-        Ok(())
-    }
-
-    fn emit_sync_form_value(
-        &self,
-        code: &mut String,
-        form_control: &FormControlDefinition,
-    ) -> CompilerResult<()> {
-        let value_lowered = self.lower_expr(&form_control.value_expression, &[]);
-        let state_lowered = form_control
+        let value = self.lower_expr(&form_control.value_expression, &[]);
+        let state = form_control
             .state_expression
             .as_deref()
             .map(|state| self.lower_expr(state, &[]));
-        let uses_self = value_lowered.uses_self_alias
-            || state_lowered
-                .as_ref()
-                .is_some_and(|item| item.uses_self_alias);
-        let arguments = match &state_lowered {
-            Some(state) => format!("{}, {}", value_lowered.code, state.code),
-            None => value_lowered.code,
-        };
-        let dirty_params = self.dirty_params();
-        writeln!(code, "  #syncFormValue({dirty_params}) {{").map_err(format_error)?;
-        if uses_self {
-            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
+        writeln!(
+            code,
+            "    formValue(__naosInternals, {}) {{",
+            self.dirty_params()
+        )
+        .map_err(format_error)?;
+        if value.uses_self_alias || state.as_ref().is_some_and(|item| item.uses_self_alias) {
+            writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
         }
-        let mut value_dependencies =
-            self.dependencies_for_expression(&form_control.value_expression);
+        let mut dependencies = self.dependencies_for_expression(&form_control.value_expression);
         if let Some(state) = &form_control.state_expression {
-            value_dependencies =
-                merge_dependencies(value_dependencies, &self.dependencies_for_expression(state));
+            dependencies =
+                merge_dependencies(dependencies, &self.dependencies_for_expression(state));
         }
-        match self.dirty_guard_expr(&value_dependencies) {
-            Some(guard) => {
-                writeln!(code, "    if ({guard}) {{").map_err(format_error)?;
-                writeln!(code, "      this.#internals.setFormValue({arguments});")
-                    .map_err(format_error)?;
-                writeln!(code, "    }}").map_err(format_error)?;
+        let guard = self
+            .dirty_guard_expr(&dependencies)
+            .map_or_else(String::new, |guard| format!("if ({guard}) "));
+        let arguments = match &state {
+            Some(state) => format!("{}, {}", value.code, state.code),
+            None => value.code,
+        };
+        writeln!(
+            code,
+            "      {guard}__naosInternals.setFormValue({arguments});"
+        )
+        .map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
+        // Validation runs with every update, so it calls the authored function
+        // itself instead of handing out a new one each time.
+        let internals = "__naosInternals";
+        for (name, parameter, callback) in [
+            ("validate", internals, &form_control.validate_callback),
+            (
+                "afterValidate",
+                internals,
+                &form_control.after_validate_callback,
+            ),
+            ("reset", "", &form_control.reset_callback),
+            ("restore", "", &form_control.restore_callback),
+        ] {
+            let Some(callback) = callback else {
+                continue;
+            };
+            let (lowered, snapshots, uses_self) = self.lower_callback_body(callback, &[]);
+            writeln!(code, "    {name}({parameter}) {{").map_err(format_error)?;
+            if uses_self {
+                writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
             }
-            None => {
-                writeln!(code, "    this.#internals.setFormValue({arguments});")
-                    .map_err(format_error)?;
+            for snapshot in snapshots {
+                writeln!(code, "      {snapshot}").map_err(format_error)?;
             }
-        }
-        writeln!(code, "    this.#validateForm();").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        writeln!(code, "  #validateForm() {{").map_err(format_error)?;
-        let validate_lowered = form_control
-            .validate_callback
-            .as_deref()
-            .map(|cb| self.lower_callback_body(cb, &[]));
-        let after_lowered = form_control
-            .after_validate_callback
-            .as_deref()
-            .map(|cb| self.lower_callback_body(cb, &[]));
-        let validate_uses_self = validate_lowered.as_ref().is_some_and(|(_, _, s)| *s)
-            || after_lowered.as_ref().is_some_and(|(_, _, s)| *s);
-        if validate_uses_self {
-            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
-        }
-        if let Some((validate, snapshots, _)) = &validate_lowered {
-            for snap in snapshots {
-                writeln!(code, "    {snap}").map_err(format_error)?;
-            }
-            writeln!(
-                code,
-                "    const __naosAnchor = ({validate})(this.#internals);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError, __naosAnchor?.nodeType === 1 ? __naosAnchor : undefined);").map_err(format_error)?;
-        } else {
-            writeln!(code, "    if (this.#customError) this.#internals.setValidity({{ customError: true }}, this.#customError);").map_err(format_error)?;
-        }
-        if let Some((after_validate, snapshots, _)) = &after_lowered {
-            if snapshots.is_empty() {
-                writeln!(code, "    ({after_validate})(this.#internals);").map_err(format_error)?;
+            let call = if parameter.is_empty() {
+                String::new()
             } else {
-                writeln!(
-                    code,
-                    "    {{ {} ({after_validate})(this.#internals); }}",
-                    snapshots.join(" ")
-                )
-                .map_err(format_error)?;
-            }
+                format!("({parameter})")
+            };
+            writeln!(code, "      return ({lowered}){call};").map_err(format_error)?;
+            writeln!(code, "    }},").map_err(format_error)?;
         }
-        writeln!(code, "  }}").map_err(format_error)?;
-        Ok(())
-    }
-
-    fn emit_form_reset_callback(
-        &self,
-        code: &mut String,
-        form_control: &FormControlDefinition,
-    ) -> CompilerResult<()> {
-        writeln!(code, "  formResetCallback() {{").map_err(format_error)?;
-        if form_control.model.is_some() {
-            writeln!(code, "    this.#currentValue = undefined;").map_err(format_error)?;
-        }
-        if let Some(reset) = &form_control.reset_callback {
-            let (lowered, snapshots, uses_self) = self.lower_callback_body(reset, &[]);
-            if uses_self {
-                writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
-            }
-            for snap in snapshots {
-                writeln!(code, "    {snap}").map_err(format_error)?;
-            }
-            writeln!(code, "    ({lowered})();").map_err(format_error)?;
-        } else if !self.module.states.is_empty() {
-            writeln!(code, "    this.#initializeState();").map_err(format_error)?;
-        }
-        writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
-        if form_control.model.is_some() {
+        if self.form_disabled_applies() {
             writeln!(
                 code,
-                "    if (!this[__naosKernel].mounted) this.#syncFormValue(-1);"
+                "    formDisabled(disabled) {{ this.#formDisabled = disabled; }},"
             )
             .map_err(format_error)?;
-        }
-        writeln!(code, "  }}").map_err(format_error)?;
-        if let Some(restore) = &form_control.restore_callback {
-            let (lowered, snapshots, uses_self) = self.lower_callback_body(restore, &[]);
-            writeln!(
-                code,
-                "  formStateRestoreCallback(__naosSavedState, __naosRestoreMode) {{"
-            )
-            .map_err(format_error)?;
-            if uses_self {
-                writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
-            }
-            for snap in snapshots {
-                writeln!(code, "    {snap}").map_err(format_error)?;
-            }
-            writeln!(
-                code,
-                "    ({lowered})(__naosSavedState, __naosRestoreMode);"
-            )
-            .map_err(format_error)?;
-            writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
-            writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
-            writeln!(code, "  }}").map_err(format_error)?;
         }
         Ok(())
     }
 
-    fn emit_form_disabled_callback(
-        &self,
-        code: &mut String,
-        form_control: &FormControlDefinition,
-    ) -> CompilerResult<()> {
-        writeln!(code, "  formDisabledCallback(disabled) {{").map_err(format_error)?;
-        if let Some(disabled_expression) = &form_control.disabled_expression
-            && self.module.props.iter().any(|prop| {
-                prop.local_name == disabled_expression.trim()
-                    && matches!(prop.kind, PropKind::Boolean)
+    /// Whether a disabled `<fieldset>` turns a boolean prop of the control on.
+    fn form_disabled_applies(&self) -> bool {
+        self.module
+            .form_controls
+            .first()
+            .and_then(|form| form.disabled_expression.as_deref())
+            .is_some_and(|disabled| {
+                self.module.props.iter().any(|prop| {
+                    prop.local_name == disabled.trim() && matches!(prop.kind, PropKind::Boolean)
+                })
             })
-        {
-            writeln!(code, "    this.#formDisabled = disabled;").map_err(format_error)?;
-            writeln!(code, "    __naosMarkAllDirty(this[__naosKernel]);").map_err(format_error)?;
-        }
-        writeln!(code, "    __naosFlushSync(this[__naosKernel]);").map_err(format_error)?;
-        writeln!(code, "  }}").map_err(format_error)?;
-        Ok(())
     }
 
     fn emit_mount(&self, code: &mut String) -> CompilerResult<()> {
-        writeln!(code, "  #mount() {{").map_err(format_error)?;
+        writeln!(code, "    mount(__naosInstance) {{").map_err(format_error)?;
         if let Some(plan) = &self.template_plan {
             writeln!(
                 code,
-                "    const fragment = __naosGetTemplate().content.cloneNode(true);"
+                "      const fragment = __naosGetTemplate().content.cloneNode(true);"
             )
             .map_err(format_error)?;
             let mut root_walk = TemplateWalkNode::default();
@@ -3077,109 +2802,87 @@ impl<'a> CodeGenerator<'a> {
             let mut next_var = 0usize;
             emit_template_walk_node(&root_walk, "fragment", &mut next_var, &mut walk_lines);
             for line in walk_lines {
-                writeln!(code, "    {line}").map_err(format_error)?;
+                writeln!(code, "      {line}").map_err(format_error)?;
             }
             self.emit_mount_ops(code)?;
-            writeln!(code, "    this.#root.append(fragment);").map_err(format_error)?;
+            writeln!(code, "      __naosInstance.root.append(fragment);").map_err(format_error)?;
         } else {
             self.emit_mount_ops(code)?;
         }
-        if !self.ref_lines.is_empty() {
-            writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
-        }
-        if !self.listener_lines.is_empty() {
-            writeln!(code, "    this.#installEventListeners();").map_err(format_error)?;
-        }
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
     fn emit_mount_ops(&self, code: &mut String) -> CompilerResult<()> {
         for statement in dom_build_lines(&self.mount_ops, |field| self.is_elided(field)) {
             for line in statement.lines() {
-                writeln!(code, "    {line}").map_err(format_error)?;
+                writeln!(code, "      {line}").map_err(format_error)?;
             }
         }
         Ok(())
     }
 
-    fn emit_hydration(&self, code: &mut String) -> CompilerResult<()> {
-        writeln!(code, "  #hydrate() {{").map_err(format_error)?;
-        self.emit_hydration_lookups(code, "    ")?;
-        if !self.ref_lines.is_empty() {
-            writeln!(code, "    this.#applyRefs();").map_err(format_error)?;
-        }
-        if !self.listener_lines.is_empty() {
-            writeln!(code, "    this.#installEventListeners();").map_err(format_error)?;
-        }
-        writeln!(code, "  }}").map_err(format_error)?;
-        if !self.listener_lines.is_empty() {
-            writeln!(code, "  #installEventListeners() {{").map_err(format_error)?;
-            for line in &self.listener_lines {
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
-            writeln!(code, "  }}").map_err(format_error)?;
-        }
-        if !self.ref_lines.is_empty() {
-            writeln!(code, "  #applyRefs() {{").map_err(format_error)?;
-            if self.ref_uses_self_alias {
-                writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
-            }
-            for line in &self.ref_lines {
-                writeln!(code, "    {line}").map_err(format_error)?;
-            }
-            writeln!(code, "  }}").map_err(format_error)?;
-        }
-        Ok(())
-    }
-
-    /// Resolves the hydrated fields from one marker map, built in a single
-    /// pass over the shadow root (#452).
-    fn emit_hydration_lookups(&self, code: &mut String, indent: &str) -> CompilerResult<()> {
-        if self.uses_hydration_markers() {
-            writeln!(
-                code,
-                "{indent}const markers = __naosHydrationMarkers(this.#root);"
-            )
-            .map_err(format_error)?;
-        }
+    /// Resolves the prerendered nodes in a single pass over the shadow root
+    /// (#452). `hydrationNodes()` documents the names.
+    fn emit_hydrate(&self, code: &mut String) -> CompilerResult<()> {
+        let mut fields = Vec::new();
+        let mut names = Vec::new();
+        // Nodes found through another node of this component.
+        let mut derived = Vec::new();
         for field in self
             .node_fields
             .iter()
             .filter(|field| !self.is_elided(field))
         {
             if let Some((_, target)) = self.node_aliases.iter().find(|(alias, _)| alias == field) {
-                writeln!(code, "{indent}this.#{field} = this.#{target};").map_err(format_error)?;
-                continue;
+                derived.push(format!("this.#{field} = this.#{target};"));
+            } else {
+                fields.push(format!("this.#{field}"));
+                names.push(field.strip_prefix("node").unwrap_or(field).to_owned());
             }
-            writeln!(
-                code,
-                "{indent}this.#{field} = __naosHydrationElement(markers, \"{field}\");"
-            )
-            .map_err(format_error)?;
         }
         for field in self
             .text_fields
             .iter()
             .filter(|field| !self.is_elided(field))
         {
-            if let Some((_, parent)) = self
+            fields.push(format!("this.#{field}"));
+            let parent = self
                 .parent_text_fields
                 .iter()
                 .find(|(text_field, _)| text_field == field)
-            {
-                writeln!(
-                    code,
-                    "{indent}this.#{field} = __naosHydrationChildText(markers, this.#{parent});"
-                )
-                .map_err(format_error)?;
-                continue;
-            }
+                .map(|(_, parent)| {
+                    self.node_aliases
+                        .iter()
+                        .find(|(alias, _)| alias == parent)
+                        .map_or(parent, |(_, target)| target)
+                })
+                .and_then(|parent| {
+                    let parent = format!("this.#{parent}");
+                    fields.iter().position(|field| *field == parent)
+                });
+            names.push(parent.map_or_else(|| field.clone(), |index| format!(">{index}")));
+        }
+        if fields.is_empty() && derived.is_empty() {
+            return Ok(());
+        }
+        writeln!(code, "    hydrate(__naosInstance) {{").map_err(format_error)?;
+        if !fields.is_empty() {
             writeln!(
                 code,
-                "{indent}this.#{field} = __naosHydrationText(markers, \"{field}\");"
+                "      [{}] = __naosHydrationNodes(__naosInstance.root, \"{}\"{});",
+                fields.join(", "),
+                names.join(" "),
+                if names.iter().any(|name| name.starts_with('>')) {
+                    ", __naosHydrationChildText"
+                } else {
+                    ""
+                }
             )
             .map_err(format_error)?;
+        }
+        for line in derived {
+            writeln!(code, "      {line}").map_err(format_error)?;
         }
         for (field, literal) in &self.static_text_fields {
             if self.is_elided(field) {
@@ -3187,50 +2890,40 @@ impl<'a> CodeGenerator<'a> {
             }
             writeln!(
                 code,
-                "{indent}if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
+                "      if (this.#{field}.data !== {literal}) this.#{field}.data = {literal};"
             )
             .map_err(format_error)?;
         }
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
-    /// Whether `#hydrate()` resolves any field: it then builds the marker map.
-    fn uses_hydration_markers(&self) -> bool {
-        self.hydrated_fields().next().is_some()
-    }
-
-    fn uses_hydration_element(&self) -> bool {
-        self.node_fields.iter().any(|field| {
-            !self.is_elided(field) && !self.node_aliases.iter().any(|(alias, _)| alias == field)
-        })
-    }
-
-    fn uses_hydration_text(&self) -> bool {
-        self.text_fields.iter().any(|field| {
-            !self.is_elided(field)
-                && !self
-                    .parent_text_fields
-                    .iter()
-                    .any(|(text_field, _)| text_field == field)
-        })
-    }
-
-    fn uses_hydration_child_text(&self) -> bool {
-        self.parent_text_fields
-            .iter()
-            .any(|(text_field, _)| !self.is_elided(text_field))
+    /// Refs and listeners need the nodes of either `mount()` or `hydrate()`.
+    fn emit_wire(&self, code: &mut String) -> CompilerResult<()> {
+        if self.ref_lines.is_empty() && self.listener_lines.is_empty() {
+            return Ok(());
+        }
+        writeln!(code, "    wire() {{").map_err(format_error)?;
+        if self.ref_uses_self_alias {
+            writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
+        }
+        for line in self.ref_lines.iter().chain(&self.listener_lines) {
+            writeln!(code, "      {line}").map_err(format_error)?;
+        }
+        writeln!(code, "    }},").map_err(format_error)?;
+        Ok(())
     }
 
     fn emit_form_enhancements(&self, code: &mut String) -> CompilerResult<()> {
         if !self.form_enhancement_lines.is_empty() {
-            writeln!(code, "  #initializeFormActions() {{").map_err(format_error)?;
+            writeln!(code, "    initFormActions() {{").map_err(format_error)?;
             if self.form_action_uses_self_alias {
-                writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
+                writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
             }
             for line in &self.form_enhancement_lines {
-                writeln!(code, "    {line}").map_err(format_error)?;
+                writeln!(code, "      {line}").map_err(format_error)?;
             }
-            writeln!(code, "  }}").map_err(format_error)?;
+            writeln!(code, "    }},").map_err(format_error)?;
         }
         Ok(())
     }
@@ -3404,7 +3097,7 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         let dirty_params = self.dirty_params();
-        writeln!(code, "  #runEffects({dirty_params}) {{").map_err(format_error)?;
+        writeln!(code, "    effects(__naosInstance, {dirty_params}) {{").map_err(format_error)?;
         let effect_dependencies = self
             .module
             .effects
@@ -3423,7 +3116,7 @@ impl<'a> CodeGenerator<'a> {
         if effect_dependencies.len() > 1
             && let Some(early_return) = self.dirty_early_return_line(&effect_dependencies)
         {
-            writeln!(code, "    {early_return}").map_err(format_error)?;
+            writeln!(code, "      {early_return}").map_err(format_error)?;
         }
         for (index, dependencies) in effect_dependencies.iter().enumerate() {
             let effect = &self.module.effects[index];
@@ -3445,11 +3138,11 @@ impl<'a> CodeGenerator<'a> {
             };
             writeln!(
                 code,
-                "    {guard}__naosRunEffect(this[__naosKernel], {index}, null, null, {callback_expr});"
+                "      {guard}__naosRunEffect(__naosInstance, {index}, null, null, {callback_expr});"
             )
             .map_err(format_error)?;
         }
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
     fn emit_module_prelude(&self, code: &mut String) -> CompilerResult<()> {
@@ -3477,7 +3170,7 @@ impl<'a> CodeGenerator<'a> {
             return Ok(());
         }
         let dirty_params = self.dirty_params();
-        writeln!(code, "  #update({dirty_params}) {{").map_err(format_error)?;
+        writeln!(code, "    update(__naosInstance, {dirty_params}) {{").map_err(format_error)?;
         let step_dependencies = self
             .update_steps
             .iter()
@@ -3575,23 +3268,23 @@ impl<'a> CodeGenerator<'a> {
                     .fold(0, |acc, (mask, _)| acc | *mask);
                 writeln!(
                     code,
-                    "    for (let __naosMask = dirty & {combined_mask}; __naosMask; ) {{"
+                    "      for (let __naosMask = dirty & {combined_mask}; __naosMask; ) {{"
                 )
                 .map_err(format_error)?;
                 writeln!(
                     code,
-                    "      const __naosBit = __naosMask & -__naosMask; __naosMask ^= __naosBit;"
+                    "        const __naosBit = __naosMask & -__naosMask; __naosMask ^= __naosBit;"
                 )
                 .map_err(format_error)?;
-                writeln!(code, "      switch (__naosBit) {{").map_err(format_error)?;
+                writeln!(code, "        switch (__naosBit) {{").map_err(format_error)?;
                 for (mask, steps) in single_bit_groups {
-                    writeln!(code, "        case {mask}: {{").map_err(format_error)?;
-                    self.emit_update_step_list(code, &steps, "          ")?;
-                    writeln!(code, "          break;").map_err(format_error)?;
-                    writeln!(code, "        }}").map_err(format_error)?;
+                    writeln!(code, "          case {mask}: {{").map_err(format_error)?;
+                    self.emit_update_step_list(code, &steps, "            ")?;
+                    writeln!(code, "            break;").map_err(format_error)?;
+                    writeln!(code, "          }}").map_err(format_error)?;
                 }
+                writeln!(code, "        }}").map_err(format_error)?;
                 writeln!(code, "      }}").map_err(format_error)?;
-                writeln!(code, "    }}").map_err(format_error)?;
                 for (deps, steps) in other_groups {
                     blocks += self.queue_update_group(&mut body, &mut pending, deps, steps)?;
                 }
@@ -3604,13 +3297,13 @@ impl<'a> CodeGenerator<'a> {
         blocks += self.flush_update_group(&mut body, pending)?;
         // The guard of a single block already is the early return.
         if let Some(early_return) = early_return.filter(|_| blocks > 1) {
-            writeln!(code, "    {early_return}").map_err(format_error)?;
+            writeln!(code, "      {early_return}").map_err(format_error)?;
         }
         if self.update_uses_self_alias {
-            writeln!(code, "    const __naosSelf = this;").map_err(format_error)?;
+            writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
         }
         code.push_str(&body);
-        writeln!(code, "  }}").map_err(format_error)?;
+        writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
 
@@ -3641,7 +3334,7 @@ impl<'a> CodeGenerator<'a> {
         let Some((dependencies, steps)) = group else {
             return Ok(0);
         };
-        self.emit_update_group(code, dependencies, &steps, "    ")?;
+        self.emit_update_group(code, dependencies, &steps, "      ")?;
         Ok(1)
     }
 
@@ -8641,7 +8334,7 @@ enum ListMountTarget<'a> {
     /// Sole child of an element: render rows directly into the parent element.
     ExistingParent(&'a ListContainer),
     /// Template backend non-sole list: the template already holds the anchor
-    /// span and `#mount()` walks directly to `this.#nodeN`.
+    /// span and `mount()` walks directly to `this.#nodeN`.
     TemplateSpanHole,
 }
 
