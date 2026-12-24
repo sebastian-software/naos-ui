@@ -84,7 +84,12 @@ function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void)
     const walker = document.createTreeWalker(scope, 129)
     for (let node; (node = walker.nextNode());) {
       let name: string | null = null
-      if (member(node, "nodeType") === 1) {
+      // 8 is Node.COMMENT_NODE. Not compared with 1: a field named "nodeType"
+      // replaces the 1 of its form, but nothing can replace the 8.
+      if (node.nodeType === 8) {
+        const data = (node as Comment).data
+        if (data.startsWith("naos:")) name = data.slice(5)
+      } else {
         name = (node as Element).getAttribute("data-naos-node")
         // Only an HTML <template> holds inert content; `<meta content>` or a
         // component's `content` prop must not be walked.
@@ -92,9 +97,6 @@ function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void)
           const content = (node as HTMLTemplateElement).content
           if (content) templates.push(content)
         }
-      } else {
-        const data = (node as Comment).data
-        if (data.startsWith("naos:")) name = data.slice(5)
       }
       if (name !== null) visit(name, node)
     }
@@ -122,7 +124,7 @@ function markedElement(
   marker: string,
   element: Node | undefined,
 ): Element {
-  if (!element || member(element, "nodeType") !== 1) {
+  if (!element || element.nodeType === 8) {
     throw hydrationMismatch(owner, `missing [data-naos-node="${marker}"]`)
   }
   return element as Element
@@ -3713,8 +3715,12 @@ function adoptStyles(kernel: Kernel): void {
     // constructable sheet is attached so zero-FOUC styling does not double CSS
     // cascade work after hydration (#536).
     if (kernel.flags & F_DECLARATIVE_ROOT) {
-      for (const node of Array.from(kernel.root.children)) {
-        if (node.localName === "style" && node.getAttribute("data-naos-style") !== null) {
+      for (let node = kernel.root.firstChild, next: ChildNode | null; node; node = next) {
+        next = member(node, "nextSibling")
+        if (
+          (node as Element).localName === "style" &&
+          (node as Element).getAttribute("data-naos-style") !== null
+        ) {
           node.remove()
         }
       }
