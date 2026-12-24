@@ -1524,10 +1524,24 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
   return kernel.root
 }
 
+/**
+ * The native `parentNode` getter. A form looks up every property name among its
+ * fields first, so `form.parentNode` costs time per field and returns a field
+ * of that name. Undefined without a DOM.
+ */
+const nativeParentNode =
+  typeof Node === "undefined"
+    ? undefined
+    : Object.getOwnPropertyDescriptor(Node.prototype, "parentNode")?.get
+
 /** Walks up the composed tree (light DOM and shadow hosts) to find the nearest Naos ancestor. */
 function computeDepth(element: HTMLElement): number {
   let node: Node | null = element
-  while ((node = node.parentNode ?? (node.nodeType === 11 ? (node as ShadowRoot).host : null))) {
+  while (
+    (node =
+      (nativeParentNode ? (nativeParentNode.call(node) as Node | null) : node.parentNode) ??
+      (node.nodeType === 11 ? (node as ShadowRoot).host : null))
+  ) {
     const parentKernel = (node as KernelElement)[K]
     if (parentKernel) return parentKernel.depth + 1
   }

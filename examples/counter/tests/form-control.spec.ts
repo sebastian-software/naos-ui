@@ -99,3 +99,21 @@ test("a disabled fieldset disables a compiled form control without overwriting i
   await expect(form.locator("#own").getByRole("button", { name: "Increase" })).toBeDisabled()
   expect(await values()).toEqual({ seats: "2" })
 })
+
+test("a field named like a DOM property does not hide the ancestors of the form", async ({
+  page,
+}) => {
+  // `form.parentNode` is this input, not the parent of the form.
+  const { form, values } = await mount(
+    page,
+    `<input name="parentNode" value="field">
+     <demo-quantity name="seats" label="Seats" value="2"></demo-quantity>`,
+  )
+  const quantity = form.locator("demo-quantity")
+  // A Playwright click would walk up through `form.parentNode` itself and hang.
+  await quantity
+    .getByRole("button", { name: "Increase" })
+    .evaluate((button) => (button as HTMLButtonElement).click())
+  await expect(quantity.locator("output")).toHaveText("3")
+  expect(await values()).toEqual({ parentNode: "field", seats: "3" })
+})
