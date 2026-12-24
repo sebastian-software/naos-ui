@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/data-convex",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Optional Convex adapter for Naos data resources.",
   "license": "Apache-2.0",
   "type": "module",

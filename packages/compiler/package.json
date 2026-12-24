@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/compiler",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Thin Node.js wrapper around the Naos native compiler.",
   "license": "Apache-2.0",
   "type": "module",

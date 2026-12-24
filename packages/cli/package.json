@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/cli",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Command line tools for compiling and prerendering Naos components.",
   "license": "Apache-2.0",
   "type": "module",
