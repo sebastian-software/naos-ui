@@ -16,9 +16,9 @@ use oxc_ast::ast::{
     ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BlockStatement, CallExpression,
     CatchClause, Class, ComputedMemberExpression, Declaration, Expression, ForInStatement,
     ForOfStatement, ForStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
-    MethodDefinition, ObjectProperty, PrivateFieldExpression, Program, PropertyDefinition,
-    SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, SwitchStatement,
-    TaggedTemplateExpression, UnaryExpression, VariableDeclarationKind,
+    MethodDefinition, NewExpression, ObjectProperty, PrivateFieldExpression, Program,
+    PropertyDefinition, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
+    SwitchStatement, TaggedTemplateExpression, UnaryExpression, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -199,7 +199,8 @@ impl LoweringEnv {
             };
             (code, BTreeSet::new())
         };
-        if self.bindings.is_empty() || source.trim().is_empty() {
+        // `arguments` is lowered in components without bindings as well.
+        if (self.bindings.is_empty() && !source.contains("arguments")) || source.trim().is_empty() {
             return unchanged();
         }
         let key = LoweringKey {
@@ -359,6 +360,8 @@ struct LoweringVisitor<'e> {
     usage: &'e RefCell<LoweringUsage>,
     scopes: Vec<BTreeSet<String>>,
     non_arrow_depth: usize,
+    /// Inside the callee of `new`, which would end at a lowered call.
+    in_new_callee: bool,
     uses_self_alias: bool,
     edits: Vec<TextEdit>,
     asi_guarded_starts: BTreeSet<usize>,
@@ -378,6 +381,7 @@ impl<'e> LoweringVisitor<'e> {
             usage,
             scopes: vec![initial],
             non_arrow_depth: 0,
+            in_new_callee: false,
             uses_self_alias: false,
             edits: Vec::new(),
             asi_guarded_starts: BTreeSet::new(),
@@ -430,6 +434,15 @@ impl<'e> LoweringVisitor<'e> {
         }
     }
 
+    /// `new __naosFormHandle(this).x()` would construct the helper, not `x`.
+    fn as_operand(&self, replacement: String) -> String {
+        if self.in_new_callee && replacement.ends_with(')') && !replacement.starts_with('(') {
+            format!("({replacement})")
+        } else {
+            replacement
+        }
+    }
+
     /// Resolves the members of `host()` that need no runtime object, so a
     /// component that reads its element does not load the whole host API.
     fn lower_host_member(&mut self, member: &StaticMemberExpression<'_>) -> bool {
@@ -461,6 +474,7 @@ impl<'e> LoweringVisitor<'e> {
             "root" => format!("{recv}[__naosKernel].root"),
             _ => format!("__naosLifecycleSignal({recv}[__naosKernel])"),
         };
+        let replacement = self.as_operand(replacement);
         self.edits.push(TextEdit {
             start: member.span.start as usize,
             end: member.span.end as usize,
@@ -480,7 +494,7 @@ impl<'e> LoweringVisitor<'e> {
         let binding = *self.env.bindings.get(name)?;
         let recv = self.receiver();
         let mut usage = self.usage.borrow_mut();
-        Some(match binding {
+        let replacement = match binding {
             ComponentBinding::Prop(_) => self.env.prop_read_expression(name, recv),
             ComponentBinding::State(idx) => {
                 usage.states_escaped.insert(idx);
@@ -514,7 +528,9 @@ impl<'e> LoweringVisitor<'e> {
             ComponentBinding::FormControl => {
                 format!("__naosFormHandle({recv})")
             }
-        })
+        };
+        drop(usage);
+        Some(self.as_operand(replacement))
     }
 
     fn push_scope(&mut self, names: BTreeSet<String>) {
@@ -874,6 +890,13 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
         } else {
             walk::walk_simple_assignment_target(self, target);
         }
+    }
+
+    fn visit_new_expression(&mut self, expression: &NewExpression<'a>) {
+        let outer = std::mem::replace(&mut self.in_new_callee, true);
+        self.visit_expression(&expression.callee);
+        self.in_new_callee = outer;
+        self.visit_arguments(&expression.arguments);
     }
 
     fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {

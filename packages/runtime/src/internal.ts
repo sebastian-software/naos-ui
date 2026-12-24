@@ -806,8 +806,11 @@ function syncForm(element: FormElement, dirty: DirtySources, overflow?: DirtySou
   validateForm(element, form)
 }
 
-function validateForm(element: FormElement, { error, internals, spec }: FormState): void {
+function validateForm(element: FormElement, form: FormState): void {
+  const { internals, spec } = form
   const anchor = spec.validate?.call(element)(internals) as HTMLElement | undefined
+  // The validator may have changed the message.
+  const { error } = form
   if (error) {
     internals.setValidity({ customError: true }, error, anchor?.nodeType === 1 ? anchor : undefined)
   }
@@ -850,14 +853,7 @@ export function defineForm(
   Object.defineProperty(elementConstructor.prototype, formKey, {
     configurable: true,
     get(this: FormElement) {
-      const form = this[F]
-      return (form.handle ??= {
-        formAssociated: true,
-        internals: form.internals,
-        // Only a form model tells assigned values from the attribute.
-        ...(spec.adoptFormValue && { isValueDirty: () => form.value !== undefined }),
-        sync: () => syncForm(this, ALL_DIRTY),
-      })
+      return formHandle(this)
     },
   })
   for (const name of ["checkValidity", "reportValidity"] as const) {
@@ -1022,9 +1018,19 @@ export function defineFormModel(
   return spec
 }
 
-/** What `formControl()` returns inside the component. */
+/**
+ * What `formControl()` returns inside the component. It does not read the public
+ * `formKey` member, which a subclass can redefine.
+ */
 export function formHandle(element: HTMLElement): FormHandle {
-  return (element as FormElement)[formKey]
+  const form = (element as FormElement)[F]
+  return (form.handle ??= {
+    formAssociated: true,
+    internals: form.internals,
+    // Only a form model tells assigned values from the attribute.
+    ...(form.spec.adoptFormValue && { isValueDirty: () => form.value !== undefined }),
+    sync: () => syncForm(element as FormElement, ALL_DIRTY),
+  })
 }
 
 /**
@@ -2133,7 +2139,7 @@ type BuildAttributes = readonly string[] | 0
 type BuildChild = Node | string
 
 /**
- * Fills a new element of a generated `#mount()` or list row prototype. Every
+ * Fills a new element of a generated `mount()` or list row prototype. Every
  * child is appended on its own, so each string becomes one text node, also an
  * empty one that a binding fills later.
  */

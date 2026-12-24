@@ -493,3 +493,28 @@ fn authored_arrows_should_not_see_the_arguments_of_generated_methods() {
     let code = connected("(function () { console.log(arguments[0]); })(1)");
     assert!(code.contains("console.log(arguments[0])"), "{code}");
 }
+
+#[test]
+fn authored_arrows_without_bindings_should_not_see_the_arguments_either() {
+    let result = one_line(&transform(
+        r#"
+        import { onConnected } from "@naos-ui/core";
+        export function Probe() {
+          onConnected(() => { console.log(arguments[0]); });
+          return <p>static</p>;
+        }
+    "#,
+    ));
+    assert!(result.contains("console.log([][0])"), "{result}");
+}
+
+#[test]
+fn new_should_construct_the_authored_target_not_a_lowered_helper() {
+    let code = connected("new(host()).id.constructor(host().id)");
+    assert!(
+        code.contains("new(__naosHostId(this[__naosKernel])).constructor(__naosHostId("),
+        "{code}"
+    );
+    let code = connected("new (host()).signal.constructor.Thing()");
+    assert!(code.contains("new (__naosLifecycleSignal("), "{code}");
+}

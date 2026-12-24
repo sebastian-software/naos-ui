@@ -178,6 +178,37 @@ describe("defineForm", () => {
     element.setCustomValidity("")
     expect(internals.validity).toEqual({})
   })
+
+  it("respects a message that the validator changes", () => {
+    let clear = false
+    const { register, tag } = define({
+      formValue() {},
+      validate() {
+        if (clear) {
+          clear = false
+          ;(this as unknown as FieldElement).setCustomValidity("")
+        }
+        return (internals: ElementInternals) => internals.setValidity({})
+      },
+    } as Spec)
+    register()
+    const { element } = create(tag)
+    clear = true
+    element.setCustomValidity("Taken")
+    expect([element.checkValidity(), element.validationMessage]).toEqual([true, ""])
+  })
+
+  it("keeps the component's handle when a subclass redefines the public one", () => {
+    const { Field } = define({ formValue() {} })
+    const publicKey: unique symbol = Symbol.for("naos.formControl")
+    class Sub extends Field {
+      [publicKey] = undefined
+    }
+    customElements.define("x-form-shadowed", Sub)
+    const element = document.createElement("x-form-shadowed")
+    expect(handleOf(element)).toBeUndefined()
+    expect(runtime.formHandle(element).internals).toBeInstanceOf(Internals)
+  })
 })
 
 describe("defineFormModel", () => {

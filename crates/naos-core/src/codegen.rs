@@ -848,13 +848,13 @@ struct CodeGenerator<'a> {
     lowering_usage: RefCell<LoweringUsage>,
     /// Pre-lowered `computed()` bodies (indexed by `module.computed`).
     lowered_computeds: Vec<LoweredCode>,
-    /// True when any expression lowered inside `#update()` needs `const __naosSelf = this;`.
+    /// True when any expression lowered inside `update()` needs `const __naosSelf = this;`.
     update_uses_self_alias: bool,
-    /// True when any ref callback lowered inside `#applyRefs()` needs `const __naosSelf = this;`.
+    /// True when any ref callback lowered inside `applyRefs()` needs `const __naosSelf = this;`.
     ref_uses_self_alias: bool,
     /// True when any `<form action={...}>` expression needs `const __naosSelf = this;`.
     form_action_uses_self_alias: bool,
-    /// Node and text fields read after `#mount()`, recorded directly during
+    /// Node and text fields read after `mount()`, recorded directly during
     /// code generation so `generate()` emits the module only once.
     read_fields: BTreeSet<String>,
     /// Node and text fields nothing reads after mount. They get no private
@@ -1088,7 +1088,7 @@ impl<'a> CodeGenerator<'a> {
         }
     }
 
-    /// Lowers a template expression used in `#update()`. If the expression
+    /// Lowers a template expression used in `update()`. If the expression
     /// contains a nested function capturing component props (e.g. a callback
     /// prop `<Child onPick={() => pick(label)} />`), snapshots only those props.
     fn lower_update_expr(&mut self, source: &str) -> String {
@@ -1470,7 +1470,7 @@ impl<'a> CodeGenerator<'a> {
 
     fn emit_template_root(&mut self, root: &TemplateElement) -> CompilerResult<()> {
         // Attribute emission can add mount steps for static values that follow
-        // a spread. Keep those steps in `self.mount_ops`; `#mount()` emits
+        // a spread. Keep those steps in `self.mount_ops`; `mount()` emits
         // the clone and direct firstChild/nextSibling hole walk ahead of them.
         let mount_ops_before_template = std::mem::take(&mut self.mount_ops);
         let mut plan = TemplatePlan::default();
@@ -8291,7 +8291,7 @@ enum ListMountTarget<'a> {
     /// Sole child of an element: render rows directly into the parent element.
     ExistingParent(&'a ListContainer),
     /// Template backend non-sole list: the template already holds the anchor
-    /// span and `#mount()` walks directly to `this.#nodeN`.
+    /// span and `mount()` walks directly to `this.#nodeN`.
     TemplateSpanHole,
 }
 
