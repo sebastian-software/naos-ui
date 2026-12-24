@@ -474,7 +474,7 @@ type FormState = {
 type FormElement = HTMLElement & {
   [K]: Kernel
   [F]: FormState
-  readonly [formKey]: FormHandle
+  readonly [formKey]: FormHandle | undefined
 }
 type StateAccessor<Value> = (() => Value) & {
   set(value: Value): void
@@ -859,7 +859,7 @@ export function defineForm(
   Object.defineProperty(elementConstructor.prototype, formKey, {
     configurable: true,
     get(this: FormElement) {
-      return this[F].internals && formHandle(this)
+      return formHandle(this)
     },
     // Replaces it for outside readers; the component keeps its own.
     set(this: FormElement, value: unknown) {
@@ -923,6 +923,8 @@ export function createFormKernel(
   } as unknown as FormState)
   // After the state, so that an overridden `attachInternals()` can read the value.
   form.internals = element.attachInternals()
+  // Whatever was assigned until now gives way to the component's handle.
+  delete (element as { [formKey]?: unknown })[formKey]
   spec.adoptFormValue?.(element)
   return createKernel(element, spec, props)
 }
@@ -1031,10 +1033,12 @@ export function defineFormModel(
 
 /**
  * What `formControl()` returns inside the component. It does not read the public
- * `formKey` member, which a subclass can redefine.
+ * `formKey` member, which a subclass can redefine. `undefined` until the element
+ * has its internals.
  */
-export function formHandle(element: HTMLElement): FormHandle {
+export function formHandle(element: HTMLElement): FormHandle | undefined {
   const form = (element as FormElement)[F]
+  if (!form.internals) return
   return (form.handle ??= {
     formAssociated: true,
     internals: form.internals,

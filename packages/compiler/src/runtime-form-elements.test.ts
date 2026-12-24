@@ -206,7 +206,7 @@ describe("defineForm", () => {
     customElements.define("x-form-shadowed", Sub)
     const element = document.createElement("x-form-shadowed")
     expect(handleOf(element)).toBeUndefined()
-    expect(runtime.formHandle(element).internals).toBeInstanceOf(Internals)
+    expect(runtime.formHandle(element)!.internals).toBeInstanceOf(Internals)
 
     class Assigned extends Field {
       constructor() {
@@ -219,6 +219,30 @@ describe("defineForm", () => {
     const assigned = document.createElement("x-form-assigned")
     expect(handleOf(assigned)).toMatchObject({ custom: true, formAssociated: true })
     expect(runtime.formHandle(assigned)).not.toHaveProperty("custom")
+  })
+
+  it("has no handle until the internals exist and then replaces an early one", () => {
+    const seen: unknown[] = []
+    const { Field } = define({
+      formValue() {},
+      validate() {
+        seen.push(runtime.formHandle(this as unknown as HTMLElement))
+      },
+    } as Spec)
+    class Sub extends Field {
+      override attachInternals() {
+        const self = this as unknown as FieldElement
+        // Validates while the internals are not known to the runtime yet.
+        self.setCustomValidity("")
+        Object.assign(self, { [Symbol.for("naos.formControl")]: "early" })
+        return super.attachInternals()
+      }
+    }
+    customElements.define("x-form-early-handle", Sub)
+    const { element } = create("x-form-early-handle")
+    expect(seen).toEqual([undefined])
+    expect(handleOf(element).internals).toBeInstanceOf(Internals)
+    expect(runtime.formHandle(element)).toBe(handleOf(element))
   })
 })
 
