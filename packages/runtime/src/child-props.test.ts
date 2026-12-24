@@ -95,6 +95,13 @@ const trueDefaultSpec = {
   },
 } satisfies Partial<KernelSpec>
 
+/** A `value` prop: generated parents write it with `setChildAttr()` and `setChildProp()`. */
+const valueSpec = {
+  defaults: { value: "" },
+  props: { value: { ...childSpec.props.label, attribute: "value" } },
+  attrs: { value: { prop: "value", parse: childSpec.attrs.label.parse } },
+} satisfies Partial<KernelSpec>
+
 class ChildElement extends FakeElement {}
 defineProps(ChildElement as unknown as CustomElementConstructor, childSpec)
 
@@ -441,19 +448,19 @@ describe("child component props", () => {
 
   it("still assigns a prop through an accessor the element installed itself", () => {
     // Primitives such as select install a live `value` the prop only seeds.
-    const card = mounted()
+    const card = mounted(valueSpec)
     const assigned: unknown[] = []
-    Object.defineProperty(card.element, "count", {
+    Object.defineProperty(card.element, "value", {
       configurable: true,
-      get: () => card.kernel.props.count,
+      get: () => card.kernel.props.value,
       set: (value: unknown) => {
         assigned.push(value)
       },
     })
 
-    setChildAttr(card.element as unknown as Element, "count", 7)
-    setChildProp(card.element as unknown as Element, "count", "7", "")
-    setChildProp(card.element as unknown as Element, "count", null, "")
+    setChildAttr(card.element as unknown as Element, "value", 7)
+    setChildProp(card.element as unknown as Element, "value", "7", "")
+    setChildProp(card.element as unknown as Element, "value", null, "")
 
     expect(assigned).toEqual(["7"])
   })
@@ -905,18 +912,19 @@ describe("reflected parent writes of an unchanged value (#575)", () => {
 })
 
 describe("live accessors on the class prototype (#575)", () => {
-  function liveChild() {
+  function liveChild(name: string, spec: Partial<KernelSpec> = {}) {
+    const kernelSpec = { ...childSpec, ...spec } as KernelSpec
     class LiveElement extends FakeElement {}
-    defineProps(LiveElement as unknown as CustomElementConstructor, childSpec)
+    defineProps(LiveElement as unknown as CustomElementConstructor, kernelSpec)
     const create = () => {
       const element = new LiveElement() as FakeElement & Record<string, unknown>
-      const kernel = createKernel(element as unknown as HTMLElement, childSpec)
+      const kernel = createKernel(element as unknown as HTMLElement, kernelSpec)
       ;(element as unknown as { [K]: Kernel })[K] = kernel
       return { element: element as unknown as Element, kernel }
     }
     const writes: unknown[] = []
     const get = Object.assign(() => writes.at(-1), { __naosLive: true })
-    Object.defineProperty(LiveElement.prototype, "label", {
+    Object.defineProperty(LiveElement.prototype, name, {
       configurable: true,
       get,
       set(value) {
@@ -927,11 +935,11 @@ describe("live accessors on the class prototype (#575)", () => {
   }
 
   it("receive a parent's dynamic writes once the child is mounted", () => {
-    const { create, writes } = liveChild()
+    const { create, writes } = liveChild("value", valueSpec)
     const { element, kernel } = create()
     const write = (value: unknown) => {
-      setChildAttr(element, "label", value)
-      setChildProp(element, "label", value, "")
+      setChildAttr(element, "value", value)
+      setChildProp(element, "value", value, "")
     }
 
     write("A")
@@ -941,7 +949,95 @@ describe("live accessors on the class prototype (#575)", () => {
     write(null)
 
     expect(writes).toEqual(["B"])
-    expect(kernel.props.label).toBe("")
+    expect(kernel.props.value).toBe("")
+  })
+
+  it("receive changed values that a parent writes as an attribute only", () => {
+    const { create, writes } = liveChild("active")
+    const { element, kernel } = create()
+
+    // Before the first connect the prop supplies the initial state.
+    setChildAttr(element, "active", true)
+    connect(kernel)
+    expect(writes).toEqual([])
+
+    for (const value of [false, true, undefined, true]) setChildAttr(element, "active", value)
+    expect(writes).toEqual([false, true, false, true])
+  })
+
+  it("do not receive an unchanged value, whatever the live state is now", () => {
+    const { create, writes } = liveChild("active")
+    const { element, kernel } = create()
+    connect(kernel)
+    const host = parent(() => setChildAttr(element, "active", true))
+
+    flushSync(host)
+    ;(element as unknown as { active: boolean }).active = false
+    flushSync(host)
+
+    expect(writes).toEqual([true, false])
+  })
+
+  it("receive the write after the child applied every prop of the parent pass", () => {
+    const order: string[] = []
+    const { create, writes } = liveChild("active", {
+      update: (kernel) => order.push(`${kernel.props.label}:${writes.length}`),
+      effects: () => order.push(`effects:${writes.length}`),
+    })
+    const { element, kernel } = create()
+    connect(kernel)
+    order.length = 0
+
+    flushSync(
+      parent(() => {
+        setChildAttr(element, "active", true)
+        setChildAttr(element, "label", "after")
+      }),
+    )
+
+    expect(order).toEqual(["after:0", "effects:0"])
+    expect(writes).toEqual([true])
+  })
+
+  it("take an instance accessor for live state too", () => {
+    const card = mounted()
+    const writes: unknown[] = []
+    Object.defineProperty(card.element, "active", {
+      configurable: true,
+      get: () => writes.at(-1),
+      set(value: unknown) {
+        writes.push(value)
+      },
+    })
+
+    setChildAttr(card.element as unknown as Element, "active", true)
+
+    expect(writes).toEqual([true])
+  })
+
+  it("reports a throwing accessor and still flushes the other children", () => {
+    const report = vi.fn()
+    vi.stubGlobal("reportError", report)
+    const failing = mounted()
+    Object.defineProperty(failing.element, "active", {
+      configurable: true,
+      get: () => false,
+      set() {
+        throw new Error("live failure")
+      },
+    })
+    const healthy = mounted()
+
+    flushSync(
+      parent(() => {
+        setChildAttr(failing.element as unknown as Element, "active", true)
+        setChildAttr(healthy.element as unknown as Element, "active", true)
+      }),
+    )
+
+    expect(report).toHaveBeenCalledTimes(1)
+    expect(healthy.passes).toEqual([new Set(["active"])])
+    vi.unstubAllGlobals()
   })
 
   it("skips the generated prop accessor, which already has the value", () => {

@@ -300,6 +300,8 @@ export class KernelCold {
   declare formEnhancements?: Array<() => () => void>
   /** Reflected props adopted from pre-upgrade writes, reflected after `onConnected()`. */
   declare adoptedReflections?: string[] | null
+  /** Props a parent changed that the next flush also writes to their live accessor. */
+  declare liveWrites?: Map<string, unknown> | null
   /** Runtime-owned keyed row bindings, indexed by selector and key (lazy). */
   declare keyedBindings?: KeyedRegistry
   /** List-level keyed-selector registrations, indexed by selector (lazy). */
@@ -637,6 +639,36 @@ function hasLiveAccessor(element: Element, name: string): boolean | undefined {
 }
 
 /**
+ * Whether a parent's write of a prop must also go through the property: the
+ * component installed an accessor for live state that the prop only
+ * initializes, on the instance or, shared by all of them, on the class
+ * prototype (#575). Before the first connect a shared one has no live state
+ * for this element yet.
+ */
+function hasLiveProperty(kernel: Kernel, name: string): boolean {
+  const own = Object.getOwnPropertyDescriptor(kernel.element, name)
+  return own
+    ? !("value" in own)
+    : (kernel.flags & F_MOUNTED) !== 0 && hasLiveAccessor(kernel.element, name) === true
+}
+
+/**
+ * Applies a parent's prop changes to the component's live state, the way a
+ * script write to the property does. It runs after the child's flush: by then
+ * the parent has written its other props (such as `modal` or `disabled`) and
+ * the child has rendered them, whatever their order in the markup.
+ */
+function applyLiveWrites(kernel: Kernel, cold: KernelCold): void {
+  const writes = cold.liveWrites!
+  cold.liveWrites = null
+  for (const [name, value] of writes) {
+    runCallback(kernel, () => {
+      ;(kernel.element as unknown as Record<string, unknown>)[name] = value
+    })
+  }
+}
+
+/**
  * Reflects adopted props after the `onConnected()` callbacks. A component
  * that installed its own instance property for a prop there owns it, such as
  * a checkbox whose `checked` property is live state while its attribute stays
@@ -749,6 +781,11 @@ export function flushPropChange(kernel: Kernel): void {
  * function waits as an own property that the first connect adopts. Returns
  * `true` when the value went to the property, so a following
  * `setChildProp()` of the same name is skipped.
+ *
+ * A prop that only initializes live state, such as an overlay's `open`, also
+ * reaches the live accessor of a mounted child when its value changed. An
+ * unchanged value is not written again, so a parent that updates or reconnects
+ * for another reason does not undo what the user did since.
  */
 export function setChildAttr(
   element: Element,
@@ -774,12 +811,9 @@ export function setChildAttr(
         : undefined
       if (propDef !== undefined) {
         const attrName = propDef.attribute ?? name
+        const property = Object.hasOwn(props!, prop) ? prop : attrEntry!.prop
         if (!spec!.attrs?.[attrName]) {
-          writeCustomElementProperty(
-            element as StyleTarget,
-            Object.hasOwn(props!, prop) ? prop : attrEntry!.prop,
-            value,
-          )
+          writeCustomElementProperty(element as StyleTarget, property, value)
           return true
         }
         const source = propDef.source ?? prop
@@ -798,6 +832,15 @@ export function setChildAttr(
         if (changed) {
           kernel.props[source] = nextValue
           markDirty(kernel, propDef.bit || source, propDef.cMask)
+          // Generated code writes these two through `setChildProp()` as well.
+          if (
+            name !== "value" &&
+            name !== "disabled" &&
+            kernel.flags & F_MOUNTED &&
+            hasLiveProperty(kernel, property)
+          ) {
+            ;(ensureCold(kernel).liveWrites ??= new Map()).set(property, nextValue)
+          }
         }
         // Like `setProp()`: the attribute can be out of step with an unchanged
         // prop, such as one that still holds its default (#575).
@@ -894,16 +937,8 @@ export function setChildProp(
 ): void {
   const kernel = (element as KernelElement)[K]
   if (kernel?.spec.attrs?.[name] !== undefined) {
-    // A component that installed its own accessor for the prop, such as a
-    // live `value` that the prop only initializes, still gets the write.
-    // The accessor sits on the instance or, shared by all of them, on the class
-    // prototype (#575). Before the first connect a shared one has no live
-    // state for this element yet.
-    const own = Object.getOwnPropertyDescriptor(element, name)
-    const live = own
-      ? !("value" in own)
-      : kernel.flags & F_MOUNTED && hasLiveAccessor(element, name)
-    if (value == null || !live) {
+    // A live `value` that the prop only initializes still gets the write.
+    if (value == null || !hasLiveProperty(kernel, name)) {
       // The first connect adopts a pre-upgrade write over the attribute, so
       // an older one must not survive this write.
       if (!(kernel.flags & F_MOUNTED)) deleteOwnDataProperty(element, name)
@@ -1284,6 +1319,8 @@ export function flush(kernel: Kernel): void {
   }
 
   if (didFail) reportError(kernel, flushError)
+  const liveCold = kernel.cold
+  if (liveCold?.liveWrites) applyLiveWrites(kernel, liveCold)
 }
 
 /** Runs the generated bindings, then flushes any synchronously-batched children once. */

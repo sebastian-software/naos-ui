@@ -372,7 +372,9 @@ parent's effects, because Naos flushes parents before their children; with
 child's rendered output should therefore wait for the child's own update.
 Dynamic attributes of a custom element written as a lowercase tag, such as
 `<naos-dialog label={label()}>`, take the same path; an element that is not a
-Naos component gets plain attribute writes.
+Naos component gets plain attribute writes. When a connected child exposes live
+state under a prop's name, such as the `open` of the overlay primitives, a
+changed value is also written to that state once the child has applied its props.
 
 Rich props (arrays, objects, functions) reach the child as properties, since
 no attribute can carry them. Each assignment re-renders the child, so a parent
