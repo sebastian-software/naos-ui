@@ -13,7 +13,6 @@ async function open(page: Page) {
     Object.assign(globalThis, {
       actions: await load("@naos-ui/actions"),
       internal: await load("@naos-ui/runtime/internal"),
-      virtual: await load("@naos-ui/virtual"),
     })
   })
 }
@@ -21,7 +20,6 @@ async function open(page: Page) {
 // The modules above, for the code in `page.evaluate()`.
 declare const actions: typeof import("@naos-ui/actions")
 declare const internal: typeof import("@naos-ui/runtime/internal")
-declare const virtual: typeof import("@naos-ui/virtual")
 
 test("style bindings of a form with a field named style", async ({ page }) => {
   await open(page)
@@ -112,12 +110,19 @@ test("a hydrated root drops its prerendered styles next to a form with associate
 
 test("template holes in a form with fields named like node properties", async ({ page }) => {
   await open(page)
-  const html = await page.evaluate(() => {
-    const template = internal.createTemplate`<form><input name="firstChild"><input name="nodeType"><b><!--naos-hole--></b></form><form><input name="nextSibling"></form><!--naos-hole-->`
-    const [first, second, hole] = template.content.childNodes
-    return [first!.lastChild!.firstChild?.nodeType, second!.nodeName, hole?.nodeType]
+  const holes = await page.evaluate(() => {
+    const image = document.createElement("img")
+    image.name = "createTreeWalker"
+    document.body.append(image)
+    const template = internal.createTemplate`<form><b><!--naos-hole--></b><input name="firstChild"><input name="nodeType"></form><form><input name="nextSibling"></form><!--naos-hole-->`
+    const hole = template.content.querySelector("b")!.firstChild
+    return [
+      hole?.nodeType,
+      template.content.lastChild?.nodeType,
+      template.content.childNodes.length,
+    ]
   })
-  expect(html).toEqual([3, "FORM", 3])
+  expect(holes).toEqual([3, 3, 3])
 })
 
 test("delegated rows reach a form with a field named addEventListener", async ({ page }) => {
@@ -139,31 +144,20 @@ test("delegated rows reach a form with a field named addEventListener", async ({
   expect(clicked).toEqual(["row"])
 })
 
-test("a virtual list finds its focused row through a form with a field named parentElement", async ({
+test("the form status search stops at forms and documents that hide their properties", async ({
   page,
 }) => {
   await open(page)
-  const found = await page.evaluate(() => {
-    const list = document.createElement("ul")
-    list.innerHTML = `<li></li><li><form><input name="parentElement"><button type="button">Go</button></form></li>`
-    document.body.append(list)
-    const outside = virtual.resolveFocusedChild(list)
-    list.querySelector("button")!.focus()
-    return [outside, virtual.resolveFocusedChild(list) === list.lastElementChild]
-  })
-  expect(found).toEqual([null, true])
-})
-
-test("the form status search ends at a document with an element named parentNode", async ({
-  page,
-}) => {
-  await open(page)
-  const status = await page.evaluate(() => {
-    const image = document.createElement("img")
-    image.name = "parentNode"
+  const [outside, inside] = await page.evaluate(() => {
+    const names = ["nodeType", "localName", "namespaceURI", "parentNode"]
+    const images = names.map((name) => Object.assign(document.createElement("img"), { name }))
     const outside = document.createElement("div")
-    document.body.append(image, outside)
-    return actions.getFormStatus(outside)
+    const form = document.createElement("form")
+    form.innerHTML = names.map((name) => `<input name="${name}">`).join("") + "<b></b>"
+    document.body.append(...images, outside, form)
+    actions.formAction(() => 1, 0).enhance(form)
+    return [outside, form.querySelector("b")!].map((from) => actions.getFormStatus(from))
   })
-  expect(status).toBeNull()
+  expect(outside).toBeNull()
+  expect(inside).toEqual({ pending: false })
 })

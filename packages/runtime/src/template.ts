@@ -86,9 +86,10 @@ export function createTemplate(strings: TemplateStringsArray): HTMLTemplateEleme
  * across every `cloneNode(true)`.
  */
 function replaceHoleComments(root: Node): void {
-  // A tree walker reads no sibling of a form, whose fields can hide one.
+  // A tree walker reads no sibling of a form, whose fields can hide one. The
+  // template's own document has no named elements that could hide the method.
   // 128 is NodeFilter.SHOW_COMMENT.
-  const walker = document.createTreeWalker(root, 128)
+  const walker = root.ownerDocument!.createTreeWalker(root, 128)
   const holes: Comment[] = []
   for (let node; (node = walker.nextNode() as Comment | null);) {
     if (node.data === "naos-hole") holes.push(node)

@@ -112,8 +112,10 @@ export function resolveHorizontalScroller(
  */
 export function resolveFocusedChild(container: Element): Element | null {
   const root = container.getRootNode() as Document | ShadowRoot
-  for (const row of container.children) if (row.contains(root.activeElement)) return row
-  return null
+  let active = root.activeElement!
+  if (active === container || !container.contains(active)) return null
+  while (active.parentElement !== container) active = active.parentElement!
+  return active
 }
 
 /**

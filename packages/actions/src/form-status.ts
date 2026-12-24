@@ -19,17 +19,13 @@ const probeType = "naos:form-status-request"
 const idleStatus = Object.freeze({ pending: false })
 const pendingStatus = Object.freeze({ pending: true })
 
+/** The type name of a DOM object. Unlike its properties, no form field can hide it. */
+function tagOf(node: unknown): string {
+  return Object.prototype.toString.call(node)
+}
+
 function isForm(node: unknown): node is HTMLFormElement {
-  return (
-    node !== null &&
-    typeof node === "object" &&
-    "nodeType" in node &&
-    node.nodeType === 1 &&
-    "localName" in node &&
-    node.localName === "form" &&
-    "namespaceURI" in node &&
-    node.namespaceURI === "http://www.w3.org/1999/xhtml"
-  )
+  return tagOf(node) === "[object HTMLFormElement]"
 }
 
 function handleStatusProbe(event: Event): void {
@@ -49,13 +45,14 @@ function associatedForm(from: Element): HTMLFormElement | null {
 
   let node: Node | null = from
   while (node && !isForm(node)) {
-    if (node.nodeType === 1 && (node as Element).assignedSlot) {
+    if (tagOf(node) === "[object HTMLDocument]") {
+      node = null
+    } else if (node.nodeType === 1 && (node as Element).assignedSlot) {
       node = (node as Element).assignedSlot
     } else if (node.nodeType === 11 && "host" in node) {
       node = (node as ShadowRoot).host
     } else {
-      // An element named "parentNode" would hide that the document has none.
-      node = node.nodeType === 9 ? null : node.parentNode
+      node = node.parentNode
     }
   }
 

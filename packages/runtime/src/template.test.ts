@@ -118,15 +118,18 @@ describe("template HTML", () => {
         textNodesCreated += 1
         return makeNode(3, text)
       },
-      createTreeWalker: (root: MiniNode, whatToShow: number) => {
-        expect(whatToShow).toBe(128)
-        const comments = (node: MiniNode): MiniNode[] =>
-          node.nodeType === 8 ? [node] : node.childNodes.flatMap(comments)
-        const found = comments(root)
-        return { nextNode: () => found.shift() ?? null }
-      },
       createElement: () => {
-        const content = makeNode(11)
+        const content = Object.assign(makeNode(11), {
+          ownerDocument: {
+            createTreeWalker: (root: MiniNode, whatToShow: number) => {
+              expect(whatToShow).toBe(128)
+              const comments = (node: MiniNode): MiniNode[] =>
+                node.nodeType === 8 ? [node] : node.childNodes.flatMap(comments)
+              const found = comments(root)
+              return { nextNode: () => found.shift() ?? null }
+            },
+          },
+        })
         return {
           content,
           set innerHTML(html: string) {
