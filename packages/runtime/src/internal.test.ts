@@ -3698,6 +3698,35 @@ describe("depth-ordered global scheduler (#534)", () => {
     expect(leafK.depth).toBe(0)
   })
 
+  it("finds the parent component above a form that hides its parent", () => {
+    // A form returns its field named "parentNode" before the inherited getter.
+    const parents = new WeakMap<object, unknown>()
+    class FakeForm {
+      get [Symbol.toStringTag]() {
+        return "HTMLFormElement"
+      }
+      get parentNode() {
+        return parents.get(this)
+      }
+    }
+    const outer = new FakeElement() as FakeElement & { parentNode: unknown; [K]?: Kernel }
+    const inner = new FakeElement() as FakeElement & { parentNode: unknown; [K]?: Kernel }
+    const form = new FakeForm()
+    outer.parentNode = null
+    inner.parentNode = form
+    parents.set(form, outer)
+    Object.defineProperty(form, "parentNode", {
+      get: () => {
+        throw new Error("read a form field")
+      },
+    })
+    for (const element of [outer, inner]) {
+      element[K] = createKernel(element as unknown as HTMLElement, { shadow: false })
+      connect(element[K])
+    }
+    expect(inner[K]!.depth).toBe(1)
+  })
+
   it("keeps external imperative prop setters synchronous outside a parent update pass", () => {
     class SyncHost extends FakeElement {}
     const spec = {

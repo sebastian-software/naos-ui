@@ -99,3 +99,61 @@ test("a disabled fieldset disables a compiled form control without overwriting i
   await expect(form.locator("#own").getByRole("button", { name: "Increase" })).toBeDisabled()
   expect(await values()).toEqual({ seats: "2" })
 })
+
+// `form.parentNode` and `document.parentNode` return an element of that name.
+// The tests click inside the page, because a Playwright click walks up through
+// the form itself and hangs.
+test("an element named like a DOM property does not hide the parent component", async ({
+  page,
+}) => {
+  await page.goto("/")
+  const result = await page.evaluate(() => {
+    const image = document.createElement("img")
+    image.name = "parentNode"
+    const outer = document.createElement("demo-disclosure")
+    outer.innerHTML = `<form><input name="parentNode" value="field">
+      <demo-quantity name="seats" label="Seats" value="2"></demo-quantity></form>`
+    document.body.prepend(image, outer)
+
+    const depth = (element: Element) => {
+      const kernel = Object.getOwnPropertySymbols(element).find(
+        (symbol) => symbol.description === "naos.kernel",
+      )!
+      return (element as unknown as Record<symbol, { depth: number }>)[kernel]!.depth
+    }
+    const form = outer.querySelector("form")!
+    return {
+      depths: [depth(outer), depth(form.querySelector("demo-quantity")!)],
+      hidden: [
+        (document as Document).parentNode === (image as unknown),
+        form.parentNode === (form.firstElementChild as unknown),
+      ],
+      values: Object.fromEntries(new FormData(form)),
+    }
+  })
+  expect(result).toEqual({
+    depths: [0, 1],
+    hidden: [true, true],
+    values: { parentNode: "field", seats: "2" },
+  })
+})
+
+test("list rows find their record through a form with such a field", async ({ page }) => {
+  await page.goto("/")
+  const clicked = await page.evaluate(async () => {
+    const probe = document.createElement("demo-row-form-probe")
+    document.body.prepend(probe)
+    const root = probe.shadowRoot ?? probe
+    const results: (string | null)[] = []
+    for (const selector of [
+      "[data-form-rows] form:nth-of-type(2)",
+      "[data-nested-rows] > div:nth-of-type(2) button",
+    ]) {
+      root.querySelector<HTMLElement>(selector)!.click()
+      await new Promise(requestAnimationFrame)
+      results.push(root.querySelector("output")!.textContent)
+    }
+    return results
+  })
+  expect(clicked).toEqual(["form b", "button b"])
+})
