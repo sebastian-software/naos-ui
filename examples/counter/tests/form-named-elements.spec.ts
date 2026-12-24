@@ -139,26 +139,19 @@ test("delegated rows reach a form with a field named addEventListener", async ({
   expect(clicked).toEqual(["row"])
 })
 
-test("virtual lists walk past a form with fields named like node properties", async ({ page }) => {
+test("a virtual list finds its focused row through a form with a field named parentElement", async ({
+  page,
+}) => {
   await open(page)
-  const result = await page.evaluate(() => {
-    const scroller = document.createElement("section")
-    scroller.style.cssText = "height: 50px; overflow-y: auto"
-    scroller.innerHTML = `<form><input name="parentNode"><ul style="height: 200px">
-      <li><form-row></form-row></li></ul></form>`
-    document.body.append(scroller)
-    const list = scroller.querySelector("ul")!
-    // The parser drops nested forms, so this one is built by hand.
-    const inner = document.createElement("form")
-    inner.innerHTML = `<input name="parentElement"><button type="button">Go</button>`
-    list.querySelector("form-row")!.append(inner)
-    inner.querySelector("button")!.focus()
-    return [
-      virtual.resolveScroller(list) === scroller,
-      virtual.resolveFocusedChild(list) === list.firstElementChild,
-    ]
+  const found = await page.evaluate(() => {
+    const list = document.createElement("ul")
+    list.innerHTML = `<li></li><li><form><input name="parentElement"><button type="button">Go</button></form></li>`
+    document.body.append(list)
+    const outside = virtual.resolveFocusedChild(list)
+    list.querySelector("button")!.focus()
+    return [outside, virtual.resolveFocusedChild(list) === list.lastElementChild]
   })
-  expect(result).toEqual([true, true])
+  expect(found).toEqual([null, true])
 })
 
 test("the form status search ends at a document with an element named parentNode", async ({

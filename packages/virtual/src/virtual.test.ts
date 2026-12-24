@@ -329,6 +329,7 @@ type FakeElement = {
   tagName: string
   parentNode: FakeElement | { nodeType: number; host: FakeElement } | null
   parentElement: FakeElement | null
+  children?: FakeElement[]
   clientHeight: number
   clientWidth: number
   scrollTop: number

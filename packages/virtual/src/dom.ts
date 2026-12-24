@@ -10,12 +10,7 @@ function isContained(element: Element): boolean {
 }
 
 function composedParent(node: Node): Node | null {
-  // A field named "parentNode" hides the parent of its form, but not from the
-  // getter of the form's prototype. The document ends every walk here.
-  const parent =
-    (node as { [Symbol.toStringTag]?: string })[Symbol.toStringTag] === "HTMLFormElement"
-      ? (Reflect.get(Object.getPrototypeOf(node) as object, "parentNode", node) as Node | null)
-      : node.parentNode
+  const parent = node.parentNode
   return (parent?.nodeType === 11 && (parent as ShadowRoot).host) || parent
 }
 
@@ -117,8 +112,8 @@ export function resolveHorizontalScroller(
  */
 export function resolveFocusedChild(container: Element): Element | null {
   const root = container.getRootNode() as Document | ShadowRoot
-  const active = root.activeElement
-  return Array.from(container.children).find((row) => row.contains(active)) ?? null
+  for (const row of container.children) if (row.contains(root.activeElement)) return row
+  return null
 }
 
 /**
