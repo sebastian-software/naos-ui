@@ -492,6 +492,12 @@ fn authored_arrows_should_not_see_the_arguments_of_generated_methods() {
     );
     let code = connected("(function () { console.log(arguments[0]); })(1)");
     assert!(code.contains("console.log(arguments[0])"), "{code}");
+    // A computed class key runs outside the class.
+    let code = connected("class A { [arguments[0]]() { return arguments; } [arguments[1]] = 1; }");
+    assert!(
+        code.contains("class A { [[][0]]() { return arguments; } [[][1]] = 1; }"),
+        "{code}"
+    );
 }
 
 #[test]
@@ -517,4 +523,44 @@ fn new_should_construct_the_authored_target_not_a_lowered_helper() {
     );
     let code = connected("new (host()).signal.constructor.Thing()");
     assert!(code.contains("new (__naosLifecycleSignal("), "{code}");
+}
+
+/// The handle creates the signal with its first use. A component that can ask
+/// for it while it disconnects has to keep that, or the signal is born aborted.
+#[test]
+fn host_access_should_keep_the_handle_if_the_signal_may_be_read_during_disconnect() {
+    let component = |hooks: &str, handler: &str| {
+        one_line(&transform(&format!(
+            r#"
+            import {{ host, on, onConnected, onDisconnected }} from "@naos-ui/core";
+            export function Probe() {{
+              onConnected(() => {{ host().element.title = "ready"; }});
+              {hooks}
+              return <button onClick={{{handler}}}>x</button>;
+            }}
+        "#
+        )))
+    };
+    let plain = "() => {}";
+    let with_signal = "on((event, signal) => save(signal))";
+    let reads_signal = "onDisconnected(() => { save(host().signal); });";
+    let escapes = "onDisconnected(() => { save(host()); });";
+    for (hooks, handler) in [
+        (reads_signal, plain),
+        (escapes, plain),
+        ("onConnected(() => { save(host().signal); });", with_signal),
+    ] {
+        let code = component(hooks, handler);
+        assert!(code.contains("this.#host().element.title"), "{code}");
+        assert!(!code.contains("__naosLifecycleSignal"), "{code}");
+    }
+    for (hooks, handler) in [
+        ("onDisconnected(() => { host().root.append(); });", plain),
+        ("onConnected(() => { save(host().signal); });", plain),
+        ("", with_signal),
+    ] {
+        let code = component(hooks, handler);
+        assert!(code.contains("this.title = "), "{code}");
+        assert!(!code.contains("__naosHostApi"), "{code}");
+    }
 }

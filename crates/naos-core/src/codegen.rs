@@ -844,13 +844,17 @@ struct CodeGenerator<'a> {
     dependency_cache: DependencyCache,
     /// OXC AST lowering environment for direct reactive member accesses (#531).
     lowering_env: Option<LoweringEnv>,
+    /// See [`Self::host_signal_needs_handle`].
+    keeps_host_handle: bool,
+    /// True when an event handler asks for its abort signal.
+    handlers_take_signal: bool,
     /// Tracks which private reactive fields/methods/helpers are actually used.
     lowering_usage: RefCell<LoweringUsage>,
     /// Pre-lowered `computed()` bodies (indexed by `module.computed`).
     lowered_computeds: Vec<LoweredCode>,
     /// True when any expression lowered inside `update()` needs `const __naosSelf = this;`.
     update_uses_self_alias: bool,
-    /// True when any ref callback lowered inside `applyRefs()` needs `const __naosSelf = this;`.
+    /// True when any ref callback lowered inside `wire()` needs `const __naosSelf = this;`.
     ref_uses_self_alias: bool,
     /// True when any `<form action={...}>` expression needs `const __naosSelf = this;`.
     form_action_uses_self_alias: bool,
@@ -929,6 +933,8 @@ impl<'a> CodeGenerator<'a> {
             virtual_thead_row_index: None,
             dependency_cache,
             lowering_env: None,
+            keeps_host_handle: false,
+            handlers_take_signal: false,
             lowering_usage: RefCell::new(LoweringUsage::default()),
             lowered_computeds: Vec::new(),
             update_uses_self_alias: false,
@@ -968,8 +974,39 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn generate(&mut self, root: &TemplateElement) -> CompilerResult<String> {
+        self.generate_members(root)?;
+        if self.host_signal_needs_handle() {
+            let mut generator = Self::with_dependency_cache(
+                self.module,
+                self.metadata,
+                std::mem::take(&mut self.dependency_cache),
+            )
+            .with_mode(self.mode);
+            generator.template_backend = self.template_backend;
+            generator.keeps_host_handle = true;
+            *self = generator;
+            self.generate_members(root)?;
+        }
+        self.elided_fields = self.unread_node_fields();
+        self.emit_module()
+    }
+
+    /// The handle creates `host().signal` with its first use, whatever it is
+    /// used for. A signal that is first requested while the host disconnects is
+    /// already aborted, so direct access may only skip the handle if no code of
+    /// the component can ask for the signal at that time.
+    fn host_signal_needs_handle(&self) -> bool {
+        let usage = self.lowering_usage.borrow();
+        usage.bypasses_host
+            && (usage.reads_host_signal || usage.uses_host_call || usage.uses_host_escaped)
+            && (self.handlers_take_signal || !self.module.disconnected_callbacks.is_empty())
+    }
+
+    fn generate_members(&mut self, root: &TemplateElement) -> CompilerResult<()> {
         self.collect_element_refs(root)?;
-        self.lowering_env = Some(LoweringEnv::new(self.module, &self.element_ref_names));
+        let mut env = LoweringEnv::new(self.module, &self.element_ref_names);
+        env.keeps_host_handle = self.keeps_host_handle;
+        self.lowering_env = Some(env);
         if self.template_backend {
             self.emit_template_root(root)?;
         } else if self
@@ -989,9 +1026,7 @@ impl<'a> CodeGenerator<'a> {
         }
         self.push_inspect_steps();
         self.prelower_component_bodies();
-
-        self.elided_fields = self.unread_node_fields();
-        self.emit_module()
+        Ok(())
     }
 
     /// Lowers non-template component bodies (state initializers, effects,
@@ -4359,6 +4394,7 @@ impl<'a> CodeGenerator<'a> {
         for listener in &row_template.listeners {
             let takes_signal =
                 handler_takes_signal_with_metadata(&listener.handler_expression, self.metadata);
+            self.handlers_take_signal |= takes_signal;
             let raw_body = handler_body_with_metadata(
                 &listener.handler_expression,
                 takes_signal.then_some("__naosEventSignal"),
@@ -6215,6 +6251,7 @@ impl<'a> CodeGenerator<'a> {
                 &event_handler.handler_expression,
                 self.metadata,
             );
+            self.handlers_take_signal |= takes_signal;
             let captured = self
                 .lowering_env
                 .as_ref()

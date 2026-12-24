@@ -83,6 +83,22 @@ export function Teardown() {
   return <p>rendered</p>
 }
 `,
+  signal: `
+import { host, onConnected, onDisconnected } from "@naos-ui/core"
+import { record } from "./log.js"
+
+export function Signal() {
+  onConnected(() => {
+    host().element.title = "ready"
+  })
+  onDisconnected(() => {
+    const signal = host().signal
+    record("disconnected " + signal.aborted)
+    signal.addEventListener("abort", () => record("abort"))
+  })
+  return <p>rendered</p>
+}
+`,
   removal: `
 import { effect, event, state } from "@naos-ui/core"
 import { record } from "./log.js"
@@ -157,7 +173,7 @@ beforeAll(async () => {
   log = ((await import(/* @vite-ignore */ fileUrl(join(directory, "log.js")))) as { log: string[] })
     .log
   // `lazy` stays undefined until its test defines it.
-  await Promise.all((["isolated", "teardown", "removal", "emits"] as const).map(load))
+  await Promise.all((["isolated", "teardown", "signal", "removal", "emits"] as const).map(load))
 })
 
 afterAll(() => {
@@ -205,6 +221,13 @@ describe("compiled component lifecycle edge cases", () => {
     element.label = "late"
     expect(element.shadowRoot!.textContent).toBe("late:3")
     expect(element.label).toBe("late")
+  })
+
+  it("aborts the host signal after the disconnect callback, also when that reads it first", () => {
+    const { element } = mount("signal")
+    expect(element.title).toBe("ready")
+    element.remove()
+    expect(log).toEqual(["disconnected false", "abort"])
   })
 
   it("keeps running later effects when an earlier effect throws", async () => {

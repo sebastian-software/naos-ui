@@ -17,8 +17,9 @@ use oxc_ast::ast::{
     CatchClause, Class, ComputedMemberExpression, Declaration, Expression, ForInStatement,
     ForOfStatement, ForStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
     MethodDefinition, NewExpression, ObjectProperty, PrivateFieldExpression, Program,
-    PropertyDefinition, SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression,
-    SwitchStatement, TaggedTemplateExpression, UnaryExpression, VariableDeclarationKind,
+    PropertyDefinition, PropertyKey, SimpleAssignmentTarget, Statement, StaticBlock,
+    StaticMemberExpression, SwitchStatement, TaggedTemplateExpression, UnaryExpression,
+    VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
@@ -37,6 +38,8 @@ pub(super) struct LoweringEnv {
     form_disabled_prop: Option<String>,
     /// Declared custom event names indexed by event index.
     event_names: Vec<String>,
+    /// Compiles every `host()` to the handle instead of direct access.
+    pub(super) keeps_host_handle: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +71,10 @@ pub(super) struct LoweringUsage {
     pub(super) selectors_escaped: BTreeSet<usize>,
     pub(super) uses_host_call: bool,
     pub(super) uses_host_escaped: bool,
+    /// `host().element`, `.id` or `.root` were read without the handle.
+    pub(super) bypasses_host: bool,
+    /// `host().signal` was read without the handle.
+    pub(super) reads_host_signal: bool,
     pub(super) uses_clx: bool,
     /// Fragments lowered so far. It lives with the recorded usage because a
     /// cached fragment records none: its accesses are already in this record.
@@ -147,6 +154,7 @@ impl LoweringEnv {
             bindings,
             form_disabled_prop,
             event_names,
+            keeps_host_handle: false,
         }
     }
 
@@ -200,7 +208,8 @@ impl LoweringEnv {
             (code, BTreeSet::new())
         };
         // `arguments` is lowered in components without bindings as well.
-        if (self.bindings.is_empty() && !source.contains("arguments")) || source.trim().is_empty() {
+        let may_use_arguments = source.contains("arguments") || source.contains("\\u");
+        if (self.bindings.is_empty() && !may_use_arguments) || source.trim().is_empty() {
             return unchanged();
         }
         let key = LoweringKey {
@@ -452,7 +461,8 @@ impl<'e> LoweringVisitor<'e> {
         let Expression::Identifier(callee) = call.callee.get_inner_expression() else {
             return false;
         };
-        if member.optional
+        if self.env.keeps_host_handle
+            || member.optional
             || call.optional
             || !call.arguments.is_empty()
             || self.is_shadowed(callee.name.as_str())
@@ -466,6 +476,14 @@ impl<'e> LoweringVisitor<'e> {
         let property = member.property.name.as_str();
         if !matches!(property, "element" | "id" | "root" | "signal") {
             return false;
+        }
+        {
+            let mut usage = self.usage.borrow_mut();
+            if property == "signal" {
+                usage.reads_host_signal = true;
+            } else {
+                usage.bypasses_host = true;
+            }
         }
         let recv = self.receiver();
         let replacement = match property {
@@ -531,6 +549,13 @@ impl<'e> LoweringVisitor<'e> {
         };
         drop(usage);
         Some(self.as_operand(replacement))
+    }
+
+    /// A computed key runs in the scope around the class, with its `this`.
+    fn visit_class_key(&mut self, key: &PropertyKey<'_>) {
+        self.non_arrow_depth -= 1;
+        self.visit_property_key(key);
+        self.non_arrow_depth += 1;
     }
 
     fn push_scope(&mut self, names: BTreeSet<String>) {
@@ -703,14 +728,14 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
 
     fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
         if method.computed {
-            self.visit_property_key(&method.key);
+            self.visit_class_key(&method.key);
         }
         self.visit_function(&method.value, ScopeFlags::empty());
     }
 
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
         if property.computed {
-            self.visit_property_key(&property.key);
+            self.visit_class_key(&property.key);
         }
         if let Some(value) = &property.value {
             self.visit_expression(value);
