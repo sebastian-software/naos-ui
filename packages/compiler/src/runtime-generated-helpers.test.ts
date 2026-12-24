@@ -190,21 +190,14 @@ describe("propsSpec", () => {
     expect(parseRich).toBeUndefined()
   })
 
-  it("evaluates a getter default anew on every use, and not up front", () => {
-    let next = 1
-    const spec = runtime.propsSpec(
-      {
-        defaults: {
-          get start() {
-            return next++
-          },
-        },
-      },
-      [runtime.numberProp],
-    )
-    expect(next).toBe(1)
-    expect({ ...spec.defaults }).toEqual({ start: 1 })
-    expect(spec.attrs!["start"]!.parse(null)).toBe(2)
+  it("invalidates only the computed values that read a prop", () => {
+    const { propsSpec, stringProp } = runtime
+    const spec = propsSpec({ defaults: { used: "", unused: "" } }, [stringProp, stringProp], {
+      used: { cMask: 1 },
+    })
+    // An absent mask would mean all of them.
+    expect([spec.props!["used"]!.cMask, spec.props!["unused"]!.cMask]).toEqual([1, 0])
+    expect(spec.attrs!["unused"]!.cMask).toBe(0)
   })
 })
 
@@ -214,7 +207,10 @@ describe("defineProps and setupLifecycle", () => {
     const spec = propsSpec({ defaults: { label: "" } }, [stringProp])
     class Plain extends HTMLElement {}
     defineProps(Plain, spec)
-    expect((Plain as { observedAttributes?: string[] }).observedAttributes).toEqual(["label"])
+    const observed = () => (Plain as { observedAttributes?: string[] }).observedAttributes!
+    // A subclass may change the array it reads from `super`.
+    expect(observed().splice(0)).toEqual(["label"])
+    expect(observed()).toEqual(["label"])
     expect(Plain.prototype).toHaveProperty("attributeChangedCallback")
 
     class Own extends HTMLElement {

@@ -196,6 +196,90 @@ describe("module-scope code in .wc.tsx (#221)", () => {
   })
 })
 
+describe("names, defaults and scopes that generated code must not disturb", () => {
+  it("evaluates a non-literal default once per module and once per instance", async () => {
+    const source = `
+let next = 0
+const host = () => next
+export function Counted({ foo = ++next, bar = host() }: { foo?: number; bar?: number } = {}) {
+  return <p title={bar}>{foo}</p>
+}
+`
+    const { code, tagName } = compile(source, "counted")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    const element = root.host as HTMLElement & { foo: number | null }
+    // 1 is the module's default, 2 the instance's.
+    expect(element.foo).toBe(2)
+    element.foo = null
+    expect(element.foo).toBe(1)
+    // A removed attribute evaluates the default again.
+    element.setAttribute("foo", "9")
+    element.removeAttribute("foo")
+    expect(element.foo).toBe(3)
+  })
+
+  it("runs a module that uses names like the generated ones", async () => {
+    const source = `
+import { For, state } from "@naos-ui/core"
+const __naosEl = 42
+function __naosListItems() { return "ok" }
+export function Reserved() {
+  const rows = state([{ id: 1, name: "a" }])
+  return (
+    <div>
+      <p>{__naosEl}{__naosListItems()}</p>
+      <ul>
+        <For each={rows()}>
+          {(__naos_v0) => <li key={__naos_v0.id}>{__naos_v0.name}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "reserved")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    expect(query(root, "p").textContent).toBe("42ok")
+    expect(query(root, "li").textContent).toBe("a")
+  })
+
+  it("keeps the row in scope of handlers that name it indirectly", async () => {
+    const source = `
+import { For, state } from "@naos-ui/core"
+export function Indirect() {
+  const rows = state([{ id: 1, name: "a" }])
+  const seen = state("")
+  return (
+    <div>
+      <output>{seen()}</output>
+      <ul>
+        <For each={rows()}>
+          {(row) => (
+            <li key={row.id}>
+              <b onClick={() => seen.set("escape " + r\\u006fw.name)}>1</b>
+              <i onClick={() => seen.set("eval " + eval("ro" + "w.name"))}>2</i>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "indirect")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    query<HTMLElement>(root, "b").click()
+    await tick()
+    expect(query(root, "output").textContent).toBe("escape a")
+    query<HTMLElement>(root, "i").click()
+    await tick()
+    expect(query(root, "output").textContent).toBe("eval a")
+  })
+})
+
 describe("live checked and selected (#222)", () => {
   it("keeps controlling a checkbox and options after user input", async () => {
     const { code, tagName } = compile(checkedSource(false), "checked-binding")

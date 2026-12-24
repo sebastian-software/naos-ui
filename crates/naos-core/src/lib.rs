@@ -1390,25 +1390,90 @@ mod tests {
         let code = transform_component_module(source, "defaults.wc.tsx")
             .expect("defaults should compile")
             .code;
-        for literal in [
+        // The spec holds the defaults as they are when the module loads.
+        for default in [
             "    text: \"it's \\\"quoted\\\"\",\n",
+            "    joined: (\"a\" + \"b\"),\n",
             "    negative: -1.5,\n",
+            "    turned: -inf,\n",
+            "    start: nextId,\n",
             "    flag: true,\n",
             "    empty: undefined,\n",
         ] {
-            assert_contains(&code, literal);
+            assert_contains(&code, default);
         }
-        for (name, expression) in [
-            ("joined", "(\"a\" + \"b\")"),
-            ("turned", "-inf"),
-            ("start", "nextId"),
-        ] {
-            assert_contains(
-                &code,
-                &format!("    get {name}() {{\n      return {expression};\n    }},\n"),
+        // Instances, and attributes that restore a default, evaluate all but
+        // literals anew.
+        assert_contains(
+            &code,
+            "#props = { ...__naosComponentSpec.defaults, joined: (\"a\" + \"b\"), turned: -inf, start: nextId };",
+        );
+        assert_contains(
+            &code,
+            "}, [__naosStringProp, () => __naosStringProp(() => ((\"a\" + \"b\"))), __naosNumberProp, () => __naosNumberProp(() => (-inf)), () => __naosNumberProp(() => (nextId)), __naosBooleanProp, __naosRichProp]);",
+        );
+    }
+
+    #[test]
+    fn generated_names_should_avoid_the_names_a_module_uses() {
+        let source = r#"
+            import { For, state } from "@naos-ui/core";
+            const __naosEl = 42;
+            function __naosListItems() { return "ok"; }
+            export function Demo({ label: __naosLabel = "x" }: { label?: string } = {}) {
+              const rows = state([{ id: 1, name: "a" }]);
+              return (
+                <div title={__naosLabel}>
+                  <p>{__naosEl}{__naosListItems()}</p>
+                  <ul>
+                    <For each={rows()}>
+                      {(__naos_v0) => <li key={__naos_v0.id}>{__naos_v0.name}</li>}
+                    </For>
+                  </ul>
+                </div>
+              );
+            }
+        "#;
+        let result = transform_component_module(source, "demo.wc.tsx")
+            .expect("reserved-looking names should compile");
+        assert_contains(&result.code, "const __naosEl = 42;");
+        assert_contains(&result.code, "el as __na01El");
+        assert_contains(&result.code, "listItems as __na01ListItems");
+        assert_contains(&result.code, "const __na01_v0 = ");
+        assert_not_contains(&result.code, "__na00");
+        assert_not_contains(&result.code, " as __naos");
+        assert_eq!(result.props[0].local_name, "__naosLabel");
+
+        // Everything else, the source map included, is as for other names.
+        let plain = transform_component_module(&source.replace("__naos", "__user"), "demo.wc.tsx")
+            .expect("ordinary names should compile");
+        assert_eq!(
+            plain.code.replace("__naos", "__na01"),
+            result.code.replace("__naos", "__user")
+        );
+        assert_eq!(
+            plain.map.map(|map| map.mappings),
+            result.map.map(|map| map.mappings)
+        );
+    }
+
+    #[test]
+    fn row_handlers_should_keep_the_row_for_escaped_names_and_eval() {
+        for body in ["r\\u006fw.name", "eval(\"ro\" + \"w.name\")"] {
+            let source = format!(
+                "import {{ For, state }} from \"@naos-ui/core\";
+                export function Demo() {{
+                  const rows = state([{{ id: 1, name: \"a\" }}]);
+                  return <ul><For each={{rows()}}>{{(row) => (
+                    <li key={{row.id}} onClick={{() => globalThis.seen = {body}}}>Go</li>
+                  )}}</For></ul>;
+                }}"
             );
+            let code = transform_component_module(&source, "demo.wc.tsx")
+                .expect("the row handler should compile")
+                .code;
+            assert_contains(&code, "const row = node1Record.value;");
         }
-        assert_contains(&code, "#props = { ...__naosComponentSpec.defaults };");
     }
 
     #[test]
@@ -1432,7 +1497,7 @@ mod tests {
         // Every instance gets its own default array.
         assert_contains(
             &result.code,
-            "    get items() {\n      return [];\n    },\n    dense: false,\n",
+            "#props = { ...__naosComponentSpec.defaults, items: [] };",
         );
         assert_contains(&result.code, "}, [__naosRichProp, __naosBooleanProp]);");
         assert!(!result.code.contains("\"items\""));
@@ -3072,7 +3137,7 @@ mod tests {
             "this.#node1 = this.#node2 = __naosEl(\"tbody\")",
         );
         assert_contains(&result.code, "this.#node2 = this.#node1;");
-        assert_not_contains(&result.code, "data-naos-control");
+        assert_not_contains(&result.code, "__naosControl(");
         assert_not_contains(&result.code, "requiredHydrationElement(\"node2\")");
         // Native-only rows clone directly in the main document without inertDocument (#533).
         assert_contains(&result.code, "let __naosFor2Row;");
@@ -3304,7 +3369,7 @@ mod tests {
             &result.code,
             "reconcileKeyedList as __naosReconcileKeyedList",
         );
-        assert_not_contains(&result.code, "inertDocument as __naosInertDocument");
+        assert_not_contains(&result.code, "inertEl as __naosInertEl");
         assert_contains(&result.code, "registerKeyedList as __naosRegisterKeyedList");
         assert_not_contains(&result.code, "function reconcileKeyedNodes");
         assert_not_contains(&result.code, ".moveBefore(");
@@ -3561,7 +3626,7 @@ mod tests {
             &result.code,
             "if (__naos_v0 !== node3Record.v0) __naosSetChildAttr(node3Record.n0, \"label\", node3Record.v0 = __naos_v0);",
         );
-        assert_not_contains(&result.code, "node3Record.n0.setAttribute(");
+        assert_not_contains(&result.code, "__naosSetAttr(node3Record.n0");
         // Native elements keep the plain attribute helper and live property write.
         assert_contains(&result.code, "__naosSetValue(this.#node2, this.#s0);");
     }
@@ -3611,7 +3676,7 @@ mod tests {
             &result.code,
             "__naosSetChildAttr(node3Record.n0, \"label\", node3Record.v0 = __naos_v0);",
         );
-        assert_not_contains(&result.code, "node3Record.n0.setAttribute(");
+        assert_not_contains(&result.code, "__naosSetAttr(node3Record.n0");
     }
 
     #[test]

@@ -597,8 +597,7 @@ export const richProp: PropKind = () => [(value) => value]
 
 /**
  * Completes a component spec with its prop and attribute tables. `kinds` has
- * one entry per entry of `spec.defaults`, in the same order. A default that is
- * no literal is a getter there, so that every use evaluates it anew.
+ * one entry per entry of `spec.defaults`, in the same order.
  */
 export function propsSpec(
   spec: KernelSpec,
@@ -613,6 +612,8 @@ export function propsSpec(
       attribute: source.replace(/[A-Z]/g, "-$&").toLowerCase(),
       // Sources past the 31 SMI bits are marked dirty by name.
       bit: index < 31 ? 1 << index : 0,
+      // Without a mask, a change would invalidate every computed value.
+      cMask: 0,
       coerce,
       parse: parse!,
       prop: source,
@@ -633,8 +634,13 @@ export function defineProps(
   elementConstructor: CustomElementConstructor,
   spec: Pick<KernelSpec, "props" | "attrs">,
 ): void {
-  ;(elementConstructor as { observedAttributes?: readonly string[] }).observedAttributes ??=
-    Object.keys(spec.attrs ?? {})
+  if (!(elementConstructor as { observedAttributes?: readonly string[] }).observedAttributes) {
+    // A new array per read, since a subclass may change the one it gets.
+    Object.defineProperty(elementConstructor, "observedAttributes", {
+      configurable: true,
+      get: () => Object.keys(spec.attrs ?? {}),
+    })
+  }
   ;(elementConstructor.prototype as LifecycleElement).attributeChangedCallback ??= function (
     name,
     previous,

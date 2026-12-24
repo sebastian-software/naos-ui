@@ -175,6 +175,46 @@ pub fn transform_component_module_with_mode(
     sourcemap: bool,
     mode: CompileMode,
 ) -> CompilerResult<TransformResult> {
+    let transform =
+        |source: &str| transform_source(source, filename, package, dom_backend, sourcemap, mode);
+    let mut result = transform(source)?;
+    // Generated names start with `__naos`. When the module contains that text
+    // itself, they switch to a prefix it does not use, so they cannot collide.
+    // All prefixes have the same length, which keeps the source map valid.
+    if source.contains(GENERATED_PREFIX)
+        && let Some((authored, generated)) = unused_prefixes(source)
+    {
+        let renamed = transform(&source.replace(GENERATED_PREFIX, &authored))?;
+        result.code = renamed
+            .code
+            .replace(GENERATED_PREFIX, &generated)
+            .replace(&authored, GENERATED_PREFIX);
+        if let (Some(map), Some(renamed)) = (&mut result.map, renamed.map) {
+            map.mappings = renamed.mappings;
+        }
+    }
+    Ok(result)
+}
+
+/// How every name that generated code introduces next to authored code starts.
+const GENERATED_PREFIX: &str = "__naos";
+
+/// Two prefixes as long as [`GENERATED_PREFIX`] that `source` does not contain.
+fn unused_prefixes(source: &str) -> Option<(String, String)> {
+    let mut unused = (0..100)
+        .map(|number| format!("__na{number:02}"))
+        .filter(|prefix| !source.contains(prefix));
+    Some((unused.next()?, unused.next()?))
+}
+
+fn transform_source(
+    source: &str,
+    filename: &str,
+    package: &PackageContext,
+    dom_backend: DomBackend,
+    sourcemap: bool,
+    mode: CompileMode,
+) -> CompilerResult<TransformResult> {
     let analyzed = analyze_component_module_with_metadata(
         source,
         filename,
@@ -2252,25 +2292,33 @@ impl<'a> CodeGenerator<'a> {
         }
         writeln!(code, "  defaults: {{").map_err(format_error)?;
         for prop in props {
-            let default = default_value_for_prop(prop);
-            if is_literal_default(&default) {
-                writeln!(code, "    {}: {default},", prop.local_name).map_err(format_error)?;
-            } else {
-                // Every instance evaluates its own arrays, objects, calls and
-                // module state.
-                writeln!(code, "    get {}() {{", prop.local_name).map_err(format_error)?;
-                writeln!(code, "      return {default};").map_err(format_error)?;
-                writeln!(code, "    }},").map_err(format_error)?;
-            }
+            writeln!(
+                code,
+                "    {}: {},",
+                prop.local_name,
+                default_value_for_prop(prop)
+            )
+            .map_err(format_error)?;
         }
         writeln!(code, "  }},").map_err(format_error)?;
         let kinds = props
             .iter()
-            .map(|prop| match prop.kind {
-                PropKind::String => "__naosStringProp",
-                PropKind::Boolean => "__naosBooleanProp",
-                PropKind::Number => "__naosNumberProp",
-                PropKind::Rich => "__naosRichProp",
+            .map(|prop| {
+                let kind = match prop.kind {
+                    PropKind::String => "__naosStringProp",
+                    PropKind::Boolean => "__naosBooleanProp",
+                    PropKind::Number => "__naosNumberProp",
+                    PropKind::Rich => "__naosRichProp",
+                };
+                let default = default_value_for_prop(prop);
+                if matches!(prop.kind, PropKind::String | PropKind::Number)
+                    && !is_literal_default(&default)
+                {
+                    // An attribute that restores the default evaluates it anew.
+                    format!("() => {kind}(() => ({default}))")
+                } else {
+                    kind.to_owned()
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -2377,8 +2425,16 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         if !self.module.props.is_empty() {
-            writeln!(code, "  #props = {{ ...__naosComponentSpec.defaults }};")
-                .map_err(format_error)?;
+            write!(code, "  #props = {{ ...__naosComponentSpec.defaults").map_err(format_error)?;
+            // Every instance evaluates its own arrays, objects, calls and
+            // module state.
+            for prop in &self.module.props {
+                let default = default_value_for_prop(prop);
+                if !is_literal_default(&default) {
+                    write!(code, ", {}: {default}", prop.local_name).map_err(format_error)?;
+                }
+            }
+            writeln!(code, " }};").map_err(format_error)?;
         }
         for index in 0..self.module.states.len() {
             writeln!(code, "  #s{index};").map_err(format_error)?;
@@ -7316,9 +7372,14 @@ fn is_dependency_identifier_char(ch: char) -> bool {
     ch == '_' || ch == '$' || ch.is_ascii_alphanumeric()
 }
 
-/// Whether `name` occurs in generated code as a whole identifier token. Property
-/// names count too, which at worst passes one binding a method does not need.
+/// Whether `name` may occur in generated code as a whole identifier token.
+/// Property names count too, which at worst passes one binding a method does not
+/// need. A Unicode escape or a direct `eval()` can mean any name.
 fn mentions_identifier(source: &str, name: &str) -> bool {
+    source.contains("\\u") || has_identifier(source, "eval") || has_identifier(source, name)
+}
+
+fn has_identifier(source: &str, name: &str) -> bool {
     source.match_indices(name).any(|(start, _)| {
         let before = source[..start].chars().next_back();
         let after = source[start + name.len()..].chars().next();
@@ -9135,7 +9196,7 @@ impl ListRowBinding {
 
     fn unguarded_update_lines(&self, record: &str) -> Vec<String> {
         let cache = &self.cache_property;
-        // Reserved, so it never shadows an authored name in the row scope.
+        // Never shadows an authored name, see `GENERATED_PREFIX`.
         let local = format!("__naos_{cache}");
         let changed = format!("if ({local} !== {record}.{cache})");
         match &self.write {

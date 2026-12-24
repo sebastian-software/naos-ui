@@ -389,7 +389,7 @@ function collectReflectedProps(compiled) {
   const details = compiled.match(/\n\}, \[[^\]]*\], \{\n([\s\S]*?)\n\}\);/)
   if (!details) return reflected
   for (const match of details[1].matchAll(
-    /^\s*([A-Za-z_$][A-Za-z0-9_$]*):\s*\{([^}]*\breflect:\s*true\b[^}]*)\}/gm,
+    /^\s*([\p{ID_Start}_$][\p{ID_Continue}$]*):\s*\{([^}]*\breflect:\s*true\b[^}]*)\}/gmu,
   )) {
     reflected.add(match[2].match(/\bname:\s*"([^"]+)"/)?.[1] ?? match[1])
   }
