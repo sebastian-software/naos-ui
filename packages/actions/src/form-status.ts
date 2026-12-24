@@ -54,7 +54,8 @@ function associatedForm(from: Element): HTMLFormElement | null {
     } else if (node.nodeType === 11 && "host" in node) {
       node = (node as ShadowRoot).host
     } else {
-      node = node.parentNode
+      // An element named "parentNode" would hide that the document has none.
+      node = node.nodeType === 9 ? null : node.parentNode
     }
   }
 

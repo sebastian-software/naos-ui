@@ -76,7 +76,7 @@ describe("template HTML", () => {
       childNodes: MiniNode[]
       firstChild: MiniNode | null
       nextSibling: MiniNode | null
-      replaceChild(next: MiniNode, old: MiniNode): void
+      replaceWith(next: MiniNode): void
       cloneNode(deep?: boolean): MiniNode
     }
     const relink = (parent: MiniNode) => {
@@ -95,10 +95,10 @@ describe("template HTML", () => {
         childNodes: [...children],
         firstChild: null,
         nextSibling: null,
-        replaceChild(next: MiniNode, old: MiniNode) {
-          const idx = this.childNodes.indexOf(old)
-          if (idx >= 0) this.childNodes[idx] = next
-          relink(this)
+        replaceWith(next: MiniNode) {
+          const parent = this.parentNode!
+          parent.childNodes[parent.childNodes.indexOf(this)] = next
+          relink(parent)
         },
         cloneNode(deep?: boolean) {
           return makeNode(
@@ -117,6 +117,13 @@ describe("template HTML", () => {
       createTextNode: (text: string) => {
         textNodesCreated += 1
         return makeNode(3, text)
+      },
+      createTreeWalker: (root: MiniNode, whatToShow: number) => {
+        expect(whatToShow).toBe(128)
+        const comments = (node: MiniNode): MiniNode[] =>
+          node.nodeType === 8 ? [node] : node.childNodes.flatMap(comments)
+        const found = comments(root)
+        return { nextNode: () => found.shift() ?? null }
       },
       createElement: () => {
         const content = makeNode(11)

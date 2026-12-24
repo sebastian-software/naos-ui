@@ -765,6 +765,7 @@ describe("containerDriver & DOM helpers", () => {
 
     list.contains = (node: unknown) => node === row || node === btnA || node === btnB
     row.contains = (node: unknown) => node === row || node === btnA || node === btnB
+    list.children = [row]
     list.getRootNode = () => ({ activeElement: btnA })
 
     expect(resolveFocusedChild(list as unknown as Element)).toBe(row)
