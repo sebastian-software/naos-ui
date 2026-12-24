@@ -1,6 +1,6 @@
 {
   "name": "@naos-ui/primitives",
-  "version": "1.3.0",
+  "version": "2.0.0",
   "description": "Headless Naos Custom Elements for dialogs, popovers, menus, tooltips, and toasts.",
   "license": "Apache-2.0",
   "type": "module",

@@ -1,5 +1,45 @@
 # Changelog
 
+## [2.0.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.3.0...naos-ui-v2.0.0) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* **primitives:** @naos-ui/primitives no longer ships these 25 families, their subpath exports, or their naos-* elements: accordion (and accordion-item), avatar, button, button-group, checkbox, collapsible, combobox (and combobox-item), date-picker, editable, field, file-upload, listbox (and listbox-item), number-input, pin-input, progress, radio and radio-group, rating-group, segmented-control (and segmented-item), select (and select-item), slider, switch, tabs (with tab and tab-panel), tags-input, toggle, and toggle-group (and toggle-item). The 8 retained primitives are dialog, popover, dropdown, menu (with menu-item), context-menu, hover-card, tooltip, and toast (with toast-root). See docs/migration-2.md for replacements.
+* **compiler:** Primitive props (string, number, boolean) no longer reflect JavaScript property writes or parent updates to host attributes by default. HTML attributes and setAttribute() still update the props. Components whose CSS, DOM queries or observers read a host attribute must opt in with `export const options = { reflect: ["name"] }` or `reflect: true` ([#573](https://github.com/sebastian-software/naos-ui/issues/573)).
+
+### Features
+
+* **compiler:** finalize 2.0.0 release readiness and explicit reflection contract ([#585](https://github.com/sebastian-software/naos-ui/issues/585)) ([afa330f](https://github.com/sebastian-software/naos-ui/commit/afa330fc646fe99d46fae0e7e2550868e801763f)), closes [#574](https://github.com/sebastian-software/naos-ui/issues/574) [#577](https://github.com/sebastian-software/naos-ui/issues/577) [#578](https://github.com/sebastian-software/naos-ui/issues/578) [#233](https://github.com/sebastian-software/naos-ui/issues/233)
+* **primitives:** narrow @naos-ui/primitives to headless overlay, dialog, tooltip, and toast infrastructure ([#589](https://github.com/sebastian-software/naos-ui/issues/589)) ([c9c36f7](https://github.com/sebastian-software/naos-ui/commit/c9c36f79a4fce084cd48cd66323058a33357dd0b)), closes [#587](https://github.com/sebastian-software/naos-ui/issues/587)
+
+
+### Bug Fixes
+
+* **primitives,unplugin:** polish collection/overlay primitives and fix CSS fallback minifier ([#584](https://github.com/sebastian-software/naos-ui/issues/584)) ([9d19f3f](https://github.com/sebastian-software/naos-ui/commit/9d19f3fa186827830ceb5683e609bcbe22b44a3b)), closes [#581](https://github.com/sebastian-software/naos-ui/issues/581) [#582](https://github.com/sebastian-software/naos-ui/issues/582)
+* **router,virtual,data:** serialize action loads and fix virtual/data edge cases ([#583](https://github.com/sebastian-software/naos-ui/issues/583)) ([9efa656](https://github.com/sebastian-software/naos-ui/commit/9efa656d981ecb57ee6049261b20c4764e99f763)), closes [#576](https://github.com/sebastian-software/naos-ui/issues/576) [#580](https://github.com/sebastian-software/naos-ui/issues/580)
+* **runtime,compiler,primitives:** resolve 2.0 reflection, live-property, scheduler, and codegen bugs ([#586](https://github.com/sebastian-software/naos-ui/issues/586)) ([b5f79dd](https://github.com/sebastian-software/naos-ui/commit/b5f79dd72af296115b21f88b6aeb0b37fd3ded12)), closes [#575](https://github.com/sebastian-software/naos-ui/issues/575) [#579](https://github.com/sebastian-software/naos-ui/issues/579)
+* **runtime,primitives:** forward parent open bindings to live overlay state ([#590](https://github.com/sebastian-software/naos-ui/issues/590)) ([fbed223](https://github.com/sebastian-software/naos-ui/commit/fbed22352ac55fce0c22344d26f2bd4a39709f9e)), closes [#587](https://github.com/sebastian-software/naos-ui/issues/587)
+* **virtual:** resolve scaled-footer and scroller-detection edge cases ([#588](https://github.com/sebastian-software/naos-ui/issues/588)) ([f0f37e9](https://github.com/sebastian-software/naos-ui/commit/f0f37e924474e4266330792936d4dbe6b4128c6f)), closes [#521](https://github.com/sebastian-software/naos-ui/issues/521)
+
+
+### Performance Improvements
+
+* **compiler,runtime:** cut generated JS 12.9% with bitmask updates, direct reactive lowering, and array-first keyed lists ([#566](https://github.com/sebastian-software/naos-ui/issues/566)) ([3815ab5](https://github.com/sebastian-software/naos-ui/commit/3815ab5f4cf8e9c1528275ee1c077b4bc7a74119))
+* **compiler,runtime:** delegate list row events and support pure helper calls ([#591](https://github.com/sebastian-software/naos-ui/issues/591)) ([fdb43b3](https://github.com/sebastian-software/naos-ui/commit/fdb43b368909b831cdf1cdbf3dd75e121e04ccc4))
+* **compiler,vite,unplugin:** add compile mode for production DCE and minify ?inline CSS ([#571](https://github.com/sebastian-software/naos-ui/issues/571)) ([cc0e661](https://github.com/sebastian-software/naos-ui/commit/cc0e66112bdaa8b8942f0a3c823a05a8a3812bbe))
+* **compiler:** add persistent N-API worker pool, async transforms, package caching, and CLI batching ([#560](https://github.com/sebastian-software/naos-ui/issues/560)) ([bd671e6](https://github.com/sebastian-software/naos-ui/commit/bd671e661afe80778c0fa566668fd7e32b166019))
+* **compiler:** consolidate naos-core to a single OXC parse and drop redundant codegen passes ([#563](https://github.com/sebastian-software/naos-ui/issues/563)) ([0986fd9](https://github.com/sebastian-software/naos-ui/commit/0986fd91e1854ec4a4479ba96be2d63acafcd60f))
+* **compiler:** wire sourcemap option through bindings, bundlers, and CLI ([#565](https://github.com/sebastian-software/naos-ui/issues/565)) ([60ed1ca](https://github.com/sebastian-software/naos-ui/commit/60ed1ca6df53a2742b6524cbc584b686e9f58f62))
+* **data,data-convex:** eliminate subscription churn, redundant notifications, per-entry timers, and O(P^2) paging ([#567](https://github.com/sebastian-software/naos-ui/issues/567)) ([0048434](https://github.com/sebastian-software/naos-ui/commit/0048434e5fe22e3e15436357743ca9f1338a2221))
+* **motion:** cut layout thrashing, off-screen FLIP work, and spring cost ([#568](https://github.com/sebastian-software/naos-ui/issues/568)) ([d2638c1](https://github.com/sebastian-software/naos-ui/commit/d2638c11a822b88583b0126c7624da8304474791))
+* **primitives:** delegate compound collection hosts and drop per-instance observers ([#569](https://github.com/sebastian-software/naos-ui/issues/569)) ([92783b0](https://github.com/sebastian-software/naos-ui/commit/92783b01bf549736ccf35c6fe2dbc2581350cf86))
+* **primitives:** eliminate O(N) scans, redundant renders, and row churn in option lists ([#562](https://github.com/sebastian-software/naos-ui/issues/562)) ([c3f7239](https://github.com/sebastian-software/naos-ui/commit/c3f7239335b101f1752f6b99de231069c0359476))
+* **primitives:** move live host properties to class prototypes ([#572](https://github.com/sebastian-software/naos-ui/issues/572)) ([9a81e81](https://github.com/sebastian-software/naos-ui/commit/9a81e81830593dac6269aa6d5eb12ee9fa95bd59))
+* **router:** eliminate shadow wildcard scans and parallelize code/data loading ([#561](https://github.com/sebastian-software/naos-ui/issues/561)) ([7d4db99](https://github.com/sebastian-software/naos-ui/commit/7d4db99ea04615243a8fe8028cef598587fc810f))
+* **runtime,compiler:** add depth-ordered scheduler, monomorphic Kernel, template walks, and DSD style deduplication ([#570](https://github.com/sebastian-software/naos-ui/issues/570)) ([1ca30a3](https://github.com/sebastian-software/naos-ui/commit/1ca30a3ce96c55268ff64cb22de195de3b2c157b))
+* **virtual:** incremental Fenwick setLength and scroll/resize hot paths ([#559](https://github.com/sebastian-software/naos-ui/issues/559)) ([b96b342](https://github.com/sebastian-software/naos-ui/commit/b96b342624ecff0cac99c8cdcba3eb19aebe4714))
+
 ## [1.3.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v1.2.1...naos-ui-v1.3.0) (2026-12-22)
 
 
