@@ -129,19 +129,26 @@ test("delegated rows reach a form with a field named addEventListener", async ({
   await open(page)
   const clicked = await page.evaluate(() => {
     const list = document.createElement("div")
-    list.innerHTML = `<form><input name="addEventListener"><b></b></form>`
+    list.innerHTML = `<form><input name="addEventListener"><b></b></form><form><b></b></form>`
     document.body.append(list)
-    const form = list.firstElementChild!
-    const record = { node: form, value: "row" }
-    Object.assign(form, { [internal.ROW]: record })
     const seen: string[] = []
-    internal.delegateRows<typeof record>(list, "click", {
+    const [field, method] = list.children
+    // A form with a method of its own keeps it.
+    Object.assign(method!, {
+      addEventListener(this: Element, ...listener: Parameters<Element["addEventListener"]>) {
+        seen.push("method")
+        Element.prototype.addEventListener.apply(this, listener)
+      },
+    })
+    Object.assign(field!, { [internal.ROW]: { node: field, value: "field row" } })
+    Object.assign(method!, { [internal.ROW]: { node: method, value: "method row" } })
+    internal.delegateRows<{ value: string }>(list, "click", {
       node: (_event, row) => seen.push(row.value),
     })
-    list.querySelector("b")!.click()
+    for (const target of list.querySelectorAll("b")) target.click()
     return seen
   })
-  expect(clicked).toEqual(["row"])
+  expect(clicked).toEqual(["field row", "method", "method row"])
 })
 
 test("the form status search stops at forms and documents that hide their properties", async ({

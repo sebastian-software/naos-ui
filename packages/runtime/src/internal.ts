@@ -2119,9 +2119,11 @@ export function delegateRows<Rec>(
         if (parentOf(node) === container) record = rowRecord(container, node) as typeof record
         if (!record) continue
         for (const [target, listener] of listeners) {
-          if (record[target] === node) {
-            member(node, "addEventListener").call(node, type, listener)
-          }
+          if (record[target] !== node) continue
+          // A form can have a method of its own, or a field of that name.
+          const own = node.addEventListener
+          const add = typeof own === "function" ? own : member(node, "addEventListener")
+          add.call(node, type, listener)
         }
       }
     },

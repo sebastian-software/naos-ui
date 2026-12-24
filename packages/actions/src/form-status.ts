@@ -25,7 +25,12 @@ function tagOf(node: unknown): string {
 }
 
 function isForm(node: unknown): node is HTMLFormElement {
-  return tagOf(node) === "[object HTMLFormElement]"
+  // The tag also covers forms of another window. A DOM emulation can tag a
+  // subclass with its own name, which only `instanceof` recognises.
+  return (
+    tagOf(node) === "[object HTMLFormElement]" ||
+    (typeof HTMLFormElement !== "undefined" && node instanceof HTMLFormElement)
+  )
 }
 
 function handleStatusProbe(event: Event): void {
