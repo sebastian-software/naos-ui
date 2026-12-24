@@ -36,7 +36,8 @@ struct Lookups {
     texts: BTreeSet<String>,
 }
 
-/// The markers `hydrate()` looks up, each paired with the field it fills.
+/// The fields `hydrate()` fills, each with its marker, or with `>` and the
+/// field of its parent for the only text of an element.
 pub(super) fn hydrated_fields(code: &str) -> Vec<(String, String)> {
     let Some((before, after)) = code.split_once("] = __naosHydrationNodes(__naosInstance.root, \"")
     else {
@@ -49,16 +50,27 @@ pub(super) fn hydrated_fields(code: &str) -> Vec<(String, String)> {
     assert_eq!(fields.len(), names.len(), "{code}");
     fields
         .iter()
-        .zip(names)
+        .zip(&names)
         .map(|(field, name)| {
-            let marker = if name.starts_with("text") {
-                name.to_owned()
+            let marker = if let Some(index) = name.strip_prefix('>') {
+                let parent = index.parse::<usize>().map(|index| fields[index]);
+                format!(
+                    ">{}",
+                    parent.unwrap_or_default().trim_start_matches("this.#")
+                )
+            } else if name.starts_with("text") {
+                (*name).to_owned()
             } else {
                 format!("node{name}")
             };
             (field.trim_start_matches("this.#").to_owned(), marker)
         })
         .collect()
+}
+
+/// Whether `hydrate()` fills `field` with the text child of the `parent` field.
+pub(super) fn hydrates_child_text(code: &str, field: &str, parent: &str) -> bool {
+    hydrated_fields(code).contains(&(field.to_owned(), format!(">{parent}")))
 }
 
 /// Whether `hydrate()` fills `field` from the marker of the same name.
@@ -71,6 +83,7 @@ pub(super) fn hydrates(code: &str, field: &str) -> bool {
 fn lookups(code: &str) -> Lookups {
     let (texts, nodes) = hydrated_fields(code)
         .into_iter()
+        .filter(|(_, marker)| !marker.starts_with('>'))
         .map(|(field, marker)| {
             assert_eq!(field, marker, "{code}");
             marker

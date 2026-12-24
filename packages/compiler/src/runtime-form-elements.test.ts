@@ -161,9 +161,7 @@ describe("defineForm", () => {
     document.body.append(element)
     element.formResetCallback()
     expect(initState).toHaveBeenCalledTimes(2)
-    // Nothing to restore, and nothing breaks.
-    element.formStateRestoreCallback("saved", "restore")
-    expect(initState).toHaveBeenCalledTimes(2)
+    expect("formStateRestoreCallback" in element).toBe(false)
   })
 
   it("keeps a custom message until it is cleared", () => {
@@ -204,6 +202,23 @@ describe("defineFormModel", () => {
     element.formResetCallback()
     expect(element.value).toBe("c")
     expect(internals.setFormValue).toHaveBeenLastCalledWith("c")
+  })
+
+  it("answers a subclass that asks while the shadow root is attached", () => {
+    const { Field } = define(model("value"), "valueModel")
+    const seen: unknown[] = []
+    class Sub extends Field {
+      override attachShadow(init: ShadowRootInit) {
+        const self = this as unknown as FieldElement
+        self.setCustomValidity("Early")
+        seen.push(self.value, self.checkValidity(), self.validationMessage)
+        return super.attachShadow(init)
+      }
+    }
+    customElements.define("x-form-sub", Sub)
+    const { element } = create("x-form-sub")
+    expect(seen).toEqual(["", false, "Early"])
+    expect(element.validationMessage).toBe("Early")
   })
 
   it("coerces a checked value and reads the attribute as a flag", () => {

@@ -12,7 +12,7 @@ export const K = Symbol("naos.kernel")
 /**
  * Hydration markers inside a native template live in its inert content fragment.
  * Output of earlier compilers looks up each marker with this; current output
- * resolves them all at once with {@link hydrationMarkers}.
+ * resolves them all at once with {@link hydrationNodes}.
  */
 export function findHydrationMarker(root: ParentNode, selector: string): Element | null {
   const match = root.querySelector(selector)
@@ -148,14 +148,21 @@ const markerIndexes = /* @__PURE__ */ new Map<string, Map<string, number>>()
 
 /**
  * Resolves the nodes of a prerendered component in one pass. `names` lists
- * them separated by spaces: `3` is the element marked `node3`, and `text2` the
- * text of that marker.
+ * them separated by spaces: `3` is the element marked `node3`, `text2` the text
+ * of that marker, and `>0` the only text child of the first element in the
+ * list. They resolve in that order, since adopting a text removes its marker
+ * comments, which a mismatch in an earlier one has to see. A list with `>`
+ * needs {@link hydrationChildText}, which other components can then omit.
  */
-export function hydrationNodes(root: ParentNode, names: string): KernelNode[] {
+export function hydrationNodes(
+  root: ParentNode,
+  names: string,
+  childText?: typeof hydrationChildText,
+): KernelNode[] {
   let indexes = markerIndexes.get(names)
   if (!indexes) {
     indexes = new Map(
-      names.split(" ").map((name, index) => [name[0] === "t" ? name : `node${name}`, index]),
+      names.split(" ").map((name, index) => [/^\d/.test(name) ? `node${name}` : name, index]),
     )
     markerIndexes.set(names, indexes)
   }
@@ -166,7 +173,10 @@ export function hydrationNodes(root: ParentNode, names: string): KernelNode[] {
   })
   const owner = { root }
   indexes.forEach((index, name) => {
-    nodes[index] = (name[0] === "t" ? markedText : markedElement)(owner, name, nodes[index])
+    nodes[index] =
+      name[0] === ">"
+        ? childText!(owner, nodes[+name.slice(1)] as Element)
+        : (name[0] === "t" ? markedText : markedElement)(owner, name, nodes[index])
   })
   return nodes as KernelNode[]
 }
@@ -317,7 +327,7 @@ export type KernelSpec = {
   reset?(): () => unknown
   restore?(): (state: unknown, mode: unknown) => unknown
   /** Set by {@link defineFormModel}. */
-  adoptFormValue?(kernel: Kernel): void
+  adoptFormValue?(element: HTMLElement): void
 }
 
 const F_MOUNTED = 1
@@ -382,10 +392,6 @@ export class KernelCold {
   declare runKeyed?: (kernel: Kernel) => void
   /** Selector/key pairs whose row bindings run in the next flush. */
   declare keyedPending?: unknown[] | null
-  /** The message of `setCustomValidity()`. */
-  declare formError?: string
-  /** The assigned value of a form model; `undefined` follows the attribute. */
-  declare formValue?: string | boolean
 }
 
 /** Mirrors `FormControlHandle` of `@naos-ui/core`. */
@@ -449,9 +455,25 @@ function ensureCold(kernel: Kernel): KernelCold {
 }
 
 type KernelElement = HTMLElement & { [K]?: Kernel }
+/**
+ * What a form control keeps besides its kernel. It exists first: a subclass can
+ * read the native members while the kernel attaches the shadow root.
+ */
+type FormState = {
+  readonly internals: ElementInternals
+  readonly spec: KernelSpec
+  /** Created on first use. */
+  handle: FormHandle | undefined
+  /** The message of `setCustomValidity()`. */
+  error: string
+  /** The assigned value of a form model; `undefined` follows the attribute. */
+  value: string | boolean | undefined
+}
+
 type FormElement = HTMLElement & {
   [K]: Kernel
-  [formKey]: FormHandle
+  [F]: FormState
+  readonly [formKey]: FormHandle
 }
 type StateAccessor<Value> = (() => Value) & {
   set(value: Value): void
@@ -461,6 +483,7 @@ type StateAccessor<Value> = (() => Value) & {
 const metadataKey = /* @__PURE__ */ Symbol.for("naos.component.metadata")
 /** `formControlKey` of `@naos-ui/core`. */
 const formKey: unique symbol = /* @__PURE__ */ Symbol.for("naos.formControl")
+const F: unique symbol = /* @__PURE__ */ Symbol("naos.form")
 type KeyedUpdate = () => void
 
 /** Keyed-selector row bindings by selector name, then by key. */
@@ -777,22 +800,16 @@ export function defineProps(
 const ALL_DIRTY = -1 as unknown as DirtySources
 
 /** Writes the submission value where it changed, then validates. */
-function syncForm(kernel: Kernel, dirty: DirtySources, overflow?: DirtySources): void {
-  const element = kernel.element as FormElement
-  const { internals } = element[formKey]
-  kernel.spec.formValue!.call(element, internals, dirty, overflow)
-  validateForm(kernel, internals)
+function syncForm(element: FormElement, dirty: DirtySources, overflow?: DirtySources): void {
+  const form = element[F]
+  form.spec.formValue!.call(element, form.internals, dirty, overflow)
+  validateForm(element, form)
 }
 
-function validateForm({ cold, element, spec }: Kernel, internals: ElementInternals): void {
+function validateForm(element: FormElement, { error, internals, spec }: FormState): void {
   const anchor = spec.validate?.call(element)(internals) as HTMLElement | undefined
-  const message = cold?.formError
-  if (message) {
-    internals.setValidity(
-      { customError: true },
-      message,
-      anchor?.nodeType === 1 ? anchor : undefined,
-    )
+  if (error) {
+    internals.setValidity({ customError: true }, error, anchor?.nodeType === 1 ? anchor : undefined)
   }
   spec.afterValidate?.call(element)(internals)
 }
@@ -819,45 +836,58 @@ export function defineForm(
   elementConstructor: CustomElementConstructor,
   spec: KernelSpec,
 ): KernelSpec {
-  spec.syncFormValue = syncForm
+  spec.syncFormValue = (kernel, dirty, overflow) =>
+    syncForm(kernel.element as FormElement, dirty, overflow)
   ;(elementConstructor as { formAssociated?: boolean }).formAssociated = true
   for (const name of ["form", "labels", "validity", "validationMessage", "willValidate"] as const) {
     Object.defineProperty(elementConstructor.prototype, name, {
       configurable: true,
       get(this: FormElement) {
-        return this[formKey].internals[name]
+        return this[F].internals[name]
       },
     })
   }
+  Object.defineProperty(elementConstructor.prototype, formKey, {
+    configurable: true,
+    get(this: FormElement) {
+      const form = this[F]
+      return (form.handle ??= {
+        formAssociated: true,
+        internals: form.internals,
+        // Only a form model tells assigned values from the attribute.
+        ...(spec.adoptFormValue && { isValueDirty: () => form.value !== undefined }),
+        sync: () => syncForm(this, ALL_DIRTY),
+      })
+    },
+  })
   for (const name of ["checkValidity", "reportValidity"] as const) {
     defineMethod(elementConstructor, name, function (this: FormElement) {
-      return this[formKey].internals[name]()
+      return this[F].internals[name]()
     })
   }
   defineMethod(
     elementConstructor,
     "setCustomValidity",
     function (this: FormElement, message: unknown) {
-      const kernel = this[K]
-      const cold = ensureCold(kernel)
-      const { internals } = this[formKey]
+      const form = this[F]
       const next = String(message)
-      if (!next && cold.formError) internals.setValidity({})
-      cold.formError = next
-      validateForm(kernel, internals)
+      if (!next && form.error) form.internals.setValidity({})
+      form.error = next
+      validateForm(this, form)
     },
   )
   defineMethod(elementConstructor, "formResetCallback", resetForm)
-  defineMethod(
-    elementConstructor,
-    "formStateRestoreCallback",
-    function (this: FormElement, state: unknown, mode: unknown) {
-      const { restore } = this[K].spec
-      if (!restore) return
-      restore.call(this)(state, mode)
-      flushAll(this[K])
-    },
-  )
+  const { restore } = spec
+  if (restore) {
+    defineMethod(
+      elementConstructor,
+      "formStateRestoreCallback",
+      function (this: FormElement, state: unknown, mode: unknown) {
+        restore.call(this)(state, mode)
+        flushAll(this[K])
+      },
+    )
+  }
   defineMethod(
     elementConstructor,
     "formDisabledCallback",
@@ -879,14 +909,15 @@ export function createFormKernel(
   spec: KernelSpec,
   props?: Record<string, unknown>,
 ): Kernel {
-  const kernel = createKernel(element, spec, props)
-  ;(element as FormElement)[formKey] = {
-    formAssociated: true,
+  ;(element as FormElement)[F] = {
+    error: "",
+    handle: undefined,
     internals: element.attachInternals(),
-    sync: () => syncForm(kernel, ALL_DIRTY),
+    spec,
+    value: undefined,
   }
-  spec.adoptFormValue?.(kernel)
-  return kernel
+  spec.adoptFormValue?.(element)
+  return createKernel(element, spec, props)
 }
 
 /** The property pair of a form value, whose attribute holds the default. */
@@ -923,23 +954,23 @@ export function defineFormModel(
   spec: KernelSpec,
   { live, initial, coerce, read, write }: FormModel,
 ): KernelSpec {
-  const syncModel = (kernel: Kernel) => {
+  const syncModel = (kernel: Kernel | undefined) => {
+    // A write from inside the constructor; the first connect syncs it.
+    if (!kernel) return
     markAllDirty(kernel)
     // A parent's `value` write batches like a prop write (#238).
     if (kernel.mounted) flushPropChange(kernel)
-    else syncForm(kernel, ALL_DIRTY)
+    else syncForm(kernel.element as FormElement, ALL_DIRTY)
   }
   // Takes over what was written before the upgrade.
-  spec.adoptFormValue = (kernel) => {
-    const element = kernel.element as FormElement
+  spec.adoptFormValue = (element) => {
     const own = element as unknown as Record<string, unknown>
-    const cold = ensureCold(kernel)
-    element[formKey].isValueDirty = () => cold.formValue !== undefined
+    const form = (element as FormElement)[F]
     for (const name of [initial, live]) {
       if (!Object.hasOwn(own, name)) continue
       const value = own[name]
       delete own[name]
-      if (name === live) cold.formValue = coerce(value)
+      if (name === live) form.value = coerce(value)
       else write(element, value)
     }
   }
@@ -957,13 +988,13 @@ export function defineFormModel(
     [live]: {
       configurable: true,
       get(this: FormElement) {
-        return this[K].cold!.formValue ?? (this as unknown as Record<string, unknown>)[initial]
+        return this[F].value ?? (this as unknown as Record<string, unknown>)[initial]
       },
       set(this: FormElement, value: unknown) {
-        const cold = this[K].cold!
+        const form = this[F]
         const next = coerce(value)
-        if (next === cold.formValue) return
-        cold.formValue = next
+        if (next === form.value) return
+        form.value = next
         syncModel(this[K])
       },
     },
@@ -979,15 +1010,14 @@ export function defineFormModel(
       const kernel = this[K]
       if (name !== live) {
         attrChangedHook?.(kernel, name, previous, next)
-      } else if (previous !== next && kernel.cold!.formValue === undefined) syncModel(kernel)
+      } else if (previous !== next && this[F].value === undefined) syncModel(kernel)
     },
   )
   defineMethod(elementConstructor, "formResetCallback", function (this: FormElement) {
-    const kernel = this[K]
-    kernel.cold!.formValue = undefined
+    this[F].value = undefined
     resetForm.call(this)
     // The accessors work before the first connect, and so does a reset.
-    if (!kernel.mounted) syncForm(kernel, ALL_DIRTY)
+    if (!this[K].mounted) syncForm(this, ALL_DIRTY)
   })
   return spec
 }

@@ -199,9 +199,9 @@ afterAll(() => {
   if (directory) rmSync(directory, { force: true, recursive: true })
 })
 
-/** The names a component hydrates: `3` for the element `node3`, `text2` for a text. */
+/** What a component hydrates, in the notation of `hydrationNodes()`. */
 function hydrationLookups(code: string): string[] {
-  const names = code.match(/__naosHydrationNodes\(__naosInstance\.root, "([^"]*)"\)/)?.[1]
+  const names = code.match(/__naosHydrationNodes\(__naosInstance\.root, "([^"]*)"/)?.[1]
   expect(names).toBeDefined()
   return names!.split(" ")
 }
@@ -214,11 +214,11 @@ describe("hydration markers for components with static rows (#452)", () => {
     // p (title), button (listener), input (ref), the two Show branches, the
     // list container and the bound textarea. The list field reuses its
     // container's.
-    expect(lookups.filter((name) => !name.startsWith("text"))).toHaveLength(7)
+    expect(lookups.filter((name) => /^\d/.test(name))).toHaveLength(7)
     // {label} in the paragraph, {count()} in the button and in <strong>.
     expect(lookups.filter((name) => name.startsWith("text"))).toHaveLength(3)
     // The bound textarea's text, through its parent element.
-    expect(count(code, "__naosHydrationChildText(__naosInstance, this.#")).toBe(1)
+    expect(lookups.filter((name) => name.startsWith(">"))).toHaveLength(1)
     // One private field per looked-up node or text, none for the static rows.
     expect(code.match(/^ {2}#(?:node|text)\d+\w*;$/gm)).toHaveLength(12)
     // The static heading text (text0) is never stored as a private field, and

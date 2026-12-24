@@ -2,7 +2,7 @@
 //! Declarative Shadow DOM serializer has to follow.
 
 use super::escape_raw_text;
-use super::hydration_marker_tests::hydrates;
+use super::hydration_marker_tests::{hydrates, hydrates_child_text};
 use crate::{
     DeclarativeShadowDomRenderResult, DomBackend, PackageContext,
     render_declarative_shadow_dom_module, render_declarative_shadow_dom_module_with_inline_styles,
@@ -250,12 +250,10 @@ fn dsd_rcdata_and_raw_text_children_should_be_unmarked_text() {
 #[test]
 fn client_should_hydrate_text_only_children_through_their_parent() {
     let code = transform(TEXT_ONLY);
+    assert!(hydrates_child_text(&code, "text0", "node1"), "{code}");
+    assert!(hydrates_child_text(&code, "text1", "node2"), "{code}");
     assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(__naosInstance, this.#node1);"),
-        "{code}"
-    );
-    assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(__naosInstance, this.#node2);"),
+        code.contains("hydrationChildText as __naosHydrationChildText"),
         "{code}"
     );
     // The static textarea text is never updated: no field, no lookup.
@@ -429,10 +427,7 @@ fn dsd_svg_text_should_use_comment_markers_and_keep_siblings_inside_svg() {
 
     let code = transform(source);
     assert!(hydrates(&code, "text0"), "{code}");
-    assert!(
-        code.contains("this.#text1 = __naosHydrationChildText(__naosInstance, this.#node4);"),
-        "{code}"
-    );
+    assert!(hydrates_child_text(&code, "text1", "node4"), "{code}");
 }
 
 #[test]
@@ -490,10 +485,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
         code.contains(r#"this.#node2 = __naosEl("textarea", "#),
         "{code}"
     );
-    assert!(
-        code.contains("this.#text0 = __naosHydrationChildText(__naosInstance, this.#node2);"),
-        "{code}"
-    );
+    assert!(hydrates_child_text(&code, "text0", "node2"), "{code}");
 
     let plaintext = r#"
         export function A() {
@@ -550,10 +542,7 @@ fn mixed_case_svg_should_match_between_server_and_client() {
     let code = transform(source);
     assert!(code.contains(r#"__naosSvgEl("svg""#), "{code}");
     assert!(hydrates(&code, "text0"), "{code}");
-    assert!(
-        !code.contains("__naosHydrationChildText(__naosInstance, this.#"),
-        "{code}"
-    );
+    assert!(!code.contains(">0"), "{code}");
 }
 
 #[test]

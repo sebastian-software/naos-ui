@@ -663,7 +663,6 @@ const WRITE_HELPERS: &[&str] = &[
     "fill as __naosFill",
     "fillContent as __naosFillContent",
     "formHandle as __naosFormHandle",
-    "hydrationChildText as __naosHydrationChildText",
     "hydrationNodes as __naosHydrationNodes",
     "hostId as __naosHostId",
     "inertEl as __naosInertEl",
@@ -2136,6 +2135,10 @@ impl<'a> CodeGenerator<'a> {
             let (_, local) = helper.split_once(" as ")?;
             body.contains(&format!("{local}(")).then_some(*helper)
         }));
+        // The generated code hands this one to `__naosHydrationNodes()`.
+        if body.contains(", __naosHydrationChildText)") {
+            kernel_helpers.push("hydrationChildText as __naosHydrationChildText");
+        }
         writeln!(
             code,
             "import {{ {} }} from \"@naos-ui/runtime/internal\";",
@@ -2792,7 +2795,7 @@ impl<'a> CodeGenerator<'a> {
                 derived.push(format!("this.#{field} = this.#{target};"));
             } else {
                 fields.push(format!("this.#{field}"));
-                names.push(field.strip_prefix("node").unwrap_or(field));
+                names.push(field.strip_prefix("node").unwrap_or(field).to_owned());
             }
         }
         for field in self
@@ -2800,18 +2803,22 @@ impl<'a> CodeGenerator<'a> {
             .iter()
             .filter(|field| !self.is_elided(field))
         {
+            fields.push(format!("this.#{field}"));
             let parent = self
                 .parent_text_fields
                 .iter()
-                .find(|(text_field, _)| text_field == field);
-            if let Some((_, parent)) = parent {
-                derived.push(format!(
-                    "this.#{field} = __naosHydrationChildText(__naosInstance, this.#{parent});"
-                ));
-            } else {
-                fields.push(format!("this.#{field}"));
-                names.push(field);
-            }
+                .find(|(text_field, _)| text_field == field)
+                .map(|(_, parent)| {
+                    self.node_aliases
+                        .iter()
+                        .find(|(alias, _)| alias == parent)
+                        .map_or(parent, |(_, target)| target)
+                })
+                .and_then(|parent| {
+                    let parent = format!("this.#{parent}");
+                    fields.iter().position(|field| *field == parent)
+                });
+            names.push(parent.map_or_else(|| field.clone(), |index| format!(">{index}")));
         }
         if fields.is_empty() && derived.is_empty() {
             return Ok(());
@@ -2820,9 +2827,14 @@ impl<'a> CodeGenerator<'a> {
         if !fields.is_empty() {
             writeln!(
                 code,
-                "      [{}] = __naosHydrationNodes(__naosInstance.root, \"{}\");",
+                "      [{}] = __naosHydrationNodes(__naosInstance.root, \"{}\"{});",
                 fields.join(", "),
-                names.join(" ")
+                names.join(" "),
+                if names.iter().any(|name| name.starts_with('>')) {
+                    ", __naosHydrationChildText"
+                } else {
+                    ""
+                }
             )
             .map_err(format_error)?;
         }

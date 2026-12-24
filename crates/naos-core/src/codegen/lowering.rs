@@ -18,11 +18,12 @@ use oxc_ast::ast::{
     ForOfStatement, ForStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
     MethodDefinition, ObjectProperty, PrivateFieldExpression, Program, PropertyDefinition,
     SimpleAssignmentTarget, Statement, StaticBlock, StaticMemberExpression, SwitchStatement,
-    TaggedTemplateExpression, VariableDeclarationKind,
+    TaggedTemplateExpression, UnaryExpression, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType};
+use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::scope::ScopeFlags;
 
 use crate::model::{ComponentModule, PropKind};
@@ -337,11 +338,19 @@ fn apply_edits(
         if asi_guarded_starts.contains(&edit.start) && needs_asi_semicolon(&edit.replacement) {
             out.push(';');
         }
+        // `typeof(host()).id` only separates its tokens with the parenthesis.
+        if out.ends_with(is_identifier_char) && edit.replacement.starts_with(is_identifier_char) {
+            out.push(' ');
+        }
         out.push_str(&edit.replacement);
         cursor = edit.end;
     }
     out.push_str(&source[cursor..]);
     out
+}
+
+fn is_identifier_char(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '$')
 }
 
 struct LoweringVisitor<'e> {
@@ -411,6 +420,16 @@ impl<'e> LoweringVisitor<'e> {
         }
     }
 
+    /// Visits an operand that is written or deleted. For `host().element` that
+    /// only affects the handle; `this = …` and `delete this` would not parse.
+    fn visit_reference(&mut self, expression: &Expression<'_>) {
+        if let Expression::StaticMemberExpression(member) = expression.get_inner_expression() {
+            self.visit_expression(&member.object);
+        } else {
+            self.visit_expression(expression);
+        }
+    }
+
     /// Resolves the members of `host()` that need no runtime object, so a
     /// component that reads its element does not load the whole host API.
     fn lower_host_member(&mut self, member: &StaticMemberExpression<'_>) -> bool {
@@ -453,6 +472,10 @@ impl<'e> LoweringVisitor<'e> {
     fn lower_value_ref(&mut self, name: &str) -> Option<String> {
         if self.is_shadowed(name) {
             return None;
+        }
+        if name == "arguments" && self.non_arrow_depth == 0 {
+            // It would read what the runtime passes to the generated method.
+            return Some("[]".to_owned());
         }
         let binding = *self.env.bindings.get(name)?;
         let recv = self.receiver();
@@ -844,12 +867,20 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     }
 
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-        // Writing to `host().element` itself has no effect, but `this = …`
-        // would not parse.
         if let SimpleAssignmentTarget::StaticMemberExpression(member) = target {
             self.visit_expression(&member.object);
+        } else if let Some(expression) = target.get_expression() {
+            self.visit_reference(expression);
         } else {
             walk::walk_simple_assignment_target(self, target);
+        }
+    }
+
+    fn visit_unary_expression(&mut self, expression: &UnaryExpression<'a>) {
+        if expression.operator == UnaryOperator::Delete {
+            self.visit_reference(&expression.argument);
+        } else {
+            walk::walk_unary_expression(self, expression);
         }
     }
 

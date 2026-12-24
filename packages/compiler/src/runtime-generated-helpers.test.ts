@@ -293,3 +293,36 @@ describe("defineProps and setupLifecycle", () => {
     expect(Own.prototype).toHaveProperty("connectedMoveCallback")
   })
 })
+
+describe("hydrationNodes", () => {
+  const prerendered = (html: string) => {
+    const root = document.createElement("div")
+    root.innerHTML = html
+    return root
+  }
+
+  it("resolves elements, marked texts and the text of text-only elements", () => {
+    const root = prerendered(
+      '<textarea data-naos-node="node2">a</textarea><p data-naos-node="node4"><!--naos:text1-->b<!--/--></p>',
+    )
+    const [area, paragraph, first, second] = runtime.hydrationNodes(
+      root,
+      "2 4 >0 text1",
+      runtime.hydrationChildText,
+    )
+    expect([area, paragraph]).toEqual([...root.children])
+    expect(first).toBe(area!.firstChild)
+    expect((second as Text).data).toBe("b")
+    expect(paragraph!.childNodes).toHaveLength(1)
+  })
+
+  it("notices stale markup in a text-only element before it adopts later texts", () => {
+    const html =
+      '<span data-naos-node="node1"><!--naos:text1-->old<!--/--></span><p data-naos-node="node2"></p>'
+    const root = prerendered(html)
+    expect(() => runtime.hydrationNodes(root, "1 >0 text1", runtime.hydrationChildText)).toThrow(
+      "hydration mismatch",
+    )
+    expect(root.innerHTML).toBe(html)
+  })
+})

@@ -431,3 +431,65 @@ fn host_members_should_keep_the_handle_where_it_is_needed() {
     assert!(element.contains("this.focus()"), "{element}");
     assert!(!element.contains("__naosHostApi"), "{element}");
 }
+
+/// Compiles a statement inside `onConnected()`; the output has to parse.
+fn connected(body: &str) -> String {
+    let code = transform(&format!(
+        r#"
+        import {{ host, onConnected, state }} from "@naos-ui/core";
+        export function Probe() {{
+          const count = state(0);
+          onConnected(() => {{ {body} }});
+          return <p>{{count()}}</p>;
+        }}
+    "#
+    ));
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &code, oxc_span::SourceType::mjs()).parse();
+    assert!(
+        !parsed.panicked && parsed.errors.is_empty(),
+        "{:?}\n{code}",
+        parsed.errors
+    );
+    one_line(&code)
+}
+
+#[test]
+fn lowered_operands_should_stay_apart_from_the_keyword_before_them() {
+    let code = connected("console.log(typeof(host()).id, (() => { return(host()).element })())");
+    assert!(code.contains("typeof __naosHostId("), "{code}");
+    assert!(code.contains("return this"), "{code}");
+    let code = connected("console.log(typeof(count)())");
+    assert!(code.contains("typeof this.#s0"), "{code}");
+}
+
+#[test]
+fn writing_or_deleting_a_host_member_should_only_touch_the_handle() {
+    for body in [
+        "delete (host() as any).root;",
+        "delete ((host() as any).root);",
+        "(function () { delete (host() as any).element; })();",
+        "(host().element as any) = null;",
+        "[(host() as any).root] = [1];",
+        "for ((host() as any).id of [1]) {}",
+        "(host() as any).id++;",
+    ] {
+        let code = connected(body);
+        assert!(code.contains(".#host()"), "{body}\n{code}");
+        assert!(!code.contains("[__naosKernel].root"), "{body}\n{code}");
+    }
+    // A property of the element itself is still reached directly.
+    let code = connected("delete (host().element as any).label;");
+    assert!(code.contains("delete (this ).label"), "{code}");
+}
+
+#[test]
+fn authored_arrows_should_not_see_the_arguments_of_generated_methods() {
+    let code = connected("console.log(arguments[0], { arguments })");
+    assert!(
+        code.contains("console.log([][0], { arguments: [] })"),
+        "{code}"
+    );
+    let code = connected("(function () { console.log(arguments[0]); })(1)");
+    assert!(code.contains("console.log(arguments[0])"), "{code}");
+}

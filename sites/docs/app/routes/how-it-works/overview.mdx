@@ -83,17 +83,13 @@ update it checks which state changed and runs only the matching lines. Simplifie
 
 ```js
 class CounterElement extends HTMLElement {
-  #mount() {
-    const button = document.createElement("button")
-    this.#text0 = document.createTextNode("")
-    button.append("Clicked ", this.#text0, " times")
-    this.#root.append(button)
-  }
-
-  #update(dirty) {
-    if (shouldUpdate(["count"], dirty)) {
-      this.#text0.data = String(count())
-    }
+  static #kernelSpec = {
+    mount(instance) {
+      instance.root.append(el("button", 0, "Clicked ", (this.#text0 = text()), " times"))
+    },
+    update(instance, dirty) {
+      if (dirty & 1) this.#text0.data = String(this.#count)
+    },
   }
 }
 ```
