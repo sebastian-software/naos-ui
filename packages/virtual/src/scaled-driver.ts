@@ -549,6 +549,7 @@ export function scaledContainerDriver(
       smoothTarget = null
     }
     syncAnchorDom()
+    measurer?.onScroll(true)
     // Landing short of the target (the list shrank) may not move the DOM, so
     // no scroll event would refresh a range computed for the target.
     if (clamped !== target) syncRange(true, true)
@@ -889,7 +890,6 @@ export function scaledContainerDriver(
     } else {
       setScroll(next, behavior)
     }
-    measurer?.onScrollTo(clamped, align, smooth)
 
     if (!smooth) {
       const applied = getScroll()
@@ -905,6 +905,7 @@ export function scaledContainerDriver(
         pinnedToEnd = isAtEnd(lastScroll)
       }
     }
+    measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth || offsetChanged) syncRange(true, true)
   }
 

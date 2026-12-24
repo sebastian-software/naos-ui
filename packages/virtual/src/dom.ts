@@ -161,7 +161,7 @@ export function syncSpacer(
     spacer.style.cssText = "padding:0;margin:0;border:0;list-style:none;pointer-events:none"
     if (table) {
       const td = document.createElement("td")
-      td.style.cssText = "padding:0;border:0"
+      td.style.cssText = spacer.style.cssText
       spacer.append(td)
     }
     if (item) spacer.setAttribute("role", "presentation")

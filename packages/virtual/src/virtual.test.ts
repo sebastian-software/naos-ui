@@ -3960,3 +3960,269 @@ describe("scaled footer and scroller detection edge cases (#521)", () => {
     }
   })
 })
+
+describe("scrollToIndex before initial measurement (#594)", () => {
+  function createClampingScroller(axis: "vertical" | "horizontal", viewport: number, rtl = false) {
+    const horizontal = axis === "horizontal"
+    const scroller = createFakeElement("div", {
+      clientHeight: horizontal ? 40 : viewport,
+      clientWidth: horizontal ? viewport : 300,
+    })
+    let rendered = 0
+    let pos = 0
+    const clamp = (next: number): number => {
+      const max = Math.max(0, rendered - viewport)
+      return rtl ? Math.min(0, Math.max(-max, next)) : Math.max(0, Math.min(max, next))
+    }
+    Object.defineProperty(scroller, horizontal ? "scrollWidth" : "scrollHeight", {
+      get: () => rendered,
+    })
+    Object.defineProperty(scroller, horizontal ? "scrollLeft" : "scrollTop", {
+      get: () => pos,
+      set: (next: number) => {
+        pos = clamp(next)
+      },
+    })
+    scroller.scrollTo = (opts: { top?: number; left?: number }) => {
+      const next = horizontal ? opts.left : opts.top
+      if (typeof next === "number") pos = clamp(next)
+    }
+    return {
+      scroller,
+      get pos() {
+        return rtl ? -pos : pos
+      },
+      setRendered(px: number) {
+        rendered = px
+        pos = clamp(pos)
+      },
+    }
+  }
+
+  it("keeps the scrollToIndex target alive across deferred post-render scrolls in vertical drivers", async () => {
+    for (const create of [containerDriver, scaledContainerDriver]) {
+      const ro = installFakeResizeObserver()
+      try {
+        const viewport = 200
+        const layout = measuredLayout(36)
+        const scrollerState = createClampingScroller("vertical", viewport)
+        const { scroller, setRendered } = scrollerState
+        let driver!: ReturnType<typeof create>
+        const rows = new Map<number, ReturnType<typeof createFakeElement>>()
+        const render = () => {
+          setRendered(layout.total())
+          for (let i = driver.start; i < driver.end; i += 1) {
+            if (!rows.has(i)) {
+              const row = createFakeElement("div")
+              rows.set(i, row)
+              driver.observeRow(row as unknown as Element, i)
+            }
+          }
+        }
+        driver = create(scroller as unknown as HTMLElement, {
+          layout,
+          scroller: "self",
+          onRange: render,
+        })
+
+        // Start short, then grow and jump to the end before the new spacer renders.
+        driver.setLength(10)
+        setRendered(10 * 36)
+        driver.setLength(2_000)
+        driver.scrollToIndex(1_999, { align: "nearest" })
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+        // The deferred post-render scroll fires a browser scroll event at the landed offset.
+        scroller.dispatch("scroll")
+        expect(scrollerState.pos).toBe(2_000 * 36 - viewport)
+
+        // Newly mounted rows measure taller than estimated (triggering median adoption too).
+        const batch: Array<[ReturnType<typeof createFakeElement>, number]> = []
+        for (let i = driver.start; i < driver.end; i += 1) {
+          batch.push([rows.get(i)!, 56])
+        }
+        ro.measure(batch)
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+        scroller.dispatch("scroll")
+
+        const itemStart = layout.offset(1_999)
+        const itemEnd = itemStart + layout.size(1_999)
+        expect(scrollerState.pos).toBeLessThanOrEqual(itemStart)
+        expect(scrollerState.pos + viewport).toBeGreaterThanOrEqual(itemEnd)
+        driver.destroy()
+      } finally {
+        ro.restore()
+      }
+    }
+  })
+
+  it("aligns the last row in horizontal LTR and RTL lists when real rows differ from estimates", async () => {
+    for (const rtl of [false, true]) {
+      for (const measuredWidth of [140, 60]) {
+        const ro = installFakeResizeObserver()
+        vi.stubGlobal("getComputedStyle", () => ({
+          direction: rtl ? "rtl" : "ltr",
+          overflowX: "auto",
+          overflowY: "hidden",
+        }))
+        try {
+          const viewport = 200
+          const layout = measuredLayout(96)
+          const scrollerState = createClampingScroller("horizontal", viewport, rtl)
+          const { scroller, setRendered } = scrollerState
+          let driver!: ReturnType<typeof scaledContainerDriver>
+          const rows = new Map<number, ReturnType<typeof createFakeElement>>()
+          const render = () => {
+            // Simulate actual DOM width: spacers use layout estimates, mounted rows render at measuredWidth.
+            let domWidth = 0
+            for (const seg of driver.segments()) {
+              if (seg.kind === "spacer") domWidth += seg.size
+              else {
+                for (let i = seg.start; i < seg.end; i += 1) {
+                  domWidth += measuredWidth
+                  if (!rows.has(i)) {
+                    const row = createFakeElement("div")
+                    rows.set(i, row)
+                    driver.observeRow(row as unknown as Element, i)
+                  }
+                }
+              }
+            }
+            setRendered(domWidth)
+          }
+          driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+            layout,
+            axis: "horizontal",
+            scroller: "self",
+            onRange: render,
+          })
+
+          // Jump to the last item before the 2,000-item spacer is rendered.
+          driver.setLength(10)
+          setRendered(10 * measuredWidth)
+          driver.setLength(2_000)
+          driver.scrollToIndex(1_999, { align: "nearest" })
+          for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+          // Browser dispatches scroll for the deferred post-render scroll.
+          scroller.dispatch("scroll")
+
+          // ResizeObserver reports the real inline widths of the mounted rows.
+          const entries = []
+          for (let i = driver.start; i < driver.end; i += 1) {
+            entries.push({
+              target: rows.get(i)!,
+              borderBoxSize: [{ inlineSize: measuredWidth, blockSize: 40 }],
+              contentRect: { width: measuredWidth, height: 40 },
+            })
+          }
+          ro.deliver(entries)
+          for (let i = 0; i < 4; i += 1) await Promise.resolve()
+          scroller.dispatch("scroll")
+
+          const itemStart = layout.offset(1_999)
+          const itemEnd = itemStart + layout.size(1_999)
+          expect(scrollerState.pos).toBeLessThanOrEqual(itemStart)
+          expect(scrollerState.pos + viewport).toBeGreaterThanOrEqual(itemEnd)
+          driver.destroy()
+        } finally {
+          vi.unstubAllGlobals()
+          ro.restore()
+        }
+      }
+    }
+  })
+
+  it("preserves the logical position of a scaled scrollToIndex when the DOM clamps before render", async () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const viewport = 400
+      const layout = measuredLayout(40)
+      const { scroller, setRendered } = createClampingScroller("vertical", viewport)
+      let driver!: ReturnType<typeof scaledContainerDriver>
+      const rows = new Map<number, ReturnType<typeof createFakeElement>>()
+      const render = () => {
+        setRendered(Math.min(layout.total(), 10_000_000))
+        for (let i = driver.start; i < driver.end; i += 1) {
+          if (!rows.has(i)) {
+            const row = createFakeElement("div")
+            rows.set(i, row)
+            driver.observeRow(row as unknown as Element, i)
+          }
+        }
+      }
+      driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        layout,
+        scroller: "self",
+        onRange: render,
+      })
+
+      // 500,000 * 40 = 20,000,000px (> 10M scaled threshold), while rendered DOM is still 0px.
+      driver.setLength(500_000)
+      driver.scrollToIndex(499_999, { align: "nearest" })
+      expect(driver.end).toBe(500_000)
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      scroller.dispatch("scroll")
+
+      // Measure mounted rows at 60px; the end target must remain tracked and visible.
+      const batch: Array<[ReturnType<typeof createFakeElement>, number]> = []
+      for (let i = driver.start; i < driver.end; i += 1) {
+        batch.push([rows.get(i)!, 60])
+      }
+      ro.measure(batch)
+      for (let i = 0; i < 4; i += 1) await Promise.resolve()
+      scroller.dispatch("scroll")
+
+      expect(driver.end).toBe(500_000)
+      expect(scroller.scrollTop).toBe(10_000_000 - viewport)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("still drops the pending target if the user scrolls away after the deferred scroll lands (#342)", async () => {
+    for (const create of [containerDriver, scaledContainerDriver]) {
+      const ro = installFakeResizeObserver()
+      try {
+        const viewport = 200
+        const layout = measuredLayout(36)
+        const scrollerState = createClampingScroller("vertical", viewport)
+        const { scroller, setRendered } = scrollerState
+        let driver!: ReturnType<typeof create>
+        const rows = new Map<number, ReturnType<typeof createFakeElement>>()
+        driver = create(scroller as unknown as HTMLElement, {
+          layout,
+          scroller: "self",
+          onRange: () => {
+            setRendered(layout.total())
+            for (let i = driver.start; i < driver.end; i += 1) {
+              if (!rows.has(i)) {
+                const row = createFakeElement("div")
+                rows.set(i, row)
+                driver.observeRow(row as unknown as Element, i)
+              }
+            }
+          },
+        })
+
+        driver.setLength(2_000)
+        driver.scrollToIndex(1_999, { align: "nearest" })
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+        scroller.dispatch("scroll")
+
+        // User scrolls back to the middle of the list; measuring must not yank them back to 1,999.
+        scroller.scrollTop = 20_000
+        scroller.dispatch("scroll")
+        const belowViewport = rows.get(driver.end - 1)!
+        ro.measure([[belowViewport, 56]])
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+
+        expect(scrollerState.pos).toBe(20_000)
+        driver.destroy()
+      } finally {
+        ro.restore()
+      }
+    }
+  })
+})

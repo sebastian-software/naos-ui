@@ -148,6 +148,7 @@ export function windowDriver(
       if (destroyed || target === null) return
       scrollWindowTo(target, "auto")
       lastScrollY = win?.scrollY || target
+      measurer?.onScroll(true)
     })
   }
 
