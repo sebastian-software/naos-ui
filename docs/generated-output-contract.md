@@ -16,6 +16,9 @@ The following generated behavior is user-facing in 2.x. The
   `@naos-ui/runtime/internal` by bare specifier, plus `@naos-ui/virtual` for
   `<For virtual>` and `@naos-ui/motion` for `motion="flip"`, so pages load it
   through a bundler or an import map;
+- names that start with `__naos` are reserved for the helpers and locals of
+  generated code: a variable, function, parameter, or import with such a name
+  fails compilation with `NAOS_RESERVED_NAME`;
 - exported PascalCase components infer stable custom-element tag names;
 - destructured props become JavaScript properties, with prop kinds derived
   from the TypeScript annotation first (`boolean`, `number`, `string`, and

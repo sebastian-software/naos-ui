@@ -69,7 +69,7 @@ fn show_should_evaluate_branch_bindings_only_while_the_branch_is_active() {
         .find("if (this.#node1Active) {")
         .unwrap_or_else(|| panic!("{update}"));
     assert!(condition < content, "{update}");
-    for binding in ["__naosChildText(this.#s0.name)", "this.#s0.name;"] {
+    for binding in ["__naosChildText(this.#s0.name)", "\"title\", this.#s0.name"] {
         let position = update.find(binding).unwrap_or_else(|| panic!("{update}"));
         assert!(position > content, "{binding}: {update}");
     }
@@ -179,31 +179,23 @@ fn show_and_switch_inside_list_rows_should_compile_to_control_flow() {
     assert!(!code.contains("x-match"), "{code}");
     assert!(!code.contains("\"fallback\""), "{code}");
     assert!(
-        code.contains(r#"setAttribute("data-naos-control", "show");"#),
+        code.contains(r#"__naosControl("show", __naosControl(0, "yes"), __naosControl(0, "no"))"#),
         "{code}"
     );
     assert!(
-        code.contains(r#"setAttribute("data-naos-control", "switch");"#),
+        code.contains(r#"__naosControl("switch", __naosControl(0, "anon"), "#),
         "{code}"
     );
     assert!(code.contains("Boolean(row.ok)"), "{code}");
     // Guarded row bindings: the content branch reads `row.user.name` only
     // while `row.user` is truthy, the second <Match> only when it was chosen.
+    assert!(code.contains("if (node1Record.a6) {"), "{code}");
     assert!(
-        code.contains("if (node1Record.for1Node6Active) {"),
+        code.contains("if (Boolean(row.user === null)) node1Record.s13 = 0; else if (Boolean(row.user.name === \"a\")) node1Record.s13 = 1;"),
         "{code}"
     );
-    assert!(
-        code.contains("if (Boolean(row.user === null)) node1Record.for1Node13Selected = 0; else if (Boolean(row.user.name === \"a\")) node1Record.for1Node13Selected = 1;"),
-        "{code}"
-    );
-    assert!(
-        code.contains("if (node1Record.for1Node13Selected === 1) {"),
-        "{code}"
-    );
-    let guard = code
-        .find("if (node1Record.for1Node6Active) {")
-        .unwrap_or_default();
+    assert!(code.contains("if (node1Record.s13 === 1) {"), "{code}");
+    let guard = code.find("if (node1Record.a6) {").unwrap_or_default();
     let binding = code
         .find("__naosChildText(row.user.name)")
         .unwrap_or_default();
@@ -273,7 +265,7 @@ fn unresolved_pascal_case_tags_should_be_rejected() {
           return <div><Glyph /></div>;
         }
     "#;
-    assert!(transform(source).contains(r#"document.createElement("x-icon")"#));
+    assert!(transform(source).contains(r#"__naosEl("x-icon""#));
 }
 
 const SVG_CONTROL_FLOW: &str = r#"
@@ -295,43 +287,22 @@ const SVG_CONTROL_FLOW: &str = r#"
 #[test]
 fn control_flow_inside_svg_should_use_svg_containers_on_the_client() {
     let code = transform(SVG_CONTROL_FLOW);
-    assert!(
-        !code.contains(r#"document.createElement("span")"#),
-        "{code}"
-    );
-    assert!(
-        code.contains(
-            r#"const node1 = document.createElementNS("http://www.w3.org/2000/svg", "g");"#
-        ),
-        "{code}"
-    );
-    assert!(
-        code.contains(r#"node1.setAttribute("data-naos-control", "show");"#),
-        "{code}"
-    );
+    assert!(!code.contains(r#"__naosEl("span""#), "{code}");
+    assert!(code.contains(r#"["data-naos-control", "show"],"#), "{code}");
     // The list container is a <g> too; its rows are SVG elements.
     assert!(
-        code.contains(r#"node3.setAttribute("data-naos-control", "for");"#),
+        code.contains(r#"this.#node3 = __naosSvgEl("g", ["data-naos-control", "for"])"#),
         "{code}"
     );
-    assert!(
-        code.contains(
-            r#"const node3 = document.createElementNS("http://www.w3.org/2000/svg", "g");"#
-        ),
-        "{code}"
-    );
-    assert!(
-        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "line")"#),
-        "{code}"
-    );
+    assert!(code.contains(r#"__naosSvgEl("line""#), "{code}");
     // Inside <text>, the containers are <tspan>s.
     assert!(
-        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "tspan");"#),
+        code.contains(r#"this.#node8Content = __naosSvgEl("tspan", 0, "#),
         "{code}"
     );
     // SVG has no `hidden`; branches toggle `display` only.
     assert!(
-        code.contains(r#"if ((this.#node1Content.style.display === "none") !== (!this.#node1Active)) this.#node1Content.style.display = (!this.#node1Active) ? "none" : "";"#),
+        code.contains("__naosShowSvgBranch(this.#node1Content, this.#node1Active);"),
         "{code}"
     );
 }
@@ -474,7 +445,7 @@ fn row_refs_inside_a_branch_should_be_released_while_it_is_inactive() {
     "#;
     let code = transform(source);
     assert!(
-        code.contains("Ref((node1Record.for1Node1Active) ? (row.user.bind) : null);"),
+        code.contains("node1Record.r4((node1Record.a1) ? (row.user.bind) : null);"),
         "{code}"
     );
 }

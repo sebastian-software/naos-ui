@@ -41,7 +41,7 @@ fn bubbling_row_events_should_share_one_container_listener() {
     assert!(code.contains("[__naosRow] = "), "{code}");
     // Nothing is left to release per row, so clearing the list is one step.
     assert!(!code.contains("__naosListen("), "{code}");
-    assert!(!code.contains("Dispose"), "{code}");
+    assert!(!code.contains(" l0: null"), "{code}");
 }
 
 #[test]
@@ -71,7 +71,7 @@ fn row_listeners_the_container_could_change_should_stay_on_the_element() {
     ] {
         let code = transform_row(row);
         assert!(!code.contains("__naosDelegateRows"), "{row}\n{code}");
-        assert!(code.contains("Dispose = __naosListen("), "{row}\n{code}");
+        assert!(code.contains("Record.l0 = __naosListen("), "{row}\n{code}");
     }
 }
 
@@ -85,5 +85,9 @@ fn a_child_component_should_keep_only_the_listeners_around_it() {
         1,
         "{code}"
     );
-    assert_eq!(code.matches("Dispose = __naosListen(").count(), 1, "{code}");
+    assert_eq!(
+        code.matches("Record.l0 = __naosListen(").count(),
+        1,
+        "{code}"
+    );
 }

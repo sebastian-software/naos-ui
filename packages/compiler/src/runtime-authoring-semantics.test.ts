@@ -196,6 +196,301 @@ describe("module-scope code in .wc.tsx (#221)", () => {
   })
 })
 
+describe("names, defaults and scopes that generated code must not disturb", () => {
+  it("evaluates a non-literal default once per module and once per instance", async () => {
+    const source = `
+let next = 0
+const host = () => next
+export function Counted({ foo = ++next, bar = host() }: { foo?: number; bar?: number } = {}) {
+  return <p title={bar}>{foo}</p>
+}
+`
+    const { code, tagName } = compile(source, "counted")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    const element = root.host as HTMLElement & { foo: number | null }
+    // 1 is the module's default, 2 the instance's.
+    expect(element.foo).toBe(2)
+    element.foo = null
+    expect(element.foo).toBe(1)
+    // A removed attribute evaluates the default again.
+    element.setAttribute("foo", "9")
+    element.removeAttribute("foo")
+    expect(element.foo).toBe(3)
+  })
+
+  it("creates custom elements one by one in document order", async () => {
+    const log: string[] = []
+    const earlier: HTMLElement[] = []
+    // What a constructor or reaction can see of the elements before it.
+    const siblings = () => earlier.map((element) => element.parentNode?.childNodes.length ?? 0)
+    for (const name of ["order-outer", "order-middle", "order-inner", "order-last"]) {
+      customElements.define(
+        name,
+        class extends HTMLElement {
+          static observedAttributes = ["mark"]
+          constructor() {
+            super()
+            log.push(`new ${name} ${siblings()}`)
+            earlier.push(this)
+          }
+          attributeChangedCallback(_name: string, _previous: string | null, next: string | null) {
+            log.push(`${name} ${next} ${siblings()}`)
+          }
+        },
+      )
+    }
+    const source = `
+export function Ordered() {
+  return (
+    <section>
+      <order-outer mark="1">
+        <p>
+          <order-middle mark="2">
+            <template><order-inner mark="3" /></template>
+          </order-middle>
+        </p>
+        text
+        <order-inner mark="4" />
+      </order-outer>
+      <i>
+        <order-last mark="5" />
+      </i>
+      <template>
+        <order-last mark="6" />
+        <order-last mark="7" />
+      </template>
+    </section>
+  )
+}
+`
+    const { code, tagName } = compile(source, "ordered")
+    const { errors } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    expect(log).toEqual([
+      "new order-outer ",
+      "order-outer 1 0",
+      "new order-middle 0",
+      "order-middle 2 0,0",
+      "new order-inner 0,0",
+      "order-inner 3 0,0,0",
+      "new order-inner 0,1,1",
+      "order-inner 4 0,1,1,0",
+      "new order-last 1,1,1,3",
+      "order-last 5 1,1,1,3,0",
+      "new order-last 2,1,1,3,1",
+      "order-last 6 2,1,1,3,1,0",
+      "new order-last 2,1,1,3,1,1",
+      "order-last 7 2,1,1,3,1,1,0",
+    ])
+  })
+
+  it("writes authored values to new rows, whatever they are called", async () => {
+    const source = `
+import { For, state } from "@naos-ui/core"
+const dirty = "pending"
+const dirtyOverflow = "more"
+export function DirtyRows() {
+  const rows = state([1, 2])
+  const suffix = state("!")
+  return (
+    <div>
+      <button onClick={() => rows.set([2, 3])}>swap</button>
+      <b onClick={() => suffix.set("?")}>suffix</b>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row} data-x={dirty} title={dirtyOverflow + suffix()}>{row}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "dirty-rows")
+    const { errors, root } = await mount(code, tagName)
+    const rows = () => [...root.querySelectorAll("li")].map((row) => row.outerHTML)
+    const row = (value: number, suffix: string) =>
+      `<li data-x="pending" title="more${suffix}">${value}</li>`
+    expect(rows()).toEqual([row(1, "!"), row(2, "!")])
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(rows()).toEqual([row(2, "!"), row(3, "!")])
+    query<HTMLElement>(root, "b").click()
+    await tick()
+    expect(rows()).toEqual([row(2, "?"), row(3, "?")])
+    expect(errors).toEqual([])
+  })
+
+  it("reserves the dirty names of a component with more than 31 sources too", async () => {
+    const states = Array.from({ length: 33 }, (_, index) => `s${index}`)
+    const source = `
+import { For, state } from "@naos-ui/core"
+const dirtyOverflow = "authored"
+export function ManySources() {
+  ${states.map((name) => `const ${name} = state("${name}")`).join("\n  ")}
+  const rows = state([1])
+  return (
+    <div>
+      <button onClick={() => s32.set("new")}>change</button>
+      <p>{${states.map((name) => `${name}()`).join(" + ")}}</p>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row} title={dirtyOverflow}>{s32()}{row}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "many-sources")
+    expect(code).toContain("__naosDirtyOverflow")
+    const { errors, root } = await mount(code, tagName)
+    expect(query(root, "li").outerHTML).toBe('<li title="authored">s321</li>')
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(query(root, "li").outerHTML).toBe('<li title="authored">new1</li>')
+    expect(errors).toEqual([])
+  })
+
+  it("updates a child that gets the accessor of an <Index> row", async () => {
+    const child = compile(
+      `
+export function IndexReader({ read }: { read?: () => string } = {}) {
+  return <p>{read ? read() : ""}</p>
+}
+`,
+      "index-reader",
+    )
+    const reader = `${child.tagName}-${nextTag++}`
+    expect(await load(child.code, child.tagName, reader)).toEqual([])
+    const source = `
+import { Index, state } from "@naos-ui/core"
+export function IndexParent() {
+  const names = state(["Ana"])
+  return (
+    <div>
+      <button onClick={() => names.set([names()[0] === "Ana" ? "Bob" : "Cy"])}>next</button>
+      <Index each={names()}>
+        {(name) => <li title={name()}><${reader} read={name} /></li>}
+      </Index>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "index-parent")
+    const { errors, root } = await mount(code, tagName)
+    for (const expected of ["Ana", "Bob", "Cy"]) {
+      expect(query<HTMLElement>(root, "li").title).toBe(expected)
+      expect(query(query(root, reader).shadowRoot!, "p").textContent).toBe(expected)
+      query<HTMLElement>(root, "button").click()
+      await tick()
+      await tick()
+    }
+    expect(errors).toEqual([])
+  })
+
+  it("writes every binding of a row branch when it is first shown", async () => {
+    const source = `
+import { For, Show, state } from "@naos-ui/core"
+export function RowBranch() {
+  const open = state(false)
+  const rows = state([{ id: 1, tabIndex: null, label: "" }])
+  return (
+    <div>
+      <button onClick={() => open.set(true)}>open</button>
+      <ul>
+        <For each={rows()}>
+          {(row) => (
+            <li
+              key={row.id}
+              ref={(item) => {
+                const link = item?.querySelector("a")
+                if (!link || open()) return
+                link.setAttribute("tabindex", "-1")
+                link.firstChild.data = "waiting"
+              }}
+            >
+              <Show when={open()}>
+                <a href="/detail" tabindex={row.tabIndex}>{row.label}</a>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "row-branch")
+    const { errors, root } = await mount(code, tagName)
+    expect(query(root, "a").outerHTML).toBe('<a href="/detail" tabindex="-1">waiting</a>')
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(query(root, "a").outerHTML).toBe('<a href="/detail"></a>')
+    expect(errors).toEqual([])
+  })
+
+  it("evaluates a comma expression to its last value", async () => {
+    // TypeScript wants parentheses here, but the compiler accepts it.
+    const source = `
+import { For, state } from "@naos-ui/core"
+const tap = () => 0
+export function Commas() {
+  const rows = state(["a", "b"])
+  return (
+    <ul title={tap(), rows().length}>
+      <For each={tap(), rows()}>
+        {(row) => <li key={row} class={tap(), row}>{tap(), row}</li>}
+      </For>
+    </ul>
+  )
+}
+`
+    const { code, tagName } = compile(source, "commas")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    expect(query(root, "ul").getAttribute("title")).toBe("2")
+    expect([...root.querySelectorAll("li")].map((row) => row.outerHTML)).toEqual([
+      '<li class="a">a</li>',
+      '<li class="b">b</li>',
+    ])
+  })
+
+  it("keeps the row in scope of handlers that name it indirectly", async () => {
+    const source = `
+import { For, state } from "@naos-ui/core"
+export function Indirect() {
+  const rows = state([{ id: 1, name: "a" }])
+  const seen = state("")
+  return (
+    <div>
+      <output>{seen()}</output>
+      <ul>
+        <For each={rows()}>
+          {(row) => (
+            <li key={row.id}>
+              <b onClick={() => seen.set("escape " + r\\u006fw.name)}>1</b>
+              <i onClick={() => seen.set("eval " + eval("ro" + "w.name"))}>2</i>
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "indirect")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    query<HTMLElement>(root, "b").click()
+    await tick()
+    expect(query(root, "output").textContent).toBe("escape a")
+    query<HTMLElement>(root, "i").click()
+    await tick()
+    expect(query(root, "output").textContent).toBe("eval a")
+  })
+})
+
 describe("live checked and selected (#222)", () => {
   it("keeps controlling a checkbox and options after user input", async () => {
     const { code, tagName } = compile(checkedSource(false), "checked-binding")

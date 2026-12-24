@@ -39,7 +39,7 @@ const dynamicParts: Record<string, string[]> = {
 function staticParts(compiled: string): Set<string> {
   return new Set(
     [
-      ...compiled.matchAll(/setAttribute\("part",\s*"([^"]+)"\)/g),
+      ...compiled.matchAll(/\[(?:"[^"]*", "[^"]*", )*"part", "([^"]+)"/g),
       ...compiled.matchAll(/\bpart="([^"]+)"/g),
     ].flatMap((match) => match[1]!.split(/\s+/)),
   )
@@ -47,14 +47,8 @@ function staticParts(compiled: string): Set<string> {
 
 function staticSlots(compiled: string): Set<string> {
   const slots = new Set<string>()
-  for (const match of compiled.matchAll(
-    /(?:const|let) (\w+) = document\.createElement\("slot"\);([\s\S]*?)(?=\n\s*(?:const|let) \w+ = document\.createElement|\n\s*\})/g,
-  )) {
-    const variable = match[1]!
-    const name = match[2]!.match(
-      new RegExp(`\\b${variable}\\.setAttribute\\("name",\\s*"([^"]+)"\\)`),
-    )
-    slots.add(name?.[1] ?? "(default)")
+  for (const match of compiled.matchAll(/__naosEl\(\s*"slot"(?:,\s*\[([^\]]*)\])?/g)) {
+    slots.add(match[1]?.match(/"name", "([^"]+)"/)?.[1] ?? "(default)")
   }
   for (const match of compiled.matchAll(/<slot\b([^>]*)>/g)) {
     slots.add(match[1]!.match(/\bname="([^"]+)"/)?.[1] ?? "(default)")

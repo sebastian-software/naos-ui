@@ -141,8 +141,8 @@ describe("@naos-ui/primitives build output", () => {
 
   it("builds the dialog on a native <dialog> without the SDK", () => {
     const compiled = readFileSync(join(distRoot, "dialog.mjs"), "utf8")
-    expect(compiled).toContain('createElement("dialog")')
-    expect(compiled).toContain('setAttribute("commandfor", "dialog")')
+    expect(compiled).toMatch(/__naosEl\(\s*"dialog"/)
+    expect(compiled).toContain('"commandfor", "dialog"')
     expect(compiled).toContain('from "./internal/behavior/native-dialog.js"')
     expect(compiled).not.toContain("@ui-sdk/")
   })
@@ -162,7 +162,7 @@ describe("@naos-ui/primitives build output", () => {
     const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
 
     // Handlers without an invocation-signal parameter install plain listeners.
-    expect(dropdown).toContain('.addEventListener("keydown", (__naosEvent) => {')
+    expect(dropdown).toContain('.addEventListener("keydown", ')
     expect(dropdown).not.toContain('"key-down"')
     expect(popover).toContain('.addEventListener("openchange"')
     expect(popover).not.toContain('"key-down"')

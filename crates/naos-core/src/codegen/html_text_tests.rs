@@ -375,7 +375,7 @@ fn dsd_static_show_fallback_text_should_keep_text_markers_aligned() {
         "{html}"
     );
     let code = transform(source);
-    assert!(code.contains(r#"document.createTextNode(" ")"#), "{code}");
+    assert!(code.contains(r#"__naosControl(0, " ")"#), "{code}");
     assert!(
         code.contains(r#"this.#text2 = __naosHydrationText(markers, "text2");"#),
         "{code}"
@@ -499,7 +499,7 @@ fn svg_html_integration_points_should_hold_html_on_both_sides() {
 
     let code = transform(source);
     assert!(
-        code.contains(r#"const node2 = document.createElement("textarea");"#),
+        code.contains(r#"this.#node2 = __naosEl("textarea", "#),
         "{code}"
     );
     assert!(
@@ -560,10 +560,7 @@ fn mixed_case_svg_should_match_between_server_and_client() {
         "{html}"
     );
     let code = transform(source);
-    assert!(
-        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "svg")"#),
-        "{code}"
-    );
+    assert!(code.contains(r#"__naosSvgEl("svg""#), "{code}");
     assert!(
         code.contains(r#"this.#text0 = __naosHydrationText(markers, "text0");"#),
         "{code}"
@@ -970,8 +967,8 @@ fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
     ";
     let code = transform(source);
     for text in [
-        r#"document.createTextNode(" ")"#,
-        r#"document.createTextNode(" left")"#,
+        "\" \",\n",
+        "\" left\"\n",
         "<button>Create 1,000 rows</button>",
         "<span>  a  b  </span>",
         "<em>first line second line</em>",
@@ -979,10 +976,7 @@ fn jsx_text_should_follow_the_standard_jsx_whitespace_rules() {
     ] {
         assert!(code.contains(text), "missing {text}:\n{code}");
     }
-    assert!(
-        !code.contains(r#"document.createTextNode(" left ")"#),
-        "{code}"
-    );
+    assert!(!code.contains(r#"" left ""#), "{code}");
 
     let html = render(source, None).template_html;
     assert!(

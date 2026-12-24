@@ -60,13 +60,22 @@ fn a_prop_named_event_should_not_collide_with_the_listener_parameter() {
         type Ev = { title: string };
         export function EventCard({ event }: { event?: Ev } = {}) {
           const open = state(false);
-          return <button onClick={() => open.set(!open())}>{event?.title}</button>;
+          return (
+            <div>
+              <button onClick={() => open.set(!open())}>{event?.title}</button>
+              <button onClick={(event) => open.set(event.detail > 1)}>x</button>
+              <button onClick={() => open.set(event !== undefined)}>y</button>
+            </div>
+          );
         }
     "#;
     let code = transform_ok(source, "event-card.wc.tsx");
-    assert!(code.contains("this.#setS0(!this.#s0)"));
+    assert!(code.contains("\"click\", () => this.#setS0(!this.#s0));"));
     assert!(code.contains("this.#props.event?.title"));
-    assert!(code.contains("(__naosEvent) => {"));
+    // A handler's own `event` parameter shadows the prop.
+    assert!(code.contains("\"click\", (event) => this.#setS0(event.detail > 1));"));
+    // A handler without that parameter still reads the prop.
+    assert!(code.contains("\"click\", () => this.#setS0(this.#props.event !== undefined));"));
 }
 
 #[test]

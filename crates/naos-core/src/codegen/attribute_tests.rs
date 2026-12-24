@@ -60,15 +60,13 @@ fn namespaced_attribute_names_should_compile_to_valid_javascript() {
         let code = transform(NAMESPACED, backend);
         assert_valid_module(&code);
         assert!(code.contains("\"xlink:href\""), "{code}");
-        assert!(code.contains("_xlink$u3a$href_value"), "{code}");
-        assert!(code.contains("_xml$u3a$lang_value"), "{code}");
+        assert!(code.contains("\"xml:lang\""), "{code}");
     }
 }
 
 #[test]
-fn identifiers_from_distinct_attribute_names_should_stay_distinct() {
-    // Rows with a spread write every attribute in one block, so two names
-    // that mapped to the same identifier would declare the same `const`.
+fn distinct_attribute_names_should_stay_distinct_writes() {
+    // Names that differ only in `-`, `_` or `:` must not share a binding.
     let source = r##"
         import { state } from "@naos-ui/core";
 
@@ -85,26 +83,14 @@ fn identifiers_from_distinct_attribute_names_should_stay_distinct() {
     "##;
     let code = transform(source, DomBackend::Imperative);
     assert_valid_module(&code);
-    // Each row write declares its own name; a shared name would be a
-    // duplicate `const`, which the parser alone does not report.
-    let mut declared: Vec<&str> = code
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("const for1Node0_"))
-        .filter_map(|rest| rest.split_once(" = ").map(|(name, _)| name))
-        .collect();
-    assert_eq!(declared.len(), 8, "{code}");
-    declared.sort_unstable();
-    declared.dedup();
-    assert_eq!(
-        declared,
-        [
-            "data_a$_b_value",
-            "data_a_b_value",
-            "xlink$_u3a$_href_value",
-            "xlink$u3a$href_value"
-        ],
-        "{code}"
-    );
+    for expected in [
+        "__naosSetAttrNS(node1Record.n0, \"http://www.w3.org/1999/xlink\", \"xlink:href\", row.a);",
+        "__naosSetAttr(node1Record.n0, \"xlink_u3a_href\", row.b);",
+        "__naosSetAttr(node1Record.n0, \"data-a_b\", row.a);",
+        "__naosSetAttr(node1Record.n0, \"data-a-b\", row.b);",
+    ] {
+        assert_eq!(code.matches(expected).count(), 1, "{expected}\n{code}");
+    }
 }
 
 const ENUMERATED: &str = r#"
@@ -140,23 +126,27 @@ fn enumerated_attributes_should_write_keywords_for_booleans_on_the_client() {
         ("translate", "yes", "no"),
         ("autocorrect", "on", "off"),
     ] {
-        let value = format!("node1_{name}_value");
+        let value = if name == "spellcheck" {
+            "this.#props.checks"
+        } else {
+            "this.#s0"
+        };
         assert!(
             code.contains(&format!(
-                "const {value} = {value}Raw === true ? \"{on}\" : {value}Raw === false ? \"{off}\" : {value}Raw; __naosSetAttr(this.#node1, \"{name}\", {value});"
+                "__naosSetAttr(this.#node1, \"{name}\", __naosAttrKeyword({value}, \"{on}\", \"{off}\"));"
             )),
             "{name}: {code}"
         );
     }
     // A plain attribute keeps removing on `false`.
     assert!(
-        code.contains("const node1_title_value = this.#s0;"),
+        code.contains("__naosSetAttr(this.#node1, \"title\", this.#s0);"),
         "{code}"
     );
     // Keyed list rows map the keyword before caching it.
     assert!(
         code.contains(
-            "const for3Value0 = for3Value0Raw === true ? \"true\" : for3Value0Raw === false ? \"false\" : for3Value0Raw == null ? null : String(for3Value0Raw);"
+            "const __naos_v0 = __naosAttrValue(__naosAttrKeyword(row.edit, \"true\", \"false\"));"
         ),
         "{code}"
     );
@@ -364,40 +354,27 @@ fn namespaced_attributes_on_foreign_elements_should_use_their_namespace() {
         let code = transform(source, backend);
         assert_valid_module(&code);
         for expected in [
-            format!("node2.setAttributeNS({XLINK}, \"xlink:href\", \"#static\");"),
-            format!("node2.setAttributeNS({XML}, \"xml:space\", \"preserve\");"),
+            "__naosSetAttrsNS(\n".to_owned(),
+            format!("{XLINK}, \"xlink:href\", \"#static\",\n"),
+            format!("{XML}, \"xml:space\", \"preserve\"\n"),
+            format!("__naosSetAttrNS(this.#node3, {XLINK}, \"xlink:href\", this.#s0);"),
+            format!("__naosSetAttrNS(this.#node3, {XML}, \"xml:lang\", this.#props.lang);"),
+            format!("{XML}, \"xml:lang\", \"fr\")"),
             format!(
-                "__naosSetAttrNS(this.#node3, {XLINK}, \"xlink:href\", node3_xlink$u3a$href_value);"
+                "if (__naos_v0 !== node5Record.v0) __naosSetAttrNS(node5Record.n0, {XLINK}, \"xlink:href\", node5Record.v0 = __naos_v0);"
             ),
-            format!("__naosSetAttrNS(this.#node3, {XML}, \"xml:lang\", node3_xml$u3a$lang_value);"),
-            format!("for5Node0.setAttributeNS({XML}, \"xml:lang\", \"fr\");"),
+            format!("{XLINK}, \"xlink:href\", \"#s\")"),
             format!(
-                "if (for5Value0 !== null) node5Record.for5Node0.setAttributeNS({XLINK}, \"xlink:href\", for5Value0);"
+                "if (__naos_v0 !== node7Record.v0) __naosSetAttrNS(node7Record.n0, {XML}, \"xml:space\", node7Record.v0 = __naos_v0);"
             ),
-            format!(
-                "if (for5Value0 === null) node5Record.for5Node0.removeAttributeNS({XLINK}, \"href\"); else node5Record.for5Node0.setAttributeNS({XLINK}, \"xlink:href\", for5Value0);"
-            ),
-            format!("for7Node0.setAttributeNS({XLINK}, \"xlink:href\", \"#s\");"),
-            format!(
-                "if (for7Value0 === null) node7Record.for7Node0.removeAttributeNS({XML}, \"space\"); else node7Record.for7Node0.setAttributeNS({XML}, \"xml:space\", for7Value0);"
-            ),
-            format!(
-                "__naosSetAttrNS(node9Record.for9Node0, {XLINK}, \"xlink:title\", for9Node0_xlink$u3a$title_value);"
-            ),
+            format!("__naosSetAttrNS(node9Record.n0, {XLINK}, \"xlink:title\", row.href);"),
         ] {
             assert!(code.contains(&expected), "missing {expected}\n{code}");
         }
         assert!(code.contains("setAttrNS as __naosSetAttrNS"), "{code}");
         // An HTML element keeps the plain attribute, as the parser does.
-        assert!(
-            code.contains("node0.setAttribute(\"xml:lang\", \"en\");"),
-            "{code}"
-        );
-        for plain in [
-            ".setAttribute(\"xlink:",
-            ".setAttribute(\"xml:space",
-            ".removeAttribute(\"xml:",
-        ] {
+        assert!(code.contains("[\"xml:lang\", \"en\"]"), "{code}");
+        for plain in ["[\"xlink:", "[\"xml:space", ".removeAttribute(\"xml:"] {
             assert!(!code.contains(plain), "{plain}\n{code}");
         }
     }
@@ -475,24 +452,22 @@ fn bound_checked_and_selected_should_write_the_live_property() {
         let code = transform(source, DomBackend::Imperative);
         assert_valid_module(&code);
         assert!(
-            code.contains(
-                "const node1_checked_value = Boolean(this.#s0); __naosSetAttr(this.#node1, \"checked\", node1_checked_value); this.#node1.checked = node1_checked_value;"
-            ),
+            code.contains("__naosSetBoolean(this.#node1, \"checked\", this.#s0);"),
             "{code}"
         );
         assert_eq!(
-            code.matches("_selected_value = Boolean(").count(),
+            code.matches(", \"selected\", this.#s1 === ").count(),
             2,
             "both options write `selected`:\n{code}"
         );
         // List rows re-apply it on every row update, like `value`.
         assert!(
-            code.contains("node6Record.for6Node1.checked = for6Node1_checked_value;"),
+            code.contains("__naosSetBoolean(node6Record.n1, \"checked\", row.done);"),
             "{code}"
         );
         // Only native inputs and options get the property.
-        assert!(!code.contains("#node7.checked"), "{code}");
-        assert!(!code.contains("#node8.selected"), "{code}");
+        assert!(!code.contains("__naosSetBoolean(this.#node7"), "{code}");
+        assert!(!code.contains("__naosSetBoolean(this.#node8"), "{code}");
     }
 
     // The prerender writes the attribute by truthiness like the client, which

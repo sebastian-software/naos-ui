@@ -48,6 +48,12 @@ const NULLISH_CHILDREN: &str = r#"
     }
 "#;
 
+/// Joins a call that the compiler broke over several lines.
+fn one_line(code: &str) -> String {
+    let words = code.split_whitespace().collect::<Vec<_>>();
+    words.join(" ").replace("( ", "(")
+}
+
 #[test]
 fn child_expressions_should_render_nullish_and_boolean_values_as_nothing() {
     let code = transform(NULLISH_CHILDREN);
@@ -128,10 +134,10 @@ fn select_value_should_apply_after_its_list_options() {
         "#,
     );
     let list = code
-        .find("const node1Source = (this.#s0)")
+        .find("const node1Items = __naosListItems(this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("if (dirty & 3) {\n      const node0_value_value = this.#s1;")
+        .find("if (dirty & 3) {\n      __naosSetValue(this.#node0, this.#s1);")
         .unwrap_or_else(|| panic!("select value should also run when the options change\n{code}"));
     assert!(
         list < value,
@@ -159,17 +165,17 @@ fn select_value_should_follow_options_nested_in_optgroups() {
         "#,
     );
     let list = code
-        .find("(this.#s0)")
+        .find("__naosListItems(this.#s0)")
         .unwrap_or_else(|| panic!("list update missing\n{code}"));
     let value = code
-        .find("const node0_value_value = this.#s1;")
+        .find("__naosSetValue(this.#node0, this.#s1);")
         .unwrap_or_else(|| panic!("select value missing\n{code}"));
     assert!(list < value, "{code}");
 }
 
 #[test]
 fn mathml_should_be_created_in_the_mathml_namespace() {
-    let code = transform(
+    let code = one_line(&transform(
         r#"
             export function Probe({ x = "1" }: { x?: string } = {}) {
               return (
@@ -180,20 +186,15 @@ fn mathml_should_be_created_in_the_mathml_namespace() {
               );
             }
         "#,
-    );
-    let mathml = |tag: &str| {
-        format!(r#"document.createElementNS("http://www.w3.org/1998/Math/MathML", "{tag}");"#)
-    };
+    ));
+    let mathml = |tag: &str| format!(r#"__naosMathEl("{tag}""#);
     for tag in ["math", "mrow", "mi", "mo", "mtext"] {
         assert!(code.contains(&mathml(tag)), "{tag}\n{code}");
     }
     // Token elements are HTML integration points.
-    assert!(code.contains(r#"document.createElement("b");"#), "{code}");
-    assert!(code.contains(r#"document.createElement("p");"#), "{code}");
-    assert!(
-        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "circle");"#),
-        "{code}"
-    );
+    assert!(code.contains(r#"__naosEl("b""#), "{code}");
+    assert!(code.contains(r#"__naosEl("p""#), "{code}");
+    assert!(code.contains(r#"__naosSvgEl("circle""#), "{code}");
 }
 
 #[test]
@@ -261,7 +262,7 @@ fn select_value_should_keep_attribute_order_before_a_spread() {
         "#,
     );
     let value = code
-        .find("const node0_value_value = this.#s1;")
+        .find("__naosSetValue(this.#node0, this.#s1);")
         .unwrap_or_else(|| panic!("select value missing\n{code}"));
     let spread = code
         .find("__naosApplySpreadAttributes(")
@@ -273,7 +274,7 @@ fn select_value_should_keep_attribute_order_before_a_spread() {
 /// `<mglyph>`/`<malignmark>` stay MathML inside token elements.
 #[test]
 fn mathml_should_handle_template_and_token_element_exceptions() {
-    let code = transform(
+    let code = one_line(&transform(
         r#"
             export function Probe() {
               return (
@@ -285,17 +286,15 @@ fn mathml_should_handle_template_and_token_element_exceptions() {
               );
             }
         "#,
-    );
+    ));
     assert!(!code.contains(".content.append("), "{code}");
     for tag in ["template", "mglyph", "malignmark"] {
         assert!(
-            code.contains(&format!(
-                r#"document.createElementNS("http://www.w3.org/1998/Math/MathML", "{tag}");"#
-            )),
+            code.contains(&format!(r#"__naosMathEl("{tag}""#)),
             "{tag}\n{code}"
         );
     }
-    assert!(code.contains(r#"document.createElement("b");"#), "{code}");
+    assert!(code.contains(r#"__naosEl("b""#), "{code}");
 }
 
 /// Review findings on #506: `<svg>` inside MathML stays SVG, like the DSD
@@ -307,16 +306,11 @@ fn mathml_should_keep_svg_and_lowercase_names() {
           return <mAth><mRow><svg><title>{label}</title></svg><mI>y</mI></mRow></mAth>;
         }
     "#;
-    let code = transform(source);
-    assert!(
-        code.contains(r#"document.createElementNS("http://www.w3.org/2000/svg", "svg");"#),
-        "{code}"
-    );
+    let code = one_line(&transform(source));
+    assert!(code.contains(r#"__naosSvgEl("svg""#), "{code}");
     for tag in ["math", "mrow", "mi"] {
         assert!(
-            code.contains(&format!(
-                r#"document.createElementNS("http://www.w3.org/1998/Math/MathML", "{tag}");"#
-            )),
+            code.contains(&format!(r#"__naosMathEl("{tag}""#)),
             "{tag}\n{code}"
         );
     }
