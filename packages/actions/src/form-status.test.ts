@@ -75,6 +75,18 @@ describe("form action status", () => {
     document.body.replaceChildren()
   })
 
+  it("finds a form that is a customized built-in element", () => {
+    class StatusForm extends HTMLFormElement {}
+    customElements.define("status-form", StatusForm, { extends: "form" })
+    const form = new StatusForm()
+    const consumer = document.createElement("span")
+    form.append(consumer)
+    const action = formAction(() => true, false)
+    action.enhance(form)
+    expect(getFormStatus(consumer)).toEqual({ pending: false })
+    action.dispose()
+  })
+
   it("finds a form across nested shadow roots and stops at a native form", () => {
     const form = document.createElement("form")
     const action = formAction(() => true, false)

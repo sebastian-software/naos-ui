@@ -19,16 +19,17 @@ const probeType = "naos:form-status-request"
 const idleStatus = Object.freeze({ pending: false })
 const pendingStatus = Object.freeze({ pending: true })
 
+/** The type name of a DOM object. Unlike its properties, no form field can hide it. */
+function tagOf(node: unknown): string {
+  return Object.prototype.toString.call(node)
+}
+
 function isForm(node: unknown): node is HTMLFormElement {
+  // The tag also covers forms of another window. A DOM emulation can tag a
+  // subclass with its own name, which only `instanceof` recognises.
   return (
-    node !== null &&
-    typeof node === "object" &&
-    "nodeType" in node &&
-    node.nodeType === 1 &&
-    "localName" in node &&
-    node.localName === "form" &&
-    "namespaceURI" in node &&
-    node.namespaceURI === "http://www.w3.org/1999/xhtml"
+    tagOf(node) === "[object HTMLFormElement]" ||
+    (typeof HTMLFormElement !== "undefined" && node instanceof HTMLFormElement)
   )
 }
 
@@ -49,7 +50,9 @@ function associatedForm(from: Element): HTMLFormElement | null {
 
   let node: Node | null = from
   while (node && !isForm(node)) {
-    if (node.nodeType === 1 && (node as Element).assignedSlot) {
+    if (tagOf(node) === "[object HTMLDocument]") {
+      node = null
+    } else if (node.nodeType === 1 && (node as Element).assignedSlot) {
       node = (node as Element).assignedSlot
     } else if (node.nodeType === 11 && "host" in node) {
       node = (node as ShadowRoot).host

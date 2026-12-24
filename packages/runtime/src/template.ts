@@ -86,16 +86,15 @@ export function createTemplate(strings: TemplateStringsArray): HTMLTemplateEleme
  * across every `cloneNode(true)`.
  */
 function replaceHoleComments(root: Node): void {
-  for (let node = root.firstChild; node;) {
-    const next = node.nextSibling
-    // 8 is Node.COMMENT_NODE, 1 is Node.ELEMENT_NODE.
-    if (node.nodeType === 8 && (node as Comment).data === "naos-hole") {
-      root.replaceChild(document.createTextNode(""), node)
-    } else if (node.nodeType === 1) {
-      replaceHoleComments(node)
-    }
-    node = next
+  // A tree walker reads no sibling of a form, whose fields can hide one. The
+  // template's own document has no named elements that could hide the method.
+  // 128 is NodeFilter.SHOW_COMMENT.
+  const walker = root.ownerDocument!.createTreeWalker(root, 128)
+  const holes: Comment[] = []
+  for (let node; (node = walker.nextNode() as Comment | null);) {
+    if (node.data === "naos-hole") holes.push(node)
   }
+  for (const hole of holes) hole.replaceWith(document.createTextNode(""))
 }
 
 function isStaticTemplateLiteral(strings: unknown): strings is TemplateStringsArray {

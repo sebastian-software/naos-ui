@@ -50,6 +50,31 @@ export function hydrationMarkers(root: ParentNode): HydrationMarkers {
   return markers
 }
 
+/**
+ * Whether `node` looks up a property name among its named elements first, as
+ * forms and documents do. That costs time per field of a form, and a field
+ * named "style" hides `form.style`. A symbol skips that lookup.
+ */
+function hasNamedElements(node: object): boolean {
+  const tag = (node as { [Symbol.toStringTag]?: string })[Symbol.toStringTag]
+  return tag === "HTMLFormElement" || tag === "HTMLDocument"
+}
+
+/** `node[name]`, but never an element of that name in a form or document. */
+function member<Target extends object, Name extends keyof Target>(
+  node: Target,
+  name: Name,
+): Target[Name] {
+  return hasNamedElements(node)
+    ? (Reflect.get(Object.getPrototypeOf(node) as object, name, node) as Target[Name])
+    : node[name]
+}
+
+/** `member(node, "parentNode")` with a direct read for the frequent case. */
+function parentOf(node: Node): Node | null {
+  return hasNamedElements(node) ? member(node, "parentNode") : node.parentNode
+}
+
 /** Visits the marked nodes in the order that {@link hydrationMarkers} describes. */
 function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void): void {
   const scopes: Node[] = [root]
@@ -59,7 +84,12 @@ function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void)
     const walker = document.createTreeWalker(scope, 129)
     for (let node; (node = walker.nextNode());) {
       let name: string | null = null
-      if (node.nodeType === 1) {
+      // 8 is Node.COMMENT_NODE. Not compared with 1: a field named "nodeType"
+      // replaces the 1 of its form, but nothing can replace the 8.
+      if (node.nodeType === 8) {
+        const data = (node as Comment).data
+        if (data.startsWith("naos:")) name = data.slice(5)
+      } else {
         name = (node as Element).getAttribute("data-naos-node")
         // Only an HTML <template> holds inert content; `<meta content>` or a
         // component's `content` prop must not be walked.
@@ -67,9 +97,6 @@ function eachMarker(root: ParentNode, visit: (name: string, node: Node) => void)
           const content = (node as HTMLTemplateElement).content
           if (content) templates.push(content)
         }
-      } else {
-        const data = (node as Comment).data
-        if (data.startsWith("naos:")) name = data.slice(5)
       }
       if (name !== null) visit(name, node)
     }
@@ -97,7 +124,7 @@ function markedElement(
   marker: string,
   element: Node | undefined,
 ): Element {
-  if (!element || element.nodeType !== 1) {
+  if (!element || element.nodeType === 8) {
     throw hydrationMismatch(owner, `missing [data-naos-node="${marker}"]`)
   }
   return element as Element
@@ -242,7 +269,7 @@ export function resolveTemplateHoles(
   const holes = paths.map((path) => {
     let node: Node = fragment
     for (const index of path) {
-      const child = node.childNodes[index]
+      const child = member(node, "childNodes")[index]
       if (!child) {
         throw new Error(`Naos template hole is missing at child path ${path.join(".")}.`)
       }
@@ -1524,19 +1551,6 @@ export function prepareShadow(element: HTMLElement): ShadowRoot {
   return kernel.root
 }
 
-/**
- * `node.parentNode`, but safe for forms and documents. They look up a property
- * name among their named elements first. That costs time per field of a form,
- * and an element named "parentNode" would hide the parent. A symbol skips that
- * lookup, and so does the getter of the prototype.
- */
-function parentOf(node: Node): Node | null {
-  const tag = (node as { [Symbol.toStringTag]?: string })[Symbol.toStringTag]
-  return tag === "HTMLFormElement" || tag === "HTMLDocument"
-    ? (Reflect.get(Object.getPrototypeOf(node) as object, "parentNode", node) as Node | null)
-    : node.parentNode
-}
-
 /** Walks up the composed tree (light DOM and shadow hosts) to find the nearest Naos ancestor. */
 function computeDepth(element: HTMLElement): number {
   let node: Node | null = element
@@ -2105,7 +2119,11 @@ export function delegateRows<Rec>(
         if (parentOf(node) === container) record = rowRecord(container, node) as typeof record
         if (!record) continue
         for (const [target, listener] of listeners) {
-          if (record[target] === node) node.addEventListener(type, listener)
+          if (record[target] !== node) continue
+          // A form can have a method of its own, or a field of that name.
+          const own = node.addEventListener
+          const add = typeof own === "function" ? own : member(node, "addEventListener")
+          add.call(node, type, listener)
         }
       }
     },
@@ -2762,12 +2780,13 @@ function applySpreadStyles(target: StyleTarget, cache: StylePropertiesCache, sty
 }
 
 function setStyleProperty(target: StyleTarget, property: string, value: string | null): void {
+  const style = member(target, "style")
   if (property.startsWith("--")) {
-    if (value == null) target.style.removeProperty(property)
-    else target.style.setProperty(property, value)
+    if (value == null) style.removeProperty(property)
+    else style.setProperty(property, value)
     return
   }
-  ;(target.style as unknown as Record<string, string>)[property] = value ?? ""
+  ;(style as unknown as Record<string, string>)[property] = value ?? ""
 }
 
 // Enumerated attributes where `false` is a value, not an absent boolean:
@@ -3534,16 +3553,16 @@ function removeAllNodes(container: Node, nodes: readonly Node[]): void {
 }
 
 function reconcileKeyedNodesByCursor(container: Node, nodes: readonly Node[]): void {
-  let cursor = container.firstChild
+  let cursor = member(container, "firstChild")
   for (const node of nodes) {
     if (cursor === node) {
-      cursor = cursor.nextSibling
+      cursor = member(cursor, "nextSibling")
     } else {
       container.insertBefore(node, cursor)
     }
   }
   while (cursor) {
-    const next = cursor.nextSibling
+    const next = member(cursor, "nextSibling")
     container.removeChild(cursor)
     cursor = next
   }
@@ -3699,7 +3718,7 @@ function adoptStyles(kernel: Kernel): void {
     // cascade work after hydration (#536).
     if (kernel.flags & F_DECLARATIVE_ROOT) {
       for (let node = kernel.root.firstChild, next: ChildNode | null; node; node = next) {
-        next = node.nextSibling
+        next = member(node, "nextSibling")
         if (
           (node as Element).localName === "style" &&
           (node as Element).getAttribute("data-naos-style") !== null
