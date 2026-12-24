@@ -2043,7 +2043,7 @@ fn lower_jsx_expression_child(
         expression,
         Some(SourceSpan::from_oxc(expression.span()).to_diagnostic()),
     )?;
-    let expression_text = expression_source(source, erasure, expression)?;
+    let expression_text = jsx_expression_source(source, erasure, expression)?;
     metadata.record_validated_child(&expression_text);
     if let Some(expr) = expression.as_expression() {
         metadata.record_identifier_uses(&expression_text, expr);
@@ -2795,7 +2795,24 @@ fn lower_jsx_expression(
     if matches!(expression, JSXExpression::EmptyExpression(_)) {
         return Ok(None);
     }
-    expression_source(source, erasure, expression).map(Some)
+    jsx_expression_source(source, erasure, expression).map(Some)
+}
+
+/// The source of a JSX container's expression. `{a, b}` gets parentheses,
+/// because the generated code passes it on as a single argument.
+fn jsx_expression_source(
+    source: &str,
+    erasure: &TypeErasurePlan,
+    expression: &JSXExpression<'_>,
+) -> CompilerResult<String> {
+    let text = expression_source(source, erasure, expression)?;
+    Ok(
+        if matches!(expression, JSXExpression::SequenceExpression(_)) {
+            format!("({text})")
+        } else {
+            text
+        },
+    )
 }
 
 fn expression_source(

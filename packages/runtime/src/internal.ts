@@ -1780,31 +1780,38 @@ function build<Built extends Element>(
 }
 
 /**
- * Adds children to an element that had to exist before them: they are created
- * while the call's arguments run, so custom elements construct in document
- * order.
+ * Adds children to a node one after the other. A function creates its child
+ * only when its turn comes, so custom elements construct in document order and
+ * find the earlier ones in place.
  */
-export function fill<Filled extends Element>(element: Filled, ...children: BuildChild[]): Filled {
-  return build(element, 0, children)
+export function fill<Filled extends ParentNode>(
+  parent: Filled,
+  ...children: readonly (BuildChild | (() => BuildChild))[]
+): Filled {
+  for (const child of children) parent.append(typeof child === "function" ? child() : child)
+  return parent
 }
 
-/** Fills the `content` of a new `<template>`. */
-export function fillContent(element: HTMLElement, ...children: BuildChild[]): HTMLElement {
-  ;(element as HTMLTemplateElement).content.append(...children)
+/** Fills the `content` of a new `<template>`, like {@link fill}. */
+export function fillContent(
+  element: HTMLElement,
+  ...children: readonly (BuildChild | (() => BuildChild))[]
+): HTMLElement {
+  fill((element as HTMLTemplateElement).content, ...children)
   return element
 }
 
-/** Sets static namespaced attributes: namespace, name and value in turn. */
+/** Sets static attributes: namespace (`0` for none), name and value in turn. */
 export function setAttrsNS<Target extends Element>(
   element: Target,
-  ...attributes: readonly string[]
+  ...attributes: readonly (string | 0)[]
 ): Target {
   for (let index = 0; index < attributes.length; index += 3) {
-    element.setAttributeNS(
-      attributes[index] as string,
-      attributes[index + 1] as string,
-      attributes[index + 2] as string,
-    )
+    const namespace = attributes[index]
+    const name = attributes[index + 1] as string
+    const value = attributes[index + 2] as string
+    if (namespace) element.setAttributeNS(namespace, name, value)
+    else element.setAttribute(name, value)
   }
   return element
 }

@@ -1469,20 +1469,24 @@ mod tests {
 
     #[test]
     fn nested_custom_elements_should_be_created_in_document_order() {
-        let source = r#"
+        let source = r##"
             export function Nest() {
               return (
                 <x-outer class="a">
                   <p><x-inner onClick={() => {}}><b>text</b></x-inner></p>
+                  <svg><use xlink:href="#a" id="i" /></svg>
                 </x-outer>
               );
             }
-        "#;
+        "##;
         let code = transform_component_module(source, "nest.wc.tsx")
             .expect("nested custom elements should compile")
             .code;
-        // Only the element that holds another custom element needs the helper.
+        // Only the element that holds another custom element needs the helper,
+        // and a function delays that one until the parent exists.
         assert_contains(&code, "__naosFill(\n");
+        assert_eq!(code.matches("() => __naosEl(").count(), 1, "{code}");
+        assert_contains(&code, "  0, \"id\", \"i\"\n");
         assert_eq!(code.matches("__naosFill(").count(), 1, "{code}");
         assert_contains(&code, "__naosEl(\"x-outer\", [\"class\", \"a\"]),");
     }
@@ -3039,7 +3043,7 @@ mod tests {
         );
         assert_contains(
             &result.code,
-            "#node2PatchRecord(node2Record, node2Value, index, dirty) {",
+            "#node2PatchRecord(node2Record, node2Value, index, __naosDirty) {",
         );
         assert!(!result.code.contains("this.#node1.replaceChildren("));
         assert!(!result.code.contains("this.#node2.replaceChildren("));
@@ -6206,7 +6210,7 @@ export function BadMaxSize() {
         // `externalDirty` gating in #patchRecord gates outer-only `theme()` separately.
         assert_contains(
             &native.code,
-            "#node1PatchRecord(node1Record, row, node1Index, dirty) {",
+            "#node1PatchRecord(node1Record, row, node1Index, __naosDirty) {",
         );
 
         let custom_source = r#"

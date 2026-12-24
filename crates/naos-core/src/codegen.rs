@@ -648,6 +648,11 @@ struct TemplateWalkNode {
     fields: Vec<String>,
 }
 
+/// The dirty mask parameter of a list's row patch method. It is a reserved
+/// name, because the method also writes new rows, with authored expressions
+/// that may use a `dirty` of their own.
+const ROW_DIRTY: &str = "__naosDirty";
+
 /// Runtime helpers behind single generated DOM writes, imported when called.
 const WRITE_HELPERS: &[&str] = &[
     "attrKeyword as __naosAttrKeyword",
@@ -1209,31 +1214,37 @@ impl<'a> CodeGenerator<'a> {
     /// Bitmask guard expression for `dependencies` (against `dirty` and
     /// optional `dirtyOverflow`), or `None` when it runs on every flush.
     fn dirty_guard_expr(&self, dependencies: &ReactiveDependencies) -> Option<String> {
+        self.guard_expr(dependencies, "dirty")
+    }
+
+    /// [`Self::dirty_guard_expr`] for a method whose parameters are `dirty`
+    /// and `{dirty}Overflow`.
+    fn guard_expr(&self, dependencies: &ReactiveDependencies, dirty: &str) -> Option<String> {
         match dependencies {
             ReactiveDependencies::Unknown => None,
             ReactiveDependencies::Known(sources) if sources.is_empty() => {
-                Some("dirty === -1".to_owned())
+                Some(format!("{dirty} === -1"))
             }
             ReactiveDependencies::Known(sources) => {
                 let (mask, overflow) = self.partition_dependencies(sources);
                 let mut parts = Vec::new();
                 if mask != 0 {
-                    parts.push(format!("(dirty & {mask})"));
+                    parts.push(format!("({dirty} & {mask})"));
                 }
                 if !overflow.is_empty() {
                     if mask == 0 {
-                        parts.push("dirty === -1".to_owned());
+                        parts.push(format!("{dirty} === -1"));
                     }
                     for name in overflow {
                         parts.push(format!(
-                            "dirtyOverflow?.has(\"{}\")",
+                            "{dirty}Overflow?.has(\"{}\")",
                             escape_js_string(name)
                         ));
                     }
                 }
                 if parts.len() == 1 && mask != 0 {
                     // `if (dirty & 5)` avoids redundant double parentheses.
-                    Some(format!("dirty & {mask}"))
+                    Some(format!("{dirty} & {mask}"))
                 } else {
                     Some(parts.join(" || "))
                 }
@@ -5531,7 +5542,7 @@ impl<'a> CodeGenerator<'a> {
         let mut start = 0;
         while start < row_template.bindings.len() {
             let guard_expr = if use_external_dirty {
-                self.dirty_guard_expr(&binding_guards[start])
+                self.guard_expr(&binding_guards[start], ROW_DIRTY)
             } else {
                 None
             };
@@ -5580,9 +5591,9 @@ impl<'a> CodeGenerator<'a> {
         }
         let mut patch_parameters = vec![record_variable.to_owned(), value_name, index_name];
         if use_external_dirty {
-            patch_parameters.push("dirty".to_owned());
+            patch_parameters.push(ROW_DIRTY.to_owned());
             if self.has_overflow_sources() {
-                patch_parameters.push("dirtyOverflow".to_owned());
+                patch_parameters.push(format!("{ROW_DIRTY}Overflow"));
             }
         }
         let mut patch_lines = vec![format!(

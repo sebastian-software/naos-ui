@@ -87,11 +87,28 @@ describe("builders for elements that must exist before their children", () => {
     expect(template.content.childNodes).toHaveLength(2)
   })
 
+  it("creates a child given as a function when its turn comes", () => {
+    const { el, fill } = runtime
+    const seen: number[] = []
+    const parent = el("div")
+    const lazy = (tag: string) => () => {
+      seen.push(parent.childNodes.length)
+      return el(tag)
+    }
+    fill(parent, lazy("a"), "text", lazy("b"))
+    expect(seen).toEqual([0, 2])
+    expect(parent.innerHTML).toBe("<a></a>text<b></b>")
+  })
+
   it("sets static namespaced attributes", () => {
     const { setAttrsNS, svgEl } = runtime
     const xlink = "http://www.w3.org/1999/xlink"
     const xml = "http://www.w3.org/XML/1998/namespace"
-    const use = setAttrsNS(svgEl("use"), xlink, "xlink:href", "#a", xml, "xml:lang", "en")
+    const use = setAttrsNS(
+      svgEl("use"),
+      ...([xlink, "xlink:href", "#a", 0, "id", "i", xml, "xml:lang", "en"] as const),
+    )
+    expect(use.getAttributeNames()).toEqual(["xlink:href", "id", "xml:lang"])
     expect(use.getAttributeNS(xlink, "href")).toBe("#a")
     expect(use.getAttributeNS(xml, "lang")).toBe("en")
   })

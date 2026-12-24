@@ -219,8 +219,11 @@ export function Counted({ foo = ++next, bar = host() }: { foo?: number; bar?: nu
     expect(element.foo).toBe(3)
   })
 
-  it("creates nested custom elements in document order", async () => {
+  it("creates custom elements one by one in document order", async () => {
     const log: string[] = []
+    const earlier: HTMLElement[] = []
+    // What a constructor or reaction can see of the elements before it.
+    const siblings = () => earlier.map((element) => element.parentNode?.childNodes.length ?? 0)
     for (const name of ["order-outer", "order-middle", "order-inner", "order-last"]) {
       customElements.define(
         name,
@@ -228,10 +231,11 @@ export function Counted({ foo = ++next, bar = host() }: { foo?: number; bar?: nu
           static observedAttributes = ["mark"]
           constructor() {
             super()
-            log.push(`new ${name}`)
+            log.push(`new ${name} ${siblings()}`)
+            earlier.push(this)
           }
           attributeChangedCallback(_name: string, _previous: string | null, next: string | null) {
-            log.push(`${name} ${next}`)
+            log.push(`${name} ${next} ${siblings()}`)
           }
         },
       )
@@ -246,9 +250,16 @@ export function Ordered() {
             <template><order-inner mark="3" /></template>
           </order-middle>
         </p>
+        text
         <order-inner mark="4" />
       </order-outer>
-      <order-last mark="5" />
+      <i>
+        <order-last mark="5" />
+      </i>
+      <template>
+        <order-last mark="6" />
+        <order-last mark="7" />
+      </template>
     </section>
   )
 }
@@ -257,16 +268,82 @@ export function Ordered() {
     const { errors } = await mount(code, tagName)
     expect(errors).toEqual([])
     expect(log).toEqual([
-      "new order-outer",
-      "order-outer 1",
-      "new order-middle",
-      "order-middle 2",
-      "new order-inner",
-      "order-inner 3",
-      "new order-inner",
-      "order-inner 4",
-      "new order-last",
-      "order-last 5",
+      "new order-outer ",
+      "order-outer 1 0",
+      "new order-middle 0",
+      "order-middle 2 0,0",
+      "new order-inner 0,0",
+      "order-inner 3 0,0,0",
+      "new order-inner 0,1,1",
+      "order-inner 4 0,1,1,0",
+      "new order-last 1,1,1,3",
+      "order-last 5 1,1,1,3,0",
+      "new order-last 2,1,1,3,1",
+      "order-last 6 2,1,1,3,1,0",
+      "new order-last 2,1,1,3,1,1",
+      "order-last 7 2,1,1,3,1,1,0",
+    ])
+  })
+
+  it("writes authored values to new rows, whatever they are called", async () => {
+    const source = `
+import { For, state } from "@naos-ui/core"
+const dirty = "pending"
+const dirtyOverflow = "more"
+export function DirtyRows() {
+  const rows = state([1, 2])
+  const suffix = state("!")
+  return (
+    <div>
+      <button onClick={() => rows.set([2, 3])}>swap</button>
+      <b onClick={() => suffix.set("?")}>suffix</b>
+      <ul>
+        <For each={rows()}>
+          {(row) => <li key={row} data-x={dirty} title={dirtyOverflow + suffix()}>{row}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+    const { code, tagName } = compile(source, "dirty-rows")
+    const { errors, root } = await mount(code, tagName)
+    const rows = () => [...root.querySelectorAll("li")].map((row) => row.outerHTML)
+    const row = (value: number, suffix: string) =>
+      `<li data-x="pending" title="more${suffix}">${value}</li>`
+    expect(rows()).toEqual([row(1, "!"), row(2, "!")])
+    query<HTMLElement>(root, "button").click()
+    await tick()
+    expect(rows()).toEqual([row(2, "!"), row(3, "!")])
+    query<HTMLElement>(root, "b").click()
+    await tick()
+    expect(rows()).toEqual([row(2, "?"), row(3, "?")])
+    expect(errors).toEqual([])
+  })
+
+  it("evaluates a comma expression to its last value", async () => {
+    // TypeScript wants parentheses here, but the compiler accepts it.
+    const source = `
+import { For, state } from "@naos-ui/core"
+const tap = () => 0
+export function Commas() {
+  const rows = state(["a", "b"])
+  return (
+    <ul title={tap(), rows().length}>
+      <For each={tap(), rows()}>
+        {(row) => <li key={row} class={tap(), row}>{tap(), row}</li>}
+      </For>
+    </ul>
+  )
+}
+`
+    const { code, tagName } = compile(source, "commas")
+    const { errors, root } = await mount(code, tagName)
+    expect(errors).toEqual([])
+    expect(query(root, "ul").getAttribute("title")).toBe("2")
+    expect([...root.querySelectorAll("li")].map((row) => row.outerHTML)).toEqual([
+      '<li class="a">a</li>',
+      '<li class="b">b</li>',
     ])
   })
 

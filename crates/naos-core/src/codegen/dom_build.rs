@@ -100,7 +100,8 @@ struct Node<'a> {
     kind: Kind<'a>,
     fields: Vec<&'a str>,
     attributes: Vec<(&'a str, &'a str)>,
-    namespaced: Vec<(&'a str, &'a str, &'static str)>,
+    /// The first namespaced attribute and every attribute after it.
+    namespaced: Vec<(&'a str, &'a str, Option<&'static str>)>,
     children: Vec<&'a DomChild>,
     /// Children of a `<template>` element's `content`.
     content: Vec<&'a DomChild>,
@@ -201,12 +202,12 @@ impl<'a> Build<'a> {
                     value,
                     namespace,
                 } => {
-                    match (nodes.get_mut(target.as_str()), namespace) {
-                        (Some(node), None) => node.attributes.push((name, value)),
-                        (Some(node), Some(namespace)) => {
-                            node.namespaced.push((name, value, *namespace));
+                    match nodes.get_mut(target.as_str()) {
+                        Some(node) if namespace.is_none() && node.namespaced.is_empty() => {
+                            node.attributes.push((name, value));
                         }
-                        (None, _) => statements.push(op),
+                        Some(node) => node.namespaced.push((name, value, *namespace)),
+                        None => statements.push(op),
                     }
                     continue;
                 }
@@ -257,6 +258,9 @@ impl<'a> Build<'a> {
     /// Whether creating the node behind `child` runs a custom element's
     /// constructor.
     fn constructs(&self, child: &DomChild) -> bool {
+        if self.inert {
+            return false;
+        }
         let DomChild::Node(variable) = child else {
             return false;
         };
@@ -270,6 +274,26 @@ impl<'a> Build<'a> {
         })
     }
 
+    fn constructs_siblings(&self, children: &[&DomChild]) -> bool {
+        let constructing = children.iter().filter(|child| self.constructs(child));
+        constructing.count() > 1
+    }
+
+    /// Renders `children`. `lazy` turns those that run a constructor into
+    /// functions, which `__naosFill()` calls in turn.
+    fn children(&mut self, children: &[&DomChild], lazy: bool) -> Vec<String> {
+        children
+            .iter()
+            .map(|child| {
+                if lazy && self.constructs(child) {
+                    format!("() => {}", self.child(child))
+                } else {
+                    self.child(child)
+                }
+            })
+            .collect()
+    }
+
     /// The expression that creates one child with everything in it.
     fn child(&mut self, child: &DomChild) -> String {
         let variable = match child {
@@ -279,17 +303,15 @@ impl<'a> Build<'a> {
         let Some(node) = self.nodes.remove(variable) else {
             return variable.to_owned();
         };
-        // Arguments run before the call they belong to. Constructors and
-        // attribute reactions must run in document order, so a custom element
-        // that holds others is created first and filled afterwards.
-        let fill = !self.inert
-            && node.is_custom_element()
-            && node.children.iter().any(|child| self.constructs(child));
-        let children = node
-            .children
-            .iter()
-            .map(|child| self.child(child))
-            .collect::<Vec<_>>();
+        // Arguments run before the call they belong to, but constructors and
+        // attribute reactions of custom elements can see the ones created
+        // before them. Where that shows what is already in this element, it
+        // comes first and appends every such child before it creates the next.
+        let is_custom = !self.inert && node.is_custom_element();
+        let fill = is_custom && node.children.iter().any(|child| self.constructs(child))
+            || self.constructs_siblings(&node.children);
+        let fill_content = self.constructs_siblings(&node.content);
+        let children = self.children(&node.children, fill);
         let mut expression = if fill {
             let element = self.creation(&node, Vec::new());
             call_with("__naosFill(", element, children)
@@ -301,17 +323,15 @@ impl<'a> Build<'a> {
                 .namespaced
                 .iter()
                 .map(|(name, value, namespace)| {
-                    format!("\"{namespace}\", \"{}\", {value}", escape_js_string(name))
+                    let namespace = namespace
+                        .map_or_else(|| "0".to_owned(), |namespace| format!("\"{namespace}\""));
+                    format!("{namespace}, \"{}\", {value}", escape_js_string(name))
                 })
                 .collect();
             expression = call_with("__naosSetAttrsNS(", expression, attributes);
         }
         if !node.content.is_empty() {
-            let content = node
-                .content
-                .iter()
-                .map(|child| self.child(child))
-                .collect::<Vec<_>>();
+            let content = self.children(&node.content, fill_content);
             expression = call_with("__naosFillContent(", expression, content);
         }
         let fields = node
