@@ -1,0 +1,27 @@
+:host {
+  display: block;
+}
+
+:host([hidden]) {
+  display: none;
+}
+
+.article-title {
+  font-size: 20px;
+  margin: 0 0 4px;
+}
+
+.article-meta {
+  color: #666;
+  font-size: 13px;
+  margin: 0;
+}
+
+.article-excerpt {
+  margin: 8px 0;
+}
+
+.bookmark[aria-pressed="true"] {
+  background: #222;
+  color: #fff;
+}

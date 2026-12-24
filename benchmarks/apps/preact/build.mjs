@@ -3,10 +3,10 @@
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import { buildStaticApp } from "../../runner/vite-build.mjs"
+import { buildStaticApp, prerendered, renderOnServer } from "../../runner/vite-build.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-const benches = ["table", "todomvc"]
+const benches = ["table", "todomvc", "form", "chat", "news", "dbmon"]
 
 /** Compiles JSX with Preact's automatic runtime (preact/jsx-runtime). */
 const preactJsx = {
@@ -17,12 +17,11 @@ const preactJsx = {
 export async function build({ outDir, minify }) {
   const built = []
   for (const bench of benches) {
-    await buildStaticApp({
-      minify,
-      outDir: join(outDir, bench),
-      plugins: [preactJsx],
-      root: resolve(here, bench),
-    })
+    const root = resolve(here, bench)
+    const plugins = [preactJsx]
+    if (bench === "news")
+      plugins.push(prerendered(await renderOnServer({ entry: "server.jsx", plugins, root })))
+    await buildStaticApp({ minify, outDir: join(outDir, bench), plugins, root })
     built.push({ bench, path: `${bench}/` })
   }
   return built

@@ -61,3 +61,8 @@ jobs:
         run: >-
           pnpm --filter @naos-ui/benchmarks bench --bench table,virtual-list
           --framework naos,naos-cv,vanilla --ops create1k,create10k --samples 1
+
+      - name: Run one operation of every form, chat, news and dbmon app
+        run: >-
+          pnpm --filter @naos-ui/benchmarks bench --bench form,chat,news,dbmon
+          --ops fill-small,stream,hydrate,tick --samples 1

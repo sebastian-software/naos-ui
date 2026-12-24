@@ -5,21 +5,24 @@ import { fileURLToPath } from "node:url"
 
 import solid from "@solidjs/vite-plugin"
 
-import { buildStaticApp } from "../../runner/vite-build.mjs"
+import { buildStaticApp, prerendered, renderOnServer } from "../../runner/vite-build.mjs"
 
 const here = dirname(fileURLToPath(import.meta.url))
-const benches = ["table", "todomvc"]
+const benches = ["table", "todomvc", "form", "chat", "news", "dbmon"]
 
 export async function build({ outDir, minify }) {
   const built = []
   for (const bench of benches) {
-    await buildStaticApp({
-      minify,
-      outDir: join(outDir, bench),
-      // Same compiler option as js-framework-benchmark's Solid entry.
-      plugins: [solid({ solid: { omitNestedClosingTags: true } })],
-      root: resolve(here, bench),
-    })
+    const root = resolve(here, bench)
+    const ssr = bench === "news"
+    // Same compiler option as js-framework-benchmark's Solid entry.
+    const createPlugin = () => solid({ solid: { omitNestedClosingTags: true }, ssr })
+    const plugins = [createPlugin()]
+    if (ssr)
+      plugins.push(
+        prerendered(await renderOnServer({ entry: "server.jsx", plugins: [createPlugin()], root })),
+      )
+    await buildStaticApp({ minify, outDir: join(outDir, bench), plugins, root })
     built.push({ bench, path: `${bench}/` })
   }
   return built

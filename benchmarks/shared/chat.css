@@ -1,0 +1,32 @@
+.chat {
+  display: flex;
+  flex-direction: column;
+  font: 15px/1.4 system-ui, sans-serif;
+  height: 860px;
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.tab--active {
+  font-weight: 700;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.chat-form {
+  align-items: end;
+  display: flex;
+  gap: 8px;
+}
+
+.composer {
+  flex: 1;
+  font: inherit;
+  height: 60px;
+}
