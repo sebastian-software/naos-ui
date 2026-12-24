@@ -207,8 +207,10 @@ test("autoLayout continues an interrupted move from where the row is", async ({ 
 
     async function interruptMidFlight(row: Element, mutate: () => void) {
       const running = row.getAnimations()
-      // Seek the move to 15% so the row sits between its old and new slot.
+      // Hold the move at 15%, so the row sits still between its old and new
+      // slot even if a frame passes before the second pass runs.
       for (const animation of running) {
+        animation.pause()
         animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.15
       }
       const before = row.getBoundingClientRect()
@@ -216,6 +218,11 @@ test("autoLayout continues an interrupted move from where the row is", async ({ 
       // The next pass runs in a microtask after the mutation.
       await Promise.resolve()
       await Promise.resolve()
+      // Compare with where the new move starts, not where it has got to.
+      for (const animation of row.getAnimations()) {
+        animation.pause()
+        animation.currentTime = 0
+      }
       const after = row.getBoundingClientRect()
       return {
         // Engines serialize the end keyframe differently (`translate(0px)` in
@@ -648,7 +655,9 @@ test("compiled keyed For FLIP continues an interrupted reorder from where the ro
 
     async function interruptMidFlight(row: Element, mutate: () => void) {
       const running = row.getAnimations()
+      // Hold the move, so a frame passing before the next one doesn't count.
       for (const animation of running) {
+        animation.pause()
         animation.currentTime = Number(animation.effect?.getTiming().duration) * 0.15
       }
       const before = row.getBoundingClientRect()
@@ -656,6 +665,11 @@ test("compiled keyed For FLIP continues an interrupted reorder from where the ro
       // The update pass and its FLIP run in a microtask after the state write.
       await Promise.resolve()
       await Promise.resolve()
+      // Compare with where the new move starts, not where it has got to.
+      for (const animation of row.getAnimations()) {
+        animation.pause()
+        animation.currentTime = 0
+      }
       const after = row.getBoundingClientRect()
       return {
         // Engines serialize the end keyframe differently (`translate(0px)` in
