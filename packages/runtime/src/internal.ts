@@ -2091,12 +2091,14 @@ export function listenPooled(
 
   let controller: AbortController | undefined
   if (takesSignal) abortEventsHook = abortEventHandlers
+  const abortController = (target: AbortController | undefined) => {
+    if (!target) return
+    if (controller === target) controller = undefined
+    kernel.cold?.eventAbortControllers?.delete(target)
+    if (!target.signal.aborted) target.abort(abortReason())
+  }
   const abortCurrent = () => {
-    const current = controller
-    if (!current) return
-    controller = undefined
-    kernel.cold?.eventAbortControllers?.delete(current)
-    current.abort(abortReason())
+    abortController(controller)
   }
   let disposed = false
   const remove = () => {
@@ -2106,22 +2108,31 @@ export function listenPooled(
   }
   const listener = (event: Event) => {
     if (disposed || record.parked) return
-    if (once) remove()
     if (!takesSignal) {
+      if (once) remove()
       ;(handler as (event: Event) => void)(event)
       return
     }
     abortCurrent()
+    // An abort listener inside `abortCurrent()` can synchronously park or dispose the row.
+    if (disposed || record.parked) return
+    if (once) remove()
     const nextController = new AbortController()
     controller = nextController
     ;(ensureCold(kernel).eventAbortControllers ??= new Set()).add(nextController)
-    ;(handler as (event: Event, signal: AbortSignal) => void)(event, nextController.signal)
+    try {
+      ;(handler as (event: Event, signal: AbortSignal) => void)(event, nextController.signal)
+    } finally {
+      // Never leave an orphaned active controller if nested dispatch or re-entrant
+      // teardown parked/disposed the row while `handler` ran.
+      if (disposed || record.parked) abortController(nextController)
+    }
   }
   node.addEventListener(type, listener, nativeOptions)
 
   return (park?: boolean) => {
-    abortCurrent()
     if (!park) remove()
+    abortCurrent()
   }
 }
 
@@ -3326,30 +3337,6 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
   dispose?: (record: Rec) => void,
   warnDuplicate?: (key: unknown) => void,
 ): Rec[] {
-  return reconcileKeyedListImpl(
-    container,
-    previous,
-    items,
-    keyOf,
-    create,
-    patch,
-    dispose,
-    warnDuplicate,
-    warnDuplicate !== undefined,
-  )
-}
-
-function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
-  container: Node,
-  previous: Rec[],
-  items: readonly Item[],
-  keyOf: (item: Item, index: number) => unknown,
-  create: (item: Item, index: number, key: unknown, isDup?: boolean) => Rec,
-  patch: (record: Rec, item: Item, index: number) => void,
-  dispose: ((record: Rec) => void) | undefined,
-  warnDuplicate: ((key: unknown) => void) | undefined,
-  trackDuplicates: boolean,
-): Rec[] {
   const prevLen = previous.length
   const nextLen = items.length
 
@@ -3365,23 +3352,21 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
   const next: Rec[] = []
   next.length = nextLen
   if (prevLen === 0) {
-    const seen = trackDuplicates ? new Set<unknown>() : undefined
+    const seen = warnDuplicate ? new Set<unknown>() : undefined
     postUpgradeMountDepth += 1
     try {
       for (let index = 0; index < nextLen; index += 1) {
         const item = items[index]!
         const key = keyOf(item, index)
-        let dup = false
+        const record = create(item, index, key)
         if (seen) {
           if (seen.has(key)) {
-            dup = true
-            warnDuplicate?.(key)
+            record.dup = true
+            warnDuplicate!(key)
           } else {
             seen.add(key)
           }
         }
-        const record = create(item, index, key, dup)
-        if (dup) record.dup = true
         next[index] = record
         container.insertBefore(record.node, null)
       }
@@ -3462,7 +3447,7 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
     if (nextStart <= nextEnd) {
       const reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
       let seen: Set<unknown> | undefined
-      if (trackDuplicates) {
+      if (warnDuplicate) {
         seen = new Set()
         for (let index = 0; index < nextStart; index += 1) seen.add(next[index]!.key)
         for (let index = nextEnd + 1; index < nextLen; index += 1) seen.add(next[index]!.key)
@@ -3473,17 +3458,15 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
           const item = items[index]!
           const key =
             index === nextStart ? nextStartKey : index === nextEnd ? nextEndKey : keyOf(item, index)
-          let dup = false
+          const record = create(item, index, key)
           if (seen) {
             if (seen.has(key)) {
-              dup = true
-              warnDuplicate?.(key)
+              record.dup = true
+              warnDuplicate!(key)
             } else {
               seen.add(key)
             }
           }
-          const record = create(item, index, key, dup)
-          if (dup) record.dup = true
           next[index] = record
           container.insertBefore(record.node, reference)
         }
@@ -3506,7 +3489,7 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
   // Unmatched middle slice: build one temporary Map<Key, number> and run LIS in one pass.
   const count = nextEnd - nextStart + 1
   const nextIndexByKey = new Map<unknown, number>()
-  if (trackDuplicates) {
+  if (warnDuplicate) {
     for (let index = 0; index < nextStart; index += 1) nextIndexByKey.set(next[index]!.key, -1)
     for (let index = nextEnd + 1; index < nextLen; index += 1) {
       nextIndexByKey.set(next[index]!.key, -1)
@@ -3571,9 +3554,8 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
     try {
       for (let offset = 0; offset < count; offset += 1) {
         const nextIndex = nextStart + offset
-        const dup = Boolean(isDup?.[offset])
-        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset], dup)
-        if (dup) record.dup = true
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
+        if (isDup?.[offset]) record.dup = true
         next[nextIndex] = record
         container.insertBefore(record.node, null)
       }
@@ -3595,9 +3577,8 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
     for (let offset = count - 1; offset >= 0; offset -= 1) {
       const nextIndex = nextStart + offset
       if (sources[offset] === -1) {
-        const dup = Boolean(isDup?.[offset])
-        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset], dup)
-        if (dup) record.dup = true
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
+        if (isDup?.[offset]) record.dup = true
         next[nextIndex] = record
         container.insertBefore(record.node, reference)
         reference = record.node
@@ -3616,16 +3597,63 @@ function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
 /** Bounded key-indexed row retention pool for `<For keepAlive>` (#227). */
 export type KeyedPool<Rec extends KeyedListRecord = KeyedListRecord> = Map<unknown, Rec>
 
+type KeyedPoolState = {
+  epoch: number
+  run: number
+  active?: KeyedListRecord[]
+}
+
+const keyedPoolStates = /* @__PURE__ */ new WeakMap<KeyedPool, KeyedPoolState>()
+
+function ensurePoolState(pool: KeyedPool): KeyedPoolState {
+  let state = keyedPoolStates.get(pool)
+  if (!state) {
+    state = { epoch: 0, run: 0 }
+    keyedPoolStates.set(pool, state)
+  }
+  return state
+}
+
+function safeRemoveChild(container: Node, node: Node): void {
+  if (node.parentNode === undefined || node.parentNode === container) {
+    container.removeChild(node)
+  }
+}
+
+function removeAllRecordsSafe(container: Node, records: readonly KeyedListRecord[]): void {
+  if (
+    records.length > 0 &&
+    container.firstChild === records[0]!.node &&
+    container.lastChild === records[records.length - 1]!.node
+  ) {
+    container.textContent = ""
+    return
+  }
+  for (let index = 0; index < records.length; index += 1) {
+    safeRemoveChild(container, records[index]!.node)
+  }
+}
+
+function syncPreviousInPlace<Rec>(previous: Rec[], next: readonly Rec[]): void {
+  previous.length = next.length
+  for (let index = 0; index < next.length; index += 1) {
+    previous[index] = next[index]!
+  }
+}
+
 /**
  * Clears a `<For keepAlive>` retention pool, running `dispose` on every
  * retained record so listeners and refs release cleanly on host disconnect.
- * Snapshots and empties the map before disposing so re-entrant reconnects
- * during teardown cannot reclaim a partially disposed row.
+ * Increments the pool's disconnect epoch and snapshots/empties the map before
+ * disposing so re-entrant reconnects during teardown cannot reclaim a
+ * partially disposed row or park stale rows after teardown.
  */
 export function clearKeyedPool<Rec extends KeyedListRecord>(
   pool: KeyedPool<Rec>,
   dispose?: (record: Rec) => void,
 ): void {
+  const state = ensurePoolState(pool as KeyedPool)
+  state.epoch += 1
   if (pool.size === 0) return
   const records = dispose ? Array.from(pool.values()) : undefined
   pool.clear()
@@ -3635,15 +3663,15 @@ export function clearKeyedPool<Rec extends KeyedListRecord>(
 }
 
 /**
- * Bounded opt-in `<For keepAlive>` reconciler (#227).
+ * Standalone bounded opt-in `<For keepAlive>` reconciler (#227).
  *
- * Separate from {@link reconcileKeyedList} so lists without `keepAlive` pay
- * zero runtime or bundle-size overhead. Detached non-duplicate rows are parked
- * in `pool` while the container is connected (re-inserting at the tail for
- * LRU/FIFO ordering), re-entering primary keys reuse their exact record and
- * DOM node via `restore` (defaulting to `patch`), and excess oldest entries
- * are evicted and disposed after reconciliation so swapping subsets at the
- * pool cap reuses entering rows before evicting.
+ * Kept completely separate from {@link reconcileKeyedList} so lists without
+ * `keepAlive` tree-shake this code away with zero bundle or runtime overhead.
+ * Preserves first-occurrence identity for duplicate keys across all paths,
+ * marks all departing rows `parked = true` and commits the active list before
+ * running any `onPark` callback, guards retention against disconnect/reconnect
+ * epoch changes, and trims excess oldest entries after entering rows are
+ * reclaimed from `pool`.
  */
 export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
   container: Node,
@@ -3659,35 +3687,29 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
   onPark?: (record: Rec) => void,
   warnDuplicate?: (key: unknown) => void,
 ): Rec[] {
+  const state = ensurePoolState(pool as KeyedPool)
+  const myRun = ++state.run
+  const startEpoch = state.epoch
   const restoreRecord = restore ?? patch
-  const next = reconcileKeyedListImpl(
-    container,
-    previous,
-    items,
-    keyOf,
-    (item, index, key, isDup) => {
-      if (!isDup) {
-        const cached = pool.get(key)
-        if (cached !== undefined) {
-          pool.delete(key)
-          cached.parked = false
-          restoreRecord(cached, item, index)
-          return cached
-        }
-      }
-      return create(item, index, key)
-    },
-    patch,
-    (stale) => {
-      stale.parked = true
-      if (stale.dup || !container.isConnected) {
+  const prevLen = previous.length
+  const nextLen = items.length
+
+  const finishDeparting = (departing: readonly Rec[]): void => {
+    for (let index = 0; index < departing.length; index += 1) {
+      const stale = departing[index]!
+      if (
+        stale.dup ||
+        !container.isConnected ||
+        state.epoch !== startEpoch ||
+        state.run !== myRun
+      ) {
         dispose?.(stale)
-        return
+        continue
       }
       onPark?.(stale)
-      if (!container.isConnected) {
+      if (!container.isConnected || state.epoch !== startEpoch || state.run !== myRun) {
         dispose?.(stale)
-        return
+        continue
       }
       const replaced = pool.get(stale.key)
       if (replaced !== undefined) {
@@ -3695,26 +3717,274 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
         if (replaced !== stale) dispose?.(replaced)
       }
       pool.set(stale.key, stale)
-    },
-    warnDuplicate,
-    true,
-  )
-
-  if (!container.isConnected) {
-    clearKeyedPool(pool, dispose)
-  } else if (pool.size > poolLimit) {
-    let excess = pool.size - poolLimit
-    const evicted: Rec[] = []
-    for (const [key, record] of pool) {
-      pool.delete(key)
-      evicted.push(record)
-      if (--excess === 0) break
-    }
-    if (dispose) {
-      for (const record of evicted) dispose(record)
     }
   }
-  return next
+
+  const finalize = (next: Rec[], departing?: readonly Rec[]): Rec[] => {
+    state.active = next
+    if (departing && departing.length > 0) {
+      for (let index = 0; index < departing.length; index += 1) {
+        departing[index]!.parked = true
+      }
+      syncPreviousInPlace(previous, next)
+      finishDeparting(departing)
+    }
+    if (!container.isConnected) {
+      clearKeyedPool(pool, dispose)
+    } else if (state.run === myRun && pool.size > poolLimit) {
+      let excess = pool.size - poolLimit
+      const evicted: Rec[] = []
+      for (const [key, record] of pool) {
+        pool.delete(key)
+        evicted.push(record)
+        if (--excess === 0) break
+      }
+      if (dispose) {
+        for (const record of evicted) dispose(record)
+      }
+    }
+    return state.run === myRun ? next : (state.active as Rec[])
+  }
+
+  const acquire = (item: Item, index: number, key: unknown, dup: boolean): Rec => {
+    if (!dup) {
+      const cached = pool.get(key)
+      if (cached !== undefined) {
+        pool.delete(key)
+        cached.parked = false
+        restoreRecord(cached, item, index)
+        return cached
+      }
+    }
+    const record = create(item, index, key)
+    if (dup) record.dup = true
+    return record
+  }
+
+  if (nextLen === 0) {
+    if (prevLen === 0) {
+      if (!container.isConnected) clearKeyedPool(pool, dispose)
+      return previous
+    }
+    const departing = previous.slice()
+    removeAllRecordsSafe(container, departing)
+    return finalize([], departing)
+  }
+
+  // Pre-scan keys once so the first occurrence of every key always owns the
+  // primary record across prefix, suffix, swap, and middle-slice paths.
+  const nextKeys: unknown[] = []
+  nextKeys.length = nextLen
+  const seenKeys = new Set<unknown>()
+  let isDup: Uint8Array | undefined
+  for (let index = 0; index < nextLen; index += 1) {
+    const key = keyOf(items[index]!, index)
+    nextKeys[index] = key
+    if (seenKeys.has(key)) {
+      ;(isDup ??= new Uint8Array(nextLen))[index] = 1
+      warnDuplicate?.(key)
+    } else {
+      seenKeys.add(key)
+    }
+  }
+
+  const next: Rec[] = []
+  next.length = nextLen
+  if (prevLen === 0) {
+    postUpgradeMountDepth += 1
+    try {
+      for (let index = 0; index < nextLen; index += 1) {
+        const record = acquire(items[index]!, index, nextKeys[index], Boolean(isDup?.[index]))
+        next[index] = record
+        container.insertBefore(record.node, null)
+      }
+    } finally {
+      postUpgradeMountDepth -= 1
+    }
+    return finalize(next)
+  }
+
+  const parent = container as MoveParent
+  const movable = typeof parent.moveBefore === "function" && container.isConnected
+  let prevStart = 0
+  let prevEnd = prevLen - 1
+  let nextStart = 0
+  let nextEnd = nextLen - 1
+
+  for (;;) {
+    while (prevStart <= prevEnd && nextStart <= nextEnd) {
+      const prev = previous[prevStart]!
+      if (prev.dup || isDup?.[nextStart] || !sameKey(prev.key, nextKeys[nextStart])) break
+      patch(prev, items[nextStart]!, nextStart)
+      next[nextStart] = prev
+      prevStart += 1
+      nextStart += 1
+    }
+    while (prevStart <= prevEnd && nextStart <= nextEnd) {
+      const prev = previous[prevEnd]!
+      if (prev.dup || isDup?.[nextEnd] || !sameKey(prev.key, nextKeys[nextEnd])) break
+      patch(prev, items[nextEnd]!, nextEnd)
+      next[nextEnd] = prev
+      prevEnd -= 1
+      nextEnd -= 1
+    }
+    if (prevStart > prevEnd || nextStart > nextEnd) break
+
+    const prevFirst = previous[prevStart]!
+    if (!prevFirst.dup && !isDup?.[nextEnd] && sameKey(prevFirst.key, nextKeys[nextEnd])) {
+      patch(prevFirst, items[nextEnd]!, nextEnd)
+      next[nextEnd] = prevFirst
+      moveNode(
+        parent,
+        movable,
+        prevFirst.node,
+        nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null,
+      )
+      prevStart += 1
+      nextEnd -= 1
+      continue
+    }
+
+    const prevLast = previous[prevEnd]!
+    if (!prevLast.dup && !isDup?.[nextStart] && sameKey(prevLast.key, nextKeys[nextStart])) {
+      patch(prevLast, items[nextStart]!, nextStart)
+      next[nextStart] = prevLast
+      moveNode(parent, movable, prevLast.node, prevFirst.node)
+      prevEnd -= 1
+      nextStart += 1
+      continue
+    }
+    break
+  }
+
+  if (prevStart > prevEnd) {
+    if (nextStart <= nextEnd) {
+      const reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
+      postUpgradeMountDepth += 1
+      try {
+        for (let index = nextStart; index <= nextEnd; index += 1) {
+          const record = acquire(items[index]!, index, nextKeys[index], Boolean(isDup?.[index]))
+          next[index] = record
+          container.insertBefore(record.node, reference)
+        }
+      } finally {
+        postUpgradeMountDepth -= 1
+      }
+    }
+    return finalize(next)
+  }
+
+  if (nextStart > nextEnd) {
+    const departing: Rec[] = []
+    for (let index = prevStart; index <= prevEnd; index += 1) {
+      const stale = previous[index]!
+      safeRemoveChild(container, stale.node)
+      departing.push(stale)
+    }
+    return finalize(next, departing)
+  }
+
+  // Unmatched middle slice: map only primary (non-duplicate) keys.
+  const count = nextEnd - nextStart + 1
+  const nextIndexByKey = new Map<unknown, number>()
+  for (let offset = 0; offset < count; offset += 1) {
+    const nextIndex = nextStart + offset
+    if (!isDup?.[nextIndex]) {
+      nextIndexByKey.set(nextKeys[nextIndex], offset)
+    }
+  }
+
+  const sources = new Int32Array(count).fill(-1)
+  const departing: Rec[] = []
+  let deferRemove = prevStart === 0 && prevEnd === prevLen - 1
+  let moved = false
+  let lastPosition = -1
+
+  for (let index = prevStart; index <= prevEnd; index += 1) {
+    const prev = previous[index]!
+    const position = prev.dup ? undefined : nextIndexByKey.get(prev.key)
+    if (position === undefined || sources[position] !== -1) {
+      if (!deferRemove) {
+        safeRemoveChild(container, prev.node)
+        departing.push(prev)
+      }
+      continue
+    }
+    if (deferRemove) {
+      deferRemove = false
+      for (let dropped = 0; dropped < index; dropped += 1) {
+        const stale = previous[dropped]!
+        safeRemoveChild(container, stale.node)
+        departing.push(stale)
+      }
+    }
+    sources[position] = index
+    patch(prev, items[nextStart + position]!, nextStart + position)
+    next[nextStart + position] = prev
+    if (position < lastPosition) moved = true
+    else lastPosition = position
+  }
+
+  if (deferRemove) {
+    const allDeparting = previous.slice()
+    removeAllRecordsSafe(container, allDeparting)
+    for (let index = 0; index < allDeparting.length; index += 1) {
+      allDeparting[index]!.parked = true
+    }
+    postUpgradeMountDepth += 1
+    try {
+      for (let offset = 0; offset < count; offset += 1) {
+        const nextIndex = nextStart + offset
+        const record = acquire(
+          items[nextIndex]!,
+          nextIndex,
+          nextKeys[nextIndex],
+          Boolean(isDup?.[nextIndex]),
+        )
+        next[nextIndex] = record
+        container.insertBefore(record.node, null)
+      }
+    } finally {
+      postUpgradeMountDepth -= 1
+    }
+    return finalize(next, allDeparting)
+  }
+
+  for (let index = 0; index < departing.length; index += 1) {
+    departing[index]!.parked = true
+  }
+
+  let keep: Uint8Array | undefined
+  if (moved) {
+    keep = new Uint8Array(count)
+    markLongestIncreasingRun(sources, keep)
+  }
+
+  let reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
+  postUpgradeMountDepth += 1
+  try {
+    for (let offset = count - 1; offset >= 0; offset -= 1) {
+      const nextIndex = nextStart + offset
+      if (sources[offset] === -1) {
+        const record = acquire(
+          items[nextIndex]!,
+          nextIndex,
+          nextKeys[nextIndex],
+          Boolean(isDup?.[nextIndex]),
+        )
+        next[nextIndex] = record
+        container.insertBefore(record.node, reference)
+        reference = record.node
+      } else {
+        const record = next[nextIndex]!
+        if (keep && keep[offset] === 0) moveNode(parent, movable, record.node, reference)
+        reference = record.node
+      }
+    }
+  } finally {
+    postUpgradeMountDepth -= 1
+  }
+  return finalize(next, departing)
 }
 
 function insertNodes(

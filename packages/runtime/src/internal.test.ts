@@ -3713,6 +3713,138 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     target.dispatchEvent(new Event("focus"))
     expect(hits).toEqual(["sig", "sig"])
   })
+
+  it("listenPooled handles re-entrant parking in abortCurrent() and nested dispatch without orphaned controllers", () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    // (a) Abort listener synchronously parks the row during re-invocation.
+    const targetA = new EventTarget()
+    const recordA: { key: string; node: Node; parked?: boolean } = {
+      key: "a",
+      node: targetA as unknown as Node,
+    }
+    let hitsA = 0
+    const signalsA: AbortSignal[] = []
+    let cleanupA: ((park?: boolean) => void) | undefined
+    cleanupA = listenPooled(k, targetA, "focus", recordA, (_event, signal) => {
+      hitsA += 1
+      signalsA.push(signal)
+      signal.addEventListener("abort", () => {
+        recordA.parked = true
+        cleanupA!(true)
+      })
+    })
+
+    targetA.dispatchEvent(new Event("focus"))
+    expect(hitsA).toBe(1)
+    expect(signalsA[0]!.aborted).toBe(false)
+
+    // Re-invoking aborts sig0 -> abort listener parks row -> handler MUST NOT run again.
+    targetA.dispatchEvent(new Event("focus"))
+    expect(hitsA).toBe(1)
+    expect(signalsA).toHaveLength(1)
+    expect(signalsA[0]!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupA()
+
+    // (b) Nested dispatch that parks the row leaves zero orphaned controllers.
+    const targetB = new EventTarget()
+    const recordB: { key: string; node: Node; parked?: boolean } = {
+      key: "b",
+      node: targetB as unknown as Node,
+    }
+    const signalsB: AbortSignal[] = []
+    let depth = 0
+    let cleanupB: ((park?: boolean) => void) | undefined
+    cleanupB = listenPooled(k, targetB, "focus", recordB, (_event, signal) => {
+      signalsB.push(signal)
+      depth += 1
+      if (depth === 1) {
+        targetB.dispatchEvent(new Event("focus"))
+      } else {
+        recordB.parked = true
+        cleanupB!(true)
+      }
+    })
+
+    targetB.dispatchEvent(new Event("focus"))
+    expect(signalsB).toHaveLength(2)
+    expect(signalsB[0]!.aborted).toBe(true)
+    expect(signalsB[1]!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupB()
+  })
+
+  it("handles synchronous disconnect+reconnect inside onPark without removeChild errors or stale pooling", () => {
+    const h = pooledHarness(5)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    h.run([a, b])
+    const nodeB = h.container.children[1]
+
+    h.setOnParkHook((rec) => {
+      if (rec.key === "a") {
+        // Simulate synchronous disconnect -> clearKeyedPool -> reconnect -> re-render `[b]`.
+        h.container.isConnected = false
+        h.clear()
+        h.container.isConnected = true
+        h.run([b])
+      }
+    })
+
+    h.run([b])
+    expect(h.container.children).toEqual([nodeB])
+    expect(h.pool.size).toBe(0)
+    expect(h.disposed).toEqual(["a"])
+  })
+
+  it("marks all departing rows parked before invoking any onPark callback", () => {
+    const h = pooledHarness(5)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    h.run([a, b])
+    const recB = h.getRecords()[1]! as { parked?: boolean }
+
+    let bParkedDuringAPark: boolean | undefined
+    h.setOnParkHook((rec) => {
+      if (rec.key === "a") {
+        bParkedDuringAPark = recB.parked
+      }
+    })
+
+    h.run([])
+    expect(bParkedDuringAPark).toBe(true)
+  })
+
+  it("keeps primary ownership on the first duplicate key across suffix-eligible transitions", () => {
+    for (const warn of [true, false]) {
+      const h = pooledHarness(5, true, warn)
+      h.run([
+        { id: "a", label: "A" },
+        { id: "k", label: "K0" },
+      ])
+      const originalK = h.container.children[1]
+
+      // `[a, k] -> [x, k, k]`: suffix MUST NOT claim `originalK` for index 2.
+      h.run([
+        { id: "x", label: "X" },
+        { id: "k", label: "K1" },
+        { id: "k", label: "K2" },
+      ])
+      expect(h.container.children[1]).toBe(originalK)
+      expect(h.container.children[2]).not.toBe(originalK)
+      expect((h.getRecords()[1] as { dup?: boolean }).dup).toBeFalsy()
+      expect((h.getRecords()[2] as { dup?: boolean }).dup).toBe(true)
+
+      // `-> [] -> [k]` restores the exact original primary node.
+      h.run([])
+      expect(h.pool.get("k")!.node).toBe(originalK)
+      h.run([{ id: "k", label: "K3" }])
+      expect(h.container.children[0]).toBe(originalK)
+    }
+  })
 })
 
 describe("keyed list index (#579)", () => {

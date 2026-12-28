@@ -227,22 +227,54 @@ export function KeepAliveSignals() {
 `
 
 const keepAliveDisconnectSource = `
-import { For, host, state } from "@naos-ui/core"
+import { For } from "@naos-ui/core"
 
-export function KeepAliveDisconnect({ items = [] as string[] }: { items?: string[] } = {}) {
-  const removeOnCleanup = state(false)
+export function KeepAliveDisconnect({ items = [] as { id: string; bind: () => () => void }[] }: { items?: { id: string; bind: () => () => void }[] } = {}) {
+  return (
+    <ul>
+      <For each={items} keepAlive>
+        {(item) => (
+          <li key={item.id} data-id={item.id} ref={item.bind}>
+            {item.id}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+`
+
+const keepAliveBulkOnceSource = `
+import { For, on, state } from "@naos-ui/core"
+
+const bulkState = ((globalThis as {
+  __naosKeepAliveBulkState?: {
+    nodeB?: HTMLLIElement
+    onceHits: string[]
+  }
+}).__naosKeepAliveBulkState = { onceHits: [] })
+
+export function KeepAliveBulkOnce() {
+  const rows = state(["a", "b"])
   return (
     <div>
-      <button class="arm" onClick={() => removeOnCleanup.set(true)}>arm</button>
+      <button class="clear" onClick={() => rows.set([])}>clear</button>
+      <button class="restore" onClick={() => rows.set(["a", "b"])}>restore</button>
       <ul>
-        <For each={items} keepAlive>
+        <For each={rows()} keepAlive>
           {(id) => (
             <li
               key={id}
               data-id={id}
-              ref={(_node) => () => {
-                if (removeOnCleanup()) host().element.remove()
+              ref={(node) => {
+                if (id === "b") bulkState.nodeB = node
+                return () => {
+                  if (id === "a") bulkState.nodeB?.dispatchEvent(new FocusEvent("blur"))
+                }
               }}
+              onBlur={on(() => {
+                bulkState.onceHits.push(id)
+              }, { once: true })}
             >
               {id}
             </li>
@@ -266,6 +298,8 @@ export function KeepAliveProdDup() {
     <div>
       <button class="clear" onClick={() => rows.set([])}>clear</button>
       <button class="one" onClick={() => rows.set([{ id: "k", label: "restored" }])}>one</button>
+      <button class="ak" onClick={() => rows.set([{ id: "a", label: "A" }, { id: "k", label: "K0" }])}>ak</button>
+      <button class="xkk" onClick={() => rows.set([{ id: "x", label: "X" }, { id: "k", label: "K1" }, { id: "k", label: "K2" }])}>xkk</button>
       <ul>
         <For each={rows()} keepAlive>
           {(row) => <li key={row.id}>{row.label}</li>}
@@ -331,6 +365,7 @@ beforeAll(async () => {
   compile("keep-alive", keepAliveSource)
   compile("keep-alive-signals", keepAliveSignalSource)
   compile("keep-alive-disconnect", keepAliveDisconnectSource)
+  compile("keep-alive-bulk-once", keepAliveBulkOnceSource)
   compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
   compile("keep-alive-flip", keepAliveFlipSource)
   for (const name of [
@@ -341,6 +376,7 @@ beforeAll(async () => {
     "keep-alive",
     "keep-alive-signals",
     "keep-alive-disconnect",
+    "keep-alive-bulk-once",
     "keep-alive-prod-dup",
     "keep-alive-flip",
   ]) {
@@ -591,22 +627,40 @@ describe("<For keepAlive>", () => {
   })
 
   it("never pools rows when ref cleanup disconnects the host or when updated while disconnected", async () => {
+    const control = { mode: "off" as "off" | "remove" | "bounce", bounces: 0 }
+
     const view = await mount("keep-alive-disconnect")
-    const host = view.element as HTMLElement & { items: string[] }
-    host.items = ["a", "b"]
+    const host = view.element as HTMLElement & {
+      items: Array<{ id: string; bind: () => () => void }>
+    }
+    const bind = () => () => {
+      if (control.mode === "remove") {
+        control.mode = "off"
+        host.remove()
+      } else if (control.mode === "bounce") {
+        control.mode = "off"
+        control.bounces += 1
+        const parent = host.parentNode
+        host.remove()
+        parent?.append(host)
+      }
+    }
+    const rowA = { id: "a", bind }
+    const rowB = { id: "b", bind }
+    host.items = [rowA, rowB]
     await tick()
     const firstA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
 
     // Arm ref cleanup to remove the host when `a` parks.
-    await view.click(".arm")
-    host.items = ["b"]
+    control.mode = "remove"
+    host.items = [rowB]
     await tick()
     expect(host.isConnected).toBe(false)
 
     // Reconnect and restore `a`: must build a fresh node because disconnect cleared retention.
     document.body.append(host)
     await tick()
-    host.items = ["a", "b"]
+    host.items = [rowA, rowB]
     await tick()
     const secondA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
     expect(secondA).not.toBe(firstA)
@@ -618,14 +672,53 @@ describe("<For keepAlive>", () => {
     await tick()
     document.body.append(host)
     await tick()
-    host.items = ["a", "b"]
+    host.items = [rowA, rowB]
     await tick()
-    expect(view.root.querySelector<HTMLLIElement>('li[data-id="a"]')).not.toBe(secondA)
+    const thirdA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+    expect(thirdA).not.toBe(secondA)
+
+    // Synchronous disconnect + reconnect inside onPark must not throw removeChild
+    // and must not let the departing row enter the pool.
+    control.mode = "bounce"
+    host.items = [rowB]
+    await tick()
+    expect(control.bounces).toBe(1)
+    expect(host.isConnected).toBe(true)
+    expect([...view.root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["b"])
+    host.items = [rowA, rowB]
+    await tick()
+    expect(view.root.querySelector<HTMLLIElement>('li[data-id="a"]')).not.toBe(thirdA)
     expect(view.errors).toEqual([])
     view.done()
   })
 
-  it("restores the first occurrence for duplicate keys in production mode", async () => {
+  it("marks all departing rows parked before running ref cleanups so sibling once listeners are preserved", async () => {
+    const bulkState = (
+      globalThis as {
+        __naosKeepAliveBulkState?: { nodeB?: HTMLLIElement; onceHits: string[] }
+      }
+    ).__naosKeepAliveBulkState!
+    bulkState.onceHits.length = 0
+
+    const view = await mount("keep-alive-bulk-once")
+    const originalB = view.root.querySelector<HTMLLIElement>('li[data-id="b"]')!
+
+    // Clearing fires A's ref cleanup, which dispatches blur on detached B: must NOT consume B's once listener.
+    await view.click(".clear")
+    expect(bulkState.onceHits).toEqual([])
+
+    // Restoring reuses B and its once listener fires on the first active blur.
+    await view.click(".restore")
+    const restoredB = view.root.querySelector<HTMLLIElement>('li[data-id="b"]')!
+    expect(restoredB).toBe(originalB)
+    restoredB.dispatchEvent(new FocusEvent("blur"))
+    restoredB.dispatchEvent(new FocusEvent("blur"))
+    expect(bulkState.onceHits).toEqual(["b"])
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("restores the first occurrence for duplicate keys in production mode including suffix transitions", async () => {
     const view = await mount("keep-alive-prod-dup")
     const [firstNode, secondNode] = [...view.root.querySelectorAll("li")]
     expect(firstNode!.textContent).toBe("first")
@@ -636,6 +729,18 @@ describe("<For keepAlive>", () => {
     const restored = view.root.querySelector("li")!
     expect(restored).toBe(firstNode)
     expect(restored.textContent).toBe("restored")
+
+    // `[a, k] -> [x, k, k] -> [] -> [k]` must keep primary ownership on index 1 and restore it.
+    await view.click(".ak")
+    const primaryK = [...view.root.querySelectorAll("li")][1]!
+    await view.click(".xkk")
+    const xkkRows = [...view.root.querySelectorAll("li")]
+    expect(xkkRows[1]).toBe(primaryK)
+    expect(xkkRows[2]).not.toBe(primaryK)
+    await view.click(".clear")
+    await view.click(".one")
+    expect(view.root.querySelector("li")).toBe(primaryK)
+
     expect(view.errors).toEqual([])
     view.done()
   })
