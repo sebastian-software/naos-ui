@@ -38,6 +38,7 @@ The original verification fixtures remain live as direct compiler and Declarativ
 | List virtualization | [Built-in virtualization](../../demos/#virtual-list-case) | `<For virtual>` compiles to `@naos-ui/virtual` for 100k fixed rows, measured chat feeds (`anchor: "end"`, `shiftNext()`), cursor-paged async feeds (`onRangeChange` + `paginatedResource()`), and sparse offset paging (`pagedWindowResource()`). Editable in the Playground ([virtual list](../../playground/?example=virtual-list), [async paged search](../../playground/?example=paged-search)). |
 | Static DSD | [DSD page](../../demos/dsd.html) | Explicit prerender output with `<template shadowrootmode="open">`. |
 | Hydration behavior | [Delayed upgrade](../../demos/dsd.html?delayUpgrade=1) | Static DOM is useful before upgrade and hydrates after the client module loads. |
+| Localized DSD comparison | [Comparison page](../../demos/comparison.html) | Two localized prerendered instances (`en` and `de`) with outer theme tokens, delayed upgrade ([delayed](../../demos/comparison.html?delayUpgrade=1)), and verified node/focus survival. |
 
 The demos consume generated elements and router-mounted custom elements from
 regular HTML. There is no React, Vue, Angular, Solid, or Remix host adapter.

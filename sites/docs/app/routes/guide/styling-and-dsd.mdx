@@ -99,7 +99,12 @@ writeFileSync("dist/counter.dsd.html", rendered.html)
 
 `rendered.html` contains the host element with its declarative shadow root.
 Insert it into your page and load the compiled component module there, so the
-element upgrades and hydrates the existing shadow root.
+element upgrades and hydrates the existing shadow root. For a localized
+two-instance example with outer CSS tokens, measured asset sizes, and
+cross-browser delayed-upgrade verification, see
+[`examples/counter/scripts/build-comparison-dsd.mjs`](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/scripts/build-comparison-dsd.mjs)
+and
+[Progressive enhancement with localized DSD](https://github.com/sebastian-software/naos-ui/blob/main/docs/dsd-progressive-enhancement.md).
 
 ## Hydration Mismatches
 

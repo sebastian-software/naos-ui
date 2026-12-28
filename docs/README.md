@@ -46,6 +46,9 @@ exist, or the docs build fails.
   `@naos-ui/actions`.
 * [App rendering](app-rendering.md): request-scoped route rendering with
   `renderApp()` and client snapshot restore.
+* [Progressive enhancement with localized DSD](dsd-progressive-enhancement.md):
+  localized two-instance DSD build recipe, asset sizes, cross-browser
+  node/focus verification, and limits for downstream control libraries.
 * [Router](../packages/router/README.md): routes, loaders, actions, nested
   layouts, prefetch, `basePath`, and current limits.
 * [Virtualization](../packages/virtual/README.md): `<For virtual>` and the

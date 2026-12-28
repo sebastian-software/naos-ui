@@ -121,7 +121,7 @@ jobs:
           node scripts/pages-sitemap.mjs sites/docs/build/client/sitemap.xml
           https://naos-ui.dev/playground/ https://naos-ui.dev/showcase/
           https://naos-ui.dev/showcase/hydration.html https://naos-ui.dev/demos/
-          https://naos-ui.dev/demos/dsd.html
+          https://naos-ui.dev/demos/dsd.html https://naos-ui.dev/demos/comparison.html
 
       - name: Check page metadata, icons, and sitemap in the artifact
         run: node scripts/check-pages-output.mjs sites/docs/build/client https://naos-ui.dev/

@@ -79,7 +79,11 @@ only paths that write DSD HTML; the Vite plugin does not. For a build, call
 `renderDeclarativeShadowDom()` from a Node script and insert `rendered.html`
 into your pages, as
 [`examples/counter/scripts/build-dsd-html.mjs`](../examples/counter/scripts/build-dsd-html.mjs)
-does.
+and
+[`examples/counter/scripts/build-comparison-dsd.mjs`](../examples/counter/scripts/build-comparison-dsd.mjs)
+do. See [Progressive enhancement with localized DSD](dsd-progressive-enhancement.md)
+for a complete two-instance localized build, measured JS/CSS sizes, and
+cross-browser delayed-upgrade results.
 
 ### The Prerender Boundary
 
