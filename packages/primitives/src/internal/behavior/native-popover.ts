@@ -1,4 +1,11 @@
-import { closeDescendantLayers, registerOverlayLayer, type OverlayLayer } from "./layer-stack.js"
+import {
+  closeDescendantLayers,
+  deepActiveElement,
+  getFocusableElements,
+  isInsideClosingAncestor,
+  registerOverlayLayer,
+  type OverlayLayer,
+} from "./layer-stack.js"
 import {
   isInFlatTree,
   lockNativeDialogScroll,
@@ -89,10 +96,19 @@ export function bindNativePopover({
     else releaseNativeDialogScrollLock(element)
   }
 
+  function containModalFocus() {
+    if (!open || !modal) return
+    const active = deepActiveElement(element.ownerDocument)
+    if (active && isInFlatTree(active, element)) return
+    const focusables = getFocusableElements(content)
+    ;(focusables[0] ?? content).focus({ preventScroll: true })
+  }
+
   function setOpen(next: boolean, reason: DismissReason = "programmatic", notify = true): boolean {
     if (next === open) return open
 
     if (next) {
+      if (isInsideClosingAncestor(element)) return open
       if (!showTopLayerPopover(positioner)) return open
       open = true
       clearTimeout(focusTimer)
@@ -130,6 +146,7 @@ export function bindNativePopover({
       } else {
         stopPosition = positionBelowTriggerFallback(trigger, positioner)
       }
+      containModalFocus()
     } else {
       open = false
       clearTimeout(focusTimer)
@@ -181,6 +198,10 @@ export function bindNativePopover({
   if (initialOpen) setOpen(true, "programmatic", false)
 
   return {
+    /** Current actual open state after initialization or updates. */
+    isOpen() {
+      return open
+    },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
       return setOpen(next, "programmatic", false)
@@ -190,6 +211,7 @@ export function bindNativePopover({
       layer.modal = next
       layer.dismissOnFocusOut = !next
       syncScrollLock()
+      containModalFocus()
     },
     destroy() {
       clearTimeout(focusTimer)

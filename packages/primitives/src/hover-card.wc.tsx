@@ -61,8 +61,8 @@ export function NaosHoverCard({
         },
       }),
     )
-    // A disabled overlay stays closed, whatever `.open` asked for.
-    expanded.set(binding()!.setOpen(expanded()))
+    // Sync to the actual post-connect state (e.g. disabled or canceled open).
+    expanded.set(binding()!.isOpen())
   })
   onDisconnected(() => {
     binding()?.destroy()

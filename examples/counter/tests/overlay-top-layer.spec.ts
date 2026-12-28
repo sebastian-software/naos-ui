@@ -572,6 +572,54 @@ test.describe("cross-overlay Escape isolation and canceled native opens (#253)",
       }
     })
   }
+
+  test("one-shot beforetoggle cancellation on reconnect attempts showPopover only once", async ({
+    page,
+  }) => {
+    await page.goto("/")
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.evaluate(() => {
+      const popover = document.createElement("naos-popover") as HTMLElement & {
+        open: boolean
+        toggleCount: number
+      }
+      popover.id = "reconnect-cancel-popover"
+      popover.textContent = "Body"
+      popover.toggleCount = 0
+      document.body.prepend(popover)
+    })
+
+    const popover = page.locator("#reconnect-cancel-popover")
+    const trigger = popover.locator("[part~='trigger']")
+    const positioner = popover.locator("[part~='positioner']")
+    const content = popover.locator("[part~='content']")
+
+    await trigger.click()
+    await expect(content).toBeVisible()
+
+    // Attach a one-shot beforetoggle cancellation and reconnect while open.
+    const count = await popover.evaluate((el) => {
+      const host = el as HTMLElement & { toggleCount: number }
+      const pos = el.shadowRoot!.querySelector("[part~='positioner']")!
+      pos.addEventListener("beforetoggle", (event) => {
+        if ((event as ToggleEvent).newState === "open") {
+          host.toggleCount += 1
+          if (host.toggleCount === 1) event.preventDefault()
+        }
+      })
+      const parent = el.parentElement!
+      el.remove()
+      parent.append(el)
+      return host.toggleCount
+    })
+
+    expect(count).toBe(1)
+    await expect(content).toBeHidden()
+    expect(await isPopoverOpen(positioner)).toBe(false)
+    expect(await popover.evaluate((el) => (el as HTMLElement & { open: boolean }).open)).toBe(false)
+    await expect(trigger).toHaveAttribute("aria-expanded", "false")
+    await expect(popover.locator("[part~='root']")).toHaveAttribute("data-state", "closed")
+  })
 })
 
 test.describe("native CSS @starting-style and allow-discrete transitions (#248)", () => {

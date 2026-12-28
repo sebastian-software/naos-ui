@@ -18,6 +18,10 @@ export type OverlayLayer = {
 
 const openLayers: OverlayLayer[] = []
 const docListeners = new WeakMap<Document, { count: number; stop: VoidFunction }>()
+const shadowListeners = new WeakMap<ShadowRoot, { count: number; stop: VoidFunction }>()
+const handledFocusEvents = new WeakSet<Event>()
+const handledPointerEvents = new WeakSet<Event>()
+const closingAncestors = new Set<HTMLElement>()
 
 const focusableSelector = [
   "a[href]",
@@ -35,21 +39,47 @@ const focusableSelector = [
 ].join(", ")
 
 /** The deepest focused element across open shadow roots. */
-function deepActiveElement(doc: Document): Element | null {
+export function deepActiveElement(doc: Document): Element | null {
   let active = doc.activeElement
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
   return active
 }
 
-function isElementVisible(element: HTMLElement): boolean {
-  if (element.hidden || element.closest("[hidden], [inert]")) return false
-  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
-  if (!style) return true
-  if (style.display === "none" || style.visibility === "hidden") return false
-  return true
+function isClosedPopover(element: HTMLElement): boolean {
+  if (!element.hasAttribute("popover")) return false
+  if (typeof element.showPopover === "function") {
+    try {
+      return !element.matches(":popover-open")
+    } catch {
+      return true
+    }
+  }
+  return (
+    element.hasAttribute("data-popover-fallback") && element.getAttribute("data-state") !== "open"
+  )
 }
 
-/** Collects tabbable elements inside `container` in flat-tree order (slots and shadow roots included). */
+function isSubtreeSkipped(element: HTMLElement): boolean {
+  if (element.hidden || element.hasAttribute("inert")) return true
+  if (element instanceof HTMLDialogElement && !element.open) return true
+  if (isClosedPopover(element)) return true
+  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
+  if (style?.display === "none") return true
+  return false
+}
+
+function isElementVisible(element: HTMLElement): boolean {
+  if (element.closest("[hidden], [inert]")) return false
+  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
+  if (!style) return true
+  return style.display !== "none" && style.visibility !== "hidden"
+}
+
+/**
+ * Collects tabbable elements inside `container` in flat-tree order (slots and
+ * shadow roots included), skipping hidden, inert, and closed `<dialog>` /
+ * `[popover]` subtrees.
+ */
 export function getFocusableElements(container: Node): HTMLElement[] {
   const result: HTMLElement[] = []
   const seen = new Set<HTMLElement>()
@@ -62,7 +92,7 @@ export function getFocusableElements(container: Node): HTMLElement[] {
       return
     }
     if (node instanceof HTMLElement) {
-      if (node.hidden || node.hasAttribute("inert")) return
+      if (isSubtreeSkipped(node)) return
       if (node.matches(focusableSelector) && node.tabIndex >= 0 && isElementVisible(node)) {
         if (!seen.has(node)) {
           seen.add(node)
@@ -81,25 +111,62 @@ export function getFocusableElements(container: Node): HTMLElement[] {
   return result
 }
 
+/** Returns all enclosing shadow roots for `element` (innermost first). */
+function enclosingShadowRoots(element: Element): ShadowRoot[] {
+  const roots: ShadowRoot[] = []
+  let current: Node | null = element.getRootNode()
+  while (current instanceof ShadowRoot) {
+    roots.push(current)
+    current = current.host.getRootNode()
+  }
+  return roots
+}
+
+/** Outermost closed shadow host enclosing `element`, if any. */
+function outermostClosedShadowHost(element: Element): Element | null {
+  let host: Element | null = null
+  for (const root of enclosingShadowRoots(element)) {
+    if (root.mode === "closed") host = root.host
+  }
+  return host
+}
+
 /**
- * Installs a one-shot capture click suppressor on `win` so a pointerdown that
- * dismissed a modal overlay cannot also activate an outside button/link.
- * Cleans itself up on the matching click or the next pointerdown/pointercancel.
+ * Installs a one-shot capture click suppressor on `win` for primary pointer
+ * presses that dismissed a modal overlay, so the matching click cannot activate
+ * an outside button/link. Auto-disarms after `pointerup`, `pointercancel`,
+ * `pointerdown`, or `keydown`, and never suppresses keyboard clicks.
  */
 function armClickSwallow(win: Window): void {
   const abort = new AbortController()
-  const cleanup = () => abort.abort()
+  let disarmTimer: ReturnType<typeof setTimeout> | undefined
+  const cleanup = () => {
+    clearTimeout(disarmTimer)
+    abort.abort()
+  }
   win.addEventListener(
     "click",
     (event) => {
+      const isPointerClick =
+        event.detail > 0 || ("pointerType" in event && (event as PointerEvent).pointerType !== "")
       cleanup()
+      if (!isPointerClick) return
       event.preventDefault()
       event.stopImmediatePropagation()
     },
     { capture: true, signal: abort.signal },
   )
-  win.addEventListener("pointerdown", cleanup, { capture: true, signal: abort.signal })
+  win.addEventListener(
+    "pointerup",
+    () => {
+      clearTimeout(disarmTimer)
+      disarmTimer = setTimeout(cleanup, 0)
+    },
+    { capture: true, signal: abort.signal },
+  )
   win.addEventListener("pointercancel", cleanup, { capture: true, signal: abort.signal })
+  win.addEventListener("pointerdown", cleanup, { capture: true, signal: abort.signal })
+  win.addEventListener("keydown", cleanup, { capture: true, signal: abort.signal })
 }
 
 function isInsideLayerOrDescendants(
@@ -130,6 +197,113 @@ function hasModalDialogAboveLayer(event: Event, layer: OverlayLayer): boolean {
   return false
 }
 
+function handlePointerDown(doc: Document, event: PointerEvent, scope: Document | ShadowRoot): void {
+  if (handledPointerEvents.has(event)) return
+  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  if (docLayers.length === 0) return
+
+  // When listening on `document` in capture phase, if any open layer sits
+  // inside a closed shadow root whose host is in the composed path, defer to
+  // that closed shadow root's capture listener where `composedPath()` sees the
+  // real inner target.
+  if (scope === doc) {
+    const path = event.composedPath()
+    const deferToClosedRoot = docLayers.some((layer) => {
+      const closedHost = outermostClosedShadowHost(layer.element)
+      return closedHost !== null && path.includes(closedHost)
+    })
+    if (deferToClosedRoot) return
+  }
+
+  handledPointerEvents.add(event)
+
+  const toDismiss: OverlayLayer[] = []
+  let consume = false
+  for (let i = docLayers.length - 1; i >= 0; i -= 1) {
+    const layer = docLayers[i]!
+    if (isInsideLayerOrDescendants(layer, docLayers, i, (c) => c.containsPress(event))) {
+      break
+    }
+    if (layer.modal) consume = true
+    if (layer.dismissOnOutsidePress !== false) toDismiss.push(layer)
+    if (layer.modal) break
+  }
+
+  if (consume) {
+    event.preventDefault()
+    const win = doc.defaultView
+    if (win && event.button === 0) armClickSwallow(win)
+  }
+  for (const layer of toDismiss) {
+    layer.onDismiss("outside-press", event)
+  }
+}
+
+function handleFocusIn(doc: Document, event: FocusEvent): void {
+  if (handledFocusEvents.has(event)) return
+  handledFocusEvents.add(event)
+
+  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  if (docLayers.length === 0) return
+
+  const target = (event.composedPath()[0] as Node | undefined) ?? (event.target as Node | null)
+  const checkFocus = (candidate: OverlayLayer) =>
+    candidate.containsFocus?.(event) ?? isInFlatTree(target, candidate.element)
+
+  // If focus tried to escape outside a modal layer, pull it back inside.
+  const topModal = docLayers.findLast((layer) => layer.modal && layer.focusContainer)
+  if (topModal?.focusContainer) {
+    const modalIndex = docLayers.indexOf(topModal)
+    const insideModal = isInsideLayerOrDescendants(topModal, docLayers, modalIndex, checkFocus)
+    if (!insideModal && !hasModalDialogAboveLayer(event, topModal)) {
+      const focusables = getFocusableElements(topModal.focusContainer)
+      ;(focusables[0] ?? topModal.focusContainer).focus({ preventScroll: true })
+      return
+    }
+  }
+
+  for (let i = docLayers.length - 1; i >= 0; i -= 1) {
+    const layer = docLayers[i]!
+    if (isInsideLayerOrDescendants(layer, docLayers, i, checkFocus)) {
+      break
+    }
+    if (layer.dismissOnFocusOut) layer.onDismiss("focus-out", event)
+  }
+}
+
+function attachShadowListeners(root: ShadowRoot, doc: Document): VoidFunction {
+  const existing = shadowListeners.get(root)
+  if (existing) {
+    existing.count += 1
+    return () => detachShadowListeners(root)
+  }
+
+  const abort = new AbortController()
+  const { signal } = abort
+  root.addEventListener("focusin", (event) => handleFocusIn(doc, event as FocusEvent), { signal })
+  root.addEventListener(
+    "pointerdown",
+    (event) => handlePointerDown(doc, event as PointerEvent, root),
+    { capture: true, signal },
+  )
+
+  shadowListeners.set(root, {
+    count: 1,
+    stop: () => abort.abort(),
+  })
+  return () => detachShadowListeners(root)
+}
+
+function detachShadowListeners(root: ShadowRoot): void {
+  const entry = shadowListeners.get(root)
+  if (!entry) return
+  entry.count -= 1
+  if (entry.count <= 0) {
+    entry.stop()
+    shadowListeners.delete(root)
+  }
+}
+
 function attachDocumentListeners(doc: Document): VoidFunction {
   const existing = docListeners.get(doc)
   if (existing) {
@@ -139,11 +313,10 @@ function attachDocumentListeners(doc: Document): VoidFunction {
 
   const abort = new AbortController()
   const { signal } = abort
-  const win = doc.defaultView
 
-  // Capture-phase Escape handling ensures only the topmost open overlay
+  // Capture-phase Escape and Tab handling ensures only the topmost open overlay
   // dismisses and prevents ancestor non-modal dialogs or overlays from also
-  // handling the same Escape press.
+  // handling the same keypress.
   doc.addEventListener(
     "keydown",
     (event) => {
@@ -186,83 +359,12 @@ function attachDocumentListeners(doc: Document): VoidFunction {
     { capture: true, signal },
   )
 
-  // Bubble-phase pointerdown lets host-level markers run first (for overlays
-  // inside closed shadow roots) while still canceling mousedown/focus and
-  // arming a capture-phase click suppressor for modal overlays.
-  doc.addEventListener(
-    "pointerdown",
-    (event) => {
-      const docLayers = openLayers.filter((layer) => layer.doc === doc)
-      if (docLayers.length === 0) return
+  doc.addEventListener("pointerdown", (event) => handlePointerDown(doc, event, doc), {
+    capture: true,
+    signal,
+  })
 
-      const toDismiss: OverlayLayer[] = []
-      let consume = false
-      for (let i = docLayers.length - 1; i >= 0; i -= 1) {
-        const layer = docLayers[i]!
-        if (isInsideLayerOrDescendants(layer, docLayers, i, (c) => c.containsPress(event))) {
-          break
-        }
-        if (layer.modal) consume = true
-        if (layer.dismissOnOutsidePress !== false) toDismiss.push(layer)
-        if (layer.modal) break
-      }
-
-      if (consume) {
-        event.preventDefault()
-        if (win) armClickSwallow(win)
-      }
-      for (const layer of toDismiss) {
-        layer.onDismiss("outside-press", event)
-      }
-    },
-    { signal },
-  )
-
-  doc.addEventListener(
-    "focusin",
-    (event) => {
-      const docLayers = openLayers.filter((layer) => layer.doc === doc)
-      if (docLayers.length === 0) return
-
-      // If focus tried to escape outside a modal layer, pull it back inside.
-      const topModal = docLayers.findLast((layer) => layer.modal && layer.focusContainer)
-      if (topModal?.focusContainer) {
-        const modalIndex = docLayers.indexOf(topModal)
-        const insideModal = isInsideLayerOrDescendants(
-          topModal,
-          docLayers,
-          modalIndex,
-          (c) => c.containsFocus?.(event) ?? isInFlatTree(event.target as Node | null, c.element),
-        )
-        if (!insideModal && !hasModalDialogAboveLayer(event, topModal)) {
-          const focusables = getFocusableElements(topModal.focusContainer)
-          ;(focusables[0] ?? topModal.focusContainer).focus()
-          return
-        }
-      }
-
-      for (let i = docLayers.length - 1; i >= 0; i -= 1) {
-        const layer = docLayers[i]!
-        if (
-          isInsideLayerOrDescendants(
-            layer,
-            docLayers,
-            i,
-            (c) =>
-              c.containsFocus?.(event) ??
-              isInFlatTree(
-                (event.composedPath()[0] as Node | undefined) ?? (event.target as Node | null),
-                c.element,
-              ),
-          )
-        ) {
-          break
-        }
-        if (layer.dismissOnFocusOut) layer.onDismiss("focus-out", event)
-      }
-    },
-    { signal },
-  )
+  doc.addEventListener("focusin", (event) => handleFocusIn(doc, event), { signal })
 
   docListeners.set(doc, {
     count: 1,
@@ -287,26 +389,47 @@ export function registerOverlayLayer(layer: OverlayLayer): VoidFunction {
   if (existing !== -1) openLayers.splice(existing, 1)
   openLayers.push(layer)
   const stopDoc = attachDocumentListeners(layer.doc)
+  const stopShadows = enclosingShadowRoots(layer.element).map((root) =>
+    attachShadowListeners(root, layer.doc),
+  )
   let released = false
   return () => {
     if (released) return
     released = true
     const index = openLayers.indexOf(layer)
     if (index !== -1) openLayers.splice(index, 1)
+    for (const stop of stopShadows) stop()
     stopDoc()
   }
 }
 
+/** Whether `element` sits inside an ancestor overlay that is currently closing. */
+export function isInsideClosingAncestor(element: HTMLElement): boolean {
+  for (const ancestor of closingAncestors) {
+    if (ancestor !== element && isInFlatTree(element, ancestor)) return true
+  }
+  return false
+}
+
 /**
  * Closes any open overlay layers nested inside `ancestor` in the flat tree
- * (deepest first), so closing a parent programmatically or via dismissal never
- * leaves invisible child layers open or registered.
+ * (deepest first), blocking child listeners from reopening themselves during
+ * the cascade so closing a parent never leaves an invisible child open, holding
+ * scroll lock, or consuming Escape.
  */
 export function closeDescendantLayers(ancestor: HTMLElement): void {
-  const descendants = openLayers
-    .filter((layer) => layer.element !== ancestor && isInFlatTree(layer.element, ancestor))
-    .reverse()
-  for (const child of descendants) {
-    child.onAncestorClose?.()
+  closingAncestors.add(ancestor)
+  try {
+    for (let pass = 0; pass < 16; pass += 1) {
+      const descendants = openLayers
+        .filter((layer) => layer.element !== ancestor && isInFlatTree(layer.element, ancestor))
+        .reverse()
+      if (descendants.length === 0) break
+      for (const child of descendants) {
+        child.onAncestorClose?.()
+      }
+    }
+  } finally {
+    closingAncestors.delete(ancestor)
   }
 }

@@ -14,11 +14,11 @@ const distDir = join(rootDir, "packages/primitives/dist")
  * and not counted (#455).
  */
 export const primitiveSizeChecks = Object.freeze([
-  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 57 * 1024 },
+  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 57.5 * 1024 },
   { label: "dialog", modules: ["dialog"], budgetBytes: 11 * 1024 },
-  { label: "popover", modules: ["popover"], budgetBytes: 12.25 * 1024 },
+  { label: "popover", modules: ["popover"], budgetBytes: 12.75 * 1024 },
   { label: "menu + menu-item", modules: ["menu", "menu-item"], budgetBytes: 23 * 1024 },
-  { label: "tooltip", modules: ["tooltip"], budgetBytes: 16.5 * 1024 },
+  { label: "tooltip", modules: ["tooltip"], budgetBytes: 16.75 * 1024 },
   { label: "toast + toast-root", modules: ["toast", "toast-root"], budgetBytes: 34.5 * 1024 },
 ])
 

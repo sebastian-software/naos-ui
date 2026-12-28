@@ -52,7 +52,7 @@ export function NaosPopover({
         },
       }),
     )
-    expanded.set(binding()!.setOpen(expanded()))
+    expanded.set(binding()!.isOpen())
   })
   onDisconnected(() => {
     binding()?.destroy()

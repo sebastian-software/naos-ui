@@ -1,5 +1,9 @@
 import { position } from "@ui-sdk/core"
-import { closeDescendantLayers, registerOverlayLayer } from "../behavior/layer-stack.js"
+import {
+  closeDescendantLayers,
+  isInsideClosingAncestor,
+  registerOverlayLayer,
+} from "../behavior/layer-stack.js"
 import { isInFlatTree } from "../behavior/native-dialog.js"
 import {
   hideTopLayerPopover,
@@ -55,6 +59,7 @@ export function bindHover({
     cancelTimer()
     if (next === open || (next && disabled())) return
     if (next) {
+      if (isInsideClosingAncestor(element)) return
       if (!showTopLayerPopover(positioner)) return
       open = true
       stopLayer?.()
@@ -143,6 +148,10 @@ export function bindHover({
   content.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   if (initialOpen) setOpen(true, false)
   return {
+    /** Current actual open state after initialization or updates. */
+    isOpen() {
+      return open
+    },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
       setOpen(next, false)

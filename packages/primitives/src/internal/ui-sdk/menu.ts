@@ -6,7 +6,11 @@ import {
   position,
 } from "@ui-sdk/core"
 import { touchesItems } from "../behavior/item-mutations.js"
-import { closeDescendantLayers, registerOverlayLayer } from "../behavior/layer-stack.js"
+import {
+  closeDescendantLayers,
+  isInsideClosingAncestor,
+  registerOverlayLayer,
+} from "../behavior/layer-stack.js"
 import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
 import {
   clearPointPosition,
@@ -161,6 +165,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   ) {
     if (next === open || (next && disabled())) return
     if (next) {
+      if (isInsideClosingAncestor(element)) return
       if (!showTopLayerPopover(positioner)) return
       open = true
       content.hidden = false
@@ -419,6 +424,10 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   })
   if (initialOpen) setOpen(true, false, false)
   return {
+    /** Current actual open state after initialization or updates. */
+    isOpen() {
+      return open
+    },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
       setOpen(next, false, false)
