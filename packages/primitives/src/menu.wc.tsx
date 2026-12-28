@@ -80,7 +80,12 @@ export function NaosMenu({
       >
         <slot name="trigger">{label}</slot>
       </button>
-      <div part="positioner" data-naos-overlay="menu" data-state={expanded() ? "open" : "closed"}>
+      <div
+        part="positioner"
+        popover="manual"
+        data-naos-overlay="menu"
+        data-state={expanded() ? "open" : "closed"}
+      >
         <div part="content" data-naos-overlay="menu" data-state={expanded() ? "open" : "closed"}>
           <slot name="item" />
         </div>

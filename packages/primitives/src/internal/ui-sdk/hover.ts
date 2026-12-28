@@ -1,5 +1,6 @@
 import { bindLayer, position } from "@ui-sdk/core"
 import { isInFlatTree } from "../behavior/native-dialog.js"
+import { hideTopLayerPopover, showTopLayerPopover } from "../behavior/top-layer.js"
 import { primitiveId } from "./id.js"
 
 type Options = {
@@ -50,12 +51,15 @@ export function bindHover({
     stopLayer = undefined
     stopPosition = undefined
     if (next) {
+      showTopLayerPopover(positioner)
       stopLayer = bindLayer(content, {
         contains: (target) =>
           target === element || element.contains(target) || trigger.contains(target),
         onDismiss: () => setOpen(false),
       })
       stopPosition = position(trigger, positioner, { side: "top", align: "center" })
+    } else if (positioner.hidden) {
+      hideTopLayerPopover(positioner)
     }
     if (notify) onOpen(next)
   }
@@ -119,6 +123,7 @@ export function bindHover({
       abort.abort()
       stopLayer?.()
       stopPosition?.()
+      hideTopLayerPopover(positioner)
     },
   }
 }

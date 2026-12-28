@@ -8,6 +8,7 @@ import {
 } from "@ui-sdk/core"
 import { touchesItems } from "../behavior/item-mutations.js"
 import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
+import { hideTopLayerPopover, showTopLayerPopover } from "../behavior/top-layer.js"
 import { primitiveId } from "./id.js"
 
 const menuNavigation = definePrimitive({
@@ -157,6 +158,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     stopLayer = undefined
     stopPosition = undefined
     if (next) {
+      showTopLayerPopover(positioner)
       stopLayer = bindLayer(content, {
         contains: (target) =>
           target === element || element.contains(target) || trigger.contains(target),
@@ -164,6 +166,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       })
       stopPosition = position(point ?? trigger, positioner, { side: "bottom", align: "start" })
     } else {
+      hideTopLayerPopover(positioner)
       navigation.api.highlight(null)
       if (restore) {
         if (restore === true) trigger.focus()
@@ -384,6 +387,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       observer.disconnect()
       stopLayer?.()
       stopPosition?.()
+      hideTopLayerPopover(positioner)
       releases.forEach((release) => release())
       unsubscribe()
       search.reset()

@@ -9,6 +9,7 @@ import {
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { hideTopLayerPopover } from "./internal/behavior/top-layer.js"
 import {
   createNaosPresenceSnapshot,
   getNaosPresenceAttributes,
@@ -89,6 +90,10 @@ export function NaosHoverCard({
   })
   effect(() => {
     const snapshot = presence()
+    if (isNaosPresenceHidden(snapshot)) {
+      hideTopLayerPopover(host().root.querySelector<HTMLElement>("[part~='positioner']"))
+      return
+    }
     if (snapshot.phase === "entering") {
       return scheduleNaosPresenceFrame(() => {
         if (expanded()) {
@@ -124,6 +129,7 @@ export function NaosHoverCard({
       </button>
       <span
         part="positioner"
+        popover="manual"
         data-naos-overlay="hover-card"
         data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
         {...getNaosPresenceAttributes(presence())}

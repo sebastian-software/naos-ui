@@ -81,6 +81,7 @@ export function NaosContextMenu({
       </div>
       <div
         part="positioner"
+        popover="manual"
         data-naos-overlay="context-menu"
         data-state={expanded() ? "open" : "closed"}
       >
