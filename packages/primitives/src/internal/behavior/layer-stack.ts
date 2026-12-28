@@ -38,11 +38,40 @@ const focusableSelector = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ")
 
-/** The deepest focused element across open shadow roots. */
-export function deepActiveElement(doc: Document): Element | null {
-  let active = doc.activeElement
+function drillActiveElement(root: Document | ShadowRoot): Element | null {
+  let active = root.activeElement
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
   return active
+}
+
+/** The deepest focused element across open shadow roots from `doc`. */
+export function deepActiveElement(doc: Document): Element | null {
+  return drillActiveElement(doc)
+}
+
+/**
+ * Resolves the focused element for an overlay layer, checking the overlay's
+ * own shadow root and enclosing shadow roots first so focus inside closed
+ * shadow roots is resolved accurately instead of stopping at a closed host.
+ */
+export function resolveLayerActiveElement(
+  element: HTMLElement,
+  focusContainer?: HTMLElement | null,
+): Element | null {
+  const containerRoot = focusContainer?.getRootNode()
+  if (containerRoot instanceof ShadowRoot) {
+    const inside = drillActiveElement(containerRoot)
+    if (inside) return inside
+  }
+  if (element.shadowRoot) {
+    const inside = drillActiveElement(element.shadowRoot)
+    if (inside) return inside
+  }
+  for (const root of enclosingShadowRoots(element)) {
+    const active = drillActiveElement(root)
+    if (active && active !== element) return active
+  }
+  return drillActiveElement(element.ownerDocument)
 }
 
 function isClosedPopover(element: HTMLElement): boolean {
@@ -122,13 +151,21 @@ function enclosingShadowRoots(element: Element): ShadowRoot[] {
   return roots
 }
 
-/** Outermost closed shadow host enclosing `element`, if any. */
-function outermostClosedShadowHost(element: Element): Element | null {
-  let host: Element | null = null
+/**
+ * Whether `event` descending through `scope` will still visit an inner
+ * enclosing shadow root of `element` that sits strictly inside `scope`.
+ * Deferring lets the innermost shadow root listener see the un-retargeted target.
+ */
+function hasInnerEnclosingRootInPath(
+  element: Element,
+  scope: Document | ShadowRoot,
+  path: EventTarget[],
+): boolean {
   for (const root of enclosingShadowRoots(element)) {
-    if (root.mode === "closed") host = root.host
+    if (root === scope) break
+    if (path.includes(root.host)) return true
   }
-  return host
+  return false
 }
 
 /**
@@ -202,17 +239,12 @@ function handlePointerDown(doc: Document, event: PointerEvent, scope: Document |
   const docLayers = openLayers.filter((layer) => layer.doc === doc)
   if (docLayers.length === 0) return
 
-  // When listening on `document` in capture phase, if any open layer sits
-  // inside a closed shadow root whose host is in the composed path, defer to
-  // that closed shadow root's capture listener where `composedPath()` sees the
-  // real inner target.
-  if (scope === doc) {
-    const path = event.composedPath()
-    const deferToClosedRoot = docLayers.some((layer) => {
-      const closedHost = outermostClosedShadowHost(layer.element)
-      return closedHost !== null && path.includes(closedHost)
-    })
-    if (deferToClosedRoot) return
+  // If the event is descending into an inner enclosing shadow root of any open
+  // layer, defer to that inner root's capture listener where `composedPath()`
+  // sees the un-retargeted target (essential for nested closed shadow roots).
+  const path = event.composedPath()
+  if (docLayers.some((layer) => hasInnerEnclosingRootInPath(layer.element, scope, path))) {
+    return
   }
 
   handledPointerEvents.add(event)
@@ -343,7 +375,7 @@ function attachDocumentListeners(doc: Document): VoidFunction {
           topModal.focusContainer.focus()
           return
         }
-        const active = deepActiveElement(doc)
+        const active = resolveLayerActiveElement(topModal.element, topModal.focusContainer)
         const currentIndex = active instanceof HTMLElement ? focusables.indexOf(active) : -1
         event.preventDefault()
         const nextIndex = event.shiftKey

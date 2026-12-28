@@ -1,9 +1,9 @@
 import {
   closeDescendantLayers,
-  deepActiveElement,
   getFocusableElements,
   isInsideClosingAncestor,
   registerOverlayLayer,
+  resolveLayerActiveElement,
   type OverlayLayer,
 } from "./layer-stack.js"
 import {
@@ -98,7 +98,7 @@ export function bindNativePopover({
 
   function containModalFocus() {
     if (!open || !modal) return
-    const active = deepActiveElement(element.ownerDocument)
+    const active = resolveLayerActiveElement(element, content)
     if (active && isInFlatTree(active, element)) return
     const focusables = getFocusableElements(content)
     ;(focusables[0] ?? content).focus({ preventScroll: true })
@@ -111,6 +111,12 @@ export function bindNativePopover({
       if (isInsideClosingAncestor(element)) return open
       if (!showTopLayerPopover(positioner)) return open
       open = true
+      if (positioner.hasAttribute("data-popover-fallback")) {
+        // Make fallback-mode content visible before containModalFocus() runs
+        // synchronously (before reactive data-state attributes flush).
+        positioner.setAttribute("data-state", "open")
+        content.setAttribute("data-state", "open")
+      }
       clearTimeout(focusTimer)
       focusTimer = undefined
       releaseLayer?.()
@@ -163,6 +169,10 @@ export function bindNativePopover({
       insideFocus = null
       syncScrollLock()
       closeDescendantLayers(element)
+      if (positioner.hasAttribute("data-popover-fallback")) {
+        positioner.setAttribute("data-state", "closed")
+        content.setAttribute("data-state", "closed")
+      }
       hideTopLayerPopover(positioner)
 
       if (reason === "escape-key" || reason === "close-button") {

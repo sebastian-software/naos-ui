@@ -206,4 +206,21 @@ describe("overlays remain visible when open in non-Popover-API runtimes like hap
       component.unmount()
     },
   )
+
+  it("moves focus inside a modal naos-popover opened programmatically without showPopover()", async () => {
+    const outside = document.createElement("button")
+    outside.textContent = "Outside"
+    document.body.append(outside)
+    outside.focus()
+    expect(document.activeElement).toBe(outside)
+
+    const component = await mount("naos-popover", { attrs: { modal: "" } })
+    const element = component.element as HTMLElement & { open: boolean }
+    element.open = true
+    await flush()
+
+    expect(document.activeElement).not.toBe(outside)
+    expect(component.shadow().activeElement).toBe(component.queryPart("close"))
+    component.unmount()
+  })
 })

@@ -474,3 +474,163 @@ test("a child close listener cannot reopen itself during parent close", async ({
   await page.keyboard.press("Escape")
   await expect(sibling.locator("[part~='content']")).toBeHidden()
 })
+
+test("modal popover inside a nested closed shadow root keeps internal clicks, traps Tab, and dismisses outside", async ({
+  page,
+}) => {
+  type ClosedProbe = Window & {
+    closedModal: HTMLElement & { open: boolean }
+    closedShadow: ShadowRoot
+    insideBtn: HTMLButtonElement & { clicks: number }
+    firstInput: HTMLInputElement
+    outsideBtn: HTMLButtonElement & { clicks: number }
+  }
+
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const outer = document.createElement("div")
+    outer.id = "nested-shadow-outer"
+    document.body.prepend(outer)
+    const outerShadow = outer.attachShadow({ mode: "open" })
+    const inner = document.createElement("div")
+    inner.id = "nested-shadow-inner"
+    const outsideBtn = document.createElement("button") as HTMLButtonElement & { clicks: number }
+    outsideBtn.id = "nested-outside-btn"
+    outsideBtn.type = "button"
+    outsideBtn.textContent = "Outside"
+    outsideBtn.style.cssText = "position: fixed; right: 24px; top: 24px"
+    outsideBtn.clicks = 0
+    outsideBtn.addEventListener("click", () => {
+      outsideBtn.clicks += 1
+    })
+    outerShadow.append(inner, outsideBtn)
+
+    const closedShadow = inner.attachShadow({ mode: "closed" })
+    closedShadow.innerHTML = `
+      <naos-popover id="nested-closed-modal" modal label="Open nested modal">
+        <input id="closed-first" aria-label="First" />
+        <button id="closed-inside-btn" type="button">Inside action</button>
+      </naos-popover>
+    `
+    const closedModal = closedShadow.querySelector<HTMLElement & { open: boolean }>(
+      "#nested-closed-modal",
+    )!
+    const insideBtn = closedShadow.querySelector<HTMLButtonElement & { clicks: number }>(
+      "#closed-inside-btn",
+    )!
+    const firstInput = closedShadow.querySelector<HTMLInputElement>("#closed-first")!
+    insideBtn.clicks = 0
+    insideBtn.addEventListener("click", () => {
+      insideBtn.clicks += 1
+    })
+
+    const probe = window as unknown as ClosedProbe
+    probe.closedModal = closedModal
+    probe.closedShadow = closedShadow
+    probe.insideBtn = insideBtn
+    probe.firstInput = firstInput
+    probe.outsideBtn = outsideBtn
+  })
+
+  const clickCenter = async (target: "trigger" | "inside" | "outside") => {
+    const point = await page.evaluate((which) => {
+      const probe = window as unknown as ClosedProbe
+      const el =
+        which === "trigger"
+          ? probe.closedModal.shadowRoot!.querySelector<HTMLElement>("[part~='trigger']")!
+          : which === "inside"
+            ? probe.insideBtn
+            : probe.outsideBtn
+      const rect = el.getBoundingClientRect()
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }
+    }, target)
+    await page.mouse.click(point.x, point.y)
+  }
+
+  const activeId = () =>
+    page.evaluate(() => {
+      const probe = window as unknown as ClosedProbe
+      const modalActive = probe.closedModal.shadowRoot!.activeElement
+      if (modalActive) return modalActive.getAttribute("part") ?? modalActive.id
+      const closedActive = probe.closedShadow.activeElement
+      return closedActive?.id ?? null
+    })
+
+  // Open the modal inside the nested closed shadow root.
+  await clickCenter("trigger")
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as ClosedProbe).closedModal.open))
+    .toBe(true)
+
+  // Clicking an internal button must NOT dismiss the modal or suppress the click.
+  await clickCenter("inside")
+  expect(await page.evaluate(() => (window as unknown as ClosedProbe).closedModal.open)).toBe(true)
+  expect(await page.evaluate(() => (window as unknown as ClosedProbe).insideBtn.clicks)).toBe(1)
+
+  // Tab must cycle cleanly through all internal focusables instead of sticking on Close.
+  await page.evaluate(() => {
+    ;(window as unknown as ClosedProbe).closedModal
+      .shadowRoot!.querySelector<HTMLElement>("[part~='close']")!
+      .focus()
+  })
+  expect(await activeId()).toBe("close")
+  await page.keyboard.press("Tab")
+  expect(await activeId()).toBe("closed-first")
+  await page.keyboard.press("Tab")
+  expect(await activeId()).toBe("closed-inside-btn")
+  await page.keyboard.press("Tab")
+  expect(await activeId()).toBe("close")
+
+  // Clicking outside dismisses the modal and suppresses the outside button's click.
+  await clickCenter("outside")
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as ClosedProbe).closedModal.open))
+    .toBe(false)
+  expect(await page.evaluate(() => (window as unknown as ClosedProbe).outsideBtn.clicks)).toBe(0)
+})
+
+test("programmatic modal open moves focus inside even when Popover API is unavailable", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const area = document.createElement("div")
+    area.innerHTML = `
+      <button id="fallback-outside-btn" type="button">Outside fallback</button>
+      <naos-popover id="fallback-modal" modal label="Fallback modal">
+        <button id="fallback-inside-btn" type="button">Inside fallback</button>
+      </naos-popover>
+    `
+    document.body.prepend(area)
+    const outside = document.getElementById("fallback-outside-btn") as HTMLButtonElement & {
+      clicks: number
+    }
+    outside.clicks = 0
+    outside.addEventListener("click", () => {
+      outside.clicks += 1
+    })
+    const modal = document.getElementById("fallback-modal")!
+    const pos = modal.shadowRoot!.querySelector("[part~='positioner']")!
+    Object.defineProperty(pos, "showPopover", { value: undefined, configurable: true })
+    Object.defineProperty(pos, "hidePopover", { value: undefined, configurable: true })
+  })
+
+  const outside = page.locator("#fallback-outside-btn")
+  const modal = page.locator("#fallback-modal")
+
+  await outside.focus()
+  await expect(outside).toBeFocused()
+
+  await modal.evaluate((el) => {
+    ;(el as HTMLElement & { open: boolean }).open = true
+  })
+  await expect(modal.locator("[part~='content']")).toBeVisible()
+  await expect(outside).not.toBeFocused()
+
+  await page.keyboard.press("Enter")
+  expect(
+    await outside.evaluate((el) => (el as HTMLButtonElement & { clicks: number }).clicks),
+  ).toBe(0)
+})
