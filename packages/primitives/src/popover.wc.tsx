@@ -1,19 +1,14 @@
-import { effect, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
-import "@ui-sdk/web/popover"
-import type { PopoverEvents, UiPopoverElement } from "@ui-sdk/web/popover"
-import { installLiveProperty } from "./internal/behavior/live-property.js"
-import { shouldRestoreFocusAfterOutsidePress } from "./internal/behavior/overlay.js"
 import {
-  createNaosPresenceSnapshot,
-  getNaosPresenceAttributes,
-  getNaosPresenceMotionAttributes,
-  isNaosPresenceHidden,
-  isNaosPresenceOpen,
-  nextNaosPresenceSnapshot,
-  scheduleNaosPresenceFrame,
-  settleNaosPresenceSnapshot,
-  waitForNaosPresenceExit,
-} from "./internal/behavior/presence.js"
+  event,
+  host,
+  onConnected,
+  onDisconnected,
+  state,
+  type ComponentOptions,
+} from "@naos-ui/core"
+import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { bindNativePopover } from "./internal/behavior/native-popover.js"
+import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./popover.wc.css?inline"
 
 export type NaosPopoverProps = {
@@ -34,160 +29,84 @@ export function NaosPopover({
   title = "Details",
 }: NaosPopoverProps = {}) {
   const expanded = state(open)
-  const presence = state(createNaosPresenceSnapshot(open))
+  const binding = state<ReturnType<typeof bindNativePopover> | null>(null)
   const changed = event<{ open: boolean }>("naos-open-change")
-  // Set while a naos-open-change is reported. A listener's `.open` write lands
-  // before the open or close has settled, so it's applied once it has.
-  const reporting = state(false)
 
   onConnected(() => {
-    // `.open` follows the popover and opens or closes it on later writes (#301).
-    const apply = (nextOpen: boolean) => {
-      const control = host().root.querySelector<UiPopoverElement>("ui-popover")
-      if (control) control.open = nextOpen
-    }
+    // `.open` follows the popover and opens or closes it on later writes,
+    // without a naos-open-change (#301).
     installLiveProperty(host().element, "open", {
       get: () => expanded(),
-      set(next) {
-        const nextOpen = Boolean(next)
-        if (nextOpen === expanded()) return
-        expanded.set(nextOpen)
-        if (reporting()) {
-          queueMicrotask(() => {
-            // The latest write wins.
-            if (expanded() === nextOpen) apply(nextOpen)
-          })
-        } else apply(nextOpen)
-      },
+      set: (next) => expanded.set(binding()?.setOpen(Boolean(next)) ?? Boolean(next)),
     })
-    const control = host().root.querySelector<UiPopoverElement>("ui-popover")
-    if (control) control.open = expanded()
+    binding.set(
+      bindNativePopover({
+        element: host().element,
+        root: host().root,
+        initialOpen: expanded(),
+        onOpen(next) {
+          expanded.set(next)
+          changed.emit({ open: next })
+        },
+      }),
+    )
+    expanded.set(binding()!.setOpen(expanded()))
   })
-
-  effect(() => {
-    const next = nextNaosPresenceSnapshot(presence(), expanded())
-    if (next !== presence()) presence.set(next)
-  })
-  effect(() => {
-    const snapshot = presence()
-    if (snapshot.phase === "entering") {
-      return scheduleNaosPresenceFrame(() => {
-        if (expanded()) {
-          presence.set(settleNaosPresenceSnapshot(presence(), true))
-        }
-      })
-    }
-    if (snapshot.phase !== "closing") return
-    const content = host().root.querySelector("[part~='content']")
-    return waitForNaosPresenceExit(content instanceof Element ? content : null, () => {
-      if (!expanded()) {
-        presence.set(settleNaosPresenceSnapshot(presence(), false))
-      }
-    })
+  onDisconnected(() => {
+    binding()?.destroy()
+    binding.set(null)
   })
 
   return (
-    <ui-popover
-      default-open={open}
-      {...{ modal: modal ? "true" : "false" }}
-      close-on-outside-press
-      onOpenchange={(event) => {
-        if (event.target !== event.currentTarget) return
-        const detail = (event as PopoverEvents["openchange"]).detail
-        // ui-sdk looks for the new focus from the document, which only sees
-        // the outer host when this sits in another shadow root. Focus moving
-        // into slotted content would read as leaving, so keep it open (#514).
-        if (
-          detail.reason === "focus-out" &&
-          detail.event?.composedPath().includes(host().element)
-        ) {
-          event.preventDefault()
-          return
-        }
-        const nextOpen = detail.value
-        if (nextOpen === expanded()) return
-        expanded.set(nextOpen)
-        reporting.set(true)
-        try {
-          changed.emit({ open: nextOpen })
-        } finally {
-          reporting.set(false)
-        }
-        if (!nextOpen && (detail.reason === "outside-press" || detail.reason === "escape-key")) {
-          // After an outside press, only take focus back when nothing else
-          // took it: a field the user clicked keeps its focus (#298).
-          const outside = detail.reason === "outside-press"
-          setTimeout(
-            (element: HTMLElement, trigger: Element | null, control: UiPopoverElement | null) => {
-              if (
-                trigger instanceof HTMLElement &&
-                trigger.isConnected &&
-                control &&
-                !control.open &&
-                (!outside || shouldRestoreFocusAfterOutsidePress(element))
-              ) {
-                trigger.focus()
-              }
-            },
-            0,
-            host().element,
-            host().root.querySelector("[part~=trigger]"),
-            host().root.querySelector<UiPopoverElement>("ui-popover"),
-          )
-        }
-      }}
+    <div
       part="root"
       data-naos-overlay="popover"
       data-modal={modal ? "" : undefined}
-      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-      {...getNaosPresenceAttributes(presence())}
+      data-state={expanded() ? "open" : "closed"}
       {...getNaosPresenceMotionAttributes()}
     >
-      <ui-popover-trigger>
-        <button
-          part="trigger"
-          aria-expanded={expanded() ? "true" : "false"}
-          data-state={expanded() ? "open" : "closed"}
-        >
-          <slot name="trigger">{label}</slot>
-        </button>
-      </ui-popover-trigger>
+      <button
+        part="trigger"
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={expanded() ? "true" : "false"}
+        aria-controls="content"
+        data-state={expanded() ? "open" : "closed"}
+      >
+        <slot name="trigger">{label}</slot>
+      </button>
       <div
         part="positioner"
+        popover="manual"
         data-naos-overlay="popover"
         data-modal={modal ? "" : undefined}
-        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-        {...getNaosPresenceAttributes(presence())}
-        hidden={isNaosPresenceHidden(presence())}
+        data-state={expanded() ? "open" : "closed"}
       >
-        <ui-popover-content
-          keep-mounted
-          initial-focus="none"
-          {...{ align: "start" }}
+        <div
+          id="content"
           part="content"
+          role="dialog"
+          tabindex={-1}
+          aria-modal={modal ? "true" : undefined}
+          aria-labelledby="title"
+          aria-describedby="description"
           data-naos-overlay="popover"
           data-modal={modal ? "" : undefined}
-          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-          {...getNaosPresenceAttributes(presence())}
-          hidden={isNaosPresenceHidden(presence())}
+          data-state={expanded() ? "open" : "closed"}
         >
           <div part="header">
-            <ui-popover-title as-child>
-              <h2 part="title">
-                <slot name="title">{title}</slot>
-              </h2>
-            </ui-popover-title>
-            <ui-popover-close>
-              <button part="close">
-                <slot name="close">Close</slot>
-              </button>
-            </ui-popover-close>
+            <h2 part="title" id="title">
+              <slot name="title">{title}</slot>
+            </h2>
+            <button part="close" type="button">
+              <slot name="close">Close</slot>
+            </button>
           </div>
-          <ui-popover-description part="description">
+          <div part="description" id="description">
             <slot />
-          </ui-popover-description>
-        </ui-popover-content>
+          </div>
+        </div>
       </div>
-    </ui-popover>
+    </div>
   )
 }

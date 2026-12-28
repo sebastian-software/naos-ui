@@ -213,7 +213,7 @@ test.describe("overlays render unclipped in the top layer (#253)", () => {
     })
   }
 
-  test("naos-popover already escapes overflow:hidden + transform ancestor in the top layer", async ({
+  test("naos-popover escapes overflow:hidden + transform ancestor in the top layer and re-promotes on reconnect", async ({
     page,
   }) => {
     const clip = await mountInClippedAncestor(
@@ -222,15 +222,175 @@ test.describe("overlays render unclipped in the top layer (#253)", () => {
     )
     const host = clip.locator("#overlay")
     const trigger = host.locator("[part~='trigger']")
+    const positioner = host.locator("[part~='positioner']")
     const content = host.locator("[part~='content']")
+
+    await expect(positioner).toHaveAttribute("popover", "manual")
+    expect(await isPopoverOpen(positioner)).toBe(false)
 
     await trigger.click()
     await expect(content).toBeVisible()
-    await expect.poll(() => isPopoverOpen(content)).toBe(true)
+    await expect.poll(() => isPopoverOpen(positioner)).toBe(true)
+    await expectResetPositionerStyles(positioner)
+    await expectEscapesClipAndHits(page, clip, host, content)
+
+    // Reconnecting while open re-promotes the positioner to the top layer.
+    await host.evaluate((el) => {
+      const parent = el.parentElement!
+      el.remove()
+      parent.append(el)
+    })
+    await expect(content).toBeVisible()
+    await expect.poll(() => isPopoverOpen(positioner)).toBe(true)
     await expectEscapesClipAndHits(page, clip, host, content)
 
     await page.keyboard.press("Escape")
     await expect(content).toBeHidden()
-    await expect.poll(() => isPopoverOpen(content)).toBe(false)
+    await expect.poll(() => isPopoverOpen(positioner)).toBe(false)
+  })
+})
+
+test.describe("CSS Anchor Positioning and one-shot point positioning (#247)", () => {
+  const anchoredCases = [
+    {
+      tag: "naos-menu",
+      html: `<naos-menu id="anchored"><naos-menu-item value="one">Action</naos-menu-item></naos-menu>`,
+      placement: "below" as const,
+    },
+    {
+      tag: "naos-context-menu",
+      html: `<naos-context-menu id="anchored"><naos-menu-item value="one">Action</naos-menu-item></naos-context-menu>`,
+      placement: "below" as const,
+    },
+    {
+      tag: "naos-popover",
+      html: `<naos-popover id="anchored" label="Details">Anchored body</naos-popover>`,
+      placement: "below" as const,
+    },
+    {
+      tag: "naos-tooltip",
+      html: `<naos-tooltip id="anchored" label="Help">Helpful tip</naos-tooltip>`,
+      placement: "above" as const,
+    },
+    {
+      tag: "naos-hover-card",
+      html: `<naos-hover-card id="anchored" label="Preview">Card body</naos-hover-card>`,
+      placement: "above" as const,
+    },
+  ]
+
+  for (const { tag, html, placement } of anchoredCases) {
+    test(`${tag} anchors adjacent to its trigger without JS inline positioning when CSS Anchor Positioning is supported`, async ({
+      page,
+    }) => {
+      await page.goto("/")
+      await page.emulateMedia({ reducedMotion: "reduce" })
+      await page.evaluate((markup) => {
+        const area = document.createElement("div")
+        area.id = "anchor-area"
+        area.style.cssText = "position: fixed; left: 280px; top: 240px;"
+        area.innerHTML = markup
+        document.body.append(area)
+      }, html)
+
+      const host = page.locator("#anchored")
+      const trigger = host.locator("[part~='trigger']")
+      const positioner = host.locator("[part~='positioner']")
+      const content = host.locator("[part~='content']")
+
+      if (tag === "naos-context-menu") {
+        await trigger.focus()
+        await trigger.press("Shift+F10")
+      } else if (tag === "naos-tooltip" || tag === "naos-hover-card") {
+        await trigger.focus()
+      } else {
+        await trigger.click()
+      }
+
+      await expect(content).toBeVisible()
+      const triggerBox = (await trigger.boundingBox())!
+      const contentBox = (await content.boundingBox())!
+
+      if (placement === "below") {
+        expect(contentBox.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1)
+        expect(contentBox.y).toBeLessThanOrEqual(triggerBox.y + triggerBox.height + 16)
+        expect(Math.abs(contentBox.x - triggerBox.x)).toBeLessThanOrEqual(4)
+      } else {
+        expect(contentBox.y + contentBox.height).toBeLessThanOrEqual(triggerBox.y + 1)
+        expect(contentBox.y + contentBox.height).toBeGreaterThanOrEqual(triggerBox.y - 16)
+        const triggerCenter = triggerBox.x + triggerBox.width / 2
+        const contentCenter = contentBox.x + contentBox.width / 2
+        expect(Math.abs(contentCenter - triggerCenter)).toBeLessThanOrEqual(8)
+      }
+
+      const supportsAnchor = await page.evaluate(
+        () => CSS.supports("position-anchor: --naos") && CSS.supports("position-area: top"),
+      )
+      if (supportsAnchor) {
+        const inlinePosition = await positioner.evaluate((el) => ({
+          left: el.style.left,
+          top: el.style.top,
+          transform: el.style.transform,
+          pointPositioned: el.hasAttribute("data-point-positioned"),
+        }))
+        expect(inlinePosition).toEqual({
+          left: "",
+          top: "",
+          transform: "",
+          pointPositioned: false,
+        })
+      }
+    })
+  }
+
+  test("naos-context-menu tracks right-click coordinates and clears them on keyboard reopen", async ({
+    page,
+  }) => {
+    await page.goto("/")
+    await page.emulateMedia({ reducedMotion: "reduce" })
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML(
+        "afterbegin",
+        `<naos-context-menu id="point-menu" style="position: fixed; left: 60px; top: 80px; width: 420px; z-index: 1000">
+          <span slot="trigger">Context zone</span>
+          <naos-menu-item value="copy">Copy</naos-menu-item>
+        </naos-context-menu>`,
+      )
+    })
+
+    const host = page.locator("#point-menu")
+    const trigger = host.locator("[part~='trigger']")
+    const positioner = host.locator("[part~='positioner']")
+    const content = host.locator("[part~='content']")
+    const triggerBox = (await trigger.boundingBox())!
+
+    const x1 = Math.round(triggerBox.x + 220)
+    const y1 = Math.round(triggerBox.y + 24)
+    await page.mouse.click(x1, y1, { button: "right" })
+    await expect(content).toBeVisible()
+    await expect(positioner).toHaveAttribute("data-point-positioned", "")
+    const box1 = (await content.boundingBox())!
+    expect(Math.abs(box1.x - x1)).toBeLessThanOrEqual(3)
+    expect(Math.abs(box1.y - y1)).toBeLessThanOrEqual(3)
+
+    // Second right-click while open repositions to the new pointer coordinates.
+    const x2 = Math.round(triggerBox.x + 90)
+    const y2 = Math.round(triggerBox.y + 32)
+    await page.mouse.click(x2, y2, { button: "right" })
+    await expect.poll(async () => Math.abs((await content.boundingBox())!.x - x2)).toBeLessThan(3)
+    await expect.poll(async () => Math.abs((await content.boundingBox())!.y - y2)).toBeLessThan(3)
+
+    await page.keyboard.press("Escape")
+    await expect(content).toBeHidden()
+    await expect(positioner).not.toHaveAttribute("data-point-positioned", /.*/)
+
+    // Reopening via keyboard anchors to the trigger instead of stale pointer coordinates.
+    await trigger.focus()
+    await trigger.press("Shift+F10")
+    await expect(content).toBeVisible()
+    await expect(positioner).not.toHaveAttribute("data-point-positioned", /.*/)
+    const boxKey = (await content.boundingBox())!
+    expect(boxKey.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height - 1)
+    expect(Math.abs(boxKey.x - triggerBox.x)).toBeLessThanOrEqual(4)
   })
 })

@@ -30,6 +30,7 @@ without polyfills:
 | Native `<dialog>` with `showModal()`, `requestClose()` and `beforetoggle` | Modal and non-modal dialogs                                  | `<naos-dialog>`                                                                  |
 | Invoker Commands (`command` and `commandfor` on buttons)                  | Opening and closing the dialog without script on the trigger | `<naos-dialog>`                                                                  |
 | Popover API (`popover`, `showPopover()`)                                  | Top-layer popups                                             | `<naos-menu>`, `<naos-context-menu>`, `<naos-tooltip>`, `<naos-hover-card>`, `<naos-popover>`, and `<naos-toast-root>` |
+| CSS `@starting-style` and `transition-behavior: allow-discrete`           | Enter and exit transitions for top-layer overlays            | `<naos-dialog>`, `<naos-popover>`, `<naos-tooltip>`, and `<naos-hover-card>` |
 | Modern JavaScript syntax                                                  | Private class fields, optional chaining, and similar         | All packages                                                                     |
 
 The runtime and the primitives are compiled for ES2023; the other packages
@@ -45,6 +46,17 @@ otherwise:
   transitions and navigates without animation when it's missing.
 - The router's `data-naos-prefetch="viewport"` needs `IntersectionObserver`
   and is skipped without it.
+- Primitives prefer CSS Anchor Positioning (`anchor-name`, `position-anchor`,
+  `position-area`, `position-try-fallbacks`) for `<naos-menu>`,
+  `<naos-context-menu>` (keyboard open), `<naos-popover>`, `<naos-tooltip>`,
+  and `<naos-hover-card>`, and fall back to JavaScript positioning on engines
+  without it. Pointer-triggered `<naos-context-menu>` uses one-shot
+  viewport-clamped coordinates.
+- Enter and exit transitions on `<naos-dialog>`, `<naos-popover>`,
+  `<naos-tooltip>`, and `<naos-hover-card>` use CSS `@starting-style` and
+  `transition-behavior: allow-discrete` (`transition: display ... allow-discrete, overlay ... allow-discrete`).
+  Engines that don't transition `display` yet (notably current Firefox) still
+  animate entry cleanly and close without an exit animation.
 - Primitives prefer cross-root ARIA references such as
   `ariaActiveDescendantElement` and fall back to ID references, which don't
   cross shadow roots. See [Accessibility](accessibility.md).

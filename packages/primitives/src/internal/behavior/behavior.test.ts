@@ -12,17 +12,14 @@ import {
   isNaosOverlayOutsideEventPath,
   shouldCloseNaosOverlayForKey,
 } from "./overlay.js"
+import { getNaosPresenceMotionAttributes } from "./presence.js"
 import {
-  createNaosPresenceSnapshot,
-  getNaosPresenceAttributes,
-  getNaosPresenceMotionAttributes,
-  isNaosPresenceHidden,
-  isNaosPresenceOpen,
-  nextNaosPresenceSnapshot,
-  settleNaosPresenceSnapshot,
-  waitForNaosPresenceExit,
-} from "./presence.js"
-import { hideTopLayerPopover, showTopLayerPopover } from "./top-layer.js"
+  clearPointPosition,
+  hideTopLayerPopover,
+  positionAtPoint,
+  showTopLayerPopover,
+  supportsCssAnchorPositioning,
+} from "./top-layer.js"
 
 describe("primitive behavior kernels", () => {
   it("maps disclosure transitions", () => {
@@ -118,33 +115,6 @@ describe("primitive behavior kernels", () => {
     expect(isNaosOverlayOutsideEventPath([content, outside], [content, trigger])).toBe(false)
   })
 
-  it("maps presence lifecycle phases for transient UI", () => {
-    const closed = createNaosPresenceSnapshot(false)
-    const entering = nextNaosPresenceSnapshot(closed, true)
-    const open = settleNaosPresenceSnapshot(entering, true)
-    const closing = nextNaosPresenceSnapshot(open, false)
-    const settled = settleNaosPresenceSnapshot(closing, false)
-
-    expect(entering.phase).toBe("entering")
-    expect(open.phase).toBe("open")
-    expect(closing.phase).toBe("closing")
-    expect(settled.phase).toBe("closed")
-    expect(isNaosPresenceOpen(entering)).toBe(true)
-    expect(isNaosPresenceOpen(closing)).toBe(false)
-    expect(isNaosPresenceHidden(closing)).toBe(false)
-    expect(isNaosPresenceHidden(settled)).toBe(true)
-    expect(getNaosPresenceAttributes(entering)).toEqual({
-      "data-ending-style": undefined,
-      "data-naos-presence": "entering",
-      "data-starting-style": "",
-    })
-    expect(getNaosPresenceAttributes(closing)).toEqual({
-      "data-ending-style": "",
-      "data-naos-presence": "closing",
-      "data-starting-style": undefined,
-    })
-  })
-
   it("maps presence motion to a stable spring token class", () => {
     const motion = getNaosPresenceMotionAttributes()
 
@@ -152,45 +122,6 @@ describe("primitive behavior kernels", () => {
       class: "naos-motion-presence-spring-snappy",
     })
     expect(getNaosPresenceMotionAttributes()).toBe(motion)
-  })
-
-  it("waits for presence exit animations before settling", async () => {
-    const originalRequestAnimationFrame = globalThis.requestAnimationFrame
-    const originalCancelAnimationFrame = globalThis.cancelAnimationFrame
-    try {
-      globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) => {
-        callback(0)
-        return 1
-      }) as typeof requestAnimationFrame
-      globalThis.cancelAnimationFrame = (() => undefined) as typeof cancelAnimationFrame
-
-      let resolveFinished: () => void = () => undefined
-      const finished = new Promise<void>((resolve) => {
-        resolveFinished = resolve
-      })
-      const element = {
-        getAnimations: () => [
-          {
-            finished,
-            playState: "running",
-          },
-        ],
-      } as unknown as Element
-      const calls: string[] = []
-
-      waitForNaosPresenceExit(element, () => calls.push("done"))
-      await Promise.resolve()
-      expect(calls).toEqual([])
-
-      resolveFinished()
-      await finished
-      await Promise.resolve()
-      await Promise.resolve()
-      expect(calls).toEqual(["done"])
-    } finally {
-      globalThis.requestAnimationFrame = originalRequestAnimationFrame
-      globalThis.cancelAnimationFrame = originalCancelAnimationFrame
-    }
   })
 
   it("guards top-layer popover calls on feature support, connection, and open state", () => {
@@ -231,5 +162,76 @@ describe("primitive behavior kernels", () => {
     expect(() => hideTopLayerPopover(unsupported)).not.toThrow()
     expect(() => showTopLayerPopover(null)).not.toThrow()
     expect(() => hideTopLayerPopover(undefined)).not.toThrow()
+  })
+
+  it("feature-detects CSS Anchor Positioning safely across runtimes", () => {
+    const originalCss = globalThis.CSS
+    try {
+      Object.defineProperty(globalThis, "CSS", { value: undefined, configurable: true })
+      expect(supportsCssAnchorPositioning()).toBe(false)
+
+      Object.defineProperty(globalThis, "CSS", {
+        value: { supports: (query: string) => query === "position-anchor: --naos" },
+        configurable: true,
+      })
+      expect(supportsCssAnchorPositioning()).toBe(false)
+
+      Object.defineProperty(globalThis, "CSS", {
+        value: {
+          supports: (query: string) =>
+            query === "position-anchor: --naos" || query === "position-area: top",
+        },
+        configurable: true,
+      })
+      expect(supportsCssAnchorPositioning()).toBe(true)
+    } finally {
+      Object.defineProperty(globalThis, "CSS", { value: originalCss, configurable: true })
+    }
+  })
+
+  it("clamps one-shot point positioning inside the viewport and clears it cleanly", () => {
+    const attributes = new Map<string, string>()
+    const styles = new Map<string, string>()
+    const fakeElement = {
+      setAttribute: (name: string, value: string) => attributes.set(name, value),
+      removeAttribute: (name: string) => attributes.delete(name),
+      getBoundingClientRect: () => ({ width: 200, height: 150 }),
+      ownerDocument: {
+        documentElement: { clientWidth: 800, clientHeight: 600 },
+      },
+      style: {
+        get left() {
+          return styles.get("left") ?? ""
+        },
+        set left(value: string) {
+          styles.set("left", value)
+        },
+        get top() {
+          return styles.get("top") ?? ""
+        },
+        set top(value: string) {
+          styles.set("top", value)
+        },
+        removeProperty: (name: string) => {
+          styles.delete(name)
+          return ""
+        },
+      },
+    } as unknown as HTMLElement
+
+    positionAtPoint(fakeElement, { x: 250, y: 120 })
+    expect(attributes.has("data-point-positioned")).toBe(true)
+    expect(styles.get("left")).toBe("250px")
+    expect(styles.get("top")).toBe("120px")
+
+    // Near bottom-right corner clamps within the 8px viewport margin.
+    positionAtPoint(fakeElement, { x: 780, y: 580 })
+    expect(styles.get("left")).toBe("592px")
+    expect(styles.get("top")).toBe("442px")
+
+    clearPointPosition(fakeElement)
+    expect(attributes.has("data-point-positioned")).toBe(false)
+    expect(styles.has("left")).toBe(false)
+    expect(styles.has("top")).toBe(false)
   })
 })

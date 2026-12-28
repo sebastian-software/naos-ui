@@ -9,18 +9,7 @@ import {
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
-import { hideTopLayerPopover } from "./internal/behavior/top-layer.js"
-import {
-  createNaosPresenceSnapshot,
-  getNaosPresenceAttributes,
-  getNaosPresenceMotionAttributes,
-  isNaosPresenceHidden,
-  isNaosPresenceOpen,
-  nextNaosPresenceSnapshot,
-  scheduleNaosPresenceFrame,
-  settleNaosPresenceSnapshot,
-  waitForNaosPresenceExit,
-} from "./internal/behavior/presence.js"
+import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./tooltip.wc.css?inline"
 
 export type NaosTooltipProps = {
@@ -48,7 +37,6 @@ export function NaosTooltip({
   text = "More information",
 }: NaosTooltipProps = {}) {
   const expanded = state(open)
-  const presence = state(createNaosPresenceSnapshot(open))
   const changed = event<{ open: boolean }>("naos-open-change")
   const binding = state<ReturnType<typeof bindHover> | null>(null)
 
@@ -84,38 +72,12 @@ export function NaosTooltip({
     binding()?.syncDisabled(disabled)
     binding()?.syncDelays(openDelay, closeDelay)
   })
-  effect(() => {
-    const next = nextNaosPresenceSnapshot(presence(), expanded())
-    if (next !== presence()) presence.set(next)
-  })
-  effect(() => {
-    const snapshot = presence()
-    if (isNaosPresenceHidden(snapshot)) {
-      hideTopLayerPopover(host().root.querySelector<HTMLElement>("[part~='positioner']"))
-      return
-    }
-    if (snapshot.phase === "entering") {
-      return scheduleNaosPresenceFrame(() => {
-        if (expanded()) {
-          presence.set(settleNaosPresenceSnapshot(presence(), true))
-        }
-      })
-    }
-    if (snapshot.phase !== "closing") return
-    const content = host().root.querySelector("[part~='content']")
-    return waitForNaosPresenceExit(content instanceof Element ? content : null, () => {
-      if (!expanded()) {
-        presence.set(settleNaosPresenceSnapshot(presence(), false))
-      }
-    })
-  })
 
   return (
     <span
       part="root"
       data-naos-overlay="tooltip"
-      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-      {...getNaosPresenceAttributes(presence())}
+      data-state={expanded() ? "open" : "closed"}
       {...getNaosPresenceMotionAttributes()}
     >
       <button
@@ -131,16 +93,12 @@ export function NaosTooltip({
         part="positioner"
         popover="manual"
         data-naos-overlay="tooltip"
-        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-        {...getNaosPresenceAttributes(presence())}
-        hidden={isNaosPresenceHidden(presence())}
+        data-state={expanded() ? "open" : "closed"}
       >
         <span
           part="content"
           data-naos-overlay="tooltip"
-          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-          {...getNaosPresenceAttributes(presence())}
-          hidden={isNaosPresenceHidden(presence())}
+          data-state={expanded() ? "open" : "closed"}
         >
           <slot>{text}</slot>
         </span>

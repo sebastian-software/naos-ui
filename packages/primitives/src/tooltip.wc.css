@@ -9,6 +9,7 @@
 }
 
 [part~="trigger"] {
+  anchor-name: --naos-trigger;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -37,11 +38,17 @@
 }
 
 /*
- * The positioner is a manual popover in the top layer. Reset the UA [popover]
- * box (inset: 0, margin: auto, border, padding, overflow: auto, Canvas colors)
+ * The positioner is a manual popover in the top layer, anchored to the trigger
+ * via shadow-root-scoped CSS Anchor Positioning. Reset the UA [popover] box
+ * (inset: 0, margin: auto, border, padding, overflow: auto, Canvas colors)
  * so positioning and box shadows stay unchanged.
  */
 [part~="positioner"] {
+  position: fixed;
+  position-anchor: --naos-trigger;
+  position-area: block-start;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  display: block;
   z-index: 50;
   inset: auto;
   width: auto;
@@ -49,11 +56,23 @@
   max-width: none;
   max-height: none;
   margin: 0;
+  margin-block: 4px;
   padding: 0;
   overflow: visible;
   border: 0;
   background: transparent;
   color: inherit;
+  /* Keeps the tooltip displayed and in the top layer while the content fades out.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms))
+      allow-discrete,
+    overlay var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms))
+      allow-discrete;
+}
+
+[part~="positioner"]:not(:popover-open) {
+  display: none;
 }
 
 [part~="content"] {
@@ -78,17 +97,20 @@
       var(--naos-tooltip-motion-easing, var(--naos-presence-motion-easing, ease));
 }
 
-[part~="content"][hidden] {
-  display: none;
-}
-
-[part~="content"][data-starting-style],
-[part~="content"][data-ending-style] {
+[part~="positioner"]:not(:popover-open) [part~="content"] {
   opacity: 0;
   transform: translateY(-0.125rem) scale(0.98);
 }
 
+@starting-style {
+  [part~="positioner"]:popover-open [part~="content"] {
+    opacity: 0;
+    transform: translateY(-0.125rem) scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [part~="positioner"],
   [part~="content"] {
     transition-duration: 1ms;
   }

@@ -8,15 +8,8 @@ type PrimitiveEventRecord = {
   type: string
 }
 
-type PresenceRecord = {
-  endingStyle: boolean
-  phase: string | null
-}
-
 declare global {
   interface Window {
-    __naosPresenceObservers?: Record<string, MutationObserver>
-    __naosPresenceRecords?: Record<string, PresenceRecord[]>
     __naosPrimitiveEvents?: PrimitiveEventRecord[]
     __naosProbeSecondaryMutationCount?: () => number
     __naosProbeSecondaryMutationObserver?: MutationObserver
@@ -62,37 +55,6 @@ async function activeForRowAnimationCount(locator: ReturnType<Page["locator"]>) 
       0,
     )
   })
-}
-
-async function observePresenceAttributes(locator: ReturnType<Page["locator"]>, key: string) {
-  await locator.evaluate((element, key) => {
-    window.__naosPresenceObservers ??= {}
-    window.__naosPresenceRecords ??= {}
-    window.__naosPresenceObservers[key]?.disconnect()
-
-    const records: PresenceRecord[] = []
-    const capture = () => {
-      records.push({
-        endingStyle: element.hasAttribute("data-ending-style"),
-        phase: element.getAttribute("data-naos-presence"),
-      })
-    }
-    const observer = new MutationObserver(capture)
-    capture()
-    observer.observe(element, {
-      attributeFilter: ["data-ending-style", "data-naos-presence"],
-      attributes: true,
-    })
-
-    window.__naosPresenceObservers[key] = observer
-    window.__naosPresenceRecords[key] = records
-  }, key)
-}
-
-async function expectObservedClosingPresence(page: Page, key: string) {
-  const records = await page.evaluate((key) => window.__naosPresenceRecords?.[key] ?? [], key)
-  expect(records.some((record) => record.phase === "closing")).toBe(true)
-  expect(records.some((record) => record.endingStyle)).toBe(true)
 }
 
 test("compiled counter renders, updates, and emits detail", async ({ page }) => {
@@ -1069,11 +1031,11 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
   await expect(dialogContent).toBeHidden()
   await expect(tooltipTrigger).toHaveAttribute("data-state", "closed")
   await expect(tooltipContent).toHaveAttribute("role", "tooltip")
-  await expect(tooltipContent).toHaveAttribute("data-naos-presence", "closed")
+  await expect(tooltipContent).toHaveAttribute("data-state", "closed")
   await expect(tooltipContent).toBeHidden()
   await expect(hoverCardTrigger).toHaveAttribute("data-state", "closed")
   await expect(hoverCardContent).toHaveAttribute("data-scope", "hover-card")
-  await expect(hoverCardContent).toHaveAttribute("data-naos-presence", "closed")
+  await expect(hoverCardContent).toHaveAttribute("data-state", "closed")
   await expect(hoverCardContent).toBeHidden()
   await expect(toastTrigger).toHaveAttribute("data-type", "success")
   await expect(toastRegion).toHaveAttribute("role", "region")
@@ -1203,16 +1165,11 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
   await expect(tooltipTrigger).toHaveAttribute("data-state", "open")
   await expect(tooltipTrigger).toHaveAttribute("aria-describedby", /.+/)
   await expect(tooltipContent).toBeVisible()
-  await expect(tooltipContent).toHaveAttribute("data-naos-presence", "open")
-  await tooltipContent.evaluate((content) => {
-    ;(content as HTMLElement).style.setProperty("--naos-tooltip-motion-duration", "250ms")
-  })
+  await expect(tooltipContent).toHaveAttribute("data-state", "open")
   await expect(page.locator("#primitive-event")).toContainText('"open":true')
-  await observePresenceAttributes(tooltipContent, "tooltip")
   await page.keyboard.press("Escape")
   await expect(tooltipContent).toBeHidden()
-  await expect(tooltipContent).toHaveAttribute("data-naos-presence", "closed")
-  await expectObservedClosingPresence(page, "tooltip")
+  await expect(tooltipContent).toHaveAttribute("data-state", "closed")
   await expect(page.locator("#primitive-event")).toContainText('"open":false')
 
   await tooltipTrigger.evaluate((trigger) => {
@@ -1224,7 +1181,7 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
     )
   })
   await expect(tooltipContent).toBeVisible()
-  await expect(tooltipContent).toHaveAttribute("data-naos-presence", "open")
+  await expect(tooltipContent).toHaveAttribute("data-state", "open")
   await tooltipTrigger.evaluate((trigger) => {
     trigger.dispatchEvent(
       new PointerEvent("pointerleave", {
@@ -1234,7 +1191,7 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
     )
   })
   await expect(tooltipContent).toBeHidden()
-  await expect(tooltipContent).toHaveAttribute("data-naos-presence", "closed")
+  await expect(tooltipContent).toHaveAttribute("data-state", "closed")
 
   await hoverCardTrigger.evaluate((trigger) => {
     trigger.dispatchEvent(
@@ -1246,16 +1203,11 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
   })
   await expect(hoverCardTrigger).toHaveAttribute("data-state", "open")
   await expect(hoverCardContent).toBeVisible()
-  await expect(hoverCardContent).toHaveAttribute("data-naos-presence", "open")
-  await hoverCardContent.evaluate((content) => {
-    ;(content as HTMLElement).style.setProperty("--naos-hover-card-motion-duration", "250ms")
-  })
+  await expect(hoverCardContent).toHaveAttribute("data-state", "open")
   await expect(page.locator("#primitive-event")).toContainText('"open":true')
-  await observePresenceAttributes(hoverCardContent, "hover-card")
   await page.keyboard.press("Escape")
   await expect(hoverCardContent).toBeHidden()
-  await expect(hoverCardContent).toHaveAttribute("data-naos-presence", "closed")
-  await expectObservedClosingPresence(page, "hover-card")
+  await expect(hoverCardContent).toHaveAttribute("data-state", "closed")
   await expect(page.locator("#primitive-event")).toContainText('"open":false')
 
   await hoverCardTrigger.evaluate((trigger) => {
@@ -1267,7 +1219,7 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
     )
   })
   await expect(hoverCardContent).toBeVisible()
-  await expect(hoverCardContent).toHaveAttribute("data-naos-presence", "open")
+  await expect(hoverCardContent).toHaveAttribute("data-state", "open")
   await hoverCardContent.evaluate((content) => {
     content.dispatchEvent(
       new PointerEvent("pointerleave", {
@@ -1277,7 +1229,7 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
     )
   })
   await expect(hoverCardContent).toBeHidden()
-  await expect(hoverCardContent).toHaveAttribute("data-naos-presence", "closed")
+  await expect(hoverCardContent).toHaveAttribute("data-state", "closed")
 
   await toastTrigger.click()
   await expectPrimitiveEventType(page, "naos-create")

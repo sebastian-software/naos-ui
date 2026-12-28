@@ -9,6 +9,7 @@
 }
 
 [part~="trigger"] {
+  anchor-name: --naos-trigger;
   display: block;
   min-height: var(--naos-context-menu-trigger-min-height, 4rem);
   border: 1px dashed var(--naos-context-menu-trigger-border, #65736d);
@@ -31,11 +32,16 @@
 }
 
 /*
- * The positioner is a manual popover in the top layer. Reset the UA [popover]
- * box (inset: 0, margin: auto, border, padding, overflow: auto, Canvas colors)
- * so positioning and box shadows stay unchanged.
+ * The positioner is a manual popover in the top layer, anchored to the trigger
+ * via shadow-root-scoped CSS Anchor Positioning when opened via keyboard.
+ * Pointer context clicks set data-point-positioned with one-shot viewport
+ * coordinates instead.
  */
 [part~="positioner"] {
+  position: fixed;
+  position-anchor: --naos-trigger;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   z-index: 35;
   inset: auto;
   width: auto;
@@ -43,11 +49,19 @@
   max-width: none;
   max-height: none;
   margin: 0;
+  margin-block: 4px;
   padding: 0;
   overflow: visible;
   border: 0;
   background: transparent;
   color: inherit;
+}
+
+[part~="positioner"][data-point-positioned] {
+  position-anchor: auto;
+  position-area: none;
+  position-try-fallbacks: none;
+  margin: 0;
 }
 
 [part~="content"] {

@@ -10,16 +10,15 @@ const distDir = join(rootDir, "packages/primitives/dist")
 
 /**
  * Ceilings for the code a page loads up front (min+gzip, everything bundled),
- * about 2-3% above the measured size. Lazy chunks, such as the positioning
- * code `@ui-sdk/web/popover` loads when a popover first opens, are reported
- * but not counted (#455).
+ * about 2-3% above the measured size. Any lazy chunks are reported separately
+ * and not counted (#455).
  */
 export const primitiveSizeChecks = Object.freeze([
-  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 75 * 1024 },
+  { label: "barrel (all elements)", modules: ["index"], budgetBytes: 57 * 1024 },
   { label: "dialog", modules: ["dialog"], budgetBytes: 11 * 1024 },
-  { label: "popover", modules: ["popover"], budgetBytes: 46.5 * 1024 },
+  { label: "popover", modules: ["popover"], budgetBytes: 10.5 * 1024 },
   { label: "menu + menu-item", modules: ["menu", "menu-item"], budgetBytes: 23 * 1024 },
-  { label: "tooltip", modules: ["tooltip"], budgetBytes: 17.5 * 1024 },
+  { label: "tooltip", modules: ["tooltip"], budgetBytes: 16.75 * 1024 },
   { label: "toast + toast-root", modules: ["toast", "toast-root"], budgetBytes: 34.5 * 1024 },
 ])
 

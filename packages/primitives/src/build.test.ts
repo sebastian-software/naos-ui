@@ -90,7 +90,7 @@ describe("@naos-ui/primitives build output", () => {
     expect(dropdown).toContain('from "./internal/behavior/disclosure.js"')
     expect(hoverCardComponent).toContain('from "./internal/behavior/presence.js"')
     expect(hoverCardComponent).toContain("getNaosPresenceMotionAttributes")
-    expect(popover).toContain('from "./internal/behavior/overlay.js"')
+    expect(popover).toContain('from "./internal/behavior/native-popover.js"')
     expect(popover).toContain('from "./internal/behavior/presence.js"')
     expect(tooltipComponent).toContain('from "./internal/behavior/presence.js"')
     expect(overlay).toContain("getNaosOverlayStateAttributes")
@@ -98,7 +98,8 @@ describe("@naos-ui/primitives build output", () => {
     expect(presence).toContain("springMotionTokenClassName")
     expect(presence).not.toContain("--naos-presence-motion-duration")
     expect(presence).not.toContain("--naos-presence-motion-easing")
-    expect(presence).toContain("waitForNaosPresenceExit")
+    expect(presence).not.toContain("waitForNaosPresenceExit")
+    expect(presence).not.toContain("waitForAnimations")
     expect(index).not.toContain("internal/behavior")
     expect(dropdown).not.toContain("@naos-ui/core")
   })
@@ -126,7 +127,6 @@ describe("@naos-ui/primitives build output", () => {
     const components = {
       tooltip: "./internal/ui-sdk/hover.js",
       "hover-card": "./internal/ui-sdk/hover.js",
-      popover: "@ui-sdk/web/popover",
       "toast-root": "@ui-sdk/web/toast",
       toast: "./internal/ui-sdk/toast.js",
       menu: "./internal/ui-sdk/menu.js",
@@ -147,10 +147,12 @@ describe("@naos-ui/primitives build output", () => {
     expect(compiled).not.toContain("@ui-sdk/")
   })
 
-  it("backs popover with the UI SDK adapter", () => {
+  it("builds the popover on a native popover without the SDK", () => {
     const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
 
-    expect(popover).toContain('import "@ui-sdk/web/popover"')
+    expect(popover).toContain('"popover", "manual"')
+    expect(popover).toContain('from "./internal/behavior/native-popover.js"')
+    expect(popover).not.toContain("@ui-sdk/")
     expect(popover).not.toContain('from "./internal/zag/popover.js"')
     expect(popover).toContain("__naosApplySpreadAttributes")
     expect(popover).not.toContain("@naos-ui/core")
@@ -159,13 +161,13 @@ describe("@naos-ui/primitives build output", () => {
 
   it("maps common DOM listener attribute names in package output", () => {
     const dropdown = readFileSync(join(distRoot, "dropdown.mjs"), "utf8")
-    const popover = readFileSync(join(distRoot, "popover.mjs"), "utf8")
+    const dialog = readFileSync(join(distRoot, "dialog.mjs"), "utf8")
 
     // Handlers without an invocation-signal parameter install plain listeners.
     expect(dropdown).toContain('.addEventListener("keydown", ')
     expect(dropdown).not.toContain('"key-down"')
-    expect(popover).toContain('.addEventListener("openchange"')
-    expect(popover).not.toContain('"key-down"')
+    expect(dialog).toContain('.addEventListener("beforetoggle", ')
+    expect(dialog).not.toContain('"key-down"')
   })
 
   it("ships element declarations with typed props, events, and tag names", () => {

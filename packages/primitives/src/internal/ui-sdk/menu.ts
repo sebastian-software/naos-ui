@@ -8,7 +8,13 @@ import {
 } from "@ui-sdk/core"
 import { touchesItems } from "../behavior/item-mutations.js"
 import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
-import { hideTopLayerPopover, showTopLayerPopover } from "../behavior/top-layer.js"
+import {
+  clearPointPosition,
+  hideTopLayerPopover,
+  positionAtPoint,
+  showTopLayerPopover,
+  supportsCssAnchorPositioning,
+} from "../behavior/top-layer.js"
 import { primitiveId } from "./id.js"
 
 const menuNavigation = definePrimitive({
@@ -164,9 +170,17 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
           target === element || element.contains(target) || trigger.contains(target),
         onDismiss: (reason) => setOpen(false, reason === "outside-press" ? "unclaimed" : true),
       })
-      stopPosition = position(point ?? trigger, positioner, { side: "bottom", align: "start" })
+      if (point) {
+        positionAtPoint(positioner, point)
+      } else {
+        clearPointPosition(positioner)
+        if (!supportsCssAnchorPositioning()) {
+          stopPosition = position(trigger, positioner, { side: "bottom", align: "start" })
+        }
+      }
     } else {
       hideTopLayerPopover(positioner)
+      clearPointPosition(positioner)
       navigation.api.highlight(null)
       if (restore) {
         if (restore === true) trigger.focus()
@@ -300,7 +314,8 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
               : undefined
           if (open && point) {
             stopPosition?.()
-            stopPosition = position(point, positioner, { side: "bottom", align: "start" })
+            stopPosition = undefined
+            positionAtPoint(positioner, point)
           } else {
             setOpen(true, false, true, point)
           }
@@ -388,6 +403,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       stopLayer?.()
       stopPosition?.()
       hideTopLayerPopover(positioner)
+      clearPointPosition(positioner)
       releases.forEach((release) => release())
       unsubscribe()
       search.reset()
