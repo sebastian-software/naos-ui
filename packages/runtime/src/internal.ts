@@ -3524,6 +3524,91 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
   return next
 }
 
+/** Bounded key-indexed row retention pool for `<For keepAlive>` (#227). */
+export type KeyedPool<Rec extends KeyedListRecord = KeyedListRecord> = Map<unknown, Rec>
+
+/**
+ * Clears a `<For keepAlive>` retention pool, running `dispose` on every
+ * retained record so listeners and refs release cleanly on host disconnect.
+ */
+export function clearKeyedPool<Rec extends KeyedListRecord>(
+  pool: KeyedPool<Rec>,
+  dispose?: (record: Rec) => void,
+): void {
+  if (pool.size === 0) return
+  if (dispose) {
+    for (const record of pool.values()) dispose(record)
+  }
+  pool.clear()
+}
+
+/**
+ * Bounded opt-in `<For keepAlive>` reconciler (#227).
+ *
+ * Separate from {@link reconcileKeyedList} so lists without `keepAlive` pay
+ * zero runtime or bundle-size overhead. Detached non-duplicate rows are parked
+ * in `pool` (re-inserting at the tail for LRU/FIFO ordering), re-entering keys
+ * reuse their exact record and DOM node via `restore` (defaulting to `patch`),
+ * and excess oldest entries are evicted and disposed after reconciliation so
+ * swapping subsets at the pool cap reuses entering rows before evicting.
+ */
+export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
+  container: Node,
+  previous: Rec[],
+  items: readonly Item[],
+  keyOf: (item: Item, index: number) => unknown,
+  create: (item: Item, index: number, key: unknown) => Rec,
+  patch: (record: Rec, item: Item, index: number) => void,
+  pool: KeyedPool<Rec>,
+  poolLimit: number,
+  restore?: (record: Rec, item: Item, index: number) => void,
+  dispose?: (record: Rec) => void,
+  onPark?: (record: Rec) => void,
+  warnDuplicate?: (key: unknown) => void,
+): Rec[] {
+  const restoreRecord = restore ?? patch
+  const next = reconcileKeyedList(
+    container,
+    previous,
+    items,
+    keyOf,
+    (item, index, key) => {
+      const cached = pool.get(key)
+      if (cached !== undefined) {
+        pool.delete(key)
+        restoreRecord(cached, item, index)
+        return cached
+      }
+      return create(item, index, key)
+    },
+    patch,
+    (stale) => {
+      if (stale.dup) {
+        dispose?.(stale)
+        return
+      }
+      onPark?.(stale)
+      const replaced = pool.get(stale.key)
+      if (replaced !== undefined) {
+        pool.delete(stale.key)
+        if (replaced !== stale) dispose?.(replaced)
+      }
+      pool.set(stale.key, stale)
+    },
+    warnDuplicate,
+  )
+
+  if (pool.size > poolLimit) {
+    let excess = pool.size - poolLimit
+    for (const [key, evicted] of pool) {
+      pool.delete(key)
+      dispose?.(evicted)
+      if (--excess === 0) break
+    }
+  }
+  return next
+}
+
 function insertNodes(
   container: Node,
   nodes: readonly Node[],

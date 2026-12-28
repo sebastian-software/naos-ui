@@ -110,6 +110,14 @@ export type ForProps<T> = {
   motion?: "flip"
   /** Render only the visible window of rows. */
   virtual?: true | VirtualOptions
+  /**
+   * Retain detached keyed rows in a bounded pool when they leave `each`, so
+   * toggling filters reuses existing DOM nodes instead of rebuilding them.
+   * Pass `true` (or bare `keepAlive`) for the default limit of `1000` rows, or
+   * a positive integer literal limit. Evicted rows and all pooled rows on host
+   * disconnect run their normal cleanup. Cannot be combined with `virtual`.
+   */
+  keepAlive?: boolean | number
   /** Row template. The returned element needs a stable `key`. */
   children: (item: T, index: number) => JSX.Element
 }
@@ -358,7 +366,8 @@ export function Match(): never {
 
 /**
  * Render a list keyed by each row's `key`. Supports FLIP moves with
- * `motion="flip"` and windowing with `virtual`.
+ * `motion="flip"`, windowing with `virtual`, and bounded row retention with
+ * `keepAlive`.
  *
  * Compile-time control flow: only valid in component JSX.
  *

@@ -11,6 +11,7 @@ import {
   applySpreadAttributes,
   applyStyleValue,
   attrChanged,
+  clearKeyedPool,
   clx,
   computedAccessor,
   connect,
@@ -41,6 +42,7 @@ import {
   registerKeyedList,
   reconcileKeyed,
   reconcileKeyedList,
+  reconcileKeyedListPooled,
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
@@ -3362,6 +3364,203 @@ describe("reconcileKeyedList & registerKeyedList (#533)", () => {
     markStateKeyedDirty(k, 2, 0, ["grp"], "g2", "g1")
     flushSync(k)
     expect(groupRuns).toEqual([])
+  })
+})
+
+describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
+  type RowItem = { id: string; label: string }
+  type RowRec = {
+    key: unknown
+    node: FakeListNode
+    value: RowItem
+    index: number
+    patched: number
+    restored: number
+  }
+
+  function pooledHarness(limit: number, movable = true) {
+    const container = new FakeListContainer(movable)
+    const pool = new Map<unknown, RowRec>()
+    const created: string[] = []
+    const parked: string[] = []
+    const disposed: string[] = []
+    const warnings: unknown[] = []
+    let records: RowRec[] = []
+
+    const create = (item: RowItem, index: number, key: unknown): RowRec => {
+      created.push(String(key))
+      return {
+        key,
+        node: new FakeListNode(`${item.id}:${item.label}`),
+        value: item,
+        index,
+        patched: 0,
+        restored: 0,
+      }
+    }
+    const patch = (rec: RowRec, item: RowItem, index: number) => {
+      rec.value = item
+      rec.index = index
+      rec.patched += 1
+    }
+    const restore = (rec: RowRec, item: RowItem, index: number) => {
+      rec.value = item
+      rec.index = index
+      rec.restored += 1
+    }
+    const dispose = (rec: RowRec) => {
+      disposed.push(String(rec.key))
+    }
+    const onPark = (rec: RowRec) => {
+      parked.push(String(rec.key))
+    }
+
+    const run = (items: RowItem[]) => {
+      container.operations.length = 0
+      records = reconcileKeyedListPooled(
+        container as unknown as Node,
+        records as unknown as Array<{ key: unknown; node: Node }>,
+        items,
+        (item) => item.id,
+        create as unknown as (
+          item: RowItem,
+          index: number,
+          key: unknown,
+        ) => { key: unknown; node: Node },
+        patch as unknown as (
+          record: { key: unknown; node: Node },
+          item: RowItem,
+          index: number,
+        ) => void,
+        pool as unknown as Map<unknown, { key: unknown; node: Node }>,
+        limit,
+        restore as unknown as (
+          record: { key: unknown; node: Node },
+          item: RowItem,
+          index: number,
+        ) => void,
+        dispose as unknown as (record: { key: unknown; node: Node }) => void,
+        onPark as unknown as (record: { key: unknown; node: Node }) => void,
+        (key) => warnings.push(key),
+      ) as unknown as RowRec[]
+      return records
+    }
+
+    const clear = () => {
+      clearKeyedPool(
+        pool as unknown as Map<unknown, { key: unknown; node: Node }>,
+        dispose as unknown as (record: { key: unknown; node: Node }) => void,
+      )
+    }
+
+    return {
+      container,
+      pool,
+      created,
+      parked,
+      disposed,
+      warnings,
+      run,
+      clear,
+      getRecords: () => records,
+    }
+  }
+
+  it("reuses exact DOM nodes across filter cycles and runs restore on re-entry", () => {
+    const h = pooledHarness(10)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    const c = { id: "c", label: "C" }
+
+    h.run([a, b, c])
+    const nodeB = h.container.children[1]
+    expect(h.created).toEqual(["a", "b", "c"])
+
+    // Filter out `b`: parks without disposing.
+    h.run([a, c])
+    expect(h.container.children.map((n) => n.name)).toEqual(["a:A", "c:C"])
+    expect(h.parked).toEqual(["b"])
+    expect(h.disposed).toEqual([])
+    expect(h.pool.size).toBe(1)
+
+    // Filter back in with updated label: reuses `nodeB` and calls `restore`, not `create`.
+    const b2 = { id: "b", label: "B-updated" }
+    h.run([a, b2, c])
+    expect(h.created).toEqual(["a", "b", "c"])
+    expect(h.container.children[1]).toBe(nodeB)
+    expect(h.getRecords()[1]!.value).toBe(b2)
+    expect(h.getRecords()[1]!.index).toBe(1)
+    expect(h.getRecords()[1]!.restored).toBe(1)
+    expect(h.pool.size).toBe(0)
+  })
+
+  it("evicts oldest entries when over cap and reuses entering rows before evicting at cap", () => {
+    const h = pooledHarness(2)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    const c = { id: "c", label: "C" }
+    const d = { id: "d", label: "D" }
+
+    h.run([a, b, c, d])
+    const [nodeA, nodeB, nodeC, nodeD] = h.container.children
+    h.created.length = 0
+
+    // Show only [a, b]: parks c and d (pool at cap = 2).
+    h.run([a, b])
+    expect([...h.pool.keys()]).toEqual(["c", "d"])
+    expect(h.disposed).toEqual([])
+
+    // Swap directly to [c, d]: MUST reuse c and d before trimming [a, b] -> zero evictions!
+    h.run([c, d])
+    expect(h.created).toEqual([])
+    expect(h.disposed).toEqual([])
+    expect(h.container.children).toEqual([nodeC, nodeD])
+    expect([...h.pool.keys()]).toEqual(["a", "b"])
+
+    // Full clear parks c and d on top of [a, b] -> evicts oldest (a, b) and retains (c, d).
+    h.run([])
+    expect(h.container.children).toEqual([])
+    expect(h.disposed).toEqual(["a", "b"])
+    expect([...h.pool.keys()]).toEqual(["c", "d"])
+
+    // Re-entering a, c: `c` reuses `nodeC`, `a` was evicted so it creates a new node.
+    h.run([a, c])
+    expect(h.created).toEqual(["a"])
+    expect(h.container.children[0]).not.toBe(nodeA)
+    expect(h.container.children[1]).toBe(nodeC)
+    expect(nodeB).toBeDefined()
+    expect(nodeD).toBeDefined()
+
+    // Clearing the pool on disconnect disposes remaining pooled rows (`d`).
+    h.clear()
+    expect(h.disposed).toEqual(["a", "b", "d"])
+    expect(h.pool.size).toBe(0)
+  })
+
+  it("does not park duplicate-key rows into the pool", () => {
+    const h = pooledHarness(5)
+    h.run([
+      { id: "k", label: "1" },
+      { id: "k", label: "2" },
+    ])
+    const firstNode = h.container.children[0]
+    expect(h.warnings).toEqual(["k"])
+
+    // Clearing parks the primary `k` and disposes the duplicate immediately.
+    h.run([])
+    expect(h.disposed).toEqual(["k"])
+    expect(h.pool.size).toBe(1)
+    expect(h.pool.get("k")!.node).toBe(firstNode)
+
+    // Re-entering duplicate `k` reuses the pooled primary for one row and creates a fresh duplicate.
+    h.created.length = 0
+    h.run([
+      { id: "k", label: "1b" },
+      { id: "k", label: "2b" },
+    ])
+    expect(h.container.children[0]).toBe(firstNode)
+    expect(h.created).toEqual(["k"])
+    expect(h.pool.size).toBe(0)
   })
 })
 

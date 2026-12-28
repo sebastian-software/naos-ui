@@ -833,12 +833,14 @@ struct CodeGenerator<'a> {
     uses_child_text: bool,
     uses_list_reconciliation: bool,
     uses_reconcile_keyed_list: bool,
+    uses_reconcile_keyed_list_pooled: bool,
     uses_duplicate_key_warning: bool,
     uses_list_event_listeners: bool,
     uses_delegated_rows: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
     virtual_lists: Vec<VirtualListSpec>,
+    keep_alive_lists: Vec<KeepAliveListSpec>,
     element_ancestors: Vec<ElementAncestor>,
     virtual_thead_row_index: Option<u32>,
     dependency_cache: DependencyCache,
@@ -921,12 +923,14 @@ impl<'a> CodeGenerator<'a> {
             uses_child_text: false,
             uses_list_reconciliation: false,
             uses_reconcile_keyed_list: false,
+            uses_reconcile_keyed_list_pooled: false,
             uses_duplicate_key_warning: false,
             uses_list_event_listeners: false,
             uses_delegated_rows: false,
             uses_static_listen: false,
             uses_row_refs: false,
             virtual_lists: Vec::new(),
+            keep_alive_lists: Vec::new(),
             element_ancestors: Vec::new(),
             virtual_thead_row_index: None,
             dependency_cache,
@@ -2121,6 +2125,10 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_reconcile_keyed_list {
             kernel_helpers.push("reconcileKeyedList as __naosReconcileKeyedList");
         }
+        if self.uses_reconcile_keyed_list_pooled {
+            kernel_helpers.push("reconcileKeyedListPooled as __naosReconcileKeyedListPooled");
+            kernel_helpers.push("clearKeyedPool as __naosClearKeyedPool");
+        }
         if self.uses_list_reconciliation {
             kernel_helpers.push("reconcileKeyedNodes as __naosReconcileKeyedNodes");
         }
@@ -2433,6 +2441,9 @@ impl<'a> CodeGenerator<'a> {
         for field in &self.list_duplicate_fields {
             writeln!(code, "  #{field};").map_err(format_error)?;
         }
+        for spec in &self.keep_alive_lists {
+            writeln!(code, "  #{}Pool = new Map();", spec.field).map_err(format_error)?;
+        }
         for spec in &self.virtual_lists {
             let field = &spec.field;
             writeln!(code, "  #{field}Virtual;").map_err(format_error)?;
@@ -2495,11 +2506,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_form_enhancements(code)?;
         self.emit_form_spec(code)?;
         self.emit_connected_method(code)?;
-        self.emit_lifecycle_callback_method(
-            code,
-            "disconnected",
-            &self.module.disconnected_callbacks,
-        )?;
+        self.emit_disconnected_method(code)?;
         self.emit_effects(code)?;
         self.emit_update(code)?;
         writeln!(code, "  {close};").map_err(format_error)?;
@@ -2614,17 +2621,31 @@ impl<'a> CodeGenerator<'a> {
         Ok(())
     }
 
-    fn emit_lifecycle_callback_method(
-        &self,
-        code: &mut String,
-        name: &str,
-        callbacks: &[crate::model::LifecycleCallbackDefinition],
-    ) -> CompilerResult<()> {
-        if callbacks.is_empty() {
+    fn emit_disconnected_method(&self, code: &mut String) -> CompilerResult<()> {
+        if self.module.disconnected_callbacks.is_empty() && self.keep_alive_lists.is_empty() {
             return Ok(());
         }
-        writeln!(code, "    {name}() {{").map_err(format_error)?;
-        self.emit_lifecycle_callback_lines(code, callbacks)?;
+        writeln!(code, "    disconnected() {{").map_err(format_error)?;
+        for spec in &self.keep_alive_lists {
+            if spec.dispose_lines.is_empty() {
+                writeln!(
+                    code,
+                    "      __naosClearKeyedPool(this.#{}Pool);",
+                    spec.field
+                )
+                .map_err(format_error)?;
+            } else {
+                writeln!(
+                    code,
+                    "      __naosClearKeyedPool(this.#{}Pool, ({}) => {{ {} }});",
+                    spec.field,
+                    spec.stale_record_variable,
+                    spec.dispose_lines.join(" ")
+                )
+                .map_err(format_error)?;
+            }
+        }
+        self.emit_lifecycle_callback_lines(code, &self.module.disconnected_callbacks)?;
         writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
@@ -4258,6 +4279,7 @@ impl<'a> CodeGenerator<'a> {
         let row_shadowed = [renderer.item_name.as_str(), renderer.index_name.as_str()];
         let is_virtual = renderer.r#virtual.is_some();
         let is_item_keyed = matches!(renderer.kind, TemplateListKind::ItemKeyed { .. });
+        let keep_alive_limit = renderer.keep_alive;
 
         self.node_fields.push(field.clone());
         self.mark_field_read(&field);
@@ -4267,7 +4289,11 @@ impl<'a> CodeGenerator<'a> {
             self.list_order_fields.push(order_field.clone());
         } else {
             if is_item_keyed {
-                self.uses_reconcile_keyed_list = true;
+                if keep_alive_limit.is_some() {
+                    self.uses_reconcile_keyed_list_pooled = true;
+                } else {
+                    self.uses_reconcile_keyed_list = true;
+                }
             }
             self.list_array_fields.push(records_field.clone());
         }
@@ -5145,16 +5171,58 @@ impl<'a> CodeGenerator<'a> {
                     ))
                 }
             };
-            let trailing_args = match (dispose_arg, warn_arg) {
-                (None, None) => String::new(),
-                (Some(dispose), None) => format!(", {dispose}"),
-                (None, Some(warn)) => format!(", undefined, {warn}"),
-                (Some(dispose), Some(warn)) => format!(", {dispose}, {warn}"),
-            };
-            update_lines.push(format!(
-                "this.#{records_field} = __naosReconcileKeyedList(this.#{field}, this.#{records_field}, {items_variable}, ({}, {}) => ({key_expression}), ({value_parameter}, {loop_index_variable}, {key_param_name}) => this.#{create_method}({value_parameter}, {loop_index_variable}, {key_param_name}), ({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{patch_dirty_suffix}){trailing_args});",
-                renderer.item_name, renderer.index_name
-            ));
+            if let Some(limit) = keep_alive_limit {
+                self.keep_alive_lists.push(KeepAliveListSpec {
+                    field: field.clone(),
+                    stale_record_variable: stale_record_variable.clone(),
+                    dispose_lines,
+                });
+                let restore_arg = use_external_dirty.then(|| {
+                    let full_dirty = if self.has_overflow_sources() {
+                        ", -1, null"
+                    } else {
+                        ", -1"
+                    };
+                    format!(
+                        "({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{full_dirty})"
+                    )
+                });
+                let park_lines: Vec<String> = row_template
+                    .refs
+                    .iter()
+                    .map(|binding| format!("{stale_record_variable}.{}();", binding.property))
+                    .collect();
+                let on_park_arg = (!park_lines.is_empty()).then(|| {
+                    format!(
+                        "({stale_record_variable}) => {{ {} }}",
+                        park_lines.join(" ")
+                    )
+                });
+                let mut trailing: Vec<Option<String>> =
+                    vec![restore_arg, dispose_arg, on_park_arg, warn_arg];
+                while trailing.last().is_some_and(Option::is_none) {
+                    trailing.pop();
+                }
+                let trailing_args = trailing
+                    .into_iter()
+                    .map(|arg| format!(", {}", arg.as_deref().unwrap_or("undefined")))
+                    .collect::<String>();
+                update_lines.push(format!(
+                    "this.#{records_field} = __naosReconcileKeyedListPooled(this.#{field}, this.#{records_field}, {items_variable}, ({}, {}) => ({key_expression}), ({value_parameter}, {loop_index_variable}, {key_param_name}) => this.#{create_method}({value_parameter}, {loop_index_variable}, {key_param_name}), ({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{patch_dirty_suffix}), this.#{field}Pool, {limit}{trailing_args});",
+                    renderer.item_name, renderer.index_name
+                ));
+            } else {
+                let trailing_args = match (dispose_arg, warn_arg) {
+                    (None, None) => String::new(),
+                    (Some(dispose), None) => format!(", {dispose}"),
+                    (None, Some(warn)) => format!(", undefined, {warn}"),
+                    (Some(dispose), Some(warn)) => format!(", {dispose}, {warn}"),
+                };
+                update_lines.push(format!(
+                    "this.#{records_field} = __naosReconcileKeyedList(this.#{field}, this.#{records_field}, {items_variable}, ({}, {}) => ({key_expression}), ({value_parameter}, {loop_index_variable}, {key_param_name}) => this.#{create_method}({value_parameter}, {loop_index_variable}, {key_param_name}), ({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{patch_dirty_suffix}){trailing_args});",
+                    renderer.item_name, renderer.index_name
+                ));
+            }
         } else {
             let shared_var = format!("{field}Shared");
             update_lines.push(format!(
@@ -8341,6 +8409,12 @@ enum ListMountTarget<'a> {
 struct VirtualListSpec {
     field: String,
     config: TemplateListVirtual,
+}
+
+struct KeepAliveListSpec {
+    field: String,
+    stale_record_variable: String,
+    dispose_lines: Vec<String>,
 }
 
 struct ElementAncestor {

@@ -2090,6 +2090,7 @@ fn lower_map_list(
         ListControlKind::ItemKeyed,
         None,
         None,
+        None,
         ".map() callback",
         SourceSpan::from_oxc(call.span).to_diagnostic(),
     )
@@ -2119,7 +2120,7 @@ fn lower_list_control(
         "<Index>"
     };
     let allowed = if tag_name == "For" {
-        &["each", "motion", "virtual"][..]
+        &["each", "motion", "virtual", "keepAlive"][..]
     } else {
         &["each"][..]
     };
@@ -2135,9 +2136,20 @@ fn lower_list_control(
     } else {
         None
     };
+    let keep_alive = if tag_name == "For" {
+        lower_list_keep_alive(raw_attributes)?
+    } else {
+        None
+    };
     if motion.is_some() && virtual_config.is_some() {
         return Err(unsupported_list_at(
             "<For> does not yet support combining `virtual` with `motion=\"flip\"`.",
+            element_span,
+        ));
+    }
+    if keep_alive.is_some() && virtual_config.is_some() {
+        return Err(unsupported_list_at(
+            "<For> cannot combine `keepAlive` with `virtual`.",
             element_span,
         ));
     }
@@ -2178,6 +2190,7 @@ fn lower_list_control(
         kind,
         motion,
         virtual_config,
+        keep_alive,
         &format!("{label} child"),
         element_span,
     )
@@ -2193,6 +2206,7 @@ fn lower_list_callback(
     kind: ListControlKind,
     motion: Option<TemplateListMotion>,
     virtual_config: Option<TemplateListVirtual>,
+    keep_alive: Option<u32>,
     label: &str,
     list_span: DiagnosticSpan,
 ) -> CompilerResult<TemplateList> {
@@ -2266,6 +2280,7 @@ fn lower_list_callback(
         kind,
         motion,
         r#virtual: virtual_config.map(Box::new),
+        keep_alive,
         template,
     })
 }
@@ -2335,6 +2350,56 @@ fn required_list_expression_attribute(
         _ => Err(unsupported_list(format!(
             "{label} `{name}` must use a non-empty braced expression."
         ))),
+    }
+}
+
+const DEFAULT_KEEP_ALIVE_LIMIT: u32 = 1000;
+
+fn lower_list_keep_alive(raw_attributes: &[JSXAttributeItem<'_>]) -> CompilerResult<Option<u32>> {
+    let Some(attribute) = raw_attributes.iter().find_map(|item| match item {
+        JSXAttributeItem::Attribute(attribute) => match &attribute.name {
+            oxc_ast::ast::JSXAttributeName::Identifier(name) if name.name == "keepAlive" => {
+                Some(attribute)
+            }
+            _ => None,
+        },
+        JSXAttributeItem::SpreadAttribute(_) => None,
+    }) else {
+        return Ok(None);
+    };
+    let attr_span = SourceSpan::from_oxc(attribute.span).to_diagnostic();
+    let Some(value) = &attribute.value else {
+        return Ok(Some(DEFAULT_KEEP_ALIVE_LIMIT));
+    };
+    let JSXAttributeValue::ExpressionContainer(container) = value else {
+        return Err(unsupported_list_at(
+            "<For> `keepAlive` must be a boolean literal or a positive integer literal.",
+            attr_span,
+        ));
+    };
+    let Some(expression) = container.expression.as_expression() else {
+        return Err(unsupported_list_at(
+            "<For> `keepAlive` must be a boolean literal or a positive integer literal.",
+            attr_span,
+        ));
+    };
+    match expression.get_inner_expression() {
+        Expression::BooleanLiteral(literal) => {
+            Ok(literal.value.then_some(DEFAULT_KEEP_ALIVE_LIMIT))
+        }
+        Expression::NumericLiteral(literal)
+            if literal.value.is_finite()
+                && literal.value >= 1.0
+                && literal.value.fract() == 0.0
+                && literal.value <= f64::from(u32::MAX) =>
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok(Some(literal.value as u32))
+        }
+        _ => Err(unsupported_list_at(
+            "<For> `keepAlive` must be a boolean literal or a positive integer literal.",
+            attr_span,
+        )),
     }
 }
 

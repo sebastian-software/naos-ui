@@ -449,3 +449,216 @@ fn row_refs_inside_a_branch_should_be_released_while_it_is_inactive() {
         "{code}"
     );
 }
+
+#[test]
+fn for_keep_alive_should_emit_bounded_pool_and_disconnect_cleanup() {
+    let bare = transform(
+        r#"
+            import { For, state } from "@naos-ui/core";
+            export function Doc() {
+              const rows = state([{ id: 1, label: "a" }]);
+              return <ul><For each={rows()} keepAlive>{(row) => <li key={row.id}>{row.label}</li>}</For></ul>;
+            }
+        "#,
+    );
+    assert!(
+        bare.contains("reconcileKeyedListPooled as __naosReconcileKeyedListPooled"),
+        "{bare}"
+    );
+    assert!(
+        bare.contains("clearKeyedPool as __naosClearKeyedPool"),
+        "{bare}"
+    );
+    assert!(
+        !bare.contains("reconcileKeyedList as __naosReconcileKeyedList"),
+        "{bare}"
+    );
+    assert!(bare.contains("  #node1Pool = new Map();"), "{bare}");
+    assert!(bare.contains(", this.#node1Pool, 1000"), "{bare}");
+    assert!(
+        bare.contains("    disconnected() {\n      __naosClearKeyedPool(this.#node1Pool);\n    },"),
+        "{bare}"
+    );
+
+    let explicit_true = transform(
+        r#"
+            import { For, state } from "@naos-ui/core";
+            export function Doc() {
+              const rows = state([{ id: 1, label: "a" }]);
+              return <ul><For each={rows()} keepAlive={true}>{(row) => <li key={row.id}>{row.label}</li>}</For></ul>;
+            }
+        "#,
+    );
+    assert!(
+        explicit_true.contains(", this.#node1Pool, 1000"),
+        "{explicit_true}"
+    );
+
+    let explicit_cap = transform(
+        r#"
+            import { For, state } from "@naos-ui/core";
+            export function Doc() {
+              const rows = state([{ id: 1, label: "a" }]);
+              const theme = state("light");
+              return (
+                <ul>
+                  <For each={rows()} keepAlive={250} motion="flip">
+                    {(row) => (
+                      <li
+                        key={row.id}
+                        data-theme={theme()}
+                        ref={(el) => { el.dataset.ready = "1" }}
+                        onFocus={() => {}}
+                      >
+                        {row.label}
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              );
+            }
+        "#,
+    );
+    assert!(
+        explicit_cap.contains(", this.#node1Pool, 250,"),
+        "{explicit_cap}"
+    );
+    // External state (`theme`) triggers a full-dirty `-1` restore callback.
+    assert!(
+        explicit_cap.contains("this.#node1PatchRecord(node1Record, node1Value, node1Index, -1)"),
+        "{explicit_cap}"
+    );
+    // Disconnect cleanup disposes pooled row refs and non-delegated listeners.
+    assert!(
+        explicit_cap.contains("__naosClearKeyedPool(this.#node1Pool, (node1StaleRecord) => {"),
+        "{explicit_cap}"
+    );
+    assert!(
+        explicit_cap.contains("__naosFlipMovedElements"),
+        "{explicit_cap}"
+    );
+
+    // `keepAlive={false}` disables pooling with zero extra runtime or class overhead.
+    let disabled = transform(
+        r#"
+            import { For, state } from "@naos-ui/core";
+            export function Doc() {
+              const rows = state([{ id: 1, label: "a" }]);
+              return <ul><For each={rows()} keepAlive={false}>{(row) => <li key={row.id}>{row.label}</li>}</For></ul>;
+            }
+        "#,
+    );
+    assert!(
+        disabled.contains("reconcileKeyedList as __naosReconcileKeyedList"),
+        "{disabled}"
+    );
+    assert!(!disabled.contains("reconcileKeyedListPooled"), "{disabled}");
+    assert!(!disabled.contains("clearKeyedPool"), "{disabled}");
+    assert!(!disabled.contains("Pool = new Map()"), "{disabled}");
+    assert!(!disabled.contains("disconnected()"), "{disabled}");
+
+    // DSD prerendering works cleanly with `keepAlive`.
+    let html = render(
+        r#"
+            import { For, state } from "@naos-ui/core";
+            export function Doc() {
+              const rows = state([{ id: 1, label: "a" }]);
+              return <ul><For each={rows()} keepAlive={50}>{(row) => <li key={row.id}>{row.label}</li>}</For></ul>;
+            }
+        "#,
+        None,
+    );
+    assert!(
+        html.contains("<ul data-naos-node=\"node0\" data-naos-root=\"\"></ul>"),
+        "{html}"
+    );
+}
+
+#[test]
+fn for_keep_alive_should_reject_invalid_values_and_virtual_combo() {
+    let cases = [
+        (
+            "zero",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 return <ul><For each={rows()} keepAlive={0}>{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "boolean literal or a positive integer literal",
+        ),
+        (
+            "negative",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 return <ul><For each={rows()} keepAlive={-5}>{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "boolean literal or a positive integer literal",
+        ),
+        (
+            "float",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 return <ul><For each={rows()} keepAlive={1.5}>{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "boolean literal or a positive integer literal",
+        ),
+        (
+            "dynamic",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 const cap = state(10);
+                 return <ul><For each={rows()} keepAlive={cap()}>{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "boolean literal or a positive integer literal",
+        ),
+        (
+            "string",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 return <ul><For each={rows()} keepAlive="10">{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "boolean literal or a positive integer literal",
+        ),
+        (
+            "virtual combo",
+            r#"import { For, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([{ id: 1 }]);
+                 return <ul><For each={rows()} keepAlive virtual={{ size: 32 }}>{(row) => <li key={row.id} />}</For></ul>;
+               }"#,
+            "cannot combine `keepAlive` with `virtual`",
+        ),
+        (
+            "index keepAlive",
+            r#"import { Index, state } from "@naos-ui/core";
+               export function Doc() {
+                 const rows = state([1]);
+                 return <ul><Index each={rows()} keepAlive>{(row) => <li>{row()}</li>}</Index></ul>;
+               }"#,
+            "<Index> supports only `each`.",
+        ),
+    ];
+
+    for (label, source, expected) in cases {
+        let error = transform_component_module(source, "doc.wc.tsx", &package())
+            .expect_err(&format!("{label} should fail"));
+        let diagnostics = error.diagnostics_with_source("doc.wc.tsx", Some(source));
+        assert_eq!(diagnostics.len(), 1, "{label}: {diagnostics:?}");
+        assert_eq!(
+            diagnostics[0].code, "NAOS_UNSUPPORTED_LIST_RENDERER",
+            "{label}: {diagnostics:?}"
+        );
+        assert!(
+            diagnostics[0].message.contains(expected),
+            "{label}: expected `{expected}` in `{}`",
+            diagnostics[0].message
+        );
+        if label != "index keepAlive" {
+            assert!(diagnostics[0].span.is_some(), "{label} should carry a span");
+        }
+    }
+}

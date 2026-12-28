@@ -19,11 +19,59 @@ kernel capabilities.
 | Form-associated elements | `defineForm`, `defineFormModel`, `createFormKernel`, `formHandle`, `valueModel`, `checkedModel` | Adds the native members that every `formControl()` element has (`form`, `validity`, the form callbacks, the `value` or `checked` pair) to the component's own class, and orders value sync and validation. The compiler emits the submitted value and the authored validate, reset, and restore callbacks. |
 | Reactivity           | `markDirty`, `markStructuralDirty`, `markAllDirty`, `scheduleFlush`, `flush`, `flushSync`, `shouldUpdate`, `stateAccessor`, `computedAccessor`, `runEffect` | Owns invariant dirty-set, batching, cache, and effect-cleanup mechanics. The compiler still emits what to update and which dependencies each binding has; generated update passes read the dirty set once per source. `markStructuralDirty` marks structural updates (such as virtual list window shifts) without clearing `computed` caches; all windowing math and scroll observation live in `@naos-ui/virtual`, not in the kernel. |
 | Element creation     | `el`, `inertEl`, `svgEl`, `mathEl`, `control`, `text`, `fill`, `fillContent`, `setAttrsNS`                                                                                | Creates one native element with its static attributes and already created children. Mounting and list row prototypes call them once; they return DOM nodes, keep nothing, and never compare or update. |
-| Platform mechanics   | `emitter`, `hostApi`, `hostId`, `lifecycleSignal`, `listen`, `attrValue`, `attrKeyword`, `setAttr`, `diffAttr`, `setBoolean`, `setValue`, `showBranch`, `showSvgBranch`, `listItems`, `setChildAttr`, `setChildProp`, `clx`, `applyStyleValue`, `setStyleProp`, `applySpreadAttributes`, `lazySheet`, `reconcileKeyedNodes`, `inertDocument`, `registerKeyedBinding`, `unregisterKeyedBinding` | Wraps repeatable native browser behavior, including class resolution, dynamic style/spread cleanup, minimal-move keyed reordering, and the keyed-selector registry. Generated code supplies DOM targets, list row construction, and application callbacks. |
+| Platform mechanics   | `emitter`, `hostApi`, `hostId`, `lifecycleSignal`, `listen`, `delegateRows`, `ROW`, `attrValue`, `attrKeyword`, `setAttr`, `diffAttr`, `setBoolean`, `setValue`, `showBranch`, `showSvgBranch`, `listItems`, `setChildAttr`, `setChildProp`, `clx`, `applyStyleValue`, `setStyleProp`, `applySpreadAttributes`, `lazySheet`, `reconcileKeyedList`, `reconcileKeyedListPooled`, `clearKeyedPool`, `reconcileKeyedNodes`, `inertDocument`, `registerKeyedList`, `registerKeyedBinding`, `unregisterKeyedBinding` | Wraps repeatable native browser behavior, including class resolution, dynamic style/spread cleanup, minimal-move keyed reordering, bounded opt-in row retention, container-delegated row listeners, and the keyed-selector registry. Generated code supplies DOM targets, list row construction, and application callbacks. |
 
 `@naos-ui/runtime` keeps the small public event and scheduling helpers at its
 package root. The `./internal` entry point is a compiler/runtime contract and
 is intentionally not an application authoring API.
+
+## Behavior Contracts
+
+To stay close to hand-written DOM performance without turning into a framework
+runtime, generated components and `@naos-ui/runtime/internal` rely on explicit
+platform contracts (#233):
+
+1. **Shared `AbortError` reason:** Every kernel-owned abort (`host().signal`,
+   `host().update()` signals, and `on()` invocation signals) reuses a single
+   lazily created `AbortError` `DOMException` instance rather than allocating a
+   fresh exception with a stack capture per abort. Consumers should check
+   `signal.aborted` or `signal.reason?.name === "AbortError"`, not object
+   identity across aborts.
+2. **Idempotent writes:** Generated bindings and runtime attribute/property
+   helpers skip writing values that match the last value written (or the static
+   prototype's initial value). Unchanged values do not trigger redundant DOM
+   mutations and therefore emit fewer `MutationObserver` records.
+3. **Coalesced child component flushes:** When a parent update pass writes
+   multiple attributes or props to a Naos child component, the child flushes
+   once at the end of the parent's update pass (or in its deeper depth bucket
+   during a microtask drain) instead of flushing once per attribute. Direct
+   external imperative property writes on a child still flush synchronously.
+4. **Sole-container ownership for keyed lists:** A keyed `<For>` or `.map()`
+   list that is its parent element's only child owns that container element
+   directly (`<ul>`, `<tbody>`, etc.) and reconciles from its tracked row list
+   without re-reading the container's children. External code must not add,
+   remove, or reorder nodes inside a list-owned container.
+5. **Container-delegated row listeners and row-lifetime installation:** Common
+   bubbling row events share one delegated listener installed once on the list
+   container, while non-delegated listeners are installed once per row when the
+   row is created. Listeners are not torn down and re-attached on row patches or
+   moves: a `once` listener (which stays per-row) fires once for the lifetime of
+   the row rather than once per update, and an in-flight invocation signal
+   aborts only when that listener fires again, the row is removed/evicted, or
+   the host disconnects.
+6. **Parent-cached child props on list rows:** Row patchers compare each
+   evaluated child prop against the value the parent last passed, not against
+   the child's live DOM attributes. If external code mutates an attribute on a
+   row's child component directly, that override persists until the parent's
+   evaluated value changes (or the row key changes).
+7. **`moveBefore()` eligibility for function handlers:** Components without
+   effects, lifecycle callbacks, `host()`, `formControl()`, row refs, virtual
+   lists, or handlers that can observe an invocation `AbortSignal` install
+   `connectedMoveCallback` so `moveBefore()` reorders keep the element alive
+   without disconnect/connect churn. Non-arrow `function (e) {}` handlers that
+   declare at most one parameter and do not reference `arguments` or `eval` are
+   statically proven not to read the second `signal` parameter and therefore
+   still qualify for `moveBefore()` preservation.
 
 ## Allowed Helpers
 

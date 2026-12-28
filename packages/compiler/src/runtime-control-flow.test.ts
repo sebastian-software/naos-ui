@@ -119,6 +119,71 @@ export function Selection() {
 }
 `
 
+const keepAliveSource = `
+import { For, computed, state } from "@naos-ui/core"
+
+type Item = { id: string; label: string; group: "a" | "b"; bind: (node: HTMLLIElement) => () => void }
+
+const refLog: string[] = ((globalThis as { __naosKeepAliveLog?: string[] }).__naosKeepAliveLog = [])
+function bindRow(node: HTMLLIElement) {
+  const id = node.dataset.id ?? ""
+  refLog.push("mount:" + id)
+  return () => {
+    refLog.push("unmount:" + id)
+  }
+}
+
+export function KeepAliveList() {
+  const items = state<Item[]>([
+    { id: "1", label: "One", group: "a", bind: bindRow },
+    { id: "2", label: "Two", group: "b", bind: bindRow },
+    { id: "3", label: "Three", group: "a", bind: bindRow },
+    { id: "4", label: "Four", group: "b", bind: bindRow },
+  ])
+  const filter = state<"all" | "a" | "b" | "none">("all")
+  const theme = state("light")
+  const selected = state("1")
+  const focused = state("")
+  const isSelected = (id: string) => selected() === id
+  const visible = computed(() =>
+    filter() === "none"
+      ? []
+      : filter() === "all"
+        ? items()
+        : items().filter((item) => item.group === filter()),
+  )
+  return (
+    <div>
+      <button class="all" onClick={() => filter.set("all")}>all</button>
+      <button class="a" onClick={() => filter.set("a")}>a</button>
+      <button class="b" onClick={() => filter.set("b")}>b</button>
+      <button class="none" onClick={() => filter.set("none")}>none</button>
+      <button class="dark" onClick={() => theme.set("dark")}>dark</button>
+      <button class="sel2" onClick={() => selected.set("2")}>sel2</button>
+      <button class="rename2" onClick={() => items.set(items().map((it) => it.id === "2" ? { ...it, label: "Two!" } : it))}>rename2</button>
+      <output class="focused">{focused()}</output>
+      <ul>
+        <For each={visible()} keepAlive={2}>
+          {(item, index) => (
+            <li
+              key={item.id}
+              data-id={item.id}
+              data-index={String(index)}
+              data-theme={theme()}
+              aria-selected={isSelected(item.id) ? "true" : "false"}
+              ref={item.bind}
+              onFocus={() => focused.set(item.id + ":" + item.label)}
+            >
+              {item.label}
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
 let directory = ""
 const tags: Record<string, string> = {}
 
@@ -146,7 +211,8 @@ beforeAll(async () => {
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
-  for (const name of ["guard", "rows", "chart", "selection"]) {
+  compile("keep-alive", keepAliveSource)
+  for (const name of ["guard", "rows", "chart", "selection", "keep-alive"]) {
     await import(/* @vite-ignore */ fileUrl(join(directory, `${name}.gen.js`)))
   }
 })
@@ -177,7 +243,7 @@ async function mount(name: string) {
     await tick()
   }
   const done = () => window.removeEventListener("error", onError)
-  return { root, click, errors, done }
+  return { element, root, click, errors, done }
 }
 
 /** Text of the visible parts of a subtree, skipping hidden branches. */
@@ -259,6 +325,93 @@ describe("control flow inside SVG", () => {
     expect((rect.parentElement as unknown as SVGElement).style.display).toBe("none")
     await view.click(".toggle")
     expect((rect.parentElement as unknown as SVGElement).style.display).toBe("")
+    view.done()
+  })
+})
+
+describe("<For keepAlive>", () => {
+  it("reuses DOM nodes across filter toggles, syncs external/keyed state, enforces cap, and clears on disconnect", async () => {
+    const log = (globalThis as { __naosKeepAliveLog?: string[] }).__naosKeepAliveLog!
+    log.length = 0
+    const view = await mount("keep-alive")
+    expect(view.errors).toEqual([])
+    expect(log).toEqual(["mount:1", "mount:2", "mount:3", "mount:4"])
+
+    const rowMap = () =>
+      new Map(
+        [...view.root.querySelectorAll<HTMLLIElement>("li")].map((li) => [li.dataset.id!, li]),
+      )
+
+    const initial = rowMap()
+    expect([...initial.keys()]).toEqual(["1", "2", "3", "4"])
+
+    // Filter to group "a" (1, 3): rows 2 and 4 are parked in pool (cap = 2) and release row refs.
+    log.length = 0
+    await view.click(".a")
+    expect([...rowMap().keys()]).toEqual(["1", "3"])
+    expect(rowMap().get("1")).toBe(initial.get("1"))
+    expect(rowMap().get("3")).toBe(initial.get("3"))
+    expect(log).toEqual(["unmount:2", "unmount:4"])
+
+    // Mutate external state (`theme`), keyed selector (`selected`), and item data while 2 & 4 are pooled.
+    await view.click(".dark")
+    await view.click(".sel2")
+    await view.click(".rename2")
+
+    // Switch directly to group "b" (2, 4): reuses exact DOM nodes for 2 & 4, re-mounts refs, and syncs bindings.
+    log.length = 0
+    await view.click(".b")
+    const groupB = rowMap()
+    expect([...groupB.keys()]).toEqual(["2", "4"])
+    expect(groupB.get("2")).toBe(initial.get("2"))
+    expect(groupB.get("4")).toBe(initial.get("4"))
+    expect(groupB.get("2")!.textContent).toBe("Two!")
+    expect(groupB.get("2")!.dataset.index).toBe("0")
+    expect(groupB.get("2")!.dataset.theme).toBe("dark")
+    expect(groupB.get("2")!.getAttribute("aria-selected")).toBe("true")
+    expect(groupB.get("4")!.dataset.theme).toBe("dark")
+    expect(groupB.get("4")!.getAttribute("aria-selected")).toBe("false")
+    expect(log).toEqual(["unmount:1", "unmount:3", "mount:2", "mount:4"])
+
+    // Non-delegated listener (`onFocus`) survived pooling and sees the updated item.
+    groupB.get("2")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    // Full clear: parks 2 & 4 on top of pooled [1, 3] -> evicts oldest (1, 3), keeps (2, 4).
+    await view.click(".none")
+    expect(rowMap().size).toBe(0)
+
+    // Evicted row 1 had its non-delegated listener disposed on eviction.
+    initial.get("1")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    // Show all: 2 & 4 reuse original nodes; 1 & 3 were evicted so they are freshly built.
+    await view.click(".all")
+    const afterCap = rowMap()
+    expect(afterCap.get("1")).not.toBe(initial.get("1"))
+    expect(afterCap.get("3")).not.toBe(initial.get("3"))
+    expect(afterCap.get("2")).toBe(initial.get("2"))
+    expect(afterCap.get("4")).toBe(initial.get("4"))
+
+    // Park 2 & 4 again, then disconnect the host: pool MUST clear and dispose listeners on disconnect.
+    await view.click(".a")
+    view.element.remove()
+    await tick()
+    initial.get("4")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    document.body.append(view.element)
+    await tick()
+
+    // Re-showing all after reconnect builds fresh nodes for 2 & 4 since disconnect cleared the pool.
+    await view.click(".all")
+    const afterReconnect = rowMap()
+    expect(afterReconnect.get("2")).not.toBe(initial.get("2"))
+    expect(afterReconnect.get("4")).not.toBe(initial.get("4"))
+    expect(view.errors).toEqual([])
     view.done()
   })
 })

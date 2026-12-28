@@ -41,6 +41,7 @@ Each entry ends with its status. The ADR's own status line has the details.
 * [ADR 0021: JSX Event Attributes Own Listener Names](0021-jsx-event-attribute-owns-listener-name.md) — Accepted
 * [ADR 0022: Package-Stable Tag Names And Registration](0022-package-stable-tag-names-and-registration.md) — Accepted
 * [ADR 0026: In-House List Virtualization Engine And Size Budget](0026-in-house-virtualization-engine.md) — Accepted
+* [ADR 0027: Control-Flow Retention And Component Boundaries](0027-control-flow-retention-and-component-boundaries.md) — Accepted
 
 ### P2: Conventions And Implementation Guidance
 

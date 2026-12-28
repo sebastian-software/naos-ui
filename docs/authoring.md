@@ -792,7 +792,12 @@ children of that element from outside. A row removed that way makes the next
 list update throw, and an added node has no defined position. Put
 other content next to the container, and change the list through its items.
 
-A row is built once per key and then patched. Two things follow:
+A row is built once per key and then patched. See
+[Runtime boundary behavior contracts](runtime-boundary.md#behavior-contracts)
+for the full list of runtime invariants (shared `AbortError` reason, idempotent
+writes, coalesced child flushes, container ownership, delegated listeners,
+cached row child props, and `moveBefore()` handler eligibility). Two practical
+consequences for list rows:
 
 * Its event listeners are installed once and read the row's current item and
   index when they run. Updating or moving the row does
@@ -829,16 +834,44 @@ export function Dashboard() {
 ```
 
 `<Show>`, `<Switch>/<Match>`, `<For>`, and `<Index>` are compiler primitives,
-not runtime components. `<Switch>` chooses the first matching `<Match
-when={...}>` arm and supports one trailing `<Match>` without `when` as an
-explicit default. `<For>` is item-keyed and preserves row nodes by the returned
-element's `key`. It can opt into FLIP move animation with `motion="flip"`;
-the compiler measures preserved row positions around its keyed reorder and
-uses `@naos-ui/motion` to play a transform-only Web Animations API transition.
-Reduced-motion users get the same DOM update without animation. `<Index>` is
-position-keyed and passes each item as an accessor so row nodes can stay mounted
-while their values rebind. The narrow typed `.map()` form remains supported as
-item-keyed list shorthand, without list-motion options.
+not runtime components. `<Show>` keeps its branch mounted and toggles visibility
+with `display: none` while guarding inactive branch bindings so they do not
+evaluate or write while hidden. This gives zero-allocation toggles and
+predictable Declarative Shadow DOM hydration. When you need true unmount/remount
+lifecycle (for example, disconnecting a child Custom Element or reclaiming heavy
+DOM while closed), render a 0-or-1-item keyed `<For>` instead. `<Switch>`
+chooses the first matching `<Match when={...}>` arm and supports one trailing
+`<Match>` without `when` as an explicit default. `<For>` is item-keyed and
+preserves row nodes by the returned element's `key`. It can opt into FLIP move
+animation with `motion="flip"` (measuring preserved row positions around its
+keyed reorder and using `@naos-ui/motion` to play a transform-only Web
+Animations API transition; reduced-motion users get the same DOM update without
+animation), windowing with `virtual`, or bounded row retention with `keepAlive`.
+`<Index>` is position-keyed and passes each item as an accessor so row nodes can
+stay mounted while their values rebind. The narrow typed `.map()` form remains
+supported as item-keyed list shorthand, without list-motion, virtualization, or
+retention options.
+
+When a keyed list frequently toggles filters (such as switching between "All",
+"Active", and "Completed" views), pass `keepAlive` (default cap `1000` retained
+rows) or a positive integer literal cap such as `keepAlive={200}` to `<For>`:
+
+```tsx snippet
+<For each={visible()} keepAlive>
+  {(item) => <li key={item.id}>{item.label}</li>}
+</For>
+
+<For each={visible()} keepAlive={200}>
+  {(item) => <li key={item.id}>{item.label}</li>}
+</For>
+```
+
+Detached rows stay in a per-list bounded pool instead of being rebuilt on filter
+switches. Re-entering keys reuse their exact DOM node and re-sync all bindings
+in place; rows evicted over the cap and all pooled rows on host disconnect run
+their normal cleanup. Lists without `keepAlive` (or with `keepAlive={false}`)
+pay zero extra runtime or bundle overhead. `keepAlive` cannot be combined with
+`virtual`.
 
 Shared spring timing can be emitted as deterministic motion-token classes.
 The same preset/configuration produces the same class name and CSS custom
