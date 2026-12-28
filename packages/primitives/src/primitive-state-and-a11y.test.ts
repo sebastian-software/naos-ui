@@ -7,6 +7,7 @@ import "../dist/dropdown.mjs"
 import "../dist/hover-card.mjs"
 import "../dist/menu.mjs"
 import "../dist/menu-item.mjs"
+import "../dist/popover.mjs"
 import "../dist/tooltip.mjs"
 
 afterEach(() => {
@@ -177,6 +178,31 @@ describe("live .open on menus, tooltip and hover card (#301)", () => {
       await flush()
       expect(element.open).toBe(false)
       expect(component.queryPart("trigger")?.getAttribute("data-state")).toBe("closed")
+      component.unmount()
+    },
+  )
+})
+
+describe("overlays remain visible when open in non-Popover-API runtimes like happy-dom", () => {
+  it.each(["naos-popover", "naos-tooltip", "naos-hover-card"])(
+    "%s toggles computed visibility cleanly without native showPopover()",
+    async (tag) => {
+      const component = await mount(tag)
+      const element = component.element as HTMLElement & { open: boolean }
+      const positioner = component.queryPart<HTMLElement>("positioner")!
+      const content = component.queryPart<HTMLElement>("content")!
+
+      expect(positioner.hasAttribute("data-popover-fallback")).toBe(true)
+      expect(getComputedStyle(positioner).display).toBe("none")
+
+      element.open = true
+      await flush()
+      expect(getComputedStyle(positioner).display).not.toBe("none")
+      expect(getComputedStyle(content).opacity).not.toBe("0")
+
+      element.open = false
+      await flush()
+      expect(getComputedStyle(positioner).display).toBe("none")
       component.unmount()
     },
   )

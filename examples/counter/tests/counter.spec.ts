@@ -1166,6 +1166,16 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
   await expect(tooltipTrigger).toHaveAttribute("aria-describedby", /.+/)
   await expect(tooltipContent).toBeVisible()
   await expect(tooltipContent).toHaveAttribute("data-state", "open")
+  const tooltipTransition = await tooltipContent.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return {
+      property: style.transitionProperty,
+      duration: style.transitionDuration,
+    }
+  })
+  expect(tooltipTransition.property).toContain("opacity")
+  expect(tooltipTransition.property).toContain("transform")
+  expect(parseFloat(tooltipTransition.duration)).toBeGreaterThan(0)
   await expect(page.locator("#primitive-event")).toContainText('"open":true')
   await page.keyboard.press("Escape")
   await expect(tooltipContent).toBeHidden()
@@ -1204,6 +1214,16 @@ test("packaged primitives render and dispatch package events", async ({ page }) 
   await expect(hoverCardTrigger).toHaveAttribute("data-state", "open")
   await expect(hoverCardContent).toBeVisible()
   await expect(hoverCardContent).toHaveAttribute("data-state", "open")
+  const hoverCardTransition = await hoverCardContent.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return {
+      property: style.transitionProperty,
+      duration: style.transitionDuration,
+    }
+  })
+  expect(hoverCardTransition.property).toContain("opacity")
+  expect(hoverCardTransition.property).toContain("transform")
+  expect(parseFloat(hoverCardTransition.duration)).toBeGreaterThan(0)
   await expect(page.locator("#primitive-event")).toContainText('"open":true')
   await page.keyboard.press("Escape")
   await expect(hoverCardContent).toBeHidden()

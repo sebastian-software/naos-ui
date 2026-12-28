@@ -1,4 +1,5 @@
 import {
+  effect,
   event,
   host,
   onConnected,
@@ -44,6 +45,7 @@ export function NaosPopover({
         element: host().element,
         root: host().root,
         initialOpen: expanded(),
+        modal,
         onOpen(next) {
           expanded.set(next)
           changed.emit({ open: next })
@@ -55,6 +57,9 @@ export function NaosPopover({
   onDisconnected(() => {
     binding()?.destroy()
     binding.set(null)
+  })
+  effect(() => {
+    binding()?.syncModal(modal)
   })
 
   return (

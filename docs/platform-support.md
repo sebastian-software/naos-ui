@@ -55,8 +55,9 @@ otherwise:
 - Enter and exit transitions on `<naos-dialog>`, `<naos-popover>`,
   `<naos-tooltip>`, and `<naos-hover-card>` use CSS `@starting-style` and
   `transition-behavior: allow-discrete` (`transition: display ... allow-discrete, overlay ... allow-discrete`).
-  Engines that don't transition `display` yet (notably current Firefox) still
-  animate entry cleanly and close without an exit animation.
+  Engines that don't yet transition `display` or `overlay` in the top layer
+  (Firefox and WebKit) still animate entry cleanly and close without a top-layer
+  exit animation.
 - Primitives prefer cross-root ARIA references such as
   `ariaActiveDescendantElement` and fall back to ID references, which don't
   cross shadow roots. See [Accessibility](accessibility.md).

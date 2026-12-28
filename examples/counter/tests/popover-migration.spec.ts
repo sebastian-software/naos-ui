@@ -132,3 +132,118 @@ test("popover applies an .open veto from its own open-change listener (#301)", a
   await expect(content).toBeVisible()
   expect(await isOpen()).toBe(true)
 })
+
+test("modal popover locks page scroll, traps Tab focus, and consumes outside clicks", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    document.body.style.minHeight = "4000px"
+    const area = document.createElement("div")
+    area.innerHTML = `
+      <naos-popover id="modal-popover" modal>
+        <input id="modal-first" aria-label="First" />
+        <button id="modal-second" type="button">Second</button>
+      </naos-popover>
+      <button id="outside-action" type="button" style="position: fixed; right: 24px; top: 24px">Outside</button>
+    `
+    document.body.prepend(area)
+    const outside = document.getElementById("outside-action") as HTMLButtonElement & {
+      clicks: number
+    }
+    outside.clicks = 0
+    outside.addEventListener("click", () => {
+      outside.clicks += 1
+    })
+  })
+
+  const popover = page.locator("#modal-popover")
+  const trigger = popover.locator("[part~='trigger']")
+  const content = popover.locator("[part~='content']")
+  const close = popover.locator("[part~='close']")
+  const first = page.locator("#modal-first")
+  const second = page.locator("#modal-second")
+  const outside = page.locator("#outside-action")
+  const overflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflow)
+
+  await trigger.click()
+  await expect(content).toBeVisible()
+  await expect(content).toHaveAttribute("aria-modal", "true")
+  expect(await overflow()).toBe("hidden")
+
+  await page.mouse.move(8, 8)
+  await page.mouse.wheel(0, 500)
+  await page.waitForTimeout(150)
+  expect(await page.evaluate(() => scrollY)).toBe(0)
+
+  // Tab and Shift+Tab wrap strictly inside the modal popover.
+  await first.focus()
+  await expect(first).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(second).toBeFocused()
+  await page.keyboard.press("Tab")
+  await expect(close).toBeFocused()
+  await page.keyboard.press("Shift+Tab")
+  await expect(second).toBeFocused()
+
+  // Programmatic focus outside is pulled back into the modal popover.
+  await outside.evaluate((button: HTMLElement) => button.focus())
+  await expect(outside).not.toBeFocused()
+
+  // Clicking an outside button dismisses the modal popover without firing its click handler.
+  await outside.click()
+  await expect(content).toBeHidden()
+  await expect(trigger).toBeFocused()
+  expect(
+    await outside.evaluate((el) => (el as HTMLButtonElement & { clicks: number }).clicks),
+  ).toBe(0)
+  await expect.poll(overflow).not.toBe("hidden")
+
+  // Removing an open modal popover also releases the scroll lock.
+  await trigger.click()
+  await expect(content).toBeVisible()
+  expect(await overflow()).toBe("hidden")
+  await popover.evaluate((el) => el.remove())
+  await expect.poll(overflow).not.toBe("hidden")
+})
+
+test("closing a parent popover programmatically cascades to open nested children", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const area = document.createElement("div")
+    area.innerHTML = `
+      <naos-popover id="sibling-popover" label="Sibling">Sibling body</naos-popover>
+      <naos-popover id="cascade-parent" label="Parent">
+        <naos-popover id="cascade-child" label="Child">Child body</naos-popover>
+      </naos-popover>
+    `
+    document.body.prepend(area)
+  })
+
+  const sibling = page.locator("#sibling-popover")
+  const parent = page.locator("#cascade-parent")
+  const child = page.locator("#cascade-child")
+
+  await sibling.locator("[part~='trigger']").click()
+  await expect(sibling.locator("[part~='content']")).toBeVisible()
+  await parent.locator("[part~='trigger']").first().click()
+  await expect(parent.locator("[part~='content']").first()).toBeVisible()
+  await child.locator("[part~='trigger']").click()
+  await expect(child.locator("[part~='content']")).toBeVisible()
+
+  // Programmatically closing the parent closes the nested child too.
+  await parent.evaluate((el) => {
+    ;(el as HTMLElement & { open: boolean }).open = false
+  })
+  await expect(parent.locator("[part~='content']").first()).toBeHidden()
+  await expect(child.locator("[part~='content']")).toBeHidden()
+  expect(await child.evaluate((el) => (el as HTMLElement & { open: boolean }).open)).toBe(false)
+
+  // No orphaned child remains in the layer stack, so Escape closes the sibling right away.
+  await page.keyboard.press("Escape")
+  await expect(sibling.locator("[part~='content']")).toBeHidden()
+})

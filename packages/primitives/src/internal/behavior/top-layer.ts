@@ -8,19 +8,39 @@ function isTopLayerOpen(element: HTMLElement): boolean {
 }
 
 /**
- * Promotes a `[popover="manual"]` element into the browser's top layer so
- * `overflow: hidden` and `transform` ancestors cannot clip it. Guards feature
- * support and connection state so non-supporting runtimes (such as `happy-dom`)
- * and disconnected hosts degrade without throwing.
+ * Marks `[part~="positioner"]` with `data-popover-fallback` in runtimes without
+ * the Popover API (such as `happy-dom`), so CSS falls back to `data-state`
+ * visibility while real browsers stay purely on `:popover-open`.
  */
-export function showTopLayerPopover(element: HTMLElement | null | undefined): void {
-  if (!element?.isConnected || typeof element.showPopover !== "function") return
-  if (isTopLayerOpen(element)) return
+export function syncTopLayerFallback(element: HTMLElement | null | undefined): void {
+  if (!element) return
+  if (typeof element.showPopover !== "function") {
+    element.setAttribute("data-popover-fallback", "")
+  } else {
+    element.removeAttribute("data-popover-fallback")
+  }
+}
+
+/**
+ * Promotes a `[popover="manual"]` element into the browser's top layer so
+ * `overflow: hidden` and `transform` ancestors cannot clip it. Returns `false`
+ * when disconnected or when a `beforetoggle` listener cancels promotion;
+ * returns `true` when promoted or in fallback runtimes without Popover API.
+ */
+export function showTopLayerPopover(element: HTMLElement | null | undefined): boolean {
+  if (!element?.isConnected) return false
+  if (typeof element.showPopover !== "function") {
+    element.setAttribute("data-popover-fallback", "")
+    return true
+  }
+  element.removeAttribute("data-popover-fallback")
+  if (isTopLayerOpen(element)) return true
   try {
     element.showPopover()
   } catch {
-    // Ignore invalid state races when the host disconnects mid-update.
+    return false
   }
+  return isTopLayerOpen(element)
 }
 
 /** Removes a `[popover="manual"]` element from the browser's top layer. */
@@ -80,16 +100,41 @@ export function clearPointPosition(element: HTMLElement): void {
   element.style.removeProperty("top")
 }
 
+/** Clears fallback JS positioning attributes and inline coordinates. */
+export function clearFallbackPosition(element: HTMLElement): void {
+  element.removeAttribute("data-fallback-positioned")
+  element.style.removeProperty("left")
+  element.style.removeProperty("top")
+}
+
+/** Walks up the composed ancestor chain crossing shadow roots and slots. */
+function composedAncestors(node: Node): Element[] {
+  const ancestors: Element[] = []
+  let current: Node | null = node
+  while (current) {
+    const next: Node | null =
+      (current as Element).assignedSlot ??
+      current.parentNode ??
+      (current instanceof ShadowRoot ? current.host : null)
+    if (next instanceof Element) ancestors.push(next)
+    current = next
+  }
+  return ancestors
+}
+
 /**
  * Lightweight JS positioning fallback for browsers without CSS Anchor
- * Positioning. Places `positioner` below `trigger` (flipping above when needed)
- * and clamps it to the viewport on scroll and resize.
+ * Positioning. Tracks scrolling across shadow-root boundaries and size changes,
+ * placing `positioner` below `trigger` (flipping above when needed). Cleanup
+ * stops observers without wiping inline coordinates so exit transitions stay
+ * in place; call `clearFallbackPosition()` on CSS-anchored reopen or disconnect.
  */
 export function positionBelowTriggerFallback(
   trigger: HTMLElement,
   positioner: HTMLElement,
   { sideOffset = 4, padding = 8 } = {},
 ): VoidFunction {
+  positioner.setAttribute("data-fallback-positioned", "")
   const update = () => {
     const anchor = trigger.getBoundingClientRect()
     const rect = positioner.getBoundingClientRect()
@@ -116,10 +161,15 @@ export function positionBelowTriggerFallback(
   const win = positioner.ownerDocument.defaultView
   win?.addEventListener("scroll", update, { capture: true, passive: true, signal: abort.signal })
   win?.addEventListener("resize", update, { passive: true, signal: abort.signal })
+  for (const ancestor of composedAncestors(trigger)) {
+    ancestor.addEventListener("scroll", update, { passive: true, signal: abort.signal })
+  }
+  const resizeObserver = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null
+  resizeObserver?.observe(trigger)
+  resizeObserver?.observe(positioner)
   update()
   return () => {
     abort.abort()
-    positioner.style.removeProperty("left")
-    positioner.style.removeProperty("top")
+    resizeObserver?.disconnect()
   }
 }

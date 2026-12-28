@@ -1,5 +1,4 @@
 import {
-  bindLayer,
   createListbox,
   createTypeahead,
   definePrimitive,
@@ -7,6 +6,7 @@ import {
   position,
 } from "@ui-sdk/core"
 import { touchesItems } from "../behavior/item-mutations.js"
+import { closeDescendantLayers, registerOverlayLayer } from "../behavior/layer-stack.js"
 import { shouldRestoreFocusAfterOutsidePress } from "../behavior/overlay.js"
 import {
   clearPointPosition,
@@ -14,6 +14,7 @@ import {
   positionAtPoint,
   showTopLayerPopover,
   supportsCssAnchorPositioning,
+  syncTopLayerFallback,
 } from "../behavior/top-layer.js"
 import { primitiveId } from "./id.js"
 
@@ -45,8 +46,11 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   let releases: VoidFunction[] = []
   let open = false
   let stopLayer: VoidFunction | undefined
+  let layerAbort: AbortController | undefined
+  let insidePress: Event | null = null
   let stopPosition: VoidFunction | undefined
   let focusTimer: ReturnType<typeof setTimeout> | undefined
+  syncTopLayerFallback(positioner)
   const disabled = () => element.hasAttribute("disabled")
   const text = (item: HTMLElement) => item.getAttribute("label") || item.textContent?.trim() || ""
   // An item without a `value` is keyed and reported by its label (#348).
@@ -156,19 +160,36 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     point?: { x: number; y: number },
   ) {
     if (next === open || (next && disabled())) return
-    open = next
-    content.hidden = !next
-    if (!context) trigger.setAttribute("aria-expanded", String(next))
-    stopLayer?.()
-    stopPosition?.()
-    stopLayer = undefined
-    stopPosition = undefined
     if (next) {
-      showTopLayerPopover(positioner)
-      stopLayer = bindLayer(content, {
-        contains: (target) =>
-          target === element || element.contains(target) || trigger.contains(target),
+      if (!showTopLayerPopover(positioner)) return
+      open = true
+      content.hidden = false
+      if (!context) trigger.setAttribute("aria-expanded", "true")
+      stopLayer?.()
+      layerAbort?.abort()
+      stopPosition?.()
+      stopLayer = undefined
+      stopPosition = undefined
+      insidePress = null
+      layerAbort = new AbortController()
+      element.addEventListener(
+        "pointerdown",
+        (event) => {
+          insidePress = event
+        },
+        { signal: layerAbort.signal },
+      )
+      stopLayer = registerOverlayLayer({
+        element,
+        doc: element.ownerDocument,
+        modal: false,
+        dismissOnOutsidePress: true,
+        containsPress: (event) =>
+          event === insidePress ||
+          event.composedPath().includes(element) ||
+          event.composedPath().includes(trigger),
         onDismiss: (reason) => setOpen(false, reason === "outside-press" ? "unclaimed" : true),
+        onAncestorClose: () => setOpen(false, false, true),
       })
       if (point) {
         positionAtPoint(positioner, point)
@@ -179,6 +200,17 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
         }
       }
     } else {
+      open = false
+      content.hidden = true
+      if (!context) trigger.setAttribute("aria-expanded", "false")
+      stopLayer?.()
+      layerAbort?.abort()
+      stopPosition?.()
+      stopLayer = undefined
+      layerAbort = undefined
+      stopPosition = undefined
+      insidePress = null
+      closeDescendantLayers(element)
       hideTopLayerPopover(positioner)
       clearPointPosition(positioner)
       navigation.api.highlight(null)
@@ -399,9 +431,11 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     destroy() {
       clearTimeout(focusTimer)
       abort.abort()
+      layerAbort?.abort()
       observer.disconnect()
       stopLayer?.()
       stopPosition?.()
+      closeDescendantLayers(element)
       hideTopLayerPopover(positioner)
       clearPointPosition(positioner)
       releases.forEach((release) => release())
