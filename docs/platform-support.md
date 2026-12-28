@@ -29,7 +29,7 @@ without polyfills:
 | Declarative Shadow DOM (`<template shadowrootmode>`)                      | Prerendered HTML                                             | Pages that use `renderDeclarativeShadowDom()`, `naos prerender` or `renderApp()` |
 | Native `<dialog>` with `showModal()`, `requestClose()` and `beforetoggle` | Modal and non-modal dialogs                                  | `<naos-dialog>`                                                                  |
 | Invoker Commands (`command` and `commandfor` on buttons)                  | Opening and closing the dialog without script on the trigger | `<naos-dialog>`                                                                  |
-| Popover API (`popover`, `showPopover()`)                                  | Top-layer popups                                             | `<naos-toast-root>` and the UI SDK popups behind several overlay primitives      |
+| Popover API (`popover`, `showPopover()`)                                  | Top-layer popups                                             | `<naos-menu>`, `<naos-context-menu>`, `<naos-tooltip>`, `<naos-hover-card>`, `<naos-popover>`, and `<naos-toast-root>` |
 | Modern JavaScript syntax                                                  | Private class fields, optional chaining, and similar         | All packages                                                                     |
 
 The runtime and the primitives are compiled for ES2023; the other packages

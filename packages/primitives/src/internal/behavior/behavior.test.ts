@@ -22,6 +22,7 @@ import {
   settleNaosPresenceSnapshot,
   waitForNaosPresenceExit,
 } from "./presence.js"
+import { hideTopLayerPopover, showTopLayerPopover } from "./top-layer.js"
 
 describe("primitive behavior kernels", () => {
   it("maps disclosure transitions", () => {
@@ -190,5 +191,45 @@ describe("primitive behavior kernels", () => {
       globalThis.requestAnimationFrame = originalRequestAnimationFrame
       globalThis.cancelAnimationFrame = originalCancelAnimationFrame
     }
+  })
+
+  it("guards top-layer popover calls on feature support, connection, and open state", () => {
+    let open = false
+    let showCalls = 0
+    let hideCalls = 0
+    const fakeElement = {
+      isConnected: false,
+      matches: (selector: string) => selector === ":popover-open" && open,
+      showPopover: () => {
+        showCalls += 1
+        open = true
+      },
+      hidePopover: () => {
+        hideCalls += 1
+        open = false
+      },
+    } as unknown as HTMLElement
+
+    // Disconnected elements never throw or enter the top layer.
+    showTopLayerPopover(fakeElement)
+    expect(showCalls).toBe(0)
+
+    // Connected elements promote once and ignore duplicate show calls.
+    Object.defineProperty(fakeElement, "isConnected", { value: true, configurable: true })
+    showTopLayerPopover(fakeElement)
+    showTopLayerPopover(fakeElement)
+    expect(showCalls).toBe(1)
+
+    // Hiding only runs while open and ignores duplicate hide calls.
+    hideTopLayerPopover(fakeElement)
+    hideTopLayerPopover(fakeElement)
+    expect(hideCalls).toBe(1)
+
+    // Runtimes without Popover API (such as happy-dom) degrade cleanly.
+    const unsupported = { isConnected: true } as unknown as HTMLElement
+    expect(() => showTopLayerPopover(unsupported)).not.toThrow()
+    expect(() => hideTopLayerPopover(unsupported)).not.toThrow()
+    expect(() => showTopLayerPopover(null)).not.toThrow()
+    expect(() => hideTopLayerPopover(undefined)).not.toThrow()
   })
 })
