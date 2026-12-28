@@ -492,6 +492,49 @@ describe("@naos-ui/motion", () => {
     ])
   })
 
+  it("skips disconnected elements and cancels their running FLIP animations", () => {
+    let connected = true
+    let top = 150
+    let canceled = 0
+    const animateCalls: unknown[] = []
+    const element = {
+      get isConnected() {
+        return connected
+      },
+      animate: (...args: unknown[]) => {
+        animateCalls.push(args)
+        return {
+          playState: "running",
+          cancel: () => {
+            canceled += 1
+          },
+        }
+      },
+      getBoundingClientRect: () => ({ left: 0, top }),
+    } as unknown as Element
+
+    // Start an initial FLIP animation while connected.
+    top = 100
+    const started = flipMovedElements(new Map([[element, { left: 0, top: 150 }]]), {
+      duration: 180,
+      easing: "linear",
+    })
+    expect(started).toHaveLength(1)
+    expect(animateCalls).toHaveLength(1)
+
+    // Detach the element (as when parked into a keepAlive pool): no new FLIP
+    // animation toward (0, 0) starts, and the prior running animation cancels.
+    connected = false
+    top = 0
+    const afterDetach = flipMovedElements(new Map([[element, { left: 0, top: 100 }]]), {
+      duration: 180,
+      easing: "linear",
+    })
+    expect(afterDetach).toEqual([])
+    expect(animateCalls).toHaveLength(1)
+    expect(canceled).toBe(1)
+  })
+
   it("reads every rect and transform before starting any FLIP animation", () => {
     const originalGetComputedStyle = globalThis.getComputedStyle
     const log: string[] = []

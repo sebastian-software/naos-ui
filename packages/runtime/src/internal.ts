@@ -2068,6 +2068,63 @@ export function listen(
   }
 }
 
+/**
+ * Installs a non-delegated listener on a `<For keepAlive>` row (#227).
+ *
+ * Suppresses dispatch while `record.parked` is true (preserving `{ once: true }`
+ * until the first active invocation) and returns `(park?: boolean) => void`:
+ * passing `true` aborts any in-flight invocation signal on park without
+ * removing the listener, while calling without arguments disposes it.
+ */
+export function listenPooled(
+  kernel: Kernel,
+  node: EventTarget,
+  type: string,
+  record: KeyedListRecord,
+  handler: ((event: Event) => void) | ((event: Event, signal: AbortSignal) => void),
+  options?: AddEventListenerOptions | boolean,
+): (park?: boolean) => void {
+  const capture = typeof options === "boolean" ? options : options?.capture
+  const once = typeof options === "object" && Boolean(options?.once)
+  const nativeOptions = once ? { ...(options as AddEventListenerOptions), once: false } : options
+  const takesSignal = handler.length >= 2
+
+  let controller: AbortController | undefined
+  if (takesSignal) abortEventsHook = abortEventHandlers
+  const abortCurrent = () => {
+    const current = controller
+    if (!current) return
+    controller = undefined
+    kernel.cold?.eventAbortControllers?.delete(current)
+    current.abort(abortReason())
+  }
+  let disposed = false
+  const remove = () => {
+    if (disposed) return
+    disposed = true
+    node.removeEventListener(type, listener, capture)
+  }
+  const listener = (event: Event) => {
+    if (disposed || record.parked) return
+    if (once) remove()
+    if (!takesSignal) {
+      ;(handler as (event: Event) => void)(event)
+      return
+    }
+    abortCurrent()
+    const nextController = new AbortController()
+    controller = nextController
+    ;(ensureCold(kernel).eventAbortControllers ??= new Set()).add(nextController)
+    ;(handler as (event: Event, signal: AbortSignal) => void)(event, nextController.signal)
+  }
+  node.addEventListener(type, listener, nativeOptions)
+
+  return (park?: boolean) => {
+    abortCurrent()
+    if (!park) remove()
+  }
+}
+
 /** Links the root element of a list row with delegated listeners to its record. */
 export const ROW = Symbol("naos.row")
 
@@ -3229,6 +3286,8 @@ export type KeyedListRecord = {
   node: Node
   /** Marked on a row whose key duplicated an earlier row in the same render. */
   dup?: boolean
+  /** True while the row is detached inside a `<For keepAlive>` pool (#227). */
+  parked?: boolean
 }
 
 function sameKey(a: unknown, b: unknown): boolean {
@@ -3267,6 +3326,30 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
   dispose?: (record: Rec) => void,
   warnDuplicate?: (key: unknown) => void,
 ): Rec[] {
+  return reconcileKeyedListImpl(
+    container,
+    previous,
+    items,
+    keyOf,
+    create,
+    patch,
+    dispose,
+    warnDuplicate,
+    warnDuplicate !== undefined,
+  )
+}
+
+function reconcileKeyedListImpl<Item, Rec extends KeyedListRecord>(
+  container: Node,
+  previous: Rec[],
+  items: readonly Item[],
+  keyOf: (item: Item, index: number) => unknown,
+  create: (item: Item, index: number, key: unknown, isDup?: boolean) => Rec,
+  patch: (record: Rec, item: Item, index: number) => void,
+  dispose: ((record: Rec) => void) | undefined,
+  warnDuplicate: ((key: unknown) => void) | undefined,
+  trackDuplicates: boolean,
+): Rec[] {
   const prevLen = previous.length
   const nextLen = items.length
 
@@ -3282,21 +3365,23 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
   const next: Rec[] = []
   next.length = nextLen
   if (prevLen === 0) {
-    const seen = warnDuplicate ? new Set<unknown>() : undefined
+    const seen = trackDuplicates ? new Set<unknown>() : undefined
     postUpgradeMountDepth += 1
     try {
       for (let index = 0; index < nextLen; index += 1) {
         const item = items[index]!
         const key = keyOf(item, index)
-        const record = create(item, index, key)
+        let dup = false
         if (seen) {
           if (seen.has(key)) {
-            record.dup = true
-            warnDuplicate!(key)
+            dup = true
+            warnDuplicate?.(key)
           } else {
             seen.add(key)
           }
         }
+        const record = create(item, index, key, dup)
+        if (dup) record.dup = true
         next[index] = record
         container.insertBefore(record.node, null)
       }
@@ -3377,7 +3462,7 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
     if (nextStart <= nextEnd) {
       const reference = nextEnd + 1 < nextLen ? next[nextEnd + 1]!.node : null
       let seen: Set<unknown> | undefined
-      if (warnDuplicate) {
+      if (trackDuplicates) {
         seen = new Set()
         for (let index = 0; index < nextStart; index += 1) seen.add(next[index]!.key)
         for (let index = nextEnd + 1; index < nextLen; index += 1) seen.add(next[index]!.key)
@@ -3388,15 +3473,17 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
           const item = items[index]!
           const key =
             index === nextStart ? nextStartKey : index === nextEnd ? nextEndKey : keyOf(item, index)
-          const record = create(item, index, key)
+          let dup = false
           if (seen) {
             if (seen.has(key)) {
-              record.dup = true
-              warnDuplicate!(key)
+              dup = true
+              warnDuplicate?.(key)
             } else {
               seen.add(key)
             }
           }
+          const record = create(item, index, key, dup)
+          if (dup) record.dup = true
           next[index] = record
           container.insertBefore(record.node, reference)
         }
@@ -3419,7 +3506,7 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
   // Unmatched middle slice: build one temporary Map<Key, number> and run LIS in one pass.
   const count = nextEnd - nextStart + 1
   const nextIndexByKey = new Map<unknown, number>()
-  if (warnDuplicate) {
+  if (trackDuplicates) {
     for (let index = 0; index < nextStart; index += 1) nextIndexByKey.set(next[index]!.key, -1)
     for (let index = nextEnd + 1; index < nextLen; index += 1) {
       nextIndexByKey.set(next[index]!.key, -1)
@@ -3484,8 +3571,9 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
     try {
       for (let offset = 0; offset < count; offset += 1) {
         const nextIndex = nextStart + offset
-        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
-        if (isDup?.[offset]) record.dup = true
+        const dup = Boolean(isDup?.[offset])
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset], dup)
+        if (dup) record.dup = true
         next[nextIndex] = record
         container.insertBefore(record.node, null)
       }
@@ -3507,8 +3595,9 @@ export function reconcileKeyedList<Item, Rec extends KeyedListRecord>(
     for (let offset = count - 1; offset >= 0; offset -= 1) {
       const nextIndex = nextStart + offset
       if (sources[offset] === -1) {
-        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset])
-        if (isDup?.[offset]) record.dup = true
+        const dup = Boolean(isDup?.[offset])
+        const record = create(items[nextIndex]!, nextIndex, nextKeys[offset], dup)
+        if (dup) record.dup = true
         next[nextIndex] = record
         container.insertBefore(record.node, reference)
         reference = record.node
@@ -3530,16 +3619,19 @@ export type KeyedPool<Rec extends KeyedListRecord = KeyedListRecord> = Map<unkno
 /**
  * Clears a `<For keepAlive>` retention pool, running `dispose` on every
  * retained record so listeners and refs release cleanly on host disconnect.
+ * Snapshots and empties the map before disposing so re-entrant reconnects
+ * during teardown cannot reclaim a partially disposed row.
  */
 export function clearKeyedPool<Rec extends KeyedListRecord>(
   pool: KeyedPool<Rec>,
   dispose?: (record: Rec) => void,
 ): void {
   if (pool.size === 0) return
-  if (dispose) {
-    for (const record of pool.values()) dispose(record)
-  }
+  const records = dispose ? Array.from(pool.values()) : undefined
   pool.clear()
+  if (records) {
+    for (const record of records) dispose!(record)
+  }
 }
 
 /**
@@ -3547,10 +3639,11 @@ export function clearKeyedPool<Rec extends KeyedListRecord>(
  *
  * Separate from {@link reconcileKeyedList} so lists without `keepAlive` pay
  * zero runtime or bundle-size overhead. Detached non-duplicate rows are parked
- * in `pool` (re-inserting at the tail for LRU/FIFO ordering), re-entering keys
- * reuse their exact record and DOM node via `restore` (defaulting to `patch`),
- * and excess oldest entries are evicted and disposed after reconciliation so
- * swapping subsets at the pool cap reuses entering rows before evicting.
+ * in `pool` while the container is connected (re-inserting at the tail for
+ * LRU/FIFO ordering), re-entering primary keys reuse their exact record and
+ * DOM node via `restore` (defaulting to `patch`), and excess oldest entries
+ * are evicted and disposed after reconciliation so swapping subsets at the
+ * pool cap reuses entering rows before evicting.
  */
 export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
   container: Node,
@@ -3567,27 +3660,35 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
   warnDuplicate?: (key: unknown) => void,
 ): Rec[] {
   const restoreRecord = restore ?? patch
-  const next = reconcileKeyedList(
+  const next = reconcileKeyedListImpl(
     container,
     previous,
     items,
     keyOf,
-    (item, index, key) => {
-      const cached = pool.get(key)
-      if (cached !== undefined) {
-        pool.delete(key)
-        restoreRecord(cached, item, index)
-        return cached
+    (item, index, key, isDup) => {
+      if (!isDup) {
+        const cached = pool.get(key)
+        if (cached !== undefined) {
+          pool.delete(key)
+          cached.parked = false
+          restoreRecord(cached, item, index)
+          return cached
+        }
       }
       return create(item, index, key)
     },
     patch,
     (stale) => {
-      if (stale.dup) {
+      stale.parked = true
+      if (stale.dup || !container.isConnected) {
         dispose?.(stale)
         return
       }
       onPark?.(stale)
+      if (!container.isConnected) {
+        dispose?.(stale)
+        return
+      }
       const replaced = pool.get(stale.key)
       if (replaced !== undefined) {
         pool.delete(stale.key)
@@ -3596,14 +3697,21 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
       pool.set(stale.key, stale)
     },
     warnDuplicate,
+    true,
   )
 
-  if (pool.size > poolLimit) {
+  if (!container.isConnected) {
+    clearKeyedPool(pool, dispose)
+  } else if (pool.size > poolLimit) {
     let excess = pool.size - poolLimit
-    for (const [key, evicted] of pool) {
+    const evicted: Rec[] = []
+    for (const [key, record] of pool) {
       pool.delete(key)
-      dispose?.(evicted)
+      evicted.push(record)
       if (--excess === 0) break
+    }
+    if (dispose) {
+      for (const record of evicted) dispose(record)
     }
   }
   return next

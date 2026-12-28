@@ -836,6 +836,7 @@ struct CodeGenerator<'a> {
     uses_reconcile_keyed_list_pooled: bool,
     uses_duplicate_key_warning: bool,
     uses_list_event_listeners: bool,
+    uses_pooled_event_listeners: bool,
     uses_delegated_rows: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
@@ -926,6 +927,7 @@ impl<'a> CodeGenerator<'a> {
             uses_reconcile_keyed_list_pooled: false,
             uses_duplicate_key_warning: false,
             uses_list_event_listeners: false,
+            uses_pooled_event_listeners: false,
             uses_delegated_rows: false,
             uses_static_listen: false,
             uses_row_refs: false,
@@ -2114,6 +2116,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_event_listeners() {
             kernel_helpers.push("listen as __naosListen");
+        }
+        if self.uses_pooled_event_listeners {
+            kernel_helpers.push("listenPooled as __naosListenPooled");
         }
         if self.uses_delegated_rows {
             kernel_helpers.push("delegateRows as __naosDelegateRows");
@@ -4264,13 +4269,18 @@ impl<'a> CodeGenerator<'a> {
             &record_variable,
             renderer,
         )?;
+        let keep_alive_limit = renderer.keep_alive;
         let row_has_custom = template_element_has_custom_elements(&renderer.template);
         if row_template
             .listeners
             .iter()
             .any(|listener| !listener.delegated)
         {
-            self.uses_list_event_listeners = true;
+            if keep_alive_limit.is_some() {
+                self.uses_pooled_event_listeners = true;
+            } else {
+                self.uses_list_event_listeners = true;
+            }
         }
         let uses_flip = matches!(renderer.motion, Some(TemplateListMotion::Flip));
         if uses_flip {
@@ -4279,7 +4289,6 @@ impl<'a> CodeGenerator<'a> {
         let row_shadowed = [renderer.item_name.as_str(), renderer.index_name.as_str()];
         let is_virtual = renderer.r#virtual.is_some();
         let is_item_keyed = matches!(renderer.kind, TemplateListKind::ItemKeyed { .. });
-        let keep_alive_limit = renderer.keep_alive;
 
         self.node_fields.push(field.clone());
         self.mark_field_read(&field);
@@ -4479,13 +4488,23 @@ impl<'a> CodeGenerator<'a> {
                 handlers.push("  },".to_owned());
                 continue;
             }
-            create_body.push(format!(
-                "{record_variable}.{} = __naosListen(this[__naosKernel], {}, \"{}\", {} => {{",
-                listener.dispose_property,
-                listener.target,
-                listener.event_name,
-                listener_parameters(takes_signal)
-            ));
+            if keep_alive_limit.is_some() {
+                create_body.push(format!(
+                    "{record_variable}.{} = __naosListenPooled(this[__naosKernel], {}, \"{}\", {record_variable}, {} => {{",
+                    listener.dispose_property,
+                    listener.target,
+                    listener.event_name,
+                    listener_parameters(takes_signal)
+                ));
+            } else {
+                create_body.push(format!(
+                    "{record_variable}.{} = __naosListen(this[__naosKernel], {}, \"{}\", {} => {{",
+                    listener.dispose_property,
+                    listener.target,
+                    listener.event_name,
+                    listener_parameters(takes_signal)
+                ));
+            }
             create_body.extend(handler_body);
             create_body.push(format!(
                 "}}, {});",
@@ -5187,11 +5206,23 @@ impl<'a> CodeGenerator<'a> {
                         "({record_variable}, {value_parameter}, {loop_index_variable}) => this.#{patch_method}({record_variable}, {value_parameter}, {loop_index_variable}{full_dirty})"
                     )
                 });
-                let park_lines: Vec<String> = row_template
+                let mut park_lines: Vec<String> = row_template
                     .refs
                     .iter()
                     .map(|binding| format!("{stale_record_variable}.{}();", binding.property))
                     .collect();
+                for listener in row_template.listeners.iter().filter(|listener| {
+                    !listener.delegated
+                        && handler_takes_signal_with_metadata(
+                            &listener.handler_expression,
+                            self.metadata,
+                        )
+                }) {
+                    park_lines.push(format!(
+                        "{stale_record_variable}.{}(true);",
+                        listener.dispose_property
+                    ));
+                }
                 let on_park_arg = (!park_lines.is_empty()).then(|| {
                     format!(
                         "({stale_record_variable}) => {{ {} }}",

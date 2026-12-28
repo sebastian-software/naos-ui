@@ -19,7 +19,7 @@ kernel capabilities.
 | Form-associated elements | `defineForm`, `defineFormModel`, `createFormKernel`, `formHandle`, `valueModel`, `checkedModel` | Adds the native members that every `formControl()` element has (`form`, `validity`, the form callbacks, the `value` or `checked` pair) to the component's own class, and orders value sync and validation. The compiler emits the submitted value and the authored validate, reset, and restore callbacks. |
 | Reactivity           | `markDirty`, `markStructuralDirty`, `markAllDirty`, `scheduleFlush`, `flush`, `flushSync`, `shouldUpdate`, `stateAccessor`, `computedAccessor`, `runEffect` | Owns invariant dirty-set, batching, cache, and effect-cleanup mechanics. The compiler still emits what to update and which dependencies each binding has; generated update passes read the dirty set once per source. `markStructuralDirty` marks structural updates (such as virtual list window shifts) without clearing `computed` caches; all windowing math and scroll observation live in `@naos-ui/virtual`, not in the kernel. |
 | Element creation     | `el`, `inertEl`, `svgEl`, `mathEl`, `control`, `text`, `fill`, `fillContent`, `setAttrsNS`                                                                                | Creates one native element with its static attributes and already created children. Mounting and list row prototypes call them once; they return DOM nodes, keep nothing, and never compare or update. |
-| Platform mechanics   | `emitter`, `hostApi`, `hostId`, `lifecycleSignal`, `listen`, `delegateRows`, `ROW`, `attrValue`, `attrKeyword`, `setAttr`, `diffAttr`, `setBoolean`, `setValue`, `showBranch`, `showSvgBranch`, `listItems`, `setChildAttr`, `setChildProp`, `clx`, `applyStyleValue`, `setStyleProp`, `applySpreadAttributes`, `lazySheet`, `reconcileKeyedList`, `reconcileKeyedListPooled`, `clearKeyedPool`, `reconcileKeyedNodes`, `inertDocument`, `registerKeyedList`, `registerKeyedBinding`, `unregisterKeyedBinding` | Wraps repeatable native browser behavior, including class resolution, dynamic style/spread cleanup, minimal-move keyed reordering, bounded opt-in row retention, container-delegated row listeners, and the keyed-selector registry. Generated code supplies DOM targets, list row construction, and application callbacks. |
+| Platform mechanics   | `emitter`, `hostApi`, `hostId`, `lifecycleSignal`, `listen`, `listenPooled`, `delegateRows`, `ROW`, `attrValue`, `attrKeyword`, `setAttr`, `diffAttr`, `setBoolean`, `setValue`, `showBranch`, `showSvgBranch`, `listItems`, `setChildAttr`, `setChildProp`, `clx`, `applyStyleValue`, `setStyleProp`, `applySpreadAttributes`, `lazySheet`, `reconcileKeyedList`, `reconcileKeyedListPooled`, `clearKeyedPool`, `reconcileKeyedNodes`, `inertDocument`, `registerKeyedList`, `registerKeyedBinding`, `unregisterKeyedBinding` | Wraps repeatable native browser behavior, including class resolution, dynamic style/spread cleanup, minimal-move keyed reordering, bounded opt-in row retention, container-delegated row listeners, and the keyed-selector registry. Generated code supplies DOM targets, list row construction, and application callbacks. |
 
 `@naos-ui/runtime` keeps the small public event and scheduling helpers at its
 package root. The `./internal` entry point is a compiler/runtime contract and
@@ -37,10 +37,14 @@ platform contracts (#233):
    fresh exception with a stack capture per abort. Consumers should check
    `signal.aborted` or `signal.reason?.name === "AbortError"`, not object
    identity across aborts.
-2. **Idempotent writes:** Generated bindings and runtime attribute/property
-   helpers skip writing values that match the last value written (or the static
-   prototype's initial value). Unchanged values do not trigger redundant DOM
-   mutations and therefore emit fewer `MutationObserver` records.
+2. **Idempotent cached writes:** Generated cached attribute, text, style, and
+   child-prop bindings (as well as `diffAttr()` and `showBranch()`) skip
+   writing values that match the last value written (or the static prototype's
+   initial value), emitting fewer `MutationObserver` records. Live form-control
+   helpers (`setValue()` for `value` and `setBoolean()` for `disabled`,
+   `checked`, and `selected`) still write the underlying attribute alongside
+   the live property whenever their binding runs so DOM attributes stay in step
+   with user-mutated controls.
 3. **Coalesced child component flushes:** When a parent update pass writes
    multiple attributes or props to a Naos child component, the child flushes
    once at the end of the parent's update pass (or in its deeper depth bucket
@@ -69,9 +73,13 @@ platform contracts (#233):
    lists, or handlers that can observe an invocation `AbortSignal` install
    `connectedMoveCallback` so `moveBefore()` reorders keep the element alive
    without disconnect/connect churn. Non-arrow `function (e) {}` handlers that
-   declare at most one parameter and do not reference `arguments` or `eval` are
-   statically proven not to read the second `signal` parameter and therefore
-   still qualify for `moveBefore()` preservation.
+   declare at most one non-rest parameter and do not reference `arguments` or
+   `eval` are statically proven not to read the second `signal` parameter and
+   therefore still qualify for `moveBefore()` preservation. Handlers with rest
+   parameters (`(...args) => {}` / `function (...args) {}`), handler references
+   passed by identifier/member (`onClick={save}`), and handlers wrapped in
+   `on(handler, options)` with an options argument disqualify `moveBefore()`
+   preservation.
 
 ## Allowed Helpers
 

@@ -508,7 +508,7 @@ fn for_keep_alive_should_emit_bounded_pool_and_disconnect_cleanup() {
                         key={row.id}
                         data-theme={theme()}
                         ref={(el) => { el.dataset.ready = "1" }}
-                        onFocus={() => {}}
+                        onFocus={(_event, _signal) => {}}
                       >
                         {row.label}
                       </li>
@@ -523,9 +523,22 @@ fn for_keep_alive_should_emit_bounded_pool_and_disconnect_cleanup() {
         explicit_cap.contains(", this.#node1Pool, 250,"),
         "{explicit_cap}"
     );
+    assert!(
+        explicit_cap.contains("listenPooled as __naosListenPooled"),
+        "{explicit_cap}"
+    );
+    assert!(
+        !explicit_cap.contains("listen as __naosListen"),
+        "{explicit_cap}"
+    );
     // External state (`theme`) triggers a full-dirty `-1` restore callback.
     assert!(
         explicit_cap.contains("this.#node1PatchRecord(node1Record, node1Value, node1Index, -1)"),
+        "{explicit_cap}"
+    );
+    // Parking releases row refs and aborts signal-taking non-delegated listeners.
+    assert!(
+        explicit_cap.contains("node1StaleRecord.r0(); node1StaleRecord.l0(true);"),
         "{explicit_cap}"
     );
     // Disconnect cleanup disposes pooled row refs and non-delegated listeners.

@@ -31,6 +31,7 @@ import {
   lazySheet,
   lifecycleSignal,
   listen,
+  listenPooled,
   markAllDirty,
   markDirty,
   markStateDirty,
@@ -3378,7 +3379,7 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     restored: number
   }
 
-  function pooledHarness(limit: number, movable = true) {
+  function pooledHarness(limit: number, movable = true, warnDuplicates = true) {
     const container = new FakeListContainer(movable)
     const pool = new Map<unknown, RowRec>()
     const created: string[] = []
@@ -3386,6 +3387,7 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     const disposed: string[] = []
     const warnings: unknown[] = []
     let records: RowRec[] = []
+    let onParkHook: ((rec: RowRec) => void) | undefined
 
     const create = (item: RowItem, index: number, key: unknown): RowRec => {
       created.push(String(key))
@@ -3413,6 +3415,7 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     }
     const onPark = (rec: RowRec) => {
       parked.push(String(rec.key))
+      onParkHook?.(rec)
     }
 
     const run = (items: RowItem[]) => {
@@ -3441,15 +3444,15 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
         ) => void,
         dispose as unknown as (record: { key: unknown; node: Node }) => void,
         onPark as unknown as (record: { key: unknown; node: Node }) => void,
-        (key) => warnings.push(key),
+        warnDuplicates ? (key) => warnings.push(key) : undefined,
       ) as unknown as RowRec[]
       return records
     }
 
-    const clear = () => {
+    const clear = (customDispose?: (rec: RowRec) => void) => {
       clearKeyedPool(
         pool as unknown as Map<unknown, { key: unknown; node: Node }>,
-        dispose as unknown as (record: { key: unknown; node: Node }) => void,
+        (customDispose ?? dispose) as unknown as (record: { key: unknown; node: Node }) => void,
       )
     }
 
@@ -3462,6 +3465,9 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
       warnings,
       run,
       clear,
+      setOnParkHook: (fn?: (rec: RowRec) => void) => {
+        onParkHook = fn
+      },
       getRecords: () => records,
     }
   }
@@ -3561,6 +3567,151 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     expect(h.container.children[0]).toBe(firstNode)
     expect(h.created).toEqual(["k"])
     expect(h.pool.size).toBe(0)
+  })
+
+  it("clears the pool before disposing so re-entrant restores cannot reclaim a partially disposed row", () => {
+    const h = pooledHarness(5)
+    h.run([{ id: "a", label: "A" }])
+    const originalNode = h.container.children[0]
+    h.run([])
+    expect(h.pool.size).toBe(1)
+
+    let reenteredNode: FakeListNode | undefined
+    h.clear((rec) => {
+      // Pool must already be empty while dispose runs.
+      expect(h.pool.size).toBe(0)
+      h.run([{ id: "a", label: "A-reconnected" }])
+      reenteredNode = h.container.children[0]
+      h.disposed.push(String(rec.key))
+    })
+
+    expect(h.disposed).toEqual(["a"])
+    expect(reenteredNode).toBeDefined()
+    expect(reenteredNode).not.toBe(originalNode)
+  })
+
+  it("never parks rows when disconnected or when onPark disconnects the container", () => {
+    // (a) onPark disconnects the container synchronously during park.
+    const h1 = pooledHarness(5)
+    h1.run([
+      { id: "a", label: "A" },
+      { id: "b", label: "B" },
+    ])
+    h1.setOnParkHook((rec) => {
+      if (rec.key === "b") {
+        h1.container.isConnected = false
+        h1.clear()
+      }
+    })
+    h1.run([])
+    expect(h1.pool.size).toBe(0)
+    expect(h1.disposed).toEqual(["a", "b"])
+
+    // (b) Updating rows while already disconnected disposes instead of pooling.
+    const h2 = pooledHarness(5)
+    h2.run([{ id: "a", label: "A" }])
+    h2.container.isConnected = false
+    h2.run([])
+    expect(h2.pool.size).toBe(0)
+    expect(h2.disposed).toEqual(["a"])
+  })
+
+  it("restores the first occurrence for duplicate keys in production mode and reverse-order middle slices", () => {
+    // Production mode (`warnDuplicate` omitted): [k, k] -> [] -> [k] must restore the first node.
+    const prod = pooledHarness(5, true, false)
+    prod.run([
+      { id: "k", label: "first" },
+      { id: "k", label: "second" },
+    ])
+    const firstNode = prod.container.children[0]
+    prod.run([])
+    expect(prod.pool.size).toBe(1)
+    expect(prod.pool.get("k")!.node).toBe(firstNode)
+    prod.run([{ id: "k", label: "restored" }])
+    expect(prod.container.children[0]).toBe(firstNode)
+
+    // Reverse-order middle slice: previous = [a], pool = { k: originalK }, next = [k1, a, k2].
+    for (const warn of [true, false]) {
+      const h = pooledHarness(5, true, warn)
+      h.run([
+        { id: "a", label: "A" },
+        { id: "k", label: "K0" },
+      ])
+      const originalK = h.container.children[1]
+      h.run([{ id: "a", label: "A" }])
+      expect(h.pool.get("k")!.node).toBe(originalK)
+
+      h.run([
+        { id: "k", label: "K1" },
+        { id: "a", label: "A" },
+        { id: "k", label: "K2" },
+      ])
+      expect(h.container.children[0]).toBe(originalK)
+      expect(h.container.children[2]).not.toBe(originalK)
+      expect(h.getRecords()[0]!.key).toBe("k")
+      expect(h.getRecords()[0]!.value.label).toBe("K1")
+      expect((h.getRecords()[2] as { dup?: boolean }).dup).toBe(true)
+    }
+  })
+
+  it("listenPooled aborts in-flight signals on park, suppresses parked events, and preserves once semantics", () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    const target = new EventTarget()
+    const record: { key: string; node: Node; parked?: boolean } = {
+      key: "a",
+      node: target as unknown as Node,
+    }
+    const signals: AbortSignal[] = []
+    const hits: string[] = []
+    const cleanupSignal = listenPooled(k, target, "focus", record, (_event, signal) => {
+      signals.push(signal)
+      hits.push("sig")
+    })
+    const onceHits: string[] = []
+    const cleanupOnce = listenPooled(
+      k,
+      target,
+      "custom",
+      record,
+      () => {
+        onceHits.push("once")
+      },
+      { once: true },
+    )
+
+    // Active dispatch runs handler and issues live signal.
+    target.dispatchEvent(new Event("focus"))
+    expect(hits).toEqual(["sig"])
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+
+    // Parking aborts in-flight signal immediately and suppresses subsequent events without burning `once`.
+    record.parked = true
+    cleanupSignal(true)
+    expect(signals[0]!.aborted).toBe(true)
+    target.dispatchEvent(new Event("focus"))
+    target.dispatchEvent(new Event("custom"))
+    expect(hits).toEqual(["sig"])
+    expect(onceHits).toEqual([])
+
+    // Restoring re-enables dispatch and preserves `once` for the first active run only.
+    record.parked = false
+    target.dispatchEvent(new Event("focus"))
+    target.dispatchEvent(new Event("custom"))
+    target.dispatchEvent(new Event("custom"))
+    expect(hits).toEqual(["sig", "sig"])
+    expect(signals[1]!.aborted).toBe(false)
+    expect(onceHits).toEqual(["once"])
+
+    // Full dispose aborts active signal and permanently removes listener.
+    cleanupSignal()
+    cleanupOnce()
+    expect(signals[1]!.aborted).toBe(true)
+    target.dispatchEvent(new Event("focus"))
+    expect(hits).toEqual(["sig", "sig"])
   })
 })
 
