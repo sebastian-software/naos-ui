@@ -3775,6 +3775,88 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     expect(signalsB[1]!.aborted).toBe(true)
     expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
     cleanupB()
+
+    // (c) Nested dispatch inside an abort callback drains every created controller without leaking.
+    const targetC = new EventTarget()
+    const recordC: { key: string; node: Node; parked?: boolean } = {
+      key: "c",
+      node: targetC as unknown as Node,
+    }
+    const signalsC: AbortSignal[] = []
+    let dispatchedInAbort = false
+    const cleanupC = listenPooled(k, targetC, "focus", recordC, (_event, signal) => {
+      signalsC.push(signal)
+      if (signalsC.length === 1) {
+        signal.addEventListener("abort", () => {
+          if (!dispatchedInAbort) {
+            dispatchedInAbort = true
+            targetC.dispatchEvent(new Event("focus"))
+          }
+        })
+      }
+    })
+
+    targetC.dispatchEvent(new Event("focus"))
+    targetC.dispatchEvent(new Event("focus"))
+    // sig0 aborted -> abort listener dispatched sig1 -> drained & aborted -> outer installed sig2.
+    expect(signalsC).toHaveLength(3)
+    expect(signalsC[0]!.aborted).toBe(true)
+    expect(signalsC[1]!.aborted).toBe(true)
+    expect(signalsC[2]!.aborted).toBe(false)
+    expect(k.cold?.eventAbortControllers?.size).toBe(1)
+
+    recordC.parked = true
+    cleanupC(true)
+    expect(signalsC.every((s) => s.aborted)).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupC()
+  })
+
+  it("listenPooled keeps async { once: true } invocation signals alive across await until park or dispose", async () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    const target = new EventTarget()
+    const record: { key: string; node: Node; parked?: boolean } = {
+      key: "once-async",
+      node: target as unknown as Node,
+    }
+    let observedBeforeAwait: boolean | undefined
+    let observedAfterAwait: boolean | undefined
+    let capturedSignal: AbortSignal | undefined
+    let runs = 0
+
+    const cleanup = listenPooled(
+      k,
+      target,
+      "focus",
+      record,
+      async (_event, signal) => {
+        runs += 1
+        capturedSignal = signal
+        observedBeforeAwait = signal.aborted
+        await Promise.resolve()
+        observedAfterAwait = signal.aborted
+      },
+      { once: true },
+    )
+
+    target.dispatchEvent(new Event("focus"))
+    // Second dispatch must be ignored since `{ once: true }` already fired.
+    target.dispatchEvent(new Event("focus"))
+    await Promise.resolve()
+    expect(runs).toBe(1)
+    expect(observedBeforeAwait).toBe(false)
+    expect(observedAfterAwait).toBe(false)
+    expect(capturedSignal!.aborted).toBe(false)
+
+    // Parking must still abort the in-flight `{ once: true }` signal.
+    record.parked = true
+    cleanup(true)
+    expect(capturedSignal!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanup()
   })
 
   it("handles synchronous disconnect+reconnect inside onPark without removeChild errors or stale pooling", () => {

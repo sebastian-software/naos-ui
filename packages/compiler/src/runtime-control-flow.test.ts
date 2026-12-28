@@ -286,6 +286,42 @@ export function KeepAliveBulkOnce() {
 }
 `
 
+const keepAliveChildDisconnectSource = `
+import { For, on, state } from "@naos-ui/core"
+
+const childDisconnectState = ((globalThis as {
+  __naosKeepAliveChildDisconnectState?: {
+    disconnectCalls: number
+    onceHits: string[]
+  }
+}).__naosKeepAliveChildDisconnectState = { disconnectCalls: 0, onceHits: [] })
+
+export function KeepAliveChildDisconnect() {
+  const rows = state(["a", "b"])
+  return (
+    <div>
+      <button class="drop-a" onClick={() => rows.set(["b"])}>drop-a</button>
+      <button class="restore" onClick={() => rows.set(["a", "b"])}>restore</button>
+      <ul>
+        <For each={rows()} keepAlive>
+          {(id) => (
+            <li
+              key={id}
+              data-id={id}
+              onBlur={on(() => {
+                childDisconnectState.onceHits.push(id)
+              }, { once: true })}
+            >
+              <x-disconnect-emitter />
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
 const keepAliveProdDupSource = `
 import { For, state } from "@naos-ui/core"
 
@@ -366,8 +402,25 @@ beforeAll(async () => {
   compile("keep-alive-signals", keepAliveSignalSource)
   compile("keep-alive-disconnect", keepAliveDisconnectSource)
   compile("keep-alive-bulk-once", keepAliveBulkOnceSource)
+  compile("keep-alive-child-disconnect", keepAliveChildDisconnectSource)
   compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
   compile("keep-alive-flip", keepAliveFlipSource)
+  if (!customElements.get("x-disconnect-emitter")) {
+    customElements.define(
+      "x-disconnect-emitter",
+      class extends HTMLElement {
+        disconnectedCallback() {
+          const state = (
+            globalThis as {
+              __naosKeepAliveChildDisconnectState?: { disconnectCalls: number; onceHits: string[] }
+            }
+          ).__naosKeepAliveChildDisconnectState
+          if (state) state.disconnectCalls += 1
+          this.parentElement?.dispatchEvent(new FocusEvent("blur"))
+        }
+      },
+    )
+  }
   for (const name of [
     "guard",
     "rows",
@@ -377,6 +430,7 @@ beforeAll(async () => {
     "keep-alive-signals",
     "keep-alive-disconnect",
     "keep-alive-bulk-once",
+    "keep-alive-child-disconnect",
     "keep-alive-prod-dup",
     "keep-alive-flip",
   ]) {
@@ -714,6 +768,35 @@ describe("<For keepAlive>", () => {
     restoredB.dispatchEvent(new FocusEvent("blur"))
     restoredB.dispatchEvent(new FocusEvent("blur"))
     expect(bulkState.onceHits).toEqual(["b"])
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("marks departing rows parked before DOM removal so child disconnectedCallback cannot consume once listeners", async () => {
+    const state = (
+      globalThis as {
+        __naosKeepAliveChildDisconnectState?: { disconnectCalls: number; onceHits: string[] }
+      }
+    ).__naosKeepAliveChildDisconnectState!
+    state.disconnectCalls = 0
+    state.onceHits.length = 0
+
+    const view = await mount("keep-alive-child-disconnect")
+    const originalA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+
+    // Removing row `a` fires `<x-disconnect-emitter>` disconnectedCallback which
+    // dispatches `blur` on `li[data-id="a"]`: must NOT consume its `{ once: true }` listener.
+    await view.click(".drop-a")
+    expect(state.disconnectCalls).toBeGreaterThanOrEqual(1)
+    expect(state.onceHits).toEqual([])
+
+    // Restoring reuses `originalA`, and its `{ once: true }` listener still fires once.
+    await view.click(".restore")
+    const restoredA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+    expect(restoredA).toBe(originalA)
+    restoredA.dispatchEvent(new FocusEvent("blur"))
+    restoredA.dispatchEvent(new FocusEvent("blur"))
+    expect(state.onceHits).toEqual(["a"])
     expect(view.errors).toEqual([])
     view.done()
   })

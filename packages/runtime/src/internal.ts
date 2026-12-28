@@ -2098,25 +2098,26 @@ export function listenPooled(
     if (!target.signal.aborted) target.abort(abortReason())
   }
   const abortCurrent = () => {
-    abortController(controller)
+    while (controller) abortController(controller)
   }
+  let removed = false
   let disposed = false
-  const remove = () => {
-    if (disposed) return
-    disposed = true
+  const removeListener = () => {
+    if (removed) return
+    removed = true
     node.removeEventListener(type, listener, capture)
   }
   const listener = (event: Event) => {
-    if (disposed || record.parked) return
+    if (disposed || removed || record.parked) return
     if (!takesSignal) {
-      if (once) remove()
+      if (once) removeListener()
       ;(handler as (event: Event) => void)(event)
       return
     }
     abortCurrent()
-    // An abort listener inside `abortCurrent()` can synchronously park or dispose the row.
-    if (disposed || record.parked) return
-    if (once) remove()
+    // An abort listener inside `abortCurrent()` can synchronously park, dispose, or consume `once`.
+    if (disposed || removed || record.parked) return
+    if (once) removeListener()
     const nextController = new AbortController()
     controller = nextController
     ;(ensureCold(kernel).eventAbortControllers ??= new Set()).add(nextController)
@@ -2124,14 +2125,18 @@ export function listenPooled(
       ;(handler as (event: Event, signal: AbortSignal) => void)(event, nextController.signal)
     } finally {
       // Never leave an orphaned active controller if nested dispatch or re-entrant
-      // teardown parked/disposed the row while `handler` ran.
+      // teardown parked/disposed the row while `handler` ran (`removed` alone from
+      // `{ once: true }` keeps the in-flight controller alive until park or dispose).
       if (disposed || record.parked) abortController(nextController)
     }
   }
   node.addEventListener(type, listener, nativeOptions)
 
   return (park?: boolean) => {
-    if (!park) remove()
+    if (!park) {
+      disposed = true
+      removeListener()
+    }
     abortCurrent()
   }
 }
@@ -3767,6 +3772,9 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
       return previous
     }
     const departing = previous.slice()
+    for (let index = 0; index < departing.length; index += 1) {
+      departing[index]!.parked = true
+    }
     removeAllRecordsSafe(container, departing)
     return finalize([], departing)
   }
@@ -3878,8 +3886,11 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
     const departing: Rec[] = []
     for (let index = prevStart; index <= prevEnd; index += 1) {
       const stale = previous[index]!
-      safeRemoveChild(container, stale.node)
+      stale.parked = true
       departing.push(stale)
+    }
+    for (let index = 0; index < departing.length; index += 1) {
+      safeRemoveChild(container, departing[index]!.node)
     }
     return finalize(next, departing)
   }
@@ -3905,7 +3916,7 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
     const position = prev.dup ? undefined : nextIndexByKey.get(prev.key)
     if (position === undefined || sources[position] !== -1) {
       if (!deferRemove) {
-        safeRemoveChild(container, prev.node)
+        prev.parked = true
         departing.push(prev)
       }
       continue
@@ -3914,7 +3925,7 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
       deferRemove = false
       for (let dropped = 0; dropped < index; dropped += 1) {
         const stale = previous[dropped]!
-        safeRemoveChild(container, stale.node)
+        stale.parked = true
         departing.push(stale)
       }
     }
@@ -3927,10 +3938,10 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
 
   if (deferRemove) {
     const allDeparting = previous.slice()
-    removeAllRecordsSafe(container, allDeparting)
     for (let index = 0; index < allDeparting.length; index += 1) {
       allDeparting[index]!.parked = true
     }
+    removeAllRecordsSafe(container, allDeparting)
     postUpgradeMountDepth += 1
     try {
       for (let offset = 0; offset < count; offset += 1) {
@@ -3951,7 +3962,7 @@ export function reconcileKeyedListPooled<Item, Rec extends KeyedListRecord>(
   }
 
   for (let index = 0; index < departing.length; index += 1) {
-    departing[index]!.parked = true
+    safeRemoveChild(container, departing[index]!.node)
   }
 
   let keep: Uint8Array | undefined
