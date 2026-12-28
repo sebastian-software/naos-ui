@@ -3776,37 +3776,37 @@ describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
     expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
     cleanupB()
 
-    // (c) Nested dispatch inside an abort callback drains every created controller without leaking.
+    // (c) Recursive synchronous redispatch inside every abort callback terminates cleanly
+    // without runaway recursion or leaked controllers.
     const targetC = new EventTarget()
     const recordC: { key: string; node: Node; parked?: boolean } = {
       key: "c",
       node: targetC as unknown as Node,
     }
     const signalsC: AbortSignal[] = []
-    let dispatchedInAbort = false
+    let abortRedispatches = 0
     const cleanupC = listenPooled(k, targetC, "focus", recordC, (_event, signal) => {
       signalsC.push(signal)
-      if (signalsC.length === 1) {
-        signal.addEventListener("abort", () => {
-          if (!dispatchedInAbort) {
-            dispatchedInAbort = true
-            targetC.dispatchEvent(new Event("focus"))
-          }
-        })
-      }
+      signal.addEventListener("abort", () => {
+        abortRedispatches += 1
+        if (abortRedispatches < 100) {
+          targetC.dispatchEvent(new Event("focus"))
+        }
+      })
     })
 
     targetC.dispatchEvent(new Event("focus"))
     targetC.dispatchEvent(new Event("focus"))
-    // sig0 aborted -> abort listener dispatched sig1 -> drained & aborted -> outer installed sig2.
-    expect(signalsC).toHaveLength(3)
+    expect(signalsC).toHaveLength(2)
+    expect(abortRedispatches).toBe(1)
     expect(signalsC[0]!.aborted).toBe(true)
-    expect(signalsC[1]!.aborted).toBe(true)
-    expect(signalsC[2]!.aborted).toBe(false)
+    expect(signalsC[1]!.aborted).toBe(false)
     expect(k.cold?.eventAbortControllers?.size).toBe(1)
 
     recordC.parked = true
     cleanupC(true)
+    expect(signalsC).toHaveLength(2)
+    expect(abortRedispatches).toBe(2)
     expect(signalsC.every((s) => s.aborted)).toBe(true)
     expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
     cleanupC()

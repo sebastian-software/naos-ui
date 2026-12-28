@@ -2097,8 +2097,15 @@ export function listenPooled(
     kernel.cold?.eventAbortControllers?.delete(target)
     if (!target.signal.aborted) target.abort(abortReason())
   }
+  let aborting = false
   const abortCurrent = () => {
-    while (controller) abortController(controller)
+    if (aborting) return
+    aborting = true
+    try {
+      while (controller) abortController(controller)
+    } finally {
+      aborting = false
+    }
   }
   let removed = false
   let disposed = false
@@ -2108,7 +2115,7 @@ export function listenPooled(
     node.removeEventListener(type, listener, capture)
   }
   const listener = (event: Event) => {
-    if (disposed || removed || record.parked) return
+    if (disposed || removed || record.parked || aborting) return
     if (!takesSignal) {
       if (once) removeListener()
       ;(handler as (event: Event) => void)(event)
