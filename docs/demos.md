@@ -34,6 +34,7 @@ browser page.
 | Custom Element router | `@naos-ui/router` / `router-*` | URL-to-Custom-Element routing, lazy route hooks, loaders, actions, params/search exposure, active links, scroll/focus restoration, and not-found fallback |
 | Built-in list virtualization | `VirtualList` / `demo-virtual-list`, `VirtualChat` / `demo-virtual-chat` | `<For virtual>` compiled against `@naos-ui/virtual`: 100,000 fixed-height rows with generated ARIA positions, `scrollToIndex`, measured variable heights, `anchor: "end"` chat streaming, and `shiftNext()` prepend anchoring |
 | Declarative Shadow DOM | `Counter` and `Toggle` | Prerendered static HTML, `<template shadowrootmode="open">`, DSD-only hydration markers, delayed custom-element upgrade, post-upgrade interactivity |
+| Localized static comparison | `PlanComparison` / `demo-plan-comparison` | Two localized prerendered instances (`en` and `de`) with flat JSON props, outer CSS theme tokens, `computed()` boundary, node/focus survival on delayed upgrade, and dev/prod mismatch verification ([evidence note](dsd-progressive-enhancement.md)) |
 
 The examples intentionally use the generated Custom Elements from regular
 HTML. That keeps the demo honest: the public output is platform-native DOM, not

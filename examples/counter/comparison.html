@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Localized Declarative Shadow DOM comparison built from one Naos component with outer theme tokens and delayed upgrade."
+    />
+    <link rel="canonical" href="https://naos-ui.dev/demos/comparison.html" />
+    <link rel="icon" href="./node_modules/kerameikos/marks/naos/icons/favicon.ico" sizes="32x32" />
+    <link rel="icon" type="image/svg+xml" href="./node_modules/kerameikos/marks/naos/mark-small-on-dark.svg" />
+    <link rel="apple-touch-icon" href="./node_modules/kerameikos/marks/naos/icons/apple-touch-icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Naos" />
+    <meta property="og:title" content="Naos Localized DSD Comparison" />
+    <meta
+      property="og:description"
+      content="Localized Declarative Shadow DOM comparison built from one Naos component with outer theme tokens and delayed upgrade."
+    />
+    <meta property="og:url" content="https://naos-ui.dev/demos/comparison.html" />
+    <meta property="og:image" content="https://naos-ui.dev/og-image.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <title>Naos Localized DSD Comparison</title>
+    <link rel="stylesheet" href="/src/comparison.css" />
+  </head>
+  <body data-demo-mode="dsd-comparison">
+    <header class="page-header">
+      <p class="eyebrow">Naos progressive enhancement</p>
+      <h1>Localized static comparison with delayed upgrade.</h1>
+      <p class="intro">
+        Public page content stays ordinary HTML. Both interactive comparisons below are
+        prerendered with <code>renderDeclarativeShadowDom()</code> from the same
+        <code>plan-comparison.wc.tsx</code> component and compiler version as the client module.
+      </p>
+      <nav class="demo-nav" aria-label="Demo pages">
+        <a href="./">Vite build</a>
+        <a href="./dsd.html">Static DSD</a>
+        <a href="./comparison.html">Localized comparison</a>
+        <a href="./comparison.html?delayUpgrade=1">Delayed upgrade</a>
+      </nav>
+    </header>
+
+    <main class="page-main">
+      <div class="comparison-grid">
+        <article class="comparison-panel" id="panel-en" aria-labelledby="panel-en-title">
+          <p class="section-kicker">Instance 01 · English · Default theme</p>
+          <h2 id="panel-en-title">Default teal token theme</h2>
+          <p>
+            Starts on Monthly billing in English with JSON props rendered directly into the
+            declarative shadow root.
+          </p>
+          <demo-plan-comparison id="comparison-en" alt-heading="Abrechnungszeitraum" alt-locale="de" alt-primary-label="Monatliche Abrechnung mit flexibler Kündigung" alt-primary-price="18 € / Monat" alt-primary-summary="Monatlich kündbar ohne feste Vertragslaufzeit." alt-secondary-label="Jährliche Abrechnung mit Team-Lizenz und Vorrang-Support" alt-secondary-price="14 € / Monat" alt-secondary-summary="Jährliche Abrechnung inklusive zwei Gratis-Monaten." heading="Team plan comparison" locale="en" primary-label="Monthly" primary-price="$18 / month" primary-summary="Pay month by month and cancel anytime." secondary-label="Annual" secondary-price="$14 / month" secondary-summary="Billed yearly with two months included." switch-to-alt-label="Deutsch" switch-to-base-label="English"><template shadowrootmode="open"><style data-naos-style>:host {
+  display: block;
+  max-width: 100%;
+  font: inherit;
+  color: var(--naos-comparison-fg, #18202a);
+}
+
+[part~="card"] {
+  display: grid;
+  gap: 0.9rem;
+  min-width: 0;
+  border: 1px solid var(--naos-comparison-border, #cbd5e1);
+  border-top: 4px solid var(--naos-comparison-accent, #0f766e);
+  border-radius: var(--naos-comparison-radius, 0.5rem);
+  padding: 1rem;
+  background: var(--naos-comparison-surface, #ffffff);
+}
+
+[part~="header"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+[part~="heading"] {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.3;
+  color: var(--naos-comparison-fg, #18202a);
+  overflow-wrap: anywhere;
+}
+
+[part~="locale-toggle"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-height: 2.25rem;
+  border: 1px solid var(--naos-comparison-accent, #0f766e);
+  border-radius: 0.375rem;
+  padding: 0.35rem 0.65rem;
+  background: transparent;
+  color: var(--naos-comparison-accent, #0f766e);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[part~="locale-toggle"]:hover {
+  background: var(--naos-comparison-accent-soft, #f0fdfa);
+}
+
+[part~="options"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+[part~="option"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 1px solid var(--naos-comparison-border, #cbd5e1);
+  border-radius: 0.375rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--naos-comparison-option-bg, #f8fafc);
+  color: var(--naos-comparison-fg, #18202a);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[part~="option"][aria-pressed="true"] {
+  border-color: var(--naos-comparison-accent, #0f766e);
+  background: var(--naos-comparison-accent, #0f766e);
+  color: var(--naos-comparison-accent-fg, #ffffff);
+}
+
+[part~="option"]:focus-visible,
+[part~="locale-toggle"]:focus-visible {
+  outline: 2px solid var(--naos-comparison-accent, #0f766e);
+  outline-offset: 2px;
+}
+
+[part~="details"] {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  border-radius: 0.375rem;
+  padding: 0.75rem;
+  background: var(--naos-comparison-accent-soft, #f0fdfa);
+}
+
+[part~="price"] {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--naos-comparison-accent, #0f766e);
+}
+
+[part~="summary"] {
+  margin: 0;
+  color: var(--naos-comparison-muted, #334155);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+[part~="live-status"] {
+  margin: 0;
+  min-height: 1.35rem;
+  color: var(--naos-comparison-muted, #475569);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+</style><section data-naos-node="node0" data-naos-root="" part="card" lang="en" data-locale="en" data-selected="primary"><div part="header"><h3 part="heading"><!--naos:text0-->Team plan comparison<!--/--></h3><button data-naos-node="node3" part="locale-toggle" type="button" aria-pressed="false"><!--naos:text1-->Deutsch<!--/--></button></div><div data-naos-node="node4" part="options" role="group" aria-label="Team plan comparison"><button data-naos-node="node5" part="option option-primary" type="button" aria-pressed="true"><!--naos:text2-->Monthly<!--/--></button><button data-naos-node="node6" part="option option-secondary" type="button" aria-pressed="false"><!--naos:text3-->Annual<!--/--></button></div><div part="details"><p part="price"><!--naos:text4-->$18 / month<!--/--></p><p part="summary"><!--naos:text5-->Pay month by month and cancel anytime.<!--/--></p></div><p part="live-status" aria-live="polite"><!--naos:text6--><!--/--></p></section></template></demo-plan-comparison>
+          <output id="comparison-en-log" data-activations="0" data-locale="en" data-selected="primary">No client updates yet</output>
+        </article>
+
+        <article class="comparison-panel theme-violet" id="panel-de" aria-labelledby="panel-de-title">
+          <p class="section-kicker">Instance 02 · Deutsch · Outer token override</p>
+          <h2 id="panel-de-title">Violet token theme with long German labels</h2>
+          <p>
+            Starts on Annual billing in German. Outer CSS custom properties on the article
+            override the shadow tree accent and surface without touching internal markers.
+          </p>
+          <demo-plan-comparison id="comparison-de" alt-heading="Team plan comparison" alt-locale="en" alt-primary-label="Monthly" alt-primary-price="$18 / month" alt-primary-summary="Pay month by month and cancel anytime." alt-secondary-label="Annual" alt-secondary-price="$14 / month" alt-secondary-summary="Billed yearly with two months included." heading="Tarifvergleich für Teams" initial-secondary="true" locale="de" primary-label="Monatliche Abrechnung mit flexibler Kündigung" primary-price="18 € / Monat" primary-summary="Monatlich kündbar ohne feste Vertragslaufzeit." secondary-label="Jährliche Abrechnung mit Team-Lizenz und Vorrang-Support" secondary-price="14 € / Monat" secondary-summary="Jährliche Abrechnung inklusive zwei Gratis-Monaten." switch-to-alt-label="English" switch-to-base-label="Deutsch"><template shadowrootmode="open"><style data-naos-style>:host {
+  display: block;
+  max-width: 100%;
+  font: inherit;
+  color: var(--naos-comparison-fg, #18202a);
+}
+
+[part~="card"] {
+  display: grid;
+  gap: 0.9rem;
+  min-width: 0;
+  border: 1px solid var(--naos-comparison-border, #cbd5e1);
+  border-top: 4px solid var(--naos-comparison-accent, #0f766e);
+  border-radius: var(--naos-comparison-radius, 0.5rem);
+  padding: 1rem;
+  background: var(--naos-comparison-surface, #ffffff);
+}
+
+[part~="header"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+[part~="heading"] {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.3;
+  color: var(--naos-comparison-fg, #18202a);
+  overflow-wrap: anywhere;
+}
+
+[part~="locale-toggle"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  min-height: 2.25rem;
+  border: 1px solid var(--naos-comparison-accent, #0f766e);
+  border-radius: 0.375rem;
+  padding: 0.35rem 0.65rem;
+  background: transparent;
+  color: var(--naos-comparison-accent, #0f766e);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[part~="locale-toggle"]:hover {
+  background: var(--naos-comparison-accent-soft, #f0fdfa);
+}
+
+[part~="options"] {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+[part~="option"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 1px solid var(--naos-comparison-border, #cbd5e1);
+  border-radius: 0.375rem;
+  padding: 0.55rem 0.75rem;
+  background: var(--naos-comparison-option-bg, #f8fafc);
+  color: var(--naos-comparison-fg, #18202a);
+  font: inherit;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+[part~="option"][aria-pressed="true"] {
+  border-color: var(--naos-comparison-accent, #0f766e);
+  background: var(--naos-comparison-accent, #0f766e);
+  color: var(--naos-comparison-accent-fg, #ffffff);
+}
+
+[part~="option"]:focus-visible,
+[part~="locale-toggle"]:focus-visible {
+  outline: 2px solid var(--naos-comparison-accent, #0f766e);
+  outline-offset: 2px;
+}
+
+[part~="details"] {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+  border-radius: 0.375rem;
+  padding: 0.75rem;
+  background: var(--naos-comparison-accent-soft, #f0fdfa);
+}
+
+[part~="price"] {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--naos-comparison-accent, #0f766e);
+}
+
+[part~="summary"] {
+  margin: 0;
+  color: var(--naos-comparison-muted, #334155);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+[part~="live-status"] {
+  margin: 0;
+  min-height: 1.35rem;
+  color: var(--naos-comparison-muted, #475569);
+  font-size: 0.8rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+</style><section data-naos-node="node0" data-naos-root="" part="card" lang="de" data-locale="de" data-selected="secondary"><div part="header"><h3 part="heading"><!--naos:text0-->Tarifvergleich für Teams<!--/--></h3><button data-naos-node="node3" part="locale-toggle" type="button" aria-pressed="false"><!--naos:text1-->English<!--/--></button></div><div data-naos-node="node4" part="options" role="group" aria-label="Tarifvergleich für Teams"><button data-naos-node="node5" part="option option-primary" type="button" aria-pressed="false"><!--naos:text2-->Monatliche Abrechnung mit flexibler Kündigung<!--/--></button><button data-naos-node="node6" part="option option-secondary" type="button" aria-pressed="true"><!--naos:text3-->Jährliche Abrechnung mit Team-Lizenz und Vorrang-Support<!--/--></button></div><div part="details"><p part="price"><!--naos:text4-->14 € / Monat<!--/--></p><p part="summary"><!--naos:text5-->Jährliche Abrechnung inklusive zwei Gratis-Monaten.<!--/--></p></div><p part="live-status" aria-live="polite"><!--naos:text6--><!--/--></p></section></template></demo-plan-comparison>
+          <output id="comparison-de-log" data-activations="0" data-locale="de" data-selected="secondary">Keine Client-Aktionen bisher</output>
+        </article>
+      </div>
+
+      <section class="static-notes" aria-labelledby="static-notes-title">
+        <h2 id="static-notes-title">Prerender boundary on this page</h2>
+        <ul>
+          <li>
+            <strong>Initial JSON props:</strong> headings, button labels, prices, summaries, and
+            initial selection attributes render in static HTML and remain readable with scripts
+            disabled.
+          </li>
+          <li>
+            <strong>Computed labels:</strong> the footer status line uses <code>computed()</code>,
+            so it stays empty in static HTML and populates after the custom element upgrades.
+          </li>
+          <li>
+            <strong>Client-only updates:</strong> state toggles, locale switches, activation counts,
+            and <code>comparison-change</code> events run only after the client module loads.
+          </li>
+        </ul>
+      </section>
+    </main>
+
+    <script type="module">
+      const params = new URLSearchParams(window.location.search)
+      let upgrade
+      window.__naosUpgrade = () => (upgrade ??= import("/src/comparison-main.ts"))
+      if (!params.has("delayUpgrade")) {
+        window.__naosUpgrade()
+      }
+    </script>
+  </body>
+</html>
