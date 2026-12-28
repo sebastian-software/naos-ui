@@ -634,3 +634,43 @@ test("programmatic modal open moves focus inside even when Popover API is unavai
     await outside.evaluate((el) => (el as HTMLButtonElement & { clicks: number }).clicks),
   ).toBe(0)
 })
+
+test("clicking the padding of an open shadow host dismisses a modal popover and suppresses host click", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const host = document.createElement("div") as HTMLDivElement & { clicks: number }
+    host.id = "padded-open-host"
+    host.style.cssText =
+      "position: fixed; left: 40px; top: 40px; padding: 36px; border: 1px solid #999; background: #fff;"
+    host.clicks = 0
+    host.addEventListener("click", () => {
+      host.clicks += 1
+    })
+    document.body.prepend(host)
+    const shadow = host.attachShadow({ mode: "open" })
+    shadow.innerHTML = `<naos-popover id="padded-modal" modal label="Open modal">Modal body</naos-popover>`
+  })
+
+  const host = page.locator("#padded-open-host")
+  const modal = host.locator("#padded-modal")
+  const trigger = modal.locator("[part~='trigger']")
+  const content = modal.locator("[part~='content']")
+
+  await trigger.click()
+  await expect(content).toBeVisible()
+  // Reset click count from opening the trigger before clicking host padding.
+  await host.evaluate((el) => {
+    ;(el as HTMLDivElement & { clicks: number }).clicks = 0
+  })
+
+  // Click directly on the host's padding (does not enter the shadow root).
+  const hostBox = (await host.boundingBox())!
+  await page.mouse.click(hostBox.x + 8, hostBox.y + 8)
+
+  await expect(content).toBeHidden()
+  expect(await modal.evaluate((el) => (el as HTMLElement & { open: boolean }).open)).toBe(false)
+  expect(await host.evaluate((el) => (el as HTMLDivElement & { clicks: number }).clicks)).toBe(0)
+})

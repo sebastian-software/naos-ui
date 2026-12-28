@@ -163,7 +163,7 @@ function hasInnerEnclosingRootInPath(
 ): boolean {
   for (const root of enclosingShadowRoots(element)) {
     if (root === scope) break
-    if (path.includes(root.host)) return true
+    if (root.mode === "open" ? path.includes(root) : path.includes(root.host)) return true
   }
   return false
 }
@@ -234,7 +234,12 @@ function hasModalDialogAboveLayer(event: Event, layer: OverlayLayer): boolean {
   return false
 }
 
-function handlePointerDown(doc: Document, event: PointerEvent, scope: Document | ShadowRoot): void {
+function handlePointerDown(
+  doc: Document,
+  event: PointerEvent,
+  scope: Document | ShadowRoot,
+  allowDefer = true,
+): void {
   if (handledPointerEvents.has(event)) return
   const docLayers = openLayers.filter((layer) => layer.doc === doc)
   if (docLayers.length === 0) return
@@ -242,9 +247,11 @@ function handlePointerDown(doc: Document, event: PointerEvent, scope: Document |
   // If the event is descending into an inner enclosing shadow root of any open
   // layer, defer to that inner root's capture listener where `composedPath()`
   // sees the un-retargeted target (essential for nested closed shadow roots).
-  const path = event.composedPath()
-  if (docLayers.some((layer) => hasInnerEnclosingRootInPath(layer.element, scope, path))) {
-    return
+  if (allowDefer) {
+    const path = event.composedPath()
+    if (docLayers.some((layer) => hasInnerEnclosingRootInPath(layer.element, scope, path))) {
+      return
+    }
   }
 
   handledPointerEvents.add(event)
@@ -391,8 +398,13 @@ function attachDocumentListeners(doc: Document): VoidFunction {
     { capture: true, signal },
   )
 
-  doc.addEventListener("pointerdown", (event) => handlePointerDown(doc, event, doc), {
+  doc.addEventListener("pointerdown", (event) => handlePointerDown(doc, event, doc, true), {
     capture: true,
+    signal,
+  })
+  // Safety net when a capture listener deferred for a closed shadow host whose
+  // own padding (outside the closed shadow tree) was clicked.
+  doc.addEventListener("pointerdown", (event) => handlePointerDown(doc, event, doc, false), {
     signal,
   })
 
