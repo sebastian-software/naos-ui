@@ -145,7 +145,7 @@ fn check_markers(name: &str, source: &str) -> bool {
 fn prerender_markers_should_match_hydration_lookups() {
     let sources = [
         r#"
-            import { Show, Switch, Match, state } from "@naos-ui/core";
+            import { For, Show, Switch, Match, state } from "@naos-ui/core";
             export function Probe({ label = "Hi" }: { label?: string } = {}) {
               const on = state(false);
               const rows = state([{ id: 1, name: "a" }]);
@@ -164,6 +164,8 @@ fn prerender_markers_should_match_hydration_lookups() {
                   </Switch>
                   <ul>{rows().map((row) => <li key={row.id}>{row.name}</li>)}</ul>
                   <div>{rows().map((row) => <i key={row.id}>{row.name}</i>)} tail</div>
+                  <ol><For each={rows()} keepAlive>{(row) => <li key={row.id}>{row.name}</li>}</For></ol>
+                  <div><For each={rows()} keepAlive={50}>{(row) => <span key={row.id}>{row.name}</span>}</For> tail</div>
                   <textarea>{label}</textarea>
                   <textarea>static</textarea>
                   <svg viewBox="0 0 1 1"><text>{label}</text><text>static</text></svg>

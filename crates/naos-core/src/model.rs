@@ -146,6 +146,9 @@ pub struct TemplateList {
     /// Optional list virtualization configuration.
     #[serde(default)]
     pub r#virtual: Option<Box<TemplateListVirtual>>,
+    /// Optional bounded row retention cap lowered from `<For keepAlive>`.
+    #[serde(default)]
+    pub keep_alive: Option<u32>,
     /// Structured JSX row template.
     pub template: TemplateElement,
 }

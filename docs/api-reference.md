@@ -49,10 +49,10 @@ come from the TSDoc on each export.
 | `clx(...inputs)`                | Preview      | Join class names from strings, numbers, arrays and `{ name: active }` objects. Components use the runtime's copy.                             |
 | `formControl(options)`          | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
 | `formControlKey`                | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
-| `Show`                          | Preview      | Explicit conditional control-flow primitive.                                                                                                  |
+| `Show`                          | Preview      | Explicit conditional control-flow primitive (keeps branches mounted with `display: none` and guards inactive bindings).                       |
 | `Switch`                        | Preview      | First-match-wins multi-way control-flow primitive.                                                                                            |
 | `Match`                         | Preview      | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
-| `For`                           | Preview      | Item-keyed list control-flow primitive with `motion="flip"` and `virtual` windowing.                                                          |
+| `For`                           | Preview      | Item-keyed list control-flow primitive with `motion="flip"`, `virtual` windowing, and opt-in bounded `keepAlive` row retention.               |
 | `Index`                         | Preview      | Position-keyed list control-flow primitive with item accessors.                                                                               |
 | `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`.               |
 | `VirtualRange`                  | Experimental | `{ start, end, count }` window passed to `onRangeChange`.                                                                                     |

@@ -11,6 +11,7 @@ import {
   applySpreadAttributes,
   applyStyleValue,
   attrChanged,
+  clearKeyedPool,
   clx,
   computedAccessor,
   connect,
@@ -30,6 +31,7 @@ import {
   lazySheet,
   lifecycleSignal,
   listen,
+  listenPooled,
   markAllDirty,
   markDirty,
   markStateDirty,
@@ -41,6 +43,7 @@ import {
   registerKeyedList,
   reconcileKeyed,
   reconcileKeyedList,
+  reconcileKeyedListPooled,
   reconcileKeyedNodes,
   reportError,
   resetRegistrationWarningForTesting,
@@ -3362,6 +3365,567 @@ describe("reconcileKeyedList & registerKeyedList (#533)", () => {
     markStateKeyedDirty(k, 2, 0, ["grp"], "g2", "g1")
     flushSync(k)
     expect(groupRuns).toEqual([])
+  })
+})
+
+describe("reconcileKeyedListPooled & clearKeyedPool (#227)", () => {
+  type RowItem = { id: string; label: string }
+  type RowRec = {
+    key: unknown
+    node: FakeListNode
+    value: RowItem
+    index: number
+    patched: number
+    restored: number
+  }
+
+  function pooledHarness(limit: number, movable = true, warnDuplicates = true) {
+    const container = new FakeListContainer(movable)
+    const pool = new Map<unknown, RowRec>()
+    const created: string[] = []
+    const parked: string[] = []
+    const disposed: string[] = []
+    const warnings: unknown[] = []
+    let records: RowRec[] = []
+    let onParkHook: ((rec: RowRec) => void) | undefined
+
+    const create = (item: RowItem, index: number, key: unknown): RowRec => {
+      created.push(String(key))
+      return {
+        key,
+        node: new FakeListNode(`${item.id}:${item.label}`),
+        value: item,
+        index,
+        patched: 0,
+        restored: 0,
+      }
+    }
+    const patch = (rec: RowRec, item: RowItem, index: number) => {
+      rec.value = item
+      rec.index = index
+      rec.patched += 1
+    }
+    const restore = (rec: RowRec, item: RowItem, index: number) => {
+      rec.value = item
+      rec.index = index
+      rec.restored += 1
+    }
+    const dispose = (rec: RowRec) => {
+      disposed.push(String(rec.key))
+    }
+    const onPark = (rec: RowRec) => {
+      parked.push(String(rec.key))
+      onParkHook?.(rec)
+    }
+
+    const run = (items: RowItem[]) => {
+      container.operations.length = 0
+      records = reconcileKeyedListPooled(
+        container as unknown as Node,
+        records as unknown as Array<{ key: unknown; node: Node }>,
+        items,
+        (item) => item.id,
+        create as unknown as (
+          item: RowItem,
+          index: number,
+          key: unknown,
+        ) => { key: unknown; node: Node },
+        patch as unknown as (
+          record: { key: unknown; node: Node },
+          item: RowItem,
+          index: number,
+        ) => void,
+        pool as unknown as Map<unknown, { key: unknown; node: Node }>,
+        limit,
+        restore as unknown as (
+          record: { key: unknown; node: Node },
+          item: RowItem,
+          index: number,
+        ) => void,
+        dispose as unknown as (record: { key: unknown; node: Node }) => void,
+        onPark as unknown as (record: { key: unknown; node: Node }) => void,
+        warnDuplicates ? (key) => warnings.push(key) : undefined,
+      ) as unknown as RowRec[]
+      return records
+    }
+
+    const clear = (customDispose?: (rec: RowRec) => void) => {
+      clearKeyedPool(
+        pool as unknown as Map<unknown, { key: unknown; node: Node }>,
+        (customDispose ?? dispose) as unknown as (record: { key: unknown; node: Node }) => void,
+      )
+    }
+
+    return {
+      container,
+      pool,
+      created,
+      parked,
+      disposed,
+      warnings,
+      run,
+      clear,
+      setOnParkHook: (fn?: (rec: RowRec) => void) => {
+        onParkHook = fn
+      },
+      getRecords: () => records,
+    }
+  }
+
+  it("reuses exact DOM nodes across filter cycles and runs restore on re-entry", () => {
+    const h = pooledHarness(10)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    const c = { id: "c", label: "C" }
+
+    h.run([a, b, c])
+    const nodeB = h.container.children[1]
+    expect(h.created).toEqual(["a", "b", "c"])
+
+    // Filter out `b`: parks without disposing.
+    h.run([a, c])
+    expect(h.container.children.map((n) => n.name)).toEqual(["a:A", "c:C"])
+    expect(h.parked).toEqual(["b"])
+    expect(h.disposed).toEqual([])
+    expect(h.pool.size).toBe(1)
+
+    // Filter back in with updated label: reuses `nodeB` and calls `restore`, not `create`.
+    const b2 = { id: "b", label: "B-updated" }
+    h.run([a, b2, c])
+    expect(h.created).toEqual(["a", "b", "c"])
+    expect(h.container.children[1]).toBe(nodeB)
+    expect(h.getRecords()[1]!.value).toBe(b2)
+    expect(h.getRecords()[1]!.index).toBe(1)
+    expect(h.getRecords()[1]!.restored).toBe(1)
+    expect(h.pool.size).toBe(0)
+  })
+
+  it("evicts oldest entries when over cap and reuses entering rows before evicting at cap", () => {
+    const h = pooledHarness(2)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    const c = { id: "c", label: "C" }
+    const d = { id: "d", label: "D" }
+
+    h.run([a, b, c, d])
+    const [nodeA, nodeB, nodeC, nodeD] = h.container.children
+    h.created.length = 0
+
+    // Show only [a, b]: parks c and d (pool at cap = 2).
+    h.run([a, b])
+    expect([...h.pool.keys()]).toEqual(["c", "d"])
+    expect(h.disposed).toEqual([])
+
+    // Swap directly to [c, d]: MUST reuse c and d before trimming [a, b] -> zero evictions!
+    h.run([c, d])
+    expect(h.created).toEqual([])
+    expect(h.disposed).toEqual([])
+    expect(h.container.children).toEqual([nodeC, nodeD])
+    expect([...h.pool.keys()]).toEqual(["a", "b"])
+
+    // Full clear parks c and d on top of [a, b] -> evicts oldest (a, b) and retains (c, d).
+    h.run([])
+    expect(h.container.children).toEqual([])
+    expect(h.disposed).toEqual(["a", "b"])
+    expect([...h.pool.keys()]).toEqual(["c", "d"])
+
+    // Re-entering a, c: `c` reuses `nodeC`, `a` was evicted so it creates a new node.
+    h.run([a, c])
+    expect(h.created).toEqual(["a"])
+    expect(h.container.children[0]).not.toBe(nodeA)
+    expect(h.container.children[1]).toBe(nodeC)
+    expect(nodeB).toBeDefined()
+    expect(nodeD).toBeDefined()
+
+    // Clearing the pool on disconnect disposes remaining pooled rows (`d`).
+    h.clear()
+    expect(h.disposed).toEqual(["a", "b", "d"])
+    expect(h.pool.size).toBe(0)
+  })
+
+  it("does not park duplicate-key rows into the pool", () => {
+    const h = pooledHarness(5)
+    h.run([
+      { id: "k", label: "1" },
+      { id: "k", label: "2" },
+    ])
+    const firstNode = h.container.children[0]
+    expect(h.warnings).toEqual(["k"])
+
+    // Clearing parks the primary `k` and disposes the duplicate immediately.
+    h.run([])
+    expect(h.disposed).toEqual(["k"])
+    expect(h.pool.size).toBe(1)
+    expect(h.pool.get("k")!.node).toBe(firstNode)
+
+    // Re-entering duplicate `k` reuses the pooled primary for one row and creates a fresh duplicate.
+    h.created.length = 0
+    h.run([
+      { id: "k", label: "1b" },
+      { id: "k", label: "2b" },
+    ])
+    expect(h.container.children[0]).toBe(firstNode)
+    expect(h.created).toEqual(["k"])
+    expect(h.pool.size).toBe(0)
+  })
+
+  it("clears the pool before disposing so re-entrant restores cannot reclaim a partially disposed row", () => {
+    const h = pooledHarness(5)
+    h.run([{ id: "a", label: "A" }])
+    const originalNode = h.container.children[0]
+    h.run([])
+    expect(h.pool.size).toBe(1)
+
+    let reenteredNode: FakeListNode | undefined
+    h.clear((rec) => {
+      // Pool must already be empty while dispose runs.
+      expect(h.pool.size).toBe(0)
+      h.run([{ id: "a", label: "A-reconnected" }])
+      reenteredNode = h.container.children[0]
+      h.disposed.push(String(rec.key))
+    })
+
+    expect(h.disposed).toEqual(["a"])
+    expect(reenteredNode).toBeDefined()
+    expect(reenteredNode).not.toBe(originalNode)
+  })
+
+  it("never parks rows when disconnected or when onPark disconnects the container", () => {
+    // (a) onPark disconnects the container synchronously during park.
+    const h1 = pooledHarness(5)
+    h1.run([
+      { id: "a", label: "A" },
+      { id: "b", label: "B" },
+    ])
+    h1.setOnParkHook((rec) => {
+      if (rec.key === "b") {
+        h1.container.isConnected = false
+        h1.clear()
+      }
+    })
+    h1.run([])
+    expect(h1.pool.size).toBe(0)
+    expect(h1.disposed).toEqual(["a", "b"])
+
+    // (b) Updating rows while already disconnected disposes instead of pooling.
+    const h2 = pooledHarness(5)
+    h2.run([{ id: "a", label: "A" }])
+    h2.container.isConnected = false
+    h2.run([])
+    expect(h2.pool.size).toBe(0)
+    expect(h2.disposed).toEqual(["a"])
+  })
+
+  it("restores the first occurrence for duplicate keys in production mode and reverse-order middle slices", () => {
+    // Production mode (`warnDuplicate` omitted): [k, k] -> [] -> [k] must restore the first node.
+    const prod = pooledHarness(5, true, false)
+    prod.run([
+      { id: "k", label: "first" },
+      { id: "k", label: "second" },
+    ])
+    const firstNode = prod.container.children[0]
+    prod.run([])
+    expect(prod.pool.size).toBe(1)
+    expect(prod.pool.get("k")!.node).toBe(firstNode)
+    prod.run([{ id: "k", label: "restored" }])
+    expect(prod.container.children[0]).toBe(firstNode)
+
+    // Reverse-order middle slice: previous = [a], pool = { k: originalK }, next = [k1, a, k2].
+    for (const warn of [true, false]) {
+      const h = pooledHarness(5, true, warn)
+      h.run([
+        { id: "a", label: "A" },
+        { id: "k", label: "K0" },
+      ])
+      const originalK = h.container.children[1]
+      h.run([{ id: "a", label: "A" }])
+      expect(h.pool.get("k")!.node).toBe(originalK)
+
+      h.run([
+        { id: "k", label: "K1" },
+        { id: "a", label: "A" },
+        { id: "k", label: "K2" },
+      ])
+      expect(h.container.children[0]).toBe(originalK)
+      expect(h.container.children[2]).not.toBe(originalK)
+      expect(h.getRecords()[0]!.key).toBe("k")
+      expect(h.getRecords()[0]!.value.label).toBe("K1")
+      expect((h.getRecords()[2] as { dup?: boolean }).dup).toBe(true)
+    }
+  })
+
+  it("listenPooled aborts in-flight signals on park, suppresses parked events, and preserves once semantics", () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    const target = new EventTarget()
+    const record: { key: string; node: Node; parked?: boolean } = {
+      key: "a",
+      node: target as unknown as Node,
+    }
+    const signals: AbortSignal[] = []
+    const hits: string[] = []
+    const cleanupSignal = listenPooled(k, target, "focus", record, (_event, signal) => {
+      signals.push(signal)
+      hits.push("sig")
+    })
+    const onceHits: string[] = []
+    const cleanupOnce = listenPooled(
+      k,
+      target,
+      "custom",
+      record,
+      () => {
+        onceHits.push("once")
+      },
+      { once: true },
+    )
+
+    // Active dispatch runs handler and issues live signal.
+    target.dispatchEvent(new Event("focus"))
+    expect(hits).toEqual(["sig"])
+    expect(signals).toHaveLength(1)
+    expect(signals[0]!.aborted).toBe(false)
+
+    // Parking aborts in-flight signal immediately and suppresses subsequent events without burning `once`.
+    record.parked = true
+    cleanupSignal(true)
+    expect(signals[0]!.aborted).toBe(true)
+    target.dispatchEvent(new Event("focus"))
+    target.dispatchEvent(new Event("custom"))
+    expect(hits).toEqual(["sig"])
+    expect(onceHits).toEqual([])
+
+    // Restoring re-enables dispatch and preserves `once` for the first active run only.
+    record.parked = false
+    target.dispatchEvent(new Event("focus"))
+    target.dispatchEvent(new Event("custom"))
+    target.dispatchEvent(new Event("custom"))
+    expect(hits).toEqual(["sig", "sig"])
+    expect(signals[1]!.aborted).toBe(false)
+    expect(onceHits).toEqual(["once"])
+
+    // Full dispose aborts active signal and permanently removes listener.
+    cleanupSignal()
+    cleanupOnce()
+    expect(signals[1]!.aborted).toBe(true)
+    target.dispatchEvent(new Event("focus"))
+    expect(hits).toEqual(["sig", "sig"])
+  })
+
+  it("listenPooled handles re-entrant parking in abortCurrent() and nested dispatch without orphaned controllers", () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    // (a) Abort listener synchronously parks the row during re-invocation.
+    const targetA = new EventTarget()
+    const recordA: { key: string; node: Node; parked?: boolean } = {
+      key: "a",
+      node: targetA as unknown as Node,
+    }
+    let hitsA = 0
+    const signalsA: AbortSignal[] = []
+    let cleanupA: ((park?: boolean) => void) | undefined
+    cleanupA = listenPooled(k, targetA, "focus", recordA, (_event, signal) => {
+      hitsA += 1
+      signalsA.push(signal)
+      signal.addEventListener("abort", () => {
+        recordA.parked = true
+        cleanupA!(true)
+      })
+    })
+
+    targetA.dispatchEvent(new Event("focus"))
+    expect(hitsA).toBe(1)
+    expect(signalsA[0]!.aborted).toBe(false)
+
+    // Re-invoking aborts sig0 -> abort listener parks row -> handler MUST NOT run again.
+    targetA.dispatchEvent(new Event("focus"))
+    expect(hitsA).toBe(1)
+    expect(signalsA).toHaveLength(1)
+    expect(signalsA[0]!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupA()
+
+    // (b) Nested dispatch that parks the row leaves zero orphaned controllers.
+    const targetB = new EventTarget()
+    const recordB: { key: string; node: Node; parked?: boolean } = {
+      key: "b",
+      node: targetB as unknown as Node,
+    }
+    const signalsB: AbortSignal[] = []
+    let depth = 0
+    let cleanupB: ((park?: boolean) => void) | undefined
+    cleanupB = listenPooled(k, targetB, "focus", recordB, (_event, signal) => {
+      signalsB.push(signal)
+      depth += 1
+      if (depth === 1) {
+        targetB.dispatchEvent(new Event("focus"))
+      } else {
+        recordB.parked = true
+        cleanupB!(true)
+      }
+    })
+
+    targetB.dispatchEvent(new Event("focus"))
+    expect(signalsB).toHaveLength(2)
+    expect(signalsB[0]!.aborted).toBe(true)
+    expect(signalsB[1]!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupB()
+
+    // (c) Recursive synchronous redispatch inside every abort callback terminates cleanly
+    // without runaway recursion or leaked controllers.
+    const targetC = new EventTarget()
+    const recordC: { key: string; node: Node; parked?: boolean } = {
+      key: "c",
+      node: targetC as unknown as Node,
+    }
+    const signalsC: AbortSignal[] = []
+    let abortRedispatches = 0
+    const cleanupC = listenPooled(k, targetC, "focus", recordC, (_event, signal) => {
+      signalsC.push(signal)
+      signal.addEventListener("abort", () => {
+        abortRedispatches += 1
+        if (abortRedispatches < 100) {
+          targetC.dispatchEvent(new Event("focus"))
+        }
+      })
+    })
+
+    targetC.dispatchEvent(new Event("focus"))
+    targetC.dispatchEvent(new Event("focus"))
+    expect(signalsC).toHaveLength(2)
+    expect(abortRedispatches).toBe(1)
+    expect(signalsC[0]!.aborted).toBe(true)
+    expect(signalsC[1]!.aborted).toBe(false)
+    expect(k.cold?.eventAbortControllers?.size).toBe(1)
+
+    recordC.parked = true
+    cleanupC(true)
+    expect(signalsC).toHaveLength(2)
+    expect(abortRedispatches).toBe(2)
+    expect(signalsC.every((s) => s.aborted)).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanupC()
+  })
+
+  it("listenPooled keeps async { once: true } invocation signals alive across await until park or dispose", async () => {
+    const element = new FakeElement() as unknown as HTMLElement
+    const k = createKernel(element, { shadow: false })
+    connect(k)
+
+    const target = new EventTarget()
+    const record: { key: string; node: Node; parked?: boolean } = {
+      key: "once-async",
+      node: target as unknown as Node,
+    }
+    let observedBeforeAwait: boolean | undefined
+    let observedAfterAwait: boolean | undefined
+    let capturedSignal: AbortSignal | undefined
+    let runs = 0
+
+    const cleanup = listenPooled(
+      k,
+      target,
+      "focus",
+      record,
+      async (_event, signal) => {
+        runs += 1
+        capturedSignal = signal
+        observedBeforeAwait = signal.aborted
+        await Promise.resolve()
+        observedAfterAwait = signal.aborted
+      },
+      { once: true },
+    )
+
+    target.dispatchEvent(new Event("focus"))
+    // Second dispatch must be ignored since `{ once: true }` already fired.
+    target.dispatchEvent(new Event("focus"))
+    await Promise.resolve()
+    expect(runs).toBe(1)
+    expect(observedBeforeAwait).toBe(false)
+    expect(observedAfterAwait).toBe(false)
+    expect(capturedSignal!.aborted).toBe(false)
+
+    // Parking must still abort the in-flight `{ once: true }` signal.
+    record.parked = true
+    cleanup(true)
+    expect(capturedSignal!.aborted).toBe(true)
+    expect(k.cold?.eventAbortControllers?.size ?? 0).toBe(0)
+    cleanup()
+  })
+
+  it("handles synchronous disconnect+reconnect inside onPark without removeChild errors or stale pooling", () => {
+    const h = pooledHarness(5)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    h.run([a, b])
+    const nodeB = h.container.children[1]
+
+    h.setOnParkHook((rec) => {
+      if (rec.key === "a") {
+        // Simulate synchronous disconnect -> clearKeyedPool -> reconnect -> re-render `[b]`.
+        h.container.isConnected = false
+        h.clear()
+        h.container.isConnected = true
+        h.run([b])
+      }
+    })
+
+    h.run([b])
+    expect(h.container.children).toEqual([nodeB])
+    expect(h.pool.size).toBe(0)
+    expect(h.disposed).toEqual(["a"])
+  })
+
+  it("marks all departing rows parked before invoking any onPark callback", () => {
+    const h = pooledHarness(5)
+    const a = { id: "a", label: "A" }
+    const b = { id: "b", label: "B" }
+    h.run([a, b])
+    const recB = h.getRecords()[1]! as { parked?: boolean }
+
+    let bParkedDuringAPark: boolean | undefined
+    h.setOnParkHook((rec) => {
+      if (rec.key === "a") {
+        bParkedDuringAPark = recB.parked
+      }
+    })
+
+    h.run([])
+    expect(bParkedDuringAPark).toBe(true)
+  })
+
+  it("keeps primary ownership on the first duplicate key across suffix-eligible transitions", () => {
+    for (const warn of [true, false]) {
+      const h = pooledHarness(5, true, warn)
+      h.run([
+        { id: "a", label: "A" },
+        { id: "k", label: "K0" },
+      ])
+      const originalK = h.container.children[1]
+
+      // `[a, k] -> [x, k, k]`: suffix MUST NOT claim `originalK` for index 2.
+      h.run([
+        { id: "x", label: "X" },
+        { id: "k", label: "K1" },
+        { id: "k", label: "K2" },
+      ])
+      expect(h.container.children[1]).toBe(originalK)
+      expect(h.container.children[2]).not.toBe(originalK)
+      expect((h.getRecords()[1] as { dup?: boolean }).dup).toBeFalsy()
+      expect((h.getRecords()[2] as { dup?: boolean }).dup).toBe(true)
+
+      // `-> [] -> [k]` restores the exact original primary node.
+      h.run([])
+      expect(h.pool.get("k")!.node).toBe(originalK)
+      h.run([{ id: "k", label: "K3" }])
+      expect(h.container.children[0]).toBe(originalK)
+    }
   })
 })
 

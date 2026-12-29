@@ -357,6 +357,13 @@ export function flipMovedElements(
   // Read pass: every current rect, with running animations still applied.
   for (const [element, firstRect] of firstRects) {
     const providedLastRect = options.lastRects?.get(element)
+    // A node removed or parked in a keepAlive pool is detached: cancel any
+    // in-flight FLIP animation on it and never animate it toward `(0, 0)`.
+    if (providedLastRect == null && element.isConnected === false) {
+      runningFlipAnimations.get(element)?.cancel()
+      runningFlipAnimations.delete(element)
+      continue
+    }
     if (
       typeof element.animate !== "function" ||
       (providedLastRect == null && typeof element.getBoundingClientRect !== "function")

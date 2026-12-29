@@ -12,6 +12,7 @@ import { transformComponent } from "./index.js"
 
 const sourceDirectory = dirname(fileURLToPath(import.meta.url))
 const runtimeEntry = resolve(sourceDirectory, "../../runtime/src/internal.ts")
+const motionEntry = resolve(sourceDirectory, "../../motion/src/index.ts")
 const packageJsonPath = resolve(sourceDirectory, "../package.json")
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg"
 
@@ -119,21 +120,272 @@ export function Selection() {
 }
 `
 
+const keepAliveSource = `
+import { For, computed, state } from "@naos-ui/core"
+
+type Item = { id: string; label: string; group: "a" | "b"; bind: (node: HTMLLIElement) => () => void }
+
+const refLog: string[] = ((globalThis as { __naosKeepAliveLog?: string[] }).__naosKeepAliveLog = [])
+function bindRow(node: HTMLLIElement) {
+  const id = node.dataset.id ?? ""
+  refLog.push("mount:" + id)
+  return () => {
+    refLog.push("unmount:" + id)
+  }
+}
+
+export function KeepAliveList() {
+  const items = state<Item[]>([
+    { id: "1", label: "One", group: "a", bind: bindRow },
+    { id: "2", label: "Two", group: "b", bind: bindRow },
+    { id: "3", label: "Three", group: "a", bind: bindRow },
+    { id: "4", label: "Four", group: "b", bind: bindRow },
+  ])
+  const filter = state<"all" | "a" | "b" | "none">("all")
+  const theme = state("light")
+  const selected = state("1")
+  const focused = state("")
+  const isSelected = (id: string) => selected() === id
+  const visible = computed(() =>
+    filter() === "none"
+      ? []
+      : filter() === "all"
+        ? items()
+        : items().filter((item) => item.group === filter()),
+  )
+  return (
+    <div>
+      <button class="all" onClick={() => filter.set("all")}>all</button>
+      <button class="a" onClick={() => filter.set("a")}>a</button>
+      <button class="b" onClick={() => filter.set("b")}>b</button>
+      <button class="none" onClick={() => filter.set("none")}>none</button>
+      <button class="dark" onClick={() => theme.set("dark")}>dark</button>
+      <button class="sel2" onClick={() => selected.set("2")}>sel2</button>
+      <button class="rename2" onClick={() => items.set(items().map((it) => it.id === "2" ? { ...it, label: "Two!" } : it))}>rename2</button>
+      <output class="focused">{focused()}</output>
+      <ul>
+        <For each={visible()} keepAlive={2}>
+          {(item, index) => (
+            <li
+              key={item.id}
+              data-id={item.id}
+              data-index={String(index)}
+              data-theme={theme()}
+              aria-selected={isSelected(item.id) ? "true" : "false"}
+              ref={item.bind}
+              onFocus={() => focused.set(item.id + ":" + item.label)}
+            >
+              {item.label}
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
+const keepAliveSignalSource = `
+import { For, on, state } from "@naos-ui/core"
+
+const stateLog = ((globalThis as {
+  __naosKeepAliveSignalState?: {
+    signals: AbortSignal[]
+    focusHits: string[]
+    onceHits: string[]
+    reconnectHost?: () => void
+  }
+}).__naosKeepAliveSignalState = { signals: [], focusHits: [], onceHits: [] })
+
+export function KeepAliveSignals() {
+  const rows = state([{ id: "1", label: "One" }])
+  return (
+    <div>
+      <button class="hide" onClick={() => rows.set([])}>hide</button>
+      <button class="show" onClick={() => rows.set([{ id: "1", label: "One-again" }])}>show</button>
+      <ul>
+        <For each={rows()} keepAlive>
+          {(row) => (
+            <li
+              key={row.id}
+              onFocus={(_event, signal) => {
+                stateLog.signals.push(signal)
+                stateLog.focusHits.push(row.label)
+              }}
+              onBlur={on(() => {
+                stateLog.onceHits.push(row.label)
+              }, { once: true })}
+            >
+              {row.label}
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
+const keepAliveDisconnectSource = `
+import { For } from "@naos-ui/core"
+
+export function KeepAliveDisconnect({ items = [] as { id: string; bind: () => () => void }[] }: { items?: { id: string; bind: () => () => void }[] } = {}) {
+  return (
+    <ul>
+      <For each={items} keepAlive>
+        {(item) => (
+          <li key={item.id} data-id={item.id} ref={item.bind}>
+            {item.id}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+`
+
+const keepAliveBulkOnceSource = `
+import { For, on, state } from "@naos-ui/core"
+
+const bulkState = ((globalThis as {
+  __naosKeepAliveBulkState?: {
+    nodeB?: HTMLLIElement
+    onceHits: string[]
+  }
+}).__naosKeepAliveBulkState = { onceHits: [] })
+
+export function KeepAliveBulkOnce() {
+  const rows = state(["a", "b"])
+  return (
+    <div>
+      <button class="clear" onClick={() => rows.set([])}>clear</button>
+      <button class="restore" onClick={() => rows.set(["a", "b"])}>restore</button>
+      <ul>
+        <For each={rows()} keepAlive>
+          {(id) => (
+            <li
+              key={id}
+              data-id={id}
+              ref={(node) => {
+                if (id === "b") bulkState.nodeB = node
+                return () => {
+                  if (id === "a") bulkState.nodeB?.dispatchEvent(new FocusEvent("blur"))
+                }
+              }}
+              onBlur={on(() => {
+                bulkState.onceHits.push(id)
+              }, { once: true })}
+            >
+              {id}
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
+const keepAliveChildDisconnectSource = `
+import { For, on, state } from "@naos-ui/core"
+
+const childDisconnectState = ((globalThis as {
+  __naosKeepAliveChildDisconnectState?: {
+    disconnectCalls: number
+    onceHits: string[]
+  }
+}).__naosKeepAliveChildDisconnectState = { disconnectCalls: 0, onceHits: [] })
+
+export function KeepAliveChildDisconnect() {
+  const rows = state(["a", "b"])
+  return (
+    <div>
+      <button class="drop-a" onClick={() => rows.set(["b"])}>drop-a</button>
+      <button class="restore" onClick={() => rows.set(["a", "b"])}>restore</button>
+      <ul>
+        <For each={rows()} keepAlive>
+          {(id) => (
+            <li
+              key={id}
+              data-id={id}
+              onBlur={on(() => {
+                childDisconnectState.onceHits.push(id)
+              }, { once: true })}
+            >
+              <x-disconnect-emitter />
+            </li>
+          )}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
+const keepAliveProdDupSource = `
+import { For, state } from "@naos-ui/core"
+
+export function KeepAliveProdDup() {
+  const rows = state([
+    { id: "k", label: "first" },
+    { id: "k", label: "second" },
+  ])
+  return (
+    <div>
+      <button class="clear" onClick={() => rows.set([])}>clear</button>
+      <button class="one" onClick={() => rows.set([{ id: "k", label: "restored" }])}>one</button>
+      <button class="ak" onClick={() => rows.set([{ id: "a", label: "A" }, { id: "k", label: "K0" }])}>ak</button>
+      <button class="xkk" onClick={() => rows.set([{ id: "x", label: "X" }, { id: "k", label: "K1" }, { id: "k", label: "K2" }])}>xkk</button>
+      <ul>
+        <For each={rows()} keepAlive>
+          {(row) => <li key={row.id}>{row.label}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
+const keepAliveFlipSource = `
+import { For, state } from "@naos-ui/core"
+
+export function KeepAliveFlip() {
+  const rows = state([
+    { id: "a", label: "A" },
+    { id: "b", label: "B" },
+  ])
+  return (
+    <div>
+      <button class="drop-b" onClick={() => rows.set([{ id: "a", label: "A" }])}>drop</button>
+      <button class="restore-b" onClick={() => rows.set([{ id: "a", label: "A" }, { id: "b", label: "B" }])}>restore</button>
+      <ul>
+        <For each={rows()} motion="flip" keepAlive>
+          {(row) => <li key={row.id} data-id={row.id}>{row.label}</li>}
+        </For>
+      </ul>
+    </div>
+  )
+}
+`
+
 let directory = ""
 const tags: Record<string, string> = {}
 
 const fileUrl = (path: string) => pathToFileURL(path).href
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-function compile(name: string, source: string) {
+function compile(name: string, source: string, mode?: "development" | "production" | "auto") {
   const result = transformComponent({
     filename: join(sourceDirectory, `${name}.wc.tsx`),
+    mode,
     packageJsonPath,
     source,
   })
   writeFileSync(
     join(directory, `${name}.gen.js`),
-    result.code.replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry))),
+    result.code
+      .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
+      .replaceAll('"@naos-ui/motion"', JSON.stringify(fileUrl(motionEntry))),
   )
   tags[name] = result.tagName
 }
@@ -146,7 +398,42 @@ beforeAll(async () => {
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
-  for (const name of ["guard", "rows", "chart", "selection"]) {
+  compile("keep-alive", keepAliveSource)
+  compile("keep-alive-signals", keepAliveSignalSource)
+  compile("keep-alive-disconnect", keepAliveDisconnectSource)
+  compile("keep-alive-bulk-once", keepAliveBulkOnceSource)
+  compile("keep-alive-child-disconnect", keepAliveChildDisconnectSource)
+  compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
+  compile("keep-alive-flip", keepAliveFlipSource)
+  if (!customElements.get("x-disconnect-emitter")) {
+    customElements.define(
+      "x-disconnect-emitter",
+      class extends HTMLElement {
+        disconnectedCallback() {
+          const state = (
+            globalThis as {
+              __naosKeepAliveChildDisconnectState?: { disconnectCalls: number; onceHits: string[] }
+            }
+          ).__naosKeepAliveChildDisconnectState
+          if (state) state.disconnectCalls += 1
+          this.parentElement?.dispatchEvent(new FocusEvent("blur"))
+        }
+      },
+    )
+  }
+  for (const name of [
+    "guard",
+    "rows",
+    "chart",
+    "selection",
+    "keep-alive",
+    "keep-alive-signals",
+    "keep-alive-disconnect",
+    "keep-alive-bulk-once",
+    "keep-alive-child-disconnect",
+    "keep-alive-prod-dup",
+    "keep-alive-flip",
+  ]) {
     await import(/* @vite-ignore */ fileUrl(join(directory, `${name}.gen.js`)))
   }
 })
@@ -177,7 +464,7 @@ async function mount(name: string) {
     await tick()
   }
   const done = () => window.removeEventListener("error", onError)
-  return { root, click, errors, done }
+  return { element, root, click, errors, done }
 }
 
 /** Text of the visible parts of a subtree, skipping hidden branches. */
@@ -259,6 +546,316 @@ describe("control flow inside SVG", () => {
     expect((rect.parentElement as unknown as SVGElement).style.display).toBe("none")
     await view.click(".toggle")
     expect((rect.parentElement as unknown as SVGElement).style.display).toBe("")
+    view.done()
+  })
+})
+
+describe("<For keepAlive>", () => {
+  it("reuses DOM nodes across filter toggles, syncs external/keyed state, enforces cap, and clears on disconnect", async () => {
+    const log = (globalThis as { __naosKeepAliveLog?: string[] }).__naosKeepAliveLog!
+    log.length = 0
+    const view = await mount("keep-alive")
+    expect(view.errors).toEqual([])
+    expect(log).toEqual(["mount:1", "mount:2", "mount:3", "mount:4"])
+
+    const rowMap = () =>
+      new Map(
+        [...view.root.querySelectorAll<HTMLLIElement>("li")].map((li) => [li.dataset.id!, li]),
+      )
+
+    const initial = rowMap()
+    expect([...initial.keys()]).toEqual(["1", "2", "3", "4"])
+
+    // Filter to group "a" (1, 3): rows 2 and 4 are parked in pool (cap = 2) and release row refs.
+    log.length = 0
+    await view.click(".a")
+    expect([...rowMap().keys()]).toEqual(["1", "3"])
+    expect(rowMap().get("1")).toBe(initial.get("1"))
+    expect(rowMap().get("3")).toBe(initial.get("3"))
+    expect(log).toEqual(["unmount:2", "unmount:4"])
+
+    // Mutate external state (`theme`), keyed selector (`selected`), and item data while 2 & 4 are pooled.
+    await view.click(".dark")
+    await view.click(".sel2")
+    await view.click(".rename2")
+
+    // Switch directly to group "b" (2, 4): reuses exact DOM nodes for 2 & 4, re-mounts refs, and syncs bindings.
+    log.length = 0
+    await view.click(".b")
+    const groupB = rowMap()
+    expect([...groupB.keys()]).toEqual(["2", "4"])
+    expect(groupB.get("2")).toBe(initial.get("2"))
+    expect(groupB.get("4")).toBe(initial.get("4"))
+    expect(groupB.get("2")!.textContent).toBe("Two!")
+    expect(groupB.get("2")!.dataset.index).toBe("0")
+    expect(groupB.get("2")!.dataset.theme).toBe("dark")
+    expect(groupB.get("2")!.getAttribute("aria-selected")).toBe("true")
+    expect(groupB.get("4")!.dataset.theme).toBe("dark")
+    expect(groupB.get("4")!.getAttribute("aria-selected")).toBe("false")
+    expect(log).toEqual(["unmount:1", "unmount:3", "mount:2", "mount:4"])
+
+    // Non-delegated listener (`onFocus`) survived pooling and sees the updated item.
+    groupB.get("2")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    // Full clear: parks 2 & 4 on top of pooled [1, 3] -> evicts oldest (1, 3), keeps (2, 4).
+    await view.click(".none")
+    expect(rowMap().size).toBe(0)
+
+    // Evicted row 1 had its non-delegated listener disposed on eviction.
+    initial.get("1")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    // Show all: 2 & 4 reuse original nodes; 1 & 3 were evicted so they are freshly built.
+    await view.click(".all")
+    const afterCap = rowMap()
+    expect(afterCap.get("1")).not.toBe(initial.get("1"))
+    expect(afterCap.get("3")).not.toBe(initial.get("3"))
+    expect(afterCap.get("2")).toBe(initial.get("2"))
+    expect(afterCap.get("4")).toBe(initial.get("4"))
+
+    // Park 2 & 4 again, then disconnect the host: pool MUST clear and dispose listeners on disconnect.
+    await view.click(".a")
+    view.element.remove()
+    await tick()
+    initial.get("4")!.dispatchEvent(new FocusEvent("focus"))
+    await tick()
+    expect(view.root.querySelector(".focused")!.textContent).toBe("2:Two!")
+
+    document.body.append(view.element)
+    await tick()
+
+    // Re-showing all after reconnect builds fresh nodes for 2 & 4 since disconnect cleared the pool.
+    await view.click(".all")
+    const afterReconnect = rowMap()
+    expect(afterReconnect.get("2")).not.toBe(initial.get("2"))
+    expect(afterReconnect.get("4")).not.toBe(initial.get("4"))
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("aborts invocation signals on park, suppresses parked events, and preserves once semantics", async () => {
+    const stateLog = (
+      globalThis as {
+        __naosKeepAliveSignalState?: {
+          signals: AbortSignal[]
+          focusHits: string[]
+          onceHits: string[]
+        }
+      }
+    ).__naosKeepAliveSignalState!
+    stateLog.signals.length = 0
+    stateLog.focusHits.length = 0
+    stateLog.onceHits.length = 0
+
+    const view = await mount("keep-alive-signals")
+    const li = view.root.querySelector<HTMLLIElement>("li")!
+    li.dispatchEvent(new FocusEvent("focus"))
+    expect(stateLog.focusHits).toEqual(["One"])
+    expect(stateLog.signals).toHaveLength(1)
+    expect(stateLog.signals[0]!.aborted).toBe(false)
+
+    // Filtering out parks the row: invocation signal aborts immediately, and
+    // detached events are ignored without consuming `{ once: true }`.
+    await view.click(".hide")
+    expect(stateLog.signals[0]!.aborted).toBe(true)
+    li.dispatchEvent(new FocusEvent("focus"))
+    li.dispatchEvent(new FocusEvent("blur"))
+    expect(stateLog.focusHits).toEqual(["One"])
+    expect(stateLog.onceHits).toEqual([])
+
+    // Restoring reuses `li`, re-enables focus with updated item, and fires `once` exactly once.
+    await view.click(".show")
+    expect(view.root.querySelector("li")).toBe(li)
+    li.dispatchEvent(new FocusEvent("focus"))
+    li.dispatchEvent(new FocusEvent("blur"))
+    li.dispatchEvent(new FocusEvent("blur"))
+    expect(stateLog.focusHits).toEqual(["One", "One-again"])
+    expect(stateLog.signals[1]!.aborted).toBe(false)
+    expect(stateLog.onceHits).toEqual(["One-again"])
+
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("never pools rows when ref cleanup disconnects the host or when updated while disconnected", async () => {
+    const control = { mode: "off" as "off" | "remove" | "bounce", bounces: 0 }
+
+    const view = await mount("keep-alive-disconnect")
+    const host = view.element as HTMLElement & {
+      items: Array<{ id: string; bind: () => () => void }>
+    }
+    const bind = () => () => {
+      if (control.mode === "remove") {
+        control.mode = "off"
+        host.remove()
+      } else if (control.mode === "bounce") {
+        control.mode = "off"
+        control.bounces += 1
+        const parent = host.parentNode
+        host.remove()
+        parent?.append(host)
+      }
+    }
+    const rowA = { id: "a", bind }
+    const rowB = { id: "b", bind }
+    host.items = [rowA, rowB]
+    await tick()
+    const firstA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+
+    // Arm ref cleanup to remove the host when `a` parks.
+    control.mode = "remove"
+    host.items = [rowB]
+    await tick()
+    expect(host.isConnected).toBe(false)
+
+    // Reconnect and restore `a`: must build a fresh node because disconnect cleared retention.
+    document.body.append(host)
+    await tick()
+    host.items = [rowA, rowB]
+    await tick()
+    const secondA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+    expect(secondA).not.toBe(firstA)
+
+    // Disconnecting first, then updating `items` while disconnected, must not repopulate the pool.
+    host.remove()
+    await tick()
+    host.items = []
+    await tick()
+    document.body.append(host)
+    await tick()
+    host.items = [rowA, rowB]
+    await tick()
+    const thirdA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+    expect(thirdA).not.toBe(secondA)
+
+    // Synchronous disconnect + reconnect inside onPark must not throw removeChild
+    // and must not let the departing row enter the pool.
+    control.mode = "bounce"
+    host.items = [rowB]
+    await tick()
+    expect(control.bounces).toBe(1)
+    expect(host.isConnected).toBe(true)
+    expect([...view.root.querySelectorAll("li")].map((li) => li.textContent)).toEqual(["b"])
+    host.items = [rowA, rowB]
+    await tick()
+    expect(view.root.querySelector<HTMLLIElement>('li[data-id="a"]')).not.toBe(thirdA)
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("marks all departing rows parked before running ref cleanups so sibling once listeners are preserved", async () => {
+    const bulkState = (
+      globalThis as {
+        __naosKeepAliveBulkState?: { nodeB?: HTMLLIElement; onceHits: string[] }
+      }
+    ).__naosKeepAliveBulkState!
+    bulkState.onceHits.length = 0
+
+    const view = await mount("keep-alive-bulk-once")
+    const originalB = view.root.querySelector<HTMLLIElement>('li[data-id="b"]')!
+
+    // Clearing fires A's ref cleanup, which dispatches blur on detached B: must NOT consume B's once listener.
+    await view.click(".clear")
+    expect(bulkState.onceHits).toEqual([])
+
+    // Restoring reuses B and its once listener fires on the first active blur.
+    await view.click(".restore")
+    const restoredB = view.root.querySelector<HTMLLIElement>('li[data-id="b"]')!
+    expect(restoredB).toBe(originalB)
+    restoredB.dispatchEvent(new FocusEvent("blur"))
+    restoredB.dispatchEvent(new FocusEvent("blur"))
+    expect(bulkState.onceHits).toEqual(["b"])
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("marks departing rows parked before DOM removal so child disconnectedCallback cannot consume once listeners", async () => {
+    const state = (
+      globalThis as {
+        __naosKeepAliveChildDisconnectState?: { disconnectCalls: number; onceHits: string[] }
+      }
+    ).__naosKeepAliveChildDisconnectState!
+    state.disconnectCalls = 0
+    state.onceHits.length = 0
+
+    const view = await mount("keep-alive-child-disconnect")
+    const originalA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+
+    // Removing row `a` fires `<x-disconnect-emitter>` disconnectedCallback which
+    // dispatches `blur` on `li[data-id="a"]`: must NOT consume its `{ once: true }` listener.
+    await view.click(".drop-a")
+    expect(state.disconnectCalls).toBeGreaterThanOrEqual(1)
+    expect(state.onceHits).toEqual([])
+
+    // Restoring reuses `originalA`, and its `{ once: true }` listener still fires once.
+    await view.click(".restore")
+    const restoredA = view.root.querySelector<HTMLLIElement>('li[data-id="a"]')!
+    expect(restoredA).toBe(originalA)
+    restoredA.dispatchEvent(new FocusEvent("blur"))
+    restoredA.dispatchEvent(new FocusEvent("blur"))
+    expect(state.onceHits).toEqual(["a"])
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("restores the first occurrence for duplicate keys in production mode including suffix transitions", async () => {
+    const view = await mount("keep-alive-prod-dup")
+    const [firstNode, secondNode] = [...view.root.querySelectorAll("li")]
+    expect(firstNode!.textContent).toBe("first")
+    expect(secondNode!.textContent).toBe("second")
+
+    await view.click(".clear")
+    await view.click(".one")
+    const restored = view.root.querySelector("li")!
+    expect(restored).toBe(firstNode)
+    expect(restored.textContent).toBe("restored")
+
+    // `[a, k] -> [x, k, k] -> [] -> [k]` must keep primary ownership on index 1 and restore it.
+    await view.click(".ak")
+    const primaryK = [...view.root.querySelectorAll("li")][1]!
+    await view.click(".xkk")
+    const xkkRows = [...view.root.querySelectorAll("li")]
+    expect(xkkRows[1]).toBe(primaryK)
+    expect(xkkRows[2]).not.toBe(primaryK)
+    await view.click(".clear")
+    await view.click(".one")
+    expect(view.root.querySelector("li")).toBe(primaryK)
+
+    expect(view.errors).toEqual([])
+    view.done()
+  })
+
+  it("does not FLIP-animate parked rows toward the detached origin on remove/restore", async () => {
+    const view = await mount("keep-alive-flip")
+    const rowB = view.root.querySelector<HTMLLIElement>('li[data-id="b"]')!
+    const animateCalls: unknown[] = []
+    rowB.animate = ((...args: unknown[]) => {
+      animateCalls.push(args)
+      return { playState: "running", cancel: () => undefined }
+    }) as unknown as Element["animate"]
+    rowB.getBoundingClientRect = (() =>
+      rowB.isConnected
+        ? { left: 0, top: 150, right: 100, bottom: 180, width: 100, height: 30 }
+        : {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+            width: 0,
+            height: 0,
+          }) as Element["getBoundingClientRect"]
+
+    await view.click(".drop-b")
+    expect(rowB.isConnected).toBe(false)
+    expect(animateCalls).toEqual([])
+
+    await view.click(".restore-b")
+    expect(view.root.querySelector('li[data-id="b"]')).toBe(rowB)
+    expect(animateCalls).toEqual([])
+    expect(view.errors).toEqual([])
     view.done()
   })
 })

@@ -55,7 +55,7 @@ export function TodoApp() {
             </label>
           </div>
           <ul class="todo-list">
-            <For each={visible()}>
+            <For each={visible()} keepAlive>
               {(todo) => (
                 <li
                   key={todo.id}
