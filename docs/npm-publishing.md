@@ -92,7 +92,7 @@ promoted at the end. Moving a dist-tag through Trusted Publishing needs npm
 package's trusted publisher. Until both are in place, a run that fails partway
 leaves `latest` on mixed versions until a rerun finishes the release.
 
-The release jobs run Node.js 26.13.1, which bundles npm 11.20.0. Trusted
+The release jobs run Node.js 26.15.1, which bundles npm 11.21.3. Trusted
 Publishing needs npm 11.5.1 or newer. `pnpm check-release-set` rejects release
 jobs pinned to an older Node, and `publish-release.mjs` checks the npm version
 again before publishing anything.
