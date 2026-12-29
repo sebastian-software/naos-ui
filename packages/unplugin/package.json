@@ -42,13 +42,13 @@
   },
   "dependencies": {
     "@naos-ui/compiler": "workspace:^",
-    "unplugin": "^2.1.0"
+    "unplugin": "^3.8.0"
   },
   "devDependencies": {
     "@rspack/core": "^2.3.7",
     "@types/node": "^25.0.0",
     "esbuild": "^0.28.0",
-    "rollup": "^4.30.0",
+    "rollup": "^5.2.1",
     "tsdown": "0.23.12",
     "typescript": "^6.0.3",
     "vitest": "^4.1.6",
