@@ -63,3 +63,44 @@ test("toast creation, status, close, timeout, pause and reconnect", async ({ pag
   await expect(region).toHaveAttribute("data-count", "1")
   await expect(toasts).toHaveCount(1)
 })
+
+test("displacing a focused toast back to the queue releases focus pause", async ({ page }) => {
+  await page.goto("/")
+  await page.evaluate(() => {
+    document.querySelectorAll("naos-toast-root").forEach((root) => root.remove())
+    const area = document.createElement("div")
+    area.id = "toast-queue-displacement"
+    area.innerHTML = `<naos-toast-root label="Queue displacement"></naos-toast-root>
+      <naos-toast label="Pinned" title="Pinned" duration="60000"></naos-toast>
+      <naos-toast label="Timed" title="Ephemeral" duration="250"></naos-toast>`
+    document.body.append(area)
+  })
+  const area = page.locator("#toast-queue-displacement")
+  const root = area.locator("naos-toast-root")
+  const region = root.locator('[part~="root"]')
+  const toasts = root.locator('[part~="toast"]')
+
+  await area.locator("naos-toast").nth(0).locator("button").click()
+  await expect(region).toHaveAttribute("data-count", "1")
+  await expect(toasts.first().locator('[part~="title"]')).toHaveText("Pinned")
+
+  await page.evaluate(() => {
+    const areaEl = document.querySelector("#toast-queue-displacement")!
+    const rootEl = areaEl.querySelector("naos-toast-root")!
+    const close = rootEl.shadowRoot?.querySelector('[part~="close"]') as HTMLElement | null
+    close?.focus()
+    const timedButton = areaEl
+      .querySelectorAll("naos-toast")[1]
+      ?.shadowRoot?.querySelector("button") as HTMLButtonElement | null
+    for (let index = 0; index < 4; index += 1) {
+      timedButton?.click()
+    }
+  })
+
+  await expect(region).toHaveAttribute("data-count", "4")
+  // All four timed toasts must expire instead of staying stuck paused,
+  // returning the queued long-lived toast as the sole visible item.
+  await expect(region).toHaveAttribute("data-count", "1", { timeout: 3000 })
+  await expect(toasts).toHaveCount(1, { timeout: 3000 })
+  await expect(toasts.first().locator('[part~="title"]')).toHaveText("Pinned")
+})

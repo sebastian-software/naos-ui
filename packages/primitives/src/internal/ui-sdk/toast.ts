@@ -66,14 +66,15 @@ export function bindToastRegion(
   const sync = () => {
     const queued = new Set(notifications.toasts().map((toast) => toast.id))
     const next = new Set([...queued].slice(0, maxVisibleToasts))
-    let removed = false
+    let leftVisible = false
     for (const id of reported) {
       if (!queued.has(id)) {
         reported.delete(id)
-        removed = true
+        leftVisible = true
         status(id, "dismissing")
         status(id, "unmounted")
       } else if (visible.has(id) && !next.has(id)) {
+        leftVisible = true
         status(id, "queued")
       }
     }
@@ -84,7 +85,7 @@ export function bindToastRegion(
     }
     visible = next
     update(next.size)
-    if (removed) queueMicrotask(releaseStaleFocus)
+    if (leftVisible) queueMicrotask(releaseStaleFocus)
   }
   sync()
   const unsubscribe = notifications.subscribe(sync)
