@@ -408,11 +408,11 @@ importers:
         specifier: workspace:^
         version: link:../runtime
       '@ui-sdk/core':
-        specifier: 0.1.0-beta.14
-        version: 0.1.0-beta.14
+        specifier: 0.1.0-beta.26
+        version: 0.1.0-beta.26
       '@ui-sdk/web':
-        specifier: 0.1.0-beta.14
-        version: 0.1.0-beta.14(@ui-sdk/core@0.1.0-beta.14)
+        specifier: 0.1.0-beta.26
+        version: 0.1.0-beta.26(@ui-sdk/core@0.1.0-beta.26)
     devDependencies:
       '@naos-ui/compiler':
         specifier: workspace:^
@@ -2656,13 +2656,13 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@ui-sdk/core@0.1.0-beta.14':
-    resolution: {integrity: sha512-SHm5qLYBqxT5+d3svaBeP5uoBMIQbETKBqcZ/6b+WhhXlz6YoeNqjtMfpmq4yGA329DFwzu+y7+xGJjw4fnTPQ==}
+  '@ui-sdk/core@0.1.0-beta.26':
+    resolution: {integrity: sha512-VP0AQxU2PBtFuVSXFUew4p80KVy0HuQY9rDKTgqO6C3ipRDeVSEsG7gX/nT3pJmm0Lb0ecXF6aJnURHsvcUuqw==}
 
-  '@ui-sdk/web@0.1.0-beta.14':
-    resolution: {integrity: sha512-FBwLmJEcN4nF7bSzfu1POeueeh9ggwpLITssULQdc9BjnrHUJPeuKb/NJwXF2F257Qtt5Lmf+XLa3ZLe1ar4Ug==}
+  '@ui-sdk/web@0.1.0-beta.26':
+    resolution: {integrity: sha512-WM96w0WqTgiIhOnij6vRXypSxcTXPv9daSXoW7TcNim6altojLq9vcJVxHsL/QK87HkORvmN/RJeFq6MnO3CpQ==}
     peerDependencies:
-      '@ui-sdk/core': ^0.1.0-beta.14
+      '@ui-sdk/core': ^0.1.0-beta.26
 
   '@ungap/structured-clone@1.3.1':
     resolution: {integrity: sha512-mUFwbeTqrVgDQxFveS+df2yfap6iuP20NAKAsBt5jDEoOTDew+zwLAOilHCeQJOVSvmgCX4ogqIrA0mnyr08yQ==}
@@ -5483,11 +5483,11 @@ snapshots:
   '@typescript/typescript-win32-x64@7.1.0-dev.20261109.1':
     optional: true
 
-  '@ui-sdk/core@0.1.0-beta.14': {}
+  '@ui-sdk/core@0.1.0-beta.26': {}
 
-  '@ui-sdk/web@0.1.0-beta.14(@ui-sdk/core@0.1.0-beta.14)':
+  '@ui-sdk/web@0.1.0-beta.26(@ui-sdk/core@0.1.0-beta.26)':
     dependencies:
-      '@ui-sdk/core': 0.1.0-beta.14
+      '@ui-sdk/core': 0.1.0-beta.26
 
   '@ungap/structured-clone@1.3.1': {}
 
