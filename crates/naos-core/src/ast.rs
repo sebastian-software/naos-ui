@@ -1137,8 +1137,47 @@ fn lower_component_options(
     let mut result = ComponentOptions::default();
     let mut reflect_entry_spans = Vec::new();
     for property in &options.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            continue;
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(key) = property_key_name(&method.key) else {
+                    continue;
+                };
+                match key {
+                    "shadow" => {
+                        return Err(unsupported_with_code(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component options only support `styles`, `define`, `delegatesFocus`, and `reflect`.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                        ));
+                    }
+                    "define" | "delegatesFocus" => {
+                        return Err(unsupported_with_code(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            format!("Component option `{key}` requires a boolean literal."),
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                        ));
+                    }
+                    "reflect" => {
+                        return Err(unsupported_with_code_and_span(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component option `reflect` requires a boolean literal or an array of string literals.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
+                        ));
+                    }
+                    "styles" => {
+                        return Err(unsupported_with_code_and_span(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component option `styles` requires an array literal.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
+                        ));
+                    }
+                    _ => continue,
+                }
+            }
+            ObjectPropertyKind::SpreadProperty(_) => continue,
         };
         let Some(key) = property_key_name(&property.key) else {
             continue;
@@ -1239,7 +1278,9 @@ fn lower_component_options(
 fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
     match key {
         PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.as_str()),
-        PropertyKey::StaticStringLiteral(value) => value.value.as_str(),
+        PropertyKey::StaticStringLiteral(value) | PropertyKey::StringLiteral(value) => {
+            value.value.as_str()
+        }
         _ => None,
     }
 }
@@ -3094,10 +3135,26 @@ fn capture_form_control_definition(
     let mut reset_callback = None;
     let mut disabled_expression = None;
     for property in &options.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return Err(unsupported(
-                "formControl() does not support spread options.",
-            ));
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(key) = property_key_name(&method.key) else {
+                    return Err(unsupported("formControl() requires static option names."));
+                };
+                if key == "model" {
+                    return Err(unsupported(
+                        "formControl() model must be the literal 'value' or 'checked'.",
+                    ));
+                }
+                return Err(unsupported(format!(
+                    "formControl() option `{key}` requires an arrow function."
+                )));
+            }
+            ObjectPropertyKind::SpreadProperty(_) => {
+                return Err(unsupported(
+                    "formControl() does not support spread options.",
+                ));
+            }
         };
         let Some(key) = property_key_name(&property.key) else {
             return Err(unsupported("formControl() requires static option names."));
@@ -3706,5 +3763,97 @@ mod tests {
             assert!(guard.exceeded_at.is_some());
             assert!(guard.max_depth <= MAX_AST_DEPTH + 2);
         }
+    }
+
+    #[test]
+    fn computed_string_literal_keys_work_in_options_and_form_control() {
+        let define_source = r#"
+            export const options = { ["define"]: false };
+            export function Probe() {
+              return <p>ok</p>;
+            }
+        "#;
+        let define_facts = analyze_module(define_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `define` option should analyze");
+        assert!(!define_facts.component_options.define);
+
+        let styles_source = r#"
+            import css from "./probe.css?inline";
+            export const options = { ["styles"]: [css] };
+            export function Probe() {
+              return <p>ok</p>;
+            }
+        "#;
+        let styles_facts = analyze_module(styles_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `styles` option should analyze");
+        assert_eq!(styles_facts.component_options.styles, vec!["css"]);
+
+        let form_source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe() {
+              const control = formControl({ ["value"]: () => "hi" });
+              return <input />;
+            }
+        "#;
+        let form_facts = analyze_module(form_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `value` option in formControl should analyze");
+        let controls = &form_facts.function_components[0].semantics.form_controls;
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].value_expression, "\"hi\"");
+    }
+
+    #[test]
+    fn component_options_reject_method_and_accessor_properties() {
+        for source in [
+            r#"
+                export const options = { get define() { return false } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { get styles() { return [] } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { reflect() { return true } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { get shadow() { return false } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+        ] {
+            let error = analyze_module(source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+                .expect_err("method/accessor component option should be rejected");
+            assert_eq!(
+                error.diagnostics("probe.wc.tsx")[0].code,
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS
+            );
+        }
+    }
+
+    #[test]
+    fn form_control_method_option_reports_arrow_function_diagnostic() {
+        let source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe() {
+              const control = formControl({ value() { return "x" } });
+              return <input />;
+            }
+        "#;
+        let error = analyze_module(source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect_err("method shorthand in formControl() should be rejected");
+        let message = &error.diagnostics("probe.wc.tsx")[0].message;
+        assert!(
+            message.contains("formControl() option `value` requires an arrow function."),
+            "unexpected diagnostic: {message}"
+        );
     }
 }
