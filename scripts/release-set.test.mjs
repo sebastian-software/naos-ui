@@ -202,7 +202,7 @@ test("release validation rejects removing the main ancestry guard or Rust versio
   assert.ok(missingAncestry.some((error) => error.includes("ancestors of origin/main")))
 
   const driftingRust = validateWithReleaseWorkflow((content) =>
-    content.replace("toolchain: 1.100.1", "toolchain: stable"),
+    content.replace("toolchain: 1.101.0", "toolchain: stable"),
   )
   assert.ok(driftingRust.some((error) => error.includes("pin Rust toolchain")))
 })

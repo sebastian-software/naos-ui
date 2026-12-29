@@ -66,6 +66,8 @@
         "cargo"
       ],
       "matchPackageNames": [
+        "aho-corasick",
+        "html-escape",
         "serde",
         "serde_json",
         "thiserror"
@@ -75,6 +77,127 @@
         "patch"
       ],
       "groupName": "Rust support crates"
+    },
+    {
+      "description": "Group non-major dependency updates across benchmark apps.",
+      "matchFileNames": [
+        "benchmarks/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "pin",
+        "digest"
+      ],
+      "groupName": "Benchmark frameworks"
+    },
+    {
+      "description": "Group non-major site dependencies for docs, playground, and showcase.",
+      "matchFileNames": [
+        "sites/**"
+      ],
+      "matchPackageNames": [
+        "!oxc-parser",
+        "!oxlint",
+        "!oxfmt",
+        "!@oxlint/**",
+        "!@oxfmt/**",
+        "!typescript",
+        "!vitest",
+        "!@vitest/**"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "Site dependencies (docs, playground, showcase)"
+    },
+    {
+      "description": "Group npm oxc-parser with the OXC toolchain so oxc-parser and oxlint move together.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "oxc-parser"
+      ],
+      "groupName": "OXC toolchain"
+    },
+    {
+      "description": "Group non-major updates for shared JS build, lint, and test tooling.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchPackageNames": [
+        "vite",
+        "rollup",
+        "webpack",
+        "esbuild",
+        "@rspack/core",
+        "tsdown",
+        "prettier",
+        "@types/node",
+        "playwright",
+        "@playwright/test",
+        "convex"
+      ],
+      "groupName": "JS build, lint, and test tooling"
+    },
+    {
+      "description": "Group non-major GitHub Actions and workflow digest updates.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Group major GitHub Actions updates separately from routine updates.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "groupName": "GitHub Actions (major)"
+    },
+    {
+      "description": "Keep minimum-supported Node.js 24.0.0 and Node 24 test matrix pins in CI untouched.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/ci.yml"
+      ],
+      "matchPackageNames": [
+        "node",
+        "actions/node-versions"
+      ],
+      "matchCurrentValue": "/^(24\\.0\\.0|24)$/",
+      "enabled": false
+    },
+    {
+      "description": "Keep the Rust MSRV 1.93.0 check pin in CI untouched.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchFileNames": [
+        ".github/workflows/ci.yml"
+      ],
+      "matchPackageNames": [
+        "rust",
+        "rust-lang/rust"
+      ],
+      "matchCurrentValue": "1.93.0",
+      "enabled": false
     }
   ]
 }

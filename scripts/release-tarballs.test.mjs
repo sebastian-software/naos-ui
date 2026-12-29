@@ -263,7 +263,7 @@ function publishFixture(options) {
         dryRun: options?.dryRun ?? false,
         run: npm.run,
         log: () => {},
-        nodeVersion: "26.13.1",
+        nodeVersion: "26.15.1",
         version,
       })
     } catch (caught) {
@@ -342,7 +342,7 @@ test("isPublished treats only E404 as missing", () => {
 })
 
 test("release toolchain check requires Node 24 and npm 11.5.1", () => {
-  assert.deepEqual(validateReleaseToolchain({ nodeVersion: "26.13.1", npmVersion: "11.20.0" }), [])
+  assert.deepEqual(validateReleaseToolchain({ nodeVersion: "26.15.1", npmVersion: "11.21.3" }), [])
   assert.equal(validateReleaseToolchain({ nodeVersion: "22.18.0", npmVersion: "10.9.3" }).length, 2)
   assert.equal(validateReleaseToolchain({ nodeVersion: "24.4.1", npmVersion: "11.4.2" }).length, 1)
 })
@@ -368,7 +368,7 @@ test("release validation rejects plain npm publish in the workflow (#331)", () =
 
 test("release validation rejects a Node pin without npm Trusted Publishing support (#337)", () => {
   const errors = validateWithWorkflow((content) =>
-    content.replace("node-version: 26.13.1", "node-version: 22.18.0"),
+    content.replace("node-version: 26.15.1", "node-version: 22.18.0"),
   )
   assert.ok(errors.some((error) => error.includes("exact Node versions >= 24.5.0")))
 })

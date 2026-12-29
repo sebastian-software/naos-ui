@@ -5,7 +5,7 @@
   "description": "Rust/OXC-powered TSX compiler for Naos native interface elements.",
   "license": "Apache-2.0",
   "type": "module",
-  "packageManager": "pnpm@11.28.13",
+  "packageManager": "pnpm@11.29.1",
   "engines": {
     "node": ">=24.0.0"
   },
