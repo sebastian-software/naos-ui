@@ -4842,24 +4842,40 @@ mod tests {
 
     #[test]
     fn nesting_guard_should_stop_on_chains_the_parser_builds_in_a_loop() {
-        // OXC parses dotted type names iteratively, so only the guard would
-        // recurse through them. It must stop at the limit, even on a small
-        // test-thread stack. (Dotted namespaces recurse in the parser itself,
-        // like parentheses; the Node binding's large stack covers those.)
-        let chain = ".B".repeat(100_000);
-        for source in [
-            format!("type T = A{chain}\nexport function C() {{\n  return <p />\n}}\n"),
-            format!(
-                "type T = import(\"m\").A{chain}\nexport function C() {{\n  return <p />\n}}\n"
-            ),
-        ] {
-            let error = transform_component_module(&source, "chain.wc.tsx")
-                .expect_err("a 100k-level chain should be rejected");
-            assert_eq!(
-                error.diagnostics("chain.wc.tsx")[0].code,
-                "NAOS_NESTING_TOO_DEEP"
-            );
+        // OXC parses dotted type names iteratively, so in release builds only
+        // the guard would recurse through them and it must stop at the limit
+        // on a default test-thread stack. In debug builds, OXC 0.164 runs a
+        // recursive `#[cfg(debug_assertions)]` pointer-check walk inside
+        // `Parser::parse()`, which needs a larger stack for a 100k-level chain.
+        let run = || {
+            let chain = ".B".repeat(100_000);
+            for source in [
+                format!("type T = A{chain}\nexport function C() {{\n  return <p />\n}}\n"),
+                format!(
+                    "type T = import(\"m\").A{chain}\nexport function C() {{\n  return <p />\n}}\n"
+                ),
+            ] {
+                let error = transform_component_module(&source, "chain.wc.tsx")
+                    .expect_err("a 100k-level chain should be rejected");
+                assert_eq!(
+                    error.diagnostics("chain.wc.tsx")[0].code,
+                    "NAOS_NESTING_TOO_DEEP"
+                );
+            }
+        };
+        #[cfg(debug_assertions)]
+        {
+            let outcome = std::thread::Builder::new()
+                .stack_size(256 * 1024 * 1024)
+                .spawn(run)
+                .expect("test thread should start")
+                .join();
+            if let Err(panic) = outcome {
+                std::panic::resume_unwind(panic);
+            }
         }
+        #[cfg(not(debug_assertions))]
+        run();
     }
 
     #[test]
@@ -5637,9 +5653,9 @@ export function BadMaxSize() {
         )
         .parse();
         assert!(
-            parsed.errors.is_empty(),
+            parsed.diagnostics.is_empty(),
             "generated module should parse: {:?}\n{code}",
-            parsed.errors
+            parsed.diagnostics
         );
         code
     }
@@ -6099,9 +6115,9 @@ export function BadMaxSize() {
         let parsed =
             oxc_parser::Parser::new(&allocator, &result.code, oxc_span::SourceType::mjs()).parse();
         assert!(
-            !parsed.panicked && parsed.errors.is_empty(),
+            !parsed.fatal_error && parsed.diagnostics.is_empty(),
             "overflow component generated invalid JS: {:?}",
-            parsed.errors
+            parsed.diagnostics
         );
     }
 

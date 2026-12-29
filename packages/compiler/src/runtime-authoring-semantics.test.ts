@@ -431,16 +431,17 @@ export function RowBranch() {
   })
 
   it("evaluates a comma expression to its last value", async () => {
-    // TypeScript wants parentheses here, but the compiler accepts it.
+    // OXC 0.164 matches TypeScript and rejects unparenthesized comma operators
+    // inside JSX expression containers, so the sequence expression is parenthesized.
     const source = `
 import { For, state } from "@naos-ui/core"
 const tap = () => 0
 export function Commas() {
   const rows = state(["a", "b"])
   return (
-    <ul title={tap(), rows().length}>
-      <For each={tap(), rows()}>
-        {(row) => <li key={row} class={tap(), row}>{tap(), row}</li>}
+    <ul title={(tap(), rows().length)}>
+      <For each={(tap(), rows())}>
+        {(row) => <li key={row} class={(tap(), row)}>{(tap(), row)}</li>}
       </For>
     </ul>
   )

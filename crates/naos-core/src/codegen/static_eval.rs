@@ -13,7 +13,7 @@ use std::fmt::{self, Write as _};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrayExpressionElement, BinaryOperator, Expression, LogicalOperator, ObjectPropertyKind,
-    PropertyKey, PropertyKind, TemplateLiteral, UnaryOperator,
+    PropertyKey, TemplateLiteral, UnaryOperator,
 };
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -93,14 +93,19 @@ fn lower_static_expr_node(expression: &Expression<'_>) -> StaticExpr {
         Expression::BooleanLiteral(literal) => StaticExpr::Bool(literal.value),
         Expression::NullLiteral(_) => StaticExpr::Null,
         Expression::NumericLiteral(literal) => StaticExpr::Number(literal.value),
-        Expression::StringLiteral(literal) => StaticExpr::String(literal.value.as_str().to_owned()),
+        Expression::StringLiteral(literal) => {
+            let Some(value) = literal.value.as_str() else {
+                return StaticExpr::Dynamic;
+            };
+            StaticExpr::String(value.to_owned())
+        }
         Expression::TemplateLiteral(template) => {
             let mut quasis = Vec::with_capacity(template.quasis.len());
             for quasi in &template.quasis {
-                let Some(cooked) = quasi.value.cooked.as_ref() else {
+                let Some(cooked) = quasi.value.cooked.and_then(|cooked| cooked.as_str()) else {
                     return StaticExpr::Dynamic;
                 };
-                quasis.push(cooked.as_str().to_owned());
+                quasis.push(cooked.to_owned());
             }
             let expressions = template
                 .expressions
@@ -181,15 +186,22 @@ fn lower_static_expr_node(expression: &Expression<'_>) -> StaticExpr {
                 let ObjectPropertyKind::ObjectProperty(property) = property else {
                     return StaticExpr::Dynamic;
                 };
-                if property.computed || property.method || property.kind != PropertyKind::Init {
+                if property.key.is_computed() {
                     return StaticExpr::Dynamic;
                 }
                 let key = match &property.key {
                     PropertyKey::StaticIdentifier(identifier) => {
                         identifier.name.as_str().to_owned()
                     }
-                    PropertyKey::StringLiteral(literal) => literal.value.as_str().to_owned(),
-                    PropertyKey::NumericLiteral(literal) => js_number_to_string(literal.value),
+                    PropertyKey::StaticStringLiteral(literal) => {
+                        let Some(value) = literal.value.as_str() else {
+                            return StaticExpr::Dynamic;
+                        };
+                        value.to_owned()
+                    }
+                    PropertyKey::StaticNumericLiteral(literal) => {
+                        js_number_to_string(literal.value)
+                    }
                     _ => return StaticExpr::Dynamic,
                 };
                 properties.push((key, lower_static_expr_node(&property.value)));
@@ -507,7 +519,7 @@ fn evaluate(expression: &Expression<'_>, context: &StaticEvaluationContext) -> O
         Expression::NullLiteral(_) => Some(StaticValue::Null),
         Expression::NumericLiteral(literal) => Some(StaticValue::Number(literal.value)),
         Expression::StringLiteral(literal) => {
-            Some(StaticValue::String(literal.value.as_str().to_owned()))
+            Some(StaticValue::String(literal.value.as_str()?.to_owned()))
         }
         Expression::TemplateLiteral(template) => {
             evaluate_template_literal(template, context).map(StaticValue::String)
@@ -586,15 +598,17 @@ fn evaluate(expression: &Expression<'_>, context: &StaticEvaluationContext) -> O
                 let ObjectPropertyKind::ObjectProperty(property) = property else {
                     return None;
                 };
-                if property.computed || property.method || property.kind != PropertyKind::Init {
+                if property.key.is_computed() {
                     return None;
                 }
                 let key = match &property.key {
                     PropertyKey::StaticIdentifier(identifier) => {
                         identifier.name.as_str().to_owned()
                     }
-                    PropertyKey::StringLiteral(literal) => literal.value.as_str().to_owned(),
-                    PropertyKey::NumericLiteral(literal) => js_number_to_string(literal.value),
+                    PropertyKey::StaticStringLiteral(literal) => literal.value.as_str()?.to_owned(),
+                    PropertyKey::StaticNumericLiteral(literal) => {
+                        js_number_to_string(literal.value)
+                    }
                     _ => return None,
                 };
                 let value = evaluate(&property.value, context)?;
@@ -636,7 +650,7 @@ fn evaluate_template_literal(
 ) -> Option<String> {
     let mut output = String::new();
     for (index, quasi) in template.quasis.iter().enumerate() {
-        output.push_str(quasi.value.cooked.as_ref()?.as_str());
+        output.push_str(quasi.value.cooked?.as_str()?);
         if let Some(expression) = template.expressions.get(index) {
             let value = evaluate(expression, context)?;
             if value == StaticValue::Null {

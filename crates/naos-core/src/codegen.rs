@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     ArrowFunctionExpression, CallExpression, ChainElement, Expression, Function,
-    IdentifierReference, JSXExpression, ObjectPropertyKind, PropertyKey, PropertyKind,
+    IdentifierReference, JSXExpression, ObjectPropertyKind, PropertyKey,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -7088,7 +7088,10 @@ impl<'a> Visit<'a> for RowLocalKeyVisitor<'_> {
     fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
         self.local = false;
     }
-    fn visit_meta_property(&mut self, _: &oxc_ast::ast::MetaProperty<'a>) {
+    fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
+        self.local = false;
+    }
+    fn visit_new_target(&mut self, _: &oxc_ast::ast::NewTarget) {
         self.local = false;
     }
     fn visit_import_expression(&mut self, _: &oxc_ast::ast::ImportExpression<'a>) {
@@ -10406,12 +10409,12 @@ pub(crate) fn static_style_object_entries_from_ast(
         let ObjectPropertyKind::ObjectProperty(property) = property else {
             return None;
         };
-        if property.computed || property.method || property.kind != PropertyKind::Init {
+        if property.key.is_computed() {
             return None;
         }
         let key = match &property.key {
             PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
-            PropertyKey::StringLiteral(value) => value.value.as_str(),
+            PropertyKey::StaticStringLiteral(value) => value.value.as_str()?,
             _ => return None,
         };
         if key.is_empty() || entries.iter().any(|(existing, _)| existing == key) {
@@ -10673,7 +10676,7 @@ fn callback_body_source(callback: &str) -> &str {
         let span = expression.span();
         return &callback[span.start as usize..span.end as usize];
     }
-    let span = arrow.body.span;
+    let span = arrow.body.span();
     let body = &callback[span.start as usize..span.end as usize];
     body.strip_prefix('{')
         .and_then(|body| body.strip_suffix('}'))

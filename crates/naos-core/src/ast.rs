@@ -170,8 +170,10 @@ impl AstMetadata {
         record_uses(&mut self.effect_identifier_uses, callback_key, || {
             if let Some(expression) = arrow.get_expression() {
                 identifier_uses_from_expression(expression)
+            } else if let Some(body) = arrow.get_function_body() {
+                identifier_uses_from_statements(&body.statements)
             } else {
-                identifier_uses_from_statements(&arrow.body.statements)
+                Vec::new()
             }
         });
     }
@@ -323,31 +325,30 @@ pub(crate) fn analyze_module(
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::tsx());
     let parsed = Parser::new(&allocator, source, source_type).parse();
 
-    if !parsed.errors.is_empty() {
+    if !parsed.diagnostics.is_empty() {
         let messages = parsed
-            .errors
+            .diagnostics
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join(", ");
         let errors = parsed
-            .errors
+            .diagnostics
             .iter()
             .map(|error| {
-                let label = error.labels.as_ref().and_then(|labels| {
-                    labels
-                        .iter()
-                        .find(|label| label.primary())
-                        .or_else(|| labels.first())
-                });
+                let label = error
+                    .labels
+                    .iter()
+                    .find(|label| label.primary())
+                    .or_else(|| error.labels.first());
                 ParseErrorDetail {
                     message: error.message.to_string(),
                     // Label text mostly repeats the message, so only
                     // OXC's help text becomes the hint.
                     hint: error.help.as_ref().map(ToString::to_string),
                     span: label.map(|label| DiagnosticSpan {
-                        start: label.offset(),
-                        end: label.offset() + label.len(),
+                        start: label.offset() as usize,
+                        end: label.offset() as usize + label.len() as usize,
                     }),
                 }
             })
@@ -405,12 +406,18 @@ fn reject_excessive_nesting(program: &Program<'_>) -> CompilerResult<()> {
 #[derive(Default)]
 struct NestingDepthGuard {
     depth: usize,
+    #[cfg(test)]
+    max_depth: usize,
     exceeded_at: Option<Span>,
 }
 
 impl<'a> Visit<'a> for NestingDepthGuard {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         self.depth += 1;
+        #[cfg(test)]
+        {
+            self.max_depth = self.max_depth.max(self.depth);
+        }
         if self.depth > MAX_AST_DEPTH && self.exceeded_at.is_none() {
             self.exceeded_at = Some(kind.span());
         }
@@ -495,9 +502,27 @@ impl<'a> Visit<'a> for NestingDepthGuard {
         }
     }
 
-    fn visit_ts_module_declaration(&mut self, declaration: &oxc_ast::ast::TSModuleDeclaration<'a>) {
+    fn visit_ts_external_module_declaration(
+        &mut self,
+        declaration: &oxc_ast::ast::TSExternalModuleDeclaration<'a>,
+    ) {
         if self.exceeded_at.is_none() {
-            walk::walk_ts_module_declaration(self, declaration);
+            walk::walk_ts_external_module_declaration(self, declaration);
+        }
+    }
+
+    fn visit_ts_namespace_declaration(
+        &mut self,
+        declaration: &oxc_ast::ast::TSNamespaceDeclaration<'a>,
+    ) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_namespace_declaration(self, declaration);
+        }
+    }
+
+    fn visit_ts_global_declaration(&mut self, declaration: &oxc_ast::ast::TSGlobalDeclaration<'a>) {
+        if self.exceeded_at.is_none() {
+            walk::walk_ts_global_declaration(self, declaration);
         }
     }
 }
@@ -572,10 +597,8 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 capture_core_helper_imports(import, facts);
                 capture_runtime_import(self.source, &self.type_erasure, import, facts)?;
             }
-            Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(Declaration::FunctionDeclaration(function))
-                    if is_component_function(function) =>
-                {
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::FunctionDeclaration(function) if is_component_function(function) => {
                     push_function_component(
                         self.source,
                         self.program,
@@ -584,7 +607,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                         facts,
                     )?;
                 }
-                Some(Declaration::VariableDeclaration(declaration))
+                Declaration::VariableDeclaration(declaration)
                     if declaration.declarations.iter().any(|declarator| {
                         binding_identifier_name(&declarator.id) == Some("options")
                     }) =>
@@ -642,6 +665,7 @@ fn module_statement_source(
 ) -> CompilerResult<Option<String>> {
     let class_name = format!("{component_name}Element");
     let declaration = match statement {
+        Statement::ExportDeclaration(export) => Some(&export.declaration),
         Statement::ExportNamedDeclaration(export) => {
             if export.export_kind == ImportOrExportKind::Type {
                 return Ok(None);
@@ -655,7 +679,22 @@ fn module_statement_source(
                     )?;
                 }
             }
-            export.declaration.as_ref()
+            None
+        }
+        Statement::ExportFromDeclaration(export) => {
+            if export.export_kind == ImportOrExportKind::Type {
+                return Ok(None);
+            }
+            for specifier in &export.specifiers {
+                if specifier.export_kind != ImportOrExportKind::Type {
+                    reject_generated_export_name(
+                        &specifier.exported,
+                        component_name,
+                        specifier.span,
+                    )?;
+                }
+            }
+            None
         }
         Statement::ExportAllDeclaration(export) => {
             if export.export_kind == ImportOrExportKind::Type {
@@ -762,10 +801,12 @@ fn reject_generated_export_name(
     component_name: &str,
     span: Span,
 ) -> CompilerResult<()> {
-    let name = match exported {
-        ModuleExportName::IdentifierName(identifier) => identifier.name.as_str(),
-        ModuleExportName::IdentifierReference(identifier) => identifier.name.as_str(),
+    let Some(name) = (match exported {
+        ModuleExportName::IdentifierName(identifier) => Some(identifier.name.as_str()),
+        ModuleExportName::IdentifierReference(identifier) => Some(identifier.name.as_str()),
         ModuleExportName::StringLiteral(literal) => literal.value.as_str(),
+    }) else {
+        return Ok(());
     };
     if name != "default" && name != component_name {
         return Ok(());
@@ -1096,8 +1137,47 @@ fn lower_component_options(
     let mut result = ComponentOptions::default();
     let mut reflect_entry_spans = Vec::new();
     for property in &options.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            continue;
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(key) = property_key_name(&method.key) else {
+                    continue;
+                };
+                match key {
+                    "shadow" => {
+                        return Err(unsupported_with_code(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component options only support `styles`, `define`, `delegatesFocus`, and `reflect`.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                        ));
+                    }
+                    "define" | "delegatesFocus" => {
+                        return Err(unsupported_with_code(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            format!("Component option `{key}` requires a boolean literal."),
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                        ));
+                    }
+                    "reflect" => {
+                        return Err(unsupported_with_code_and_span(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component option `reflect` requires a boolean literal or an array of string literals.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
+                        ));
+                    }
+                    "styles" => {
+                        return Err(unsupported_with_code_and_span(
+                            DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                            "Component option `styles` requires an array literal.",
+                            DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
+                        ));
+                    }
+                    _ => continue,
+                }
+            }
+            ObjectPropertyKind::SpreadProperty(_) => continue,
         };
         let Some(key) = property_key_name(&property.key) else {
             continue;
@@ -1148,7 +1228,15 @@ fn lower_component_options(
                                 SourceSpan::from_oxc(element.span()).to_diagnostic(),
                             ));
                         };
-                        let name = literal.value.as_str().to_owned();
+                        let Some(name) = literal.value.as_str() else {
+                            return Err(unsupported_with_code_and_span(
+                                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS,
+                                "Component option `reflect` array entries must be valid UTF-8 string literals.",
+                                DIAGNOSTIC_HINT_COMPONENT_OPTIONS,
+                                SourceSpan::from_oxc(literal.span).to_diagnostic(),
+                            ));
+                        };
+                        let name = name.to_owned();
                         reflect_entry_spans.push((
                             name.clone(),
                             SourceSpan::from_oxc(literal.span).to_diagnostic(),
@@ -1190,7 +1278,9 @@ fn lower_component_options(
 fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
     match key {
         PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.as_str()),
-        PropertyKey::StringLiteral(value) => Some(value.value.as_str()),
+        PropertyKey::StaticStringLiteral(value) | PropertyKey::StringLiteral(value) => {
+            value.value.as_str()
+        }
         _ => None,
     }
 }
@@ -1203,9 +1293,9 @@ fn capture_runtime_import(
 ) -> CompilerResult<()> {
     let import_source = import.source.value.as_str();
     if import.import_kind == ImportOrExportKind::Type
-        || import_source == "@naos-ui/core"
-        || import_source.contains(".wc")
-        || is_inline_css_source(import_source)
+        || import_source.is_some_and(|source| {
+            source == "@naos-ui/core" || source.contains(".wc") || is_inline_css_source(source)
+        })
     {
         return Ok(());
     }
@@ -1230,7 +1320,7 @@ fn capture_core_helper_imports(
     import: &oxc_ast::ast::ImportDeclaration<'_>,
     facts: &mut AstModuleFacts,
 ) {
-    if import.source.value.as_str() != "@naos-ui/core"
+    if import.source.value.as_str() != Some("@naos-ui/core")
         || import.import_kind == ImportOrExportKind::Type
     {
         return;
@@ -1278,7 +1368,9 @@ fn capture_component_imports(
     import: &oxc_ast::ast::ImportDeclaration<'_>,
     facts: &mut AstModuleFacts,
 ) {
-    let source = import.source.value.as_str();
+    let Some(source) = import.source.value.as_str() else {
+        return;
+    };
     if !source.contains(".wc") {
         return;
     }
@@ -1316,7 +1408,9 @@ fn capture_component_imports(
 }
 
 fn capture_style_imports(import: &oxc_ast::ast::ImportDeclaration<'_>, facts: &mut AstModuleFacts) {
-    let source = import.source.value.as_str();
+    let Some(source) = import.source.value.as_str() else {
+        return;
+    };
     if !is_inline_css_source(source) {
         return;
     }
@@ -1837,7 +1931,11 @@ fn lower_jsx_attribute(
                 match &attribute.value {
                     None => AttributeValue::Boolean,
                     Some(JSXAttributeValue::StringLiteral(value)) => {
-                        AttributeValue::Static(decode_jsx_entities(value.value.as_str()))
+                        let raw = value.value.as_str().map_or_else(
+                            || Cow::Owned(value.value.display().to_string()),
+                            Cow::Borrowed,
+                        );
+                        AttributeValue::Static(decode_jsx_entities(&raw))
                     }
                     Some(JSXAttributeValue::ExpressionContainer(container)) => {
                         if let JSXExpression::JSXElement(element) = &container.expression {
@@ -2211,12 +2309,12 @@ fn lower_list_callback(
     list_span: DiagnosticSpan,
 ) -> CompilerResult<TemplateList> {
     let callback_span = SourceSpan::from_oxc(callback.span).to_diagnostic();
-    if !callback.expression {
+    let Some(body_expression) = callback.get_expression() else {
         return Err(unsupported_list_at(
             format!("{label} must use an expression body that returns JSX."),
             callback_span,
         ));
-    }
+    };
     if callback.params.rest.is_some() || !(1..=2).contains(&callback.params.items.len()) {
         return Err(unsupported_list_at(
             format!("{label} currently supports item and index parameters only."),
@@ -2239,21 +2337,9 @@ fn lower_list_callback(
         None if item_name == "index" => "__naosUnusedIndex",
         None => "index",
     };
-    let Some(Statement::ExpressionStatement(statement)) = callback.body.statements.first() else {
-        return Err(unsupported_list_at(
-            format!("{label} must return a JSX element expression."),
-            callback_span,
-        ));
-    };
-    if callback.body.statements.len() != 1 {
-        return Err(unsupported_list_at(
-            format!("{label} must return a JSX element expression."),
-            callback_span,
-        ));
-    }
     // Only a non-element body is a list-shape error; errors inside the row
     // element keep their own code, span, and hint.
-    let Expression::JSXElement(row) = statement.expression.without_parentheses() else {
+    let Expression::JSXElement(row) = body_expression.without_parentheses() else {
         return Err(unsupported_list_at(
             format!("{label} must return a JSX element expression."),
             callback_span,
@@ -2494,13 +2580,22 @@ fn lower_list_virtual(
     let mut on_range_change: Option<String> = None;
 
     for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return Err(unsupported_list_at(
-                "<For> `virtual` does not support spread properties in its static options object.",
-                element_span,
-            ));
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(_) => {
+                return Err(unsupported_list_at(
+                    "<For> `virtual` accepts only static option keys and non-method property values.",
+                    element_span,
+                ));
+            }
+            ObjectPropertyKind::SpreadProperty(_) => {
+                return Err(unsupported_list_at(
+                    "<For> `virtual` does not support spread properties in its static options object.",
+                    element_span,
+                ));
+            }
         };
-        if property.computed || property.method {
+        if property.key.is_computed() {
             return Err(unsupported_list_at(
                 "<For> `virtual` accepts only static option keys and non-method property values.",
                 element_span,
@@ -2508,7 +2603,15 @@ fn lower_list_virtual(
         }
         let key_name = match &property.key {
             PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
-            PropertyKey::StringLiteral(literal) => literal.value.as_str(),
+            PropertyKey::StaticStringLiteral(literal) => {
+                let Some(value) = literal.value.as_str() else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual` option keys must be static identifiers or string literals.",
+                        element_span,
+                    ));
+                };
+                value
+            }
             _ => {
                 return Err(unsupported_list_at(
                     "<For> `virtual` option keys must be static identifiers or string literals.",
@@ -2576,9 +2679,9 @@ fn lower_list_virtual(
                     ));
                 };
                 scroller = match literal.value.as_str() {
-                    "parent" => TemplateListVirtualScroller::Parent,
-                    "self" => TemplateListVirtualScroller::SelfContainer,
-                    "window" => TemplateListVirtualScroller::Window,
+                    Some("parent") => TemplateListVirtualScroller::Parent,
+                    Some("self") => TemplateListVirtualScroller::SelfContainer,
+                    Some("window") => TemplateListVirtualScroller::Window,
                     _ => {
                         return Err(unsupported_list_at(
                             "<For> `virtual.scroller` must be \"parent\", \"self\", or \"window\".",
@@ -2595,8 +2698,8 @@ fn lower_list_virtual(
                     ));
                 };
                 anchor = match literal.value.as_str() {
-                    "start" => TemplateListVirtualAnchor::Start,
-                    "end" => TemplateListVirtualAnchor::End,
+                    Some("start") => TemplateListVirtualAnchor::Start,
+                    Some("end") => TemplateListVirtualAnchor::End,
                     _ => {
                         return Err(unsupported_list_at(
                             "<For> `virtual.anchor` must be \"start\" or \"end\".",
@@ -2616,13 +2719,22 @@ fn lower_list_virtual(
                 Expression::ObjectExpression(scaled_obj) => {
                     let mut max_size: Option<String> = None;
                     for scaled_prop in &scaled_obj.properties {
-                        let ObjectPropertyKind::ObjectProperty(scaled_prop) = scaled_prop else {
-                            return Err(unsupported_list_at(
-                                "<For> `virtual.scaled` does not support spread properties.",
-                                element_span,
-                            ));
+                        let scaled_prop = match scaled_prop {
+                            ObjectPropertyKind::ObjectProperty(prop) => prop,
+                            ObjectPropertyKind::MethodProperty(_) => {
+                                return Err(unsupported_list_at(
+                                    "<For> `virtual.scaled` accepts only a static `{ maxSize }` object literal.",
+                                    element_span,
+                                ));
+                            }
+                            ObjectPropertyKind::SpreadProperty(_) => {
+                                return Err(unsupported_list_at(
+                                    "<For> `virtual.scaled` does not support spread properties.",
+                                    element_span,
+                                ));
+                            }
                         };
-                        if scaled_prop.computed || scaled_prop.method || scaled_prop.shorthand {
+                        if scaled_prop.key.is_computed() || scaled_prop.shorthand {
                             return Err(unsupported_list_at(
                                 "<For> `virtual.scaled` accepts only a static `{ maxSize }` object literal.",
                                 element_span,
@@ -2630,7 +2742,15 @@ fn lower_list_virtual(
                         }
                         let scaled_key = match &scaled_prop.key {
                             PropertyKey::StaticIdentifier(ident) => ident.name.as_str(),
-                            PropertyKey::StringLiteral(lit) => lit.value.as_str(),
+                            PropertyKey::StaticStringLiteral(lit) => {
+                                let Some(value) = lit.value.as_str() else {
+                                    return Err(unsupported_list_at(
+                                        "<For> `virtual.scaled` keys must be static identifiers or string literals.",
+                                        element_span,
+                                    ));
+                                };
+                                value
+                            }
                             _ => {
                                 return Err(unsupported_list_at(
                                     "<For> `virtual.scaled` keys must be static identifiers or string literals.",
@@ -3015,10 +3135,40 @@ fn capture_form_control_definition(
     let mut reset_callback = None;
     let mut disabled_expression = None;
     for property in &options.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return Err(unsupported(
-                "formControl() does not support spread options.",
-            ));
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(method) => {
+                let Some(key) = property_key_name(&method.key) else {
+                    return Err(unsupported("formControl() requires static option names."));
+                };
+                match key {
+                    "model" => {
+                        return Err(unsupported(
+                            "formControl() model must be the literal 'value' or 'checked'.",
+                        ));
+                    }
+                    "disabled" => {
+                        return Err(unsupported(
+                            "formControl() option `disabled` must be a boolean prop identifier, not a method or accessor.",
+                        ));
+                    }
+                    "value" | "state" | "validate" | "afterValidate" | "restore" | "reset" => {
+                        return Err(unsupported(format!(
+                            "formControl() option `{key}` requires an arrow function."
+                        )));
+                    }
+                    _ => {
+                        return Err(unsupported(format!(
+                            "Unknown formControl() option `{key}`."
+                        )));
+                    }
+                }
+            }
+            ObjectPropertyKind::SpreadProperty(_) => {
+                return Err(unsupported(
+                    "formControl() does not support spread options.",
+                ));
+            }
         };
         let Some(key) = property_key_name(&property.key) else {
             return Err(unsupported("formControl() requires static option names."));
@@ -3027,8 +3177,8 @@ fn capture_form_control_definition(
             use crate::model::FormValueModel;
             model = match property.value.get_inner_expression() {
                 Expression::StringLiteral(literal) => match literal.value.as_str() {
-                    "value" => Some(FormValueModel::Value),
-                    "checked" => Some(FormValueModel::Checked),
+                    Some("value") => Some(FormValueModel::Value),
+                    Some("checked") => Some(FormValueModel::Checked),
                     _ => None,
                 },
                 _ => None,
@@ -3057,22 +3207,17 @@ fn capture_form_control_definition(
         let callback = form_callback_source(source, erasure, arrow)?;
         match key {
             "value" | "state" => {
-                let expression = if arrow.expression
+                let expression = if let Some(body_expr) = arrow.get_expression()
                     && arrow.params.items.is_empty()
                     && arrow.params.rest.is_none()
                 {
-                    let Some(Statement::ExpressionStatement(statement)) =
-                        arrow.body.statements.first()
-                    else {
-                        return Err(unsupported("Expected a form control expression."));
-                    };
                     let expr = erased_source_span(
                         source,
                         erasure,
-                        SourceSpan::from_oxc(statement.expression.span()),
+                        SourceSpan::from_oxc(body_expr.span()),
                     )?
                     .into_owned();
-                    metadata.record_identifier_uses(&expr, &statement.expression);
+                    metadata.record_identifier_uses(&expr, body_expr);
                     expr
                 } else {
                     let wrapped = format!("({callback})()");
@@ -3143,7 +3288,7 @@ fn form_callback_source(
             )?
         ));
     }
-    let body = erased_source_span(source, erasure, SourceSpan::from_oxc(arrow.body.span))?;
+    let body = erased_source_span(source, erasure, SourceSpan::from_oxc(arrow.body.span()))?;
     Ok(format!("({}) => {body}", params.join(", ")))
 }
 
@@ -3152,14 +3297,12 @@ fn capture_keyed_selector(
     arrow: &ArrowFunctionExpression<'_>,
     semantics: &AstComponentSemantics,
 ) -> Option<KeyedSelectorDefinition> {
-    if !arrow.expression || arrow.params.items.len() != 1 || arrow.params.rest.is_some() {
+    let body_expr = arrow.get_expression()?;
+    if arrow.params.items.len() != 1 || arrow.params.rest.is_some() {
         return None;
     }
     let parameter_name = binding_identifier_name(&arrow.params.items[0].pattern)?;
-    let Statement::ExpressionStatement(statement) = arrow.body.statements.first()? else {
-        return None;
-    };
-    let Expression::BinaryExpression(binary) = &statement.expression else {
+    let Expression::BinaryExpression(binary) = body_expr else {
         return None;
     };
     let source_name = keyed_selector_source_name(binary, parameter_name, semantics)?;
@@ -3230,17 +3373,18 @@ fn is_returned_jsx_callback(expression: &Expression<'_>) -> bool {
 }
 
 fn arrow_function_returns_jsx(arrow: &ArrowFunctionExpression<'_>) -> bool {
-    arrow
-        .body
-        .statements
-        .iter()
-        .any(|statement| match statement {
+    if let Some(expression) = arrow.get_expression() {
+        return expression_is_jsx(expression);
+    }
+    arrow.get_function_body().is_some_and(|body| {
+        body.statements.iter().any(|statement| match statement {
             Statement::ExpressionStatement(statement) => expression_is_jsx(&statement.expression),
             Statement::ReturnStatement(statement) => {
                 statement.argument.as_ref().is_some_and(expression_is_jsx)
             }
             _ => false,
         })
+    })
 }
 
 fn expression_is_jsx(expression: &Expression<'_>) -> bool {
@@ -3416,10 +3560,16 @@ fn capture_event_dispatch_options(
     };
     let mut options = EventDispatchOptions::default();
     for property in &object.properties {
-        let ObjectPropertyKind::ObjectProperty(property) = property else {
-            return Err(invalid("can't use spread", property.span()));
+        let property = match property {
+            ObjectPropertyKind::ObjectProperty(property) => property,
+            ObjectPropertyKind::MethodProperty(method) => {
+                return Err(invalid("need a boolean literal", method.span));
+            }
+            ObjectPropertyKind::SpreadProperty(spread) => {
+                return Err(invalid("can't use spread", spread.span));
+            }
         };
-        if property.computed {
+        if property.key.is_computed() {
             return Err(invalid("can't use computed keys", property.span));
         }
         let Some(key) = property_key_name(&property.key) else {
@@ -3446,7 +3596,7 @@ fn capture_event_dispatch_options(
 
 fn argument_string_literal<'a>(argument: &'a Argument<'a>) -> Option<&'a str> {
     match argument {
-        Argument::StringLiteral(literal) => Some(literal.value.as_str()),
+        Argument::StringLiteral(literal) => literal.value.as_str(),
         _ => None,
     }
 }
@@ -3602,4 +3752,142 @@ fn strip_type_argument_delimiters(source: &str) -> &str {
         return trimmed[1..trimmed.len() - 1].trim();
     }
     trimmed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nesting_depth_guard_stops_descending_at_limit_for_dotted_type_chains() {
+        let chain = ".B".repeat(MAX_AST_DEPTH + 500);
+        for source in [
+            format!("type T = A{chain}\nexport function C() {{ return <p /> }}\n"),
+            format!("type T = import(\"m\").A{chain}\nexport function C() {{ return <p /> }}\n"),
+        ] {
+            let allocator = Allocator::default();
+            let parsed = Parser::new(&allocator, &source, SourceType::tsx()).parse();
+            assert!(
+                parsed.diagnostics.is_empty(),
+                "chain fixture should parse: {:?}",
+                parsed.diagnostics
+            );
+            let mut guard = NestingDepthGuard::default();
+            guard.visit_program(&parsed.program);
+            assert!(guard.exceeded_at.is_some());
+            assert!(guard.max_depth <= MAX_AST_DEPTH + 2);
+        }
+    }
+
+    #[test]
+    fn computed_string_literal_keys_work_in_options_and_form_control() {
+        let define_source = r#"
+            export const options = { ["define"]: false };
+            export function Probe() {
+              return <p>ok</p>;
+            }
+        "#;
+        let define_facts = analyze_module(define_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `define` option should analyze");
+        assert!(!define_facts.component_options.define);
+
+        let styles_source = r#"
+            import css from "./probe.css?inline";
+            export const options = { ["styles"]: [css] };
+            export function Probe() {
+              return <p>ok</p>;
+            }
+        "#;
+        let styles_facts = analyze_module(styles_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `styles` option should analyze");
+        assert_eq!(styles_facts.component_options.styles, vec!["css"]);
+
+        let form_source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe() {
+              const control = formControl({ ["value"]: () => "hi" });
+              return <input />;
+            }
+        "#;
+        let form_facts = analyze_module(form_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect("computed string literal `value` option in formControl should analyze");
+        let controls = &form_facts.function_components[0].semantics.form_controls;
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].value_expression, "\"hi\"");
+    }
+
+    #[test]
+    fn component_options_reject_method_and_accessor_properties() {
+        for source in [
+            r#"
+                export const options = { get define() { return false } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { get styles() { return [] } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { reflect() { return true } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+            r#"
+                export const options = { get shadow() { return false } };
+                export function Probe() {
+                  return <p>ok</p>;
+                }
+            "#,
+        ] {
+            let error = analyze_module(source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+                .expect_err("method/accessor component option should be rejected");
+            assert_eq!(
+                error.diagnostics("probe.wc.tsx")[0].code,
+                DIAGNOSTIC_CODE_UNSUPPORTED_COMPONENT_OPTIONS
+            );
+        }
+    }
+
+    #[test]
+    fn form_control_method_option_reports_arrow_function_diagnostic() {
+        let source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe() {
+              const control = formControl({ value() { return "x" } });
+              return <input />;
+            }
+        "#;
+        let error = analyze_module(source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+            .expect_err("method shorthand in formControl() should be rejected");
+        let message = &error.diagnostics("probe.wc.tsx")[0].message;
+        assert!(
+            message.contains("formControl() option `value` requires an arrow function."),
+            "unexpected diagnostic: {message}"
+        );
+
+        let disabled_source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe({ disabled = false }: { disabled?: boolean }) {
+              const control = formControl({
+                value: () => "x",
+                get disabled() { return disabled },
+              });
+              return <input />;
+            }
+        "#;
+        let disabled_error =
+            analyze_module(disabled_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+                .expect_err("accessor `disabled` option in formControl() should be rejected");
+        let disabled_message = &disabled_error.diagnostics("probe.wc.tsx")[0].message;
+        assert!(
+            disabled_message
+                .contains("formControl() option `disabled` must be a boolean prop identifier"),
+            "unexpected diagnostic: {disabled_message}"
+        );
+    }
 }

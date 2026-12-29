@@ -18,9 +18,10 @@ use std::collections::HashSet;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     AccessorProperty, AccessorPropertyType, ArrowFunctionExpression, Class, ClassElement,
-    Declaration, ExportAllDeclaration, ExportDefaultDeclaration, ExportDefaultDeclarationKind,
-    ExportNamedDeclaration, Expression, FormalParameter, FormalParameterRest, Function,
-    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, MethodDefinition,
+    Declaration, ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, ExportNamedDeclaration, ExportSpecifier,
+    Expression, FormalParameter, FormalParameterRest, Function, IdentifierReference,
+    ImportDeclaration, ImportDeclarationSpecifier, ImportOrExportKind, MethodDefinition,
     MethodDefinitionType, Program, PropertyDefinition, PropertyDefinitionType, Statement,
     TSAsExpression, TSClassImplements, TSNonNullExpression, TSSatisfiesExpression, TSThisParameter,
     TSTypeAnnotation, TSTypeAssertion, TSTypeParameterDeclaration, TSTypeParameterInstantiation,
@@ -148,7 +149,7 @@ pub(crate) fn strip_typescript(code: &str) -> CompilerResult<String> {
     let allocator = Allocator::default();
     let source_type = SourceType::mjs().with_typescript(true);
     let parsed = Parser::new(&allocator, code, source_type).parse();
-    if parsed.panicked || !parsed.errors.is_empty() {
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         return Ok(code.to_owned());
     }
 
@@ -364,7 +365,15 @@ impl TypeStripper<'_> {
             Declaration::VariableDeclaration(it) => it.declare,
             Declaration::FunctionDeclaration(it) => it.declare || it.body.is_none(),
             Declaration::ClassDeclaration(it) => it.declare,
-            Declaration::TSModuleDeclaration(it) => {
+            Declaration::TSExternalModuleDeclaration(it) => {
+                if !it.declare {
+                    self.report(
+                        "TypeScript namespaces aren't supported in component code. Move the values to a regular module.",
+                    );
+                }
+                true
+            }
+            Declaration::TSNamespaceDeclaration(it) => {
                 if !it.declare {
                     self.report(
                         "TypeScript namespaces aren't supported in component code. Move the values to a regular module.",
@@ -411,6 +420,33 @@ impl TypeStripper<'_> {
             }
         }
     }
+    fn visit_export_specifiers_list<'a>(
+        &mut self,
+        span: Span,
+        export_kind: ImportOrExportKind,
+        specifiers: &[ExportSpecifier<'a>],
+    ) {
+        if export_kind.is_type() {
+            self.blank_statement(span);
+            return;
+        }
+        let type_specifiers = specifiers
+            .iter()
+            .filter(|specifier| specifier.export_kind.is_type())
+            .count();
+        if !specifiers.is_empty() && type_specifiers == specifiers.len() {
+            self.blank_statement(span);
+            return;
+        }
+        for specifier in specifiers {
+            if specifier.export_kind.is_type() {
+                let span = self.with_separator(specifier.span, None);
+                self.blank(span);
+            } else {
+                self.visit_export_specifier(specifier);
+            }
+        }
+    }
 }
 
 impl<'a> Visit<'a> for TypeStripper<'_> {
@@ -422,7 +458,8 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSInterfaceDeclaration(_)
             | Statement::TSEnumDeclaration(_)
-            | Statement::TSModuleDeclaration(_)
+            | Statement::TSExternalModuleDeclaration(_)
+            | Statement::TSNamespaceDeclaration(_)
             | Statement::TSGlobalDeclaration(_)
             | Statement::TSImportEqualsDeclaration(_) => {
                 let declaration = it.as_declaration().expect("declaration statement");
@@ -490,43 +527,27 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
         });
     }
 
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        if self.type_only_declaration(&it.declaration) {
+            self.blank_statement(it.span);
+            return;
+        }
+        if self.skip_component_void_statements
+            && let Declaration::FunctionDeclaration(function) = &it.declaration
+            && is_exported_component_function(function)
+        {
+            self.visit_component_function(function);
+            return;
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
     fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
-        if it.export_kind.is_type() {
-            self.blank_statement(it.span);
-            return;
-        }
-        if let Some(declaration) = &it.declaration {
-            if self.type_only_declaration(declaration) {
-                self.blank_statement(it.span);
-                return;
-            }
-            if self.skip_component_void_statements
-                && let Declaration::FunctionDeclaration(function) = declaration
-                && is_exported_component_function(function)
-            {
-                self.visit_component_function(function);
-                return;
-            }
-            walk::walk_export_named_declaration(self, it);
-            return;
-        }
-        let type_specifiers = it
-            .specifiers
-            .iter()
-            .filter(|specifier| specifier.export_kind.is_type())
-            .collect::<Vec<_>>();
-        if !it.specifiers.is_empty() && type_specifiers.len() == it.specifiers.len() {
-            self.blank_statement(it.span);
-            return;
-        }
-        for specifier in &it.specifiers {
-            if specifier.export_kind.is_type() {
-                let span = self.with_separator(specifier.span, None);
-                self.blank(span);
-            } else {
-                self.visit_export_specifier(specifier);
-            }
-        }
+        self.visit_export_specifiers_list(it.span, it.export_kind, &it.specifiers);
+    }
+
+    fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
+        self.visit_export_specifiers_list(it.span, it.export_kind, &it.specifiers);
     }
 
     fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
@@ -670,7 +691,7 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 self.blank(return_type.span);
             }
         }
-        self.visit_function_body(&it.body);
+        self.visit_arrow_function_body(&it.body);
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {
@@ -698,11 +719,12 @@ impl<'a> Visit<'a> for TypeStripper<'_> {
                 it.type_parameters
                     .as_ref()
                     .map(|parameters| parameters.span.end),
-                it.super_class
+                it.heritage
                     .as_ref()
-                    .map(|super_class| super_class.span().end),
-                it.super_type_arguments
+                    .map(|heritage| heritage.expression.span().end),
+                it.heritage
                     .as_ref()
+                    .and_then(|heritage| heritage.type_arguments.as_ref())
                     .map(|arguments| arguments.span.end),
             ]
             .into_iter()
@@ -892,9 +914,9 @@ mod tests {
         let allocator = oxc_allocator::Allocator::default();
         let parsed = oxc_parser::Parser::new(&allocator, code, oxc_span::SourceType::mjs()).parse();
         assert!(
-            !parsed.panicked && parsed.errors.is_empty(),
+            !parsed.fatal_error && parsed.diagnostics.is_empty(),
             "expected plain JavaScript, got {:?} for:\n{code}",
-            parsed.errors
+            parsed.diagnostics
         );
     }
 
@@ -1059,7 +1081,7 @@ mod tests {
 
     #[test]
     fn finds_markers_and_keywords_past_comments() {
-        let code = "import { type Foo /* type only */, bar } from \"./h.js\"\nimport Default, /* c */ * as ns from \"./k\"\nconst el = bar(Default) /* always present! */ !\nfunction fn(x /* optional? */ ?: number, y: Foo) { return x }\nclass A implements /* implements */ Foo { a = 1 }\nconst B = @dec /* class */ abstract class {}\n";
+        let code = "import { type Foo /* type only */, bar } from \"./h.js\"\nimport Default, /* c */ * as ns from \"./k\"\nconst el = bar(Default) /* always present! */ !\nfunction fn(y: Foo, x /* optional? */ ?: number) { return x }\nclass A implements /* implements */ Foo { a = 1 }\nconst B = @dec /* class */ abstract class {}\n";
         let stripped = strip(code);
         assert!(!stripped.contains("Foo"), "{stripped}");
         assert!(!stripped.contains("* as ns"), "{stripped}");

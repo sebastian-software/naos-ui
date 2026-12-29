@@ -310,7 +310,7 @@ fn parse_js_source<'a>(allocator: &'a Allocator, source: &'a str) -> Option<Pars
             ..ParseOptions::default()
         })
         .parse();
-    if !parsed.errors.is_empty() {
+    if !parsed.diagnostics.is_empty() {
         return None;
     }
     Some(ParsedJs::Program(parsed.program))
@@ -674,8 +674,8 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
     }
 
     fn visit_class(&mut self, class: &Class<'a>) {
-        if let Some(super_class) = &class.super_class {
-            self.visit_expression(super_class);
+        if let Some(heritage) = &class.heritage {
+            self.visit_expression(&heritage.expression);
         }
         let mut names = BTreeSet::new();
         if let Some(id) = &class.id {
@@ -720,21 +720,21 @@ impl<'a, 'e> Visit<'a> for LoweringVisitor<'e> {
             }
             return;
         }
-        if property.computed {
+        if property.key.is_computed() {
             self.visit_property_key(&property.key);
         }
         self.visit_expression(&property.value);
     }
 
     fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
-        if method.computed {
+        if method.key.is_computed() {
             self.visit_class_key(&method.key);
         }
         self.visit_function(&method.value, ScopeFlags::empty());
     }
 
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
-        if property.computed {
+        if property.key.is_computed() {
             self.visit_class_key(&property.key);
         }
         if let Some(value) = &property.value {
@@ -1118,7 +1118,7 @@ impl<'a, 'e> Visit<'a> for PropCaptureVisitor<'e> {
             }
             return;
         }
-        if property.computed {
+        if property.key.is_computed() {
             self.visit_property_key(&property.key);
         }
         self.visit_expression(&property.value);
@@ -1256,8 +1256,8 @@ fn collect_var_names_in_statement(statement: &Statement<'_>, names: &mut BTreeSe
         }
         Statement::LabeledStatement(stmt) => collect_var_names_in_statement(&stmt.body, names),
         Statement::WithStatement(stmt) => collect_var_names_in_statement(&stmt.body, names),
-        Statement::ExportNamedDeclaration(decl) => {
-            if let Some(Declaration::VariableDeclaration(v)) = &decl.declaration
+        Statement::ExportDeclaration(decl) => {
+            if let Declaration::VariableDeclaration(v) = &decl.declaration
                 && v.kind == VariableDeclarationKind::Var
             {
                 for declarator in &v.declarations {

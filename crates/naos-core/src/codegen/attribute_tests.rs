@@ -35,7 +35,11 @@ fn render(source: &str, props: Option<&str>) -> String {
 fn assert_valid_module(code: &str) {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, code, SourceType::mjs()).parse();
-    assert!(parsed.errors.is_empty(), "{:?}\n{code}", parsed.errors);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "{:?}\n{code}",
+        parsed.diagnostics
+    );
 }
 
 const NAMESPACED: &str = r##"

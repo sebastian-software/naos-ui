@@ -423,7 +423,7 @@ fn parse_dependency_source<'a>(
             ..ParseOptions::default()
         })
         .parse();
-    if !parsed.errors.is_empty() {
+    if !parsed.diagnostics.is_empty() {
         return None;
     }
     Some(ParsedSource::Program(parsed.program))
@@ -708,7 +708,8 @@ impl<'a> Visit<'a> for DependencyVisitor {
     fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
         let may_invoke = member
             .static_property_name()
-            .is_none_or(|name| is_invoking_member(&name));
+            .and_then(|name| name.as_str())
+            .is_none_or(is_invoking_member);
         self.visit_member_object(&member.object, may_invoke);
         self.visit_expression(&member.expression);
     }
