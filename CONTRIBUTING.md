@@ -6,13 +6,13 @@ the command vocabulary, and the conventions CI enforces.
 ## Prerequisites
 
 - Node.js ≥ 24
-- pnpm 11.29.1 (pinned via `packageManager`; `corepack enable` activates it)
+- pnpm 12.31.0 (pinned via `packageManager`; `corepack enable` activates it)
 - Rust stable with the `wasm32-unknown-unknown` target — only for compiler
   work and `pnpm build:native`; see the JS-only workflow below for everything
   else
 
 The fastest zero-setup path is the devcontainer (`.devcontainer/`), which
-provisions Node 24, pnpm via Corepack, and the Rust toolchain with the
+provisions Node 26, pnpm via Corepack, and the Rust toolchain with the
 `wasm32-unknown-unknown` target, and runs `pnpm install` plus
 `pnpm build:native` on create — a fresh clone can run `pnpm check` immediately.
 It works locally and in GitHub Codespaces.

@@ -1,12 +1,12 @@
 {
   "name": "naos-ui",
-  "image": "mcr.microsoft.com/devcontainers/typescript-node:24@sha256:d757292f5050d7b10bae4e0df80da615db98a68b6fdc412558caf24087452fd6",
+  "image": "mcr.microsoft.com/devcontainers/typescript-node:26@sha256:fa6520fb01b8971e78312715c39672e7299f6abdb040e4b444b42ea0b7cd44d9",
   "features": {
     "ghcr.io/devcontainers/features/rust:1": {
       "targets": "wasm32-unknown-unknown"
     }
   },
-  "postCreateCommand": "corepack enable && pnpm install --frozen-lockfile && pnpm build:native",
+  "postCreateCommand": "(command -v corepack >/dev/null 2>&1 || npm install -g corepack) && corepack enable && pnpm install --frozen-lockfile && pnpm build:native",
   "customizations": {
     "vscode": {
       "extensions": [
