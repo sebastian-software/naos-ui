@@ -9,6 +9,7 @@
 }
 
 [part~="trigger"] {
+  anchor-name: --naos-trigger;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -37,11 +38,16 @@
 }
 
 /*
- * The positioner is a manual popover in the top layer. Reset the UA [popover]
- * box (inset: 0, margin: auto, border, padding, overflow: auto, Canvas colors)
+ * The positioner is a manual popover in the top layer, anchored to the trigger
+ * via shadow-root-scoped CSS Anchor Positioning. Reset the UA [popover] box
+ * (inset: 0, margin: auto, border, padding, overflow: auto, Canvas colors)
  * so positioning and box shadows stay unchanged.
  */
 [part~="positioner"] {
+  position: fixed;
+  position-anchor: --naos-trigger;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   z-index: 30;
   inset: auto;
   width: auto;
@@ -49,6 +55,7 @@
   max-width: none;
   max-height: none;
   margin: 0;
+  margin-block: 4px;
   padding: 0;
   overflow: visible;
   border: 0;

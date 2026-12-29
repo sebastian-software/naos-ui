@@ -110,8 +110,6 @@ function isShown(overlay: Overlay): boolean {
   const root = overlay.shadowRoot!
   const dialog = root.querySelector("dialog")
   if (dialog) return dialog.open
-  const popover = root.querySelector<Overlay>("ui-popover")
-  if (popover) return popover.open
   return root.querySelector('[part~="root"]')!.getAttribute("data-state") === "open"
 }
 
@@ -145,8 +143,7 @@ async function dismiss(overlay: Overlay) {
     // What the close button's `request-close` command does; happy-dom has no commands.
     root.querySelector("dialog")!.close()
   } else if (overlay.localName === "naos-popover") {
-    // An open popover's content is portaled into the document.
-    document.querySelector<HTMLElement>('[part~="close"]')!.click()
+    root.querySelector<HTMLElement>('[part~="close"]')!.click()
   } else {
     const target = overlay.localName.endsWith("menu") ? "content" : "trigger"
     root.querySelector(`[part~="${target}"]`)!.dispatchEvent(

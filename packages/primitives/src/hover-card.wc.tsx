@@ -9,18 +9,7 @@ import {
 } from "@naos-ui/core"
 import { bindHover } from "./internal/ui-sdk/hover.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
-import { hideTopLayerPopover } from "./internal/behavior/top-layer.js"
-import {
-  createNaosPresenceSnapshot,
-  getNaosPresenceAttributes,
-  getNaosPresenceMotionAttributes,
-  isNaosPresenceHidden,
-  isNaosPresenceOpen,
-  nextNaosPresenceSnapshot,
-  scheduleNaosPresenceFrame,
-  settleNaosPresenceSnapshot,
-  waitForNaosPresenceExit,
-} from "./internal/behavior/presence.js"
+import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./hover-card.wc.css?inline"
 
 export type NaosHoverCardProps = {
@@ -48,7 +37,6 @@ export function NaosHoverCard({
   title = "Details",
 }: NaosHoverCardProps = {}) {
   const expanded = state(open)
-  const presence = state(createNaosPresenceSnapshot(open))
   const changed = event<{ open: boolean }>("naos-open-change")
   const binding = state<ReturnType<typeof bindHover> | null>(null)
 
@@ -73,8 +61,8 @@ export function NaosHoverCard({
         },
       }),
     )
-    // A disabled overlay stays closed, whatever `.open` asked for.
-    expanded.set(binding()!.setOpen(expanded()))
+    // Sync to the actual post-connect state (e.g. disabled or canceled open).
+    expanded.set(binding()!.isOpen())
   })
   onDisconnected(() => {
     binding()?.destroy()
@@ -84,38 +72,12 @@ export function NaosHoverCard({
     binding()?.syncDisabled(disabled)
     binding()?.syncDelays(openDelay, closeDelay)
   })
-  effect(() => {
-    const next = nextNaosPresenceSnapshot(presence(), expanded())
-    if (next !== presence()) presence.set(next)
-  })
-  effect(() => {
-    const snapshot = presence()
-    if (isNaosPresenceHidden(snapshot)) {
-      hideTopLayerPopover(host().root.querySelector<HTMLElement>("[part~='positioner']"))
-      return
-    }
-    if (snapshot.phase === "entering") {
-      return scheduleNaosPresenceFrame(() => {
-        if (expanded()) {
-          presence.set(settleNaosPresenceSnapshot(presence(), true))
-        }
-      })
-    }
-    if (snapshot.phase !== "closing") return
-    const content = host().root.querySelector("[part~='content']")
-    return waitForNaosPresenceExit(content instanceof Element ? content : null, () => {
-      if (!expanded()) {
-        presence.set(settleNaosPresenceSnapshot(presence(), false))
-      }
-    })
-  })
 
   return (
     <span
       part="root"
       data-naos-overlay="hover-card"
-      data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-      {...getNaosPresenceAttributes(presence())}
+      data-state={expanded() ? "open" : "closed"}
       {...getNaosPresenceMotionAttributes()}
     >
       <button
@@ -131,17 +93,13 @@ export function NaosHoverCard({
         part="positioner"
         popover="manual"
         data-naos-overlay="hover-card"
-        data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-        {...getNaosPresenceAttributes(presence())}
-        hidden={isNaosPresenceHidden(presence())}
+        data-state={expanded() ? "open" : "closed"}
       >
         <section
           data-scope="hover-card"
           part="content"
           data-naos-overlay="hover-card"
-          data-state={isNaosPresenceOpen(presence()) ? "open" : "closed"}
-          {...getNaosPresenceAttributes(presence())}
-          hidden={isNaosPresenceHidden(presence())}
+          data-state={expanded() ? "open" : "closed"}
         >
           <h2 part="title">
             <slot name="title">{title}</slot>

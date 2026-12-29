@@ -1,6 +1,16 @@
-import { bindLayer, position } from "@ui-sdk/core"
+import { position } from "@ui-sdk/core"
+import {
+  closeDescendantLayers,
+  isInsideClosingAncestor,
+  registerOverlayLayer,
+} from "../behavior/layer-stack.js"
 import { isInFlatTree } from "../behavior/native-dialog.js"
-import { hideTopLayerPopover, showTopLayerPopover } from "../behavior/top-layer.js"
+import {
+  hideTopLayerPopover,
+  showTopLayerPopover,
+  supportsCssAnchorPositioning,
+  syncTopLayerFallback,
+} from "../behavior/top-layer.js"
 import { primitiveId } from "./id.js"
 
 type Options = {
@@ -28,9 +38,12 @@ export function bindHover({
   const abort = new AbortController()
   let open = false
   let stopLayer: VoidFunction | undefined
+  let layerAbort: AbortController | undefined
+  let insidePress: Event | null = null
   let stopPosition: VoidFunction | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let pending: boolean | undefined
+  syncTopLayerFallback(positioner)
   function cancelTimer() {
     if (timer !== undefined) clearTimeout(timer)
     timer = undefined
@@ -45,20 +58,49 @@ export function bindHover({
   function setOpen(next: boolean, notify = true) {
     cancelTimer()
     if (next === open || (next && disabled())) return
-    open = next
-    stopLayer?.()
-    stopPosition?.()
-    stopLayer = undefined
-    stopPosition = undefined
     if (next) {
-      showTopLayerPopover(positioner)
-      stopLayer = bindLayer(content, {
-        contains: (target) =>
-          target === element || element.contains(target) || trigger.contains(target),
+      if (isInsideClosingAncestor(element)) return
+      if (!showTopLayerPopover(positioner)) return
+      open = true
+      stopLayer?.()
+      layerAbort?.abort()
+      stopPosition?.()
+      stopLayer = undefined
+      stopPosition = undefined
+      insidePress = null
+      layerAbort = new AbortController()
+      element.addEventListener(
+        "pointerdown",
+        (event) => {
+          insidePress = event
+        },
+        { signal: layerAbort.signal },
+      )
+      stopLayer = registerOverlayLayer({
+        element,
+        doc: element.ownerDocument,
+        modal: false,
+        dismissOnOutsidePress: true,
+        containsPress: (event) =>
+          event === insidePress ||
+          event.composedPath().includes(element) ||
+          event.composedPath().includes(trigger),
         onDismiss: () => setOpen(false),
+        onAncestorClose: () => setOpen(false, true),
       })
-      stopPosition = position(trigger, positioner, { side: "top", align: "center" })
-    } else if (positioner.hidden) {
+      if (!supportsCssAnchorPositioning()) {
+        stopPosition = position(trigger, positioner, { side: "top", align: "center" })
+      }
+    } else {
+      open = false
+      stopLayer?.()
+      layerAbort?.abort()
+      stopPosition?.()
+      stopLayer = undefined
+      layerAbort = undefined
+      stopPosition = undefined
+      insidePress = null
+      closeDescendantLayers(element)
       hideTopLayerPopover(positioner)
     }
     if (notify) onOpen(next)
@@ -106,6 +148,10 @@ export function bindHover({
   content.addEventListener("pointerleave", () => schedule(false), { signal: abort.signal })
   if (initialOpen) setOpen(true, false)
   return {
+    /** Current actual open state after initialization or updates. */
+    isOpen() {
+      return open
+    },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
       setOpen(next, false)
@@ -121,8 +167,10 @@ export function bindHover({
     destroy() {
       cancelTimer()
       abort.abort()
+      layerAbort?.abort()
       stopLayer?.()
       stopPosition?.()
+      closeDescendantLayers(element)
       hideTopLayerPopover(positioner)
     },
   }

@@ -25,8 +25,8 @@ import "@naos-ui/primitives/dialog"
 import "@naos-ui/primitives/tooltip"
 ```
 
-The package entry registers every element at once, which is about 73 kB
-min+gzip against about 11 kB for `dialog` alone. Use it only when a page really
+The package entry registers every element at once, which is about 56 kB
+min+gzip against about 11 kB for `dialog` or `popover` alone. Use it only when a page really
 needs all of them, such as a component gallery:
 
 ```ts
@@ -57,8 +57,9 @@ The primitives expose platform-readable contracts:
   on menu items.
 * Overlay hooks such as `data-naos-overlay`, `data-modal`, `data-side`,
   `data-align`, `data-anchor-hidden`, and `data-layer` where applicable.
-* Presence hooks such as `data-naos-presence`, `data-starting-style`, and
-  `data-ending-style` where transient UI owns enter/exit timing.
+* Motion tokens (`--naos-presence-motion-duration`,
+  `--naos-presence-motion-easing`) paired with native CSS `@starting-style` and
+  `transition-behavior: allow-discrete` for overlay enter/exit transitions.
 * CSS custom properties with `--naos-*` names.
 * Native ARIA attributes where the current `.wc.tsx` compiler surface supports them.
 * Naos-prefixed `CustomEvent`s such as `naos-open-change`, `naos-select`, and
@@ -68,10 +69,9 @@ Shared behavior lives in private package modules under `src/internal`.
 Adapters for the public Vercel UI SDK behaviors live under
 `src/internal/ui-sdk`. Overlay primitives share a package-private `overlay`
 helper for state attributes, geometry variable names, Escape routing,
-outside-interaction classification, and layer stack ownership. Transient UI can
-use the package-private `presence` helper for entering/open/closing/closed
-phase attributes and animation-aware close teardown. They are intentionally not
-public exports.
+outside-interaction classification, and layer stack ownership, plus a `presence`
+helper for spring motion token classes. They are intentionally not public
+exports.
 
 ## Typed Elements
 

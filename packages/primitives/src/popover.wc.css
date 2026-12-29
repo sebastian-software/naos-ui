@@ -8,6 +8,10 @@
   color: var(--naos-popover-fg, #17201b);
 }
 
+[part~="trigger"] {
+  anchor-name: --naos-trigger;
+}
+
 [part~="trigger"],
 [part~="close"] {
   display: inline-flex;
@@ -34,8 +38,52 @@
   outline-offset: 2px;
 }
 
+/*
+ * The positioner is a manual popover in the top layer, anchored to the trigger
+ * via shadow-root-scoped CSS Anchor Positioning. Reset the UA [popover] box
+ * so positioning and box shadows stay unchanged.
+ */
 [part~="positioner"] {
+  position: fixed;
+  position-anchor: --naos-trigger;
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  display: block;
   z-index: 40;
+  inset: auto;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  margin-block: 4px;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  /* Keeps the popover displayed and in the top layer while the content fades out.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms))
+      allow-discrete,
+    overlay var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms))
+      allow-discrete;
+}
+
+[part~="positioner"][data-fallback-positioned] {
+  position-anchor: auto;
+  position-area: none;
+  position-try-fallbacks: none;
+  margin: 0;
+}
+
+[part~="positioner"]:not(:popover-open):not([data-popover-fallback]) {
+  display: none;
+}
+
+[part~="positioner"][data-popover-fallback]:not([data-state="open"]) {
+  display: none;
 }
 
 [part~="content"] {
@@ -60,17 +108,29 @@
       var(--naos-popover-motion-easing, var(--naos-presence-motion-easing, ease));
 }
 
-[part~="content"][hidden] {
-  display: none;
+[part~="content"]:focus {
+  outline: 0;
 }
 
-[part~="content"][data-starting-style],
-[part~="content"][data-ending-style] {
+[part~="positioner"]:not(:popover-open):not([data-popover-fallback]) [part~="content"] {
   opacity: 0;
   transform: translateY(-0.125rem) scale(0.98);
 }
 
+[part~="positioner"][data-popover-fallback]:not([data-state="open"]) [part~="content"] {
+  opacity: 0;
+  transform: translateY(-0.125rem) scale(0.98);
+}
+
+@starting-style {
+  [part~="positioner"]:popover-open [part~="content"] {
+    opacity: 0;
+    transform: translateY(-0.125rem) scale(0.98);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  [part~="positioner"],
   [part~="content"] {
     transition-duration: 1ms;
   }

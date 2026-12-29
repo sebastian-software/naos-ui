@@ -31,9 +31,8 @@ describe("overlays render the shared state attributes directly (#581)", () => {
       const host = document.createElement(`naos-${kind}`) as Overlay
       if (modalKind) host.setAttribute("modal", String(modal))
       await mount(host)
-      // The popover content may be portaled to the document.
-      const parts = [host.shadowRoot!, document].flatMap((root) =>
-        Array.from(root.querySelectorAll<HTMLElement>("[data-naos-overlay]")),
+      const parts = Array.from(
+        host.shadowRoot!.querySelectorAll<HTMLElement>("[data-naos-overlay]"),
       )
       expect(parts).toHaveLength(kind === "dialog" ? 4 : 3)
 
