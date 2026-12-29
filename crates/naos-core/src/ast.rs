@@ -3141,14 +3141,28 @@ fn capture_form_control_definition(
                 let Some(key) = property_key_name(&method.key) else {
                     return Err(unsupported("formControl() requires static option names."));
                 };
-                if key == "model" {
-                    return Err(unsupported(
-                        "formControl() model must be the literal 'value' or 'checked'.",
-                    ));
+                match key {
+                    "model" => {
+                        return Err(unsupported(
+                            "formControl() model must be the literal 'value' or 'checked'.",
+                        ));
+                    }
+                    "disabled" => {
+                        return Err(unsupported(
+                            "formControl() option `disabled` must be a boolean prop identifier, not a method or accessor.",
+                        ));
+                    }
+                    "value" | "state" | "validate" | "afterValidate" | "restore" | "reset" => {
+                        return Err(unsupported(format!(
+                            "formControl() option `{key}` requires an arrow function."
+                        )));
+                    }
+                    _ => {
+                        return Err(unsupported(format!(
+                            "Unknown formControl() option `{key}`."
+                        )));
+                    }
                 }
-                return Err(unsupported(format!(
-                    "formControl() option `{key}` requires an arrow function."
-                )));
             }
             ObjectPropertyKind::SpreadProperty(_) => {
                 return Err(unsupported(
@@ -3854,6 +3868,26 @@ mod tests {
         assert!(
             message.contains("formControl() option `value` requires an arrow function."),
             "unexpected diagnostic: {message}"
+        );
+
+        let disabled_source = r#"
+            import { formControl } from "@naos-ui/core";
+            export function Probe({ disabled = false }: { disabled?: boolean }) {
+              const control = formControl({
+                value: () => "x",
+                get disabled() { return disabled },
+              });
+              return <input />;
+            }
+        "#;
+        let disabled_error =
+            analyze_module(disabled_source, "probe.wc.tsx", AnalysisMode::ModuleOnly)
+                .expect_err("accessor `disabled` option in formControl() should be rejected");
+        let disabled_message = &disabled_error.diagnostics("probe.wc.tsx")[0].message;
+        assert!(
+            disabled_message
+                .contains("formControl() option `disabled` must be a boolean prop identifier"),
+            "unexpected diagnostic: {disabled_message}"
         );
     }
 }
