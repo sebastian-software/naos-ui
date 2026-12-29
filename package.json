@@ -50,7 +50,7 @@
     "oxlint": "1.99.0",
     "prettier": "3.10.3",
     "tsdown": "0.23.12",
-    "typescript": "^6.0.3",
-    "vitest": "^4.1.6"
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   }
 }

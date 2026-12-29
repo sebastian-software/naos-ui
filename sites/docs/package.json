@@ -17,7 +17,7 @@
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "oxc-parser": "^0.164.0",
-    "typescript": "7.1.0-dev.20261109.1"
+    "typescript": "^7.1.2"
   },
   "engines": {
     "node": ">=24.0.0"

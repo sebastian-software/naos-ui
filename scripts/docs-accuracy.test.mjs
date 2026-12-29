@@ -4,7 +4,14 @@ import { join, relative } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 
-import ts from "typescript"
+import {
+  API,
+  JsxEmit,
+  ModuleKind,
+  ModuleResolutionKind,
+  ScriptTarget,
+  SymbolFlags,
+} from "typescript/sync"
 
 import {
   classifyPackageName,
@@ -204,35 +211,46 @@ function entryValueExports() {
   const entries = javaScriptPackages
     .map(({ name, path }) => ({ name, source: packageEntrySource(path) }))
     .filter(({ source }) => source)
-  const program = ts.createProgram(
-    entries.map(({ source }) => join(rootDir, source)),
-    {
-      allowImportingTsExtensions: true,
-      jsx: ts.JsxEmit.Preserve,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      noEmit: true,
-      skipLibCheck: true,
-      target: ts.ScriptTarget.ESNext,
-    },
-  )
-  const checker = program.getTypeChecker()
-  return entries.map(({ name, source }) => {
-    const module = checker.getSymbolAtLocation(program.getSourceFile(join(rootDir, source)))
-    const exports = checker.getExportsOfModule(module).map((symbol) => ({
-      name: symbol.name,
-      target: symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
-    }))
-    // A re-export TypeScript can't resolve has no flags; it would drop out of
-    // the value filter below and hide an export from the check.
-    const unresolved = exports.filter(({ target }) => target.flags === 0).map(({ name }) => name)
-    assert.deepEqual(unresolved, [], `${source} has re-exports the check can't resolve`)
-    const values = exports.filter(
-      ({ name, target }) => name !== "default" && target.flags & ts.SymbolFlags.Value,
+  const api = new API({ cwd: rootDir })
+  try {
+    const program = api.createProgram(
+      entries.map(({ source }) => join(rootDir, source)),
+      {
+        allowImportingTsExtensions: true,
+        jsx: JsxEmit.Preserve,
+        module: ModuleKind.ESNext,
+        moduleResolution: ModuleResolutionKind.Bundler,
+        noEmit: true,
+        skipLibCheck: true,
+        target: ScriptTarget.ESNext,
+      },
     )
-    assert.ok(values.length > 0, `${source} has no value exports`)
-    return { name, source, values, checker }
-  })
+    const checker = program.getProject().checker
+    return entries.map(({ name, source }) => {
+      const module = checker.getSymbolOfSourceFile(join(rootDir, source))
+      assert.ok(module, `${source} has no module symbol`)
+      const exports = checker.getExportsOfModule(module).map((symbol) => ({
+        name: symbol.name,
+        target: symbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol,
+      }))
+      // A re-export TypeScript can't resolve produces the unknown symbol; it
+      // would drop out of the value filter below and hide an export from the check.
+      const unresolved = exports
+        .filter(({ target }) => checker.isUnknownSymbol(target) || target.flags === 0)
+        .map(({ name }) => name)
+      assert.deepEqual(unresolved, [], `${source} has re-exports the check can't resolve`)
+      const values = exports
+        .filter(({ name, target }) => name !== "default" && target.flags & SymbolFlags.Value)
+        .map(({ name, target }) => ({
+          name,
+          documented: checker.getDocumentationCommentOfSymbol(target).trim().length > 0,
+        }))
+      assert.ok(values.length > 0, `${source} has no value exports`)
+      return { name, source, values }
+    })
+  } finally {
+    api.close()
+  }
 }
 
 test("every package entry value export is in the API reference and has TSDoc", () => {
@@ -247,7 +265,7 @@ test("every package entry value export is in the API reference and has TSDoc", (
 
   const unlisted = []
   const undocumented = []
-  for (const { name, source, values, checker } of packages) {
+  for (const { name, source, values } of packages) {
     // Only the package's own section counts, so an export another package
     // shares a name with (or mentions in prose) can't hide an omission.
     const heading = `## \`${name}\``
@@ -260,7 +278,7 @@ test("every package entry value export is in the API reference and has TSDoc", (
       if (!new RegExp("`" + value.name + "[`(<.]").test(section)) {
         unlisted.push(`${name}: ${value.name}`)
       }
-      if (value.target.getDocumentationComment(checker).length === 0) {
+      if (!value.documented) {
         undocumented.push(`${value.name} (${source})`)
       }
     }

@@ -315,6 +315,7 @@ export const HTML_ELEMENT_MEMBER_PRIMITIVES: Readonly<Record<string, string>> = 
   setAttributeNS: "",
   setAttributeNode: "",
   setAttributeNodeNS: "",
+  setHTML: "",
   setHTMLUnsafe: "",
   setPointerCapture: "",
   shadowRoot: "",

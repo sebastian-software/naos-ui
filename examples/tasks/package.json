@@ -26,8 +26,8 @@
     "@naos-ui/testing": "workspace:^",
     "@playwright/test": "^1.60.0",
     "happy-dom": "^21.0.4",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vite": "^8.0.16",
-    "vitest": "^4.1.6"
+    "vitest": "^5.1.2"
   }
 }

@@ -322,6 +322,7 @@ pub(crate) const HTML_ELEMENT_MEMBERS: &[(&str, u8)] = &[
     ("setAttributeNS", NONE),
     ("setAttributeNode", NONE),
     ("setAttributeNodeNS", NONE),
+    ("setHTML", NONE),
     ("setHTMLUnsafe", NONE),
     ("setPointerCapture", NONE),
     ("shadowRoot", NONE),

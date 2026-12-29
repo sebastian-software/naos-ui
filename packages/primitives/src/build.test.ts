@@ -1,8 +1,9 @@
 import { readFileSync, readdirSync } from "node:fs"
 import { join } from "node:path"
 
+import { createFileSystemLayer } from "typescript/fs"
+import { API, ScriptTarget, flattenDiagnosticMessage } from "typescript/sync"
 import { describe, expect, it } from "vitest"
-import ts from "typescript"
 
 const distRoot = join(import.meta.dirname, "..", "dist")
 const { version: packageVersion } = JSON.parse(
@@ -227,27 +228,38 @@ describe("@naos-ui/primitives build output", () => {
     const declarationFiles = readdirSync(distRoot)
       .filter((file) => file.endsWith(".d.mts") && file !== "index.d.mts")
       .map((file) => join(distRoot, file))
-    const options: ts.CompilerOptions = {
-      lib: ["lib.dom.d.ts", "lib.es2023.d.ts"],
-      noEmit: true,
-      skipLibCheck: true,
-      strict: true,
-      target: ts.ScriptTarget.ES2023,
+    const rootFiles: string[] = [...declarationFiles, consumerPath]
+    const api = new API({ cwd: distRoot })
+    try {
+      const snapshot = api.createSnapshot({
+        fileSystem: createFileSystemLayer([[consumerPath, consumerSource]]),
+        createPrograms: [
+          {
+            rootFiles,
+            compilerOptions: {
+              lib: ["lib.dom.d.ts", "lib.es2023.d.ts"],
+              noEmit: true,
+              skipLibCheck: true,
+              strict: true,
+              target: ScriptTarget.ES2023,
+            },
+          },
+        ],
+      })
+      const program = snapshot.operation.createdPrograms[0]
+      const diagnostics = [
+        ...program.getProgramDiagnostics(),
+        ...program.getSyntacticDiagnostics(),
+        ...program.getBindDiagnostics(),
+        ...program.getSemanticDiagnostics(),
+        ...program.getGlobalDiagnostics(),
+      ]
+      const messages = diagnostics.map((diagnostic) => flattenDiagnosticMessage(diagnostic, "\n"))
+
+      expect(messages).toEqual([])
+    } finally {
+      api.close()
     }
-    const host = ts.createCompilerHost(options)
-    const defaultReadFile = host.readFile.bind(host)
-    const defaultFileExists = host.fileExists.bind(host)
-    host.readFile = (fileName) =>
-      fileName === consumerPath ? consumerSource : defaultReadFile(fileName)
-    host.fileExists = (fileName) => (fileName === consumerPath ? true : defaultFileExists(fileName))
-
-    const program = ts.createProgram([...declarationFiles, consumerPath], options, host)
-    const diagnostics = ts.getPreEmitDiagnostics(program)
-    const messages = diagnostics.map((diagnostic) =>
-      ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"),
-    )
-
-    expect(messages).toEqual([])
   })
 
   it("emits concrete prop types instead of unknown for all primitives (#349)", () => {
