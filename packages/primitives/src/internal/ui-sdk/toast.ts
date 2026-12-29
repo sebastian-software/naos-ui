@@ -38,18 +38,43 @@ export function bindToastRegion(
   }
   region.toaster = notifications
   let visible = new Set<string>()
+  let disposed = false
   // Toasts reported so far. One that only drops out of the visible few is
   // still queued; it is reported gone once it leaves the toaster (#348).
   const reported = new Set<string>()
+  // @ui-sdk/core@0.1.0-beta.26 only pauses on focus when the last input source
+  // is keyboard/virtual, and WebKit can omit focusout when a focused toast is
+  // removed from a shadow root. Hold our own focus pause while focus stays
+  // inside the region, and clear both holds once focus leaves.
+  const holdFocus = () => {
+    region.api.pause("naos-focus-in")
+  }
+  const clearFocusHold = () => {
+    region.api.resume("naos-focus-in")
+    region.api.resume("focus-in")
+  }
+  const releaseFocusOut = (event: FocusEvent) => {
+    const next = event.relatedTarget as Node | null
+    if (!next || !region.contains(next)) clearFocusHold()
+  }
+  const releaseFocus = (event: FocusEvent) => {
+    if (!event.composedPath().includes(region)) clearFocusHold()
+  }
+  const releaseStaleFocus = () => {
+    if (!disposed && !region.matches(":focus-within")) clearFocusHold()
+  }
   const sync = () => {
     const queued = new Set(notifications.toasts().map((toast) => toast.id))
     const next = new Set([...queued].slice(0, maxVisibleToasts))
+    let leftVisible = false
     for (const id of reported) {
       if (!queued.has(id)) {
         reported.delete(id)
+        leftVisible = true
         status(id, "dismissing")
         status(id, "unmounted")
       } else if (visible.has(id) && !next.has(id)) {
+        leftVisible = true
         status(id, "queued")
       }
     }
@@ -60,21 +85,20 @@ export function bindToastRegion(
     }
     visible = next
     update(next.size)
+    if (leftVisible) queueMicrotask(releaseStaleFocus)
   }
   sync()
   const unsubscribe = notifications.subscribe(sync)
-  // WebKit can omit focusout when a focused toast is removed from a shadow root.
-  // Clear the SDK's focus hold when focus moves outside this region.
-  const releaseFocus = (event: FocusEvent) => {
-    if (!event.composedPath().includes(region)) region.api.resume("focus-in")
-  }
-  const releaseStaleFocus = () => {
-    if (!region.matches(":focus-within")) region.api.resume("focus-in")
-  }
+  region.addEventListener("focusin", holdFocus)
+  region.addEventListener("focusout", releaseFocusOut)
   region.ownerDocument.addEventListener("focusin", releaseFocus, true)
   region.addEventListener("pointerleave", releaseStaleFocus)
   return () => {
+    disposed = true
     unsubscribe()
+    clearFocusHold()
+    region.removeEventListener("focusin", holdFocus)
+    region.removeEventListener("focusout", releaseFocusOut)
     region.ownerDocument.removeEventListener("focusin", releaseFocus, true)
     region.removeEventListener("pointerleave", releaseStaleFocus)
   }
