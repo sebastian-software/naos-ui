@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.1.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.0.1...naos-ui-v2.1.0) (2026-12-29)
+
+
+### Features
+
+* **compiler,runtime:** add bounded &lt;For keepAlive&gt; row retention and record Round 2 decisions ([#607](https://github.com/sebastian-software/naos-ui/issues/607)) ([7a8b7cb](https://github.com/sebastian-software/naos-ui/commit/7a8b7cb88fc02f5d45e1a12e08f5b68160a0c64a))
+* **examples:** add localized DSD comparison and delayed-upgrade verification ([#605](https://github.com/sebastian-software/naos-ui/issues/605)) ([726090c](https://github.com/sebastian-software/naos-ui/commit/726090c672ad4912618ea4b34d0cdbe21c05305a))
+* **primitives:** move overlay anchoring, transitions, and popover to native platform APIs ([#608](https://github.com/sebastian-software/naos-ui/issues/608)) ([17b0ae1](https://github.com/sebastian-software/naos-ui/commit/17b0ae1a842e153fd49fed40b6750d4f991d2196))
+* **primitives:** render menus, tooltips, and hover cards in the top layer ([#604](https://github.com/sebastian-software/naos-ui/issues/604)) ([050f2a3](https://github.com/sebastian-software/naos-ui/commit/050f2a33dbf84d27d849c308addebc304bb485be))
+
+
+### Bug Fixes
+
+* **deps:** update @ui-sdk/core and @ui-sdk/web to 0.1.0-beta.26 ([#615](https://github.com/sebastian-software/naos-ui/issues/615)) ([56e89cf](https://github.com/sebastian-software/naos-ui/commit/56e89cfe43945970abd689a9a814eeed9c1389c5))
+* **deps:** update dependency tsdown to v0.23.13 ([#620](https://github.com/sebastian-software/naos-ui/issues/620)) ([ae6d605](https://github.com/sebastian-software/naos-ui/commit/ae6d6050c9150a90a68537f375f4d7fb86f140bf))
+* **deps:** update oxc compiler crates to 0.165.0 ([#621](https://github.com/sebastian-software/naos-ui/issues/621)) ([6e45b5a](https://github.com/sebastian-software/naos-ui/commit/6e45b5ae92aa927c08084810d638ac8347fbf50e))
+* **deps:** update unplugin to 3.8.0 and rollup to 5.2.1 ([#616](https://github.com/sebastian-software/naos-ui/issues/616)) ([0af989a](https://github.com/sebastian-software/naos-ui/commit/0af989a34ab777362d09f771ea767dff12a5d327))
+
 ## [2.0.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.0.0...naos-ui-v2.0.1) (2026-12-24)
 
 
