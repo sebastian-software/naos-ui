@@ -674,3 +674,40 @@ test("clicking the padding of an open shadow host dismisses a modal popover and 
   expect(await modal.evaluate((el) => (el as HTMLElement & { open: boolean }).open)).toBe(false)
   expect(await host.evaluate((el) => (el as HTMLDivElement & { clicks: number }).clicks)).toBe(0)
 })
+
+test("a modal popover opened by an external pointerdown stays open and keeps its click", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.evaluate(() => {
+    const area = document.createElement("div")
+    area.innerHTML = `
+      <button id="external-pointerdown-opener" type="button">Open on pointerdown</button>
+      <naos-popover id="external-modal" modal label="Modal">Opened externally</naos-popover>
+    `
+    document.body.prepend(area)
+    const opener = document.getElementById("external-pointerdown-opener") as HTMLButtonElement & {
+      clicks: number
+    }
+    const modal = document.getElementById("external-modal") as HTMLElement & { open: boolean }
+    opener.clicks = 0
+    opener.addEventListener("pointerdown", () => {
+      modal.open = true
+    })
+    opener.addEventListener("click", () => {
+      opener.clicks += 1
+    })
+  })
+
+  const opener = page.locator("#external-pointerdown-opener")
+  const modal = page.locator("#external-modal")
+  const content = modal.locator("[part~='content']")
+
+  await opener.click()
+  await expect(content).toBeVisible()
+  expect(await modal.evaluate((el) => (el as HTMLElement & { open: boolean }).open)).toBe(true)
+  expect(await opener.evaluate((el) => (el as HTMLButtonElement & { clicks: number }).clicks)).toBe(
+    1,
+  )
+})

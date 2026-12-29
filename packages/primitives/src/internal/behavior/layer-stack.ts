@@ -21,6 +21,7 @@ const docListeners = new WeakMap<Document, { count: number; stop: VoidFunction }
 const shadowListeners = new WeakMap<ShadowRoot, { count: number; stop: VoidFunction }>()
 const handledFocusEvents = new WeakSet<Event>()
 const handledPointerEvents = new WeakSet<Event>()
+const deferredPointerDowns = new WeakSet<Event>()
 const closingAncestors = new Set<HTMLElement>()
 
 const focusableSelector = [
@@ -250,10 +251,14 @@ function handlePointerDown(
   if (allowDefer) {
     const path = event.composedPath()
     if (docLayers.some((layer) => hasInnerEnclosingRootInPath(layer.element, scope, path))) {
+      deferredPointerDowns.add(event)
       return
     }
+  } else if (!deferredPointerDowns.has(event)) {
+    return
   }
 
+  deferredPointerDowns.delete(event)
   handledPointerEvents.add(event)
 
   const toDismiss: OverlayLayer[] = []
