@@ -537,7 +537,7 @@ test.describe("cross-overlay Escape isolation and canceled native opens (#253)",
       await page.goto("/")
       await page.emulateMedia({ reducedMotion: "reduce" })
       await page.evaluate((name) => {
-        const el = document.createElement(name) as HTMLElement & { changes: boolean[] }
+        const el = document.createElement(name) as unknown as HTMLElement & { changes: boolean[] }
         el.id = "canceled-overlay"
         if (name === "naos-menu") {
           el.innerHTML = `<naos-menu-item value="one">One</naos-menu-item>`
@@ -579,7 +579,7 @@ test.describe("cross-overlay Escape isolation and canceled native opens (#253)",
     await page.goto("/")
     await page.emulateMedia({ reducedMotion: "reduce" })
     await page.evaluate(() => {
-      const popover = document.createElement("naos-popover") as HTMLElement & {
+      const popover = document.createElement("naos-popover") as unknown as HTMLElement & {
         open: boolean
         toggleCount: number
       }
