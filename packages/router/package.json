@@ -41,7 +41,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "^25.0.0",
+    "@types/node": "^24.0.0",
     "happy-dom": "^21.0.4",
     "typescript": "^7.1.2",
     "tsdown": "0.23.12",

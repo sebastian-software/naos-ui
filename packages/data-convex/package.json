@@ -47,7 +47,7 @@
     "convex": "^1.41.0"
   },
   "devDependencies": {
-    "@types/node": "^25.0.0",
+    "@types/node": "^24.0.0",
     "convex": "^1.41.0",
     "typescript": "^7.1.2",
     "tsdown": "0.23.12",
