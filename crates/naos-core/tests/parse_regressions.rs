@@ -28,9 +28,9 @@ fn transform_ok(source: &str, filename: &str) -> String {
     )
     .parse();
     assert!(
-        parsed.errors.is_empty(),
+        parsed.diagnostics.is_empty(),
         "generated module should parse as JavaScript: {:?}\n{code}",
-        parsed.errors
+        parsed.diagnostics
     );
     code
 }

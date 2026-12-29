@@ -210,7 +210,7 @@ fn line_mappings_with(
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(filename).unwrap_or_else(|_| SourceType::tsx());
     let parsed = Parser::new(&allocator, source, source_type).parse();
-    let spans = if parsed.errors.is_empty() {
+    let spans = if parsed.diagnostics.is_empty() {
         collect_jsx_expression_spans(&parsed.program)
     } else {
         Vec::new()

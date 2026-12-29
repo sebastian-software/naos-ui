@@ -138,10 +138,16 @@ fn lower_object_pattern(
     let mut props = Vec::with_capacity(pattern.properties.len());
     for property in &pattern.properties {
         let key = match &property.key {
-            PropertyKey::StaticIdentifier(identifier) if !property.computed => {
-                identifier.name.as_str()
+            PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+            PropertyKey::StaticStringLiteral(literal) => {
+                let Some(value) = literal.value.as_str() else {
+                    return Err(function_props_error(
+                        "Prop names must be static identifiers.",
+                        property.span,
+                    ));
+                };
+                value
             }
-            PropertyKey::StringLiteral(literal) if !property.computed => literal.value.as_str(),
             _ => {
                 return Err(function_props_error(
                     "Prop names must be static identifiers.",
@@ -391,8 +397,8 @@ impl TypeMembers {
     ) {
         self.collect_signatures(&interface.body.body);
         for heritage in &interface.extends {
-            match &heritage.expression {
-                Expression::Identifier(parent) => {
+            match &heritage.type_name {
+                TSTypeName::IdentifierReference(parent) => {
                     self.collect_named(program, parent.name.as_str(), depth);
                 }
                 _ => self.complete = false,
@@ -403,7 +409,7 @@ impl TypeMembers {
     fn collect_signatures(&mut self, signatures: &[TSSignature<'_>]) {
         for signature in signatures {
             match signature {
-                TSSignature::TSPropertySignature(property) if !property.computed => {
+                TSSignature::TSPropertySignature(property) if !property.key.is_computed() => {
                     let Some(name) = static_property_key(&property.key) else {
                         continue;
                     };
@@ -415,7 +421,7 @@ impl TypeMembers {
                         });
                     self.members.push((name.to_owned(), kind));
                 }
-                TSSignature::TSMethodSignature(method) if !method.computed => {
+                TSSignature::TSMethodSignature(method) if !method.key.is_computed() => {
                     if let Some(name) = static_property_key(&method.key) {
                         self.members.push((name.to_owned(), Some(PropKind::Rich)));
                     }
@@ -431,7 +437,7 @@ impl TypeMembers {
 fn static_property_key<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
     match key {
         PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.as_str()),
-        PropertyKey::StringLiteral(literal) => Some(literal.value.as_str()),
+        PropertyKey::StaticStringLiteral(literal) => literal.value.as_str(),
         _ => None,
     }
 }
@@ -449,11 +455,9 @@ fn local_type_declarations<'p, 'a>(
         Statement::TSInterfaceDeclaration(interface) => {
             Some(LocalTypeDeclaration::Interface(interface))
         }
-        Statement::ExportNamedDeclaration(export) => match &export.declaration {
-            Some(Declaration::TSTypeAliasDeclaration(alias)) => {
-                Some(LocalTypeDeclaration::Alias(alias))
-            }
-            Some(Declaration::TSInterfaceDeclaration(interface)) => {
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::TSTypeAliasDeclaration(alias) => Some(LocalTypeDeclaration::Alias(alias)),
+            Declaration::TSInterfaceDeclaration(interface) => {
                 Some(LocalTypeDeclaration::Interface(interface))
             }
             _ => None,

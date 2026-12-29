@@ -507,10 +507,10 @@ fn accepted_fixtures_should_emit_parseable_javascript() {
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &result.code, SourceType::mjs()).parse();
         assert!(
-            !parsed.panicked && parsed.errors.is_empty(),
+            !parsed.fatal_error && parsed.diagnostics.is_empty(),
             "{} emitted invalid JavaScript:\n{:#?}\n\n{}",
             fixture.filename,
-            parsed.errors,
+            parsed.diagnostics,
             result.code
         );
     }

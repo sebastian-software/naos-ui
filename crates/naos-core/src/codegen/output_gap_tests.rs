@@ -449,9 +449,9 @@ fn connected(body: &str) -> String {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = oxc_parser::Parser::new(&allocator, &code, oxc_span::SourceType::mjs()).parse();
     assert!(
-        !parsed.panicked && parsed.errors.is_empty(),
+        !parsed.fatal_error && parsed.diagnostics.is_empty(),
         "{:?}\n{code}",
-        parsed.errors
+        parsed.diagnostics
     );
     one_line(&code)
 }

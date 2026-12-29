@@ -39,9 +39,9 @@ fn transform(source: &str, backend: DomBackend) -> String {
             let allocator = Allocator::default();
             let parsed = Parser::new(&allocator, &result.code, SourceType::mjs()).parse();
             assert!(
-                parsed.errors.is_empty(),
+                parsed.diagnostics.is_empty(),
                 "{:?}\n{}",
-                parsed.errors,
+                parsed.diagnostics,
                 result.code
             );
             result.code
