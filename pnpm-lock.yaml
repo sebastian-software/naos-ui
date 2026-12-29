@@ -201,8 +201,8 @@ importers:
         specifier: 3.10.3
         version: 3.10.3
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -399,8 +399,8 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -418,8 +418,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -443,8 +443,8 @@ importers:
         specifier: ^8.0.0
         version: 8.1.1
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -495,8 +495,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -514,8 +514,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -529,8 +529,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -551,8 +551,8 @@ importers:
         specifier: ^1.41.0
         version: 1.52.0(react@19.3.1)
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -566,8 +566,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -621,8 +621,8 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -636,8 +636,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -658,8 +658,8 @@ importers:
         specifier: ^21.0.4
         version: 21.0.4
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -689,8 +689,8 @@ importers:
         specifier: ^5.2.1
         version: 5.2.1
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -710,8 +710,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -729,8 +729,8 @@ importers:
         specifier: ^24.0.0
         version: 24.19.5
       tsdown:
-        specifier: 0.23.12
-        version: 0.23.12(typescript@7.1.2)
+        specifier: 0.23.13
+        version: 0.23.13(typescript@7.1.2)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
@@ -3920,14 +3920,14 @@ packages:
   trim-lines@3.0.1:
     resolution: {integrity: sha512-kRj8B+YHZCc9kQYdWfJB2/oUl9rA99qbowYYBtr4ui4mZyAQ2JpvVBd/6U2YloATfqBhBTSMhTpgBHtU0Mf3Rg==}
 
-  tsdown@0.23.12:
-    resolution: {integrity: sha512-WTzOcIIaQJtrJEgclNUz9pIzBrUZOtb5qjX+0cK+WibMETdwd5GybihvTJkWpqRwtRYB1E6vBs8jCCowKCMCIQ==}
+  tsdown@0.23.13:
+    resolution: {integrity: sha512-7xwZtXbEtvHYRJw72asmg1y3Z4Yv+4g6j6ASt4lfudkyHYOBAXno7AgXxVZZtDV1VP2AesKEKpBsi3UE3rUgrg==}
     engines: {node: ^22.18.0 || ^24.11.0 || >=26.0.0}
     hasBin: true
     peerDependencies:
       '@arethetypeswrong/core': ^0.18.1
-      '@tsdown/css': 0.23.12
-      '@tsdown/exe': 0.23.12
+      '@tsdown/css': 0.23.13
+      '@tsdown/exe': 0.23.13
       '@vitejs/devtools': '*'
       publint: ^0.3.8
       tsx: '*'
@@ -6811,7 +6811,7 @@ snapshots:
 
   trim-lines@3.0.1: {}
 
-  tsdown@0.23.12(typescript@7.1.2):
+  tsdown@0.23.13(typescript@7.1.2):
     dependencies:
       cac: 7.1.1
       defu: 6.1.7
