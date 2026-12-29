@@ -151,32 +151,38 @@ describe("renderNaosElementDeclaration", () => {
   })
 
   it("lists HTMLElement's members as the installed lib.dom declares them", async () => {
-    const ts = (await import("typescript")).default
-    const options = { lib: ["lib.es2023.d.ts", "lib.dom.d.ts"], noEmit: true, types: [] }
-    const host = ts.createCompilerHost(options)
+    const { API, SymbolFlags } = await import("typescript/sync")
+    const { createFileSystemWithLib } = await import("typescript/fs")
     const probe = "/probe.ts"
-    const { fileExists, getSourceFile, readFile } = host
-    host.fileExists = (name) => name === probe || fileExists.call(host, name)
-    host.readFile = (name) => (name === probe ? "export {}\n" : readFile.call(host, name))
-    host.getSourceFile = (name, languageVersion, ...rest) =>
-      name === probe
-        ? ts.createSourceFile(name, "export {}\n", languageVersion)
-        : getSourceFile.call(host, name, languageVersion, ...rest)
-    const checker = ts.createProgram([probe], options, host).getTypeChecker()
-    const symbol = checker.resolveName("HTMLElement", undefined, ts.SymbolFlags.Type, false)
-    if (!symbol) throw new Error("lib.dom has no HTMLElement")
-    const members = Object.fromEntries(
-      checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)).map((member) => {
-        const type =
-          member.flags & ts.SymbolFlags.Method
-            ? []
-            : checker.typeToString(checker.getTypeOfSymbol(member)).split(" | ")
-        const kinds = ["boolean", "number", "string"].filter((kind) => type.includes(kind))
-        return [member.name, kinds.join(" ")]
-      }),
-    )
+    const api = new API()
+    try {
+      const snapshot = api.createSnapshot({
+        fileSystem: createFileSystemWithLib([[probe, "export {}\n"]]),
+        createPrograms: [
+          {
+            rootFiles: [probe],
+            compilerOptions: { lib: ["lib.es2023.d.ts", "lib.dom.d.ts"], noEmit: true, types: [] },
+          },
+        ],
+      })
+      const checker = snapshot.operation.createdPrograms[0].getProject().checker
+      const symbol = checker.resolveName("HTMLElement", SymbolFlags.Type)
+      if (!symbol) throw new Error("lib.dom has no HTMLElement")
+      const members = Object.fromEntries(
+        checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)).map((member) => {
+          const type =
+            member.flags & SymbolFlags.Method
+              ? []
+              : checker.typeToString(checker.getTypeOfSymbol(member)).split(" | ")
+          const kinds = ["boolean", "number", "string"].filter((kind) => type.includes(kind))
+          return [member.name, kinds.join(" ")]
+        }),
+      )
 
-    expect(HTML_ELEMENT_MEMBER_PRIMITIVES).toEqual(members)
+      expect(HTML_ELEMENT_MEMBER_PRIMITIVES).toEqual(members)
+    } finally {
+      api.close()
+    }
   }, 60_000)
 
   it("matches the compiler's own HTMLElement member table", async () => {
@@ -236,8 +242,10 @@ describe("renderNaosElementDeclaration", () => {
 describe("renderNaosElementDeclaration output", () => {
   // Checking against lib.dom takes a few seconds on a busy machine.
   it("type-checks against its consumers", async () => {
-    const ts = (await import("typescript")).default
-    const files = new Map<string, string>([
+    const { API, ModuleKind, ModuleResolutionKind, flattenDiagnosticMessage } =
+      await import("typescript/sync")
+    const { createFileSystemWithLib } = await import("typescript/fs")
+    const files: Array<[string, string]> = [
       [
         "/project/card.d.ts",
         renderNaosElementDeclaration({
@@ -273,57 +281,71 @@ describe("renderNaosElementDeclaration output", () => {
           "export { created, label }",
         ].join("\n"),
       ],
-    ])
-    const options = {
-      lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      noEmit: true,
-      skipLibCheck: false,
-      strict: true,
-      types: [],
-    }
-    const host = ts.createCompilerHost(options)
-    const { directoryExists, fileExists, getSourceFile, readFile } = host
-    host.directoryExists = (name) =>
-      name === "/project" || (directoryExists?.call(host, name) ?? false)
-    host.fileExists = (name) => files.has(name) || fileExists.call(host, name)
-    host.readFile = (name) => files.get(name) ?? readFile.call(host, name)
-    host.getSourceFile = (name, languageVersion, ...rest) => {
-      const text = files.get(name)
-      return text === undefined
-        ? getSourceFile.call(host, name, languageVersion, ...rest)
-        : ts.createSourceFile(name, text, languageVersion)
-    }
-    const program = ts.createProgram(["/project/consumer.ts"], options, host)
-    const messages = ts
-      .getPreEmitDiagnostics(program)
-      .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"))
+    ]
+    const api = new API()
+    try {
+      const snapshot = api.createSnapshot({
+        fileSystem: createFileSystemWithLib(files),
+        createPrograms: [
+          {
+            rootFiles: ["/project/consumer.ts"],
+            compilerOptions: {
+              lib: ["lib.es2023.d.ts", "lib.dom.d.ts"],
+              module: ModuleKind.ESNext,
+              moduleResolution: ModuleResolutionKind.Bundler,
+              noEmit: true,
+              skipLibCheck: false,
+              strict: true,
+              types: [],
+            },
+          },
+        ],
+      })
+      const program = snapshot.operation.createdPrograms[0]
+      const diagnostics = [
+        ...program.getProgramDiagnostics(),
+        ...program.getSyntacticDiagnostics(),
+        ...program.getBindDiagnostics(),
+        ...program.getSemanticDiagnostics(),
+        ...program.getGlobalDiagnostics(),
+      ]
+      const messages = diagnostics.map((diagnostic) => flattenDiagnosticMessage(diagnostic, "\n"))
 
-    expect(messages).toEqual([])
+      expect(messages).toEqual([])
+    } finally {
+      api.close()
+    }
   }, 60_000)
 
   it("does not offer the class name as a runtime export", async () => {
-    const ts = (await import("typescript")).default
+    const { API } = await import("typescript/sync")
+    const { SyntaxKind, isClassDeclaration, isExportDeclaration, isNamedExports } =
+      await import("typescript/ast")
     const declaration = renderNaosElementDeclaration({
       className: "AcmeCardElement",
       exportName: "AcmeCard",
       tagName: "acme-card",
     })
-    const source = ts.createSourceFile("card.d.ts", declaration, ts.ScriptTarget.Latest)
-    const valueExports = source.statements.flatMap((statement) => {
-      if (ts.isClassDeclaration(statement)) {
-        const exported = ts
-          .getModifiers(statement)
-          ?.some((modifier) => modifier.kind === ts.SyntaxKind.ExportKeyword)
-        return exported && statement.name ? [statement.name.text] : []
-      }
-      if (!ts.isExportDeclaration(statement) || statement.isTypeOnly) return []
-      return statement.exportClause && ts.isNamedExports(statement.exportClause)
-        ? statement.exportClause.elements.map((element) => element.name.text)
-        : []
-    })
+    const api = new API()
+    try {
+      const retained = api.createSourceFile("/card.d.ts", declaration)
+      const source = retained.sourceFile
+      const valueExports = source.statements.flatMap((statement) => {
+        if (isClassDeclaration(statement)) {
+          const exported = statement
+            .getModifiers()
+            ?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword)
+          return exported && statement.name ? [statement.name.text] : []
+        }
+        if (!isExportDeclaration(statement) || statement.isTypeOnly) return []
+        return statement.exportClause && isNamedExports(statement.exportClause)
+          ? statement.exportClause.elements.map((element) => element.name.text)
+          : []
+      })
 
-    expect(valueExports).toEqual(["AcmeCard"])
+      expect(valueExports).toEqual(["AcmeCard"])
+    } finally {
+      api.close()
+    }
   })
 })

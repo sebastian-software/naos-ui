@@ -2,7 +2,15 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs"
 import { dirname, join, posix, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 
-import ts from "typescript"
+import { createFileSystemLayer } from "typescript/fs"
+import {
+  API,
+  JsxEmit,
+  ModuleKind,
+  ModuleResolutionKind,
+  ScriptTarget,
+  flattenDiagnosticMessage,
+} from "typescript/sync"
 
 import { isNaosCompilerError, transformComponent } from "../packages/compiler/dist/index.mjs"
 import { mirroredPages } from "../sites/docs/scripts/mirror-docs.mjs"
@@ -752,50 +760,42 @@ export function findUndeclaredIdentifiersInModules(modules, { rootDir = defaultR
     allowJs: true,
     checkJs: true,
     lib: ["lib.esnext.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    module: ModuleKind.ESNext,
+    moduleResolution: ModuleResolutionKind.Bundler,
     noEmit: true,
     skipLibCheck: true,
-    target: ts.ScriptTarget.ESNext,
+    target: ScriptTarget.ESNext,
     types: [],
   }
 
-  const defaultHost = ts.createCompilerHost(compilerOptions)
-  const host = {
-    ...defaultHost,
-    fileExists: (fileName) => virtualFiles.has(fileName) || defaultHost.fileExists(fileName),
-    getSourceFile: (fileName, languageVersion) => {
-      const text = virtualFiles.get(fileName)
-      if (text !== undefined) {
-        return ts.createSourceFile(fileName, text, languageVersion, true)
+  const api = new API({ cwd: rootDir })
+  try {
+    const snapshot = api.createSnapshot({
+      fileSystem: createFileSystemLayer([...virtualFiles]),
+      createPrograms: [{ rootFiles: rootNames, compilerOptions }],
+    })
+    const program = snapshot.operation.createdPrograms[0]
+    const errors = []
+
+    for (let i = 0; i < modules.length; i += 1) {
+      const mod = modules[i]
+      const diagnostics = program.getSemanticDiagnostics(rootNames[i])
+      const undeclared = diagnostics.filter((diag) => diag.code === 2304 || diag.code === 2552)
+      for (const diag of undeclared) {
+        const text = flattenDiagnosticMessage(diag, " ")
+        errors.push({
+          file: mod.file,
+          kind: "undeclared-identifier",
+          line: mod.startLine,
+          message: `Compiled output references undeclared identifier: ${text}`,
+        })
       }
-      return defaultHost.getSourceFile(fileName, languageVersion)
-    },
-    readFile: (fileName) => virtualFiles.get(fileName) ?? defaultHost.readFile(fileName),
-  }
-
-  const program = ts.createProgram(rootNames, compilerOptions, host)
-  const errors = []
-
-  for (let i = 0; i < modules.length; i += 1) {
-    const mod = modules[i]
-    const sourceFile = program.getSourceFile(rootNames[i])
-    if (!sourceFile) continue
-
-    const diagnostics = program.getSemanticDiagnostics(sourceFile)
-    const undeclared = diagnostics.filter((diag) => diag.code === 2304 || diag.code === 2552)
-    for (const diag of undeclared) {
-      const text = ts.flattenDiagnosticMessageText(diag.messageText, " ")
-      errors.push({
-        file: mod.file,
-        kind: "undeclared-identifier",
-        line: mod.startLine,
-        message: `Compiled output references undeclared identifier: ${text}`,
-      })
     }
-  }
 
-  return errors
+    return errors
+  } finally {
+    api.close()
+  }
 }
 
 function hasModuleSyntax(code) {
@@ -873,63 +873,39 @@ export function typeCheckSamples(samples, { rootDir = defaultRootDir } = {}) {
   const compilerOptions = {
     allowImportingTsExtensions: true,
     esModuleInterop: true,
-    jsx: ts.JsxEmit.ReactJSX,
+    jsx: JsxEmit.ReactJSX,
     jsxImportSource: "@naos-ui/core",
     lib: ["lib.esnext.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    module: ModuleKind.ESNext,
+    moduleResolution: ModuleResolutionKind.Bundler,
     noEmit: true,
     skipLibCheck: true,
     strict: true,
-    target: ts.ScriptTarget.ESNext,
+    target: ScriptTarget.ESNext,
     types: ["node"],
   }
 
   const viteTypesPath = resolve(rootDir, "packages/vite/node_modules/vite/dist/node/index.d.ts")
 
-  const defaultHost = ts.createCompilerHost(compilerOptions)
-  const host = {
-    ...defaultHost,
-    fileExists: (fileName) => virtualFiles.has(fileName) || defaultHost.fileExists(fileName),
-    getSourceFile: (fileName, languageVersion) => {
-      const text = virtualFiles.get(fileName)
-      if (text !== undefined) {
-        return ts.createSourceFile(fileName, text, languageVersion, true)
-      }
-      return defaultHost.getSourceFile(fileName, languageVersion)
-    },
-    readFile: (fileName) => virtualFiles.get(fileName) ?? defaultHost.readFile(fileName),
-    resolveModuleNameLiterals: (moduleLiterals, containingFile, _redirected, options) =>
-      moduleLiterals.map((literal) => {
-        const specifier = literal.text
-
+  const api = new API({ cwd: rootDir })
+  try {
+    const defaultResolver = api.createModuleResolver(compilerOptions)
+    const moduleResolver = api.createModuleResolver(compilerOptions, {
+      resolveModuleName(specifier, containingDirectory, resolutionMode, { snapshot }) {
         // 1. Workspace `@naos-ui/*` packages
         const workspaceTarget = resolveWorkspaceSpecifier(specifier, packageMap)
         if (workspaceTarget) {
-          return {
-            resolvedModule: {
-              extension: workspaceTarget.endsWith(".d.mts") ? ts.Extension.Dmts : ts.Extension.Dts,
-              isExternalLibraryImport: true,
-              resolvedFileName: workspaceTarget,
-            },
-          }
+          return { resolvedFileName: workspaceTarget }
         }
 
         // 2. `vite` (lives in packages/vite/node_modules)
         if (specifier === "vite" && existsSync(viteTypesPath)) {
-          return {
-            resolvedModule: {
-              extension: ts.Extension.Dts,
-              isExternalLibraryImport: true,
-              resolvedFileName: viteTypesPath,
-            },
-          }
+          return { resolvedFileName: viteTypesPath }
         }
 
         // 3. Sibling virtual files inside the same Markdown document
         if (specifier.startsWith(".")) {
-          const baseDir = dirname(containingFile)
-          const rawResolved = resolve(baseDir, specifier)
+          const rawResolved = resolve(containingDirectory, specifier)
           const candidates = [
             rawResolved,
             `${rawResolved}.ts`,
@@ -940,52 +916,62 @@ export function typeCheckSamples(samples, { rootDir = defaultRootDir } = {}) {
           ]
           for (const candidate of candidates) {
             if (virtualFiles.has(candidate)) {
-              return {
-                resolvedModule: {
-                  extension: candidate.endsWith(".tsx") ? ts.Extension.Tsx : ts.Extension.Ts,
-                  isExternalLibraryImport: false,
-                  resolvedFileName: candidate,
-                },
-              }
+              return { resolvedFileName: candidate }
             }
           }
         }
 
         // 4. Standard TypeScript resolution (node_modules, ambient modules like `*?inline`)
-        const standard = ts.resolveModuleName(specifier, containingFile, options, host)
-        return standard
-      }),
-  }
+        const standard = defaultResolver.resolveModuleName(
+          specifier,
+          containingDirectory,
+          resolutionMode,
+          { snapshot },
+        )
+        return standard.resolvedModule
+          ? { resolvedFileName: standard.resolvedModule.resolvedFileName }
+          : undefined
+      },
+    })
 
-  const program = ts.createProgram(rootNames, compilerOptions, host)
-  const errors = []
+    const snapshot = api.createSnapshot({
+      fileSystem: createFileSystemLayer([...virtualFiles]),
+      createPrograms: [
+        {
+          rootFiles: rootNames,
+          compilerOptions,
+          options: { moduleResolver },
+        },
+      ],
+    })
+    const program = snapshot.operation.createdPrograms[0]
+    const errors = []
 
-  for (const [filePath, sample] of sampleByVirtualPath) {
-    const sourceFile = program.getSourceFile(filePath)
-    if (!sourceFile) continue
+    for (const [filePath, sample] of sampleByVirtualPath) {
+      const diagnostics = [
+        ...program.getSyntacticDiagnostics(filePath),
+        ...program.getSemanticDiagnostics(filePath),
+      ]
 
-    const diagnostics = [
-      ...program.getSyntacticDiagnostics(sourceFile),
-      ...program.getSemanticDiagnostics(sourceFile),
-    ]
-
-    for (const diag of diagnostics) {
-      const text = ts.flattenDiagnosticMessageText(diag.messageText, " ")
-      let line = sample.startLine
-      if (diag.file && typeof diag.start === "number") {
-        const { line: offset } = diag.file.getLineAndCharacterOfPosition(diag.start)
-        line = sample.startLine + 1 + offset
+      for (const diag of diagnostics) {
+        const text = flattenDiagnosticMessage(diag, " ")
+        const line =
+          diag.startPosition !== undefined
+            ? sample.startLine + 1 + diag.startPosition.line
+            : sample.startLine
+        errors.push({
+          file: sample.file,
+          kind: "type-error",
+          line,
+          message: `TS${diag.code}: ${text}`,
+        })
       }
-      errors.push({
-        file: sample.file,
-        kind: "type-error",
-        line,
-        message: `TS${diag.code}: ${text}`,
-      })
     }
-  }
 
-  return errors
+    return errors
+  } finally {
+    api.close()
+  }
 }
 
 /**

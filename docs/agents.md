@@ -83,7 +83,7 @@ How the pieces fit together:
   "devDependencies": {
     "@naos-ui/vite": "^2.0.0",
     "@types/node": "^25.0.0",
-    "typescript": "^6.0.3",
+    "typescript": "^7.1.2",
     "vite": "^8.0.16"
   }
 }

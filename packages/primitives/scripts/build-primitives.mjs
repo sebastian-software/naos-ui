@@ -8,7 +8,22 @@ import {
   transformComponent,
 } from "@naos-ui/compiler"
 import { springMotionTokenCss } from "@naos-ui/motion"
-import ts from "typescript"
+import {
+  SyntaxKind,
+  getLeadingCommentRanges,
+  isFunctionDeclaration,
+  isInterfaceDeclaration,
+  isPropertySignatureDeclaration,
+  isTypeAliasDeclaration,
+  isTypeReferenceNode,
+} from "typescript/ast"
+import {
+  API,
+  ModuleKind,
+  ScriptTarget,
+  SymbolFlags,
+  flattenDiagnosticMessage,
+} from "typescript/sync"
 
 const packageRoot = resolve(import.meta.dirname, "..")
 const sourceRoot = join(packageRoot, "src")
@@ -38,83 +53,93 @@ const exports = []
 const manifestEntries = []
 const customElementsModules = []
 const sharedExportedTypes = new Map()
-const typeContext = createPrimitivesTypeContext()
+const tsApi = new API({ cwd: packageRoot })
 
-await buildHelpers(join(sourceRoot, "internal"), join(distRoot, "internal"))
+try {
+  const typeContext = createPrimitivesTypeContext(tsApi)
 
-for (const component of components) {
-  const filename = join(sourceRoot, `${component}.wc.tsx`)
-  const source = await readFile(filename, "utf8")
-  const transformed = transformComponent({ filename, source })
-  const code = await inlineCssImports(transpile(transformed.code, filename + ".ts"), filename, {
-    motionCss: motionCssForComponentSource(source),
-  })
-  const { propTypes, preamble } = extractRichPropTypes(
-    typeContext,
-    filename,
-    transformed.exportName,
-    transformed.props,
-    sharedExportedTypes,
-  )
-  await emit(join(distRoot, `${component}.mjs`), `${code}\n`)
-  await emit(
-    join(distRoot, `${component}.d.mts`),
-    renderNaosElementDeclaration({
+  await buildHelpers(tsApi, join(sourceRoot, "internal"), join(distRoot, "internal"))
+
+  for (const component of components) {
+    const filename = join(sourceRoot, `${component}.wc.tsx`)
+    const source = await readFile(filename, "utf8")
+    const transformed = transformComponent({ filename, source })
+    const code = await inlineCssImports(
+      transpile(tsApi, transformed.code, filename + ".ts"),
+      filename,
+      {
+        motionCss: motionCssForComponentSource(source),
+      },
+    )
+    const { propTypes, preamble } = extractRichPropTypes(
+      typeContext,
+      filename,
+      transformed.exportName,
+      transformed.props,
+      sharedExportedTypes,
+    )
+    await emit(join(distRoot, `${component}.mjs`), `${code}\n`)
+    await emit(
+      join(distRoot, `${component}.d.mts`),
+      renderNaosElementDeclaration({
+        className: transformed.className,
+        exportName: transformed.exportName,
+        tagName: transformed.tagName,
+        formAssociated: transformed.formAssociated,
+        formModel: transformed.formModel,
+        props: transformed.props,
+        propTypes,
+        preamble,
+        events: transformed.events,
+      }),
+    )
+    manifestEntries.push({
       className: transformed.className,
       exportName: transformed.exportName,
-      tagName: transformed.tagName,
-      formAssociated: transformed.formAssociated,
-      formModel: transformed.formModel,
-      props: transformed.props,
-      propTypes,
-      preamble,
-      events: transformed.events,
-    }),
-  )
-  manifestEntries.push({
-    className: transformed.className,
-    exportName: transformed.exportName,
-    filename,
-    package: transformed.package,
-    shadow: transformed.shadow,
-    tagName: transformed.tagName,
-    usesDeclarativeShadowDom: false,
-  })
-  customElementsModules.push(
-    await buildCustomElementsModule({
-      component,
       filename,
-      source,
-      compiled: code,
-      transformed,
-      propTypes,
-    }),
+      package: transformed.package,
+      shadow: transformed.shadow,
+      tagName: transformed.tagName,
+      usesDeclarativeShadowDom: false,
+    })
+    customElementsModules.push(
+      await buildCustomElementsModule({
+        component,
+        filename,
+        source,
+        compiled: code,
+        transformed,
+        propTypes,
+      }),
+    )
+    exports.push(component)
+  }
+
+  await emit(
+    join(distRoot, "index.mjs"),
+    `${exports.map((name) => `export * from "./${name}.mjs"`).join("\n")}\n`,
   )
-  exports.push(component)
+  await emit(
+    join(distRoot, "naos-manifest.json"),
+    serializeNaosManifest(createNaosManifest(manifestEntries)),
+  )
+  await emit(
+    join(distRoot, "custom-elements.json"),
+    serializeCustomElementsManifest(customElementsModules),
+  )
+  const sharedTypeDeclarations = [...sharedExportedTypes.values()]
+    .map((declaration) => ensureExportedTypeDeclaration(declaration))
+    .join("\n\n")
+  const indexDeclaration = [
+    ...exports.map((name) => `export * from "./${name}.mjs"`),
+    ...(sharedTypeDeclarations ? ["", sharedTypeDeclarations] : []),
+  ].join("\n")
+  await emit(join(distRoot, "index.d.mts"), `${indexDeclaration}\n`)
+
+  await prune(distRoot)
+} finally {
+  tsApi.close()
 }
-
-await emit(
-  join(distRoot, "index.mjs"),
-  `${exports.map((name) => `export * from "./${name}.mjs"`).join("\n")}\n`,
-)
-await emit(
-  join(distRoot, "naos-manifest.json"),
-  serializeNaosManifest(createNaosManifest(manifestEntries)),
-)
-await emit(
-  join(distRoot, "custom-elements.json"),
-  serializeCustomElementsManifest(customElementsModules),
-)
-const sharedTypeDeclarations = [...sharedExportedTypes.values()]
-  .map((declaration) => ensureExportedTypeDeclaration(declaration))
-  .join("\n\n")
-const indexDeclaration = [
-  ...exports.map((name) => `export * from "./${name}.mjs"`),
-  ...(sharedTypeDeclarations ? ["", sharedTypeDeclarations] : []),
-].join("\n")
-await emit(join(distRoot, "index.d.mts"), `${indexDeclaration}\n`)
-
-await prune(distRoot)
 
 async function emit(path, data) {
   const temporary = path + "." + process.pid + ".tmp"
@@ -155,46 +180,45 @@ function appendGeneratedCss(css, generatedCss) {
   return `${css.trimEnd()}\n\n${generatedCss}\n`
 }
 
-async function buildHelpers(sourceDir, outputDir) {
+async function buildHelpers(api, sourceDir, outputDir) {
   await mkdir(outputDir, { recursive: true })
   for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
     const source = join(sourceDir, entry.name)
     if (entry.isDirectory()) {
-      await buildHelpers(source, join(outputDir, entry.name))
+      await buildHelpers(api, source, join(outputDir, entry.name))
     } else if (
       entry.name.endsWith(".ts") &&
       !entry.name.endsWith(".test.ts") &&
       !entry.name.endsWith("-probe.ts")
     ) {
-      const code = transpile(await readFile(source, "utf8"), source)
+      const code = transpile(api, await readFile(source, "utf8"), source)
       await emit(join(outputDir, entry.name.replace(/\.ts$/, ".js")), code)
     }
   }
 }
 
-function transpile(source, filename) {
-  return ts.transpileModule(source, {
+function transpile(api, source, filename) {
+  return api.transpileModule(source, {
     fileName: filename,
     compilerOptions: {
-      module: ts.ModuleKind.ESNext,
-      target: ts.ScriptTarget.ES2023,
+      module: ModuleKind.ESNext,
+      target: ScriptTarget.ES2023,
       verbatimModuleSyntax: true,
     },
   }).outputText
 }
 
-function createPrimitivesTypeContext() {
+function createPrimitivesTypeContext(api) {
   const configPath = join(packageRoot, "tsconfig.json")
-  const configFile = ts.readConfigFile(configPath, ts.sys.readFile)
-  if (configFile.error) {
-    throw new Error(ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n"))
+  const parsed = api.parseConfigFile(configPath)
+  if (parsed.errors.length > 0) {
+    throw new Error(parsed.errors.map((error) => flattenDiagnosticMessage(error, "\n")).join("\n"))
   }
-  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, packageRoot)
   const fileNames = parsed.fileNames.filter(
     (file) => !file.endsWith(".test.ts") && !file.endsWith("-probe.ts"),
   )
-  const program = ts.createProgram(fileNames, { ...parsed.options, noEmit: true })
-  return { checker: program.getTypeChecker(), program }
+  const program = api.createProgram(fileNames, { ...parsed.options, noEmit: true })
+  return { checker: program.getProject().checker, program }
 }
 
 /**
@@ -214,7 +238,7 @@ function extractRichPropTypes({ checker, program }, filename, exportName, props,
   }
 
   const componentFn = sourceFile.statements.find(
-    (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === exportName,
+    (statement) => isFunctionDeclaration(statement) && statement.name?.text === exportName,
   )
   const propsParam = componentFn?.parameters[0]
   if (!propsParam) {
@@ -227,8 +251,10 @@ function extractRichPropTypes({ checker, program }, filename, exportName, props,
   const visiting = new Set()
 
   for (const prop of richProps) {
-    const symbol = propsType.getProperty(prop.propName)
-    const declaration = symbol?.declarations?.find((node) => ts.isPropertySignature(node))
+    const symbol = checker.getPropertyOfType(propsType, prop.propName)
+    const declaration = symbol?.declarations
+      .find((handle) => isPropertySignatureDeclaration.Handle(handle))
+      ?.resolve()
     if (!declaration?.type) {
       continue
     }
@@ -236,7 +262,8 @@ function extractRichPropTypes({ checker, program }, filename, exportName, props,
     const rawType = declaration.type.getText(declaration.getSourceFile()).trim()
     const defaultValue = prop.defaultValue.trim()
     const isOptionalWithoutDefault =
-      Boolean(declaration.questionToken) && (defaultValue === "" || defaultValue === "undefined")
+      declaration.postfixToken?.kind === SyntaxKind.QuestionToken &&
+      (defaultValue === "" || defaultValue === "undefined")
     propTypes[prop.propName] =
       isOptionalWithoutDefault && !/\bundefined\b/.test(rawType)
         ? `${rawType} | undefined`
@@ -259,18 +286,23 @@ function collectReferencedTypes(
   sharedTypes,
 ) {
   const visit = (current) => {
-    if (ts.isTypeReferenceNode(current)) {
+    if (isTypeReferenceNode(current)) {
       const symbol = resolveAliasSymbol(checker, checker.getSymbolAtLocation(current.typeName))
-      const decl = symbol?.declarations?.find(
-        (candidate) =>
-          (ts.isTypeAliasDeclaration(candidate) || ts.isInterfaceDeclaration(candidate)) &&
-          resolve(candidate.getSourceFile().fileName).startsWith(sourceRoot),
-      )
+      const decl = symbol?.declarations
+        .filter(
+          (handle) =>
+            isTypeAliasDeclaration.Handle(handle) || isInterfaceDeclaration.Handle(handle),
+        )
+        .map((handle) => handle.resolve())
+        .find(
+          (candidate) =>
+            candidate && resolve(candidate.getSourceFile().fileName).startsWith(sourceRoot),
+        )
       if (decl) {
         const name = decl.name.text
         if (!collected.has(name) && !visiting.has(name)) {
           visiting.add(name)
-          ts.forEachChild(decl, visit)
+          decl.forEachChild(visit)
           visiting.delete(name)
           const declSourceFile = decl.getSourceFile()
           const rawDecl = getDeclarationTextWithJsDoc(decl, declSourceFile)
@@ -287,20 +319,22 @@ function collectReferencedTypes(
         }
       }
     }
-    ts.forEachChild(current, visit)
+    current.forEachChild(visit)
   }
   visit(node)
 }
 
 function resolveAliasSymbol(checker, symbol) {
   if (!symbol) return undefined
-  return symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol
+  if (!(symbol.flags & SymbolFlags.Alias)) return symbol
+  const target = checker.getAliasedSymbol(symbol)
+  return checker.isUnknownSymbol(target) ? undefined : target
 }
 
 function getDeclarationTextWithJsDoc(declaration, sourceFile) {
   const fullText = sourceFile.getFullText()
   const start = declaration.getStart(sourceFile)
-  const ranges = ts.getLeadingCommentRanges(fullText, declaration.getFullStart()) ?? []
+  const ranges = getLeadingCommentRanges(fullText, declaration.getFullStart()) ?? []
   const jsDoc = ranges.filter((range) => fullText.slice(range.pos, range.pos + 3) === "/**")
   const sliceStart = jsDoc.length > 0 ? jsDoc[0].pos : start
   return fullText.slice(sliceStart, declaration.getEnd()).trim()
