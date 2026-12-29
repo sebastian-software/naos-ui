@@ -63,7 +63,7 @@ describe("naos", () => {
       throw new Error("Expected transform hook")
     }
 
-    const result = await transform.call(mockPluginContext(), "source", "/src/plain.ts")
+    const result = await transform.call(mockPluginContext(), "source", "/src/plain.ts", {} as never)
 
     expect(result).toBeNull()
   })
@@ -106,6 +106,7 @@ describe("naos", () => {
       mockPluginContext(),
       "source",
       `${fixtureFilename}?v=abc123`,
+      {} as never,
     )
 
     expect(result).toEqual({
@@ -152,7 +153,7 @@ describe("naos", () => {
       throw new Error("Expected transform hook")
     }
 
-    const result = await transform.call(mockPluginContext(), "source", fixtureFilename)
+    const result = await transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
 
     expect(result).toEqual({
       code: "compiled",
@@ -217,7 +218,7 @@ describe("naos", () => {
         build: { sourcemap: buildSourcemap },
         command,
       } as never)
-      return transform.call(mockPluginContext(), "source", fixtureFilename)
+      return transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
     }
 
     const buildFalse = await runWithConfig("build", false)
@@ -273,7 +274,7 @@ describe("naos", () => {
         build: { lib, sourcemap: false },
         command,
       } as never)
-      return transform.call(mockPluginContext(), "source", fixtureFilename)
+      return transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
     }
 
     await runWithConfig("serve", false)
@@ -316,7 +317,9 @@ describe("naos", () => {
       throw new Error("Expected transform hook")
     }
 
-    await expect(transform.call(mockPluginContext(), "source", fixtureFilename)).rejects.toThrow(
+    await expect(
+      transform.call(mockPluginContext(), "source", fixtureFilename, {} as never),
+    ).rejects.toThrow(
       `${fixtureFilename}:4-12 error NAOS_UNSUPPORTED_SYNTAX: Unsupported JSX\nhint: Use supported syntax.`,
     )
   })
@@ -362,7 +365,9 @@ describe("naos", () => {
     } as never
 
     const source = "const first = 1\nconst second = {oops() ? 1 : 2}\nconst third = 3"
-    await expect(transform.call(context, source, fixtureFilename)).rejects.toThrow("stop")
+    await expect(transform.call(context, source, fixtureFilename, {} as never)).rejects.toThrow(
+      "stop",
+    )
 
     expect(errors[0]).toMatchObject({
       loc: { column: 9, file: fixtureFilename, line: 2 },
@@ -409,7 +414,7 @@ describe("naos", () => {
       throw new Error("Expected transform and generateBundle hooks")
     }
 
-    await transform.call(mockPluginContext(), "source", fixtureFilename)
+    await transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
     await generateBundle.call(
       {
         emitFile(file: unknown) {
@@ -467,7 +472,7 @@ describe("naos", () => {
       throw new Error("Expected transform and generateBundle hooks")
     }
 
-    await transform.call(mockPluginContext(), "source", fixtureFilename)
+    await transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
     await generateBundle.call(
       {
         emitFile(file: unknown) {
@@ -494,7 +499,7 @@ describe("naos", () => {
     const transform = plugin.transform
     if (typeof transform !== "function") throw new Error("Expected transform hook")
 
-    await transform.call(mockPluginContext(), "source", fixtureFilename)
+    await transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
 
     expect(calls.transform).toBe(1)
     expect(calls.prerender).toBe(0)
@@ -509,7 +514,7 @@ describe("naos", () => {
     const transform = plugin.transform
     if (typeof transform !== "function") throw new Error("Expected transform hook")
 
-    await transform.call(mockPluginContext(), "source", fixtureFilename)
+    await transform.call(mockPluginContext(), "source", fixtureFilename, {} as never)
 
     expect(calls.transform).toBe(1)
     expect(calls.prerender).toBe(0)
@@ -528,6 +533,7 @@ describe("naos", () => {
         mockPluginContext(),
         'export default "export function Counter() {}"',
         `${fixtureFilename}?${query}`,
+        {} as never,
       )
 
       expect(result).toBeNull()
@@ -547,6 +553,7 @@ describe("naos", () => {
         mockPluginContext(),
         "source",
         `${fixtureFilename}?${query}`,
+        {} as never,
       )
 
       expect(result).toEqual({ code: "compiled", map: null })
@@ -609,17 +616,17 @@ describe("naos", () => {
       const fileA = join(srcDir, "a.wc.tsx")
       const fileB = join(srcDir, "b.wc.tsx")
 
-      await transform.call(mockPluginContext(), "source", fileA)
+      await transform.call(mockPluginContext(), "source", fileA, {} as never)
       // Update package.json without invalidating: cache stays warm.
       writeFileSync(
         packageJsonPath,
         JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "second" }, version: "1.0.0" }),
       )
-      await transform.call(mockPluginContext(), "source", fileB)
+      await transform.call(mockPluginContext(), "source", fileB, {} as never)
 
       // buildStart invalidates the cache.
       await buildStart.call(mockPluginContext(), {} as never)
-      await transform.call(mockPluginContext(), "source", fileA)
+      await transform.call(mockPluginContext(), "source", fileA, {} as never)
 
       // watchChange on package.json invalidates the cache.
       writeFileSync(
@@ -627,7 +634,7 @@ describe("naos", () => {
         JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "third" }, version: "1.0.0" }),
       )
       await watchChange.call(mockPluginContext(), packageJsonPath, { event: "update" })
-      await transform.call(mockPluginContext(), "source", fileA)
+      await transform.call(mockPluginContext(), "source", fileA, {} as never)
 
       // handleHotUpdate on package.json invalidates the cache.
       writeFileSync(
@@ -635,7 +642,7 @@ describe("naos", () => {
         JSON.stringify({ name: "@fixture/cache", naos: { tagPrefix: "fourth" }, version: "1.0.0" }),
       )
       await handleHotUpdate.call(mockPluginContext(), mockHotContext(packageJsonPath, vi.fn()))
-      await transform.call(mockPluginContext(), "source", fileA)
+      await transform.call(mockPluginContext(), "source", fileA, {} as never)
 
       expect(seenPrefixes).toEqual(["first", "first", "second", "third", "fourth"])
     } finally {

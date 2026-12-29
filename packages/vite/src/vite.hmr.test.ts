@@ -187,7 +187,7 @@ describe("naos dts", () => {
           throw error
         },
       }
-      await transform.call(context as never, "export const AppCounter = 1\n", filename)
+      await transform.call(context as never, "export const AppCounter = 1\n", filename, {} as never)
     }
 
     await transformWith({})

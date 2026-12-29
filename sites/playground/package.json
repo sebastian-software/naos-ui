@@ -21,7 +21,7 @@
     "@lezer/common": "^1.5.2",
     "@shikijs/langs": "^4.1.0",
     "@shikijs/themes": "^4.1.0",
-    "kerameikos": "github:sebastian-software/kerameikos#3be339ea993ab6406137b4d05d085e9c1b16d6e6",
+    "kerameikos": "github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c",
     "shiki": "^4.1.0"
   },
   "devDependencies": {

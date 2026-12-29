@@ -50,7 +50,7 @@
     "@types/node": "^25.0.0",
     "convex": "^1.41.0",
     "typescript": "^6.0.3",
-    "tsdown": "0.22.3",
+    "tsdown": "0.23.12",
     "vitest": "^4.1.6"
   }
 }
