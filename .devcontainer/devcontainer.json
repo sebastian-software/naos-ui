@@ -6,7 +6,7 @@
       "targets": "wasm32-unknown-unknown"
     }
   },
-  "postCreateCommand": "(command -v corepack >/dev/null 2>&1 || npm install -g corepack) && corepack enable && pnpm install --frozen-lockfile && pnpm build:native",
+  "postCreateCommand": "pnpm install --frozen-lockfile && pnpm build:native",
   "customizations": {
     "vscode": {
       "extensions": [
