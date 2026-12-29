@@ -170,6 +170,16 @@
       "groupName": "GitHub Actions (major)"
     },
     {
+      "description": "Keep @types/node aligned with the minimum supported Node.js 24 line (engines.node >= 24.0.0).",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchPackageNames": [
+        "@types/node"
+      ],
+      "allowedVersions": "<25"
+    },
+    {
       "description": "Keep minimum-supported Node.js 24.0.0 and Node 24 test matrix pins in CI untouched.",
       "matchManagers": [
         "github-actions"

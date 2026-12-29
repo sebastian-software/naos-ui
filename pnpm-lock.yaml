@@ -192,8 +192,8 @@ importers:
   .:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       oxlint:
         specifier: 1.99.0
         version: 1.99.0
@@ -208,7 +208,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   benchmarks:
     dependencies:
@@ -230,7 +230,7 @@ importers:
         version: 5.0.1
       '@lit-labs/ssr':
         specifier: ^4.1.0
-        version: 4.1.0(@types/node@25.9.13)
+        version: 4.1.0(@types/node@24.19.5)
       '@lit-labs/ssr-client':
         specifier: ^1.1.8
         version: 1.1.8
@@ -245,19 +245,19 @@ importers:
         version: 2.12.0(preact@11.3.0)
       '@solidjs/vite-plugin':
         specifier: ^3.0.1
-        version: 3.0.1(@babel/core@7.29.7(supports-color@8.1.1))(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 3.0.1(@babel/core@7.29.7(supports-color@8.1.1))(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
       '@solidjs/web':
         specifier: ^2.0.4
         version: 2.0.6(solid-js@2.0.6)
       '@sveltejs/vite-plugin-svelte':
         specifier: ^7.3.2
-        version: 7.4.0(svelte@5.63.0)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 7.4.0(svelte@5.63.0)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
       '@tanstack/virtual-core':
         specifier: ^3.13.0
         version: 3.22.2
       '@vitejs/plugin-vue':
         specifier: ^6.1.1
-        version: 6.1.2(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48(typescript@7.1.2))
+        version: 6.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48(typescript@7.1.2))
       blockdom:
         specifier: ^0.9.29
         version: 0.9.29
@@ -293,7 +293,7 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       vue:
         specifier: ^3.5.46
         version: 3.5.48(typescript@7.1.2)
@@ -339,13 +339,13 @@ importers:
         version: 1.66.1
       kerameikos:
         specifier: github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
       typescript:
         specifier: ^7.1.2
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
   examples/tasks:
     dependencies:
@@ -385,16 +385,16 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/actions:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -406,7 +406,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/cli:
     dependencies:
@@ -415,8 +415,8 @@ importers:
         version: link:../compiler
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -425,7 +425,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/compiler:
     dependencies:
@@ -434,8 +434,8 @@ importers:
         version: link:../runtime
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -450,7 +450,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
     optionalDependencies:
       '@naos-ui/compiler-darwin-arm64':
         specifier: workspace:*
@@ -492,8 +492,8 @@ importers:
   packages/compiler-wasm:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -502,7 +502,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/compiler-win32-arm64-msvc: {}
 
@@ -511,8 +511,8 @@ importers:
   packages/core:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -521,13 +521,13 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/data:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -536,7 +536,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/data-convex:
     dependencies:
@@ -545,8 +545,8 @@ importers:
         version: link:../data
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       convex:
         specifier: ^1.41.0
         version: 1.52.0(react@19.3.1)
@@ -558,13 +558,13 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/motion:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -573,7 +573,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/primitives:
     dependencies:
@@ -600,8 +600,8 @@ importers:
         specifier: workspace:^
         version: link:../testing
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -610,13 +610,13 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/router:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -628,13 +628,13 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/runtime:
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -643,7 +643,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/testing:
     dependencies:
@@ -652,8 +652,8 @@ importers:
         version: link:../runtime
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       happy-dom:
         specifier: ^21.0.4
         version: 21.0.4
@@ -665,7 +665,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/unplugin:
     dependencies:
@@ -674,14 +674,14 @@ importers:
         version: link:../compiler
       unplugin:
         specifier: ^3.8.0
-        version: 3.8.0(@rspack/core@2.3.7)(esbuild@0.28.2)(rolldown@1.6.0)(rollup@5.2.1)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13)))
+        version: 3.8.0(@rspack/core@2.3.7)(esbuild@0.28.2)(rolldown@1.6.0)(rollup@5.2.1)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5)))
     devDependencies:
       '@rspack/core':
         specifier: ^2.3.7
         version: 2.3.7
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       esbuild:
         specifier: ^0.28.0
         version: 0.28.2
@@ -696,10 +696,10 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
       webpack:
         specifier: ~5.114.0
-        version: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))
+        version: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))
 
   packages/virtual:
     devDependencies:
@@ -707,8 +707,8 @@ importers:
         specifier: ^1.60.0
         version: 1.66.1
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -717,7 +717,7 @@ importers:
         version: 7.1.2
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   packages/vite:
     dependencies:
@@ -726,8 +726,8 @@ importers:
         version: link:../compiler
     devDependencies:
       '@types/node':
-        specifier: ^25.0.0
-        version: 25.9.13
+        specifier: ^24.0.0
+        version: 24.19.5
       tsdown:
         specifier: 0.23.12
         version: 0.23.12(typescript@7.1.2)
@@ -736,19 +736,19 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       vitest:
         specifier: ^5.1.2
-        version: 5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+        version: 5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   sites/docs:
     dependencies:
       ardo:
         specifier: ^6.9.1
-        version: 6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2)
+        version: 6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2)
       kerameikos:
         specifier: github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
       lucide-react:
         specifier: ^1.14.0
         version: 1.96.0(@types/react@19.3.4)(react@19.3.1)
@@ -797,7 +797,7 @@ importers:
         version: 4.8.2
       kerameikos:
         specifier: github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
       shiki:
         specifier: ^4.1.0
         version: 4.8.2
@@ -810,7 +810,7 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
   sites/showcase:
     dependencies:
@@ -840,7 +840,7 @@ importers:
         version: link:../../packages/vite
       kerameikos:
         specifier: github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c
-        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
+        version: https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1)
     devDependencies:
       '@naos-ui/compiler':
         specifier: workspace:^
@@ -853,7 +853,7 @@ importers:
         version: 7.1.2
       vite:
         specifier: ^8.0.16
-        version: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+        version: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
 packages:
 
@@ -2622,6 +2622,9 @@ packages:
 
   '@types/mdast@4.0.4':
     resolution: {integrity: sha512-kGaNbPh1k7AFzgpud/gMdvIm5xuECykRR+JnWKQno9TAXVa6WIVCGTPvYGekIDL4uwCZQSYbUxNBSb1aUo79oA==}
+
+  '@types/node@24.19.5':
+    resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
 
   '@types/node@25.9.13':
     resolution: {integrity: sha512-vzPPlEs2Veumo9M6+khDmALe3ToEonwvctSNFye/nwEFS3KhUzyxCKfZkbZLnDi03qF4PfUiB81X7thgjAbntg==}
@@ -4845,7 +4848,7 @@ snapshots:
 
   '@lit-labs/ssr-dom-shim@1.6.0': {}
 
-  '@lit-labs/ssr@4.1.0(@types/node@25.9.13)':
+  '@lit-labs/ssr@4.1.0(@types/node@24.19.5)':
     dependencies:
       '@lit-labs/ssr-client': 1.1.8
       '@lit-labs/ssr-dom-shim': 1.6.0
@@ -4858,7 +4861,7 @@ snapshots:
       node-fetch: 3.3.2
       parse5: 8.1.1
     optionalDependencies:
-      '@types/node': 25.9.13
+      '@types/node': 24.19.5
 
   '@lit/reactive-element@2.1.2':
     dependencies:
@@ -5401,7 +5404,7 @@ snapshots:
 
   '@solidjs/signals@2.0.6': {}
 
-  '@solidjs/vite-plugin@3.0.1(@babel/core@7.29.7(supports-color@8.1.1))(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
+  '@solidjs/vite-plugin@3.0.1(@babel/core@7.29.7(supports-color@8.1.1))(@solidjs/web@2.0.6(solid-js@2.0.6))(solid-js@2.0.6)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@ampproject/remapping': 2.3.0
       '@solidjs/compiler': 2.0.3
@@ -5409,8 +5412,8 @@ snapshots:
       magic-string: 0.30.21
       merge-anything: 5.1.7
       solid-js: 2.0.6
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
-      vitefu: 1.1.4(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vitefu: 1.1.4(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
     optionalDependencies:
       '@babel/core': 7.29.7(supports-color@8.1.1)
 
@@ -5425,12 +5428,12 @@ snapshots:
     dependencies:
       acorn: 8.19.0
 
-  '@sveltejs/vite-plugin-svelte@7.4.0(svelte@5.63.0)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
+  '@sveltejs/vite-plugin-svelte@7.4.0(svelte@5.63.0)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       obug: 3.0.0
       svelte: 5.63.0
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
-      vitefu: 1.1.4(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vitefu: 1.1.4(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
 
   '@tanstack/virtual-core@3.22.2': {}
 
@@ -5457,6 +5460,10 @@ snapshots:
   '@types/mdast@4.0.4':
     dependencies:
       '@types/unist': 3.0.3
+
+  '@types/node@24.19.5':
+    dependencies:
+      undici-types: 7.24.6
 
   '@types/node@25.9.13':
     dependencies:
@@ -5557,12 +5564,12 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@vanilla-extract/compiler@0.7.2(@types/node@25.9.13)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(yaml@2.9.1)':
+  '@vanilla-extract/compiler@0.7.2(@types/node@24.19.5)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(yaml@2.9.1)':
     dependencies:
       '@vanilla-extract/css': 1.21.3
       '@vanilla-extract/integration': 8.0.10(supports-color@8.1.1)
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
-      vite-node: 6.0.0(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite-node: 6.0.0(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
     transitivePeerDependencies:
       - '@types/node'
       - '@vitejs/devtools'
@@ -5617,11 +5624,11 @@ snapshots:
     dependencies:
       '@vanilla-extract/css': 1.21.3
 
-  '@vanilla-extract/vite-plugin@5.2.6(@types/node@25.9.13)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(yaml@2.9.1)':
+  '@vanilla-extract/vite-plugin@5.2.6(@types/node@24.19.5)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(yaml@2.9.1)':
     dependencies:
-      '@vanilla-extract/compiler': 0.7.2(@types/node@25.9.13)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(yaml@2.9.1)
+      '@vanilla-extract/compiler': 0.7.2(@types/node@24.19.5)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(yaml@2.9.1)
       '@vanilla-extract/integration': 8.0.10(supports-color@8.1.1)
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
     transitivePeerDependencies:
       - '@types/node'
       - '@vitejs/devtools'
@@ -5638,27 +5645,27 @@ snapshots:
       - tsx
       - yaml
 
-  '@vitejs/plugin-react@6.3.0(oxc-transform-react@0.156.0)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
+  '@vitejs/plugin-react@6.3.0(oxc-transform-react@0.156.0)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.1.2
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
     optionalDependencies:
       oxc-transform-react: 0.156.0
 
-  '@vitejs/plugin-vue@6.1.2(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48(typescript@7.1.2))':
+  '@vitejs/plugin-vue@6.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(vue@3.5.48(typescript@7.1.2))':
     dependencies:
       '@rolldown/pluginutils': 1.1.2
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       vue: 3.5.48(typescript@7.1.2)
 
-  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
+  '@vitest/mocker@5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))':
     dependencies:
       '@jridgewell/trace-mapping': 0.3.31
       '@vitest/spy': 5.1.2
       estree-walker: 3.0.3
       magic-string: 1.5.3
     optionalDependencies:
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
   '@vitest/spy@5.1.2': {}
 
@@ -5901,7 +5908,7 @@ snapshots:
       json-schema-traverse: 1.0.0
       require-from-string: 2.0.2
 
-  ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2):
+  ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2):
     dependencies:
       '@ferriki/core': 1.4.0
       '@resvg/resvg-js': 2.6.2
@@ -5910,9 +5917,9 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.4)
       '@vanilla-extract/css': 1.21.3
       '@vanilla-extract/recipes': 0.5.7(@vanilla-extract/css@1.21.3)
-      '@vanilla-extract/vite-plugin': 5.2.6(@types/node@25.9.13)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(yaml@2.9.1)
-      '@vitejs/plugin-react': 6.3.0(oxc-transform-react@0.156.0)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
-      ferrolink: 0.2.4(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+      '@vanilla-extract/vite-plugin': 5.2.6(@types/node@24.19.5)(esbuild@0.28.2)(supports-color@8.1.1)(terser@5.51.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(yaml@2.9.1)
+      '@vitejs/plugin-react': 6.3.0(oxc-transform-react@0.156.0)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+      ferrolink: 0.2.4(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
       ferromark: 4.1.0
       magic-string: 1.5.3
       minisearch: 7.2.0
@@ -5920,8 +5927,8 @@ snapshots:
       react: 19.3.1
       react-compare-slider: 4.0.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react-dom: 19.3.1(react@19.3.1)
-      sharp: 0.35.5(@types/node@25.9.13)
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      sharp: 0.35.5(@types/node@24.19.5)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       yaml: 2.9.1
     optionalDependencies:
       oxc-parser: 0.164.0
@@ -6138,7 +6145,7 @@ snapshots:
     optionalDependencies:
       picomatch: 4.0.7
 
-  ferrolink@0.2.4(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
+  ferrolink@0.2.4(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
     optionalDependencies:
       '@ferrolink/darwin-arm64': 0.2.4
       '@ferrolink/darwin-x64': 0.2.4
@@ -6148,7 +6155,7 @@ snapshots:
       '@ferrolink/linux-x64-musl': 0.2.4
       '@ferrolink/win32-arm64-msvc': 0.2.4
       '@ferrolink/win32-x64-msvc': 0.2.4
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
   ferromark-darwin-arm64@4.1.0:
     optional: true
@@ -6269,9 +6276,9 @@ snapshots:
 
   json5@2.2.3: {}
 
-  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1):
+  kerameikos@https://codeload.github.com/sebastian-software/kerameikos/tar.gz/0b4257212863ef79f54224bcdd4d6fb68a5ced8c(ardo@6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2))(react@19.3.1):
     optionalDependencies:
-      ardo: 6.13.1(@types/node@25.9.13)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2)
+      ardo: 6.13.1(@types/node@24.19.5)(esbuild@0.28.2)(oxc-parser@0.164.0)(supports-color@8.1.1)(terser@5.51.4)(typescript@7.1.2)
       react: 19.3.1
 
   lightningcss-android-arm64@1.33.0:
@@ -6406,17 +6413,17 @@ snapshots:
 
   mime-db@1.54.0: {}
 
-  minimizer-webpack-plugin@5.16.2(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))):
+  minimizer-webpack-plugin@5.16.2(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))):
     dependencies:
       jest-worker: 27.5.1
-      schema-utils: 4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13)))
+      schema-utils: 4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5)))
       terser: 5.51.4
-      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))
+      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))
     optionalDependencies:
       esbuild: 0.28.2
       lightningcss: 1.33.0
       postcss: 8.5.35
-      sharp: 0.35.5(@types/node@25.9.13)
+      sharp: 0.35.5(@types/node@24.19.5)
 
   minisearch@7.2.0: {}
 
@@ -6670,14 +6677,14 @@ snapshots:
 
   scheduler@0.28.0: {}
 
-  schema-utils@4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))):
+  schema-utils@4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))):
     dependencies:
       '@types/json-schema': 7.0.15
       ajv: 8.20.0
       ajv-formats: 3.0.1
       ajv-keywords: 5.1.0(ajv@8.20.0)
     optionalDependencies:
-      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))
+      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))
 
   semver@6.3.2: {}
 
@@ -6689,7 +6696,7 @@ snapshots:
 
   seroval@1.8.4: {}
 
-  sharp@0.35.5(@types/node@25.9.13):
+  sharp@0.35.5(@types/node@24.19.5):
     dependencies:
       '@img/colour': 1.1.0
       detect-libc: 2.1.2
@@ -6720,7 +6727,7 @@ snapshots:
       '@img/sharp-win32-arm64': 0.35.5
       '@img/sharp-win32-ia32': 0.35.5
       '@img/sharp-win32-x64': 0.35.5
-      '@types/node': 25.9.13
+      '@types/node': 24.19.5
 
   shiki@4.8.2:
     dependencies:
@@ -6888,7 +6895,7 @@ snapshots:
       unist-util-is: 6.0.1
       unist-util-visit-parents: 6.0.2
 
-  unplugin@3.8.0(@rspack/core@2.3.7)(esbuild@0.28.2)(rolldown@1.6.0)(rollup@5.2.1)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))):
+  unplugin@3.8.0(@rspack/core@2.3.7)(esbuild@0.28.2)(rolldown@1.6.0)(rollup@5.2.1)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))):
     dependencies:
       '@jridgewell/remapping': 2.3.5
       '@rolldown/pluginutils': 1.1.2
@@ -6899,8 +6906,8 @@ snapshots:
       esbuild: 0.28.2
       rolldown: 1.6.0
       rollup: 5.2.1
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
-      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      webpack: 5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))
 
   update-browserslist-db@1.4.0(browserslist@4.30.0):
     dependencies:
@@ -6920,13 +6927,13 @@ snapshots:
       '@types/unist': 3.0.3
       vfile-message: 4.0.3
 
-  vite-node@6.0.0(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1):
+  vite-node@6.0.0(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1):
     dependencies:
       cac: 7.1.1
       es-module-lexer: 2.1.0
       obug: 2.1.3
       pathe: 2.0.3
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
     transitivePeerDependencies:
       - '@types/node'
       - '@vitejs/devtools'
@@ -6941,7 +6948,7 @@ snapshots:
       - tsx
       - yaml
 
-  vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1):
+  vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1):
     dependencies:
       lightningcss: 1.33.0
       picomatch: 4.0.7
@@ -6949,21 +6956,21 @@ snapshots:
       rolldown: 1.6.0
       tinyglobby: 0.2.17
     optionalDependencies:
-      '@types/node': 25.9.13
+      '@types/node': 24.19.5
       esbuild: 0.28.2
       fsevents: 2.3.3
       napi-windows-process-start-time: 0.1.0
       terser: 5.51.4
       yaml: 2.9.1
 
-  vitefu@1.1.4(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
+  vitefu@1.1.4(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
     optionalDependencies:
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
 
-  vitest@5.1.2(@types/node@25.9.13)(happy-dom@21.0.4)(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
+  vitest@5.1.2(@types/node@24.19.5)(happy-dom@21.0.4)(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)):
     dependencies:
       '@types/chai': 5.2.3
-      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
+      '@vitest/mocker': 5.1.2(vite@8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1))
       chai: 6.3.0
       es-module-lexer: 2.3.2
       expect-type: 1.4.0
@@ -6974,10 +6981,10 @@ snapshots:
       tinybench: 6.2.6
       tinyexec: 1.6.0
       tinyglobby: 0.2.17
-      vite: 8.4.6(@types/node@25.9.13)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
+      vite: 8.4.6(@types/node@24.19.5)(esbuild@0.28.2)(terser@5.51.4)(yaml@2.9.1)
       why-is-node-running: 3.2.1
     optionalDependencies:
-      '@types/node': 25.9.13
+      '@types/node': 24.19.5
       happy-dom: 21.0.4
     transitivePeerDependencies:
       - msw
@@ -7015,7 +7022,7 @@ snapshots:
 
   webpack-virtual-modules@0.6.2: {}
 
-  webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13)):
+  webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5)):
     dependencies:
       '@types/estree': 1.0.11
       '@types/json-schema': 7.0.15
@@ -7028,8 +7035,8 @@ snapshots:
       events: 3.3.0
       graceful-fs: 4.2.12
       mime-db: 1.54.0
-      minimizer-webpack-plugin: 5.16.2(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13)))
-      schema-utils: 4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@25.9.13)))
+      minimizer-webpack-plugin: 5.16.2(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5))(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5)))
+      schema-utils: 4.8.7(webpack@5.114.4(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.35)(sharp@0.35.5(@types/node@24.19.5)))
       tapable: 2.3.6
       watchpack: 2.8.1
       webpack-sources: 3.8.1
