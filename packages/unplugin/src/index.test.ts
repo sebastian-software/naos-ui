@@ -64,7 +64,6 @@ async function webpackCode(
     const compiler = webpack({
       devtool: false,
       entry,
-      experiments: { outputModule: true },
       externals: [/^@naos-ui\//],
       externalsType: "module",
       mode,
@@ -507,6 +506,7 @@ export function Field() {
           {} as never,
           readFileSync(counterEntry, "utf8"),
           counterEntry,
+          {} as never,
         )
         const code = result && typeof result === "object" ? result.code : undefined
         if (typeof code !== "string") throw new Error("Expected transformed code")
