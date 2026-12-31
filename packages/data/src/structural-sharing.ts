@@ -51,8 +51,9 @@ function setOwnProperty(target: Record<string, unknown>, key: string, value: unk
 function hasNamedProperties(items: readonly unknown[]): boolean {
   // Names come after the indexes.
   const last = Object.keys(items).at(-1)
-  if (last === undefined || last === String(items.length - 1)) return false
-  return String(Number(last) >>> 0) !== last
+  if (last === undefined) return false
+  const index = Number(last) >>> 0
+  return index >= items.length || String(index) !== last
 }
 
 /** Returned up the whole traversal once it meets a cycle. */
@@ -61,8 +62,10 @@ const CYCLE = Symbol("cycle")
 type Traversal = {
   prevAncestors: object[]
   nextAncestors: object[]
-  /** Everything reachable from the values taken over from `next` so far. */
+  /** Objects that don't lead to any of `nextAncestors`, and all they lead to. */
   taken: Set<object>
+  /** Inside a list item that was found at another place. */
+  hasMoved: boolean
 }
 
 /**
@@ -74,18 +77,13 @@ function takeNext(value: unknown, { nextAncestors, taken }: Traversal): unknown 
   if (value === null || typeof value !== "object") {
     return value
   }
-  // Rows often refer to the same objects. What was walked before only leads to
-  // other walked values, so it's safe as long as no ancestor is one of them.
-  const canSkip = !nextAncestors.some((ancestor) => taken.has(ancestor))
   const seen = new Set<object>([value])
   // Sets iterate over entries added during the loop.
   for (const node of seen) {
-    if (nextAncestors.includes(node)) {
-      return CYCLE
-    }
-    if ((canSkip && taken.has(node)) || (!isPlainArray(node) && !isPlainObject(node))) {
-      continue
-    }
+    // Rows often refer to the same objects. They are walked only once.
+    if (taken.has(node)) continue
+    if (nextAncestors.includes(node)) return CYCLE
+    if (!isPlainArray(node) && !isPlainObject(node)) continue
     for (const child of Object.values(node)) {
       if (child !== null && typeof child === "object") {
         seen.add(child)
@@ -98,7 +96,8 @@ function takeNext(value: unknown, { nextAncestors, taken }: Traversal): unknown 
 
 function replaceEqualDeepInner(prev: unknown, next: unknown, traversal: Traversal): unknown {
   if (Object.is(prev, next)) {
-    return prev
+    // Items that moved are new in that place, so what they lead to is checked.
+    return traversal.hasMoved ? takeNext(next, traversal) : next
   }
   const shared =
     prev === null || next === null || typeof prev !== "object" || typeof next !== "object"
@@ -109,7 +108,7 @@ function replaceEqualDeepInner(prev: unknown, next: unknown, traversal: Traversa
 
 /** Returns `prev`, `next`, a partially shared copy, or `CYCLE`. */
 function replaceEqualDeepObject(prev: object, next: object, traversal: Traversal): unknown {
-  const { prevAncestors, nextAncestors } = traversal
+  const { prevAncestors, nextAncestors, taken } = traversal
   if (prevAncestors.includes(prev) || nextAncestors.includes(next)) {
     return CYCLE
   }
@@ -121,7 +120,7 @@ function replaceEqualDeepObject(prev: object, next: object, traversal: Traversal
   }
 
   if (prevIsArray) {
-    if (hasNamedProperties(prev) || hasNamedProperties(next as unknown[])) {
+    if (hasNamedProperties(next as unknown[])) {
       return next
     }
   } else {
@@ -143,11 +142,14 @@ function replaceEqualDeepObject(prev: object, next: object, traversal: Traversal
 
   prevAncestors.push(prev)
   nextAncestors.push(next)
+  // Taken over somewhere else before, so other taken objects may lead to it.
+  if (taken.has(next)) traversal.taken = new Set()
   const shared = prevIsArray
     ? shareArray(prev, next as unknown[], traversal)
     : shareRecord(prev as Record<string, unknown>, next as Record<string, unknown>, traversal)
   prevAncestors.pop()
   nextAncestors.pop()
+  traversal.taken = taken
   return shared
 }
 
@@ -167,8 +169,8 @@ function itemKey(item: unknown): ItemKey {
  * Compares each item with the one at the same place if both have the same key
  * or none, and otherwise with the one that has its key somewhere else in the
  * old list. The key only picks what to compare with, so a wrong or repeated one
- * costs sharing but never correctness. No old item is compared twice, which
- * keeps the work linear.
+ * costs sharing but never correctness. No old item is compared twice, so long
+ * lists take linear time.
  */
 function shareArray(
   prev: readonly unknown[],
@@ -184,15 +186,23 @@ function shareArray(
     return items
   }
 
-  // Where the old items are that aren't at their place in the new list. Only
-  // needed when there are any: appending to a list leaves everything in place.
-  let hasMoved = false
+  // The old items that aren't at their place in the new list, by key. Created
+  // at the first one: appending to a list leaves everything in place.
+  let isInPlace = true
   let places: Map<ItemKey, number> | undefined
-  const used = new Set<number>()
-  const findPlace = (key: ItemKey, index: number): number | undefined => {
-    if (!places) {
+  const findPlace = (item: unknown, index: number): number | undefined => {
+    const key = itemKey(item)
+    if (!places || key === undefined) {
+      if (index >= prev.length) {
+        if (isInPlace) return undefined
+      } else if (itemKey(prev[index]) === key) {
+        return index
+      }
+      isInPlace = false
+      if (key === undefined) return undefined
       places = new Map()
       for (let i = 0; i < prev.length; i += 1) {
+        if (Object.is(prev[i], next[i])) continue
         const prevKey = itemKey(prev[i])
         if (prevKey === undefined || places.has(prevKey)) continue
         if (i < index && prevKey === itemKey(next[i])) continue
@@ -200,46 +210,41 @@ function shareArray(
       }
     }
     const place = places.get(key)
-    if (place === undefined) return undefined
-    places.delete(key)
-    used.add(place)
+    if (place !== undefined) places.delete(key)
     return place
   }
 
+  const { hasMoved } = traversal
   for (let i = 0; i < next.length; i += 1) {
     const nextItem = next[i]
     const nextHas = nextItem !== undefined || Object.hasOwn(next, i)
-    const placeHas = Object.hasOwn(prev, i)
-    let shared: unknown
+    const prevHas = Object.hasOwn(prev, i)
+    let shared: unknown = nextItem
 
-    if (nextHas && !(placeHas && Object.is(nextItem, prev[i]))) {
-      const key = itemKey(nextItem)
-      let place: number | undefined
-      if (placeHas && !used.has(i) && key === itemKey(prev[i])) {
-        place = i
-        if (places?.get(key) === i) places.delete(key)
-      } else {
-        hasMoved ||= i < prev.length
-        if (hasMoved && key !== undefined) place = findPlace(key, i)
-      }
+    if (nextHas && prevHas && Object.is(nextItem, prev[i])) {
+      shared = replaceEqualDeepInner(prev[i], nextItem, traversal)
+    } else if (nextHas) {
+      const place = findPlace(nextItem, i)
+      traversal.hasMoved = hasMoved || place !== i
       shared =
         place === undefined
           ? takeNext(nextItem, traversal)
           : replaceEqualDeepInner(prev[place], nextItem, traversal)
-      if (shared === CYCLE) return CYCLE
-    } else {
-      shared = nextItem
+      traversal.hasMoved = hasMoved
+    } else if (prevHas) {
+      isInPlace = false
     }
+    if (shared === CYCLE) return CYCLE
 
     if (!copy) {
-      if (nextHas === placeHas && Object.is(shared, prev[i])) continue
+      if (nextHas === prevHas && Object.is(shared, prev[i])) continue
       copy = copyUpTo(i)
     }
     if (nextHas) copy[i] = shared
   }
 
   if (copy) return copy
-  return prev.length === next.length ? prev : copyUpTo(next.length)
+  return prev.length === next.length && !hasNamedProperties(prev) ? prev : copyUpTo(next.length)
 }
 
 function shareRecord(
@@ -286,7 +291,8 @@ function shareRecord(
  * Non-plain objects (`Date`, `RegExp`, `Map`, `Set`, `ArrayBuffer`, typed
  * arrays, class instances, objects with symbol properties, arrays with named
  * properties) are taken from `next` as is. A value that refers back to an object
- * around it can't be shared: the call then returns `next` itself.
+ * around it can't be shared: the call then returns `next` itself. Objects that
+ * are the same one at the same place in both are kept without looking inside.
  */
 export function replaceEqualDeep<T>(prev: unknown, next: T): T {
   if (Object.is(prev, next)) {
@@ -299,6 +305,7 @@ export function replaceEqualDeep<T>(prev: unknown, next: T): T {
     nextAncestors: [],
     prevAncestors: [],
     taken: new Set(),
+    hasMoved: false,
   })
   return shared === CYCLE ? next : (shared as T)
 }

@@ -2870,9 +2870,35 @@ describe("structural sharing and equality bail-out", () => {
     const added = replaceEqualDeep([], rows)
     expect(added[0]!.choices).toBe(choices)
     expect(reads).toBe(size)
+
+    reads = 0
+    const list = rows.map(({ id }) => ({ id: id + size, choices }))
+    replaceEqualDeep({ rows }, { alias: list, rows: list })
+    expect(reads).toBeLessThanOrEqual(2 * size)
   })
 
-  it("doesn't read the id of class instances", () => {
+  it("keeps cycles in list items that moved", () => {
+    type Row = { id: number; list?: Row[]; inner?: { list?: Row[] } }
+    const row: Row = { id: 1 }
+    const next: Row[] = [{ id: 2 }, row]
+    row.list = next
+    const shared = replaceEqualDeep([row], next)
+    expect(shared[1]!.list).toBe(shared)
+
+    const inner: Row["inner"] = {}
+    const nested: Row[] = [{ id: 2 }, { id: 1, inner }]
+    inner.list = nested
+    const sharedNested = replaceEqualDeep([{ id: 1, inner }], nested)
+    expect(sharedNested[1]!.inner!.list).toBe(sharedNested)
+  })
+
+  it("finds a list item that made room for a hole", () => {
+    const prev = [{ id: 1 }]
+    // oxlint-disable-next-line no-sparse-arrays
+    expect(replaceEqualDeep(prev, [, { id: 1 }])[1]).toBe(prev[0])
+  })
+
+  it("doesn't read the id of class instances and of items that are the same", () => {
     class Row {
       get id() {
         throw new Error("Not loaded.")
@@ -2880,6 +2906,15 @@ describe("structural sharing and equality bail-out", () => {
     }
     const next = [new Row(), new Row()]
     expect(replaceEqualDeep([{ id: 1 }, new Row()], next)).toEqual(next)
+
+    const same = {
+      get id(): number {
+        throw new Error("Not loaded.")
+      },
+    }
+    const shared = replaceEqualDeep([same, { id: 1 }], [same, { id: 2 }])
+    expect(shared[0]).toBe(same)
+    expect(shared[1]).toEqual({ id: 2 })
   })
 
   it("takes arrays with named properties as they are", () => {
@@ -2887,11 +2922,16 @@ describe("structural sharing and equality bail-out", () => {
     expect([...prev!]).toEqual([...next!])
     expect(replaceEqualDeep(prev, next)).toBe(next)
     expect(replaceEqualDeep({ match: prev }, { match: next }).match).toBe(next)
-    // Without items, and with holes.
-    const named = Object.assign([], { total: 1 })
-    expect(replaceEqualDeep([], named)).toBe(named)
+    // Without items, with holes, and with names that look like an index.
+    const empty = Object.assign([], { total: 1 })
     const sparse = Object.assign([], { length: 1, total: 1 })
-    expect(replaceEqualDeep(Object.assign([], { length: 1 }), sparse)).toBe(sparse)
+    for (const named of [empty, sparse, Object.assign([1], { 4294967295: 1 })]) {
+      expect(replaceEqualDeep([...named], named)).toBe(named)
+    }
+    const negative = Object.assign([], { "-1": 1 })
+    expect(replaceEqualDeep([], negative)).toBe(negative)
+    // The name is gone.
+    expect(Object.keys(replaceEqualDeep(Object.assign([1], { total: 1 }), [1]))).toEqual(["0"])
   })
 
   it("returns arrays of this realm when the old one is from another", () => {
