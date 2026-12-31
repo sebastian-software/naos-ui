@@ -808,16 +808,22 @@ describe("containerDriver & DOM helpers", () => {
       },
     } as unknown as Document
 
+    const container = (tag: string) =>
+      ({ matches: (selector: string) => selector.split(",").includes(tag) }) as Element
+
     try {
-      const tbodySpacer = syncSpacer({ tagName: "TBODY" } as Element, undefined, 640)
+      const tbodySpacer = syncSpacer(container("tbody"), undefined, 640)
       expect(tbodySpacer.tagName).toBe("TR")
       expect((tbodySpacer.firstElementChild as HTMLElement).style.height).toBe("640px")
 
-      const ulSpacer = syncSpacer({ tagName: "UL" } as Element, undefined, 320)
+      const ulSpacer = syncSpacer(container("ul"), undefined, 320)
       expect(ulSpacer.tagName).toBe("LI")
       expect(ulSpacer.style.blockSize).toBe("320px")
 
-      const divSpacer = syncSpacer({ tagName: "DIV" } as Element, undefined, 160)
+      // `<menu>` is a list element too, so it only holds `<li>` children.
+      expect(syncSpacer(container("menu"), undefined, 320).tagName).toBe("LI")
+
+      const divSpacer = syncSpacer(container("div"), undefined, 160)
       expect(divSpacer.tagName).toBe("DIV")
       expect(divSpacer.style.blockSize).toBe("160px")
     } finally {

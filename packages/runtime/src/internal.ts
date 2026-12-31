@@ -3107,6 +3107,28 @@ export function warnDuplicateKey(container: Node, tagName: string, key: unknown)
   )
 }
 
+/**
+ * Development builds call this for a `<For virtual>` option that reads a
+ * module constant or an import, before the list creates its layout. The
+ * compiler checks literals itself. `isCount` options count rows, the others
+ * are sizes in pixels.
+ */
+export function checkVirtualNumber(
+  tagName: string,
+  option: string,
+  value: unknown,
+  isCount: boolean,
+): void {
+  const valid = isCount
+    ? Number.isInteger(value) && (value as number) >= 0
+    : Number.isFinite(value) && (value as number) > 0
+  if (valid) return
+  const received = typeof value === "string" ? JSON.stringify(value) : String(value)
+  throw new RangeError(
+    `naos-ui: <${tagName}> has a <For virtual> list whose \`${option}\` is ${received}. It must be a ${isCount ? "non-negative integer" : "positive number"}.`,
+  )
+}
+
 let sharedInertDocument: Document | undefined
 
 /**

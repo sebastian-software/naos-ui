@@ -304,11 +304,11 @@ Two things to keep in mind about the snapshot views:
   after it was taken. Read `status`, `range`, `fetchingPages`, and
   `failedPages` from the latest snapshot.
 
-`<For virtual>` iterates an `each` array, so it can't read rows by index yet.
-Rendering a `pagedWindowResource()` through `<For virtual>` currently means
-building a `totalCount`-length array from `rowAt()` on each change, which
-gives up the memory benefit for very large counts. There is no shipped demo of
-this pairing yet.
+`<For virtual>` takes an array and has no option to read rows by index, which is
+why the example wraps the snapshot in a `Proxy`. The list reads `length` and the
+rows near the viewport. Key the rows by `index`, as above. With another key, the
+list searches all `totalCount` rows when the focused row is no longer at its old
+position.
 
 A page result's `totalCount` updates the count. When it grows, pages that were
 cut short by the old count are fetched again and the range widens back to what

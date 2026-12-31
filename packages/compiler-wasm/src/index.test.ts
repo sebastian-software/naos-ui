@@ -138,6 +138,24 @@ export function List() {
     }
   })
 
+  it("reads `<For virtual>` numbers from module constants like the native binding", () => {
+    const source = `import { For } from "@naos-ui/core"
+import { GAP } from "./sizes.ts"
+const ROW: number = 36
+export function List({ rows = [] }: { rows?: number[] }) {
+  return <ul><For each={rows} virtual={{ size: (ROW as number) + GAP }}>{(row) => <li key={row}>{row}</li>}</For></ul>
+}
+`
+    const { code } = transformComponent({ ...baseRequest, source })
+    expect(code).toContain("const __naosVirtualNode1Size = ROW + GAP;")
+    if (nativeBindingAvailable) {
+      const native = createRequire(import.meta.url)(nativeBindingPath) as {
+        transformComponent: (request: object) => { code: string }
+      }
+      expect(code).toBe(native.transformComponent({ ...baseRequest, source }).code)
+    }
+  })
+
   it("throws the shared diagnostics reason payload on compile errors", () => {
     let thrown: Error | null = null
     try {

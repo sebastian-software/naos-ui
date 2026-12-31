@@ -27,10 +27,13 @@ pnpm add @naos-ui/virtual
 Pass `virtual` on `<For>` to mount only the items near the viewport. The
 compiler emits the matching `@naos-ui/virtual` engine call and automatically
 writes `aria-setsize` / `aria-posinset` (or `aria-rowcount` / `aria-rowindex`
-inside `role="grid"` / `<table>` containers).
+inside `role="grid"` / `<table>` containers). It needs to know the container
+for that, see [Containers](#containers).
 
 ```tsx
 import { For, state } from "@naos-ui/core"
+
+const ROW_HEIGHT = 36
 
 export function LogViewer() {
   const rows = state(
@@ -38,13 +41,9 @@ export function LogViewer() {
   )
 
   return (
-    <ul role="listbox" aria-label="Log entries">
-      <For each={rows()} virtual={{ size: 36, overscan: 6, scroller: "self" }}>
-        {(row) => (
-          <li key={row.id} role="option">
-            {row.text}
-          </li>
-        )}
+    <ul aria-label="Log entries">
+      <For each={rows()} virtual={{ size: ROW_HEIGHT, overscan: 6, scroller: "self" }}>
+        {(row) => <li key={row.id}>{row.text}</li>}
       </For>
     </ul>
   )
@@ -75,8 +74,88 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
 
-The options object must be a static object literal. `size` and `estimate` are
-mutually exclusive, and `virtual` cannot be combined with `motion="flip"`.
+The options object must be an object literal. `size` and `estimate` are
+mutually exclusive, and `virtual` cannot be combined with `motion="flip"` or
+`keepAlive`.
+
+`size`, `estimate`, `overscan`, `headerRows` and `scaled.maxSize` take a number,
+a module-level `const` or an import, and `+`, `-`, `*` and `/` between them, for
+example `size: ROW_HEIGHT + GAP`. The list reads them once when it is created.
+Props, state and anything else declared in the component could change after
+that, so the compiler rejects them. The same goes for properties such as
+`SIZES.row`: store the value in a `const` at the top of the file first. A
+constant that turns out not to be a valid number throws an error with the
+option's name in development.
+
+### Containers
+
+The compiler has to see what the rows belong to, so render the list directly
+inside one of these:
+
+| Container | Generated attributes |
+| --- | --- |
+| `<ul>`, `<ol>`, `<menu>`, or a static `role` of `list`, `listbox`, `menu` or `tree` | `aria-setsize` and `aria-posinset` on each row |
+| `role="feed"` | The same, on `<article>` or `role="article"` rows |
+| `<tbody>`, `<table>`, or a static `role` of `rowgroup`, `table`, `grid` or `treegrid` | `aria-rowcount` on the table or grid, `aria-rowindex` on each row |
+
+Attributes you write yourself are never overwritten.
+
+Use `role="feed"` for a stream of posts that loads more as the reader scrolls.
+Set `aria-setsize="-1"` when you don't know how many posts there are. Without
+it, the size is the number of items loaded so far. Following the
+[feed pattern](https://www.w3.org/WAI/ARIA/apg/patterns/feed/), make each
+article focusable, give it a label, and set `aria-busy` while you load more:
+
+```tsx
+import { For } from "@naos-ui/core"
+
+type Post = { id: string; title: string; text: string }
+
+export function PostFeed({ posts = [], loading = false }: { posts?: Post[]; loading?: boolean }) {
+  return (
+    <section role="feed" aria-label="Posts" aria-busy={loading}>
+      <For each={posts} virtual={{ estimate: 160 }}>
+        {(post) => (
+          <article key={post.id} tabindex="0" aria-label={post.title} aria-setsize="-1">
+            <h2>{post.title}</h2>
+            <p>{post.text}</p>
+          </article>
+        )}
+      </For>
+    </section>
+  )
+}
+```
+
+`role="log"` is not supported, on the container or on any element around it in
+the same template. A log is a live region and
+[only grows at its end](https://www.w3.org/TR/wai-aria-1.2/#log). A virtual
+list also adds rows when someone scrolls back, and screen readers would read
+those old messages out as if they were new. For a chat, render the messages in
+a `<ul>` and announce new ones from a second, visually hidden element:
+
+```tsx
+import { For } from "@naos-ui/core"
+
+type Message = { id: string; text: string }
+
+export function Chat({ messages = [], latest = "" }: { messages?: Message[]; latest?: string }) {
+  return (
+    <section>
+      <ul aria-label="Messages">
+        <For each={messages} virtual={{ estimate: 72, scroller: "self", anchor: "end" }}>
+          {(message) => <li key={message.id}>{message.text}</li>}
+        </For>
+      </ul>
+      <p role="log" class="visually-hidden">{latest}</p>
+    </section>
+  )
+}
+```
+
+The same problem occurs in any other live region, such as `aria-live="polite"`
+or `role="status"`. The compiler doesn't check those, so keep virtual lists out
+of them.
 
 ### Known Limits
 
@@ -105,11 +184,11 @@ the visible window through `onRangeChange`, and `paginatedResource()` in
 `@naos-ui/data` owns cursors, deduplication, `AbortSignal`, retry, and an
 optional debounce before the initial fetch.
 
-Keep the resource in its own `.ts` module and import it into the component.
-The compiler only keeps imports and the component function of a `.wc.tsx`
-file. Other top-level declarations in that file are dropped, so a resource
-declared there would be undefined at runtime (see
-[compiler limitations](https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-limitations.md#unsupported-patterns)).
+Declare the resource at module scope, outside the component function, so every
+instance shares it. Here it has its own `.ts` module that other components can
+import too. It could also sit above the component in the `.wc.tsx` file: the
+compiler keeps module code there, and it runs once when the module loads (see
+[compiler limitations](https://github.com/sebastian-software/naos-ui/blob/main/docs/compiler-limitations.md#supported-shape)).
 
 ```ts
 // event-feed.resource.ts

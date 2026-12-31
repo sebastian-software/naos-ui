@@ -18,16 +18,17 @@ use crate::error::{
     DIAGNOSTIC_CODE_TEMPLATE_BACKEND_INELIGIBLE, DIAGNOSTIC_CODE_UNSUPPORTED_CONDITIONAL_JSX,
     DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER, DIAGNOSTIC_CODE_UNSUPPORTED_SHOW_FALLBACK,
     DIAGNOSTIC_CODE_UNSUPPORTED_SWITCH_MATCH, DIAGNOSTIC_HINT_CONDITIONAL_JSX,
-    DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SHOW, DIAGNOSTIC_HINT_SWITCH, dsd_input, unsupported,
-    unsupported_at, unsupported_with_code, unsupported_with_code_at,
+    DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_SHOW, DIAGNOSTIC_HINT_SWITCH,
+    DIAGNOSTIC_HINT_VIRTUAL_CONTAINER, dsd_input, unsupported, unsupported_at,
+    unsupported_with_code, unsupported_with_code_at,
 };
 use crate::model::{
     AttributeValue, CompileMode, ComponentModule, DeclarativeShadowDomRenderResult, DiagnosticSpan,
     EventDefinition, KeyedSelectorDefinition, PackageContext, PropDefinition, PropKind,
     TemplateAttribute, TemplateChild, TemplateElement, TemplateEventHandler, TemplateList,
     TemplateListKey, TemplateListKind, TemplateListMotion, TemplateListVirtual,
-    TemplateListVirtualAnchor, TemplateListVirtualLayout, TemplateListVirtualScaled,
-    TemplateListVirtualScroller, TransformResult,
+    TemplateListVirtualAnchor, TemplateListVirtualLayout, TemplateListVirtualNumber,
+    TemplateListVirtualScaled, TemplateListVirtualScroller, TransformResult,
 };
 use crate::naming::{
     custom_element_tag_for_component, event_name_from_attribute, is_pascal_case_identifier,
@@ -1369,6 +1370,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_style_imports(&mut code)?;
         self.emit_component_imports(&mut code)?;
         self.emit_module_statements(&mut code)?;
+        self.emit_virtual_constants(&mut code)?;
         self.emit_component_style_sheet(&mut code)?;
         self.emit_template_factory(&mut code)?;
         self.emit_kernel_spec(&mut code)?;
@@ -1411,6 +1413,17 @@ impl<'a> CodeGenerator<'a> {
         self.emit_runtime_imports(&mut module, &code)?;
         module.push_str(&code);
         Ok(module)
+    }
+
+    /// Values of `<For virtual>` options that read module constants. They are
+    /// computed at module scope, where no generated local shadows the authored
+    /// names.
+    fn emit_virtual_constants(&self, code: &mut String) -> CompilerResult<()> {
+        for constant in self.virtual_lists.iter().flat_map(|spec| &spec.constants) {
+            writeln!(code, "const {} = {};", constant.name, constant.source)
+                .map_err(format_error)?;
+        }
+        Ok(())
     }
 
     /// Module code outside the component, in source order, before the
@@ -2137,6 +2150,14 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_list_reconciliation {
             kernel_helpers.push("reconcileKeyedNodes as __naosReconcileKeyedNodes");
         }
+        if self.mode != CompileMode::Production
+            && self
+                .virtual_lists
+                .iter()
+                .any(|spec| !spec.constants.is_empty())
+        {
+            kernel_helpers.push("checkVirtualNumber as __naosCheckVirtualNumber");
+        }
         if self.uses_duplicate_key_warning {
             kernel_helpers.push("warnDuplicateKey as __naosWarnDuplicateKey");
         }
@@ -2570,16 +2591,19 @@ impl<'a> CodeGenerator<'a> {
             let field = &spec.field;
             let layout_expr = match &spec.config.layout {
                 TemplateListVirtualLayout::Fixed(size) => {
-                    format!("__naosVirtualFixedLayout({size})")
+                    format!("__naosVirtualFixedLayout({})", size.source())
                 }
                 TemplateListVirtualLayout::Measured(estimate) => {
-                    format!("__naosVirtualMeasuredLayout({estimate})")
+                    format!("__naosVirtualMeasuredLayout({})", estimate.source())
                 }
             };
             let overscan_part = spec
                 .config
                 .overscan
-                .map_or_else(String::new, |overscan| format!(" overscan: {overscan},"));
+                .as_ref()
+                .map_or_else(String::new, |overscan| {
+                    format!(" overscan: {},", overscan.source())
+                });
             let anchor_part = match spec.config.anchor {
                 TemplateListVirtualAnchor::Start => "",
                 TemplateListVirtualAnchor::End => " anchor: \"end\",",
@@ -2591,11 +2615,27 @@ impl<'a> CodeGenerator<'a> {
             };
             let max_size_part = match &spec.config.scaled {
                 Some(TemplateListVirtualScaled::MaxSize(max)) => {
-                    format!(" maxScrollSize: {max},")
+                    format!(" maxScrollSize: {},", max.source())
                 }
                 _ => String::new(),
             };
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
+            for constant in &spec.constants {
+                let check = format!(
+                    "__naosCheckVirtualNumber(this.localName, \"{}\", {}, {});",
+                    constant.option, constant.name, constant.is_count
+                );
+                match self.mode {
+                    CompileMode::Production => {}
+                    CompileMode::Development => {
+                        writeln!(code, "      {check}").map_err(format_error)?;
+                    }
+                    CompileMode::Auto => {
+                        writeln!(code, "      if (import.meta.env?.DEV ?? true) {check}")
+                            .map_err(format_error)?;
+                    }
+                }
+            }
             writeln!(code, "      this.#{field}Virtual?.destroy();").map_err(format_error)?;
             match spec.config.scroller {
                 TemplateListVirtualScroller::Window => {
@@ -4648,16 +4688,15 @@ impl<'a> CodeGenerator<'a> {
         };
 
         if let Some(virtual_config) = renderer.r#virtual.as_deref() {
+            let spec = VirtualListSpec::new(field.clone(), virtual_config);
+            let virtual_config = &spec.config.clone();
             let aria_mode = self.resolve_virtual_aria_mode(
                 virtual_config,
                 matches!(target, ListMountTarget::ExistingParent(_)),
                 &renderer.template,
                 renderer.span,
             )?;
-            self.virtual_lists.push(VirtualListSpec {
-                field: field.clone(),
-                config: virtual_config.clone(),
-            });
+            self.virtual_lists.push(spec);
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
             let mut virtual_update_lines = Vec::new();
             let driver_variable = format!("{field}Driver");
@@ -4693,7 +4732,7 @@ impl<'a> CodeGenerator<'a> {
             ));
             if let VirtualAriaMode::TableRow {
                 rowcount_target_field: Some(ref target_field),
-                header_rows,
+                ref header_rows,
                 ..
             } = aria_mode
             {
@@ -5424,7 +5463,35 @@ impl<'a> CodeGenerator<'a> {
             ));
         };
 
+        // A log is a live region that only grows at its end. Every row that
+        // scrolling mounts would be announced as a new message.
+        if self
+            .element_ancestors
+            .iter()
+            .any(|ancestor| ancestor.static_role.as_deref() == Some("log"))
+        {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "A virtual <For> can't be inside `role=\"log\"`. A log is a live region, so screen readers would read old messages out again whenever scrolling mounts their rows. Use a list such as `<ul>` (or `role=\"feed\"` with `<article>` rows), and announce new messages from a separate, visually hidden `role=\"log\"` element that holds no virtual list.",
+                DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
+                span,
+            ));
+        }
+
         let parent_role = parent.static_role.as_deref();
+        let is_feed = parent_role == Some("feed");
+        if is_feed && !may_be_article(row_template) {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                format!(
+                    "A `role=\"feed\"` contains only articles, but this virtual <For> renders <{}> rows. Return an `<article>` or add `role=\"article\"` to the row.",
+                    row_template.tag_name
+                ),
+                DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
+                span,
+            ));
+        }
+
         let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
             || matches!(
                 parent_role,
@@ -5436,13 +5503,13 @@ impl<'a> CodeGenerator<'a> {
                 is_table_or_grid_container(&ancestor.tag_name, ancestor.static_role.as_deref())
             });
             let write_rowindex = !element_has_named_attribute(row_template, "aria-rowindex");
-            let header_rows = if let Some(explicit) = config.header_rows {
-                explicit
+            let header_rows = if let Some(explicit) = &config.header_rows {
+                explicit.source().to_owned()
             } else if let Some(ancestor) = table_ancestor {
                 if let Some(counted) = ancestor.header_rows {
-                    counted
+                    counted.to_string()
                 } else if !write_rowindex {
-                    0
+                    "0".to_owned()
                 } else {
                     return Err(unsupported_with_code_at(
                         DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
@@ -5452,7 +5519,7 @@ impl<'a> CodeGenerator<'a> {
                     ));
                 }
             } else if !write_rowindex {
-                0
+                "0".to_owned()
             } else {
                 return Err(unsupported_with_code_at(
                     DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
@@ -5471,8 +5538,9 @@ impl<'a> CodeGenerator<'a> {
             });
         }
 
-        let is_list_container = matches!(parent_role, Some("listbox" | "menu" | "tree" | "list"))
-            || matches!(parent.tag_name.as_str(), "ul" | "ol");
+        let is_list_container = is_feed
+            || matches!(parent_role, Some("listbox" | "menu" | "tree" | "list"))
+            || matches!(parent.tag_name.as_str(), "ul" | "ol" | "menu");
 
         if is_list_container {
             if config.header_rows.is_some() {
@@ -5491,8 +5559,8 @@ impl<'a> CodeGenerator<'a> {
 
         Err(unsupported_with_code_at(
             DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-            "Cannot determine ARIA list or grid semantics for virtual <For>; add a static `role` (for example `role=\"listbox\"`, `role=\"list\"`, or `role=\"grid\"`) or render inside `<ul>`, `<ol>`, or `<tbody>`.",
-            DIAGNOSTIC_HINT_LISTS,
+            "Cannot determine ARIA list or grid semantics for virtual <For>; add a static `role` (for example `role=\"listbox\"`, `role=\"list\"`, `role=\"feed\"`, or `role=\"grid\"`) or render inside `<ul>`, `<ol>`, or `<tbody>`.",
+            DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
             span,
         ))
     }
@@ -8429,7 +8497,62 @@ enum ListMountTarget<'a> {
 
 struct VirtualListSpec {
     field: String,
+    /// The authored options, with each [`VirtualConstant`] read by its name.
     config: TemplateListVirtual,
+    constants: Vec<VirtualConstant>,
+}
+
+/// A `virtual` option whose value the compiler doesn't know.
+struct VirtualConstant {
+    /// The generated module-level `const`.
+    name: String,
+    /// The option as authored below `virtual`, for the development check.
+    option: &'static str,
+    /// The authored expression.
+    source: String,
+    /// Whether the option counts rows instead of measuring pixels.
+    is_count: bool,
+}
+
+impl VirtualListSpec {
+    fn new(field: String, authored: &TemplateListVirtual) -> Self {
+        let mut config = authored.clone();
+        let mut constants = Vec::new();
+        let mut hoist = |number: &mut TemplateListVirtualNumber,
+                         suffix: &str,
+                         option: &'static str,
+                         is_count: bool| {
+            if let TemplateListVirtualNumber::Constant(source) = number {
+                let name = format!("__naosVirtual{}{suffix}", capitalize_ascii(&field));
+                constants.push(VirtualConstant {
+                    name: name.clone(),
+                    option,
+                    source: std::mem::replace(source, name),
+                    is_count,
+                });
+            }
+        };
+        match &mut config.layout {
+            TemplateListVirtualLayout::Fixed(size) => hoist(size, "Size", "size", false),
+            TemplateListVirtualLayout::Measured(estimate) => {
+                hoist(estimate, "Estimate", "estimate", false);
+            }
+        }
+        if let Some(overscan) = &mut config.overscan {
+            hoist(overscan, "Overscan", "overscan", true);
+        }
+        if let Some(header_rows) = &mut config.header_rows {
+            hoist(header_rows, "HeaderRows", "headerRows", true);
+        }
+        if let Some(TemplateListVirtualScaled::MaxSize(max_size)) = &mut config.scaled {
+            hoist(max_size, "MaxSize", "scaled.maxSize", false);
+        }
+        Self {
+            field,
+            config,
+            constants,
+        }
+    }
 }
 
 struct KeepAliveListSpec {
@@ -8454,7 +8577,8 @@ enum VirtualAriaMode {
     },
     TableRow {
         rowcount_target_field: Option<String>,
-        header_rows: u32,
+        /// JS source of the number of rows before the list.
+        header_rows: String,
         write_rowindex: bool,
     },
 }
@@ -8482,6 +8606,25 @@ fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
             } if attribute_name == name
         )
     })
+}
+
+/// Whether a row can have the `article` role. Components and dynamic roles may
+/// set it where the compiler can't see it.
+fn may_be_article(row: &TemplateElement) -> bool {
+    let role = row.attributes.iter().find_map(|attribute| match attribute {
+        TemplateAttribute::Named { name, value } if name == "role" => Some(value),
+        _ => None,
+    });
+    match role {
+        Some(AttributeValue::Static(role)) => role == "article",
+        Some(_) => true,
+        None => {
+            row.tag_name.eq_ignore_ascii_case("article")
+                || is_pascal_case_identifier(&row.tag_name)
+                || row.tag_name.contains('-')
+                || has_spread_attribute(row)
+        }
+    }
 }
 
 fn is_table_or_grid_container(lower_tag: &str, static_role: Option<&str>) -> bool {
