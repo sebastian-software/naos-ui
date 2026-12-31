@@ -837,6 +837,7 @@ export class NaosRouter<
   #hydrating = false
   /** Open shadow roots inside the link root, mapped to their dedicated MutationObserver. */
   #shadowRoots = new Map<ShadowRoot, MutationObserver | null>()
+  #prunePending = false
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
 
@@ -1414,16 +1415,29 @@ export class NaosRouter<
 
   #onDomMutations = (mutations: MutationRecord[]): void => {
     // Removed component trees must not stay registered (and reachable)
-    // until the next commit. Skip when no shadow roots are tracked.
+    // until the next commit. Every tracked root has its own observer, and all
+    // of them report one after another, so one pass runs after the last.
     if (
+      !this.#prunePending &&
       this.#shadowRoots.size > 0 &&
       mutations.some((mutation) => mutation.removedNodes.length > 0)
     ) {
-      this.#pruneShadowRoots()
+      this.#prunePending = true
+      queueMicrotask(() => {
+        this.#prunePending = false
+        this.#pruneShadowRoots()
+      })
     }
+    // A list adds its rows to one parent, with one record per row.
+    let target: Node | null = null
+    let isInside = false
     for (const mutation of mutations) {
       if (mutation.addedNodes.length === 0) continue
-      if (!this.#isInsideLinkRoot(mutation.target)) continue
+      if (mutation.target !== target) {
+        target = mutation.target
+        isInside = this.#isInsideLinkRoot(target)
+      }
+      if (!isInside) continue
       for (const added of mutation.addedNodes) {
         if (!(added instanceof Element)) continue
         if (this.#prefetchObserver) {

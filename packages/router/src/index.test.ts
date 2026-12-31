@@ -2999,6 +2999,35 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
+  it("looks for removed hosts once when many components change together", async () => {
+    defineShadowHost("app-shadow-changing", `<div><b>1</b></div>`)
+    document.body.innerHTML = `<main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    if (!outlet) throw new Error("Missing test outlet.")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
+    })
+    router.start()
+    const contains = vi.spyOn(document, "contains")
+    try {
+      await waitForRouterWork()
+      const hosts = Array.from({ length: 50 }, () => document.createElement("app-shadow-changing"))
+      document.body.append(...hosts)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      contains.mockClear()
+      for (const host of hosts) host.shadowRoot!.querySelector("b")!.remove()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      // One pass asks for each of the 50 hosts. A pass per component asks 2,500 times.
+      expect(contains.mock.calls.length).toBeGreaterThan(0)
+      expect(contains.mock.calls.length).toBeLessThan(200)
+    } finally {
+      router.stop()
+      contains.mockRestore()
+    }
+  })
+
   it("keeps shadow root listeners while a scoped link root is detached for a moment", async () => {
     defineShadowHost(
       "app-shadow-detached-root",
