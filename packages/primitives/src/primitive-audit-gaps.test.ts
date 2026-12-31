@@ -108,6 +108,44 @@ describe("naos-menu items without a value (#348)", () => {
     },
   )
 
+  it.each(["naos-menu", "naos-context-menu"])(
+    "%s keeps a radio that was checked right before the first opening",
+    async (tag) => {
+      const html = `
+        <naos-menu-item type="radio" value="small" checked>Small</naos-menu-item>
+        <naos-menu-item type="radio" value="large">Large</naos-menu-item>
+        <naos-menu-item value="copy" disabled>Copy</naos-menu-item>`
+      for (const isClicked of [false, true]) {
+        const menu = element(tag, html) as HTMLElement & { open: boolean }
+        const mounted = await mount(menu)
+        const [small, large, copy] = Array.from(menu.querySelectorAll("naos-menu-item"))
+        large!.setAttribute("checked", "")
+        menu.setAttribute("label", "Sizes")
+        if (isClicked) (copy as HTMLElement).click()
+        else menu.open = true
+        await flush()
+        expect(small!.hasAttribute("checked")).toBe(false)
+        expect(small!.getAttribute("aria-checked")).toBe("false")
+        expect(large!.getAttribute("aria-checked")).toBe("true")
+        expect(mounted.queryPart("content")!.getAttribute("aria-label")).toBe("Sizes")
+        mounted.unmount()
+      }
+    },
+  )
+
+  it("ignores clicks on items of a menu inside", async () => {
+    const outer = element(
+      "naos-context-menu",
+      `<naos-menu slot="trigger"><naos-menu-item value="inner">Inner</naos-menu-item></naos-menu>
+       <naos-menu-item value="outer">Outer</naos-menu-item>`,
+    )
+    const mounted = await mount(outer)
+    outer.querySelector<HTMLElement>("naos-menu-item[value=inner]")!.click()
+    expect(outer.querySelector("naos-menu-item[value=inner]")!.hasAttribute("role")).toBe(true)
+    expect(outer.querySelector("naos-menu-item[value=outer]")!.hasAttribute("role")).toBe(false)
+    mounted.unmount()
+  })
+
   it("only rewrites the items a highlight move changes", async () => {
     const menu = element(
       "naos-menu",

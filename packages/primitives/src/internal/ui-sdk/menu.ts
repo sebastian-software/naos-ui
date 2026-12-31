@@ -160,6 +160,8 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   }
   const prepare = () => {
     if (isPrepared) return
+    // A radio checked just before wins its group, so that comes first.
+    applyChanges(observer.takeRecords())
     isPrepared = true
     refresh()
   }
@@ -401,8 +403,12 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   /** The item an event came from. The path is read once, not once per item (#348). */
   function itemFromEvent(event: Event) {
     const path = new Set(event.composedPath())
-    if (!isPrepared && [...path].some((node) => (node as Element).localName === "naos-menu-item"))
+    if (
+      !isPrepared &&
+      [...element.children].some((child) => child.localName === "naos-menu-item" && path.has(child))
+    ) {
       prepare()
+    }
     return items.find((candidate) => path.has(candidate))
   }
   const syncAriaLabel = () => {
@@ -413,7 +419,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   }
   const unsubscribe = navigation.subscribe(render)
   refresh()
-  const observer = new MutationObserver((changes) => {
+  const applyChanges = (changes: MutationRecord[]) => {
     if (touchesItems(changes, "naos-menu-item")) {
       refresh(changes)
       return
@@ -428,7 +434,8 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     ) {
       syncAriaLabel()
     }
-  })
+  }
+  const observer = new MutationObserver(applyChanges)
   observer.observe(element, {
     attributes: true,
     attributeFilter: ["value", "disabled", "label", "type", "name", "checked"],
