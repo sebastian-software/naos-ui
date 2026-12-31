@@ -241,7 +241,7 @@ const YARD = [
   },
   {
     href: "reference/packages/",
-    stage: "Experimental",
+    stage: "Preview",
     text: "Rows that glide to their new place when a list is sorted, and stay put for people who asked for less motion.",
     title: "Motion",
   },

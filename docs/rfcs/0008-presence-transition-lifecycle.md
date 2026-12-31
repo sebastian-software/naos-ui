@@ -62,9 +62,10 @@ The package-private helper in `src/internal/behavior/presence.ts` owns:
 The helper does not own rendering, CSS generation, compiler syntax, FLIP
 measurement, or portal movement.
 
-Shared spring timing is now coordinated through `@naos-ui/motion` token helpers:
-the runtime helper returns a stable class name and the primitives build emits
-the matching CSS custom-property rule into each component's Shadow DOM styles.
+Shared spring timing is coordinated inside `@naos-ui/primitives`: the runtime
+helper returns a stable class name, and the primitives build takes the timing
+from `spring()` in `@naos-ui/motion` and emits the matching CSS custom-property
+rule into each component's Shadow DOM styles.
 This keeps the presence lifecycle free of inline `style` string generation while
 still preserving browser-native CSS variables for component overrides.
 

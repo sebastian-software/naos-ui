@@ -7,26 +7,37 @@ export type NaosAnimationWaitOptions = {
   reducedMotion?: NaosReducedMotionPreference
   /** Resolve early when the signal aborts. */
   signal?: AbortSignal | null
-  /** Include animations of descendants. Defaults to `true`. */
+  /** Include animations of descendants, but not those inside a shadow root. Defaults to `true`. */
   subtree?: boolean
-  /** Resolve after this many milliseconds at the latest, or never with `false`. Defaults to 4000. */
+  /** Resolve after this many milliseconds at the latest, or wait without a limit with `false`. Defaults to 4000. */
   timeout?: false | number
 }
 
-/** Physical spring parameters. Missing or invalid values fall back to the defaults. */
+/**
+ * Physical spring parameters. Missing or invalid values fall back to the
+ * defaults, which are those of the `"smooth"` preset.
+ */
 export type NaosSpringOptions = {
   damping?: number
+  /** Speed at the start, in travel distances per second toward the target. Defaults to 0. */
   initialVelocity?: number
   mass?: number
+  /**
+   * Upper limit for the duration in milliseconds. Defaults to 550. A spring
+   * that is still moving then jumps to its end, so give a soft one more time.
+   */
   maxDuration?: number
+  /** Travel distances from the target at which the spring counts as settled. Defaults to 0.001. */
   restDelta?: number
+  /** Travel distances per second at which the spring counts as settled. Defaults to 0.001. */
   restSpeed?: number
+  /** Points in the `linear(…)` easing, from 2 to 80. Defaults to 24. */
   sampleCount?: number
   stiffness?: number
 }
 
-/** Name of a spring preset in {@link motionTokens}: `"gentle"`, `"smooth"` or `"snappy"`. */
-export type NaosSpringPreset = keyof typeof motionTokens.springs
+/** Name of a spring preset in {@link motionTokens}. */
+export type NaosSpringPreset = "gentle" | "smooth" | "snappy"
 
 /** Spring as CSS timing: `duration` in milliseconds and a `linear(…)` `easing`. */
 export type NaosSpringTiming = {
@@ -34,17 +45,29 @@ export type NaosSpringTiming = {
   easing: string
 }
 
-/** Which `--naos-<kind>-motion-*` custom properties a motion token sets. */
+/**
+ * Which `--naos-<kind>-motion-*` custom properties a motion token sets.
+ *
+ * @deprecated Goes away with {@link springMotionToken} in 3.0.
+ */
 export type NaosMotionTokenKind = "layout" | "presence" | "transition"
 
-/** Options for the spring motion token helpers. `kind` defaults to `"transition"`. */
+/**
+ * Options for the spring motion token helpers. `kind` defaults to `"transition"`.
+ *
+ * @deprecated Goes away with {@link springMotionToken} in 3.0.
+ */
 export type NaosSpringMotionTokenOptions = {
   kind?: NaosMotionTokenKind
   preset?: NaosSpringPreset
   options?: NaosSpringOptions
 }
 
-/** A spring motion token: timing plus its class name and CSS rule. */
+/**
+ * A spring motion token: timing plus its class name and CSS rule.
+ *
+ * @deprecated Goes away with {@link springMotionToken} in 3.0.
+ */
 export type NaosSpringMotionToken = NaosSpringTiming & {
   className: string
   css: string
@@ -55,7 +78,9 @@ export type NaosFlipRect = Pick<DOMRectReadOnly, "left" | "top">
 
 /** Options for {@link flipMovedElements}. */
 export type NaosFlipOptions = {
+  /** Milliseconds. Defaults to the duration of the `"snappy"` spring. */
   duration?: number
+  /** Defaults to the easing of the `"snappy"` spring. */
   easing?: string
   /**
    * Pre-measured current rects, in the same coordinate space as the first
@@ -65,6 +90,7 @@ export type NaosFlipOptions = {
    * `flipMovedElements()` leaves them alone.
    */
   lastRects?: ReadonlyMap<Element, NaosFlipRect>
+  /** Skip animation when motion is reduced. Defaults to `"media"`. */
   reducedMotion?: NaosReducedMotionPreference
 }
 
@@ -75,16 +101,17 @@ export type NaosAutoLayoutEnterPreset = "fade" | "fade-scale"
 export type NaosAutoLayoutOptions = {
   /** Animate added children in. Off by default. */
   enter?: NaosAutoLayoutEnterPreset | false
-  /** Spring for layout moves. Defaults to `"snappy"`. */
+  /** Spring for layout moves and enter animations. Defaults to `"snappy"`. */
   layout?: NaosSpringPreset | NaosSpringOptions
   /** Skip animation when motion is reduced. Defaults to `"media"`. */
   reducedMotion?: NaosReducedMotionPreference
-  /** Dispose the controller when the signal aborts. */
+  /** Stop animating when the signal aborts, like calling the returned function. */
   signal?: AbortSignal | null
 }
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const DEFAULT_ANIMATION_TIMEOUT = 4000
+const MAX_TIMER_DELAY = 2 ** 31 - 1
 const DEFAULT_SPRING_SAMPLE_COUNT = 24
 const SPRING_CACHE_LIMIT = 64
 const VIEWPORT_CULL_MARGIN = 64
@@ -97,8 +124,18 @@ const warnedSpringOptions = new Set<string>()
 // can cancel it before measuring instead of baking its transform in.
 const runningFlipAnimations = new WeakMap<Element, Animation>()
 
-/** Built-in spring presets. */
-export const motionTokens = {
+/**
+ * Built-in spring presets. A minor release may tune their numbers, so pass
+ * your own {@link NaosSpringOptions} where a curve has to stay the same.
+ */
+export const motionTokens: {
+  readonly springs: Readonly<
+    Record<
+      NaosSpringPreset,
+      Readonly<Required<Pick<NaosSpringOptions, "damping" | "mass" | "maxDuration" | "stiffness">>>
+    >
+  >
+} = {
   springs: {
     gentle: {
       damping: 28,
@@ -119,7 +156,7 @@ export const motionTokens = {
       stiffness: 420,
     },
   },
-} as const
+}
 
 /**
  * Whether the user asks for reduced motion. Returns `false` where
@@ -176,7 +213,8 @@ export function waitForAnimations(
     options.signal?.addEventListener("abort", finish, { once: true })
 
     const timeoutMs = options.timeout ?? DEFAULT_ANIMATION_TIMEOUT
-    if (timeoutMs !== false) {
+    // A longer delay overflows the timer, which would then fire at once.
+    if (timeoutMs !== false && !(timeoutMs > MAX_TIMER_DELAY)) {
       timeout = globalThis.setTimeout(finish, Math.max(0, timeoutMs))
     }
 
@@ -280,9 +318,15 @@ export function springEasing(options: NaosSpringOptions | NaosSpringPreset = "sm
   return spring(options).easing
 }
 
+// The token helpers below served the primitives' package build, which has its
+// own copy now. Primitives up to 2.1 import springMotionTokenClassName() at
+// runtime and accept any 2.x of this package, so the exports stay until 3.0.
+
 /**
  * Generate a deterministic class name and CSS rule that set
  * `--naos-<kind>-motion-duration` and `--naos-<kind>-motion-easing` for a spring.
+ *
+ * @deprecated Removed in 3.0. Write the rule with the values of {@link spring}.
  */
 export function springMotionToken(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
@@ -303,7 +347,11 @@ export function springMotionToken(
   }
 }
 
-/** Return only the class name of {@link springMotionToken}. */
+/**
+ * Return only the class name of {@link springMotionToken}.
+ *
+ * @deprecated Removed in 3.0. Choose the class name yourself.
+ */
 export function springMotionTokenClassName(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
 ) {
@@ -316,7 +364,11 @@ export function springMotionTokenClassName(
   return `naos-motion-${token.kind}-spring-${hashMotionTokenSignature(JSON.stringify(normalized))}`
 }
 
-/** Return only the CSS rule of {@link springMotionToken}. */
+/**
+ * Return only the CSS rule of {@link springMotionToken}.
+ *
+ * @deprecated Removed in 3.0. Write the rule with the values of {@link spring}.
+ */
 export function springMotionTokenCss(
   options: NaosSpringMotionTokenOptions | NaosSpringPreset = "smooth",
 ) {
@@ -333,7 +385,11 @@ export function springMotionTokenCss(
  * place: if it hasn't moved, the animation keeps running untouched. If it
  * has, the old animation is canceled and the new one starts from the
  * element's visual position (the first rect), so an interrupted move doesn't
- * snap and doesn't bake the old transform into the new keyframes.
+ * snap and doesn't bake the old transform into the new keyframes. Scaled
+ * ancestors are taken into account, rotated or skewed ones aren't.
+ *
+ * @returns The animations it started. Elements that didn't move have none, and
+ * neither do live-measured ones that start and end outside the viewport.
  */
 export function flipMovedElements(
   firstRects: ReadonlyMap<Element, NaosFlipRect>,
@@ -410,6 +466,14 @@ export function flipMovedElements(
   if (visibleMoves.length === 0) return []
 
   const baseTransforms = visibleMoves.map((move) => transformForElement(move.element))
+  // Rects are in viewport pixels, but a scaled ancestor scales the offset too.
+  const parentScales = new Map<Element | null, { x: number; y: number }>()
+  for (const { element } of visibleMoves) {
+    const parent = element.parentElement
+    if (!parentScales.has(parent)) {
+      parentScales.set(parent, renderedScale(parent, parent?.getBoundingClientRect?.()))
+    }
+  }
 
   const timing = options.duration == null || options.easing == null ? spring("snappy") : undefined
   const duration = options.duration ?? timing?.duration
@@ -419,7 +483,8 @@ export function flipMovedElements(
   // Write pass.
   visibleMoves.forEach(({ deltaX, deltaY, element }, index) => {
     const baseTransform = baseTransforms[index]!
-    const fromTransform = transformWithOffset(baseTransform, deltaX, deltaY)
+    const scale = parentScales.get(element.parentElement)!
+    const fromTransform = transformWithOffset(baseTransform, deltaX / scale.x, deltaY / scale.y)
     const toTransform = baseTransform === "none" ? "translate(0px, 0px)" : baseTransform
     const animation = element.animate([{ transform: fromTransform }, { transform: toTransform }], {
       duration,
@@ -443,9 +508,8 @@ function isRunning(animation: Animation | undefined) {
 /**
  * Animates layout changes among a container's direct children: persisted
  * children FLIP from their previous position on every child-list mutation,
- * and newly added children can opt into a modest enter animation. Layout
- * moves are the primary use case — exit animations and resize tracking are
- * intentionally out of scope for this first iteration.
+ * and newly added children can opt into a modest enter animation. It doesn't
+ * animate removed children or size changes.
  *
  * Positions are snapshotted per mutation pass, so layout shifts that happen
  * without a child-list mutation (for example a sibling resizing) are not
@@ -695,13 +759,11 @@ function measureContainerOrigin(container: Element): {
     typeof container.getBoundingClientRect === "function"
       ? container.getBoundingClientRect()
       : undefined
-  const { offsetHeight, offsetWidth } = container as Partial<HTMLElement>
-  const scaleX = renderedScale(rect?.width, offsetWidth)
-  const scaleY = renderedScale(rect?.height, offsetHeight)
+  const scale = renderedScale(container, rect)
   return {
     origin: {
-      left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
-      top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
+      left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scale.x,
+      top: (rect?.top ?? 0) - (container.scrollTop || 0) * scale.y,
     },
     rect,
   }
@@ -848,13 +910,15 @@ function isMoveVisible(firstRect: RectLike, lastRect: RectLike, visibleRect: Bou
 /**
  * Rendered size over layout size. `offset*` values are rounded to whole
  * pixels, so a difference of under a pixel is rounding, not a transform. That
- * makes the scale approximate for transformed containers with fractional
- * sizes or a scale within a pixel of 1; the leftover error is under a pixel
- * per container size of scroll distance.
+ * makes the scale approximate for transformed elements with fractional sizes
+ * or a scale within a pixel of 1; the leftover error is under a pixel per
+ * element size of distance. An element without a size counts as unscaled.
  */
-function renderedScale(rendered: number | undefined, layout: number | undefined) {
-  if (rendered == null || !layout || Math.abs(rendered - layout) < 1) return 1
-  return rendered / layout
+function renderedScale(element: Element | null, rect: DOMRectReadOnly | undefined) {
+  const { offsetHeight, offsetWidth } = (element ?? {}) as Partial<HTMLElement>
+  const ratio = (rendered: number | undefined, layout: number | undefined) =>
+    !rendered || !layout || Math.abs(rendered - layout) < 1 ? 1 : rendered / layout
+  return { x: ratio(rect?.width, offsetWidth), y: ratio(rect?.height, offsetHeight) }
 }
 
 function isElementNode(node: Node): node is Element {

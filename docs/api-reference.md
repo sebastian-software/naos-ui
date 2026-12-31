@@ -22,7 +22,7 @@ come from the TSDoc on each export.
 | `@naos-ui/actions`       | Preview      | Action and form-action primitives with form pending status.                        |
 | `@naos-ui/data`          | Experimental | Optional fetch, paging and subscription resources for Custom Element data loading. |
 | `@naos-ui/data-convex`   | Experimental | Optional Convex adapter for `@naos-ui/data` resources.                             |
-| `@naos-ui/motion`        | Experimental | Framework-free motion kernels used by generated output and primitives.             |
+| `@naos-ui/motion`        | Preview      | Framework-free springs, FLIP moves and animation waits.                            |
 | `@naos-ui/virtual`       | Experimental | List virtualization engine used by `<For virtual>`.                               |
 | `@naos-ui/primitives`    | Experimental | Headless overlay, dialog, tooltip and toast Custom Elements.                       |
 | `@naos-ui/testing`       | Experimental | Mount, flush, and inspect helpers for component tests.                             |
@@ -103,36 +103,38 @@ configureTemplateHtmlPolicy(
 
 ## `@naos-ui/motion`
 
-| Export                                         | Stability    | Purpose                                                                                                                                                                                                                                |
-| ---------------------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `spring(presetOrOptions?)`                     | Experimental | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
-| `springEasing(presetOrOptions?)`               | Experimental | Return only the generated CSS easing string.                                                                                                                                                                                           |
-| `springMotionToken(presetOrOptions?)`          | Experimental | Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                           |
-| `springMotionTokenClassName(presetOrOptions?)` | Experimental | Generate only the deterministic class name for build/runtime coordination.                                                                                                                                                             |
-| `springMotionTokenCss(presetOrOptions?)`       | Experimental | Generate only the CSS rule for compiler or package-build output.                                                                                                                                                                       |
-| `flipMovedElements(firstRects, options?)`      | Experimental | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                        |
-| `autoLayout(container, options?)`              | Experimental | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                        |
-| `waitForAnimations(element, options?)`         | Experimental | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on.                                                                                     |
-| `prefersReducedMotion(query?)`                 | Experimental | Whether the user asks for reduced motion (`false` where `matchMedia` is missing).                                                                                                                                                      |
-| `motionTokens`                                 | Experimental | The built-in spring presets (`gentle`, `smooth`, `snappy`) that the spring helpers accept by name.                                                                                                                                     |
+| Export                                         | Stability    | Purpose                                                                                                                                                                                                                                                    |
+| ---------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `spring(presetOrOptions?)`                     | Preview      | Resolve a spring preset or option object into browser-native duration and `linear(...)` CSS easing. Invalid option values (`NaN`, negative `damping`, non-positive `mass`, `stiffness` or `maxDuration`) fall back to the defaults with a console warning. |
+| `springEasing(presetOrOptions?)`               | Preview      | Return only the generated CSS easing string.                                                                                                                                                                                                               |
+| `flipMovedElements(firstRects, options?)`      | Preview      | Play transform-only FLIP move animations for preserved keyed elements. Reads all positions before starting any animation; an element that moves again mid-animation continues from where it is.                                                            |
+| `autoLayout(container, options?)`              | Preview      | Animate direct-child layout changes of one container on child-list mutations: persisted children FLIP, added children can opt into an enter animation. Returns a dispose function and accepts an `AbortSignal`.                                            |
+| `waitForAnimations(element, options?)`         | Preview      | Wait for pending Web Animations API animations, with reduced-motion and timeout guards. Infinite animations, such as a spinner, are not waited on, and neither are animations inside a shadow root below the element.                                      |
+| `prefersReducedMotion(query?)`                 | Preview      | Whether the user asks for reduced motion (`false` where `matchMedia` is missing).                                                                                                                                                                          |
+| `motionTokens`                                 | Preview      | The built-in spring presets (`gentle`, `smooth`, `snappy`) that the spring helpers accept by name.                                                                                                                                                         |
+| `springMotionToken(presetOrOptions?)`          | Experimental | Deprecated, removed in 3.0. Generate a deterministic motion class name plus CSS custom-property rule for a spring token.                                                                                                                                   |
+| `springMotionTokenClassName(presetOrOptions?)` | Experimental | Deprecated, removed in 3.0. Generate only the class name.                                                                                                                                                                                                  |
+| `springMotionTokenCss(presetOrOptions?)`       | Experimental | Deprecated, removed in 3.0. Generate only the CSS rule.                                                                                                                                                                                                    |
 
-The spring helpers default to the `"smooth"` preset; the token helpers
-also take `{ kind, preset, options }`.
+The spring helpers default to the `"smooth"` preset; `flipMovedElements()` and
+`autoLayout()` move with `"snappy"`. A minor release may tune the numbers behind
+a preset, so pass your own options where a curve has to stay the same. A custom
+spring ends after `maxDuration` at the latest, 550 ms unless you set it. Give a
+soft spring more time, or it jumps the rest of the way at the end.
 
-Motion token classes are intended for compiler or package-build CSS output. For
-example, primitives can share `--naos-presence-motion-*` variables through a
-stable class without injecting inline `style` strings at render time.
+The three `springMotionToken*` helpers were made for the primitives' package
+build, which no longer uses them. They stay for primitives up to 2.1 and aren't
+part of the Preview promise. To put a spring into a stylesheet, write the
+`duration` and `easing` of `spring()` into it.
 
 `autoLayout()` targets a deliberately small container and its direct children
-only. Layout moves are the primary use case: positions are snapshotted per
-mutation pass relative to the container's scroll content (so scrolling the
-page or the container between mutations is not animated), running layout
-animations are canceled before each new pass, and reduced-motion users get the
-same DOM update without animation. Exit
-animations, resize tracking, and compiler-assisted integration are
-intentionally out of scope for this first iteration (#137 phase 2). Applying
-unrelated `transform` animations to the same element can conflict with the
-FLIP transform until a composition strategy is finalized.
+only. Positions are snapshotted per mutation pass relative to the container's
+scroll content (so scrolling the page or the container between mutations is not
+animated), running layout animations are canceled before each new pass, and
+reduced-motion users get the same DOM update without animation. It doesn't
+animate removed children or size changes. Don't run another `transform`
+animation on the same children, because only one of the two takes effect. For a
+compiled list, use `<For motion="flip">` instead.
 
 ```ts
 import { autoLayout } from "@naos-ui/motion"

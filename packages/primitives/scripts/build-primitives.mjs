@@ -7,7 +7,7 @@ import {
   serializeNaosManifest,
   transformComponent,
 } from "@naos-ui/compiler"
-import { springMotionTokenCss } from "@naos-ui/motion"
+import { spring } from "@naos-ui/motion"
 import {
   SyntaxKind,
   getLeadingCommentRanges,
@@ -24,6 +24,8 @@ import {
   SymbolFlags,
   flattenDiagnosticMessage,
 } from "typescript/sync"
+
+import { NAOS_PRESENCE_MOTION_CLASS } from "../src/internal/behavior/presence.ts"
 
 const packageRoot = resolve(import.meta.dirname, "..")
 const sourceRoot = join(packageRoot, "src")
@@ -172,7 +174,13 @@ async function inlineCssImports(code, filename, { motionCss = "" } = {}) {
 
 function motionCssForComponentSource(source) {
   if (!source.includes("getNaosPresenceMotionAttributes")) return ""
-  return springMotionTokenCss({ kind: "presence", preset: "snappy" })
+  const { duration, easing } = spring("snappy")
+  return [
+    `.${NAOS_PRESENCE_MOTION_CLASS} {`,
+    `  --naos-presence-motion-duration: ${duration}ms;`,
+    `  --naos-presence-motion-easing: ${easing};`,
+    `}`,
+  ].join("\n")
 }
 
 function appendGeneratedCss(css, generatedCss) {

@@ -581,9 +581,6 @@ importers:
       '@naos-ui/core':
         specifier: workspace:^
         version: link:../core
-      '@naos-ui/motion':
-        specifier: workspace:^
-        version: link:../motion
       '@naos-ui/runtime':
         specifier: workspace:^
         version: link:../runtime
@@ -597,6 +594,9 @@ importers:
       '@naos-ui/compiler':
         specifier: workspace:^
         version: link:../compiler
+      '@naos-ui/motion':
+        specifier: workspace:^
+        version: link:../motion
       '@naos-ui/testing':
         specifier: workspace:^
         version: link:../testing

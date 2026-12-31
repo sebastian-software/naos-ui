@@ -1,12 +1,14 @@
 # `@naos-ui/motion`
 
 `@naos-ui/motion` provides framework-free motion primitives for Naos
-components: spring timing helpers, motion design tokens, FLIP layout
-utilities, animation-wait helpers, and `prefers-reduced-motion` awareness —
-all built on the Web Animations API.
+components: spring timing helpers and presets, FLIP layout utilities,
+animation-wait helpers, and `prefers-reduced-motion` awareness, all built on
+the Web Animations API.
 
-**Stability: experimental.** Under active design; breaking changes may land in
-minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
+**Stability: preview.** Follows semver throughout 2.x; breaking changes wait for
+a major release. The deprecated `springMotionToken()`,
+`springMotionTokenClassName()` and `springMotionTokenCss()` are not part of that
+promise and go away in 3.0.
 
 ```ts
 import { prefersReducedMotion, spring } from "@naos-ui/motion"
@@ -24,5 +26,6 @@ if (!prefersReducedMotion()) {
 }
 ```
 
-See the [presence and transition lifecycle RFC](https://github.com/sebastian-software/naos-ui/blob/main/docs/rfcs/0008-presence-transition-lifecycle.md)
+See the [API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md#naos-uimotion)
+for every export and the [presence and transition lifecycle RFC](https://github.com/sebastian-software/naos-ui/blob/main/docs/rfcs/0008-presence-transition-lifecycle.md)
 for the motion design direction.
