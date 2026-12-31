@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { replaceEditorText } from "./editor-input"
 
 const ACTIVE_FRAME = "#preview iframe:not([data-pending])"
 
@@ -61,7 +62,7 @@ test.describe("keyboard and screen reader support (#390)", () => {
 
   test("headings don't skip a level", async ({ page }) => {
     await page.goto("/playground/?example=counter")
-    await page.locator(".cm-content").fill("export function Broken( {")
+    await replaceEditorText(page, "export function Broken( {")
     await page.getByRole("button", { name: "Run", exact: true }).click()
     await expect(page.locator("#diagnostics")).toBeVisible()
 
@@ -145,7 +146,8 @@ test.describe("phone layout (#448)", () => {
   }) => {
     await page.goto("/playground/?example=counter")
     await expect(page.locator("#status-chip")).toHaveText("Compiler ready")
-    await page.locator(".cm-content").fill(
+    await replaceEditorText(
+      page,
       // An early return in setup is rejected with a line and column.
       "export function Broken({ on = false }) {\n  if (on) return <b>a</b>\n  return <i>b</i>\n}\n",
     )
@@ -181,9 +183,10 @@ test.describe("phone layout (#448)", () => {
     expect(editorBox!.width).toBeGreaterThanOrEqual(320)
 
     // Typing works, and Run brings up the preview with the result.
-    await page
-      .locator(".cm-content")
-      .fill("export function Phone() {\n  return <p>Typed on a phone</p>\n}\n")
+    await replaceEditorText(
+      page,
+      "export function Phone() {\n  return <p>Typed on a phone</p>\n}\n",
+    )
     await expect(page.locator(".cm-content")).toContainText("Typed on a phone")
     await page.getByRole("button", { name: "Run", exact: true }).click()
     await expect(previewView).toHaveAttribute("aria-pressed", "true")

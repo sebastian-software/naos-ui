@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test"
+import { replaceEditorText } from "./editor-input"
 
 // CodeMirror's parser (Lezer) builds its tree recursively. On deep input that
 // overflowed the stack inside the editor's state update at a few thousand
@@ -25,7 +26,8 @@ test("keeps editing when the editor's parser runs out of stack", async ({ page }
   // enough to overflow even after V8 has optimized the tree builder.
   const depth = 2400
   const editor = page.locator(".cm-content")
-  await editor.fill(
+  await replaceEditorText(
+    page,
     `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`,
   )
   await page.keyboard.press("ControlOrMeta+End")
@@ -37,7 +39,7 @@ test("keeps editing when the editor's parser runs out of stack", async ({ page }
   await expect.poll(() => warnings).toContainEqual(expect.stringContaining("ran out of stack"))
 
   // Highlighting comes back once the document is shallow again.
-  await editor.fill("export function Shallow() {\n  return <p>shallow</p>\n}\n")
+  await replaceEditorText(page, "export function Shallow() {\n  return <p>shallow</p>\n}\n")
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(preview.getByText("shallow")).toBeVisible()
   await expect(editor.locator("span", { hasText: /^return$/u })).toBeVisible()
