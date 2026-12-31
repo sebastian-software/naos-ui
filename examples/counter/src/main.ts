@@ -23,6 +23,7 @@ import "./virtual-jump-probe.wc.tsx"
 import "./virtual-page-jump-probe.wc.tsx"
 import "./virtual-list-demo.wc.tsx"
 import "./virtual-paged-demo.wc.tsx"
+import "./virtual-table-demo.wc.tsx"
 import "./virtual-window-demo.wc.tsx"
 import { restorePagesRedirect } from "./pages-redirect.ts"
 
