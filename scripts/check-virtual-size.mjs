@@ -12,6 +12,7 @@ const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
 export const FIXED_PATH_MAX_GZIP_BYTES = 3584
 export const MEASURED_PATH_MAX_GZIP_BYTES = 5222
 
+/** Each list of exports is what generated code imports for that kind of list. */
 async function measureEntry(exportsList, budgetBytes) {
   const workDir = mkdtempSync(join(tmpdir(), "naos-virtual-size-"))
   const entryPath = join(workDir, "entry.mjs")
@@ -51,7 +52,6 @@ export async function measureVirtualFixedPath() {
     [
       "fixedLayout",
       "containerDriver",
-      "computeVirtualSegments",
       "resolveFocusedChild",
       "watchPinnedFocusOut",
       "syncItems",
@@ -66,7 +66,6 @@ export async function measureVirtualMeasuredPath() {
     [
       "measuredLayout",
       "containerDriver",
-      "computeVirtualSegments",
       "resolveFocusedChild",
       "watchPinnedFocusOut",
       "syncItems",

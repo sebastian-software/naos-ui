@@ -1,7 +1,7 @@
 import type {
   NaosVirtualLayout,
+  NaosVirtualLayoutOptions,
   NaosVirtualMeasureHooks,
-  NaosVirtualMeasuredOptions,
   NaosVirtualRowMeasurer,
   NaosVirtualScrollAlign,
 } from "./types.js"
@@ -30,7 +30,7 @@ function isIosTouchPlatform(): boolean {
  */
 export function measuredLayout(
   initialEstimate: number,
-  options?: NaosVirtualMeasuredOptions,
+  options?: NaosVirtualLayoutOptions,
 ): NaosVirtualLayout {
   const gap = options?.gap ?? 0
   const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []

@@ -176,7 +176,7 @@ logic completely outside `@naos-ui/virtual`. `feed.loadPrevious()` prepends
 older history, and the list keeps the rows on screen where they are. Use
 `anchor: "end"` for such a feed, so this also holds for a reader who has
 scrolled all the way up. The
-[virtualization guide](../sites/docs/app/routes/guide/virtualization.mdx#keeping-the-readers-place)
+[virtualization guide](../sites/docs/app/routes/guide/virtualization.mdx#changes-above-the-reader)
 has the exact rules.
 
 ## Sparse Windowed Paging

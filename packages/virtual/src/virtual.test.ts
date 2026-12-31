@@ -1,19 +1,17 @@
 import { describe, expect, expectTypeOf, it, vi } from "vitest"
 import {
-  computeVirtualSegments,
   containerDriver,
   fixedLayout,
-  horizontalContainerDriver,
   measuredLayout,
   resolveFocusedChild,
-  resolveHorizontalScroller,
-  resolveScroller,
   scaledContainerDriver,
   syncHorizontalSpacer,
   syncSpacer,
   watchPinnedFocusOut,
   windowDriver,
 } from "./index.js"
+import { resolveHorizontalScroller, resolveScroller } from "./dom.js"
+import { computeVirtualSegments } from "./segments.js"
 
 describe("fixedLayout", () => {
   it("validates constructor parameters", () => {
@@ -1630,7 +1628,7 @@ describe("windowDriver", () => {
   })
 })
 
-describe("horizontalContainerDriver & horizontal DOM helpers", () => {
+describe("horizontal scaledContainerDriver & DOM helpers", () => {
   it("tracks scrollLeft, clientWidth, overflowX scroller resolution, and inline spacers", () => {
     const prevGetComputedStyle = globalThis.getComputedStyle
     const prevDocument = globalThis.document
@@ -1654,7 +1652,8 @@ describe("horizontalContainerDriver & horizontal DOM helpers", () => {
       const layout = fixedLayout(100)
       layout.setLength(200)
       const onRange = vi.fn()
-      const driver = horizontalContainerDriver(container as unknown as HTMLElement, {
+      const driver = scaledContainerDriver(container as unknown as HTMLElement, {
+        axis: "horizontal",
         layout,
         scroller: "parent",
         overscan: 2,
@@ -1850,7 +1849,8 @@ describe("December 2026 audit, P2 regressions", () => {
       const layout = measuredLayout(100)
       layout.setLength(50)
       const scroller = createFakeElement("div", { clientWidth: 400 })
-      const driver = horizontalContainerDriver(scroller as unknown as HTMLElement, {
+      const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+        axis: "horizontal",
         layout,
         scroller: "self",
         onRange() {},
@@ -1891,7 +1891,8 @@ describe("December 2026 audit, P2 regressions", () => {
       strip.getBoundingClientRect = () => ({ right: 360 - scroller.scrollLeft }) as DOMRect
       const layout = fixedLayout(100)
       layout.setLength(200)
-      const driver = horizontalContainerDriver(strip as unknown as HTMLElement, {
+      const driver = scaledContainerDriver(strip as unknown as HTMLElement, {
+        axis: "horizontal",
         layout,
         scroller: "parent",
         overscan: 2,
@@ -2179,7 +2180,8 @@ describe("December 2026 audit, P2 regressions", () => {
       strip.getBoundingClientRect = () => ({ right: 404 - scroller.scrollLeft }) as DOMRect
       const layout = fixedLayout(100)
       layout.setLength(200)
-      const driver = horizontalContainerDriver(strip as unknown as HTMLElement, {
+      const driver = scaledContainerDriver(strip as unknown as HTMLElement, {
+        axis: "horizontal",
         layout,
         scroller: "parent",
         onRange() {},

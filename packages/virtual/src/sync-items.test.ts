@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   containerDriver,
   fixedLayout,
-  horizontalContainerDriver,
   measuredLayout,
   scaledContainerDriver,
   syncItems,
@@ -245,11 +244,10 @@ function setup(
   const element = scroller as unknown as HTMLElement
   let driver: NaosVirtualDriver<HTMLElement | Window>
   if (kind === "window") driver = windowDriver(container, common)
-  else if (kind === "horizontal")
-    driver = horizontalContainerDriver(container, { ...common, scroller: "self" })
-  else if (kind === "scaled")
+  else if (kind === "scaled" || kind === "horizontal")
     driver = scaledContainerDriver(container, {
       ...common,
+      axis: kind === "horizontal" ? "horizontal" : "vertical",
       scroller: "self",
       maxScrollSize: options.maxScrollSize,
     })
