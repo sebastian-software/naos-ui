@@ -84,9 +84,13 @@ describe("@naos-ui/primitives build output", () => {
     const overlay = readFileSync(join(distRoot, "internal", "behavior", "overlay.js"), "utf8")
     const presence = readFileSync(join(distRoot, "internal", "behavior", "presence.js"), "utf8")
 
-    expect(dialog).toContain(".naos-motion-presence-spring-snappy")
-    expect(dialog).toContain("--naos-presence-motion-duration: ")
-    expect(dialog).toContain("--naos-presence-motion-easing: linear(")
+    // The rule the build writes and the class the component sets have to match.
+    for (const component of [dialog, hoverCardComponent, popover, tooltipComponent]) {
+      expect(component).toMatch(
+        /\.naos-motion-presence-spring-snappy \{\\n {2}--naos-presence-motion-duration: \d+ms;\\n {2}--naos-presence-motion-easing: linear\(0, [\d., ]+, 1\);\\n\}/,
+      )
+    }
+    expect(presence).toContain('"naos-motion-presence-spring-snappy"')
     expect(dialog).not.toContain('style: "--naos-presence-motion-duration')
     expect(dropdown).toContain('from "./internal/behavior/disclosure.js"')
     expect(hoverCardComponent).toContain('from "./internal/behavior/presence.js"')
@@ -95,12 +99,9 @@ describe("@naos-ui/primitives build output", () => {
     expect(popover).toContain('from "./internal/behavior/presence.js"')
     expect(tooltipComponent).toContain('from "./internal/behavior/presence.js"')
     expect(overlay).toContain("getNaosOverlayStateAttributes")
-    expect(presence).toContain('from "@naos-ui/motion"')
-    expect(presence).toContain("springMotionTokenClassName")
     expect(presence).not.toContain("--naos-presence-motion-duration")
     expect(presence).not.toContain("--naos-presence-motion-easing")
     expect(presence).not.toContain("waitForNaosPresenceExit")
-    expect(presence).not.toContain("waitForAnimations")
     expect(index).not.toContain("internal/behavior")
     expect(dropdown).not.toContain("@naos-ui/core")
   })
@@ -122,6 +123,19 @@ describe("@naos-ui/primitives build output", () => {
       readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"),
     ) as { dependencies: Record<string, string> }
     expect(Object.keys(dependencies).filter((name) => name.startsWith("@zag-js/"))).toEqual([])
+  })
+
+  it("uses the motion package at build time only", () => {
+    const distModules = readdirSync(distRoot, { encoding: "utf8", recursive: true }).filter(
+      (path) => /\.m?js$/.test(path),
+    )
+    for (const path of distModules) {
+      expect(readFileSync(join(distRoot, path), "utf8"), path).not.toContain("@naos-ui/motion")
+    }
+    const { dependencies } = JSON.parse(
+      readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8"),
+    ) as { dependencies: Record<string, string> }
+    expect(dependencies).not.toHaveProperty("@naos-ui/motion")
   })
 
   it("builds migrated primitives through their SDK entry points without Zag adapters", () => {

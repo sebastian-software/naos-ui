@@ -3,10 +3,13 @@ import { describe, expect, it, vi } from "vitest"
 import {
   autoLayout,
   flipMovedElements,
+  motionTokens,
   prefersReducedMotion,
   spring,
   springEasing,
   springMotionToken,
+  springMotionTokenClassName,
+  springMotionTokenCss,
   waitForAnimations,
 } from "./index.js"
 
@@ -182,6 +185,26 @@ describe("@naos-ui/motion", () => {
     expect(settled).toBe(true)
   })
 
+  it("does not time out with an infinite timeout", async () => {
+    const controller = new AbortController()
+    const element = {
+      getAnimations: () => [{ finished: new Promise(() => undefined), playState: "running" }],
+    } as unknown as Element
+
+    const wait = waitForAnimations(element, { signal: controller.signal, timeout: Infinity })
+    let settled = false
+    void wait.then(() => {
+      settled = true
+    })
+
+    // A timer set to Infinity overflows and fires within a millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(settled).toBe(false)
+
+    controller.abort()
+    await wait
+  })
+
   it("skips animation waits when reduced motion is requested", async () => {
     const element = {
       getAnimations: () => {
@@ -221,6 +244,17 @@ describe("@naos-ui/motion", () => {
     expect(timing.easing).toMatch(/^linear\(0, /)
     expect(timing.easing.endsWith(", 1)")).toBe(true)
     expect(springEasing({ damping: 26, stiffness: 300 })).toMatch(/^linear\(/)
+  })
+
+  it("accepts a tuned preset as spring options", () => {
+    // Fails the type check if the presets' numbers become part of the type.
+    const tuned: typeof motionTokens.springs.snappy = {
+      ...motionTokens.springs.snappy,
+      damping: 30,
+    }
+
+    expect(spring({ ...motionTokens.springs.snappy })).toEqual(spring("snappy"))
+    expect(spring(tuned)).not.toEqual(spring("snappy"))
   })
 
   it("falls back to defaults for spring options that would break animate()", () => {
@@ -406,6 +440,22 @@ describe("@naos-ui/motion", () => {
     expect(preset.css).toContain("--naos-presence-motion-easing: linear(")
     expect(custom.className).toBe(sameCustom.className)
     expect(custom.css).toBe(sameCustom.css)
+  })
+
+  it("keeps the deprecated token helpers working for published 2.x primitives", () => {
+    const options = { kind: "presence", preset: "snappy" } as const
+    const { duration, easing } = spring("snappy")
+
+    // The class name the CSS in @naos-ui/primitives 2.0 and 2.1 is written for.
+    expect(springMotionTokenClassName(options)).toBe("naos-motion-presence-spring-snappy")
+    expect(springMotionTokenCss(options)).toBe(
+      [
+        ".naos-motion-presence-spring-snappy {",
+        `  --naos-presence-motion-duration: ${duration}ms;`,
+        `  --naos-presence-motion-easing: ${easing};`,
+        "}",
+      ].join("\n"),
+    )
   })
 
   it("animates moved elements from their previous rect", () => {
