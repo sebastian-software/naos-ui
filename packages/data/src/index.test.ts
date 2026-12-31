@@ -2848,6 +2848,59 @@ describe("structural sharing and equality bail-out", () => {
     }
   })
 
+  it("reads each item of a list with repeated ids or shared objects once", () => {
+    let reads = 0
+    const counted = (id: number, n: number) => ({
+      id,
+      get n() {
+        reads += 1
+        return n
+      },
+    })
+    const size = 50
+    const repeated = (offset: number) =>
+      Array.from({ length: size }, (_, index) => counted(1, index + offset))
+    replaceEqualDeep(repeated(0), [{ id: 2 }, ...repeated(1)])
+    // Two for comparing and copying a changed value on each side.
+    expect(reads).toBeLessThanOrEqual(4 * size)
+
+    reads = 0
+    const choices = Array.from({ length: size }, (_, index) => counted(index, index))
+    const rows = Array.from({ length: size }, (_, id) => ({ id, choices }))
+    const added = replaceEqualDeep([], rows)
+    expect(added[0]!.choices).toBe(choices)
+    expect(reads).toBe(size)
+  })
+
+  it("doesn't read the id of class instances", () => {
+    class Row {
+      get id() {
+        throw new Error("Not loaded.")
+      }
+    }
+    const next = [new Row(), new Row()]
+    expect(replaceEqualDeep([{ id: 1 }, new Row()], next)).toEqual(next)
+  })
+
+  it("takes arrays with named properties as they are", () => {
+    const [prev, next] = ["a1", "b a1"].map((text) => /a(\d)/.exec(text)!)
+    expect([...prev!]).toEqual([...next!])
+    expect(replaceEqualDeep(prev, next)).toBe(next)
+    expect(replaceEqualDeep({ match: prev }, { match: next }).match).toBe(next)
+    // Without items, and with holes.
+    const named = Object.assign([], { total: 1 })
+    expect(replaceEqualDeep([], named)).toBe(named)
+    const sparse = Object.assign([], { length: 1, total: 1 })
+    expect(replaceEqualDeep(Object.assign([], { length: 1 }), sparse)).toBe(sparse)
+  })
+
+  it("returns arrays of this realm when the old one is from another", () => {
+    const prev = runInNewContext("[{ id: 1 }, { id: 2 }]") as { id: number }[]
+    const shared = replaceEqualDeep(prev, [prev[0]!, { id: 3 }])
+    expect(shared).toBeInstanceOf(Array)
+    expect(shared[0]).toBe(prev[0])
+  })
+
   it("preserves unchanged references across SWR refetches and skips identical write notifications", async () => {
     const cache = new NaosResourceCache()
     let calls = 0
