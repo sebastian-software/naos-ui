@@ -187,11 +187,17 @@ Tree-shakeable windowing engine backing `<For virtual>`.
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
 | `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. |
 | `horizontalContainerDriver()` | Experimental | Inline-axis driver for horizontal strips and grid columns. |
+| `syncSpacer()`, `syncHorizontalSpacer()` | Experimental | Create or update the spacer elements for `driver.segments()`. |
+| `resolveFocusedChild()`, `watchPinnedFocusOut()` | Experimental | Keep a focused row in the DOM while it is scrolled away, and let go of it once focus leaves. |
 
-The package also exports the DOM helpers the drivers use (`resolveScroller()`,
-`syncSpacer()`, `computeVirtualSegments()` and others). The
+With these you can also build a list by hand. Get layouts and drivers from the
+functions above instead of writing your own, because a minor release may add
+members to them.
+
+`resolveScroller()`, `resolveHorizontalScroller()` and `computeVirtualSegments()`
+are internal, deprecated, and go away in 3.0. The
 [API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md#naos-uivirtual)
-lists them.
+says what to use instead and lists the types.
 
 ## `@naos-ui/compiler`
 

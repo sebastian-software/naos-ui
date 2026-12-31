@@ -12,7 +12,13 @@ export type NaosVirtualFixedOptions = {
 /** Options for `measuredLayout()`. */
 export type NaosVirtualMeasuredOptions = NaosVirtualFixedOptions
 
-/** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
+/**
+ * Internal bridge allowing measured layouts to attach row measurement and jump
+ * correction without bloating fixed-size bundles.
+ *
+ * @deprecated Removed in 3.0. Pass a `measuredLayout()` to a driver, which
+ * connects the two.
+ */
 export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
   horizontal?: boolean
@@ -30,7 +36,12 @@ export type NaosVirtualMeasureHooks = {
   onLayoutChanged(deferredJump?: number): void
 }
 
-/** Row measurement attached by a measured layout. Drivers call it; apps don't. */
+/**
+ * Row measurement attached by a measured layout. Drivers call it; apps don't.
+ *
+ * @deprecated Removed in 3.0. Use `driver.observeRow()` and
+ * `driver.unobserveRow()`.
+ */
 export type NaosVirtualRowMeasurer = {
   observe(element: Element, index: number): void
   unobserve(element: Element): void
@@ -41,7 +52,11 @@ export type NaosVirtualRowMeasurer = {
   destroy(): void
 }
 
-/** Item geometry engine shared by the drivers: from `fixedLayout()` or `measuredLayout()`. */
+/**
+ * Item geometry engine shared by the drivers. Get one from `fixedLayout()` or
+ * `measuredLayout()` instead of writing your own: a minor release may add
+ * members.
+ */
 export type NaosVirtualLayout = {
   /** Whether item sizes are measured dynamically instead of fixed. */
   readonly measured: boolean
@@ -65,9 +80,17 @@ export type NaosVirtualLayout = {
   findIndex(px: number): number
   /** Half-open item range `[start, end)` intersecting `[startPx, endPx)`. */
   range(startPx: number, endPx: number): readonly [start: number, end: number]
-  /** Switches unmeasured item estimates to the median of measured sizes once enough content is measured. */
+  /**
+   * Switches unmeasured item estimates to the median of measured sizes once enough content is measured.
+   *
+   * @internal Measured layouts call it themselves. May change in any release.
+   */
   adoptMedian?(viewportPx: number): boolean
-  /** Attaches batched row ResizeObserver, jump correction, and iOS/smooth deferral for measured layouts. */
+  /**
+   * Attaches batched row ResizeObserver, jump correction, and iOS/smooth deferral for measured layouts.
+   *
+   * @internal Called by the drivers. May change in any release.
+   */
   bindMeasurer?(target: EventTarget, hooks: NaosVirtualMeasureHooks): NaosVirtualRowMeasurer
 }
 
@@ -123,7 +146,10 @@ export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
 /** Options for `windowDriver()`. The document viewport is the scroller. */
 export type NaosVirtualWindowDriverOptions = Omit<NaosVirtualDriverOptions, "scroller">
 
-/** Connects a layout to a scrollport and tracks the visible window. */
+/**
+ * Connects a layout to a scrollport and tracks the visible window. Get one from
+ * a driver function: a minor release may add members.
+ */
 export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElement> = {
   /** Current inclusive window start index. */
   readonly start: number
