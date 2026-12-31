@@ -153,7 +153,7 @@ export const relayIssuesResource = fetchResource<readonly RelayIssue[], string>(
     await delay(Math.min(getXraySnapshot().latencyMs, 60))
     return serverIssues
   },
-  { initialData: serverIssues, revalidateIfStale: false },
+  { initialData: serverIssues, staleTime: Number.POSITIVE_INFINITY },
 )
 
 const detailResources = new Map<string, NaosResource<RelayIssue>>()
