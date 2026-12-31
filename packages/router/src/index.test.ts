@@ -181,6 +181,11 @@ async function waitForRouterWork(): Promise<void> {
   await Promise.resolve()
 }
 
+/** Longer than the pointer has to rest on a link, or the link in the viewport, before it prefetches. */
+async function restOnLink(milliseconds = 200): Promise<void> {
+  await vi.advanceTimersByTimeAsync(milliseconds)
+}
+
 describe("NaosRouter", () => {
   it("matches route params and builds typed hrefs", () => {
     const { router } = setupRouter()
@@ -1186,10 +1191,15 @@ describe("prefetch", () => {
     await waitForRouterWork()
     const mountedBefore = outlet.firstElementChild
 
-    hoverAnchor.dispatchEvent(new Event("pointerover", { bubbles: true }))
-    await waitForRouterWork()
-    focusAnchor.dispatchEvent(new Event("focusin", { bubbles: true }))
-    await waitForRouterWork()
+    vi.useFakeTimers()
+    try {
+      hoverAnchor.dispatchEvent(new Event("pointerover", { bubbles: true }))
+      await restOnLink()
+      focusAnchor.dispatchEvent(new Event("focusin", { bubbles: true }))
+      await restOnLink()
+    } finally {
+      vi.useRealTimers()
+    }
 
     expect(loader).toHaveBeenCalledTimes(2)
     expect(
@@ -1202,16 +1212,14 @@ describe("prefetch", () => {
 
   it("starts prefetch when viewport-mode links become visible", async () => {
     const observed: Element[] = []
-    let intersect: (targets: Element[]) => void = () => {}
+    let intersect: (targets: Element[], isIntersecting?: boolean) => void = () => {}
     class FakeIntersectionObserver {
       #callback: IntersectionObserverCallback
       constructor(callback: IntersectionObserverCallback) {
         this.#callback = callback
-        intersect = (targets) => {
+        intersect = (targets, isIntersecting = true) => {
           this.#callback(
-            targets.map(
-              (target) => ({ isIntersecting: true, target }) as IntersectionObserverEntry,
-            ),
+            targets.map((target) => ({ isIntersecting, target }) as IntersectionObserverEntry),
             this as unknown as IntersectionObserver,
           )
         }
@@ -1249,13 +1257,84 @@ describe("prefetch", () => {
       await waitForRouterWork()
 
       expect(observed).toContain(anchor)
+      vi.useFakeTimers()
+      // Scrolls past.
       intersect([anchor])
-      await waitForRouterWork()
+      await restOnLink(100)
+      intersect([anchor], false)
+      await restOnLink()
+      expect(loader).not.toHaveBeenCalled()
 
+      intersect([anchor])
+      await restOnLink()
       expect(loader).toHaveBeenCalledTimes(1)
+
+      // Stopped while a link waits.
+      intersect([anchor])
       router.stop()
+      await restOnLink()
+      expect(loader).toHaveBeenCalledTimes(1)
     } finally {
+      vi.useRealTimers()
       vi.unstubAllGlobals()
+    }
+  })
+
+  it("doesn't prefetch links the pointer only crosses, nor after a click", async () => {
+    document.body.innerHTML = `
+      <section data-root>
+        <a href="/items/1" data-naos-prefetch="hover"><b>1</b><i>1</i></a>
+        <a href="/items/2" data-naos-prefetch="hover">2</a>
+        <p>Text</p>
+        <main data-outlet></main>
+      </section>
+    `
+    class AppCrossed extends HTMLElement {}
+    if (!customElements.get("app-crossed")) customElements.define("app-crossed", AppCrossed)
+    const linkRoot = document.querySelector("[data-root]")!
+    const loader = vi.fn(({ params }: { params: { id?: string } }) => params.id)
+    const router = createRouter({
+      linkRoot,
+      outlet: document.querySelector("[data-outlet]")!,
+      routes: defineRoutes([{ path: "/items/:id", tag: "app-crossed", loader }] as const),
+    })
+    router.start()
+    await waitForRouterWork()
+    loader.mockClear()
+    const loaded = () => loader.mock.calls.map(([{ params }]) => params.id)
+    const over = (selector: string) =>
+      linkRoot
+        .querySelector(selector)!
+        .dispatchEvent(new Event("pointerover", { bubbles: true, composed: true }))
+
+    vi.useFakeTimers()
+    try {
+      over("a b")
+      await restOnLink(40)
+      over("a:nth-child(2)")
+      await restOnLink(40)
+      over("p")
+      await restOnLink()
+      expect(loaded()).toEqual([])
+
+      // Moving inside the link doesn't start over, nor prefetch twice.
+      over("a b")
+      await restOnLink(40)
+      over("a i")
+      await restOnLink(40)
+      expect(loaded()).toEqual(["1"])
+      over("a b")
+      await restOnLink()
+      expect(loaded()).toEqual(["1"])
+
+      // The navigation loads the data itself.
+      over("a:nth-child(2)")
+      await router.navigate("/items/2")
+      await restOnLink()
+      expect(loaded()).toEqual(["1", "2"])
+    } finally {
+      vi.useRealTimers()
+      router.stop()
     }
   })
 })
@@ -1861,6 +1940,191 @@ describe("nested route guards, modules and loaders", () => {
     expect(childLoader).toHaveBeenCalledTimes(1)
     const layout = outlet.firstElementChild as DataElement | null
     expect(layout?.naosRoute?.data).toEqual({ nav: ["users"], team: "core" })
+  })
+})
+
+describe("data of layouts that stay mounted", () => {
+  class AppKeptLayout extends HTMLElement {
+    connectedCallback() {
+      if (!this.firstElementChild) this.innerHTML = `<section data-naos-router-outlet></section>`
+    }
+  }
+  if (!customElements.get("app-kept-layout")) {
+    customElements.define("app-kept-layout", AppKeptLayout)
+    customElements.define("app-kept-page", class extends HTMLElement {})
+  }
+
+  /** `/shop/:region` > `shelf/:shelf` > `item/:item`, and a page outside. */
+  function setup(options: { readonly revalidate?: boolean } = {}) {
+    document.body.innerHTML = `<main data-outlet></main>`
+    const calls: string[] = []
+    const server = { version: 0 }
+    const loader =
+      (name: string) =>
+      ({ url }: { url: URL }) => {
+        calls.push(`${name} ${url.pathname}${url.search}`)
+        return { name, version: server.version }
+      }
+    let finishAction: () => void = () => {}
+    const outlet = document.querySelector("[data-outlet]")!
+    const { history, routerPlatform, dispatchPopState } = setupPlatform()
+    const router = createRouter({
+      outlet,
+      platform: routerPlatform as never,
+      routes: [
+        { path: "/", tag: "app-kept-page" },
+        {
+          path: "/shop/:region",
+          tag: "app-kept-layout",
+          loader: loader("shop"),
+          revalidate: options.revalidate,
+          children: [
+            { path: "info", tag: "app-kept-page", loader: loader("info") },
+            {
+              path: "order",
+              tag: "app-kept-page",
+              action: async ({ formData }) => {
+                await new Promise<void>((resolve) => (finishAction = resolve))
+                server.version += 1
+                if (formData.get("fails")) throw new Error("out of stock")
+                return redirect("/shop/eu/info")
+              },
+            },
+            {
+              path: "shelf/:shelf",
+              tag: "app-kept-layout",
+              loader: loader("shelf"),
+              children: [{ path: "item/:item", tag: "app-kept-page", loader: loader("item") }],
+            },
+          ],
+        },
+      ],
+    } as Parameters<typeof createRouter>[0])
+    const loaded = () => calls.splice(0).map((call) => call.split(" ")[0])
+    const layout = () => outlet.firstElementChild as HTMLElement & { naosRoute?: NaosRouteMatch }
+    return {
+      calls,
+      dispatchPopState,
+      finishAction: () => finishAction(),
+      history,
+      layout,
+      loaded,
+      router,
+      server,
+    }
+  }
+
+  it("is kept between their children", async () => {
+    const { layout, loaded, router } = setup()
+    await router.navigate("/shop/eu/info")
+    expect(loaded()).toEqual(["shop", "info"])
+    const { data } = layout().naosRoute!
+
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual(["shelf", "item"])
+    expect(layout().naosRoute!.data).toBe(data)
+    expect(layout().naosRoute!.url.pathname).toBe("/shop/eu/shelf/1/item/1")
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(loaded()).toEqual(["item"])
+
+    // Own params of a level, and everything below it.
+    await router.navigate("/shop/eu/shelf/2/item/2")
+    expect(loaded()).toEqual(["shelf", "item"])
+    await router.navigate("/shop/us/shelf/2/item/2")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+  })
+
+  it("loads again for other search params, the same page, a reload and after leaving", async () => {
+    const { loaded, router } = setup()
+    await router.navigate("/shop/eu/info")
+    loaded()
+    await router.navigate("/shop/eu/shelf/1/item/1?sort=price")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    await router.navigate("/shop/eu/shelf/1/item/1?sort=price")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    await router.reload()
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    await router.navigate("/")
+    await router.navigate("/shop/eu/info")
+    expect(loaded()).toEqual(["shop", "info"])
+  })
+
+  it("loads again when a reload was asked for but didn't finish", async () => {
+    const { loaded, router } = setup()
+    await router.navigate("/shop/eu/info")
+    const reload = router.reload()
+    loaded()
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(await reload).toBeNull()
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+  })
+
+  it("loads on every navigation with revalidate", async () => {
+    const { loaded, router } = setup({ revalidate: true })
+    await router.navigate("/shop/eu/info")
+    loaded()
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(loaded()).toEqual(["shop", "item"])
+  })
+
+  it("loads again after an action, also one that redirects or fails", async () => {
+    const { finishAction, layout, loaded, router } = setup()
+    for (const [fails, version] of [
+      ["", 1],
+      ["yes", 2],
+    ] as const) {
+      await router.navigate("/shop/eu/order")
+      loaded()
+      const submission = router.submit("/shop/eu/order", { formData: { fails }, method: "post" })
+      await waitForRouterWork()
+      finishAction()
+      if (fails) {
+        await expect(submission).rejects.toThrow("out of stock")
+        await router.navigate("/shop/eu/info")
+      } else {
+        await submission
+      }
+      expect(loaded()).toEqual(["shop", "info"])
+      expect(layout().naosRoute!.data).toEqual({ name: "shop", version })
+    }
+  })
+
+  it("isn't trusted when it loaded while an action ran", async () => {
+    const { finishAction, layout, loaded, router } = setup()
+    await router.navigate("/shop/eu/order")
+    const submission = router.submit("/shop/eu/order", { formData: {}, method: "post" })
+    await waitForRouterWork()
+    loaded()
+    // Replaces the submission, whose action still changes the data later.
+    await router.navigate("/shop/eu/info")
+    expect(loaded()).toEqual(["shop", "info"])
+    finishAction()
+    await submission
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 1 })
+  })
+
+  it("isn't prefetched while they are mounted, but loads if they are gone by then", async () => {
+    const { layout, loaded, router, server } = setup()
+    await router.navigate("/shop/eu/info")
+    loaded()
+    await router.prefetch("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual(["shelf", "item"])
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual([])
+    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 0 })
+
+    await router.prefetch("/shop/eu/info")
+    expect(loaded()).toEqual(["info"])
+    await router.navigate("/")
+    server.version = 1
+    const match = await router.navigate("/shop/eu/info")
+    expect(loaded()).toEqual(["shop"])
+    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 1 })
+    expect(match!.data).toEqual({ name: "info", version: 0 })
   })
 })
 
@@ -2613,16 +2877,18 @@ describe("shadow DOM links and forms", () => {
     try {
       await waitForRouterWork()
       loader.mockClear()
+      vi.useFakeTimers()
       anchor.dispatchEvent(
         retargetToHost(
           new Event("pointerover", { bubbles: true, composed: true }),
           document.querySelector("app-shadow-prefetch")!,
         ),
       )
-      await waitForRouterWork()
+      await restOnLink()
       expect(loader).toHaveBeenCalledTimes(1)
       expect(loader.mock.calls[0]?.[0].params.id).toBe("3")
     } finally {
+      vi.useRealTimers()
       router.stop()
     }
   })
@@ -2759,21 +3025,23 @@ describe("shadow DOM links and forms", () => {
     try {
       await waitForRouterWork()
       loader.mockClear()
+      vi.useFakeTimers()
       // Entering the component crosses the shadow boundary...
       first.dispatchEvent(
         retargetToHost(new Event("pointerover", { bubbles: true, composed: true }), host),
       )
-      await waitForRouterWork()
+      await restOnLink()
       // ...but moving to a sibling link stops at the shadow root in browsers
       // (target and relatedTarget retarget to the same host).
       second.dispatchEvent(new Event("pointerover", { bubbles: true, composed: false }))
       third.dispatchEvent(new FocusEvent("focusin", { bubbles: true, composed: false }))
-      await waitForRouterWork()
+      await restOnLink()
 
       expect(
         loader.mock.calls.map(([args]) => (args as { params: { id?: string } }).params.id),
       ).toEqual(["11", "12", "13"])
     } finally {
+      vi.useRealTimers()
       router.stop()
     }
   })
