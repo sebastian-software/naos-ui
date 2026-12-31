@@ -26,6 +26,8 @@ pub(crate) const DIAGNOSTIC_HINT_INSTANCE_SETUP: &str =
     "Return a single JSX template from the component setup function.";
 pub(crate) const DIAGNOSTIC_HINT_LISTS: &str =
     "Use a keyed .map() expression or <For> child that returns one JSX element.";
+pub(crate) const DIAGNOSTIC_HINT_VIRTUAL_NUMBER: &str = "Put the number in a module-level `const` or import it, for example `const ROW = 36` above the component and `virtual={{ size: ROW }}`. `+`, `-`, `*` and `/` work between such numbers.";
+pub(crate) const DIAGNOSTIC_HINT_VIRTUAL_CONTAINER: &str = "Render the rows in a list (`<ul>`, `<ol>`, `<menu>` or a static `role` such as `list`, `listbox` or `feed`), a table or a grid.";
 pub(crate) const DIAGNOSTIC_HINT_EVENT_HANDLER: &str =
     "Use a bare handler or `on(handler, options?)`; the JSX attribute supplies the event name.";
 pub(crate) const DIAGNOSTIC_HINT_REMOVED_API: &str = "Export a PascalCase function component and use state(), computed(), and event() from @naos-ui/core instead.";

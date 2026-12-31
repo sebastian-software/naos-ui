@@ -180,10 +180,21 @@ windows item-keyed `<For>` lists via `@naos-ui/virtual` and emits logical ARIA
 attributes (`aria-setsize`/`aria-posinset` on list containers,
 `aria-rowcount`/`aria-rowindex` on table/grid containers). Current boundaries:
 
-* `virtual` must be a boolean attribute (defaults to `{ estimate: 32 }`) or a
-  static object literal; dynamic option objects, specifying both `size` and
-  `estimate`, and combining `virtual` with `motion="flip"` are rejected with
-  diagnostics.
+* `virtual` must be a boolean attribute (defaults to `{ estimate: 32 }`) or an
+  object literal; dynamic option objects, specifying both `size` and
+  `estimate`, and combining `virtual` with `motion="flip"` or `keepAlive` are
+  rejected with diagnostics.
+* `size`, `estimate`, `overscan`, `headerRows` and `scaled.maxSize` accept
+  numbers, module-level `const` bindings, imports (also through a namespace,
+  `sizes.ROW`), and `+`, `-`, `*` and `/` between them. They are read once per
+  element, when it first connects, and stay the same when it reconnects. Values
+  that can change are rejected: props, state and other names declared in the
+  component, `let` and `var`, calls, and object properties. So are names that
+  don't reach the output: types, `export const options`, and imports from `.wc`
+  modules, inline style sheets or `@naos-ui/core`. The compiler checks literal
+  numbers. Development builds check the others and throw a `RangeError` that
+  names the option.
+  All other options stay literals, because they select the generated code.
 * `size` selects `fixedLayout` (no row ResizeObserver); `estimate` (or bare
   `virtual`) selects `measuredLayout` (Fenwick-tree prefix sums, median
   estimation, jump-based scroll correction).
@@ -205,8 +216,14 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
 * Only rows near the viewport are mounted, so browser find-in-page and
   screen-reader browse mode reach rendered rows only.
 * The container must have statically resolvable list or table/grid semantics
-  (`<ul>`, `<ol>`, `<tbody>`, `<table>`, or a static `role` such as `listbox`,
-  `menu`, `tree`, `list`, `grid`, `table`, or `treegrid`). Tables/grids with
+  (`<ul>`, `<ol>`, `<menu>`, `<tbody>`, `<table>`, or a static `role` of
+  `listbox`, `menu`, `tree`, `list`, `feed`, `rowgroup`, `grid`, `table`, or
+  `treegrid`). A static role is a string, `role="list"` or `role={"list"}`. If
+  it names several roles, the first one counts. Rows of a `role="feed"` must be
+  articles: an `<article>`, a `role="article"`, or a component or dynamic role
+  that the compiler can't check. A virtual list inside `role="log"` is rejected,
+  because a log is a live region and screen readers may announce the old rows
+  that scrolling mounts. Tables/grids with
   non-static header siblings (such as `<slot>` or a header component) require
   an explicit `headerRows` count unless `aria-rowindex` is authored manually.
 * `<Index>` and keyed `.map()` stay non-virtual.

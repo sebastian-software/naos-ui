@@ -1,7 +1,8 @@
 # RFC 0012: Data-Backed Collections and Async Paging (RFC 0011 Phase 3)
 
-Status: Implemented (#261, #262, #263); on `main`, not yet part of a tagged
-release.
+Status: Implemented (#261, #262, #263) and released in 1.2.0. The data-backed
+`<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements were removed
+again in 2.0.0 (#589). `onRangeChange` and the `@naos-ui/data` resources stay.
 
 As shipped, two parts of this text differ from the code:
 
