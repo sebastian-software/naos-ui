@@ -174,6 +174,25 @@ describe("paginatedResource", () => {
     resource.dispose()
   })
 
+  it("keeps items that didn't change when it refetches", async () => {
+    let title = "b"
+    const feed = paginatedResource("refetch-items", async () => ({
+      items: [
+        { id: 1, title: "a" },
+        { id: 2, title },
+      ],
+    }))
+    await feed.refetch()
+    const { items } = feed.snapshot()
+    await feed.refetch()
+    expect(feed.snapshot().items).toBe(items)
+    title = "c"
+    await feed.refetch()
+    expect(feed.snapshot().items[0]).toBe(items[0])
+    expect(feed.snapshot().items[1]).toEqual({ id: 2, title: "c" })
+    feed.dispose()
+  })
+
   it("aborts stale in-flight page requests on refetch and dispose without erroring", async () => {
     const signals: AbortSignal[] = []
     const staleMore = deferred<NaosPageResult<Row>>()
@@ -395,6 +414,70 @@ describe("paginatedResource persistent seenKeys deduplication", () => {
       { id: 2, label: "v2-two" },
     ])
 
+    resource.dispose()
+  })
+
+  it("keeps objects that tell items apart when it reloads", async () => {
+    const [a, b] = [{ v: 1 }, { v: 1 }]
+    let items = [{ name: "first", key: a }]
+    const resource = paginatedResource("object-keys", async () => ({ items }), {
+      dedupeBy: (item) => item.key,
+    })
+    await resource.refetch()
+    items = [
+      { name: "first", key: b },
+      { name: "second", key: a },
+    ]
+    await resource.refetch()
+    const keys = resource.snapshot().items.map((item) => item.key)
+    expect(keys[0]).toBe(b)
+    expect(keys[1]).toBe(a)
+    resource.dispose()
+  })
+
+  it("keeps items apart by keys that depend on the order of their properties", async () => {
+    type Item = { readonly a: number; readonly b: number }
+    let first: Item = { a: 1, b: 2 }
+    const resource = paginatedResource(
+      "serialized-keys",
+      async (_key, { cursor }: { cursor?: string }) =>
+        cursor ? { items: [{ a: 1, b: 2 }] } : { items: [first], nextCursor: "2" },
+      { dedupeBy: (item) => JSON.stringify(item) },
+    )
+    await resource.refetch()
+    first = { b: 2, a: 1 }
+    await resource.refetch()
+    await resource.loadMore()
+    const keys = resource.snapshot().items.map((item) => JSON.stringify(item))
+    expect(keys).toEqual(['{"b":2,"a":1}', '{"a":1,"b":2}'])
+    resource.dispose()
+  })
+
+  it("still knows the items it has when a reload can't be compared with them", async () => {
+    type Item = { readonly id: number; readonly label: string }
+    let isBroken = false
+    const resource = paginatedResource(
+      "unreadable-reload",
+      async (_key, { cursor }: { cursor?: string }) => {
+        if (cursor) return { items: [1, 2].map((id): Item => ({ id, label: "more" })) }
+        const item: Item = {
+          id: isBroken ? 2 : 1,
+          get label(): string {
+            if (isBroken) throw new Error("unreadable")
+            return "first"
+          },
+        }
+        return { items: [item], nextCursor: "next" }
+      },
+      { dedupeBy: (item: Item) => item.id },
+    )
+    await resource.refetch()
+    isBroken = true
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "error", fetching: false })
+    isBroken = false
+    await resource.loadMore()
+    expect(resource.snapshot().items.map((item) => item.id)).toEqual([1, 2])
     resource.dispose()
   })
 

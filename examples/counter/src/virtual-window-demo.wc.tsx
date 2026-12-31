@@ -10,7 +10,6 @@ import { bindResource, type NaosPagedWindowRow } from "@naos-ui/data"
 import css from "./virtual-window-demo.wc.css?inline"
 import {
   WINDOW_TOTAL_COUNT,
-  createPagedWindowView,
   getPagedWindowHandle,
   type WindowOrderItem,
   type WindowSort,
@@ -24,7 +23,7 @@ export function VirtualWindow() {
   let list = null as VirtualListHandle | null
   const sort = state<WindowSort>("newest")
   const rows = state<readonly NaosPagedWindowRow<WindowOrderItem>[]>(
-    createPagedWindowView(getPagedWindowHandle("newest").resource.snapshot()),
+    getPagedWindowHandle("newest").resource.snapshot().rows,
   )
   const totalCount = state(WINDOW_TOTAL_COUNT)
   const cachedPages = state(0)
@@ -34,7 +33,7 @@ export function VirtualWindow() {
   effect(() => {
     const handle = getPagedWindowHandle(sort())
     return bindResource(handle.resource, (snap) => {
-      rows.set(createPagedWindowView(snap))
+      rows.set(snap.rows)
       totalCount.set(snap.totalCount)
       cachedPages.set(snap.loadedPageCount)
       fetchedPages.set(handle.fetchedPages())
