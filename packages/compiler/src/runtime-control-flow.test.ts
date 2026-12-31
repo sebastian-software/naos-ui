@@ -337,6 +337,31 @@ export function Retry({
 }
 `
 
+const signOutSource = `
+import { Match, Show, Switch, on } from "@naos-ui/core"
+
+const options = () => {
+  throw new Error("no session")
+}
+
+export function SignOut({ signedOut = "" }: { signedOut?: string } = {}) {
+  return (
+    <div>
+      <Switch>
+        <Match when={signedOut === "switch"}><i onClick={on(() => {}, options())}>in</i></Match>
+        <Match><button>switch</button></Match>
+      </Switch>
+      <Show when={signedOut !== "fallback"} fallback={<i onClick={on(() => {}, options())}>in</i>}>
+        <button>fallback</button>
+      </Show>
+      <Show when={signedOut === "show"} fallback={<button>show</button>}>
+        <i onClick={on(() => {}, options())}>in</i>
+      </Show>
+    </div>
+  )
+}
+`
+
 const movedSource = `
 import { Show, effect, state } from "@naos-ui/core"
 
@@ -842,6 +867,7 @@ beforeAll(async () => {
   compile("cascade", cascadeSource)
   compile("retry", retrySource)
   compile("moved", movedSource)
+  compile("sign-out", signOutSource)
   compile("nested-fallback", nestedFallbackSource)
   compile("controls", controlsSource)
   compile("rows", rowsSource)
@@ -947,6 +973,7 @@ beforeAll(async () => {
     "cascade",
     "retry",
     "moved",
+    "sign-out",
     "nested-fallback",
     "controls",
     "rows",
@@ -1206,6 +1233,22 @@ describe("a component that changes while children of a new branch connect", () =
       done()
     }
     vi.unstubAllGlobals()
+  })
+
+  it("closes the open branch even if the build of the next one fails", async () => {
+    vi.stubGlobal("reportError", () => {})
+    const { element, root, errors, done } = await mount("sign-out")
+    const text = () => visibleText(root.querySelector("div")!)
+    expect(text()).toBe("switchfallbackshow")
+    for (const signedOut of ["switch", "fallback", "show"]) {
+      Object.assign(element, { signedOut })
+      expect(text()).toBe("switchfallbackshow".replace(signedOut, ""))
+      expect(errors.splice(0).map(String)).toEqual(["Error: no session"])
+      Object.assign(element, { signedOut: "" })
+      expect(text()).toBe("switchfallbackshow")
+    }
+    vi.unstubAllGlobals()
+    done()
   })
 
   it("runs its effects for a change after it moved and before a branch opens", async () => {

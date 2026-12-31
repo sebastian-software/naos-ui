@@ -125,20 +125,29 @@ fn closed_branches_should_be_built_when_they_first_open() {
     for later in ["button", "\"i\"", "Nested", "First"] {
         assert!(!mount.contains(later), "{later}: {mount}");
     }
-    // Built before the branch is shown and before its bindings run.
+    // Built before its bindings run, and after both containers switched: the
+    // other branch is closed even if the build fails.
     let update = update_method(&code);
     let build = update
         .find("if (this.#node1Active && !this.#node1ContentBuilt) __naosInsertBranch(__naosInstance, this.#node1Content, this.#buildNode1Content);")
         .unwrap_or_else(|| panic!("{update}"));
-    for after in [
-        "__naosShowBranch(this.#node1Content",
-        "\"title\", String(this.#s1)",
+    for (step, is_before) in [
+        ("__naosShowBranch(this.#node1Content", true),
+        ("__naosShowBranch(this.#node1Fallback", true),
+        ("\"title\", String(this.#s1)", false),
     ] {
         assert!(
-            update.find(after).is_some_and(|position| position > build),
-            "{after}: {update}"
+            update
+                .find(step)
+                .is_some_and(|position| (position < build) == is_before),
+            "{step}: {update}"
         );
     }
+    let first_arm = update.find("#buildNode6Match0");
+    assert!(
+        update.find("__naosShowBranch(this.#node6Match1") < first_arm,
+        "{update}"
+    );
     assert!(
         update.contains("if (!this.#node1Active && !this.#node1FallbackBuilt) __naosInsertBranch("),
         "{update}"
@@ -163,12 +172,15 @@ fn closed_branches_should_be_built_when_they_first_open() {
         ),
         "{code}"
     );
-    // Complete before it counts as built, and before anything of it connects.
+    // Complete before it counts as built and active, and before anything of it
+    // connects.
     let build = &code[code.find("  #buildNode1Content() {").expect("build method")..];
     let steps = [
+        "this.#node1Active = null;",
         "const __naosContent = __naosFill(",
         "this.#wireNode1Content();",
         "this.#node1ContentBuilt = true;",
+        "this.#node1Active = true;",
         "return __naosContent;",
     ]
     .map(|step| {

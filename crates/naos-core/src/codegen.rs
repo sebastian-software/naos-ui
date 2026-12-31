@@ -3053,23 +3053,17 @@ impl<'a> CodeGenerator<'a> {
                 branch_build_lines(&branch.ops, &branch.variable, "__naosContent", |field| {
                     self.is_elided(field)
                 });
-            let built = LazyBranch::built_line(std::slice::from_ref(branch), true);
-            // Last, so a build that fails is tried again. Only the listeners
-            // can fail. The branch isn't active then, or updates would bind
-            // the nodes the next try replaces.
-            if let Some(wire) = branch.wire_line() {
-                let BranchState {
-                    field,
-                    active,
-                    none,
-                } = &branch.state;
-                lines.insert(0, format!("this.#{field} = {none};"));
-                lines.push(wire);
-                lines.push(built);
-                lines.push(format!("this.#{field} = {active};"));
-            } else {
-                lines.push(built);
-            }
+            // While the build can still fail, the branch isn't active. Otherwise
+            // updates would bind the nodes that the next try replaces.
+            let BranchState {
+                field,
+                active,
+                none,
+            } = &branch.state;
+            lines.insert(0, format!("this.#{field} = {none};"));
+            lines.extend(branch.wire_line());
+            lines.push(LazyBranch::built_line(std::slice::from_ref(branch), true));
+            lines.push(format!("this.#{field} = {active};"));
             lines.push("return __naosContent;".to_owned());
             writeln!(code, "  #build{name}() {{").map_err(format_error)?;
             for line in lines.iter().flat_map(|line| line.lines()) {
@@ -4166,7 +4160,17 @@ impl<'a> CodeGenerator<'a> {
         let when_lowered = self.lower_update_expr(&when);
         let active = format!("this.#{active_field}");
         let inactive = format!("!{active}");
-        let mut lines = vec![format!("{active} = Boolean({when_lowered});")];
+        // Both containers switch before a branch is built, so a build that
+        // fails doesn't leave the other branch on the page.
+        let mut lines = vec![
+            format!("{active} = Boolean({when_lowered});"),
+            control_flow_visibility_update(&format!("this.#{content_field}"), &active, container),
+            control_flow_visibility_update(
+                &format!("this.#{fallback_field}"),
+                &inactive,
+                container,
+            ),
+        ];
         let step_index = self.update_steps.len();
 
         self.branch_guards
@@ -4196,11 +4200,6 @@ impl<'a> CodeGenerator<'a> {
         );
         self.branch_guards.pop();
         lines.extend(content?.map(|build| build.when(&active)));
-        lines.push(control_flow_visibility_update(
-            &format!("this.#{content_field}"),
-            &active,
-            container,
-        ));
         if let Some(fallback) = optional_attribute(element, "fallback") {
             // An update within the first one can come before the condition was
             // evaluated, and then the fallback doesn't exist yet.
@@ -4218,11 +4217,6 @@ impl<'a> CodeGenerator<'a> {
             self.branch_guards.pop();
             lines.extend(fallback?.map(|build| build.when(&inactive)));
         }
-        lines.push(control_flow_visibility_update(
-            &format!("this.#{fallback_field}"),
-            &inactive,
-            container,
-        ));
         let step = self.guarded_update_step(lines, when_dependencies);
         self.update_steps.insert(step_index, step);
 
@@ -4400,6 +4394,8 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         update_lines.push(format!("{selected} = {selected_variable};"));
+        // All containers switch before a branch is built, as in `<Show>`.
+        let mut build_lines = Vec::new();
         let is_eager = self.builds_branches_at_mount(element);
         let step_index = self.update_steps.len();
 
@@ -4432,13 +4428,14 @@ impl<'a> CodeGenerator<'a> {
                 },
             );
             self.branch_guards.pop();
-            update_lines.extend(branch?.map(|build| build.when(&is_selected)));
+            build_lines.extend(branch?.map(|build| build.when(&is_selected)));
             update_lines.push(control_flow_visibility_update(
                 &format!("this.#{branch_field}"),
                 &is_selected,
                 container,
             ));
         }
+        update_lines.extend(build_lines);
         let step = self.guarded_update_step(update_lines, dependencies);
         self.update_steps.insert(step_index, step);
 
