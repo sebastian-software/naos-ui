@@ -74,20 +74,22 @@ type Traversal = {
  * of that ancestor, so the reference would point to the wrong one.
  */
 function takeNext(value: unknown, traversal: Traversal): unknown {
-  if (value === null || typeof value !== "object") {
-    return value
-  }
   const { prevAncestors, nextAncestors, taken } = traversal
-  const nodes: object[] = [value]
+  const nodes: object[] = []
+  /** Queues an object, unless it was before. Returns `false` for an ancestor. */
+  const visit = (node: unknown): boolean => {
+    if (node === null || typeof node !== "object" || taken.has(node)) return true
+    if (nextAncestors.includes(node) || prevAncestors.includes(node)) return false
+    taken.add(node)
+    nodes.push(node)
+    return true
+  }
+  if (!visit(value)) return CYCLE
   // The loop also gets to the ones added meanwhile.
   for (const node of nodes) {
-    // Rows often refer to the same objects. They are walked only once.
-    if (taken.has(node)) continue
-    if (nextAncestors.includes(node) || prevAncestors.includes(node)) return CYCLE
-    taken.add(node)
     if (!isPlainArray(node) && !isPlainObject(node)) continue
     for (const child of Object.values(node)) {
-      if (child !== null && typeof child === "object" && !taken.has(child)) nodes.push(child)
+      if (!visit(child)) return CYCLE
     }
   }
   return value
