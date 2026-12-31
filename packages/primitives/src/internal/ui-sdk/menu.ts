@@ -47,6 +47,9 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   const abort = new AbortController()
   const signal = abort.signal
   let items: HTMLElement[] = []
+  // Most menus of a page never open, so their items are prepared for the first
+  // opening or click.
+  let isPrepared = false
   let releases: VoidFunction[] = []
   let open = false
   let stopLayer: VoidFunction | undefined
@@ -96,11 +99,10 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     renderedHighlight = highlighted
   }
   const refresh = (changes: MutationRecord[] = []) => {
-    releases.forEach((release) => release())
-    items = Array.from(element.querySelectorAll<HTMLElement>(":scope > naos-menu-item")).filter(
-      (item) => key(item) !== "",
-    )
-    const itemSet = new Set(items)
+    const list = Array.from(
+      element.querySelectorAll<HTMLElement>(":scope > naos-menu-item"),
+    ).filter((item) => key(item) !== "")
+    const itemSet = new Set(list)
     // A newly checked or regrouped radio wins its group; initial markup uses
     // the first checked item in document order.
     const preferred = new Map<string, HTMLElement>()
@@ -123,12 +125,15 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
       }
     }
     const chosen = new Map(preferred)
-    for (const item of items) {
+    for (const item of list) {
       if (type(item) !== "radio" || !item.hasAttribute("checked")) continue
       const name = item.getAttribute("name") ?? ""
       if (!chosen.has(name)) chosen.set(name, item)
       else if (chosen.get(name) !== item) item.removeAttribute("checked")
     }
+    if (!isPrepared) return
+    releases.forEach((release) => release())
+    items = list
     releases = items.map((item) => {
       item.slot = "item"
       const itemType = type(item)
@@ -153,6 +158,11 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     )
     render()
   }
+  const prepare = () => {
+    if (isPrepared) return
+    isPrepared = true
+    refresh()
+  }
   /**
    * `true` returns focus to the trigger; `"unclaimed"` (outside press) only
    * when nothing else took focus once the press settles (#298).
@@ -166,6 +176,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     if (next === open || (next && disabled())) return
     if (next) {
       if (isInsideClosingAncestor(element)) return
+      prepare()
       if (!showTopLayerPopover(positioner, trigger)) return
       open = true
       content.hidden = false
@@ -381,15 +392,17 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
   element.addEventListener(
     "pointermove",
     (event) => {
+      if (!open || disabled()) return
       const item = itemFromEvent(event)
-      if (item && !disabled() && !item.hasAttribute("disabled"))
-        navigation.api.highlight(key(item), { event })
+      if (item && !item.hasAttribute("disabled")) navigation.api.highlight(key(item), { event })
     },
     { signal },
   )
   /** The item an event came from. The path is read once, not once per item (#348). */
   function itemFromEvent(event: Event) {
     const path = new Set(event.composedPath())
+    if (!isPrepared && [...path].some((node) => (node as Element).localName === "naos-menu-item"))
+      prepare()
     return items.find((candidate) => path.has(candidate))
   }
   const syncAriaLabel = () => {

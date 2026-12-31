@@ -129,6 +129,7 @@ describe("reflected attributes the primitives depend on (#532)", () => {
   it("follows a parent's checked state on a menu item, back and forth", async () => {
     const { control, click } = await mountParent()
     const item = control("naos-menu-item")
+    control("naos-menu").open = true
     expect(item.getAttribute("role")).toBe("menuitemcheckbox")
     expect(item.getAttribute("aria-checked")).toBe("false")
 

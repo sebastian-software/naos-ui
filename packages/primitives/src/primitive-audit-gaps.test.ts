@@ -63,12 +63,50 @@ describe("naos-menu items without a value (#348)", () => {
     const mounted = await mount(menu)
     const selected = mounted.capture<{ value: string }>("naos-select")
     const [copy, paste] = Array.from(menu.querySelectorAll<HTMLElement>("naos-menu-item"))
+    mounted.queryPart<HTMLElement>("trigger")!.click()
     expect(copy!.getAttribute("role")).toBe("menuitem")
     expect(paste!.getAttribute("role")).toBe("menuitem")
 
     paste!.click()
     expect(selected.last?.detail.value).toBe("Paste")
   })
+
+  it.each(["naos-menu", "naos-context-menu"])(
+    "%s leaves its items alone until it opens or one is clicked",
+    async (tag) => {
+      const html = `
+        <naos-menu-item type="radio" value="small" checked>Small</naos-menu-item>
+        <naos-menu-item type="radio" value="large" checked>Large</naos-menu-item>
+        <naos-menu-item value="copy">Copy</naos-menu-item>`
+      for (const isClicked of [false, true]) {
+        const menu = element(tag, html) as HTMLElement & { open: boolean }
+        const mounted = await mount(menu)
+        const selected = mounted.capture<{ value: string }>("naos-select")
+        const [small, large, copy] = Array.from(menu.querySelectorAll("naos-menu-item"))
+        const checked = () => [small, large].map((item) => item!.hasAttribute("checked"))
+        // Only one of a group is checked, also while nobody sees them.
+        expect(checked()).toEqual([true, false])
+        large!.setAttribute("checked", "")
+        await flush()
+        expect(checked()).toEqual([false, true])
+        for (const item of [small, large, copy]) {
+          expect(item!.hasAttribute("role")).toBe(false)
+          expect(item!.hasAttribute("id")).toBe(false)
+        }
+
+        if (isClicked) {
+          ;(copy as HTMLElement).click()
+          expect(selected.last?.detail.value).toBe("copy")
+        } else {
+          menu.open = true
+        }
+        expect(small!.getAttribute("aria-checked")).toBe("false")
+        expect(large!.getAttribute("aria-checked")).toBe("true")
+        for (const item of [small, large, copy]) expect(item!.slot).toBe("item")
+        mounted.unmount()
+      }
+    },
+  )
 
   it("only rewrites the items a highlight move changes", async () => {
     const menu = element(
