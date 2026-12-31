@@ -1588,6 +1588,7 @@ function computeDepth(element: HTMLElement): number {
 
 /** Refreshes cached tree depth after `moveBefore()` keeps the host connected (#534). */
 export function connectedMove(kernel: Kernel): void {
+  if (kernel.cold?.hostId) keepHostIdHook?.(kernel)
   const next = computeDepth(kernel.element)
   if (next === kernel.depth) return
   kernel.depth = next
@@ -1621,9 +1622,8 @@ export function connect(kernel: Kernel): void {
     if (!(kernel.flags & F_MOUNTED)) return
     markAllDirty(kernel)
   }
-  const cold = kernel.cold
-  if (cold?.hostId) keepHostIdHook?.(kernel)
   // The previous connection's aborted signal; this one creates its own on request.
+  const cold = kernel.cold
   if (cold?.lifecycleAbort?.signal.aborted) cold.lifecycleAbort = null
 
   kernel.flags |= F_EFFECTS_CONNECTED
@@ -4479,71 +4479,81 @@ export function hostId(kernel: Kernel): string {
 }
 
 export function ensureHostId(kernel: Kernel): void {
-  const existing = kernel.cold?.hostId
-  if (existing) return
-  if (kernel.element.id) {
-    ensureCold(kernel).hostId = kernel.element.id
-    return
-  }
+  if (kernel.cold?.hostId) return
   const element = kernel.element
-  const tag = element.localName
   const root = element.getRootNode()
-  const numbers = hostNumbers.get(root)?.get(tag) ?? numberHosts(root, tag)
-  let number = numbers.byHost.get(element) ?? (numbers.last += 1)
-  while (numbers.taken.has(number) || hasElementWithId(root, `${tag}-${number}`)) {
-    number = numbers.last += 1
+  const { numbers, taken } = idsIn(root)
+  let id = element.id
+  if (id) {
+    taken.add(id)
+  } else {
+    const tag = element.localName
+    const byHost = numbers.get(tag) ?? numberHosts(root, tag)
+    let number = byHost.get(element) ?? nextHostNumber(tag)
+    while (taken.has((id = `${tag}-${number}`)) || hasElementWithId(root, id)) {
+      number = nextHostNumber(tag)
+    }
+    byHost.set(element, number)
   }
-  numbers.byHost.set(element, number)
-  ensureCold(kernel).hostId = `${tag}-${number}`
+  ensureCold(kernel).hostId = id
   keepHostIdHook = keepHostId
 }
 
-type HostNumbers = {
-  last: number
-  /** The position of each host at the first read, or the number it got later. */
-  byHost: WeakMap<Element, number>
-  /** Numbers in ids that hosts brought along: from another root, or as an attribute. */
-  taken: Set<number>
+type RootIds = {
+  /** By tag name, the position of each host at the first read, or the number it got later. */
+  numbers: Map<string, WeakMap<Element, number>>
+  /** Ids that hosts brought along: from another root, or as an attribute. */
+  taken: Set<string>
 }
 
-/** Per root and tag name, the numbers that order-derived host ids are made of. */
-const hostNumbers = new WeakMap<Node, Map<string, HostNumbers>>()
+const rootIds = new WeakMap<Node, RootIds>()
 
 /**
- * Numbers the hosts of a tag by their position in the root. This happens once,
- * at the first read of an id. Later hosts count on from there, and no number
- * is handed out twice, since a removed host keeps its id and may come back.
- * So reading the ids of a long list stays linear.
+ * The last number in a derived host id, by tag name. All roots share it, so a
+ * host never brings along a number that another root hands out later.
  */
-function numberHosts(root: Node, tag: string): HostNumbers {
-  const numbers: HostNumbers = { last: 0, byHost: new WeakMap(), taken: new Set() }
-  const byTag = hostNumbers.get(root) ?? new Map<string, HostNumbers>()
-  hostNumbers.set(root, byTag.set(tag, numbers))
+const lastHostNumbers = new Map<string, number>()
+
+function idsIn(root: Node): RootIds {
+  let ids = rootIds.get(root)
+  if (!ids) rootIds.set(root, (ids = { numbers: new Map(), taken: new Set() }))
+  return ids
+}
+
+function nextHostNumber(tag: string): number {
+  const number = lastHostNumbers.get(tag)! + 1
+  lastHostNumbers.set(tag, number)
+  return number
+}
+
+/**
+ * Numbers the hosts of a tag by their position in the root. This happens once
+ * per root, at the first read of an id. Later hosts get the next number, and
+ * none is handed out twice, since a removed host keeps its id and may come
+ * back. So reading all ids of a long list takes linear time.
+ */
+function numberHosts(root: Node, tag: string): WeakMap<Element, number> {
+  const { numbers, taken } = idsIn(root)
+  const byHost = new WeakMap<Element, number>()
+  numbers.set(tag, byHost)
   const query = member(root as Document, "querySelectorAll") as Document["querySelectorAll"] | null
   const hosts = query?.call(root, tag) ?? []
-  numbers.last = hosts.length
+  lastHostNumbers.set(tag, Math.max(lastHostNumbers.get(tag) ?? 0, hosts.length))
   hosts.forEach((host, index) => {
-    numbers.byHost.set(host, index + 1)
-    takeHostId(numbers, host)
+    byHost.set(host, index + 1)
+    // A host that arrived just now may not have run its `connect()` yet.
+    const id = (host as KernelElement)[K]?.cold?.hostId || host.id
+    if (id) taken.add(id)
   })
-  return numbers
+  return byHost
 }
 
-/** Keeps the hosts numbered later away from an id that `host` already has. */
-function takeHostId(numbers: HostNumbers, host: Element): void {
-  const id = (host as KernelElement)[K]?.cold?.hostId || host.id
-  const prefix = `${host.localName}-`
-  const number = id?.startsWith(prefix) ? Number(id.slice(prefix.length)) : 0
-  if (!Number.isSafeInteger(number) || number < 1) return
-  numbers.taken.add(number)
-  numbers.last = Math.max(numbers.last, number)
-}
-
-/** A host that arrives with an id from another root keeps it. */
+/** Reserves the id of a connected host in its root, unless it was numbered there. */
 function keepHostId(kernel: Kernel): void {
   const host = kernel.element
-  const numbers = hostNumbers.get(host.getRootNode())?.get(host.localName)
-  if (numbers && !numbers.byHost.has(host)) takeHostId(numbers, host)
+  const id = kernel.cold!.hostId!
+  const { numbers, taken } = idsIn(host.getRootNode())
+  if (id !== `${host.localName}-${numbers.get(host.localName)?.get(host)}`) taken.add(id)
 }
 
 function hasElementWithId(root: Node, id: string): boolean {

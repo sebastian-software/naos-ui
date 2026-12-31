@@ -1478,12 +1478,22 @@ describe("shared runtime kernel", () => {
           connect(host.instance)
           return host
         },
+        /** Adds hosts with one insertion. All are in the DOM before the first one connects. */
+        addTogether(...added: Host[]) {
+          hosts = [...hosts, ...added]
+          for (const host of added) host.element.getRootNode = () => node
+          for (const host of added) {
+            connect(host.instance)
+            void hostApi(host.instance)().id
+          }
+        },
         remove(host: Host) {
           hosts = hosts.filter((other) => other !== host)
           host.element.getRootNode = () => host.element as unknown as Node
           disconnect(host.instance)
           return host
         },
+        first: () => hosts[0]!,
         ids: () => hosts.map(({ instance }) => hostApi(instance)().id),
       }
     }
@@ -1505,7 +1515,8 @@ describe("shared runtime kernel", () => {
 
       to.add(from.remove(moving))
       to.add()
-      expect(to.ids()).toEqual(["x-kernel-1", "x-kernel-2", "x-kernel-3"])
+      expect(to.ids().slice(0, 2)).toEqual(["x-kernel-1", "x-kernel-2"])
+      expect(new Set(to.ids()).size).toBe(3)
     })
 
     it("numbers the first hosts around one that moved in from another root", () => {
@@ -1532,6 +1543,70 @@ describe("shared runtime kernel", () => {
 
       to.add(from.remove(moving))
       expect(new Set(to.ids()).size).toBe(3)
+    })
+
+    it("respects the id that an unread host got while it was in another root", () => {
+      const root = hostRoot()
+      const other = hostRoot()
+      for (let index = 0; index < 3; index += 1) other.add()
+      other.ids()
+      const first = root.add()
+      const traveler = root.add()
+      const unread = root.add()
+      expect(hostApi(first.instance)().id).toBe("x-kernel-1")
+
+      other.add(root.remove(traveler))
+      other.ids()
+      root.add(other.remove(traveler))
+      root.remove(unread)
+      root.add()
+      expect(new Set(root.ids()).size).toBe(3)
+    })
+
+    it("sees the id of a host that arrives in the same insertion", () => {
+      const from = hostRoot()
+      const moving = [from.add(), from.add(), from.add()][2]!
+      from.ids()
+      const to = hostRoot()
+      to.add()
+      to.add()
+      to.ids()
+
+      to.addTogether(createHost(), from.remove(moving))
+      expect(new Set(to.ids()).size).toBe(4)
+
+      // Also when that insertion brings the first hosts of a root.
+      const fresh = hostRoot()
+      fresh.addTogether(createHost(), from.remove(from.first()))
+      expect(new Set(fresh.ids()).size).toBe(2)
+    })
+
+    it.each([false, true])(
+      "reserves an id attribute for a host that leaves (numbered before: %s)",
+      (isNumbered) => {
+        const root = hostRoot()
+        if (isNumbered) {
+          const first = root.add()
+          const unread = root.add()
+          void hostApi(first.instance)().id
+          root.remove(unread)
+        }
+        const named = root.add(createHost("x-kernel-3"))
+        void hostApi(named.instance)().id
+        root.remove(named)
+        while (root.ids().length < 5) root.add()
+        root.add(named)
+        expect(new Set(root.ids()).size).toBe(6)
+      },
+    )
+
+    it("keeps counting next to an id attribute with a huge number", () => {
+      const root = hostRoot()
+      root.add(createHost(`x-kernel-${Number.MAX_SAFE_INTEGER}`))
+      for (let index = 0; index < 3; index += 1) root.add()
+      root.ids()
+      for (let index = 0; index < 3; index += 1) root.add()
+      expect(new Set(root.ids()).size).toBe(7)
     })
 
     it("does not reuse the id attribute of a host that is away for a moment", () => {
@@ -1613,7 +1688,7 @@ describe("shared runtime kernel", () => {
     disconnect(leaving!)
     hosts[1]!.getRootNode = () => root
     connect(arriving!)
-    expect(hostApi(arriving!)().id).toBe("x-kernel-2")
+    expect(hostApi(arriving!)().id).not.toBe("x-kernel-1")
 
     present = [hosts[0]!, hosts[1]!]
     hosts[0]!.getRootNode = () => root

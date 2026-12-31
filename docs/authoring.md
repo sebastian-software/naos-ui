@@ -615,9 +615,10 @@ effect(() => {
 * `id`: a stable instance id, taken from the host's `id` attribute or derived
   from the element's order in its root. The first `id` read of any connected
   host numbers all hosts with that tag name in the root by their position.
-  Hosts added later count on from there. A number is never used twice, and one
-  that is already part of another host's id or of an element's `id` attribute
-  is skipped. Once read, the id stays with the host, also when it moves.
+  Hosts added later count on from the highest number so far, which all roots
+  share. A number that is already part of another host's id or of an element's
+  `id` attribute is skipped. Once read, the id stays with the host, also when
+  it moves.
   Components that never read `id` skip all of this.
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
