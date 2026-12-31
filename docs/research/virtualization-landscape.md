@@ -55,6 +55,13 @@ current npm versions, with frameworks left out of the bundle.
 | `ariaNotify()` | Baseline since Sep 2026 | Announces result counts and loading. |
 | ARIA `setsize`/`posinset`, `rowcount`/`rowindex`/`colindex` | Standard | Logical size and position for virtual sets. |
 
+**Correction (2026-12-31).** The first row is wrong about the accessibility tree.
+In a prototype with 500 rows, only 42 had text in Chromium's accessibility tree
+and only 16 in Firefox's, so screen readers can't read the skipped ones. A plain
+list also performed as well as one with `content-visibility: auto`, which rules
+it out in the rule of thumb below. See Part 4 of
+[RFC 0013](../rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
+
 **Hard limits.**
 
 - Maximum element height is about 33.5 M px in Chrome and Safari, and about
