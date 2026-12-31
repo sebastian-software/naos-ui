@@ -80,6 +80,10 @@ describe("resource keys", () => {
     expect(key(foreign.view)).toBe(key(new DataView(new Uint8Array([1, 2]).buffer)))
     expect(key(new Uint8Array([9, 1, 2]).subarray(1))).toBe(key(new Uint8Array([1, 2])))
     expect(key(new ArrayBuffer(0))).not.toBe(key({}))
+    // A changed prototype doesn't make it a plain object.
+    const bare = (byte: number) => Object.setPrototypeOf(new Uint8Array([byte]).buffer, null)
+    expect(key(bare(1))).toBe(key(new Uint8Array([1]).buffer))
+    expect(key(bare(1))).not.toBe(key(bare(2)))
   })
 
   it.each([
@@ -1705,6 +1709,109 @@ describe("cache eviction", () => {
       vi.advanceTimersByTime(49)
       expect(cache.snapshot("idle")).toEqual({ data: "written", status: "success" })
       vi.advanceTimersByTime(1)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts an idle entry whose mutations overlapped", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", 1]])
+      let resolveFirst!: (value: number) => void
+      let rejectSecond!: (error: Error) => void
+      const firstDone = cache.mutate(
+        "idle",
+        new Promise<number>((resolve) => {
+          resolveFirst = resolve
+        }),
+      )
+      const secondDone = cache.mutate<number>(
+        "idle",
+        new Promise<number>((_resolve, reject) => {
+          rejectSecond = reject
+        }),
+        { optimisticData: 3 },
+      )
+
+      resolveFirst(2)
+      await firstDone
+      // The rollback writes to the entry that the first mutation released.
+      rejectSecond(new Error("offline"))
+      await expect(secondDone).rejects.toThrow("offline")
+      expect(cache.snapshot("idle")).toEqual({ data: 2, status: "success" })
+
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts an idle entry after a write that failed, but not one that replaced it", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", { value: 1 }]])
+      const write = (read: () => number) =>
+        cache.set("idle", {
+          data: Object.defineProperty({}, "value", { enumerable: true, get: read }),
+          status: "success",
+        })
+      expect(() =>
+        write(() => {
+          throw new Error("unreadable")
+        }),
+      ).toThrow("unreadable")
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+
+      cache.hydrate([["idle", { value: 1 }]])
+      write(() => {
+        cache.delete("idle")
+        cache.set("idle", { data: "new", status: "success" })
+        return 2
+      })
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ data: "new", status: "success" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts what a subscription pushed before it failed to start", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      expect(() =>
+        cache.attachSubscription<number, string, string>("live", "live", (_key, { next }) => {
+          next(null, 1)
+          throw new Error("no socket")
+        }),
+      ).toThrow("no socket")
+      expect(cache.snapshot("live")).toEqual({ data: 1, status: "success" })
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("live")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("keeps an entry while a fetch handle that was answered from the cache is held", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", 1]])
+      vi.advanceTimersByTime(40)
+      const handle = cache.startFetch("idle", "idle", async () => 2)
+      expect(await handle.promise).toBe(1)
+
+      vi.advanceTimersByTime(100)
+      expect(cache.snapshot("idle")).toEqual({ data: 1, status: "success" })
+      handle.release()
+      vi.advanceTimersByTime(50)
       expect(cache.snapshot("idle")).toEqual({ status: "pending" })
     } finally {
       vi.useRealTimers()

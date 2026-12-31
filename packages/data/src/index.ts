@@ -416,10 +416,7 @@ export class NaosResourceCache {
   ): void {
     this.#optimistic.delete(key)
     this.#restored.delete(key)
-    const isIdle = this.#evictions.has(key)
     this.#write(key, state, structuralSharing)
-    // Nobody releases an idle entry again, so its window starts over here.
-    if (isIdle) this.#scheduleEviction(key)
   }
 
   #write<Data, Error = unknown>(
@@ -428,19 +425,26 @@ export class NaosResourceCache {
     structuralSharing = this.#structuralSharing,
   ): void {
     this.#restored.delete(key)
+    const isIdle = this.#evictions.has(key)
     const entry = this.#entry<Data, Error>(key)
-    let nextState = state
-    if (structuralSharing && state.data !== undefined && entry.state.data !== undefined) {
-      const sharedData = replaceEqualDeep(entry.state.data, state.data)
-      if (!Object.is(sharedData, state.data)) {
-        nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
+    try {
+      let nextState = state
+      if (structuralSharing && state.data !== undefined && entry.state.data !== undefined) {
+        const sharedData = replaceEqualDeep(entry.state.data, state.data)
+        if (!Object.is(sharedData, state.data)) {
+          nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
+        }
       }
+      if (statesEqual(entry.state, nextState)) {
+        return
+      }
+      entry.state = nextState
+      notifyListeners(entry.listeners)
+    } finally {
+      // Nobody releases an idle entry again, so its window starts over here,
+      // unless code that ran during the write replaced the entry.
+      if (isIdle && this.#entries.get(key) === entry) this.#scheduleEviction(key)
     }
-    if (statesEqual(entry.state, nextState)) {
-      return
-    }
-    entry.state = nextState
-    notifyListeners(entry.listeners)
   }
 
   /** Listen for changes to a key. Returns the unsubscribe function. */
@@ -715,7 +719,7 @@ export class NaosResourceCache {
     ) {
       return {
         promise: Promise.resolve(previous.data),
-        release: once(() => this.#scheduleEviction(key)),
+        release: this.retain(key),
       }
     }
 
@@ -944,6 +948,8 @@ export class NaosResourceCache {
           this.#subscriptions.delete(key)
         }
         record.controller.abort()
+        // It may have pushed a value before it failed.
+        this.#scheduleEviction(key)
       }
       throw error
     }
@@ -1600,19 +1606,16 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
   }
 
-  // The check for an ArrayBuffer throws for everything else, so the usual keys,
-  // arrays and plain objects, must not reach it.
+  // Binary data (Convex bytes, for example) keys by its type and contents.
+  if (isBinary(value)) {
+    const bytes = ArrayBuffer.isView(value)
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+      : new Uint8Array(value)
+    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+    return `${binaryType(value)}(${hex})`
+  }
+
   if (!Array.isArray(value) && !isPlainObject(value)) {
-    // Binary data (Convex bytes, for example) keys by its type and contents.
-    // The checks use built-in internal-slot accessors, which work across realms
-    // (iframes) and can't be spoofed by a toStringTag.
-    if (ArrayBuffer.isView(value) || isArrayBuffer(value)) {
-      const bytes = ArrayBuffer.isView(value)
-        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-        : new Uint8Array(value)
-      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
-      return `${binaryType(value)}(${hex})`
-    }
     throw new TypeError(
       "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
     )
@@ -1647,6 +1650,15 @@ const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
   ArrayBuffer.prototype,
   "byteLength",
 )?.get
+
+// The checks use built-in internal-slot accessors, which work across realms
+// (iframes) and can't be spoofed by a toStringTag. Arrays and objects with keys
+// skip the one for an ArrayBuffer: it throws for them, which is slow.
+function isBinary(value: object): value is ArrayBuffer | ArrayBufferView {
+  if (ArrayBuffer.isView(value)) return true
+  if (Array.isArray(value)) return false
+  return !(isPlainObject(value) && Object.keys(value).length > 0) && isArrayBuffer(value)
+}
 
 // The byteLength getter throws for anything but an ArrayBuffer, from any realm.
 function isArrayBuffer(value: object): value is ArrayBuffer {
