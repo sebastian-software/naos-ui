@@ -1,24 +1,12 @@
-/** Content padding before the first and after the last item, in pixels. */
-export type NaosVirtualPadding = readonly [start: number, end: number]
-
-/** Options for `fixedLayout()`. */
-export type NaosVirtualFixedOptions = {
+/** Options for `fixedLayout()` and `measuredLayout()`. */
+export type NaosVirtualLayoutOptions = {
   /** Spacing between adjacent items in pixels. Defaults to `0`. */
   gap?: number
   /** Leading and trailing content padding in pixels. Defaults to `[0, 0]`. */
-  padding?: NaosVirtualPadding
+  padding?: readonly [start: number, end: number]
 }
 
-/** Options for `measuredLayout()`. */
-export type NaosVirtualMeasuredOptions = NaosVirtualFixedOptions
-
-/**
- * Internal bridge allowing measured layouts to attach row measurement and jump
- * correction without bloating fixed-size bundles.
- *
- * @deprecated Removed in 3.0. Pass a `measuredLayout()` to a driver, which
- * connects the two.
- */
+/** Internal bridge allowing measured layouts to attach row measurement and jump correction without bloating fixed-size bundles. */
 export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
   horizontal?: boolean
@@ -36,12 +24,7 @@ export type NaosVirtualMeasureHooks = {
   onLayoutChanged(deferredJump?: number): void
 }
 
-/**
- * Row measurement attached by a measured layout. Drivers call it; apps don't.
- *
- * @deprecated Removed in 3.0. Use `driver.observeRow()` and
- * `driver.unobserveRow()`.
- */
+/** Row measurement attached by a measured layout. Drivers call it; apps don't. */
 export type NaosVirtualRowMeasurer = {
   observe(element: Element, index: number): void
   unobserve(element: Element): void
@@ -99,14 +82,8 @@ export type NaosVirtualSegment =
   | { readonly kind: "spacer"; readonly size: number }
   | { readonly kind: "items"; readonly start: number; readonly end: number }
 
-/** Scroll axis of a driver. */
-export type NaosVirtualAxis = "vertical" | "horizontal"
-
 /** Where a driver finds its scrollport: the host's parent, the host itself, or a given element. */
 export type NaosVirtualScrollerTarget = "parent" | "self" | HTMLElement
-
-/** Edge the list stays pinned to: `"start"`, or `"end"` for chat and log feeds. */
-export type NaosVirtualAnchor = "start" | "end"
 
 /** Where `scrollToIndex()` places the item in the viewport. */
 export type NaosVirtualScrollAlign = "start" | "center" | "end" | "nearest"
@@ -125,7 +102,7 @@ export type NaosVirtualDriverOptions = {
   /** Trailing overscan buffer in items. Defaults to `5`. */
   overscan?: number
   /** Pin scrolling to `"start"` (default) or `"end"` (chat / streaming feeds). */
-  anchor?: NaosVirtualAnchor
+  anchor?: "start" | "end"
   /** Lifecycle abort signal used to disconnect observers and listeners. */
   signal?: AbortSignal
   /** Invoked when `start`, `end`, or `total` changes due to scroll, resize, or measurement. */
@@ -136,9 +113,9 @@ export type NaosVirtualDriverOptions = {
 export type NaosVirtualScaledDriverOptions = NaosVirtualDriverOptions & {
   /**
    * Scroll axis. Defaults to `"vertical"`. `containerDriver()` and `windowDriver()`
-   * are vertical only; use `horizontalContainerDriver()` for inline-axis lists.
+   * are vertical only.
    */
-  axis?: NaosVirtualAxis
+  axis?: "vertical" | "horizontal"
   /** Maximum DOM scroll size in pixels before coordinate scaling engages. Defaults to `10_000_000`. */
   maxScrollSize?: number
 }

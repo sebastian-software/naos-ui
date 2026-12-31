@@ -34,6 +34,9 @@ function prefersReducedMotion(): boolean {
  * Beyond `maxScrollSize`, DOM scroll space is capped at `maxScrollSize` while
  * mounted rows keep exact 1:1 pixel height and spacer sizes always sum with
  * rendered rows to `domTotal`.
+ *
+ * Also the driver for horizontal lists, with `axis: "horizontal"`: the default
+ * vertical `containerDriver` stays free of horizontal code.
  */
 export function scaledContainerDriver(
   container: HTMLElement,
@@ -988,20 +991,4 @@ export function scaledContainerDriver(
     },
     destroy,
   }
-}
-
-/**
- * Tree-shakeable horizontal scrolling container driver for inline-axis strips
- * and opt-in grid column virtualization. Reuses the axis-aware driver core
- * without adding any horizontal code to the default vertical `containerDriver`.
- */
-export function horizontalContainerDriver(
-  container: HTMLElement,
-  options: Omit<NaosVirtualScaledDriverOptions, "axis">,
-): NaosVirtualDriver<HTMLElement> {
-  return scaledContainerDriver(container, {
-    ...options,
-    axis: "horizontal",
-    maxScrollSize: options.maxScrollSize ?? Number.MAX_SAFE_INTEGER,
-  })
 }

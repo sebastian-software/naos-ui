@@ -313,7 +313,9 @@ try {
     import "./window.mjs"
     import "./doc.mjs"
     import * as NaosVirtual from ${JSON.stringify(virtualPath)}
+    import { resolveScroller } from ${JSON.stringify(join(rootDir, "packages/virtual/src/dom.ts"))}
     globalThis.__naosVirtual = NaosVirtual
+    globalThis.__naosResolveScroller = resolveScroller
     `,
   )
 
@@ -950,12 +952,12 @@ try {
           const layout = kind === "fixed" ? V.fixedLayout(100) : V.measuredLayout(100)
           layout.setLength(200)
           const { driver } = mount({
-            create: V.horizontalContainerDriver,
+            create: V.scaledContainerDriver,
             layout,
             list,
             horizontal: true,
             rowSize: () => 100,
-            options: { scroller: "self", overscan: 2 },
+            options: { axis: "horizontal", scroller: "self", overscan: 2 },
           })
           await waitFrames(2)
           const rect = list.getBoundingClientRect()
@@ -973,6 +975,11 @@ try {
           await settle()
           result[`${dir}_${kind}_scrollLeft`] = list.scrollLeft
           result[`${dir}_${kind}_col120`] = startGap(120)
+          // 100M px, beyond every browser's element-size limit: only a scaled list gets there.
+          driver.setLength(1_000_000)
+          driver.scrollToIndex(600_000, { align: "start" })
+          await settle()
+          result[`${dir}_${kind}_col600000`] = startGap(600_000)
           driver.destroy()
           list.remove()
         }
@@ -986,12 +993,12 @@ try {
         const layout = V.measuredLayout(100)
         layout.setLength(50)
         const { driver } = mount({
-          create: V.horizontalContainerDriver,
+          create: V.scaledContainerDriver,
           layout,
           list,
           horizontal: true,
           rowSize: () => 180,
-          options: { scroller: "self" },
+          options: { axis: "horizontal", scroller: "self" },
         })
         await settle()
         result.columnSize = layout.size(0)
@@ -1184,6 +1191,7 @@ try {
           `${label}: scrollToIndex`,
         )
         assert.equal(p2[`${dir}_${kind}_col120`], 0, `${label}: column 120 at the start edge`)
+        assert.equal(p2[`${dir}_${kind}_col600000`], 0, `${label}: column 600,000 of a scaled list`)
       }
     }
     assert.equal(p2.columnSize, 180, "#373: horizontal measuredLayout records widths")
@@ -1376,7 +1384,7 @@ try {
           document.body.append(wrapper)
           result.inlineDisplay = getComputedStyle(list).display
           result.inlineFollowsDocument =
-            globalThis.__naosVirtual.resolveScroller(list) === document.scrollingElement
+            globalThis.__naosResolveScroller(list) === document.scrollingElement
           wrapper.remove()
         }
 

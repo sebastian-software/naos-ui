@@ -7,8 +7,6 @@ import type { NaosVirtualLayout, NaosVirtualSegment } from "./types.js"
  * Persisted items outside `[start, end)` stay at their exact logical scroll
  * coordinates by splitting surrounding spacers, preserving monotonic DOM order
  * and exact total content size in normal flow (including inside `<tbody>`).
- *
- * @deprecated Removed in 3.0. Use `driver.segments(persistedIndices)`.
  */
 export function computeVirtualSegments(
   layout: NaosVirtualLayout,

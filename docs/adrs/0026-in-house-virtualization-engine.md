@@ -85,11 +85,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
 ## Addendum (December 2026): No `/internal` Entry
 
 Unlike `@naos-ui/runtime`, `@naos-ui/virtual` gets no `/internal` entry:
-generated code only imports functions that hand-written lists need too. Such an
-entry would also break virtual lists for everyone who updates the compiler while
-the lockfile still holds `@naos-ui/virtual` 2.1.1, which works today. The few
-exports that only the drivers need are deprecated and leave the root entry in
-3.0.
+generated code only imports functions that hand-written lists need too. What only
+the drivers and layouts share isn't exported at all.
 
 ## Related Milestones
 

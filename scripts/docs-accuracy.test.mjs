@@ -245,7 +245,6 @@ function packageEntryExports() {
           name,
           isValue: (target.flags & SymbolFlags.Value) !== 0,
           documented: checker.getDocumentationCommentOfSymbol(target).trim().length > 0,
-          deprecated: checker.getJsDocTagsOfSymbol(target).some((tag) => tag.name === "deprecated"),
         }))
       const values = described.filter(({ isValue }) => isValue)
       assert.ok(values.length > 0, `${source} has no value exports`)
@@ -264,14 +263,12 @@ function packageSection(reference, name) {
   return reference.slice(start, end === -1 ? undefined : end)
 }
 
-// Export names in the tables of a section, split by their Stability column.
+// Export names in the first column of a section's tables.
 function tableExports(section) {
-  const listed = { public: [], internal: [] }
-  for (const [, cell, tier] of section.matchAll(/^\|([^|]+)\| *(\w+) *\|/gm)) {
-    const names = [...cell.matchAll(/`([A-Za-z_$][\w$]*)/g)].map(([, name]) => name)
-    listed[tier === "Internal" ? "internal" : "public"].push(...names)
-  }
-  return listed
+  return [...section.matchAll(/^\|([^|]+)\|/gm)]
+    .flatMap(([, cell]) => [...cell.matchAll(/`([A-Za-z_$][\w$]*)/g)])
+    .map(([, name]) => name)
+    .toSorted()
 }
 
 test("every package entry value export is in the API reference and has TSDoc", () => {
@@ -304,25 +301,16 @@ test("every package entry value export is in the API reference and has TSDoc", (
   assert.deepEqual(undocumented, [], "add TSDoc to these exports")
 })
 
-test("the docs split the virtual exports into public and internal like the source", () => {
-  const { exports } = packageEntryExports().find(({ name }) => name === "@naos-ui/virtual")
+// Hand-written lists use this package directly, so its types count as well, and
+// a row for something that isn't exported fails too.
+test("the docs list exactly what @naos-ui/virtual exports", () => {
+  const { exports, values } = packageEntryExports().find(({ name }) => name === "@naos-ui/virtual")
   const names = (list) => list.map(({ name }) => name).toSorted()
-  const publicExports = exports.filter(({ deprecated }) => !deprecated)
+  const listed = (path) => tableExports(packageSection(read(path), "@naos-ui/virtual"))
 
-  const reference = tableExports(packageSection(read("docs/api-reference.md"), "@naos-ui/virtual"))
-  assert.deepEqual(reference.public.toSorted(), names(publicExports))
-  assert.deepEqual(
-    reference.internal.toSorted(),
-    names(exports.filter(({ deprecated }) => deprecated)),
-    "exports marked @deprecated belong in the Internal table, and no others",
-  )
-
-  // The docs site only lists the functions to use.
-  const site = tableExports(
-    packageSection(read("sites/docs/app/routes/reference/api.mdx"), "@naos-ui/virtual"),
-  )
-  assert.deepEqual(site.internal, [])
-  assert.deepEqual(site.public.toSorted(), names(publicExports.filter(({ isValue }) => isValue)))
+  assert.deepEqual(listed("docs/api-reference.md"), names(exports))
+  // The docs site leaves the types to the API reference.
+  assert.deepEqual(listed("sites/docs/app/routes/reference/api.mdx"), names(values))
 })
 
 test("agent guide troubleshooting names the starter's major version", () => {

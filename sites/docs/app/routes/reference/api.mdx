@@ -185,19 +185,15 @@ Tree-shakeable windowing engine backing `<For virtual>`.
 | `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and prepend anchoring through `setLength(count, true)`. |
 | `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
-| `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. |
-| `horizontalContainerDriver()` | Experimental | Inline-axis driver for horizontal strips and grid columns. |
+| `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. Also scrolls horizontally with `axis: "horizontal"`. |
 | `syncSpacer()`, `syncHorizontalSpacer()` | Experimental | Create or update the spacer elements for `driver.segments()`. |
 | `resolveFocusedChild()`, `watchPinnedFocusOut()` | Experimental | Keep a focused row in the DOM while it is scrolled away, and let go of it once focus leaves. |
 
 With these you can also build a list by hand. Get layouts and drivers from the
 functions above instead of writing your own, because a minor release may add
-members to them.
-
-`resolveScroller()`, `resolveHorizontalScroller()` and `computeVirtualSegments()`
-are internal, deprecated, and go away in 3.0. The
+members to them. The
 [API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md#naos-uivirtual)
-says what to use instead and lists the types.
+also lists the types.
 
 ## `@naos-ui/compiler`
 

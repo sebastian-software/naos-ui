@@ -34,9 +34,6 @@ export function isVirtualOff(container: Element, scroller: Element): boolean {
  * to find the nearest scrolling ancestor. When no ancestor below the root scrolls
  * (including a `<body>` whose overflow propagates to the viewport), returns the
  * document's scrolling element so the list follows document scrolling.
- *
- * @deprecated Removed in 3.0. The drivers call it: set their `scroller` option
- * and read `driver.scroller`.
  */
 export function resolveScroller(
   container: HTMLElement,
@@ -84,9 +81,6 @@ export function resolveScroller(
 
 /**
  * Resolves a horizontal scrollport for inline-axis lists and grid columns.
- *
- * @deprecated Removed in 3.0. The drivers call it: set their `scroller` option
- * and read `driver.scroller`.
  */
 export function resolveHorizontalScroller(
   container: HTMLElement,
