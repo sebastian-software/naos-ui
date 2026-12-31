@@ -186,12 +186,51 @@ export function Early({ isOpen = false, label = "old" }: { isOpen?: boolean; lab
 }
 `
 
+const clearedSource = `
+import { Match, Show, Switch, effect, host, on } from "@naos-ui/core"
+
+type User = { name: string } | null
+const log = ((globalThis as { __naosClearedLog?: string[] }).__naosClearedLog = [] as string[])
+const clear = (element: HTMLElement) => {
+  ;(element as HTMLElement & { user: User }).user = null
+}
+const read = (user: User) => {
+  log.push("read " + user!.name)
+  return user!.name
+}
+
+export function Cleared({ user = null, isSwitch = false }: { user?: User; isSwitch?: boolean } = {}) {
+  effect(() => {
+    log.push("effect " + (user ? user.name : "none"))
+  })
+  return (
+    <div>
+      <Show when={!isSwitch && user} fallback={<i>closed</i>}>
+        <x-notify data-open={user!.name} onReady={() => clear(host().element)} />
+        <b>{read(user)}</b>
+      </Show>
+      <Switch>
+        <Match when={isSwitch && user}>
+          <x-notify data-open={user!.name} onReady={() => clear(host().element)} />
+          <b>{read(user)}</b>
+        </Match>
+        <Match><u>none</u></Match>
+      </Switch>
+    </div>
+  )
+}
+`
+
 const formSource = `
 import { Match, Show, Switch } from "@naos-ui/core"
 
 export function FormState({ isOpen = false }: { isOpen?: boolean } = {}) {
   return (
     <form>
+      <details name="help" open><summary>Overview</summary></details>
+      <Show when={isOpen}>
+        <details name="help" open={isOpen}><summary>Advanced</summary></details>
+      </Show>
       <select name="show" value={isOpen ? "b" : "a"}>
         <option value="a">A</option>
         <Show when={isOpen}><option value="b">B</option></Show>
@@ -572,6 +611,7 @@ beforeAll(async () => {
   compile("lazy", lazySource)
   compile("reentrant", reentrantSource)
   compile("early", earlySource)
+  compile("cleared", clearedSource)
   compile("form-state", formSource)
   compile("siblings", siblingsSource)
   compile("rows", rowsSource)
@@ -623,6 +663,10 @@ beforeAll(async () => {
       "x-notify",
       class extends HTMLElement {
         static observedAttributes = ["data-open"]
+        constructor() {
+          super()
+          onNotifyCreated?.()
+        }
         attributeChangedCallback() {
           this.dispatchEvent(new CustomEvent("ready"))
         }
@@ -650,6 +694,7 @@ beforeAll(async () => {
     "lazy",
     "reentrant",
     "early",
+    "cleared",
     "form-state",
     "siblings",
     "rows",
@@ -675,6 +720,9 @@ afterAll(() => {
 beforeEach(() => {
   document.body.replaceChildren()
 })
+
+/** Runs in the constructor of `<x-notify>`. */
+let onNotifyCreated: (() => void) | undefined
 
 async function mount(name: string) {
   const errors: unknown[] = []
@@ -877,6 +925,30 @@ describe("a component that changes while children of a new branch connect", () =
       expect(root.querySelector("input")!.value, act).toBe("newer")
       expect(errors).toEqual([])
       done()
+    }
+  })
+
+  it("closes the branch again before the bindings that follow run", async () => {
+    const log = (globalThis as { __naosClearedLog?: string[] }).__naosClearedLog!
+    for (const isSwitch of [false, true]) {
+      for (const from of ["attribute", "constructor"]) {
+        const { element, root, errors, done } = await mount("cleared")
+        const text = () => visibleText(root.querySelector("div")!)
+        const host = Object.assign(element, { isSwitch, user: null as { name: string } | null })
+        onNotifyCreated = () => {
+          onNotifyCreated = undefined
+          if (from === "constructor") host.user = null
+        }
+        log.length = 0
+        host.user = { name: "Ada" }
+        expect(log.splice(0).join(), `${from} ${isSwitch}`).toBe("effect none")
+        expect(text()).toBe("closednone")
+        expect(root.querySelectorAll("b")).toHaveLength(1)
+        await tick()
+        expect(log).toEqual([])
+        expect(errors).toEqual([])
+        done()
+      }
     }
   })
 

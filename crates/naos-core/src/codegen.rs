@@ -4182,11 +4182,11 @@ impl<'a> CodeGenerator<'a> {
     }
 
     /// Whether inserting the branches of this `<Show>`/`<Switch>` late would
-    /// change what a form submits: the `value` of a `<select>` needs its
-    /// options, and a checked radio unchecks the others of its group when it
-    /// enters the document.
+    /// give another result: the `value` of a `<select>` needs its options, and
+    /// of a group of radio buttons or `<details>` only one can be selected,
+    /// which the order they enter the document decides.
     fn builds_branches_at_mount(&self, control: &TemplateElement) -> bool {
-        may_check_radio(control)
+        may_select_in_group(control)
             || self
                 .element_ancestors
                 .iter()
@@ -6917,31 +6917,42 @@ fn template_element_has_custom_elements(element: &TemplateElement) -> bool {
     })
 }
 
-/// Whether the element is or contains a native radio with a `checked` state.
-fn may_check_radio(element: &TemplateElement) -> bool {
-    let may_have = |expected: &str, matches_value: &dyn Fn(&str) -> bool| {
+/// Whether the element is or contains a radio button with a `checked` state or
+/// a named `<details>` with an `open` state.
+fn may_select_in_group(element: &TemplateElement) -> bool {
+    let may_have = |expected: &str, value: Option<&str>| {
         element.attributes.iter().any(|attribute| match attribute {
             TemplateAttribute::Spread { .. } => true,
-            TemplateAttribute::Named { name, value } => {
+            TemplateAttribute::Named {
+                name,
+                value: actual,
+            } => {
                 name.to_ascii_lowercase().ends_with(expected)
-                    && !matches!(value, AttributeValue::Static(value) if !matches_value(value))
+                    && match (actual, value) {
+                        (AttributeValue::Static(actual), Some(value)) => {
+                            actual.eq_ignore_ascii_case(value)
+                        }
+                        _ => true,
+                    }
             }
         })
     };
-    if element.tag_name == "input"
-        && may_have("type", &|value| value.eq_ignore_ascii_case("radio"))
-        && may_have("checked", &|_| true)
-    {
+    let is_selectable = match element.tag_name.as_str() {
+        "input" => may_have("type", Some("radio")) && may_have("checked", None),
+        "details" => may_have("name", None) && may_have("open", None),
+        _ => false,
+    };
+    if is_selectable {
         return true;
     }
     let in_attributes = element.attributes.iter().any(|attribute| {
         matches!(attribute, TemplateAttribute::Named { value: AttributeValue::Element(child), .. }
-            if may_check_radio(child))
+            if may_select_in_group(child))
     });
     in_attributes
         || element.children.iter().any(|child| match child {
-            TemplateChild::Element(child) => may_check_radio(child),
-            TemplateChild::List(list) => may_check_radio(&list.template),
+            TemplateChild::Element(child) => may_select_in_group(child),
+            TemplateChild::List(list) => may_select_in_group(&list.template),
             TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
         })
 }

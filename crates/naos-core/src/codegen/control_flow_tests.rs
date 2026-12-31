@@ -201,6 +201,10 @@ fn branches_the_component_needs_at_mount_should_not_wait() {
             "<label><input type=\"radio\" name=\"r\" checked /></label>",
         ),
         (
+            "",
+            "<details name=\"help\" open={open()}><summary>More</summary></details>",
+        ),
+        (
             "const type = state(\"radio\");",
             "<p><input type={type()} checked={open()} /></p>",
         ),

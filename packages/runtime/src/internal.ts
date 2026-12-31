@@ -368,8 +368,10 @@ const F_DECLARATIVE_ROOT = 128
 const F_DOM_PREPARING = 256
 const F_DOM_PREPARED = 512
 const F_IN_QUEUE = 1024
-/** From building a new branch until all of the update pass are inserted. No other update runs. */
-const F_BUILDING = 2048
+/** A new branch is being built, or new branches are being inserted: no update can run. */
+const F_BRANCHES_LOCKED = 2048
+/** An update pass has built branches, and its `flush()` inserts them after the pass. */
+const F_BRANCHES_WAITING = 4096
 
 /** Bit flags packed into `Kernel.flags` (single 32-bit SMI). */
 export const KERNEL_MOUNTED = F_MOUNTED
@@ -392,6 +394,8 @@ export const KERNEL_IN_QUEUE = F_IN_QUEUE
 export class KernelCold {
   /** Overflow dirty sources when a component has > 31 sources or uses string sources. */
   declare dirtyOverflow?: Set<string> | null
+  /** Sources of updates within an update pass whose effects still have to run. */
+  declare innerDirty?: { mask: number; overflow: Set<string> | null } | null
   /** Legacy runtime-managed state record for `stateAccessor()`. */
   declare state?: Record<string, unknown>
   /** Computed-value cache for overflow or runtime `computedAccessor()` reads. */
@@ -1852,10 +1856,13 @@ export function flushSync(kernel: Kernel): void {
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
   kernel.flags &= ~F_PROP_FLUSH_QUEUED
-  // While a new branch isn't in place yet, code of its children, of listener
-  // options and of handlers can ask for an update. The running one repeats then.
-  if ((kernel.flags & (F_MOUNTED | F_BUILDING)) !== F_MOUNTED) return
+  if ((kernel.flags & (F_MOUNTED | F_BRANCHES_LOCKED)) !== F_MOUNTED) return
 
+  // Code that runs in an update can ask for another one. If the outer one still
+  // has to insert branches, the inner one only updates the bindings, so those
+  // that follow don't run behind an outdated condition. The rest is up to the
+  // outer one, once everything is in place.
+  const isInner = (kernel.flags & F_BRANCHES_WAITING) !== 0
   let flushError: unknown
   let didFail = false
   const connection = kernel.connection
@@ -1882,10 +1889,11 @@ export function flush(kernel: Kernel): void {
     try {
       runUpdatePass(kernel, dirty, extra)
     } finally {
-      if (kernel.flags & F_BUILDING) {
-        startsOver = insertBranchesHook!(kernel, branchStart, mask, overflow)
+      if (kernel.flags & F_BRANCHES_WAITING) {
+        startsOver = insertBranchesHook!(kernel, branchStart, mask, overflow, isInner)
       }
     }
+    if (isInner) return
     if (startsOver) {
       flushSync(kernel)
       return
@@ -1908,7 +1916,7 @@ export function flush(kernel: Kernel): void {
     didFail = true
     markAllDirty(kernel)
   } finally {
-    const afterCold = kernel.cold
+    const afterCold = isInner ? undefined : kernel.cold
     if (afterCold && (afterCold.pendingUpdateResolvers || afterCold.queuedHostTasks)) {
       finishUpdateHook?.(kernel, afterCold)
     }
@@ -2505,33 +2513,56 @@ export function insertBranch(
   build: () => DocumentFragment,
 ): void {
   insertBranchesHook = insertBranches
-  kernel.flags |= F_BUILDING
-  const content = build.call(kernel.element)
+  kernel.flags |= F_BRANCHES_WAITING | F_BRANCHES_LOCKED
+  let content: DocumentFragment
+  try {
+    content = build.call(kernel.element)
+  } finally {
+    kernel.flags &= ~F_BRANCHES_LOCKED
+  }
   // A branch inside another new one arrives in the document together with it.
   if (container.isConnected) newBranches.push(container, content)
   else container.append(content)
+  // The new children may have changed the condition of their own branch.
+  if (kernel.dirtyMask || kernel.cold?.dirtyOverflow) flushSync(kernel)
 }
 
 /**
- * Inserts the branches an update pass has built. Returns `true` if a child
- * changed the component meanwhile. The sources of the pass are dirty again
- * then: the update starts over, and the effects run once for all of it.
+ * Inserts the branches an update pass has built, unless the pass is an inner
+ * one. Returns `true` if the component changed since the pass began. The
+ * sources of the pass, and of inner ones, are dirty again then: the update
+ * starts over, and the effects run once for all of it.
  */
 function insertBranches(
   kernel: Kernel,
   start: number,
   mask: number,
   overflow: Set<string> | null,
+  isInner: boolean,
 ): boolean {
+  if (isInner) {
+    const inner = (ensureCold(kernel).innerDirty ??= { mask: 0, overflow: null })
+    inner.mask |= mask
+    if (overflow) inner.overflow = new Set([...(inner.overflow ?? []), ...overflow])
+    return false
+  }
   const branches = newBranches.splice(start)
+  kernel.flags |= F_BRANCHES_LOCKED
   for (let index = 0; index < branches.length; index += 2) {
     branches[index]!.appendChild(branches[index + 1]!)
   }
-  kernel.flags &= ~F_BUILDING
-  const changed = kernel.cold?.dirtyOverflow
-  if (!kernel.dirtyMask && !changed) return false
-  kernel.dirtyMask |= mask
-  if (overflow) ensureCold(kernel).dirtyOverflow = new Set([...overflow, ...(changed ?? [])])
+  kernel.flags &= ~(F_BRANCHES_LOCKED | F_BRANCHES_WAITING)
+  const cold = kernel.cold
+  const inner = cold?.innerDirty
+  if (!kernel.dirtyMask && !cold?.dirtyOverflow && !inner) return false
+  kernel.dirtyMask |= mask | (inner?.mask ?? 0)
+  if (cold) {
+    const sources = [overflow, inner?.overflow, cold.dirtyOverflow].flatMap((set) => [
+      ...(set ?? []),
+    ])
+    if (sources.length > 0) cold.dirtyOverflow = new Set(sources)
+    cold.innerDirty = null
+  }
   // In case the pass has failed, which ends this update.
   scheduleFlush(kernel)
   return true

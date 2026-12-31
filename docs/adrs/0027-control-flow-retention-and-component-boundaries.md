@@ -43,11 +43,12 @@ Naos needs durable, 2.x-compatible decisions for all three.
      child Custom Elements aren't disconnected.
    - The update creates the content of the branch outside the document, writes
      its bindings and inserts it at the end. Only then do its children connect.
-     From the first new branch until all of them are inserted, no other update
-     of the component runs: a change that comes meanwhile, or a `flushSync()`,
-     makes the update start over once they are. So a condition such as
-     `when={user()}` still protects the bindings behind it, and effects run
-     once and find the content.
+     Until all new branches are inserted, another update of the component, such
+     as from a `flushSync()` in an event of a child, only writes the bindings.
+     So a condition such as `when={user()}` still protects the bindings behind
+     it. While content is created or inserted, an update waits until that is
+     done. Afterwards the update starts over if there was a change, and the
+     effects run once and find the content.
    - If creating the content fails, for example in the options of a listener,
      nothing of it is inserted, and the next update tries again. If a binding
      fails after that, the update ends there, and the branch is inserted without
@@ -60,9 +61,10 @@ Naos needs durable, 2.x-compatible decisions for all three.
      start: identifier and callback refs, form actions and virtual lists. Refs
      in list rows count as well: they may focus or measure their element, so it
      has to be in the document when they run. So is a branch whose late arrival
-     would change what a form submits: one inside a `<select>`, whose `value`
-     needs its options, and one with a radio button that has `checked`, which
-     unchecks the others of its group when it is inserted. A branch with only
+     would give another result: one inside a `<select>`, whose `value` needs its
+     options, and one with a radio button that has `checked` or a named
+     `<details>` that has `open`, because the order in which they enter the
+     document decides which one of the group is selected. A branch with only
      text is also built at mount, because a second code path would cost more
      than the text node. List rows build both branches with the row, which is a
      clone.
