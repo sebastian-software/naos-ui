@@ -3064,6 +3064,48 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
+  it.each(["matches", "querySelectorAll", "getRootNode", "parentNode", "shadowRoot"])(
+    "finds components next to a form with a field named %s",
+    async (name) => {
+      vi.stubGlobal(
+        "IntersectionObserver",
+        class {
+          observe() {}
+          disconnect() {}
+        },
+      )
+      document.body.innerHTML = `<div data-host></div><main data-outlet></main>`
+      const outlet = document.querySelector("[data-outlet]")
+      const host = document.querySelector("[data-host]")
+      if (!outlet || !host) throw new Error("Missing named field setup.")
+      const root = host.attachShadow({ mode: "open" })
+      const router = createRouter({
+        outlet,
+        routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
+      })
+      router.start()
+      try {
+        await waitForRouterWork()
+        const form = document.createElement("form")
+        form.innerHTML = `<input name="${name}"><div></div>`
+        // happy-dom has no properties for the fields. In browsers they win.
+        Object.defineProperty(form, name, { value: form.firstElementChild })
+        const component = document.createElement("div")
+        const listeners = [form.lastElementChild!, component].map((element) =>
+          vi.spyOn(element.attachShadow({ mode: "open" }), "addEventListener"),
+        )
+        root.append(form, component)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        for (const listen of listeners) {
+          expect(listen).toHaveBeenCalledWith("submit", expect.any(Function))
+        }
+      } finally {
+        router.stop()
+        vi.unstubAllGlobals()
+      }
+    },
+  )
+
   it("keeps listening on a host that is taken out and put back before the observers report", async () => {
     defineShadowHost(
       "app-shadow-moved",

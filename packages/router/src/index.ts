@@ -1424,9 +1424,11 @@ export class NaosRouter<
         // It may have been removed again since then, or moved on.
         if (!(added instanceof Element) || !this.#isInsideLinkRoot(added)) continue
         if (this.#prefetchObserver) {
-          if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+          // The fields of a form hide its methods of the same name.
+          const { matches, querySelectorAll } = Element.prototype
+          if (matches.call(added, VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
           if (added.firstElementChild) {
-            for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
+            for (const anchor of querySelectorAll.call(added, VIEWPORT_PREFETCH_SELECTOR)) {
               this.#prefetchObserver.observe(anchor)
             }
           }
@@ -1476,7 +1478,7 @@ export class NaosRouter<
     let current: Node | null = node
     while (current) {
       if ((linkRoot as Node).contains(current)) return true
-      // A form has its fields as properties, also one named "getRootNode".
+      // Not from the node, which may be a form with a field of that name.
       const root: Node = Node.prototype.getRootNode.call(current)
       current = isShadowRoot(root) ? root.host : null
     }
@@ -3530,7 +3532,7 @@ function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
       let current = walker.nextNode()
       while (current) {
         const shadowRoot = (current as Element).shadowRoot
-        if (shadowRoot) {
+        if (isShadowRoot(shadowRoot)) {
           roots.push(shadowRoot)
           visit(shadowRoot)
         }
@@ -3540,14 +3542,14 @@ function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
     }
     for (const element of node.querySelectorAll("*")) {
       const shadowRoot = element.shadowRoot
-      if (shadowRoot) {
+      if (isShadowRoot(shadowRoot)) {
         roots.push(shadowRoot)
         visit(shadowRoot)
       }
     }
   }
   const own = root instanceof Element ? root.shadowRoot : null
-  if (own) {
+  if (isShadowRoot(own)) {
     roots.push(own)
     visit(own)
   }
