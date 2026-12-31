@@ -364,7 +364,7 @@ export function measuredLayout(
           entry.contentRect[rect] ||
           entry.target.getBoundingClientRect()[rect]
         // Rows of a hidden list have no size yet, or keep the one they had.
-        if (!px && !entry.target.parentElement?.getClientRects().length) continue
+        if (!px && entry.target.parentElement?.checkVisibility?.() === false) continue
         sizeByElement.set(entry.target, px)
         measuredPairs.push([idx, px])
       }
@@ -466,8 +466,6 @@ export function measuredLayout(
       destroy(): void {
         if (destroyed) return
         destroyed = true
-        pendingJump = 0
-        pendingAlign = null
         clearTimeout(scrollEndTimer)
         listen(false)
         observed.clear()

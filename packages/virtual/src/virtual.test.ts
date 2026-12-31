@@ -206,7 +206,7 @@ function createFakeElement(
     },
     getBoundingClientRect: () => ({ top: options.top ?? 0, left: options.left ?? 0 }) as DOMRect,
     // One box; a hidden element has none.
-    getClientRects: () => [el.getBoundingClientRect()],
+    checkVisibility: () => true,
     scrollTo: ({ top, left }: { top?: number; left?: number; behavior?: ScrollBehavior }) => {
       if (typeof top === "number") el.scrollTop = top
       if (typeof left === "number") el.scrollLeft = left
@@ -337,7 +337,7 @@ type FakeElement = {
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   getBoundingClientRect(): DOMRect
-  getClientRects(): DOMRect[]
+  checkVisibility(): boolean
   scrollTo(options: { top?: number; left?: number; behavior?: ScrollBehavior }): void
   addEventListener(type: string, fn: FakeEventListener, options?: AddEventListenerOptions): void
   removeEventListener(type: string, fn: FakeEventListener): void
@@ -4368,13 +4368,12 @@ describe("scrollToIndex in a list that stays at its end", () => {
 
   it("doesn't scroll the content around a hidden list", async () => {
     for (const { driver, element, top } of await setupDrivers(false)) {
-      const { getClientRects } = element
-      element.getClientRects = () => []
+      element.checkVisibility = () => false
       driver.setLength(1001)
       await settle()
       expect(top()).toBe(0)
 
-      element.getClientRects = getClientRects
+      element.checkVisibility = () => true
       driver.setLength(1002)
       await settle()
       expect(top()).toBeGreaterThan(300)
@@ -4484,12 +4483,11 @@ describe("measured rows and layout reads", () => {
     try {
       const { driver, layout, list, rows } = setup("start")
       ro.measure([[rows[0]!, 60]])
-      const { getClientRects } = list
-      list.getClientRects = () => []
+      list.checkVisibility = () => false
       ro.measure(rows.map((row) => [row, 0] as const))
       expect([layout.size(0), layout.size(1), layout.total()]).toEqual([60, 40, 40_020])
 
-      list.getClientRects = getClientRects
+      list.checkVisibility = () => true
       ro.measure([[rows[1]!, 0]])
       expect(layout.size(1)).toBe(0)
       driver.destroy()

@@ -12,10 +12,12 @@ export const options = {
 /** Jumps in lists that scroll with the page, used by tests/virtual-list.spec.ts. */
 export function VirtualPageJumpProbe({
   chat = [],
+  rowSize = 40,
   rows = [],
   start = 0,
 }: {
   chat?: readonly number[]
+  rowSize?: number
   rows?: readonly number[]
   start?: number
 } = {}) {
@@ -29,6 +31,9 @@ export function VirtualPageJumpProbe({
 
   return (
     <div>
+      <button hidden onClick={() => rowList?.scrollToIndex(500, { align: "start" })}>
+        Jump
+      </button>
       <ul data-list="chat">
         <For
           each={chat}
@@ -42,9 +47,9 @@ export function VirtualPageJumpProbe({
         </For>
       </ul>
       <ul data-list="rows">
-        <For each={rows} virtual={{ size: 40, overscan: 2, scroller: "window", ref: rowList }}>
+        <For each={rows} virtual={{ estimate: 40, overscan: 2, scroller: "window", ref: rowList }}>
           {(row) => (
-            <li key={row} data-row={row}>
+            <li key={row} data-row={row} style={{ blockSize: `${rowSize}px` }}>
               Row {row}
             </li>
           )}

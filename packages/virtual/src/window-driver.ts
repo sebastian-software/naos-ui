@@ -260,7 +260,7 @@ export function windowDriver(
       count > 0 &&
       viewportSize > 0 &&
       // A hidden list has no end to scroll the page to.
-      container.getClientRects().length > 0
+      container.checkVisibility?.() !== false
     ) {
       const bottomY = Math.max(0, layout.total() + containerOffset - viewportSize)
       scrollOverride = bottomY

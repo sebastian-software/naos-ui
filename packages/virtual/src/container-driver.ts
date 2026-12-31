@@ -303,7 +303,7 @@ export function containerDriver(
     if (viewportSize > 0) {
       if (shift && shiftDelta && getTop() >= containerOffset) {
         schedulePostRenderScroll(getTop() + shiftDelta)
-      } else if (pinnedToEnd && count > 0 && container.getClientRects().length) {
+      } else if (pinnedToEnd && count > 0 && container.checkVisibility?.() !== false) {
         // A hidden list has no end to scroll the content around it to.
         schedulePostRenderScroll(Infinity)
       }

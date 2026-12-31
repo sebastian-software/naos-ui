@@ -279,43 +279,80 @@ describe("the ref of a virtual list", () => {
     expect(observers.filter((observer) => observer.targets.size > 0)).toHaveLength(before)
   })
 
+  it("tells the reader's scrolling from the list's own while it is hidden", async () => {
+    for (const reader of [false, true]) {
+      let list!: Handle
+      const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
+      document.body.append(element)
+      await tick()
+      const watching = () => observers.filter((observer) => observer.targets.size > 0).length
+      const before = watching()
+      const second = element.shadowRoot!.querySelector<HTMLElement>(".second")!
+      second.checkVisibility = () => false
+      list.scrollToIndex(500, { align: "start" })
+      await frame()
+      if (reader) {
+        second.scrollTop = 60
+        second.dispatchEvent(new Event("scroll"))
+        await tick()
+        // The wait ends right away, not only with the next update.
+        expect(watching()).toBe(before)
+      }
+      Reflect.deleteProperty(second, "checkVisibility")
+      // The list corrects its offset when it shows. The scroll event follows a frame later.
+      if (!reader) second.scrollTop = 60
+      element.rows = [...thousand]
+      await tick()
+      expect(rows("second").includes(500), String(reader)).toBe(!reader)
+      element.remove()
+    }
+  })
+
   it("leaves nothing behind once a wait is over", async () => {
-    let abortListeners = 0
-    const { addEventListener, removeEventListener } = AbortSignal.prototype
-    vi.spyOn(AbortSignal.prototype, "addEventListener").mockImplementation(function (
-      this: AbortSignal,
-      ...args: Parameters<AbortSignal["addEventListener"]>
-    ) {
-      abortListeners += 1
-      addEventListener.apply(this, args)
-    })
-    vi.spyOn(AbortSignal.prototype, "removeEventListener").mockImplementation(function (
-      this: AbortSignal,
-      ...args: Parameters<AbortSignal["removeEventListener"]>
-    ) {
-      abortListeners -= 1
-      removeEventListener.apply(this, args)
-    })
+    /** Counts the listeners that are added to `target` and not removed again. */
+    const countListeners = (target: EventTarget) => {
+      let count = 0
+      const { addEventListener, removeEventListener } = target
+      type Args = Parameters<EventTarget["addEventListener"]>
+      vi.spyOn(target, "addEventListener").mockImplementation(function (
+        this: EventTarget,
+        ...args: Args
+      ) {
+        count += 1
+        addEventListener.apply(this, args)
+      })
+      vi.spyOn(target, "removeEventListener").mockImplementation(function (
+        this: EventTarget,
+        ...args: Args
+      ) {
+        count -= 1
+        removeEventListener.apply(this, args)
+      })
+      return () => count
+    }
+    const abortListeners = countListeners(AbortSignal.prototype)
     const watching = () => observers.filter((observer) => observer.targets.size > 0).length
     try {
       let list!: Handle
       const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
       document.body.append(element)
       await tick()
-      const before = [abortListeners, watching()]
       const second = element.shadowRoot!.querySelector<HTMLElement>(".second")!
-      const hide = () => (second.getClientRects = () => [] as unknown as DOMRectList)
-      const show = () => Reflect.deleteProperty(second, "getClientRects")
+      const scrollListeners = countListeners(second)
+      const waits = () => [abortListeners(), scrollListeners(), watching()]
+      const before = waits()
+      const hide = () => (second.checkVisibility = () => false)
+      const show = () => Reflect.deleteProperty(second, "checkVisibility")
 
       // The jump runs.
       hide()
       list.scrollToIndex(300, { align: "start" })
       await frame()
-      expect([abortListeners, watching()]).toEqual([before[0]! + 1, before[1]! + 1])
+      expect(waits()).toEqual(before.map((count) => count + 1))
       show()
       await setHidden(false)
       expect(rows("second")).toContain(300)
-      expect([abortListeners, watching()]).toEqual(before)
+      expect(waits()).toEqual(before)
 
       // An update runs it before the observer notices that the list shows.
       hide()
@@ -325,7 +362,7 @@ describe("the ref of a virtual list", () => {
       element.rows = [...thousand]
       await tick()
       expect(rows("second")).toContain(500)
-      expect([abortListeners, watching()]).toEqual(before)
+      expect(waits()).toEqual(before)
 
       // The reader scrolls the content around the hidden list.
       hide()
@@ -334,7 +371,7 @@ describe("the ref of a virtual list", () => {
       second.scrollTop = 60
       element.rows = [...thousand]
       await tick()
-      expect([abortListeners, watching()]).toEqual(before)
+      expect(waits()).toEqual(before)
     } finally {
       vi.restoreAllMocks()
     }

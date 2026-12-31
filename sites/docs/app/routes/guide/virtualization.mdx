@@ -208,7 +208,9 @@ export function MessageList() {
 * A jump from `onConnected()` is part of the first painted frame, also after
   hydration. The list doesn't create the rows at its top first.
 * While the list is empty or hidden, the last jump waits until it has rows and
-  shows, unless the reader scrolls first or the component is disconnected.
+  shows, unless the reader scrolls first or the component is disconnected. A
+  list in a closed `<details>` is hidden too, and so is one with
+  `display: contents`, because a virtual list needs a box of its own.
 * An index beyond the last row goes to the last row.
 * Each list needs its own variable. An inline arrow such as
   `ref: (handle) => onReady(handle)` passes the handle on instead.

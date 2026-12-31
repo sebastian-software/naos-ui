@@ -3184,38 +3184,66 @@ export function runListJump(
 ): boolean {
   // The next connection brings a new driver.
   if (!kernel.element.isConnected) return false
-  const offset = scrollOffset(driver.scroller)
-  const isShown = () =>
-    scrollOffset(driver.scroller) !== undefined && list.getClientRects().length > 0
-  const scrolled = jump[2] !== undefined && offset !== undefined && jump[2] !== offset
-  if (scrolled || (count > 0 && isShown())) {
-    hiddenLists.get(driver)?.()
-    if (!scrolled) {
-      jump[2] = undefined
-      driver.measure()
-      driver.scrollToIndex(jump[0], jump[1])
-    }
+  const { scroller } = driver
+  // `checkVisibility()` also knows a closed <details> and `content-visibility`.
+  const isShown = () => scrollOffset(scroller) !== undefined && list.checkVisibility?.() !== false
+  const shown = isShown()
+  const stop = hiddenLists.get(driver)
+  if (stop && shown) {
+    stop()
+    // The list may have corrected its scroll offset as soon as it showed, so
+    // that says nothing about the reader. Their scrolling ended the wait below.
+    jump[2] = undefined
+  }
+  const offset = scrollOffset(scroller)
+  if (jump[2] !== undefined && offset !== undefined && jump[2] !== offset) {
+    stop?.()
     return true
   }
-  if (!isShown() && !hiddenLists.has(driver) && globalThis.ResizeObserver) {
-    const signal = lifecycleSignal(kernel)
-    const observer = new ResizeObserver(() => {
-      if (!isShown()) return
-      markStructuralDirty(kernel, source)
-      scheduleFlush(kernel)
-    })
-    const stop = () => {
-      observer.disconnect()
-      hiddenLists.delete(driver)
-      signal.removeEventListener("abort", stop)
-    }
-    hiddenLists.set(driver, stop)
-    signal.addEventListener("abort", stop)
-    observer.observe(list)
-    if (!("scrollY" in driver.scroller)) observer.observe(driver.scroller)
+  if (shown && count > 0) {
+    jump[2] = undefined
+    driver.measure()
+    driver.scrollToIndex(jump[0], jump[1])
+    return true
+  }
+  if (!shown && !stop && globalThis.ResizeObserver) {
+    watchHiddenList(kernel, source, list, driver, isShown)
   }
   holdListJump(kernel, driver, jump)
   return false
+}
+
+/** Updates the component once a hidden list shows, or when the content around it scrolls. */
+function watchHiddenList(
+  kernel: Kernel,
+  source: number | string,
+  list: Element,
+  driver: JumpDriver,
+  isShown: () => boolean,
+): void {
+  const { scroller } = driver
+  const signal = lifecycleSignal(kernel)
+  // The document gets the scroll events of its scrolling element.
+  const { ownerDocument } = list
+  const scrolls = scroller === ownerDocument.scrollingElement ? ownerDocument : scroller
+  const update = () => {
+    markStructuralDirty(kernel, source)
+    scheduleFlush(kernel)
+  }
+  const observer = new ResizeObserver(() => {
+    if (isShown()) update()
+  })
+  const stop = () => {
+    observer.disconnect()
+    hiddenLists.delete(driver)
+    scrolls.removeEventListener("scroll", update)
+    signal.removeEventListener("abort", stop)
+  }
+  hiddenLists.set(driver, stop)
+  scrolls.addEventListener("scroll", update)
+  signal.addEventListener("abort", stop)
+  observer.observe(list)
+  if (!("scrollY" in scroller)) observer.observe(scroller)
 }
 
 let sharedInertDocument: Document | undefined
