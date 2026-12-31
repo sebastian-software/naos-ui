@@ -6234,14 +6234,14 @@ export function Lists({ rows = [], onList }: {
         }
         // The jump runs after the list rendered the rows written before it.
         let update = js.find("    update(").expect("update");
-        let set_length = js[update..].find("node3Driver.setLength(").expect("length");
+        let new_items = js[update..].find("SyncItems(node3Driver, ").expect("items");
         let render = js[update..]
             .find("__naosReconcileKeyedNodes(this.#node3,")
             .expect("render");
         let jump = js[update..]
             .find("__naosRunListJump(this[__naosKernel], ")
             .expect("jump");
-        assert!(set_length < render && render < jump);
+        assert!(new_items < render && render < jump);
         // A disconnect drops the jumps that still wait for rows or a viewport.
         let disconnected = &js[js.find("    disconnected() {").expect("disconnected")..];
         for field in ["node3", "node6", "node8"] {
