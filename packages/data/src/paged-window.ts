@@ -339,6 +339,8 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       }
     | undefined
   let countResyncs = 0
+  // Calls of `refetch()` that haven't settled yet.
+  let refetches = 0
 
   // `snapshot().rows`, until a page or the count changes.
   let currentRows: readonly Row[] | undefined
@@ -640,12 +642,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       const waits = computeBands().orderedPages.flatMap(
         (pageIndex) => inFlight.get(pageIndex)?.promise ?? [],
       )
-      if (delayed !== undefined) {
-        // Node may not exit while someone waits for this.
-        const timer = delayed.timer as unknown as { ref?: () => void }
-        if (typeof timer.ref === "function") timer.ref()
-        waits.push(delayed.promise)
-      }
+      if (delayed !== undefined) waits.push(delayed.promise)
       if (waits.length === 0) return
       await Promise.all(waits)
     }
@@ -697,8 +694,9 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         finish()
       }, debounceMs)
       delayed = { pages: wanted, timer, promise, finish }
+      // Node may exit before this, but not while someone waits for a `refetch()`.
       const candidate = timer as unknown as { unref?: () => void }
-      if (typeof candidate.unref === "function") candidate.unref()
+      if (refetches === 0 && typeof candidate.unref === "function") candidate.unref()
       return []
     }
 
@@ -764,6 +762,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     started = true
     generation += 1
     countResyncs = 0
+    refetches += 1
     abortAll()
     const { bandMin, bandMax } = computeBands()
     for (const pageIndex of Array.from(pages.keys())) {
@@ -774,7 +773,9 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     status = pages.size > 0 ? "success" : "pending"
     refreshStatus()
     if (syncActiveBand(true).length === 0) emit()
-    return bandSettled()
+    return bandSettled().finally(() => {
+      refetches -= 1
+    })
   }
 
   function dispose(): void {
