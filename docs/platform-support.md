@@ -60,6 +60,8 @@ otherwise:
   Engines that don't yet transition `display` or `overlay` in the top layer
   (Firefox and WebKit) still animate entry cleanly and close without a top-layer
   exit animation.
+- A modal `<naos-popover>` uses `checkVisibility()` to skip hidden fields when
+  Tab moves on; without it, only `hidden` and `inert` hide a field.
 - Primitives prefer cross-root ARIA references such as
   `ariaActiveDescendantElement` and fall back to ID references, which don't
   cross shadow roots. See [Accessibility](accessibility.md).

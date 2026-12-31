@@ -133,6 +133,42 @@ test("popover applies an .open veto from its own open-change listener (#301)", a
   expect(await isOpen()).toBe(true)
 })
 
+test("Tab in a modal popover skips fields that are hidden, however they are hidden", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await page.evaluate(() => {
+    document.body.insertAdjacentHTML(
+      "afterbegin",
+      `<naos-popover id="hidden-fields" modal label="Open">
+        <input id="field-first">
+        <div style="display: none"><p><input id="in-display-none"></p></div>
+        <input id="visibility-hidden" style="visibility: hidden">
+        <div hidden><input id="in-hidden"></div>
+        <div inert><input id="in-inert"></div>
+        <details><summary id="summary" tabindex="-1">More</summary><input id="in-details"></details>
+        <div style="visibility: hidden"><input id="field-shown" style="visibility: visible"></div>
+        <div style="opacity: 0"><input id="field-last"></div>
+      </naos-popover>`,
+    )
+  })
+  const popover = page.locator("#hidden-fields")
+  await popover.locator("[part~='trigger']").click()
+  await expect(popover.locator("[part~='content']")).toBeVisible()
+  await page.locator("#field-first").focus()
+
+  const close = popover.locator("[part~='close']")
+  const order = [page.locator("#field-shown"), page.locator("#field-last"), close]
+  for (const field of order) {
+    await page.keyboard.press("Tab")
+    await expect(field).toBeFocused()
+  }
+  for (const field of [...order.toReversed().slice(1), page.locator("#field-first"), close]) {
+    await page.keyboard.press("Shift+Tab")
+    await expect(field).toBeFocused()
+  }
+})
+
 test("modal popover locks page scroll, traps Tab focus, and consumes outside clicks", async ({
   page,
 }) => {

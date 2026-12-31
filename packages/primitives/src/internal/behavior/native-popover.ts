@@ -1,7 +1,7 @@
 import {
   closeDescendantLayers,
-  getFocusableElements,
   isInsideClosingAncestor,
+  nextTabbable,
   registerOverlayLayer,
   resolveLayerActiveElement,
   type OverlayLayer,
@@ -100,8 +100,7 @@ export function bindNativePopover({
     if (!open || !modal) return
     const active = resolveLayerActiveElement(element, content)
     if (active && isInFlatTree(active, element)) return
-    const focusables = getFocusableElements(content)
-    ;(focusables[0] ?? content).focus({ preventScroll: true })
+    ;(nextTabbable(content) ?? content).focus({ preventScroll: true })
   }
 
   function setOpen(next: boolean, reason: DismissReason = "programmatic", notify = true): boolean {
@@ -109,7 +108,7 @@ export function bindNativePopover({
 
     if (next) {
       if (isInsideClosingAncestor(element)) return open
-      if (!showTopLayerPopover(positioner)) return open
+      if (!showTopLayerPopover(positioner, trigger)) return open
       open = true
       if (positioner.hasAttribute("data-popover-fallback")) {
         // Make fallback-mode content visible before containModalFocus() runs

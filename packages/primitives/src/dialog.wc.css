@@ -52,17 +52,22 @@
   overscroll-behavior: contain;
   background: transparent;
   color: inherit;
-  /* Keeps the dialog displayed and in the top layer while the parts fade out.
-     Firefox can't transition display yet, so it closes without an exit animation. */
-  transition:
-    display var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms))
-      allow-discrete,
-    overlay var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms))
-      allow-discrete;
+  /* Opening ends the delayed change of the last exit. Without this, Chromium
+     keeps it, and it would cut the next exit short. */
+  transition: none;
 }
 
 [part~="positioner"]:not([open]) {
   display: none;
+  /* Keeps the dialog displayed and in the top layer while the parts fade out.
+     The change waits instead of running: a running transition of `display`
+     would lay out the page again in every frame.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display 0s linear
+      var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms)) allow-discrete,
+    overlay 0s linear
+      var(--naos-dialog-motion-duration, var(--naos-presence-motion-duration, 120ms)) allow-discrete;
 }
 
 [part~="positioner"]:not(:modal) {
@@ -129,7 +134,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [part~="positioner"],
+  [part~="positioner"]:not([open]) {
+    transition-delay: 1ms;
+  }
+
   [part~="backdrop"],
   [part~="content"] {
     transition-duration: 1ms;

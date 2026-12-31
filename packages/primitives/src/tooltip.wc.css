@@ -9,7 +9,6 @@
 }
 
 [part~="trigger"] {
-  anchor-name: --naos-trigger;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -21,6 +20,12 @@
   color: var(--naos-tooltip-trigger-fg, #17201b);
   font: inherit;
   cursor: help;
+}
+
+/* Set when the overlay first opens. A named anchor costs layout time, also
+   while its overlay is closed, and a page can have hundreds of triggers. */
+[part~="trigger"][data-anchor] {
+  anchor-name: --naos-trigger;
 }
 
 [part~="trigger"]:hover {
@@ -62,17 +67,22 @@
   border: 0;
   background: transparent;
   color: inherit;
-  /* Keeps the tooltip displayed and in the top layer while the content fades out.
-     Firefox can't transition display yet, so it closes without an exit animation. */
-  transition:
-    display var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms))
-      allow-discrete,
-    overlay var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms))
-      allow-discrete;
+  /* Opening ends the delayed change of the last exit. Without this, Chromium
+     keeps it, and it would cut the next exit short. */
+  transition: none;
 }
 
 [part~="positioner"]:not(:popover-open):not([data-popover-fallback]) {
   display: none;
+  /* Keeps the tooltip displayed and in the top layer while the content fades out.
+     The change waits instead of running: a running transition of `display`
+     would lay out the page again in every frame.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display 0s linear
+      var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms)) allow-discrete,
+    overlay 0s linear
+      var(--naos-tooltip-motion-duration, var(--naos-presence-motion-duration, 100ms)) allow-discrete;
 }
 
 [part~="positioner"][data-popover-fallback]:not([data-state="open"]) {
@@ -119,7 +129,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [part~="positioner"],
+  [part~="positioner"]:not(:popover-open):not([data-popover-fallback]) {
+    transition-delay: 1ms;
+  }
+
   [part~="content"] {
     transition-duration: 1ms;
   }

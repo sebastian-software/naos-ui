@@ -26,8 +26,14 @@ export function syncTopLayerFallback(element: HTMLElement | null | undefined): v
  * `overflow: hidden` and `transform` ancestors cannot clip it. Returns `false`
  * when disconnected or when a `beforetoggle` listener cancels promotion;
  * returns `true` when promoted or in fallback runtimes without Popover API.
+ *
+ * Marks `trigger` as the anchor once promoted. It stays marked after closing,
+ * so an exit animation keeps its place.
  */
-export function showTopLayerPopover(element: HTMLElement | null | undefined): boolean {
+export function showTopLayerPopover(
+  element: HTMLElement | null | undefined,
+  trigger: HTMLElement,
+): boolean {
   if (!element?.isConnected) return false
   if (typeof element.showPopover !== "function") {
     element.setAttribute("data-popover-fallback", "")
@@ -40,7 +46,9 @@ export function showTopLayerPopover(element: HTMLElement | null | undefined): bo
   } catch {
     return false
   }
-  return isTopLayerOpen(element)
+  if (!isTopLayerOpen(element)) return false
+  trigger.setAttribute("data-anchor", "")
+  return true
 }
 
 /** Removes a `[popover="manual"]` element from the browser's top layer. */

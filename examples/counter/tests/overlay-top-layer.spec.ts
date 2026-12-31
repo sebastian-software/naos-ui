@@ -687,6 +687,10 @@ test.describe("native CSS @starting-style and allow-discrete transitions (#248)"
         return {
           supportsTopLayerExit,
           displayImmediately,
+          positioner: pos.getAnimations().map((animation) => {
+            const { delay, duration } = animation.effect!.getComputedTiming()
+            return [(animation as CSSTransition).transitionProperty, delay, duration]
+          }),
           runningExitProps: panel
             .getAnimations()
             .filter((a) => a.playState === "running")
@@ -696,10 +700,27 @@ test.describe("native CSS @starting-style and allow-discrete transitions (#248)"
       if (exitState.supportsTopLayerExit) {
         expect(exitState.displayImmediately).not.toBe("none")
         expect(exitState.runningExitProps).toEqual(expect.arrayContaining(["opacity", "transform"]))
+        // The positioner waits for the content. A running transition of `display`
+        // would lay out the page in every frame.
+        expect(exitState.positioner.sort()).toEqual([
+          ["display", 250, 0],
+          ["overlay", 250, 0],
+        ])
       }
+
+      // Reopening ends that wait, so a second exit gets its full time again.
+      const waiting = await host.evaluate((el) => {
+        const pos = el.shadowRoot!.querySelector<HTMLElement>("[part~='positioner']")!
+        ;(el as HTMLElement & { open: boolean }).open = true
+        void getComputedStyle(pos).display
+        const animations = pos.getAnimations().length
+        ;(el as HTMLElement & { open: boolean }).open = false
+        return animations
+      })
+      expect(waiting).toBe(0)
       await expect(content).toBeHidden()
 
-      // prefers-reduced-motion: reduce collapses durations to 1ms on both positioner and content.
+      // prefers-reduced-motion: reduce collapses the exit to 1ms on both positioner and content.
       await page.emulateMedia({ reducedMotion: "reduce" })
       await host.evaluate((el) => {
         ;(el as HTMLElement & { open: boolean }).open = true
@@ -708,8 +729,9 @@ test.describe("native CSS @starting-style and allow-discrete transitions (#248)"
       const reducedDurations = await host.evaluate((el) => {
         const pos = el.shadowRoot!.querySelector<HTMLElement>("[part~='positioner']")!
         const panel = el.shadowRoot!.querySelector<HTMLElement>("[part~='content']")!
+        ;(el as HTMLElement & { open: boolean }).open = false
         return {
-          positioner: getComputedStyle(pos).transitionDuration,
+          positioner: getComputedStyle(pos).transitionDelay,
           content: getComputedStyle(panel).transitionDuration,
         }
       })
