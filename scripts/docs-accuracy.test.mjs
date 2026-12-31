@@ -239,14 +239,12 @@ function packageEntryExports() {
         .filter(({ target }) => checker.isUnknownSymbol(target) || target.flags === 0)
         .map(({ name }) => name)
       assert.deepEqual(unresolved, [], `${source} has re-exports the check can't resolve`)
-      const described = exports
-        .filter(({ name }) => name !== "default")
-        .map(({ name, target }) => ({
-          name,
-          isValue: (target.flags & SymbolFlags.Value) !== 0,
-          documented: checker.getDocumentationCommentOfSymbol(target).trim().length > 0,
-        }))
-      const values = described.filter(({ isValue }) => isValue)
+      const described = exports.map(({ name, target }) => ({
+        name,
+        isValue: (target.flags & SymbolFlags.Value) !== 0,
+        documented: checker.getDocumentationCommentOfSymbol(target).trim().length > 0,
+      }))
+      const values = described.filter(({ name, isValue }) => isValue && name !== "default")
       assert.ok(values.length > 0, `${source} has no value exports`)
       return { name, source, exports: described, values }
     })
@@ -263,12 +261,19 @@ function packageSection(reference, name) {
   return reference.slice(start, end === -1 ? undefined : end)
 }
 
-// Export names in the first column of a section's tables.
+// Export names in the first column of a section's tables. Functions are listed
+// with parentheses, types without.
 function tableExports(section) {
-  return [...section.matchAll(/^\|([^|]+)\|/gm)]
-    .flatMap(([, cell]) => [...cell.matchAll(/`([A-Za-z_$][\w$]*)/g)])
-    .map(([, name]) => name)
-    .toSorted()
+  const names = [...section.matchAll(/^\|([^|]+)\|/gm)]
+    .flatMap(([, cell]) => [...cell.matchAll(/`([A-Za-z_$][\w$]*)(\(?)/g)])
+    .map(([, name, call]) => ({ name, isFunction: call !== "" }))
+  return {
+    all: names.map(({ name }) => name).toSorted(),
+    functions: names
+      .filter(({ isFunction }) => isFunction)
+      .map(({ name }) => name)
+      .toSorted(),
+  }
 }
 
 test("every package entry value export is in the API reference and has TSDoc", () => {
@@ -303,14 +308,20 @@ test("every package entry value export is in the API reference and has TSDoc", (
 
 // Hand-written lists use this package directly, so its types count as well, and
 // a row for something that isn't exported fails too.
-test("the docs list exactly what @naos-ui/virtual exports", () => {
-  const { exports, values } = packageEntryExports().find(({ name }) => name === "@naos-ui/virtual")
-  const names = (list) => list.map(({ name }) => name).toSorted()
+test("the docs list exactly what @naos-ui/virtual exports", async () => {
+  const { exports } = packageEntryExports().find(({ name }) => name === "@naos-ui/virtual")
+  // TypeScript resolves `export type { fn }` to the function, so only the built
+  // module tells what can be called. After a change to the exports, build the
+  // package before running this.
+  const built = Object.keys(await import("../packages/virtual/dist/index.mjs")).toSorted()
   const listed = (path) => tableExports(packageSection(read(path), "@naos-ui/virtual"))
+  const reference = listed("docs/api-reference.md")
+  const site = listed("sites/docs/app/routes/reference/api.mdx")
 
-  assert.deepEqual(listed("docs/api-reference.md"), names(exports))
+  assert.deepEqual(reference.all, exports.map(({ name }) => name).toSorted())
+  assert.deepEqual(reference.functions, built)
   // The docs site leaves the types to the API reference.
-  assert.deepEqual(listed("sites/docs/app/routes/reference/api.mdx"), names(values))
+  assert.deepEqual(site.all, built)
 })
 
 test("agent guide troubleshooting names the starter's major version", () => {
