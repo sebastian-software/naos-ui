@@ -1,10 +1,11 @@
 # RFC 0013: Grids, Sparse Paging, Scaled Scrolling, and Virtualization Modes (RFC 0011 Phase 4)
 
-Status: Partially implemented. Slice 4.1 (horizontal and scaled drivers, #266)
-and slice 4.2 (`pagedWindowResource()`, #268) were released in 1.2.0. Slice 4.3
-(`<naos-data-grid>`) and slice 4.4 (`hybrid` and `searchable` modes) have not
-been built. The `<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements
-mentioned below were removed in 2.0.0 (#589).
+Status: Closed. Slice 4.1 (horizontal and scaled drivers, #266) and slice 4.2
+(`pagedWindowResource()`, #268) were released in 1.2.0. Slice 4.3
+(`<naos-data-grid>`) and slice 4.4 (`hybrid` and `searchable` modes) were dropped
+on 2026-12-31 and won't be built. The notes at the start of Part 3 and Part 4
+give the reasons. The `<naos-listbox>`, `<naos-select>` and `<naos-combobox>`
+elements mentioned below were removed in 2.0.0 (#589).
 
 As shipped, slice 4.1 differs from this text: `containerDriver()` has no `axis`
 option and stays vertical. Horizontal lists use `scaledContainerDriver()` with
@@ -191,6 +192,15 @@ Key guarantees:
 
 ### Part 3: `<naos-data-grid>` Primitive (`@naos-ui/primitives/data-grid`)
 
+> **Dropped on 2026-12-31.** Selection and form widgets moved to
+> [htmlplus](https://github.com/sebastian-software/htmlplus) in 2.0.0 (#589), and
+> a grid widget would belong there too. Naos shows how to build a table with
+> `<For virtual>` instead: the
+> [virtualization guide](../../sites/docs/app/routes/guide/virtualization.mdx#tables-and-grids)
+> has the short version, and `examples/counter/src/virtual-table-demo.wc.tsx` a
+> complete one with a sticky header, sorting, selection and the keyboard support
+> described below. The rest of this part is the original plan.
+
 #### Public Contract
 
 Additive new primitive export `@naos-ui/primitives/data-grid` (registered as `<naos-data-grid>`):
@@ -270,6 +280,25 @@ Events (`bubbles: true, composed: true`):
 ---
 
 ### Part 4: Hybrid and Searchable Modes (`<For virtual>`)
+
+> **Dropped on 2026-12-31**, after a prototype of both modes in Chromium, Firefox
+> and WebKit:
+>
+> - **Hybrid.** `content-visibility: auto` on each row hides text from screen
+>   readers: of 500 rows, only 42 had text in Chromium's accessibility tree and
+>   only 16 in Firefox's. It also hardly helps in WebKit, the slowest of the three.
+>   In a simple test with two elements per row, 5,000 rows took about 300 ms there,
+>   with and without it. 2,000 rows in a plain `<For>` took about 100 ms in WebKit
+>   and 30 to 50 ms in the other two, so lists of that size don't need a mode. The
+>   numbers depend on the work per row.
+> - **Searchable, one stub per row.** 30,000 `until-found` stubs take 5 seconds
+>   in WebKit.
+> - **Searchable, one stub per block of rows.** It relies on browser behavior that
+>   no specification covers.
+>
+> The [virtualization guide](../../sites/docs/app/routes/guide/virtualization.mdx#find-in-page)
+> says what to do instead: leave `virtual` out for shorter lists, and add a search
+> field to longer ones. The rest of this part is the original plan.
 
 Extend `VirtualOptions` in `@naos-ui/core`:
 

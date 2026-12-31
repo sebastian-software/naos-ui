@@ -1,8 +1,14 @@
 # RFC 0011: List Virtualization
 
 Status: Implemented for phases 1–3 (#257, #258, and RFC 0012 via #261–#263);
-phase 4 continues in [RFC 0013](0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
+phase 4 continued in [RFC 0013](0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
 Released in 1.2.0.
+
+On 2026-12-31, the rest of phase 4 was dropped: there will be no grid primitive
+and no hybrid or searchable mode. This text is also wrong about
+`content-visibility: auto`: it does not keep the accessibility tree intact.
+Chromium and Firefox leave out the text of skipped rows. Parts 3 and 4 of RFC 0013
+have the reasons and numbers.
 
 As of 2.x, two parts of this text differ from the code:
 

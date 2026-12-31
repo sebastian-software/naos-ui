@@ -283,6 +283,8 @@ for (const [name, scroller] of [
   ["fixed", "ul"],
   ["scaled", "ul"],
   ["panel", ".panel"],
+  // With a sticky header.
+  ["table", ".viewport"],
   ["window", null],
 ] as const) {
   test(`rows stay in place when rows change above the reader (${name} list)`, async ({ page }) => {
@@ -314,10 +316,10 @@ for (const [name, scroller] of [
           scroller.scrollTop = top
           await settle()
           const rowTop = (id: number) =>
-            (root.querySelector(`li[data-id="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN) -
+            (root.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN) -
             viewTop()
           const firstVisible = () =>
-            [...root.querySelectorAll<HTMLElement>("li[data-id]")]
+            [...root.querySelectorAll<HTMLElement>("[data-id]")]
               .filter((row) => row.getBoundingClientRect().bottom > viewTop() + 1)
               .map((row) => Number(row.dataset.id))
               .sort((a, b) => rowTop(a) - rowTop(b))[0]!
@@ -410,7 +412,7 @@ for (const [name, scroller] of [
           if (!jumpFirst) jump()
           await settle()
           const viewTop = selector ? scroller.getBoundingClientRect().top : 0
-          const row = root.querySelector('li[data-id="300"]')
+          const row = root.querySelector('[data-id="300"]')
           tops.push((row?.getBoundingClientRect().top ?? Number.NaN) - viewTop)
         }
         return tops

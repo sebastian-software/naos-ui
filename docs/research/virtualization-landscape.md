@@ -55,6 +55,14 @@ current npm versions, with frameworks left out of the bundle.
 | `ariaNotify()` | Baseline since Sep 2026 | Announces result counts and loading. |
 | ARIA `setsize`/`posinset`, `rowcount`/`rowindex`/`colindex` | Standard | Logical size and position for virtual sets. |
 
+**Correction (2026-12-31).** The first row is wrong about the accessibility tree.
+In a prototype with 500 rows, only 42 had text in Chromium's accessibility tree
+and only 16 in Firefox's, so screen readers can't read the skipped ones. It also
+hardly helps where long lists are slowest: in a simple test, 5,000 rows took about
+300 ms in WebKit, with and without it. The rule of thumb below no longer
+recommends it. See Part 4 of
+[RFC 0013](../rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
+
 **Hard limits.**
 
 - Maximum element height is about 33.5 M px in Chrome and Safari, and about
@@ -71,8 +79,8 @@ current npm versions, with frameworks left out of the bundle.
 
 **Rule of thumb (estimated, not measured):**
 
-- Up to about 5–10k simple rows: all rows in the DOM plus `content-visibility`
-  is often enough.
+- Up to about 2,000 simple rows: all rows in the DOM are often enough. Until
+  2026-12-31, this said 5–10k rows plus `content-visibility`.
 - From about 100k rows: true windowing is required.
 - At 1M rows: windowing plus a workaround for the maximum element height.
 

@@ -202,8 +202,7 @@ const table = pagedWindowResource(
 ```
 
 Pass the visible `{ start, end }` into `table.setRange({ start, end })`, for
-example from `<For virtual={{ onRangeChange }}>`. (`<naos-data-grid>` from
-RFC 0013 slice 4.3 is planned, not shipped.) In-flight pages
+example from `<For virtual={{ onRangeChange }}>`. In-flight pages
 outside the active window + prefetch band are aborted immediately via
 `AbortSignal`, memory stays bounded by an LRU page cache that protects the
 active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`

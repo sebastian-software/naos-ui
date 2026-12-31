@@ -22,13 +22,11 @@ dependency of your app next to `@naos-ui/core` and `@naos-ui/runtime`:
 pnpm add @naos-ui/virtual
 ```
 
-## Fixed And Measured Lists
+## Virtual Lists
 
 Pass `virtual` on `<For>` to mount only the items near the viewport. The
-compiler emits the matching `@naos-ui/virtual` engine call and automatically
-writes `aria-setsize` / `aria-posinset` (or `aria-rowcount` / `aria-rowindex`
-inside `role="grid"` / `<table>` containers). It needs to know the container
-for that, see [Containers](#containers).
+compiler also writes the ARIA attributes that tell assistive technology how long
+the whole list is and where each row belongs, see [Containers](#containers).
 
 ```tsx
 import { For, state } from "@naos-ui/core"
@@ -56,7 +54,8 @@ example `ul { block-size: 24rem; overflow: auto; }`. Without that, the driver
 sees no viewport and mounts only a small fixed window of rows. With `size`,
 also give each row exactly that height (`li { block-size: 36px; }` here): the
 engine computes offsets and spacers from `size`, not from the rendered rows.
-The same applies to the feed example below (`size: 40`).
+
+### Options
 
 Use `size` for fixed-height rows (`fixedLayout`, `<= 3.6 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
@@ -212,6 +211,9 @@ export function MessageList() {
   list in a closed `<details>` is hidden too, and so is one with
   `display: contents`, because a virtual list needs a box of its own.
 * An index beyond the last row goes to the last row.
+* Jump from an event handler or `onConnected()`, not from an `effect()`. An
+  effect that calls one of your own functions runs with every update, and each
+  jump causes another update.
 * Each list needs its own variable. An inline arrow such as
   `ref: (handle) => onReady(handle)` passes the handle on instead.
 * A smooth scroll across many rows of an `estimate` list can end next to its
@@ -249,40 +251,211 @@ where they are, and you don't have to call anything. The rule is: **the first
 visible row that still exists stays in place, unless the rows around it changed
 their order.**
 
-- When none of the visible rows is left, the next row takes their place. So a
+* When none of the visible rows is left, the next row takes their place. So a
   filter keeps the reader in the same part of the list.
-- One row that moves doesn't count as a new order. When a conversation jumps to
+* One row that moves doesn't count as a new order. When a conversation jumps to
   the top of the list, the others stay where they are.
-- After a new sort order, or when several of the rows around the reader move at
+* After a new sort order, or when several of the rows around the reader move at
   once, the scroll offset stays as it is.
-- A filter can leave only a few rows near the reader. The list then looks up to
+* A filter can leave only a few rows near the reader. The list then looks up to
   2,000 rows away in both directions and needs eight that are still in the same
   order. With fewer, as in a different result set, the scroll offset stays as it
   is.
-- While a smooth jump runs, no row is held, because that would stop the jump.
+* While a smooth jump runs, no row is held, because that would stop the jump.
   The jump ends where it was going, and a jump to the end of a list with
   `anchor: "end"` goes on to the rows that arrived on the way.
-- A `scrollToIndex()` in the same update as new rows wins over keeping the
+* A `scrollToIndex()` in the same update as new rows wins over keeping the
   position. A hidden list doesn't scroll the page around it.
-- A reader who has scrolled past the list, to a footer for example, stays there.
-- At the very top of the list, new rows appear and push the others down. With
+* A reader who has scrolled past the list, to a footer for example, stays there.
+* At the very top of the list, new rows appear and push the others down. With
   `anchor: "end"`, the first row stays in place instead and the new rows are
   above it, so older chat messages can load while the reader is at the top.
-- A list with `anchor: "end"` that is scrolled to its end stays at the end.
+* A list with `anchor: "end"` that is scrolled to its end stays at the end.
 
 The list compares the keys of the old and the new array. Pass a new array for
 each change, and give each row a key of its own that stays the same. The list
 can't see a change made inside the same array, and with the index as `key` every
 row looks unchanged.
 
+### Tables And Grids
+
+Put `<For virtual>` into the `<tbody>` of a real `<table>`, and a scroll
+container around the table:
+
+```tsx
+import { For } from "@naos-ui/core"
+
+type Order = { id: string; customer: string; total: string }
+
+export const options = {
+  styles: [
+    `.viewport { block-size: 24rem; overflow: auto; }
+    table { table-layout: fixed; inline-size: 100%; border-spacing: 0; }
+    th, td {
+      box-sizing: border-box; block-size: 40px; padding-block: 0;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    thead th { position: sticky; inset-block-start: 0; background: Canvas; }`,
+  ],
+}
+
+export function OrderTable({ orders = [] }: { orders?: Order[] }) {
+  return (
+    <div class="viewport" role="region" aria-label="Orders" tabindex="0">
+      <table aria-label="Orders">
+        <thead>
+          <tr>
+            <th scope="col">Customer</th>
+            <th scope="col">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          <For each={orders} virtual={{ size: 40 }}>
+            {(order) => (
+              <tr key={order.id}>
+                <td>{order.customer}</td>
+                <td>{order.total}</td>
+              </tr>
+            )}
+          </For>
+        </tbody>
+      </table>
+    </div>
+  )
+}
+```
+
+Naos counts the header row and writes `aria-rowcount` and `aria-rowindex`. The
+rest is up to you:
+
+* **Column widths.** Use `table-layout: fixed` and set the widths on the header
+  cells. Otherwise the browser fits the columns to the rows in the DOM, and they
+  change their width while you scroll.
+* **Sticky header.** `scrollToIndex()` doesn't know about it, so
+  `align: "start"` puts the row behind the header. Use `"center"`. Or give the
+  body cells a `scroll-margin-block-start` as high as the header, and scroll to a
+  cell once its row is rendered: `row.cells[0].scrollIntoView({ block: "nearest" })`.
+  Calling it on the row doesn't work, because the margin belongs to the cells.
+* **Stripes.** Take them from the `index` that `<For>` passes to each row.
+  `:nth-child()` counts the rows in the DOM, so the stripes flip while you
+  scroll.
+* **Sorting.** Scroll back to the top, because people sort to see the first rows
+  of the new order.
+
+A plain `<table>` is right for reading. If people select rows or use controls in
+the cells, add `role="grid"` and move the focus with the arrow keys, as the
+[grid pattern](https://www.w3.org/WAI/ARIA/apg/patterns/grid/) describes. That
+way, keyboard and screen-reader users also reach the rows that aren't rendered.
+The [orders table demo](../../demos/#virtual-table) does all of this with 50,000
+rows. You can copy its
+[component](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/src/virtual-table-demo.wc.tsx)
+and the
+[keyboard support](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/src/grid-keyboard.ts),
+which is made for simple grids: one header row, the same number of cells in every
+row, and only text or a single button in a cell. Inputs and other controls keep
+their own keys. For those, add `Enter` to go into a cell and `Escape` to leave it,
+as the grid pattern describes.
+
+### Find In Page
+
+The browser's own search (`Ctrl+F` or `Cmd+F`) only finds rows that are in the
+DOM. If people need to search the list, there are two good ways.
+
+**Up to about 2,000 simple rows, leave `virtual` out.** Then find-in-page,
+screen readers, printing and text selection work without extra code.
+
+In a simple test on a fast laptop, with two elements per row, 2,000 rows took
+about 30 to 50 ms in Chromium and Firefox, and about 100 ms in WebKit, the engine
+of Safari. 5,000 rows took about 300 ms in WebKit. Your numbers depend on what is
+in a row, and phones are slower, so measure your own list.
+
+Don't add `content-visibility: auto` to the rows to speed this up. It hardly helps
+in WebKit, and Chromium and Firefox then hide the text of skipped rows from screen
+readers.
+
+**For longer lists, add your own search field.** Search the data and jump to the
+matches:
+
+```tsx
+import { computed, For, state, type VirtualListHandle } from "@naos-ui/core"
+
+type Entry = { id: string; text: string }
+
+export const options = {
+  styles: [
+    `ul { block-size: 24rem; overflow: auto; }
+    li { block-size: 40px; }
+    [aria-current="true"] { background: Mark; color: MarkText; }`,
+  ],
+}
+
+function findMatches(entries: Entry[], term: string) {
+  return term
+    ? entries.flatMap((entry, i) => (entry.text.toLowerCase().includes(term) ? [i] : []))
+    : []
+}
+
+export function SearchableLog({ entries = [] }: { entries?: Entry[] }) {
+  const term = state("")
+  const step = state(-1)
+  const matches = computed(() => findMatches(entries, term().trim().toLowerCase()))
+  const current = computed(() =>
+    step() < 0 ? -1 : (matches()[step() % matches().length] ?? -1),
+  )
+  let list = null as VirtualListHandle | null
+
+  return (
+    <section>
+      <form
+        role="search"
+        onSubmit={(event) => {
+          event.preventDefault()
+          step.set(step() + 1)
+          if (current() >= 0) list?.scrollToIndex(current(), { align: "center" })
+        }}
+      >
+        <label>
+          Find in log
+          <input
+            type="search"
+            value={term()}
+            onInput={(event) => {
+              term.set(event.currentTarget.value)
+              step.set(-1)
+            }}
+          />
+        </label>
+        <button type="submit">Next match</button>
+        <output>{matches().length} matches</output>
+      </form>
+      <ul aria-label="Log entries">
+        <For each={entries} virtual={{ size: 40, scroller: "self", ref: list }}>
+          {(entry, index) => (
+            <li key={entry.id} aria-current={index === current() ? "true" : undefined}>
+              {entry.text}
+            </li>
+          )}
+        </For>
+      </ul>
+    </section>
+  )
+}
+```
+
+`Enter` goes to the next match, and `<output>` announces how many there are.
+Leave `Ctrl+F` to the browser: people also use it to search the rest of the page.
+
+You can also react to `Ctrl+F` in a `keydown` listener on the document: replace
+the virtual list by a plain `<For>` and call `host().flushSync()`, so the rows
+exist before the browser opens its search. That works up to about 5,000 rows,
+but not for a search from the browser's menu, which is the only one on phones.
+
 ### Known Limits
 
-Only the rows near the viewport exist in the DOM. Browser find-in-page
-(`Ctrl+F` / `Cmd+F`) and screen-reader browse mode can only reach rendered
-rows. The generated `aria-setsize` / `aria-posinset` (or `aria-rowcount` /
-`aria-rowindex`) attributes tell assistive technology how long the whole list
-is, but they don't make unmounted rows readable. If users need to search or
-browse the full content, add an explicit search field or leave the list
+Only the rows near the viewport exist in the DOM, so
+[find-in-page](#find-in-page) and the browse mode of screen readers don't reach
+the others. The generated ARIA attributes say how long the list is, but they
+don't make those rows readable. Leave a list that people read from start to end
 unvirtualized.
 
 The list re-reads where it starts inside its scroller on every scroll, so
@@ -447,7 +620,7 @@ export function CitySearch() {
         <input
           type="search"
           value={query()}
-          onInput={(event) => query.set((event.currentTarget as HTMLInputElement).value)}
+          onInput={(event) => query.set(event.currentTarget.value)}
         />
       </label>
       <ul aria-busy={loading()}>
@@ -479,8 +652,8 @@ active descendant. For a full combobox, use a component library and pass it
 ## Try It Live
 
 * [Built-in virtualization demos](../../demos/#virtual-list-case): 100k fixed
-  list, variable-height chat feed, cursor-paged async feed, and a sparse
-  offset-paged window.
+  list, sortable table with keyboard navigation, variable-height chat feed,
+  cursor-paged async feed, and a sparse offset-paged window.
 * [Playground — Virtual list](../../playground/?example=virtual-list): edit
   `<For virtual>` with live `onRangeChange` window tracking and a field that
   jumps to a row and focuses it.

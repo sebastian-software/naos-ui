@@ -481,6 +481,11 @@ style={{ "--probe-level": String(level()) }}</code></pre>
               <code>aria-posinset</code>.
             </li>
             <li>
+              <strong>50,000-row table:</strong> a real <code>&lt;table&gt;</code> with a sticky
+              header, sorting and selection. Its cells follow the ARIA grid pattern: one tab stop,
+              then the arrow keys.
+            </li>
+            <li>
               <strong>Measured chat feed:</strong> observes variable heights via
               <code>ResizeObserver</code>, pins to the end on mount (<code>anchor: "end"</code>),
               and loads older history without moving the messages on screen.
@@ -502,6 +507,10 @@ style={{ "--probe-level": String(level()) }}</code></pre>
           <div class="virtual-demo-block">
             <h3 class="virtual-demo-heading">100,000 fixed-height rows</h3>
             <demo-virtual-list></demo-virtual-list>
+          </div>
+          <div class="virtual-demo-block" id="virtual-table">
+            <h3 class="virtual-demo-heading">50,000-row table with sorting and selection</h3>
+            <demo-virtual-table></demo-virtual-table>
           </div>
           <div class="virtual-demo-block">
             <h3 class="virtual-demo-heading">Variable-height chat feed (anchor: "end")</h3>
