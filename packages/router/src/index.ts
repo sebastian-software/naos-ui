@@ -835,10 +835,8 @@ export class NaosRouter<
   #snapshotCache: NaosSnapshotCache | undefined
   #onSnapshotMismatch: ((reason: NaosSnapshotMismatchReason) => void) | undefined
   #hydrating = false
-  /** Open shadow roots inside the link root, mapped to their dedicated MutationObserver. */
-  #shadowRoots = new Map<ShadowRoot, MutationObserver | null>()
-  /** Whether the current round of mutation callbacks looked for removed hosts. */
-  #hasPruned = false
+  /** Open shadow roots inside the link root. The router listens on each and observes it. */
+  #shadowRoots = new Set<ShadowRoot>()
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
 
@@ -903,7 +901,7 @@ export class NaosRouter<
     this.#linkRoot?.removeEventListener("pointerover", this.#onPointerOver)
     this.#linkRoot?.removeEventListener("focusin", this.#onFocusIn)
     this.#platform.removeEventListener("popstate", this.#onPopState)
-    for (const root of this.#shadowRoots.keys()) this.#unwatchShadowRoot(root)
+    for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
     this.#domObserver?.disconnect()
     this.#domObserver = null
@@ -1395,12 +1393,8 @@ export class NaosRouter<
     for (const root of roots) {
       if (!this.#shadowRoots.has(root)) {
         for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
-        let observer: MutationObserver | null = null
-        if (this.#domObserver && typeof MutationObserver !== "undefined") {
-          observer = new MutationObserver(this.#onDomMutations)
-          observer.observe(root, { childList: true, subtree: true })
-        }
-        this.#shadowRoots.set(root, observer)
+        this.#domObserver?.observe(root, { childList: true, subtree: true })
+        this.#shadowRoots.add(root)
       }
       if (this.#scannedViewportShadowRoots.has(root)) continue
       this.#scannedViewportShadowRoots.add(root)
@@ -1416,19 +1410,12 @@ export class NaosRouter<
 
   #onDomMutations = (mutations: MutationRecord[]): void => {
     // Removed component trees must not stay registered (and reachable)
-    // until the next commit. Skip when no shadow roots are tracked. Every
-    // tracked root has its own observer, and the ones that report after the
-    // first describe a DOM that its pass has already seen.
+    // until the next commit. Skip when no shadow roots are tracked.
     if (
-      !this.#hasPruned &&
       this.#shadowRoots.size > 0 &&
       mutations.some((mutation) => mutation.removedNodes.length > 0)
     ) {
       this.#pruneShadowRoots()
-      this.#hasPruned = true
-      queueMicrotask(() => {
-        this.#hasPruned = false
-      })
     }
     // A list adds its rows to one parent, with one record per row.
     let target: Node | null = null
@@ -1461,6 +1448,8 @@ export class NaosRouter<
     const root = this.#linkRoot
     if (!root || typeof root.querySelectorAll !== "function") return
     if (typeof MutationObserver !== "undefined" && root instanceof Node) {
+      // One observer for the link root and every shadow root inside it, so
+      // changes in many components arrive together, in one callback.
       this.#domObserver = new MutationObserver(this.#onDomMutations)
       this.#domObserver.observe(root, { childList: true, subtree: true })
     }
@@ -1472,16 +1461,15 @@ export class NaosRouter<
    * is itself detached for a moment keeps its roots: they still belong to it.
    */
   #pruneShadowRoots(): void {
-    for (const root of this.#shadowRoots.keys()) {
+    for (const root of this.#shadowRoots) {
       if (!this.#isInsideLinkRoot(root.host)) this.#unwatchShadowRoot(root)
     }
   }
 
   #unwatchShadowRoot(root: ShadowRoot): void {
-    const observer = this.#shadowRoots.get(root)
-    if (observer === undefined) return
-    this.#shadowRoots.delete(root)
-    observer?.disconnect()
+    // An observer can't leave a single target. It doesn't keep the root alive,
+    // and changes outside the link root don't count.
+    if (!this.#shadowRoots.delete(root)) return
     for (const type of SHADOW_ROOT_EVENTS) root.removeEventListener(type, this.#onShadowRootEvent)
   }
 

@@ -2999,9 +2999,22 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
-  it("looks for removed hosts once when many components change together", async () => {
+  it("watches all components with one observer", async () => {
+    // It reports changes in many components in one callback, and each callback
+    // looks for removed hosts once. An observer per component would do so for
+    // every one of them. (happy-dom calls back once per target, browsers don't.)
+    let observers = 0
+    vi.stubGlobal(
+      "MutationObserver",
+      class extends MutationObserver {
+        constructor(callback: MutationCallback) {
+          super(callback)
+          observers += 1
+        }
+      },
+    )
     defineShadowHost("app-shadow-changing", `<div><b>1</b></div>`)
-    document.body.innerHTML = `<main data-outlet></main>`
+    document.body.innerHTML = `<app-shadow-changing></app-shadow-changing><main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
     if (!outlet) throw new Error("Missing test outlet.")
     const router = createRouter({
@@ -3009,21 +3022,16 @@ describe("shadow DOM links and forms", () => {
       routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
     })
     router.start()
-    const contains = vi.spyOn(document, "contains")
     try {
       await waitForRouterWork()
-      const hosts = Array.from({ length: 50 }, () => document.createElement("app-shadow-changing"))
-      document.body.append(...hosts)
+      for (let index = 0; index < 10; index += 1) {
+        document.body.append(document.createElement("app-shadow-changing"))
+      }
       await new Promise((resolve) => setTimeout(resolve, 0))
-
-      contains.mockClear()
-      for (const host of hosts) host.shadowRoot!.querySelector("b")!.remove()
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      // One pass asks once for each host. A pass per component would ask 2,500 times.
-      expect(contains).toHaveBeenCalledTimes(50)
+      expect(observers).toBe(1)
     } finally {
       router.stop()
-      contains.mockRestore()
+      vi.unstubAllGlobals()
     }
   })
 
@@ -6721,21 +6729,7 @@ describe("router performance optimizations (#543)", () => {
     expect(ssrSignals.loader?.aborted).toBe(true)
   })
 
-  it("discovers built-in element open shadow roots and disconnects detached shadow observers", async () => {
-    const observers = new Map<Node, { readonly disconnect: ReturnType<typeof vi.fn> }>()
-    const RealMutationObserver = globalThis.MutationObserver
-    class TrackingMutationObserver extends RealMutationObserver {
-      readonly disconnectSpy = vi.fn(() => super.disconnect())
-      override observe(target: Node, options?: MutationObserverInit): void {
-        observers.set(target, { disconnect: this.disconnectSpy })
-        super.observe(target, options)
-      }
-      override disconnect(): void {
-        this.disconnectSpy()
-      }
-    }
-    vi.stubGlobal("MutationObserver", TrackingMutationObserver)
-
+  it("discovers built-in element open shadow roots and lets go of detached ones", async () => {
     const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll")
     const docQsaSpy = vi.spyOn(Document.prototype, "querySelectorAll")
 
@@ -6748,6 +6742,8 @@ describe("router performance optimizations (#543)", () => {
       const host = document.createElement("div")
       const shadow = host.attachShadow({ mode: "open" })
       shadow.innerHTML = `<form data-naos-action action="https://naos.test/builtin" method="post"><button>Go</button></form>`
+      const listen = vi.spyOn(shadow, "addEventListener")
+      const unlisten = vi.spyOn(shadow, "removeEventListener")
       document.body.append(host)
 
       const action = vi.fn(() => ({ ok: true }))
@@ -6764,10 +6760,8 @@ describe("router performance optimizations (#543)", () => {
       try {
         await waitForRouterWork()
 
-        // Built-in element shadow root was discovered and observed without wildcard scans.
-        const shadowTracker = observers.get(shadow)
-        expect(shadowTracker).toBeDefined()
-        expect(shadowTracker!.disconnect).not.toHaveBeenCalled()
+        // Built-in element shadow root was discovered without wildcard scans.
+        expect(listen).toHaveBeenCalledWith("submit", expect.any(Function))
         expect(qsaSpy.mock.calls.some(([sel]) => sel === "*")).toBe(false)
         expect(docQsaSpy.mock.calls.some(([sel]) => sel === "*")).toBe(false)
 
@@ -6778,18 +6772,21 @@ describe("router performance optimizations (#543)", () => {
         expect(submitEvent.defaultPrevented).toBe(true)
         await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(1))
 
-        // Removing the host truly disconnects its dedicated MutationObserver.
+        // Removing the host lets go of its shadow root.
         host.remove()
         await new Promise((resolve) => setTimeout(resolve, 0))
-        expect(shadowTracker!.disconnect).toHaveBeenCalledTimes(1)
+        expect(unlisten).toHaveBeenCalledWith("submit", expect.any(Function))
 
-        // Re-attaching a pooled host creates a fresh observer and restores form handling.
+        // Re-attaching a pooled host restores form handling and watches for new components inside.
         document.body.append(host)
         await new Promise((resolve) => setTimeout(resolve, 0))
-        const reattachedTracker = observers.get(shadow)
-        expect(reattachedTracker).toBeDefined()
-        expect(reattachedTracker).not.toBe(shadowTracker)
-        expect(reattachedTracker!.disconnect).not.toHaveBeenCalled()
+        const nested = document.createElement("div")
+        const nestedListen = vi.spyOn(nested.attachShadow({ mode: "open" }), "addEventListener")
+        shadow.append(nested)
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        expect(nestedListen).toHaveBeenCalledWith("submit", expect.any(Function))
+        form.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }))
+        await vi.waitFor(() => expect(action).toHaveBeenCalledTimes(2))
       } finally {
         router.stop()
       }
