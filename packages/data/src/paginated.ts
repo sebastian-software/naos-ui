@@ -7,6 +7,7 @@ import type {
 import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
 import { runWithRetry } from "./retry.js"
+import { replaceEqualDeep } from "./structural-sharing.js"
 
 /** Which page a paginated fetch loads. */
 export type NaosPageDirection = "initial" | "next" | "previous"
@@ -96,23 +97,8 @@ function mergePageItems<Item>(
   seenKeys: Set<unknown> | undefined,
 ): readonly Item[] {
   if (!dedupeBy || !seenKeys) {
-    if (direction === "initial") return incoming.slice()
     if (incoming.length === 0) return existing
     return direction === "next" ? [...existing, ...incoming] : [...incoming, ...existing]
-  }
-
-  if (direction === "initial") {
-    const nextSeen = new Set<unknown>()
-    const result: Item[] = []
-    for (const item of incoming) {
-      const k = dedupeBy(item)
-      if (nextSeen.has(k)) continue
-      nextSeen.add(k)
-      result.push(item)
-    }
-    seenKeys.clear()
-    for (const k of nextSeen) seenKeys.add(k)
-    return result
   }
 
   const uniqueIncoming: Item[] = []
@@ -204,7 +190,7 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
   const resourceArgument = normalized.argument as Exclude<Key, NaosDisabledResourceKey> &
     NaosEnabledResourceKey
   const listeners = new Set<() => void>()
-  const seenKeys = options.dedupeBy ? new Set<unknown>() : undefined
+  let seenKeys = options.dedupeBy ? new Set<unknown>() : undefined
   const debounceMs = Math.max(0, options.debounce ?? 0)
 
   let state: NaosPaginatedState<Item> = {
@@ -282,14 +268,26 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       options.retry,
     ).then((result) => {
       if (disposed || runGen !== generation || controller.signal.aborted) return
-      // Merging runs `dedupeBy`, which may throw: commit nothing before it.
+      // Merging runs `dedupeBy` and sharing may run getters of the items. Both
+      // can throw: commit nothing before them.
+      const nextKeys = options.dedupeBy ? new Set<unknown>() : undefined
       let merged: readonly Item[]
       try {
-        merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, seenKeys)
+        merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, nextKeys)
+        const shared = replaceEqualDeep(state.items, merged)
+        // An old item can have another key than its equal new one, such as an
+        // object or its serialized form. Then the new items have to stay.
+        const keys = Array.from(nextKeys ?? [])
+        const keepsKeys = shared.every(
+          (item, i) =>
+            item === merged[i] || !options.dedupeBy || options.dedupeBy(item) === keys[i],
+        )
+        if (keepsKeys) merged = shared
       } catch (error) {
         fail(error)
         return
       }
+      seenKeys = nextKeys
       initialController = undefined
       nextCursor = hasCursor(result.nextCursor) ? result.nextCursor : undefined
       prevCursor = hasCursor(result.prevCursor) ? result.prevCursor : undefined

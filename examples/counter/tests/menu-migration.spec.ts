@@ -170,23 +170,25 @@ test("radio groups reconcile authored and programmatic checked state", async ({ 
   })
   const menu = page.locator("#radio-reconcile")
   const item = (value: string) => menu.locator(`naos-menu-item[value="${value}"]`)
-  await expect(item("one")).toHaveAttribute("aria-checked", "true")
-  await expect(item("two")).toHaveAttribute("aria-checked", "false")
+  await expect(item("one")).toHaveJSProperty("checked", true)
+  await expect(item("two")).toHaveJSProperty("checked", false)
   await item("two").evaluate((el) => ((el as HTMLElement & { checked: boolean }).checked = true))
-  await expect(item("one")).toHaveAttribute("aria-checked", "false")
-  await expect(item("two")).toHaveAttribute("aria-checked", "true")
+  await expect(item("one")).toHaveJSProperty("checked", false)
+  await expect(item("two")).toHaveJSProperty("checked", true)
   await item("three").evaluate((el) => el.setAttribute("name", "a"))
-  await expect(item("two")).toHaveAttribute("aria-checked", "false")
-  await expect(item("three")).toHaveAttribute("aria-checked", "true")
+  await expect(item("two")).toHaveJSProperty("checked", false)
+  await expect(item("three")).toHaveJSProperty("checked", true)
   await menu.evaluate((el) =>
     el.insertAdjacentHTML(
       "beforeend",
       '<naos-menu-item type="radio" name="a" value="four" checked>Four</naos-menu-item>',
     ),
   )
+  await expect(item("three")).toHaveJSProperty("checked", false)
+  await expect(item("four")).toHaveJSProperty("checked", true)
+  await menu.locator("[part~='trigger']").click()
   await expect(item("three")).toHaveAttribute("aria-checked", "false")
   await expect(item("four")).toHaveAttribute("aria-checked", "true")
-  await menu.locator("[part~='trigger']").click()
   await item("four").click()
   expect(await menu.evaluate((el) => (el as HTMLElement & { changes: number }).changes)).toBe(0)
 })

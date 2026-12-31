@@ -117,6 +117,11 @@ Compiler integration (`<For virtual>`):
 
 ### Part 2: `pagedWindowResource()` (`@naos-ui/data`)
 
+> **Changed on 2026-12-31.** The snapshot has one array of all rows, `rows`,
+> instead of `rowAt()` and `slice()`. `<For virtual>` takes it as it is, and it
+> stays the same array until a row or the count changes. Reloaded pages stay
+> visible until the new ones arrive. See [Data resources](../data.md#sparse-windowed-paging).
+
 Sparse offset-based random-access resource for datasets with a known `totalCount`:
 
 ```ts

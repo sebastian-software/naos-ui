@@ -41,12 +41,13 @@ function trackMutationObservers() {
 
 describe("menu observers ignore unrelated descendant mutations (#542)", () => {
   it("naos-menu ignores descendant badge updates without rebuilding item bindings", async () => {
-    const menu = document.createElement("naos-menu")
+    const menu = document.createElement("naos-menu") as HTMLElement & { open: boolean }
     menu.innerHTML = `
       <button slot="trigger">Inbox <span id="trigger-badge">1</span></button>
       <naos-menu-item value="one">One <span id="item-badge">1</span></naos-menu-item>
       <naos-menu-item value="two">Two</naos-menu-item>`
     const component = await mount(menu)
+    menu.open = true
     await flush()
 
     const querySpy = vi.spyOn(menu, "querySelectorAll")
