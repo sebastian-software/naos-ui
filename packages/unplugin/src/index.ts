@@ -13,12 +13,16 @@ import {
 } from "@naos-ui/compiler"
 import {
   createUnplugin,
+  type RolldownPlugin,
   type UnpluginBuildContext,
   type UnpluginFactory,
   type UnpluginInstance,
+  type UnpluginOptions,
 } from "unplugin"
 
-import { minifyInlineCss, type CssTransformFn } from "./minify-css.js"
+import { componentSourcePath, renderModuleDeclaration } from "./declarations.js"
+import { minifyCss } from "./minify-css.js"
+import { addTsdownPlugin, type TsdownConfig } from "./tsdown.js"
 
 /** Options for the bundler-agnostic Naos plugin. */
 export type NaosUnpluginOptions = {
@@ -32,11 +36,10 @@ export type NaosUnpluginOptions = {
    * Compilation mode forwarded to the compiler: `"development"`,
    * `"production"`, or `"auto"`.
    *
-   * Defaults to the bundler's own mode: webpack/Rspack `mode` (production
-   * when unset), esbuild's `process.env.NODE_ENV` define or minification
-   * (as esbuild itself decides it), `"auto"` under Vite (so Vite's
-   * `import.meta.env.DEV` replacement folds dev branches), and otherwise
-   * `"production"` when `process.env.NODE_ENV === "production"`.
+   * Defaults to `"auto"` under Vite and tsdown, so the app that uses the
+   * component decides through `import.meta.env.DEV`. Under Rolldown and
+   * Rollup it's `"production"` when `process.env.NODE_ENV === "production"`
+   * and `"development"` otherwise.
    */
   readonly mode?: CompileMode
   /**
@@ -46,7 +49,7 @@ export type NaosUnpluginOptions = {
   readonly dev?: boolean
   /**
    * Whether to minify `?inline` CSS imports loaded by this plugin. Defaults to
-   * `true` in production mode and `false` otherwise.
+   * `true`, except in development mode.
    */
   readonly minifyCss?: boolean
   /**
@@ -61,16 +64,12 @@ export type NaosUnpluginOptions = {
 
 const INLINE_CSS_QUERY = ".css?inline"
 const PLUGIN_NAME = "naos:unplugin"
+const DECLARATION_PLUGIN_NAME = "naos:declarations"
 
-/** The CSS file as a JS module exporting its text; `null` if there is no such file. */
-async function readInlineCssModule(
-  path: string,
-  options: { minify: boolean; transformCss?: CssTransformFn },
-): Promise<string | null> {
+/** The file's text; `null` if there is no such file. */
+async function readIfExists(path: string): Promise<string | null> {
   try {
-    const rawCss = await readFile(path, "utf8")
-    const css = options.minify ? await minifyInlineCss(rawCss, options.transformCss) : rawCss
-    return `export default ${JSON.stringify(css)};\n`
+    return await readFile(path, "utf8")
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return null
@@ -90,48 +89,74 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
   // them resolved and loaded by this plugin.
   const handleInlineCss = meta.framework !== "vite"
   const packageContextCache = createNaosPackageContextCache()
+  let isTsdown = false
 
-  function resolveModeFromDev(dev: boolean | undefined): CompileMode {
-    if (dev !== undefined) {
-      return dev ? "development" : "production"
+  const isComponent = (filename: string) => include.test(filename) && !exclude.test(filename)
+
+  // Read per transform/load, so one plugin instance can serve several builds.
+  function resolveMode(): CompileMode {
+    if (options.mode !== undefined) {
+      return options.mode
     }
-    // Vite defines `import.meta.env.DEV`, which `"auto"` folds directly.
-    if (meta.framework === "vite") {
+    if (options.dev !== undefined) {
+      return options.dev ? "development" : "production"
+    }
+    // Vite defines `import.meta.env.DEV`, which `"auto"` folds directly. tsdown
+    // builds libraries, where that's up to the app that uses the component.
+    if (meta.framework === "vite" || isTsdown) {
       return "auto"
     }
     return process.env.NODE_ENV === "production" ? "production" : "development"
   }
 
-  // Read per transform/load from the build that runs it, so one plugin
-  // instance can serve several builds with different modes.
-  function resolveMode(context: UnpluginBuildContext): CompileMode {
-    if (options.mode !== undefined) {
-      return options.mode
+  async function compile(source: string, filename: string, sourcemap: boolean) {
+    try {
+      return await transformComponentAsync({
+        domBackend: options.domBackend,
+        filename,
+        mode: resolveMode(),
+        packageContext: packageContextCache.resolve(filename),
+        source,
+        sourcemap,
+      })
+    } catch (error) {
+      if (isNaosCompilerError(error)) {
+        const loc = error.diagnostics[0]?.loc
+        const frame = loc ? `\n${formatNaosCodeFrame(source, loc)}` : ""
+        throw new Error(`${formatDiagnostics(error.diagnostics, filename)}${frame}`, {
+          cause: error,
+        })
+      }
+      throw error
     }
-    if (options.dev !== undefined) {
-      return options.dev ? "development" : "production"
-    }
-    return resolveModeFromDev(nativeBuildDev(context))
   }
 
-  function resolveEsbuildMode(esbuildOptions: EsbuildDevOptions): CompileMode {
-    if (options.mode !== undefined) {
-      return options.mode
-    }
-    if (options.dev !== undefined) {
-      return options.dev ? "development" : "production"
-    }
-    return resolveModeFromDev(esbuildDev(esbuildOptions))
-  }
+  // tsdown and rolldown-plugin-dts generate declarations from the component's
+  // source, where it's still a function. Runs before they bundle the result.
+  const declarationPlugin = {
+    name: DECLARATION_PLUGIN_NAME,
+    transform: {
+      order: "pre",
+      filter: { id: /\.d\.ts$/ },
+      async handler(code, id) {
+        const filename = componentSourcePath(id)
+        if (filename === null || !isComponent(filename)) {
+          return null
+        }
+        const source = await readIfExists(filename)
+        if (source === null) {
+          return null
+        }
+        const component = await compile(source, filename, false)
+        const program = this.parse(code, { lang: "dts" })
+        const declaration = renderModuleDeclaration(code, program, component)
+        // The class has no counterpart in the source to map to.
+        return declaration === null ? null : { code: declaration, map: { mappings: "" } }
+      },
+    },
+  } satisfies RolldownPlugin
 
-  function shouldMinifyCss(mode: CompileMode): boolean {
-    if (options.minifyCss !== undefined) {
-      return options.minifyCss
-    }
-    return mode === "production"
-  }
-
-  return {
+  const componentPlugin: UnpluginOptions = {
     name: PLUGIN_NAME,
     enforce: "pre",
     buildStart() {
@@ -156,137 +181,58 @@ export const naosUnpluginFactory: UnpluginFactory<NaosUnpluginOptions | undefine
       const resolved = await resolveWithBundler(this, stripQuery(id), stripQuery(importer))
       return resolved === null ? null : `${resolved}${id.slice(stripQuery(id).length)}`
     },
-    esbuild: {
-      // unplugin's load hook runs for every esbuild namespace and doesn't see
-      // which one, so esbuild gets namespaced loaders instead: the ids this
-      // plugin resolved, and files esbuild resolved with an `?inline` suffix.
-      // Paths in any other plugin's namespace stay with that plugin.
-      setup(build) {
-        const cssOptions = () => ({
-          minify: shouldMinifyCss(resolveEsbuildMode(build.initialOptions)),
-          transformCss: build.esbuild?.transform as CssTransformFn | undefined,
-        })
-        build.onLoad({ filter: /\.css\?inline$/, namespace: PLUGIN_NAME }, async (args) => {
-          const contents = await readInlineCssModule(stripQuery(args.path), cssOptions())
-          return contents === null ? undefined : { contents, loader: "js" }
-        })
-        // Other resolvers may keep `?inline` in the path or split it into the
-        // suffix; both count.
-        build.onLoad({ filter: /\.css(\?inline)?$/, namespace: "file" }, async (args) => {
-          if (!args.path.endsWith(INLINE_CSS_QUERY) && args.suffix !== "?inline") return undefined
-          const contents = await readInlineCssModule(stripQuery(args.path), cssOptions())
-          return contents === null ? undefined : { contents, loader: "js" }
-        })
-      },
-    },
     async load(id) {
-      // Only real files: virtual ids (Rollup's `\0` prefix) belong to the
-      // plugin that made them. esbuild loads through the hooks above.
-      if (
-        !handleInlineCss ||
-        meta.framework === "esbuild" ||
-        !id.endsWith(INLINE_CSS_QUERY) ||
-        !isAbsolute(id)
-      ) {
+      // Only real files: virtual ids (the `\0` prefix) belong to the plugin that
+      // made them.
+      if (!handleInlineCss || !id.endsWith(INLINE_CSS_QUERY) || !isAbsolute(id)) {
         return null
       }
-      const code = await readInlineCssModule(stripQuery(id), {
-        minify: shouldMinifyCss(resolveMode(this)),
-      })
-      return code === null ? null : { code, map: null }
+      const path = stripQuery(id)
+      // The query keeps bundlers from watching the file on their own.
+      this.addWatchFile(path)
+      const css = await readIfExists(path)
+      if (css === null) {
+        return null
+      }
+      const shouldMinify = options.minifyCss ?? resolveMode() !== "development"
+      const text = shouldMinify ? minifyCss(css) : css
+      return { code: `export default ${JSON.stringify(text)};\n`, map: null }
     },
-    // Filtering here rather than in transform() matters for esbuild, where a
-    // transform-only plugin otherwise claims the load and keeps later loaders
-    // (for example a ?raw loader) from running.
     transformInclude(id) {
-      const filename = stripQuery(id)
-      return include.test(filename) && !exclude.test(filename) && !hasAssetQuery(id)
+      return isComponent(stripQuery(id)) && !hasAssetQuery(id)
     },
     async transform(code, id) {
-      const filename = stripQuery(id)
-
-      try {
-        const packageContext = packageContextCache.resolve(filename)
-        const result = await transformComponentAsync({
-          domBackend: options.domBackend,
-          filename,
-          mode: resolveMode(this),
-          packageContext,
-          source: code,
-          sourcemap: options.sourcemap ?? true,
-        })
-        if (!result.hasChanged) {
-          return null
-        }
-        if (options.dts) {
-          await writeIfChanged(
-            `${filename}.d.ts`,
-            `${DECLARATION_HEADER}${renderNaosElementDeclaration(result)}`,
-          )
-        }
-        return { code: result.code, map: result.map ?? null }
-      } catch (error) {
-        if (isNaosCompilerError(error)) {
-          const loc = error.diagnostics[0]?.loc
-          const frame = loc ? `\n${formatNaosCodeFrame(code, loc)}` : ""
-          throw new Error(`${formatDiagnostics(error.diagnostics, filename)}${frame}`, {
-            cause: error,
-          })
-        }
-        throw error
+      // rolldown-plugin-dts replaces the source with this stub when a build
+      // emits declarations only. There is no component left to compile.
+      if (code === "export {}") {
+        return null
       }
+      const filename = stripQuery(id)
+      const result = await compile(code, filename, options.sourcemap ?? true)
+      if (!result.hasChanged) {
+        return null
+      }
+      if (options.dts) {
+        await writeIfChanged(
+          `${filename}.d.ts`,
+          `${DECLARATION_HEADER}${renderNaosElementDeclaration(result)}`,
+        )
+      }
+      return { code: result.code, map: result.map ?? null }
     },
   }
-}
 
-function nativeBuildDev(context: UnpluginBuildContext): boolean | undefined {
-  const native = context.getNativeBuildContext?.()
-  if (native?.framework === "esbuild") {
-    return esbuildDev(native.build.initialOptions)
+  if (meta.framework !== "rolldown") {
+    return componentPlugin
   }
-  if (native?.framework === "webpack" || native?.framework === "rspack") {
-    return modeDev(native.compiler.options.mode)
+  const tsdownHooks = {
+    tsdownConfig(config: TsdownConfig) {
+      isTsdown = true
+      addTsdownPlugin(config, declarationPlugin)
+    },
   }
-  return undefined
-}
-
-/** webpack and Rspack build for production when `mode` is not set. */
-function modeDev(mode: string | undefined): boolean | undefined {
-  if (mode === undefined || mode === "production") {
-    return false
-  }
-  // `none` leaves NODE_ENV alone, so the environment decides.
-  return mode === "development" ? true : undefined
-}
-
-type EsbuildDevOptions = {
-  define?: Record<string, string>
-  minify?: boolean
-  minifyIdentifiers?: boolean
-  minifySyntax?: boolean
-  minifyWhitespace?: boolean
-  platform?: string
-}
-
-/**
- * Mirrors esbuild: an explicit `process.env.NODE_ENV` define wins. Otherwise
- * esbuild defines it for the browser platform as `production` when all
- * minification is on and `development` when it is not.
- */
-function esbuildDev(options: EsbuildDevOptions): boolean | undefined {
-  const nodeEnv = options.define?.["process.env.NODE_ENV"]
-  if (nodeEnv !== undefined) {
-    const literal = /^\s*(["'`])(.*)\1\s*$/.exec(nodeEnv)
-    return literal ? literal[2] !== "production" : undefined
-  }
-  // esbuild only defines NODE_ENV for the browser platform.
-  if (options.platform === "node" || options.platform === "neutral") {
-    return undefined
-  }
-  const minified =
-    options.minify ||
-    (options.minifyIdentifiers && options.minifySyntax && options.minifyWhitespace)
-  return !minified
+  componentPlugin.rolldown = tsdownHooks as Partial<RolldownPlugin>
+  return [componentPlugin, { name: DECLARATION_PLUGIN_NAME, rolldown: declarationPlugin }]
 }
 
 type RollupResolveContext = {
@@ -302,29 +248,13 @@ async function resolveWithBundler(
   specifier: string,
   importer: string,
 ): Promise<string | null> {
-  const native = context.getNativeBuildContext?.()
-  if (native?.framework === "esbuild") {
-    const result = await native.build.resolve(specifier, {
-      importer,
-      kind: "import-statement",
-      // The importing component is a file; resolvers often filter on it.
-      namespace: "file",
-      resolveDir: dirname(importer),
-    })
-    // A plugin namespace means the CSS isn't a file this plugin can read.
-    if (result.errors.length > 0 || result.external || result.namespace !== "file") {
-      return null
-    }
-    return result.path
-  }
   // Rollup and Rolldown call hooks with their own plugin context.
   const rollupContext = context as Partial<RollupResolveContext>
-  if (typeof rollupContext.resolve === "function") {
-    const result = await rollupContext.resolve(specifier, importer, { skipSelf: true })
-    return result && !result.external ? stripQuery(result.id) : null
+  if (typeof rollupContext.resolve !== "function") {
+    return null
   }
-  // webpack and Rspack resolve the original request, query included.
-  return null
+  const result = await rollupContext.resolve(specifier, importer, { skipSelf: true })
+  return result && !result.external ? stripQuery(result.id) : null
 }
 
 const DECLARATION_HEADER =
@@ -377,19 +307,26 @@ function formatDiagnostics(diagnostics: readonly NaosDiagnostic[], filename: str
     .join("\n")
 }
 
+const instance = createUnplugin(naosUnpluginFactory)
+
 /**
- * Bundler-agnostic Naos component transform. Use the per-bundler accessors:
- * `naosPlugin.vite()`, `naosPlugin.rollup()`, `naosPlugin.esbuild()`,
- * `naosPlugin.webpack()`, and `naosPlugin.rspack()`.
+ * Naos component transform for `naosPlugin.vite()`, `naosPlugin.rolldown()`
+ * (also for tsdown), and `naosPlugin.rollup()`.
  *
  * The full-featured Vite integration (Declarative Shadow DOM prerendering,
  * manifest emission, HMR wiring) remains `@naos-ui/vite`; this package covers
- * the compile step plus `?inline` CSS loading for bundlers without native
- * support. For custom toolchains, `transformComponent()` from
- * `@naos-ui/compiler` is the stable escape hatch this plugin itself is built
- * on.
+ * the compile step, `?inline` CSS loading for bundlers without native support,
+ * and element types in the declarations tsdown bundles. For custom toolchains,
+ * `transformComponent()` from `@naos-ui/compiler` is the stable escape hatch
+ * this plugin itself is built on.
  */
-export const naosPlugin: UnpluginInstance<NaosUnpluginOptions | undefined> =
-  createUnplugin(naosUnpluginFactory)
+export const naosPlugin: Pick<
+  UnpluginInstance<NaosUnpluginOptions | undefined>,
+  "rolldown" | "rollup" | "vite"
+> = {
+  rolldown: instance.rolldown,
+  rollup: instance.rollup,
+  vite: instance.vite,
+}
 
 export default naosPlugin

@@ -15,12 +15,13 @@ const require = createRequire(import.meta.url)
 const run = promisify(execFile)
 
 const BUILD_SCRIPT = `
-const { rollup } = await import(process.env.ROLLUP)
-const { naosPlugin } = await import(process.env.NAOS_UNPLUGIN)
-const bundle = await rollup({
+const { BUNDLER, BUNDLER_URL, ENTRY, NAOS_UNPLUGIN } = process.env
+const { [BUNDLER]: build } = await import(BUNDLER_URL)
+const { naosPlugin } = await import(NAOS_UNPLUGIN)
+const bundle = await build({
   external: (id) => id.startsWith("@naos-ui/"),
-  input: process.env.ENTRY,
-  plugins: [naosPlugin.rollup()],
+  input: ENTRY,
+  plugins: [naosPlugin[BUNDLER]()],
 })
 const { output } = await bundle.generate({ format: "esm" })
 await bundle.close()
@@ -53,9 +54,11 @@ afterEach(async () => {
 
 describe("built package", () => {
   it.each([
-    ["ESM", "../dist/index.mjs"],
-    ["CommonJS", "../dist/index.cjs"],
-  ])("minifies ?inline CSS in a production build (%s)", async (_format, file) => {
+    ["rolldown", "../dist/index.mjs"],
+    ["rolldown", "../dist/index.cjs"],
+    ["rollup", "../dist/index.mjs"],
+    ["rollup", "../dist/index.cjs"],
+  ])("minifies ?inline CSS in a %s production build with %s", async (bundler, file) => {
     // A child process keeps Vitest's module runner away from the package.
     const { stdout } = await run(
       process.execPath,
@@ -63,10 +66,11 @@ describe("built package", () => {
       {
         env: {
           ...process.env,
+          BUNDLER: bundler,
+          BUNDLER_URL: pathToFileURL(require.resolve(bundler)).href,
           ENTRY: join(root, "src", "card.wc.tsx"),
           NAOS_UNPLUGIN: pathToFileURL(require.resolve(file)).href,
           NODE_ENV: "production",
-          ROLLUP: pathToFileURL(require.resolve("rollup")).href,
         },
       },
     )

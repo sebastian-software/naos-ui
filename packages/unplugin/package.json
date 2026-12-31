@@ -1,7 +1,7 @@
 {
   "name": "@naos-ui/unplugin",
   "version": "2.1.1",
-  "description": "Bundler-agnostic Naos component transform for Vite, Rollup, esbuild, webpack, and Rspack.",
+  "description": "Naos component transform for Rolldown, tsdown, Rollup, and Vite.",
   "license": "Apache-2.0",
   "type": "module",
   "repository": {
@@ -45,13 +45,11 @@
     "unplugin": "^3.8.0"
   },
   "devDependencies": {
-    "@rspack/core": "^2.3.7",
     "@types/node": "^24.0.0",
-    "esbuild": "^0.28.0",
+    "rolldown": "^1.6.0",
     "rollup": "^5.2.1",
     "tsdown": "0.23.13",
     "typescript": "^7.1.2",
-    "vitest": "^5.1.2",
-    "webpack": "~5.114.0"
+    "vitest": "^5.1.2"
   }
 }

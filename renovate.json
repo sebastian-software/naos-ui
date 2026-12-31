@@ -134,10 +134,8 @@
       ],
       "matchPackageNames": [
         "vite",
+        "rolldown",
         "rollup",
-        "webpack",
-        "esbuild",
-        "@rspack/core",
         "tsdown",
         "prettier",
         "@types/node",

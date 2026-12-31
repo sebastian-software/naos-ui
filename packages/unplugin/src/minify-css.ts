@@ -1,44 +1,11 @@
-export type CssTransformFn = (
-  input: string,
-  options: { loader: "css"; minify: boolean },
-) => Promise<{ code: string }>
-
-let cachedEsbuildTransform: Promise<CssTransformFn | null> | null = null
-
-async function loadOptionalEsbuildTransform(): Promise<CssTransformFn | null> {
-  if (!cachedEsbuildTransform) {
-    cachedEsbuildTransform = import("esbuild")
-      .then((mod) => (typeof mod.transform === "function" ? mod.transform : null))
-      .catch(() => null)
-  }
-  return cachedEsbuildTransform
-}
-
 /**
- * Minifies `?inline` Shadow DOM CSS for production bundles.
- *
- * Uses esbuild's CSS minifier when available (via the active esbuild host or
- * an optional workspace `esbuild` install), and falls back to a zero-dependency
- * tokenizer that preserves Shadow DOM selectors (`:host`, `::part()`,
- * `::slotted()`), `@starting-style`, CSS nesting, `calc()`, and custom
- * properties.
+ * Minifies `?inline` Shadow DOM CSS for production bundles, without a
+ * dependency, so every project gets the same output. Strips comments and
+ * collapses insignificant whitespace while keeping strings, `url(...)`,
+ * `calc(...)` math operators, custom properties, Shadow DOM selectors
+ * (`:host`, `::part()`, `::slotted()`), `@starting-style`, and nesting intact.
  */
-export async function minifyInlineCss(css: string, transformCss?: CssTransformFn): Promise<string> {
-  const transform = transformCss ?? (await loadOptionalEsbuildTransform())
-  if (transform) {
-    const result = await transform(css, { loader: "css", minify: true })
-    return result.code.trimEnd()
-  }
-  return minifyCssFallback(css)
-}
-
-/**
- * Zero-dependency CSS minifier used when `esbuild` is not installed.
- * Strips comments and collapses insignificant whitespace while keeping
- * strings, `url(...)`, `calc(...)` math operators, custom properties,
- * Shadow DOM selectors, `@starting-style`, and nesting intact.
- */
-export function minifyCssFallback(css: string): string {
+export function minifyCss(css: string): string {
   const out: string[] = []
   let index = 0
   let parenDepth = 0

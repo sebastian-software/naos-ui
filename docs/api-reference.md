@@ -30,7 +30,7 @@ come from the TSDoc on each export.
 | `@naos-ui/compiler-*`    | Preview      | Platform-specific optional native compiler bindings.                               |
 | `@naos-ui/compiler-wasm` | Experimental | WebAssembly compiler fallback for platforms without a native package.              |
 | `@naos-ui/vite`          | Preview      | Vite transform and build manifest plugin.                                          |
-| `@naos-ui/unplugin`      | Experimental | Bundler-agnostic transform for Vite, Rollup, esbuild, webpack, and Rspack.         |
+| `@naos-ui/unplugin`      | Experimental | Component transform for Rolldown, tsdown, Rollup, and Vite.                        |
 | `@naos-ui/cli`           | Preview      | `naos compile`, `naos prerender`, and `naos info`.                                 |
 
 ## `@naos-ui/core`
@@ -354,17 +354,19 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 
 ## `@naos-ui/unplugin`
 
-| Export                | Stability    | Purpose                                                                                                                    |
-| --------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------- |
-| `naosPlugin`          | Experimental | Bundler plugin with `.vite()`, `.rollup()`, `.esbuild()`, `.webpack()` and `.rspack()` accessors. Also the default export. |
-| `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                                         |
+| Export                | Stability    | Purpose                                                                                                    |
+| --------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
+| `naosPlugin`          | Experimental | Plugin with `.rolldown()` (also for tsdown), `.rollup()` and `.vite()` accessors. Also the default export. |
+| `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                         |
 
 Options: `include` and `exclude` (regular expressions), `domBackend`, `mode`
-(`"development"`, `"production"`, or `"auto"`, defaulting to the bundler's
-mode), `dev` (boolean shorthand for `mode`), `minifyCss` (minifies `?inline`
-CSS in production mode by default), `dts`, and `sourcemap` (defaults to `true`).
-The plugin covers the compile step and `?inline` CSS loading; DSD prerendering
-and the manifest stay in `@naos-ui/vite`.
+(`"development"`, `"production"`, or `"auto"`; defaults to `"auto"` under Vite
+and tsdown and follows `NODE_ENV` otherwise), `dev` (boolean shorthand for
+`mode`), `minifyCss` (minifies `?inline` CSS by default, except in development
+mode), `dts`, and `sourcemap` (defaults to `true`).
+The plugin covers the compile step, `?inline` CSS loading, and element types in
+the declarations tsdown bundles; DSD prerendering and the manifest stay in
+`@naos-ui/vite`.
 
 ## `@naos-ui/router`
 
