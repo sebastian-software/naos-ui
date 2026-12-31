@@ -283,6 +283,23 @@ describe("prototype-backed live host properties (#542)", () => {
     },
   )
 
+  it("tells the runtime about the live names of each class", () => {
+    class LiveBase extends HTMLElement {}
+    class LiveSub extends LiveBase {}
+    customElements.define("test-live-prop-base-names", LiveBase)
+    customElements.define("test-live-prop-sub-names", LiveSub)
+    const names = (type: typeof HTMLElement) =>
+      (type.prototype as unknown as Record<symbol, Set<string>>)[Symbol.for("naos.live")]
+    const access = { get: () => undefined, set: () => {} }
+
+    expect(names(LiveBase)).toBeUndefined()
+    installLiveProperty(new LiveBase(), "open", access)
+    installLiveProperty(new LiveSub(), "value", access)
+
+    expect([...names(LiveBase)!]).toEqual(["open"])
+    expect([...names(LiveSub)!]).toEqual(["value"])
+  })
+
   it("delegates to inherited prototype descriptors on subclasses before connect", () => {
     class BaseControl extends HTMLElement {
       #backing = "base-default"

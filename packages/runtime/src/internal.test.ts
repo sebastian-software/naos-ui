@@ -1455,9 +1455,37 @@ describe("shared runtime kernel", () => {
       getElementById: (id: string) => (id === named.id ? named : null),
     } as unknown as Node
     for (const host of hosts) host.getRootNode = () => root
-    const instance = createKernel(hosts[0] as unknown as HTMLElement, { shadow: false })
-    connect(instance)
-    expect(hostApi(instance)().id).toBe("x-kernel-3")
+    const ids = hosts.map((host) => {
+      const instance = createKernel(host as unknown as HTMLElement, { shadow: false })
+      connect(instance)
+      return hostApi(instance)().id
+    })
+    expect(new Set([named.id, ...ids]).size).toBe(3)
+  })
+
+  it("scans a root once, however many hosts leave and arrive", () => {
+    let present: FakeElement[] = []
+    let scans = 0
+    const root = {
+      querySelectorAll: () => {
+        scans += 1
+        return present
+      },
+    } as unknown as Node
+    const ids = new Set<string>()
+    for (let round = 0; round < 3; round += 1) {
+      // A list that is cleared and rendered again: 50 new hosts each time.
+      present = Array.from({ length: 50 }, () => new FakeElement())
+      const kernels = present.map((element) => {
+        element.getRootNode = () => root
+        return createKernel(element as unknown as HTMLElement, { shadow: false })
+      })
+      for (const instance of kernels) connect(instance)
+      for (const instance of kernels) ids.add(hostApi(instance)().id)
+      for (const instance of kernels) disconnect(instance)
+    }
+    expect(ids.size).toBe(150)
+    expect(scans).toBe(1)
   })
 
   it("keeps a detached host's id reserved for when it reconnects", () => {
