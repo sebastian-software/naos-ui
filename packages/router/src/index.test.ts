@@ -2232,6 +2232,25 @@ describe("data of layouts that stay mounted", () => {
     expect(mounted.querySelector("app-kept-page")).not.toBeNull()
   })
 
+  it("shows the page in a new layout, also if a callback puts the old one back", async () => {
+    let restore = () => {}
+    const { layout, router } = setup({
+      props: () => {
+        restore()
+        return {}
+      },
+      revalidate: true,
+    })
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    const shop = layout()
+    shop.remove()
+    restore = () => document.querySelector("[data-outlet]")!.append(shop)
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(layout()).not.toBe(shop)
+    const page = layout().querySelector<ReturnType<typeof layout>>("app-kept-page")!
+    expect(page.naosRoute!.url.pathname).toBe("/shop/eu/shelf/1/item/2")
+  })
+
   it("doesn't load again when a removed layout kept no data", async () => {
     const { layout, loaded, router, waits } = setup({ revalidate: true })
     await router.navigate("/shop/eu/info")

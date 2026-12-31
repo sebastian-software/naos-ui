@@ -2582,11 +2582,13 @@ export class NaosRouter<
   ): PreparedLevel[] | null {
     const routes: ReadonlyArray<NaosRoute | NaosFallbackRoute> = chain ?? [route]
     const prepared: PreparedLevel[] = []
+    let isReused = true
 
     for (let index = 0; index < routes.length; index += 1) {
-      // Counted for every level, because the callbacks can remove layouts.
-      const mounted =
-        index < this.#countMounted(routes, match.params) ? this.#mountedLevels[index] : undefined
+      // Counted for every level, because the callbacks can remove layouts, or
+      // put one back. Nothing inside a new layout is reused.
+      isReused &&= index < this.#countMounted(routes, match.params)
+      const mounted = isReused ? this.#mountedLevels[index] : undefined
       if (!mounted && levelData?.kept[index]) return null
       const level = routes[index]!
       const isLeaf = index === routes.length - 1
