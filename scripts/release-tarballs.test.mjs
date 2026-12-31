@@ -195,6 +195,45 @@ test("tarball check requires every non-glob files entry, such as the wasm binary
   })
 })
 
+test("tarball check rejects bundled third-party code (#620)", () => {
+  const manifest = manifestFor("@naos-ui/unplugin")
+  const map = (sources, sourcesContent = []) => JSON.stringify({ sources, sourcesContent })
+  const pack = (maps) =>
+    tarGz({
+      "package/package.json": JSON.stringify(manifest),
+      "package/LICENSE": "Apache-2.0",
+      "package/dist/index.d.mts": "x",
+      "package/dist/index.mjs": "x",
+      ...maps,
+    })
+  const files = {
+    "bundled.tgz": pack({
+      "package/dist/index.mjs.map": map(["../src/index.ts"]),
+      "package/dist/main.mjs.map": map([
+        "../../../node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js",
+        "../../../node_modules/@scope/pkg/index.js",
+      ]),
+    }),
+  }
+  withTarballs(files, (directory) => {
+    const { errors } = validateReleaseTarballs(directory, { version })
+    assert.deepEqual(
+      errors.map((error) => error.replace(/^.*?: /, "")),
+      ["dist/main.mjs bundles esbuild", "dist/main.mjs bundles @scope/pkg"],
+    )
+  })
+
+  // Source text may mention node_modules, for example in an `exclude` default.
+  const clean = {
+    "clean.tgz": pack({
+      "package/dist/index.mjs.map": map(["../src/index.ts"], ["const exclude = /node_modules/"]),
+    }),
+  }
+  withTarballs(clean, (directory) => {
+    assert.deepEqual(validateReleaseTarballs(directory, { version }).errors, [])
+  })
+})
+
 test("tarball check CLI fails on a flag without a value", () => {
   const result = spawnSync(
     process.execPath,
