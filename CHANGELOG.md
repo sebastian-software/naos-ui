@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.1.1](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.1.0...naos-ui-v2.1.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **unplugin:** keep production builds with ?inline CSS working ([#625](https://github.com/sebastian-software/naos-ui/issues/625)) ([3715c5b](https://github.com/sebastian-software/naos-ui/commit/3715c5b2fe9cc40be19e546bbd2541219d2f062c))
+
 ## [2.1.0](https://github.com/sebastian-software/naos-ui/compare/naos-ui-v2.0.1...naos-ui-v2.1.0) (2026-12-29)
 
 
