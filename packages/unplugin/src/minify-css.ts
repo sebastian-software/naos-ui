@@ -1,49 +1,17 @@
-export type CssTransformFn = (
-  input: string,
-  options: { loader: "css"; minify: boolean },
-) => Promise<{ code: string }>
-
-let cachedEsbuildTransform: Promise<CssTransformFn | null> | null = null
-
-async function loadOptionalEsbuildTransform(): Promise<CssTransformFn | null> {
-  if (!cachedEsbuildTransform) {
-    cachedEsbuildTransform = import("esbuild")
-      .then((mod) => (typeof mod.transform === "function" ? mod.transform : null))
-      .catch(() => null)
-  }
-  return cachedEsbuildTransform
-}
-
 /**
- * Minifies `?inline` Shadow DOM CSS for production bundles.
- *
- * Uses esbuild's CSS minifier when available (via the active esbuild host or
- * an optional workspace `esbuild` install), and falls back to a zero-dependency
- * tokenizer that preserves Shadow DOM selectors (`:host`, `::part()`,
- * `::slotted()`), `@starting-style`, CSS nesting, `calc()`, and custom
- * properties.
+ * Minifies `?inline` Shadow DOM CSS for production bundles, without a
+ * dependency, so every project gets the same output. Strips comments and
+ * collapses insignificant whitespace while keeping strings, `url(...)`,
+ * `calc(...)` math operators, custom properties, Shadow DOM selectors
+ * (`:host`, `::part()`, `::slotted()`), `@starting-style`, and nesting intact.
  */
-export async function minifyInlineCss(css: string, transformCss?: CssTransformFn): Promise<string> {
-  const transform = transformCss ?? (await loadOptionalEsbuildTransform())
-  if (transform) {
-    const result = await transform(css, { loader: "css", minify: true })
-    return result.code.trimEnd()
-  }
-  return minifyCssFallback(css)
-}
-
-/**
- * Zero-dependency CSS minifier used when `esbuild` is not installed.
- * Strips comments and collapses insignificant whitespace while keeping
- * strings, `url(...)`, `calc(...)` math operators, custom properties,
- * Shadow DOM selectors, `@starting-style`, and nesting intact.
- */
-export function minifyCssFallback(css: string): string {
+export function minifyCss(css: string): string {
   const out: string[] = []
   let index = 0
   let parenDepth = 0
   let pendingSpace = false
   let pendingComment = false
+  let isCustomProperty = false
 
   // The last output chunk: one character, or a whole escape such as `\:`.
   const lastChar = (): string => (out.length > 0 ? out[out.length - 1]! : "")
@@ -51,9 +19,13 @@ export function minifyCssFallback(css: string): string {
   // whitespace: it only needs a space where its removal would fuse two tokens.
   const separate = () => {
     const prev = lastChar()
+    if (parenDepth === 0 && (!prev || /[{};]/.test(prev))) {
+      // An escape can spell the dashes, as in `\2d -size`.
+      isCustomProperty = css.startsWith("--", index) || css[index] === "\\"
+    }
     if (
       pendingSpace
-        ? needsSpaceBefore(prev, css[index]!, parenDepth)
+        ? needsSpaceBefore(prev, css[index]!, parenDepth > 0 || isCustomProperty)
         : pendingComment && (isEmptyValue(prev, css[index]!) || wouldFuse(prev, css, index))
     ) {
       out.push(" ")
@@ -235,7 +207,12 @@ function wouldFuse(prev: string, css: string, index: number): boolean {
   return prev === "/" && next === "*"
 }
 
-function needsSpaceBefore(prev: string, next: string, parenDepth: number): boolean {
+/**
+ * Whether the whitespace between two tokens means something. `isValue` is set
+ * inside parentheses and in a custom property, where `+` is a math operator:
+ * `--gap: 10px + 2px` can end up in a `calc()`. Elsewhere it's a combinator.
+ */
+function needsSpaceBefore(prev: string, next: string, isValue: boolean): boolean {
   if (!prev) {
     return false
   }
@@ -245,8 +222,8 @@ function needsSpaceBefore(prev: string, next: string, parenDepth: number): boole
   if (next === "{" || next === "}" || next === ";" || next === "," || next === ")") {
     return false
   }
-  // Never drop spaces around math operators inside calc()/min()/max()/clamp().
-  if (parenDepth > 0 && (prev === "+" || prev === "-" || next === "+" || next === "-")) {
+  // Never drop spaces around math operators, as in calc()/min()/max()/clamp().
+  if (isValue && !/[{};:]/.test(prev) && /[+-]/.test(prev + next)) {
     return true
   }
   // Safe delimiters whose adjacent whitespace is never semantically required
@@ -255,10 +232,10 @@ function needsSpaceBefore(prev: string, next: string, parenDepth: number): boole
   if (prev === "{" || prev === "}" || prev === ";" || prev === "," || prev === "(") {
     return false
   }
-  if (parenDepth === 0 && (prev === ">" || prev === "+" || prev === "~")) {
+  if (!isValue && (prev === ">" || prev === "+" || prev === "~")) {
     return false
   }
-  if (parenDepth === 0 && (next === ">" || next === "+" || next === "~")) {
+  if (!isValue && (next === ">" || next === "+" || next === "~")) {
     return false
   }
   // Inside declarations, space after `:` is optional (`--x: 1` is `--x:1`)

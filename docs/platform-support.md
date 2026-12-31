@@ -13,8 +13,8 @@ target against it.
   (arm64, x64), Linux (arm64, x64; glibc and musl) and Windows (arm64, x64).
   Other platforms can install `@naos-ui/compiler-wasm`, a slower WebAssembly
   fallback. See [Native distribution](native-distribution.md).
-- **Bundlers.** `@naos-ui/vite` for Vite, and `@naos-ui/unplugin` for Rollup,
-  esbuild, webpack and Rspack.
+- **Bundlers.** `@naos-ui/vite` for Vite, and `@naos-ui/unplugin` for Rolldown,
+  tsdown and Rollup.
 
 ## Browsers
 

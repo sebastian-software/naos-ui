@@ -1,0 +1,165 @@
+---
+title: Oxc Tools
+description: Publish a component library with tsdown, bundle with Rolldown, and set up Oxlint, Oxfmt and Vite+ for Naos components.
+order: 3.7
+---
+
+# Oxc Tools
+
+The Naos compiler is built on [Oxc](https://oxc.rs), and so are Rolldown,
+tsdown, Oxlint and Oxfmt. This page shows how to use them with Naos.
+
+| You want to | Use |
+| --- | --- |
+| build an app or a site | [Vite with `@naos-ui/vite`](/guide/getting-started/) |
+| publish a component library | tsdown with `@naos-ui/unplugin` |
+| bundle without Vite | Rolldown with `@naos-ui/unplugin` |
+| lint and format components | Oxlint and Oxfmt |
+
+## Publish A Component Library With tsdown
+
+```sh
+pnpm add @naos-ui/core @naos-ui/runtime
+pnpm add -D @naos-ui/unplugin tsdown typescript
+```
+
+```ts snippet
+// tsdown.config.ts
+import { naosPlugin } from "@naos-ui/unplugin"
+import { defineConfig } from "tsdown"
+
+export default defineConfig({
+  dts: true,
+  entry: ["src/index.ts"],
+  platform: "neutral",
+  plugins: [naosPlugin.rolldown()],
+})
+```
+
+Export your components from `src/index.ts`:
+
+```ts snippet
+export { DataTable, type DataTableProps } from "./data-table.wc.tsx"
+```
+
+Keep `@naos-ui/runtime` in `dependencies`, not in `devDependencies`. tsdown
+leaves dependencies as imports, so every library on a page shares one runtime.
+If you use `<For virtual>` or `motion`, add `@naos-ui/virtual` or
+`@naos-ui/motion` as well.
+
+### Types
+
+The declarations describe what the package really exports, the element class:
+
+```ts snippet
+import { DataTable } from "my-library"
+
+const table = new DataTable()
+table.rows = [{ id: "1" }] // typed like the prop in the source
+document.querySelector("my-data-table")?.addEventListener("select", (event) => {
+  console.log(event.detail.id)
+})
+```
+
+Without a default, a string prop can also be `""` and a number prop `0`. That's
+what the element returns while the attribute isn't set.
+
+Event details keep their type when you write it inline, as in
+`event<{ id: string }>("select")`. A named type shows up as `unknown`.
+
+A component with type parameters gets plain prop types, such as `string` or
+`unknown`, because the element class has none.
+
+Outside the component's own file, `DataTable` is the class. So export the props
+type next to the component, as above. `Parameters<typeof DataTable>[0]` only
+works in the component's file.
+
+### Dev Checks
+
+Naos has checks that only run in development, such as warnings for duplicate
+keys. In a library, the app that uses it decides: the output asks for
+`import.meta.env.DEV`, which Vite fills in. Set
+`naosPlugin.rolldown({ mode: "production" })` to leave the checks out. You need
+that for CommonJS builds, because `import.meta` doesn't exist there.
+
+## Bundle With Rolldown
+
+```ts snippet
+// rolldown.config.ts
+import { naosPlugin } from "@naos-ui/unplugin"
+import { defineConfig } from "rolldown"
+
+export default defineConfig({
+  input: "src/main.ts",
+  output: { dir: "dist" },
+  plugins: [naosPlugin.rolldown()],
+})
+```
+
+Set `NODE_ENV=production` for the production build. It removes the dev checks
+and minifies `?inline` CSS. `rolldown --watch` rebuilds when a component or its
+CSS changes.
+
+## Oxlint
+
+Oxlint's default rules work on `.wc.tsx` files as they are. If you turn on the
+`react` plugin for other parts of the project, switch off the rules that assume
+React:
+
+```json
+{
+  "plugins": ["typescript", "unicorn", "oxc", "react", "jsx-a11y"],
+  "overrides": [
+    {
+      "files": ["**/*.wc.tsx"],
+      "rules": {
+        "react/immutability": "off",
+        "react/no-unknown-property": "off",
+        "react/react-in-jsx-scope": "off"
+      }
+    }
+  ]
+}
+```
+
+- `react/immutability` reports `document.title = …` inside `effect()`, which is
+  what effects are for.
+- `react/no-unknown-property` wants `className`, Naos uses `class`.
+- `react/react-in-jsx-scope` asks for a React import.
+
+The `jsx-a11y` rules are worth keeping. Component markup is real HTML.
+
+## Oxfmt
+
+Oxfmt formats `.wc.tsx` files without extra setup. If a plugin writes
+`*.wc.tsx.d.ts` files (`dts: true` in `@naos-ui/vite`), leave them out, or every
+build changes them back:
+
+```json
+{
+  "ignorePatterns": ["**/*.wc.tsx.d.ts"]
+}
+```
+
+## Vite+
+
+[Vite+](https://viteplus.dev) bundles these tools. `vp build` takes the
+`@naos-ui/vite` plugin, and `vp pack` runs tsdown, so the library setup goes
+under `pack`:
+
+```ts snippet
+// vite.config.ts
+import { naosPlugin } from "@naos-ui/unplugin"
+import { naos } from "@naos-ui/vite"
+import { defineConfig } from "vite-plus"
+
+export default defineConfig({
+  plugins: [naos()],
+  pack: {
+    dts: true,
+    entry: ["src/index.ts"],
+    platform: "neutral",
+    plugins: [naosPlugin.rolldown()],
+  },
+})
+```

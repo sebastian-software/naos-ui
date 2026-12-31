@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest"
 
-import { minifyCssFallback } from "./minify-css.js"
+import { minifyCss } from "./minify-css.js"
 
-describe("minifyCssFallback (#582)", () => {
+describe("minifyCss (#582)", () => {
   describe("comments", () => {
     it.each([
       // Compound selectors stay compound.
@@ -36,15 +36,13 @@ describe("minifyCssFallback (#582)", () => {
       ['a{content:"a"/**/"b"}', 'a{content:"a""b"}'],
       ["/**/a{b:c}/**/", "a{b:c}"],
     ])("%s", (input, expected) => {
-      expect(minifyCssFallback(input)).toBe(expected)
+      expect(minifyCss(input)).toBe(expected)
     })
 
     it("does not turn a comment into the whitespace calc() operators need", () => {
-      expect(minifyCssFallback("a{width:calc(100% /**/-/**/ 10px)}")).toBe(
-        "a{width:calc(100% - 10px)}",
-      )
+      expect(minifyCss("a{width:calc(100% /**/-/**/ 10px)}")).toBe("a{width:calc(100% - 10px)}")
       // Invalid without whitespace, so it must not become valid.
-      expect(minifyCssFallback("a{width:calc(100%/**/-/**/10px)}")).not.toContain("100% -")
+      expect(minifyCss("a{width:calc(100%/**/-/**/10px)}")).not.toContain("100% -")
     })
   })
 
@@ -56,7 +54,24 @@ describe("minifyCssFallback (#582)", () => {
       [".\\31 0{b:c}", ".\\31 0{b:c}"],
       [".\\31  .b{b:c}", ".\\31  .b{b:c}"],
     ])("%s", (input, expected) => {
-      expect(minifyCssFallback(input)).toBe(expected)
+      expect(minifyCss(input)).toBe(expected)
+    })
+  })
+
+  describe("operators in custom properties", () => {
+    it.each([
+      // `width: calc(var(--size))` needs the spaces around the operator.
+      ["a{--size: 10px + 2px;}", "a{--size:10px + 2px}"],
+      ["a{--size: 10px - 2px;}", "a{--size:10px - 2px}"],
+      ["a{--size:\n  10px\n  + 2px;\n}", "a{--size:10px + 2px}"],
+      ["a{--offset: + 2px;}", "a{--offset:+ 2px}"],
+      [String.raw`a{\2d -size: 10px + 2px;}`, String.raw`a{\2d -size:10px + 2px}`],
+      ["a{--size: -1px; margin: -1px}", "a{--size:-1px;margin:-1px}"],
+      // Selectors after a custom property are still tight.
+      ["a{--x: 1 + 2; > b + c{d: e}}", "a{--x:1 + 2;>b+c{d:e}}"],
+      ["a{--x: 1 + 2} b + c{d: e}", "a{--x:1 + 2}b+c{d:e}"],
+    ])("%s", (input, expected) => {
+      expect(minifyCss(input)).toBe(expected)
     })
   })
 
@@ -77,7 +92,7 @@ describe("minifyCssFallback (#582)", () => {
       ["a{--x: {b: c};}", "a{--x:{b:c}}"],
       ["a{color: red; }", "a{color:red}"],
     ])("%s", (input, expected) => {
-      expect(minifyCssFallback(input)).toBe(expected)
+      expect(minifyCss(input)).toBe(expected)
     })
   })
 })

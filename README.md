@@ -82,7 +82,7 @@ The current 1.x implementation provides:
 - Declarative Shadow DOM prerender output and hydration for explicit static
   HTML paths
 - typed N-API boundary and Node wrapper, plus a WebAssembly compiler fallback
-- Vite plugin and a bundler-agnostic unplugin transform
+- Vite plugin, and a transform for Rolldown, tsdown, and Rollup
 - experimental `@naos-ui/primitives` package built from `.wc.tsx` sources
 - optional router, data, actions, motion, and testing packages
 - Ardo-rendered docs plus linked static demos with Playwright browser gates
@@ -328,7 +328,7 @@ Optional layers and adapters
   @naos-ui/testing       Mount, flush, and inspect helpers for component tests
   @naos-ui/router        Tiny platform router for Custom Element app shells
   @naos-ui/vite          Vite transform and build manifest integration
-  @naos-ui/unplugin      Bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
+  @naos-ui/unplugin      Component transform for Rolldown, tsdown, and Rollup
   @naos-ui/cli           Minimal compile, prerender, and info commands
   @naos-ui/data-convex   Convex adapter for Naos data primitives
 ```
@@ -465,7 +465,7 @@ Workspace layout:
 - `packages/primitives`, `packages/router`, `packages/testing`: primitive
   elements, the app-shell router, and component test helpers
 - `packages/vite`: Vite plugin and build manifest integration
-- `packages/unplugin`: bundler-agnostic transform for Rollup, esbuild, webpack, and Rspack
+- `packages/unplugin`: component transform for Rolldown, tsdown, and Rollup
 - `templates/starter`: the starter project that the [agent setup guide](docs/agents.md) shows file by file
 - `examples/counter`: browser smoke-test example and static DSD output
 - `examples/tasks`: task board example app

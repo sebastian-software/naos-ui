@@ -245,10 +245,10 @@ const YARD = [
     title: "Motion",
   },
   {
-    href: "reference/packages/",
+    href: "guide/oxc-tools/",
     stage: "Experimental",
-    text: "No Vite in the project? The same compiler plugs into Rollup, esbuild, webpack, and Rspack.",
-    title: "Other bundlers",
+    text: "Publish your elements as a typed library with tsdown, or bundle them with Rolldown. No Vite needed.",
+    title: "Libraries",
   },
 ]
 

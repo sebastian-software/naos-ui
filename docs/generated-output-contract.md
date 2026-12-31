@@ -114,7 +114,9 @@ The following generated behavior is user-facing in 2.x. The
   `@naos-ui/primitives` ships these generated typings for every primitive.
   For your own components, the `dts` option of `@naos-ui/vite` and
   `@naos-ui/unplugin` writes them next to each `.wc.tsx` file, and
-  `naos compile --dts` writes them next to the compiled output;
+  `naos compile --dts` writes them next to the compiled output. tsdown builds
+  with `@naos-ui/unplugin` get them in the library's bundled declarations, where
+  rich props keep their authored types;
 - the compiled module's default export and named export are the element
   class. The setup function in the source is not exported at runtime. The
   generated declaration exports the class's own name (such as
