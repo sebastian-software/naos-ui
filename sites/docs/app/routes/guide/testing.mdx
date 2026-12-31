@@ -34,7 +34,62 @@ component.unmount()
 `mount()` creates the element (or accepts an existing one), applies initial
 attributes and properties, appends it to a container in `document.body`, and
 resolves after the runtime flush — the component's first render is complete
-when the promise settles.
+when the promise settles. An element that is already in the document moves to
+the container. Pass your own `container` only once it is in the document;
+outside it, the element never connects and renders nothing.
+
+### Typed Props
+
+`props` and `setProps()` take the element's writable properties with their
+types, so a misspelled prop or a wrong value fails the type check:
+
+```ts snippet
+await mount("naos-dialog", { props: { lable: "Delete" } })
+// Error: 'lable' does not exist in type 'NaosElementProps<NaosDialogElement>'.
+```
+
+This works for every tag in `HTMLElementTagNameMap` and for an element you pass
+in. Prebuilt packages declare their tags. For your own components,
+`naos({ dts: true })` writes the declarations; see the
+[quickstart](https://github.com/sebastian-software/naos-ui/blob/main/docs/quickstart.md).
+A tag TypeScript doesn't know takes any prop.
+
+A helper that passes props along can use the `NaosElementProps` type:
+
+```ts
+import { mount, type NaosElementProps } from "@naos-ui/testing"
+import type { NaosDialogElement } from "@naos-ui/primitives/dialog"
+
+function mountDialog(props: NaosElementProps<NaosDialogElement>) {
+  return mount("naos-dialog", { props: { label: "Delete", ...props } })
+}
+```
+
+Props you define first need `satisfies`. Without it, TypeScript turns a value
+like `"small"` into `string`, which a prop with fixed values rejects, and it
+doesn't report misspelled props:
+
+```ts
+import { mount, type NaosElementProps } from "@naos-ui/testing"
+import type { NaosDialogElement } from "@naos-ui/primitives/dialog"
+
+const props = { label: "Delete", open: true } satisfies NaosElementProps<NaosDialogElement>
+const dialog = await mount("naos-dialog", { props })
+```
+
+The check has a few gaps:
+
+* A component whose props all exist on `HTMLElement`, for example a single
+  `title`, looks like a plain `HTMLElement` when you pass the element. It then
+  takes any prop. Mount it by its tag to have the props checked.
+* In a generic helper such as `mountFixture<T extends HTMLElement>(element: T)`,
+  the element type is still open, so `mount(element, { props })` takes any prop.
+  Let the helper accept `NaosElementProps<T>` and its callers are checked.
+* In an element class you write by hand, a setter can take more than its getter
+  returns. TypeScript only shows the getter's type, so the wider value is an
+  error. Assign it to `component.element` and `await flush()`.
+* A getter without a setter that replaces a writable DOM property such as
+  `title` still counts as writable. Setting it throws a `TypeError`.
 
 ## Testing Your Own Components
 
@@ -90,8 +145,8 @@ it("re-renders when the status prop changes", async () => {
 ## Driving Updates
 
 ```ts snippet
-await component.setProps({ label: "Submit", variant: "primary" })
-await component.setAttrs({ "aria-label": "Submit", hidden: null })
+await component.setProps({ label: "Delete now", open: true })
+await component.setAttrs({ "aria-label": "Delete now", hidden: null })
 ```
 
 Both helpers await the flush, so assertions immediately after them observe the
@@ -107,7 +162,9 @@ await flush()    // drains cascaded updates
 ```
 
 Both are tied to the real runtime scheduler (`scheduleNaosUpdate`), so tests
-never guess with `setTimeout`.
+never guess with `setTimeout`. They wait for Naos updates only. Data loading,
+timers, transitions and events the browser queues itself, such as `toggle`,
+need their own wait, for example Vitest's `expect.poll()`.
 
 ## Events
 
@@ -120,8 +177,22 @@ presses.count              // 1
 presses.last?.detail       // { variant: "primary" }
 ```
 
-Captures are typed by their detail payload and disposed automatically on
+Captures are typed by the detail type you pass and disposed automatically on
 `unmount()`. `captureEvents(target, name)` is available for arbitrary targets.
+
+Generated declarations export an event map, so you don't have to repeat the
+detail type:
+
+```ts
+import { mount } from "@naos-ui/testing"
+import "@naos-ui/primitives/dialog"
+import type { NaosDialogElementEventMap } from "@naos-ui/primitives/dialog"
+
+type OpenChange = NaosDialogElementEventMap["naos-open-change"]["detail"]
+
+const dialog = await mount("naos-dialog")
+const changes = dialog.capture<OpenChange>("naos-open-change")
+```
 
 ## Queries
 
@@ -133,11 +204,21 @@ Captures are typed by their detail payload and disposed automatically on
 
 ## Environment
 
-The harness runs anywhere Custom Elements and Shadow DOM exist. In Vitest, use
-the `happy-dom` environment:
+In Vitest, use the `happy-dom` environment:
 
 ```ts
 // @vitest-environment happy-dom
 ```
 
 or set `--environment happy-dom` on the test script.
+
+The harness also runs in a real browser. CI mounts, updates, queries and
+unmounts compiled components with it in Chromium, Firefox and WebKit. The
+[Playwright suite of `examples/tasks`](https://github.com/sebastian-software/naos-ui/blob/main/examples/tasks/tests/testing-harness.spec.ts)
+shows the setup: a page served by Vite imports the harness and the components,
+and the test calls it through `page.evaluate()`. Use a browser for layout, real
+focus and keyboard behavior, which `happy-dom` doesn't cover.
+
+An error a component throws while it renders, or in an effect, doesn't reject
+`mount()` or `setProps()`. The runtime reports it as an uncaught error, as on a
+page: Vitest fails the run and Playwright emits `pageerror`.

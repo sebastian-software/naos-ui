@@ -25,7 +25,7 @@ come from the TSDoc on each export.
 | `@naos-ui/motion`        | Preview      | Framework-free springs, FLIP moves and animation waits.                            |
 | `@naos-ui/virtual`       | Experimental | List virtualization engine used by `<For virtual>`.                               |
 | `@naos-ui/primitives`    | Experimental | Headless overlay, dialog, tooltip and toast Custom Elements.                       |
-| `@naos-ui/testing`       | Experimental | Mount, flush, and inspect helpers for component tests.                             |
+| `@naos-ui/testing`       | Preview      | Mount, flush, and inspect helpers for component tests.                             |
 | `@naos-ui/compiler`      | Preview      | Node wrapper around the native compiler.                                           |
 | `@naos-ui/compiler-*`    | Preview      | Platform-specific optional native compiler bindings.                               |
 | `@naos-ui/compiler-wasm` | Experimental | WebAssembly compiler fallback for platforms without a native package.              |
@@ -237,10 +237,10 @@ covers parts, slots and styling hooks.
 
 | Export                          | Stability    | Purpose                                                                                     |
 | ------------------------------- | ------------ | ------------------------------------------------------------------------------------------- |
-| `mount(tagOrElement, options?)` | Experimental | Create an element with `attrs` and `props`, append it, wait for its first render.           |
-| `flush(turns?)`                 | Experimental | Await several scheduler turns so cascaded updates settle.                                   |
-| `nextTick()`                    | Experimental | Await one turn of the Naos update scheduler.                                                |
-| `captureEvents(target, name)`   | Experimental | Record `CustomEvent`s of one name; the mounted handle's `capture()` disposes automatically. |
+| `mount(tagOrElement, options?)` | Preview      | Create an element with `attrs` and `props`, append it, wait for its first render.           |
+| `flush(turns?)`                 | Preview      | Await several scheduler turns so cascaded updates settle.                                   |
+| `nextTick()`                    | Preview      | Await one turn of the Naos update scheduler.                                                |
+| `captureEvents(target, name)`   | Preview      | Record `CustomEvent`s of one name; the mounted handle's `capture()` disposes automatically. |
 
 See [Testing](testing.md).
 

@@ -66,10 +66,18 @@ derived.
 
 ## Environment Notes
 
-- The harness needs Custom Elements and Shadow DOM. The repository runs its
-  harness tests in `happy-dom`, set per file with
-  `// @vitest-environment happy-dom` or per run with
-  `--environment happy-dom`.
+- The harness needs Custom Elements and Shadow DOM. In Vitest, use
+  `happy-dom`, set per file with `// @vitest-environment happy-dom` or per run
+  with `--environment happy-dom`.
+- It works the same in a real browser. CI runs `mount()`, `flush()`,
+  `setProps()`, `setAttrs()`, `queryPart()`, `capture()` and `unmount()` against
+  compiled components in Chromium, Firefox and WebKit; see
+  [`examples/tasks/tests/testing-harness.spec.ts`](../examples/tasks/tests/testing-harness.spec.ts).
+- `flush()` waits for Naos updates only, not for data loading, timers,
+  transitions or events the browser queues itself, such as `toggle`.
+- An error a component throws while it renders, or in an effect, doesn't reject
+  `mount()` or `setProps()`. The runtime reports it as an uncaught error: Vitest
+  fails the run, and Playwright emits `pageerror`.
 - A DOM emulator doesn't do layout, real focus or accessibility tree
   computation. Test keyboard behavior, focus movement, virtualization and
   anything that measures elements in a real browser, for example with

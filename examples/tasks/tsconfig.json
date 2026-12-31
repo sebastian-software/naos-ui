@@ -6,5 +6,5 @@
     "jsxImportSource": "@naos-ui/core",
     "types": ["node", "vite/client"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "vite.config.ts", "playwright.config.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "fixtures/**/*.ts", "vite.config.ts", "playwright.config.ts", "tests/**/*.ts"]
 }

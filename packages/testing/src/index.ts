@@ -1,13 +1,70 @@
 import { scheduleNaosUpdate } from "@naos-ui/runtime"
 
+type IsWritable<Host, Key extends keyof Host> =
+  (<Probe>() => Probe extends Pick<Host, Key> ? 1 : 2) extends <Probe>() => Probe extends {
+    -readonly [Name in Key]: Host[Name]
+  }
+    ? 1
+    : 2
+    ? true
+    : false
+
+/** The DOM setters that take more than their getter returns. */
+type SetterValue<Host, Key extends keyof Host> =
+  | Host[Key]
+  | (Host[Key] extends DOMTokenList | CSSStyleDeclaration ? string : never)
+  | (Key extends "textContent" ? null : never)
+
+// Worked out once: checking all of these keys again for every element in a large
+// HTMLElementTagNameMap costs tsc seconds. The price is that a getter without a
+// setter that replaces one of them, such as `title`, still counts as writable.
+type WritableDOMKey = {
+  [Key in keyof HTMLElement]: IsWritable<HTMLElement, Key> extends true ? Key : never
+}[keyof HTMLElement]
+
+/**
+ * The writable properties of `Host` with their types, all optional.
+ * `undefined` restores a component prop's default.
+ */
+export type NaosElementProps<Host> = {
+  [
+    Key in keyof Host as Key extends WritableDOMKey
+      ? Key
+      : IsWritable<Host, Key> extends true
+        ? Key
+        : never
+  ]?: SetterValue<Host, Key> | undefined
+}
+
+// Both checks are also true for a generic helper's unresolved type parameter,
+// so `mount(element, { props })` inside such a helper takes any props instead of
+// failing. That needs the tuples and the `extends false` below.
+type IsUnresolved<Tag> = [string] extends [Tag] ? true : false
+
+// Structurally an HTMLElement: nothing tells which props the component has.
+type IsUndeclared<Host> = [HTMLElement, keyof Host] extends [Host, keyof HTMLElement] ? true : false
+
+/** Props for a declared tag. */
+type TagProps<Tag extends keyof HTMLElementTagNameMap> =
+  IsUnresolved<Tag> extends false
+    ? NaosElementProps<HTMLElementTagNameMap[Tag]>
+    : Record<string, unknown>
+
+/** Props for an element, whose type can be the undeclared `HTMLElement`. */
+type InstanceProps<Host> =
+  IsUndeclared<Host> extends false ? NaosElementProps<Host> : Record<string, unknown>
+
 /** Options for {@link mount}. */
-export type NaosMountOptions = {
+export type NaosMountOptions<Props = Record<string, unknown>> = {
   /** Initial attribute values applied before the element upgrades. */
   attrs?: Record<string, string>
-  /** Host container the element is appended to. Defaults to a fresh `<div>` in `document.body`. */
+  /**
+   * Host container the element is appended to; the element renders only while
+   * this is in the document. Defaults to a fresh `<div>` in `document.body`.
+   */
   container?: Element
   /** Initial property values assigned before the element is connected. */
-  props?: Record<string, unknown>
+  props?: Props
 }
 
 /** Events recorded by {@link captureEvents} or `mounted.capture()`. */
@@ -26,8 +83,11 @@ export type NaosEventCapture<Detail = unknown> = {
   dispose(): void
 }
 
-/** Handle returned by {@link mount}. */
-export type NaosMountedComponent<Host extends HTMLElement = HTMLElement> = {
+/** Handle returned by {@link mount}. `Props` is what `setProps()` takes. */
+export type NaosMountedComponent<
+  Host extends HTMLElement = HTMLElement,
+  Props = InstanceProps<Host>,
+> = {
   /** The mounted element. */
   readonly element: Host
   /** The container the element was appended to. */
@@ -43,12 +103,24 @@ export type NaosMountedComponent<Host extends HTMLElement = HTMLElement> = {
   /** Captures typed CustomEvents dispatched by the element. */
   capture<Detail = unknown>(name: string): NaosEventCapture<Detail>
   /** Assigns properties and awaits the runtime flush. */
-  setProps(props: Record<string, unknown>): Promise<void>
+  setProps(props: Props): Promise<void>
   /** Sets (or removes with `null`) attributes and awaits the runtime flush. */
   setAttrs(attrs: Record<string, string | null>): Promise<void>
   /** Removes the element, disposes captures, and removes an owned container. */
   unmount(): void
 }
+
+type HostOf<Target extends string | HTMLElement> = Target extends keyof HTMLElementTagNameMap
+  ? HTMLElementTagNameMap[Target]
+  : Target extends HTMLElement
+    ? Target
+    : HTMLElement
+
+type PropsOf<Target extends string | HTMLElement> = [Target] extends [keyof HTMLElementTagNameMap]
+  ? TagProps<Target>
+  : [Target] extends [HTMLElement]
+    ? InstanceProps<Target>
+    : Record<string, unknown>
 
 /**
  * Waits for exactly one turn of the Naos runtime scheduler, the same
@@ -79,6 +151,10 @@ export async function flush(turns = DEFAULT_FLUSH_TURNS): Promise<void> {
  * Create (or take) an element, apply `attrs` and `props`, append it to a
  * container, and wait for its first render.
  *
+ * An element that is already in the document moves to the container, so it
+ * disconnects and connects again. An error the component throws while it
+ * renders doesn't reject: the runtime reports it as an uncaught error.
+ *
  * @example
  * ```ts
  * const counter = await mount("naos-counter", { attrs: { label: "Clicks" } })
@@ -89,16 +165,16 @@ export async function flush(turns = DEFAULT_FLUSH_TURNS): Promise<void> {
  */
 export async function mount<TagName extends keyof HTMLElementTagNameMap>(
   tag: TagName,
-  options?: NaosMountOptions,
-): Promise<NaosMountedComponent<HTMLElementTagNameMap[TagName]>>
+  options?: NaosMountOptions<TagProps<TagName>>,
+): Promise<NaosMountedComponent<HTMLElementTagNameMap[TagName], TagProps<TagName>>>
 export async function mount<Host extends HTMLElement>(
   element: Host,
-  options?: NaosMountOptions,
+  options?: NaosMountOptions<InstanceProps<Host>>,
 ): Promise<NaosMountedComponent<Host>>
-export async function mount(
-  tagOrElement: string | HTMLElement,
-  options?: NaosMountOptions,
-): Promise<NaosMountedComponent>
+export async function mount<Target extends string | HTMLElement>(
+  tagOrElement: Target,
+  options?: NaosMountOptions<PropsOf<Target>>,
+): Promise<NaosMountedComponent<HostOf<Target>, PropsOf<Target>>>
 export async function mount(
   tagOrElement: string | HTMLElement,
   options: NaosMountOptions = {},
