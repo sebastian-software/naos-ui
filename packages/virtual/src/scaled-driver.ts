@@ -582,8 +582,9 @@ export function scaledContainerDriver(
     syncAnchorDom()
     measurer?.onScroll(true)
     // Landing short of the target (the list shrank) may not move the DOM, so
-    // no scroll event would refresh a range computed for the target.
-    if (clamped !== target) syncRange(true, true)
+    // no scroll event would refresh a range computed for the target. The end is
+    // no such target: in a list that was just hidden, it would render forever.
+    if (clamped !== target && target < Infinity) syncRange(true, true)
   }
 
   function schedulePostRenderScroll(

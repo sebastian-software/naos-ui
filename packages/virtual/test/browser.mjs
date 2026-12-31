@@ -248,6 +248,10 @@ export function VirtualDocFeed({ items = [] }: { items?: Array<{ id: number }> }
 }
 `
 
+const SCALED_CHAT_SOURCE = CHAT_SOURCE.replace("VirtualChatList", "VirtualScaledChat")
+  .replace("estimate: 40", "estimate: 72, scaled: true")
+  .replace("height: 40px", "height: 24px")
+
 const packageJsonPath = join(rootDir, "packages/virtual/package.json")
 const compiledList = transformComponent({
   source: LIST_SOURCE,
@@ -267,6 +271,11 @@ const compiledMeasured = transformComponent({
 const compiledChat = transformComponent({
   source: CHAT_SOURCE,
   filename: join(rootDir, "packages/virtual/src/virtual-chat-list.wc.tsx"),
+  packageJsonPath,
+})
+const compiledScaledChat = transformComponent({
+  source: SCALED_CHAT_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-scaled-chat.wc.tsx"),
   packageJsonPath,
 })
 const compiledWindow = transformComponent({
@@ -294,6 +303,7 @@ try {
   writeFileSync(join(workDir, "table.mjs"), rewrite(compiledTable.code))
   writeFileSync(join(workDir, "measured.mjs"), rewrite(compiledMeasured.code))
   writeFileSync(join(workDir, "chat.mjs"), rewrite(compiledChat.code))
+  writeFileSync(join(workDir, "scaled-chat.mjs"), rewrite(compiledScaledChat.code))
   writeFileSync(join(workDir, "window.mjs"), rewrite(compiledWindow.code))
   writeFileSync(join(workDir, "doc.mjs"), rewrite(compiledDoc.code))
   writeFileSync(
@@ -320,6 +330,7 @@ try {
     import "./table.mjs"
     import "./measured.mjs"
     import "./chat.mjs"
+    import "./scaled-chat.mjs"
     import "./window.mjs"
     import "./doc.mjs"
     import * as NaosVirtual from ${JSON.stringify(virtualPath)}
@@ -1730,6 +1741,34 @@ try {
     )
     assert.deepEqual(keySteps, nativeSteps, "#382: keyboard steps move scaled rows 1:1")
     console.log("BROWSER GAP CHECKS PASSED:", { ...gaps, nativeSteps, keySteps })
+
+    // A scaled list pinned to its end whose rows are smaller than the estimate
+    // used to render forever, on mount and when hidden. That blocks the page, so
+    // the check has a page and a time limit of its own.
+    const page5 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page5.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page5.addScriptTag({ type: "module", content: bundleCode })
+    const scaledChat = await Promise.race([
+      page5
+        .evaluate(async (tag) => {
+          const waitFrames = async (n = 6) => {
+            for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(r))
+          }
+          const chat = document.createElement(tag)
+          chat.messages = Array.from({ length: 1000 }, (_, i) => ({ id: i, text: `${i}` }))
+          document.body.append(chat)
+          await waitFrames()
+          chat.style.display = "none"
+          await waitFrames()
+          chat.style.display = ""
+          await waitFrames()
+          return "rendered"
+        }, compiledScaledChat.tagName)
+        .catch(String),
+      new Promise((r) => setTimeout(r, 10_000, "the page froze")),
+    ])
+    assert.equal(scaledChat, "rendered", "a scaled list with short rows starts at its end")
+    await page5.close()
   } finally {
     await browser.close()
   }

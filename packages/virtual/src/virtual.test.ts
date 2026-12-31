@@ -232,6 +232,7 @@ function createFakeElement(
     listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
     contains: (other: unknown) => other === el,
     getRootNode: () => ({ activeElement: null }),
+    children: [],
   }
   return el
 }
@@ -345,6 +346,7 @@ type FakeElement = {
   listenerCount(type: string): number
   contains(other: unknown): boolean
   getRootNode(): { activeElement: FakeElement | null }
+  children: FakeElement[]
 }
 
 describe("containerDriver & DOM helpers", () => {
@@ -4528,6 +4530,284 @@ describe("measured rows and layout reads", () => {
       driver.destroy()
     } finally {
       ro.restore()
+    }
+  })
+})
+
+describe("rendered lists", () => {
+  type DriverKind = "container" | "scaled" | "window"
+
+  type Spacing = {
+    /** Between all children, like `gap` in a flex column. */
+    gap?: number
+    /** Row margins, which collapse and which spacers don't have. */
+    before?: number
+    after?: number
+    /** Added to `after` of every other row. */
+    everyOther?: number
+    /** Space at both ends of the list. */
+    padding?: number
+  }
+
+  /** Renders a driver's segments and lays them out like a browser does. */
+  function createRenderedList({
+    kind = "container",
+    measured = false,
+    spacing = {},
+    size = 40,
+    rowSize = 40,
+    anchor = "start",
+    maxScrollSize,
+  }: {
+    kind?: DriverKind
+    measured?: boolean
+    spacing?: Spacing
+    /** What the layout is told. */
+    size?: number
+    /** What the rows really are. */
+    rowSize?: number
+    anchor?: "start" | "end"
+    maxScrollSize?: number
+  }) {
+    const ro = installFakeResizeObserver()
+    const css = { gap: 0, before: 0, after: 0, everyOther: 0, padding: 0, ...spacing }
+    const isWindow = kind === "window"
+    // The window list starts 100px down the page.
+    const listTop = isWindow ? 100 : 0
+    const list = createFakeElement("ul", { clientHeight: 400 })
+    const win = createFakeElement("window")
+    let viewport = 400
+    let contentSize = 0
+    let scrollPos = 0
+    let reads = 0
+    let scale = 1
+    let count = 1000
+    let renders = 0
+    let persisted: number[] = []
+
+    const clampScroll = (px: number): number =>
+      Math.max(0, Math.min(listTop + contentSize - viewport, px))
+    const scrollable = {
+      get: () => scrollPos,
+      set: (px: number) => {
+        scrollPos = clampScroll(px)
+      },
+    }
+    Object.defineProperties(win, {
+      scrollY: scrollable,
+      innerHeight: { get: () => viewport },
+    })
+    win.scrollTo = ({ top }) => {
+      scrollPos = clampScroll(top ?? scrollPos)
+    }
+    if (isWindow) {
+      Object.assign(list, {
+        ownerDocument: {
+          defaultView: win,
+          documentElement: {
+            style: {},
+            get scrollHeight() {
+              return listTop + contentSize
+            },
+            get clientHeight() {
+              return viewport
+            },
+          },
+        },
+      })
+    } else {
+      Object.defineProperties(list, {
+        scrollTop: scrollable,
+        scrollHeight: { get: () => contentSize },
+        clientHeight: { get: () => viewport },
+      })
+    }
+    list.getBoundingClientRect = () => {
+      reads += 1
+      return { top: isWindow ? listTop - scrollPos : 0, height: contentSize } as DOMRect
+    }
+
+    const layout = measured ? measuredLayout(size) : fixedLayout(size)
+    type Box = { element: FakeElement; top: number; height: number }
+    const createBox = (attrs: Record<string, string> = {}): Box => {
+      const box: Box = { element: createFakeElement("li", { attrs }), top: 0, height: 0 }
+      Object.defineProperty(box.element, "offsetHeight", { get: () => box.height })
+      box.element.getBoundingClientRect = () => {
+        reads += 1
+        return {
+          top: (listTop + box.top - scrollPos) * scale,
+          height: box.height * scale,
+        } as DOMRect
+      }
+      return box
+    }
+    const rows = new Map<number, Box>()
+    const unmeasured = new Set<number>()
+    let queued = false
+
+    function render(): void {
+      queued = false
+      renders += 1
+      // A test counts the renders: an endless loop of microtasks can't time out.
+      if (renders > 500) return
+      driver.setLength(count)
+      const children: FakeElement[] = []
+      const mounted = new Set<number>()
+      let end = css.padding
+      let previousAfter: number | undefined
+      const place = (box: Box, height: number, before = 0, after = 0): void => {
+        box.top =
+          previousAfter === undefined
+            ? end + before
+            : end + css.gap + Math.max(previousAfter, before)
+        box.height = height
+        end = box.top + height
+        previousAfter = after
+        children.push(box.element)
+      }
+      for (const segment of driver.segments(persisted)) {
+        if (segment.kind === "spacer") {
+          place(createBox({ "data-naos-virtual-spacer": "" }), segment.size)
+          continue
+        }
+        for (let i = segment.start; i < segment.end; i += 1) {
+          if (!rows.has(i)) {
+            rows.set(i, createBox())
+            unmeasured.add(i)
+          }
+          place(rows.get(i)!, rowSize, css.before, css.after + (i % 2) * css.everyOther)
+          mounted.add(i)
+        }
+      }
+      for (const [i, { element }] of rows) {
+        if (mounted.has(i)) continue
+        driver.unobserveRow(element as unknown as Element)
+        rows.delete(i)
+        unmeasured.delete(i)
+      }
+      list.children = children
+      contentSize = scale && end + (previousAfter ?? 0) + css.padding
+      scrollPos = clampScroll(scrollPos)
+      if (measured) {
+        for (const i of unmeasured) driver.observeRow(rows.get(i)!.element as never, i)
+      }
+    }
+    const invalidate = (): void => {
+      if (queued) return
+      queued = true
+      queueMicrotask(render)
+    }
+
+    const common = { layout, anchor, onRange: invalidate }
+    const driver =
+      kind === "window"
+        ? windowDriver(list as unknown as HTMLElement, common)
+        : (kind === "scaled" ? scaledContainerDriver : containerDriver)(
+            list as unknown as HTMLElement,
+            { ...common, scroller: "self", ...(maxScrollSize ? { maxScrollSize } : {}) },
+          )
+
+    invalidate()
+
+    let reported = 0
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 100; i += 1) await Promise.resolve()
+    }
+    /** What a browser does in a few frames: scroll events, then ResizeObserver, then the end of the scroll. */
+    async function settle(): Promise<void> {
+      for (let frame = 0; frame < 3; frame += 1) {
+        await flush()
+        if (scrollPos !== reported) {
+          reported = scrollPos
+          ;(isWindow ? win : list).dispatch("scroll")
+          await flush()
+        }
+        if (measured && unmeasured.size > 0) {
+          const batch = Array.from(unmeasured, (i) => [rows.get(i)!.element, rowSize] as const)
+          unmeasured.clear()
+          ro.measure(batch)
+          await flush()
+        }
+      }
+    }
+
+    return {
+      driver,
+      layout,
+      css,
+      settle,
+      flush,
+      ro,
+      invalidate,
+      /** Where a row is relative to the viewport's top; `NaN` when it isn't mounted. */
+      top: (i: number) => (rows.has(i) ? listTop + rows.get(i)!.top - scrollPos : Number.NaN),
+      firstRow: () => Array.from(rows.keys()).find((i) => rows.get(i)!.top >= scrollPos - listTop)!,
+      /** How far the last row's end is below the viewport's end. */
+      belowEnd: () => listTop + rows.get(count - 1)!.top + rowSize - scrollPos - viewport,
+      position: () => scrollPos,
+      renders: () => renders,
+      scrollBy(px: number) {
+        scrollPos = clampScroll(scrollPos + px)
+      },
+      scrollEnd: () => (isWindow ? win : list).dispatch("scrollend"),
+      append() {
+        count += 1
+        invalidate()
+      },
+      /** Changes the viewport height and reports it, like a keyboard that opens. */
+      resize(px: number) {
+        viewport = px
+        scrollPos = clampScroll(scrollPos)
+        if (isWindow) win.dispatch("resize")
+        else ro.deliver([{ target: list }])
+      },
+      /** `display: none` on an ancestor: rows report it before the scroller does. */
+      hide() {
+        viewport = contentSize = scrollPos = scale = 0
+        ro.measure(Array.from(rows.values(), ({ element }) => [element, 0] as const))
+      },
+      /** Keeps rows mounted outside the window. */
+      persist(indices: number[]) {
+        persisted = indices
+        invalidate()
+      },
+      setScale(value: number) {
+        scale = value
+      },
+      takeReads() {
+        const taken = reads
+        reads = 0
+        return taken
+      },
+      destroy() {
+        driver.destroy()
+        ro.restore()
+      },
+    }
+  }
+
+  it("doesn't render forever when a scaled list starts at its end", async () => {
+    for (const [size, rowSize] of [
+      [72, 24],
+      [40, 72],
+    ]) {
+      const list = createRenderedList({
+        kind: "scaled",
+        measured: true,
+        size,
+        rowSize,
+        anchor: "end",
+        maxScrollSize: 9000,
+      })
+      try {
+        await list.settle()
+        expect(list.renders()).toBeLessThan(20)
+        list.hide()
+        await list.settle()
+        expect(list.renders()).toBeLessThan(40)
+      } finally {
+        list.destroy()
+      }
     }
   })
 })
