@@ -2754,6 +2754,10 @@ mod tests {
             ("", "{ function state() {} } api.formControl({ state: 1 })"),
             ("", "[1].map((state) => state + 1)"),
             (
+                "",
+                "const report = function state(label = state.name) { return label }; report()",
+            ),
+            (
                 "effect(() => { const run = (effect) => effect(); run(() => {}) });",
                 "",
             ),

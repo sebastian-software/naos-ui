@@ -896,8 +896,9 @@ struct ScopedReferenceChecker<'name> {
     /// Function scopes whose parameters are being visited. Parameter
     /// defaults don't see the body's declarations.
     in_params: Vec<usize>,
-    /// The name of a class expression, which only its own scope binds.
-    class_expression_name: Option<String>,
+    /// The name of a class or function expression, which only its own scope
+    /// binds.
+    expression_name: Option<String>,
     error: Option<CompilerError>,
 }
 
@@ -928,7 +929,7 @@ impl<'name> ScopedReferenceChecker<'name> {
             var_binding: false,
             saved_var_binding: Vec::new(),
             in_params: Vec::new(),
-            class_expression_name: None,
+            expression_name: None,
             error: None,
         }
     }
@@ -1013,8 +1014,12 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
         self.scope_stack.push(scope);
         self.saved_var_binding.push(self.var_binding);
         self.var_binding = false;
-        if let Some(name) = self.class_expression_name.take() {
-            self.bind(&name, Some(scope));
+        if let Some(name) = self.expression_name.take()
+            && self.collecting
+        {
+            // Unlike the body's declarations, parameter defaults see it too.
+            self.scopes[scope].params.push(name.clone());
+            self.scopes[scope].names.push(name);
         }
     }
 
@@ -1026,7 +1031,7 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         let name = identifier.name.as_str();
         // Bound when the class scope opens, see `visit_class()`.
-        if self.class_expression_name.as_deref() == Some(name) {
+        if self.expression_name.as_deref() == Some(name) {
             return;
         }
         let scope = if self.var_binding {
@@ -1073,13 +1078,16 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         // A declaration's name belongs to the enclosing scope, which in a
-        // module (strict code) is the enclosing block. The walk binds it in
-        // the function's own scope too, which is harmless.
-        if function.is_declaration()
-            && let Some(identifier) = &function.id
-        {
-            let scope = self.current_scope();
-            self.bind(identifier.name.as_str(), scope);
+        // module (strict code) is the enclosing block, an expression's only to
+        // the function's own scope. The walk binds a declaration's name in the
+        // function's own scope too, which is harmless.
+        if let Some(identifier) = &function.id {
+            if function.is_declaration() {
+                let scope = self.current_scope();
+                self.bind(identifier.name.as_str(), scope);
+            } else {
+                self.expression_name = Some(identifier.name.as_str().to_owned());
+            }
         }
         walk::walk_function(self, function, flags);
     }
@@ -1093,7 +1101,7 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
                 let scope = self.current_scope();
                 self.bind(identifier.name.as_str(), scope);
             } else {
-                self.class_expression_name = Some(identifier.name.as_str().to_owned());
+                self.expression_name = Some(identifier.name.as_str().to_owned());
             }
         }
         walk::walk_class(self, class);
