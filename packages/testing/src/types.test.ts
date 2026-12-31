@@ -17,13 +17,33 @@ declare class TypedProbeElement extends HTMLElement {
   set value(value: string)
 }
 
+// Every HTMLElement fits these two structurally. Their props still count.
+declare class TitleOnlyElement extends HTMLElement {
+  title: string
+}
+declare class OptionalOnlyElement extends HTMLElement {
+  count?: number
+}
+
+// Declares DOM properties again, as a component with props of these names does.
+declare class OverridingElement extends HTMLElement {
+  dir: "ltr" | "rtl"
+  offsetWidth: number
+  prefix: string
+}
+
 declare global {
   interface HTMLElementTagNameMap {
     "typed-probe": TypedProbeElement
+    "title-only-probe": TitleOnlyElement
+    "optional-only-probe": OptionalOnlyElement
+    "overriding-probe": OverridingElement
   }
 }
 
 declare const element: TypedProbeElement
+declare const optionalOnlyElement: OptionalOnlyElement
+declare const overridingElement: OverridingElement
 declare const untypedElement: HTMLElement
 declare const tagName: string
 declare const bag: Record<string, unknown>
@@ -65,6 +85,11 @@ async function probe() {
   await component.setProps({ hidden: true, id: "a", onclick: null, title: "t" })
   await component.setProps({ classList: "a b", part: "x", style: "color: red", textContent: null })
 
+  await mount("iframe", { props: { sandbox: "allow-scripts" } })
+  await (await mount("output")).setProps({ htmlFor: "a b" })
+  await mount("a", { props: { relList: "noopener" } })
+  await mount("link", { props: { blocking: "render", sizes: "any" } })
+
   // `undefined` restores a default; loosely typed bags stay assignable.
   await component.setProps({ count: undefined })
   await component.setProps(bag)
@@ -73,6 +98,41 @@ async function probe() {
   await mount("typed-probe", options)
   const partial: Partial<TypedProbeElement> = {}
   await mount("typed-probe", { props: partial })
+
+  // A declared tag is checked even when it adds no property name to HTMLElement.
+  const titleOnly = await mount("title-only-probe", { props: { title: "a" } })
+  await titleOnly.setProps({ title: "b" })
+  // @ts-expect-error wrong value
+  await mount("title-only-probe", { props: { title: 1 } })
+  // @ts-expect-error misspelled prop
+  await mount("title-only-probe", { props: { titel: "a" } })
+  // @ts-expect-error wrong value
+  await titleOnly.setProps({ title: 1 })
+  // @ts-expect-error misspelled prop
+  await titleOnly.setProps({ titel: "a" })
+  // @ts-expect-error a native element has no such property
+  await mount("section", { props: { anything: 1 } })
+
+  // So is an element whose own properties are all optional.
+  const optionalOnly = await mount(optionalOnlyElement, { props: { count: 1 } })
+  await optionalOnly.setProps({ count: 2 })
+  // @ts-expect-error misspelled prop, by tag
+  await mount("optional-only-probe", { props: { cuont: 1 } })
+  // @ts-expect-error misspelled prop, by element
+  await mount(optionalOnlyElement, { props: { cuont: 1 } })
+  // @ts-expect-error wrong value, by element
+  await mount(optionalOnlyElement, { props: { count: "1" } })
+  // @ts-expect-error misspelled prop
+  await optionalOnly.setProps({ cuont: 1 })
+
+  // A redeclared DOM property counts as the element declares it.
+  const overriding = await mount("overriding-probe", { props: { offsetWidth: 1, prefix: "$" } })
+  await overriding.setProps({ dir: "rtl", offsetWidth: 2 })
+  await mount(overridingElement, { props: { offsetWidth: 1, prefix: "$" } })
+  // @ts-expect-error narrower than HTMLElement's string
+  await overriding.setProps({ dir: "auto" })
+  // @ts-expect-error still readonly
+  await overriding.setProps({ offsetHeight: 1 })
 
   // Without a declaration, any prop goes.
   const untyped = await mount("no-declaration", { props: { anything: 1 } })
@@ -89,6 +149,10 @@ async function probe() {
   const typedElement: TypedProbeElement = (await mountWith(element, { count: 1 })).element
   // @ts-expect-error misspelled prop through a generic helper
   await mountWith(element, { cuont: 1 })
+  // @ts-expect-error the returned handle knows its element again
+  await (await mountWithId(element)).setProps({ cuont: 1 })
+  // @ts-expect-error the returned handle knows its element again
+  await (await mountTagWithId("typed-probe")).setProps({ cuont: 1 })
 
   return [handles, current, typedElement]
 }
@@ -96,6 +160,19 @@ async function probe() {
 async function mountWith<Host extends HTMLElement>(host: Host, props: NaosElementProps<Host>) {
   const component = await mount(host, { props })
   await component.setProps(props)
+  return component
+}
+
+// Inside a generic helper the element type is still open, so any prop goes.
+async function mountWithId<Host extends HTMLElement>(host: Host) {
+  const component = await mount(host, { props: { id: "fixture" } })
+  await component.setProps({ id: "changed" })
+  return component
+}
+
+async function mountTagWithId<TagName extends keyof HTMLElementTagNameMap>(tag: TagName) {
+  const component = await mount(tag, { props: { id: "fixture" } })
+  await component.setProps({ id: "changed" })
   return component
 }
 

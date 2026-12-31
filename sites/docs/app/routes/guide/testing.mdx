@@ -65,6 +65,20 @@ function mountDialog(props: NaosElementProps<NaosDialogElement>) {
 }
 ```
 
+The check has a few gaps:
+
+* A component whose props all exist on `HTMLElement`, for example a single
+  `title`, looks like a plain `HTMLElement` when you pass the element. It then
+  takes any prop. Mount it by its tag to have the props checked.
+* In a generic helper such as `mountFixture<T extends HTMLElement>(element: T)`,
+  the element type is still open, so `mount(element, { props })` takes any prop.
+  Let the helper accept `NaosElementProps<T>` and its callers are checked.
+* In an element class you write by hand, a setter can take more than its getter
+  returns. TypeScript only shows the getter's type, so the wider value is an
+  error. Assign it to `component.element` and `await flush()`.
+* A getter without a setter that replaces a writable DOM property such as
+  `title` still counts as writable. Setting it throws a `TypeError`.
+
 ## Testing Your Own Components
 
 Prebuilt packages such as `@naos-ui/primitives` ship compiled output, so
