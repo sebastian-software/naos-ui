@@ -962,6 +962,29 @@ describe("keeping the reader's place", () => {
     expect(view.screenTop(100)).toBe(0)
   })
 
+  it("forgets the target of scrollToIndex when its row is removed", async () => {
+    const measure = stubResizeObserver()
+    const view = setup("self", { layout: measuredLayout(40) })
+    const rows = range(0, 200)
+    view.set(rows)
+    await settle()
+    const above = {} as Element
+    view.driver.observeRow(above, 99)
+    measure([above], 70)
+    view.driver.scrollToIndex(100, { align: "start" })
+    await settle()
+    const before = view.screenTop(101)
+    view.set(rows.filter((row) => row.id !== 100))
+    view.driver.observeRow(above, 99)
+    await settle()
+    // The next measurement must not move row 99 to where row 100 was.
+    const below = {} as Element
+    view.driver.observeRow(below, 110)
+    measure([below], 50)
+    await settle()
+    expect(view.screenTop(101)).toBe(before)
+  })
+
   it("holds the reader's row when a measured row moves in above it", async () => {
     const measure = stubResizeObserver()
     const view = setup("self", { layout: measuredLayout(40) })

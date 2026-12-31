@@ -54,7 +54,7 @@ export function measuredLayout(
   let measuredSum = 0
   let medianAdopted = false
   /** Lets a bound measurer move its row indices along with a shifted `setLength`. */
-  let shiftRows: ((by: number) => void) | undefined
+  let shiftRows: ((by: number, at: number) => void) | undefined
   /** Row that the last `setLength` holds in place, if any. */
   let heldRow = -1
 
@@ -141,7 +141,7 @@ export function measuredLayout(
       sizes.copyWithin(added, added - by, count)
       sizes.fill(UNMEASURED, 0, added)
       sizes.fill(UNMEASURED, moved, count)
-      shiftRows?.(by)
+      shiftRows?.(by, at)
     }
     forgetMeasured(nextCount, moved)
     sizes.fill(UNMEASURED, nextCount, Math.max(nextCount, moved))
@@ -306,14 +306,15 @@ export function measuredLayout(
     }
 
     // Sizes moved with the shift; keep observed rows on the same items.
-    shiftRows = (by) => {
+    shiftRows = (by, at) => {
       elementAt.clear()
       for (const element of observed) {
         const index = indexByElement.get(element)! + by
         indexByElement.set(element, index)
         elementAt.set(index, element)
       }
-      if (pendingAlign) pendingAlign.index += by
+      // The target of a jump is gone when the row held in its place comes after it.
+      if (pendingAlign && (pendingAlign.index += by) < at + by) pendingAlign = null
     }
 
     function listen(add: boolean): void {
