@@ -274,9 +274,15 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       let merged: readonly Item[]
       try {
         merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, nextKeys)
-        // Objects count as keys by identity, which sharing would change.
-        const hasObjectKeys = Array.from(nextKeys ?? []).some((key) => Object(key) === key)
-        if (!hasObjectKeys) merged = replaceEqualDeep(state.items, merged)
+        const shared = replaceEqualDeep(state.items, merged)
+        // An old item can have another key than its equal new one, such as an
+        // object or its serialized form. Then the new items have to stay.
+        const keys = Array.from(nextKeys ?? [])
+        const keepsKeys = shared.every(
+          (item, i) =>
+            item === merged[i] || !options.dedupeBy || options.dedupeBy(item) === keys[i],
+        )
+        if (keepsKeys) merged = shared
       } catch (error) {
         fail(error)
         return

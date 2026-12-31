@@ -435,6 +435,24 @@ describe("paginatedResource persistent seenKeys deduplication", () => {
     resource.dispose()
   })
 
+  it("keeps items apart by keys that depend on the order of their properties", async () => {
+    type Item = { readonly a: number; readonly b: number }
+    let first: Item = { a: 1, b: 2 }
+    const resource = paginatedResource(
+      "serialized-keys",
+      async (_key, { cursor }: { cursor?: string }) =>
+        cursor ? { items: [{ a: 1, b: 2 }] } : { items: [first], nextCursor: "2" },
+      { dedupeBy: (item) => JSON.stringify(item) },
+    )
+    await resource.refetch()
+    first = { b: 2, a: 1 }
+    await resource.refetch()
+    await resource.loadMore()
+    const keys = resource.snapshot().items.map((item) => JSON.stringify(item))
+    expect(keys).toEqual(['{"b":2,"a":1}', '{"a":1,"b":2}'])
+    resource.dispose()
+  })
+
   it("still knows the items it has when a reload can't be compared with them", async () => {
     type Item = { readonly id: number; readonly label: string }
     let isBroken = false

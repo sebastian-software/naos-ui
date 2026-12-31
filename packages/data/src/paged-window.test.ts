@@ -704,6 +704,58 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     expect(resource.snapshot().loadedPageCount).toBe(0)
   })
 
+  it("doesn't wait for a delayed page that was fetched in the meantime", async () => {
+    for (const isBroken of [false, true]) {
+      vi.useFakeTimers()
+      try {
+        let calls = 0
+        const resource = pagedWindowResource(
+          "delayed-then-invalidated",
+          async () => {
+            calls += 1
+            if (isBroken) throw new Error("offline")
+            return { items: ["row"] }
+          },
+          { totalCount: 1, initialRange: { start: 0, end: 0 }, debounce: 100 },
+        )
+        let hasRange = false
+        resource.subscribe(() => {
+          if (!hasRange) resource.setRange({ start: 0, end: 1 })
+          hasRange = true
+        })
+        const settled = resource.refetch()
+        resource.invalidatePage(0)
+        await settled
+        expect(resource.snapshot().status).toBe(isBroken ? "error" : "success")
+        // Nor does the delayed run fetch the page again.
+        await vi.advanceTimersByTimeAsync(200)
+        expect(calls).toBe(1)
+        resource.dispose()
+      } finally {
+        vi.useRealTimers()
+      }
+    }
+  })
+
+  it("keeps Node running while refetch() waits for a delayed range, but not otherwise", async () => {
+    const timeouts = vi.spyOn(globalThis, "setTimeout")
+    for (const isAwaited of [false, true]) {
+      const resource = pagedWindowResource("delayed-in-node", async () => ({ items: ["row"] }), {
+        totalCount: 1,
+        initialRange: { start: 0, end: 0 },
+        debounce: 60_000,
+      })
+      resource.subscribe(() => resource.setRange({ start: 0, end: 1 }))
+      const settled = isAwaited ? resource.refetch() : resource.setRange({ start: 0, end: 1 })
+      const call = timeouts.mock.calls.findLastIndex(([, delay]) => delay === 60_000)
+      const timer = timeouts.mock.results[call]!.value as NodeJS.Timeout
+      expect(timer.hasRef()).toBe(isAwaited)
+      resource.dispose()
+      await settled
+    }
+    timeouts.mockRestore()
+  })
+
   it("doesn't wait in refetch() for a fetcher that ignores being aborted", async () => {
     for (const abort of ["invalidatePage", "refetch", "setRange", "dispose"] as const) {
       let calls = 0

@@ -329,9 +329,10 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   let generation = 0
   let started = false
   let disposed = false
-  // Page fetches that wait for `debounce`. `finish` settles those who wait for them.
+  // Pages that wait for `debounce`. `finish` settles those who wait for them.
   let delayed:
     | {
+        readonly pages: Set<number>
         readonly timer: ReturnType<typeof setTimeout>
         readonly promise: Promise<void>
         readonly finish: () => void
@@ -536,6 +537,9 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     const limit = pageLimit(pageIndex)
     if (limit <= 0) return Promise.resolve()
 
+    // The delayed run has nothing left to do once all of its pages were fetched.
+    if (delayed?.pages.delete(pageIndex) && delayed.pages.size === 0) clearDebounce()
+
     const isObsolete = (): boolean => disposed || runGen !== generation || controller.signal.aborted
 
     const fail = (error: unknown): void => {
@@ -636,7 +640,12 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       const waits = computeBands().orderedPages.flatMap(
         (pageIndex) => inFlight.get(pageIndex)?.promise ?? [],
       )
-      if (delayed !== undefined) waits.push(delayed.promise)
+      if (delayed !== undefined) {
+        // Node may not exit while someone waits for this.
+        const timer = delayed.timer as unknown as { ref?: () => void }
+        if (typeof timer.ref === "function") timer.ref()
+        waits.push(delayed.promise)
+      }
       if (waits.length === 0) return
       await Promise.all(waits)
     }
@@ -661,13 +670,14 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       return []
     }
 
+    const wanted = new Set(missing)
     const startMissing = (shouldEmit: boolean): Promise<void>[] => {
       if (disposed) return []
       const runGen = generation
       const active = computeBands()
       const promises: Promise<void>[] = []
       for (const pageIndex of active.orderedPages) {
-        if (needsFetch(pageIndex)) {
+        if (wanted.has(pageIndex) && needsFetch(pageIndex)) {
           promises.push(fetchPage(pageIndex, runGen))
         }
       }
@@ -686,7 +696,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         startMissing(true)
         finish()
       }, debounceMs)
-      delayed = { timer, promise, finish }
+      delayed = { pages: wanted, timer, promise, finish }
       const candidate = timer as unknown as { unref?: () => void }
       if (typeof candidate.unref === "function") candidate.unref()
       return []
