@@ -3000,6 +3000,171 @@ describe("structural sharing and equality bail-out", () => {
     expect(result.extra).toBe(changed.extra)
   })
 
+  it.each(["id", "_id", "key"])("keeps list items with the same %s when they move", (name) => {
+    const item = (known: unknown, title = `Item ${known}`) => ({ [name]: known, title })
+    const prev = [item(1), item("b"), item(3n)]
+    const [one, b, three] = prev
+
+    const added = replaceEqualDeep(prev, [item(0), item(1), item("b"), item(3n)])
+    expect(added).toEqual([item(0), one, b, three])
+    expect(added.slice(1).map((entry, index) => entry === prev[index])).toEqual([true, true, true])
+
+    const removed = replaceEqualDeep(prev, [item("b"), item(3n)])
+    expect(removed[0]).toBe(b)
+    expect(removed[1]).toBe(three)
+
+    const changed = replaceEqualDeep(prev, [item(3n), item("b", "New"), item(1)])
+    expect(changed).toEqual([item(3n), item("b", "New"), item(1)])
+    expect(changed[0]).toBe(three)
+    expect(changed[2]).toBe(one)
+  })
+
+  it("uses the first of id, _id and key that can be one", () => {
+    const item = { id: { external: "A" }, _id: "a" }
+    const prev = [item, { id: null, _id: Number.NaN, key: 1 }]
+    const next = structuredClone([{ id: 0 }, ...prev])
+    expect(replaceEqualDeep(prev, next)[1]).toBe(item)
+    expect(replaceEqualDeep(prev, next)[2]).toBe(prev[1])
+  })
+
+  it("shares what is equal inside a list item that moved and changed", () => {
+    const prev = [{ id: 1 }, { id: 2, tags: ["a"], author: { name: "Ada" } }]
+    const next = [{ id: 2, tags: ["a", "b"], author: { name: "Ada" } }]
+    const [shared] = replaceEqualDeep(prev, next)
+    expect(shared).toEqual(next[0])
+    expect((shared as { author: object }).author).toBe(prev[1]!.author)
+  })
+
+  it("gives the right result for lists with repeated, missing or odd keys", () => {
+    const lists: unknown[][] = [
+      [{ id: 1, a: 1 }, { id: 1, a: 2 }, { id: 2 }],
+      [
+        { id: 1, a: 2 },
+        { id: 1, a: 1 },
+      ],
+      [{ a: 1 }, { id: 1, a: 2 }, "text", null],
+      [{ id: null, a: 1 }, { id: {}, a: 2 }, { id: NaN }, { id: "1", a: 1 }],
+      [],
+      // Holes stay holes, also at the end.
+      Array.from({ length: 2 }),
+      Object.assign([{ id: 2 }], { length: 3 }),
+      // oxlint-disable-next-line no-sparse-arrays
+      [, { id: 1, a: 1 }],
+    ]
+    for (const prev of lists) {
+      for (const next of lists) {
+        const [before, after] = [structuredClone(prev), structuredClone(next)]
+        const shared = replaceEqualDeep(prev, next)
+        expect(shared).toStrictEqual(after)
+        expect(Object.keys(shared)).toEqual(Object.keys(after))
+        expect([prev, next]).toStrictEqual([before, after])
+      }
+    }
+  })
+
+  it("reads each item of a list with repeated ids or shared objects once", () => {
+    let reads = 0
+    const counted = (id: number, n: number) => ({
+      id,
+      get n() {
+        reads += 1
+        return n
+      },
+    })
+    const size = 50
+    const repeated = (offset: number) =>
+      Array.from({ length: size }, (_, index) => counted(1, index + offset))
+    replaceEqualDeep(repeated(0), [{ id: 2 }, ...repeated(1)])
+    // Two for comparing and copying a changed value on each side.
+    expect(reads).toBeLessThanOrEqual(4 * size)
+
+    reads = 0
+    const choices = Array.from({ length: size }, (_, index) => counted(index, index))
+    const rows = Array.from({ length: size }, (_, id) => ({ id, choices }))
+    const added = replaceEqualDeep([], rows)
+    expect(added[0]!.choices).toBe(choices)
+    expect(reads).toBe(size)
+
+    reads = 0
+    const list = rows.map(({ id }) => ({ id: id + size, choices }))
+    replaceEqualDeep({ rows }, { alias: list, rows: list })
+    expect(reads).toBeLessThanOrEqual(2 * size)
+  })
+
+  it("keeps cycles in list items that moved", () => {
+    type Row = { id: number; list?: Row[]; inner?: { list?: Row[] } }
+    const row: Row = { id: 1 }
+    const next: Row[] = [{ id: 2 }, row]
+    row.list = next
+    const shared = replaceEqualDeep([row], next)
+    expect(shared[1]!.list).toBe(shared)
+
+    // The old row refers to itself, a copy of it in the new list to the old one.
+    const old: Row & { self?: Row } = { id: 1 }
+    old.self = old
+    const copied = replaceEqualDeep([old], [{ id: 2 }, { ...old }])
+    expect(copied[1]!.self).toBe(old)
+    expect(copied[1]).not.toBe(old)
+
+    const inner: Row["inner"] = {}
+    const nested: Row[] = [{ id: 2 }, { id: 1, inner }]
+    inner.list = nested
+    const sharedNested = replaceEqualDeep([{ id: 1, inner }], nested)
+    expect(sharedNested[1]!.inner!.list).toBe(sharedNested)
+  })
+
+  it("finds a list item that made room for a hole", () => {
+    const prev = [{ id: 1 }]
+    // oxlint-disable-next-line no-sparse-arrays
+    expect(replaceEqualDeep(prev, [, { id: 1 }])[1]).toBe(prev[0])
+  })
+
+  it("doesn't read the id of class instances and of items that are the same", () => {
+    class Row {
+      get id() {
+        throw new Error("Not loaded.")
+      }
+    }
+    const next = [new Row(), new Row()]
+    expect(replaceEqualDeep([{ id: 1 }, new Row()], next)).toEqual(next)
+
+    const same = {
+      get id(): number {
+        throw new Error("Not loaded.")
+      },
+    }
+    const shared = replaceEqualDeep([same, { id: 1 }], [same, { id: 2 }])
+    expect(shared[0]).toBe(same)
+    expect(shared[1]).toEqual({ id: 2 })
+  })
+
+  it("takes arrays with named properties as they are", () => {
+    const [prev, next] = ["a1", "b a1"].map((text) => /a(\d)/.exec(text)!)
+    expect([...prev!]).toEqual([...next!])
+    expect(replaceEqualDeep(prev, next)).toBe(next)
+    expect(replaceEqualDeep({ match: prev }, { match: next }).match).toBe(next)
+    // Without items, with holes, and with names that look like an index.
+    const empty = Object.assign([], { total: 1 })
+    const sparse = Object.assign([], { length: 1, total: 1 })
+    for (const named of [empty, sparse, Object.assign([1], { 4294967295: 1 })]) {
+      expect(replaceEqualDeep([...named], named)).toBe(named)
+    }
+    const negative = Object.assign([], { "-1": 1 })
+    expect(replaceEqualDeep([], negative)).toBe(negative)
+    // The class for copies isn't read from the old array.
+    const odd = Object.assign([1, 2], { constructor: "metadata" })
+    expect(replaceEqualDeep(odd, [1, 3])).toEqual([1, 3])
+    // The name is gone.
+    expect(Object.keys(replaceEqualDeep(Object.assign([1], { total: 1 }), [1]))).toEqual(["0"])
+  })
+
+  it("returns arrays of this realm when the old one is from another", () => {
+    const prev = runInNewContext("[{ id: 1 }, { id: 2 }]") as { id: number }[]
+    const shared = replaceEqualDeep(prev, [prev[0]!, { id: 3 }])
+    expect(shared).toBeInstanceOf(Array)
+    expect(shared[0]).toBe(prev[0])
+  })
+
   it("preserves unchanged references across SWR refetches and skips identical write notifications", async () => {
     const cache = new NaosResourceCache()
     let calls = 0
