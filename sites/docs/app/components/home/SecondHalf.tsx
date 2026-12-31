@@ -246,7 +246,7 @@ const YARD = [
   },
   {
     href: "guide/oxc-tools/",
-    stage: "Experimental",
+    stage: "Preview",
     text: "Publish your elements as a typed library with tsdown, or bundle them with Rolldown. No Vite needed.",
     title: "Libraries",
   },

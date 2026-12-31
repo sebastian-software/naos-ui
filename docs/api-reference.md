@@ -30,7 +30,7 @@ come from the TSDoc on each export.
 | `@naos-ui/compiler-*`    | Preview      | Platform-specific optional native compiler bindings.                               |
 | `@naos-ui/compiler-wasm` | Experimental | WebAssembly compiler fallback for platforms without a native package.              |
 | `@naos-ui/vite`          | Preview      | Vite transform and build manifest plugin.                                          |
-| `@naos-ui/unplugin`      | Experimental | Component transform for Rolldown, tsdown, Rollup, and Vite.                        |
+| `@naos-ui/unplugin`      | Preview      | Component transform for Rolldown, tsdown, Rollup, and Vite.                        |
 | `@naos-ui/cli`           | Preview      | `naos compile`, `naos prerender`, and `naos info`.                                 |
 
 ## `@naos-ui/core`
@@ -358,7 +358,7 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 
 | Export                | Stability    | Purpose                                                                                                    |
 | --------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
-| `naosPlugin`          | Experimental | Plugin with `.rolldown()` (also for tsdown), `.rollup()` and `.vite()` accessors. Also the default export. |
+| `naosPlugin`          | Preview      | Plugin with `.rolldown()` (also for tsdown), `.rollup()` and `.vite()` accessors. Also the default export. |
 | `naosUnpluginFactory` | Experimental | The factory behind `naosPlugin`, for your own unplugin instance. From `@naos-ui/unplugin/factory`.         |
 
 Options: `include` and `exclude` (regular expressions), `domBackend`, `mode`
