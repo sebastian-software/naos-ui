@@ -298,18 +298,25 @@ pub fn render_declarative_shadow_dom_module_with_inline_styles(
         props,
         inline_styles,
     )?;
-    renderer.hydrated_fields = hydrated_fields(&analyzed.module);
-    renderer.render(&analyzed.module.template)
+    let (fields, rejected) = match hydrated_fields(&analyzed.module) {
+        Ok(fields) => (Some(fields), None),
+        Err(error) => (None, Some(error)),
+    };
+    renderer.hydrated_fields = fields;
+    let result = renderer.render(&analyzed.module.template)?;
+    // The client build rejects this component too.
+    rejected.map_or(Ok(result), Err)
 }
 
 /// The node and text fields a client build of `module` resolves during
 /// hydration, with either DOM backend: the prerender marks only these.
 /// Computed in a direct `O(nodes)` walk over `module.template` instead of
-/// running full client JS code generation.
-fn hydrated_fields(module: &ComponentModule) -> Option<BTreeSet<String>> {
+/// running full client JS code generation. Fails for virtual lists that the
+/// client build rejects.
+fn hydrated_fields(module: &ComponentModule) -> CompilerResult<BTreeSet<String>> {
     let mut collector = HydratedFieldsCollector::new(module);
-    collector.visit_element(&module.template).ok()?;
-    Some(collector.fields)
+    collector.visit_element(&module.template)?;
+    Ok(collector.fields)
 }
 
 struct HydratedFieldsCollector<'a> {
@@ -317,15 +324,8 @@ struct HydratedFieldsCollector<'a> {
     next_node_index: usize,
     next_text_index: usize,
     svg_children: bool,
-    ancestors: Vec<HydratedAncestor>,
+    ancestors: Vec<ElementAncestor>,
     fields: BTreeSet<String>,
-}
-
-struct HydratedAncestor {
-    tag_name: String,
-    field: String,
-    static_role: Option<String>,
-    has_aria_rowcount: bool,
 }
 
 impl<'a> HydratedFieldsCollector<'a> {
@@ -337,28 +337,6 @@ impl<'a> HydratedFieldsCollector<'a> {
             svg_children: false,
             ancestors: Vec::new(),
             fields: BTreeSet::new(),
-        }
-    }
-
-    fn mark_virtual_table_ancestor(&mut self, config: &TemplateListVirtual) {
-        let Some(parent) = self.ancestors.last() else {
-            return;
-        };
-        let parent_role = parent.static_role.as_deref();
-        let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
-            || matches!(
-                parent_role,
-                Some("grid" | "table" | "treegrid" | "rowgroup")
-            );
-        if !is_table_body_or_grid {
-            let _ = config;
-            return;
-        }
-        if let Some(table_ancestor) = self.ancestors.iter().rev().find(|ancestor| {
-            is_table_or_grid_container(&ancestor.tag_name, ancestor.static_role.as_deref())
-        }) && !table_ancestor.has_aria_rowcount
-        {
-            self.fields.insert(table_ancestor.field.clone());
         }
     }
 
@@ -418,15 +396,11 @@ impl<'a> HydratedFieldsCollector<'a> {
             self.fields.insert(field.clone());
         }
 
-        let lower_tag = tag_name.to_ascii_lowercase();
-        let static_role = static_string_attribute(element, "role");
-        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
-        self.ancestors.push(HydratedAncestor {
-            tag_name: lower_tag,
-            field: field.clone(),
-            static_role,
-            has_aria_rowcount,
-        });
+        self.ancestors.push(ElementAncestor::new(
+            element,
+            tag_name.to_ascii_lowercase(),
+            field.clone(),
+        ));
 
         let parent_svg = self.svg_children;
         let is_svg_element = parent_svg || is_svg_root(&tag_name);
@@ -479,8 +453,19 @@ impl<'a> HydratedFieldsCollector<'a> {
         if let Some(parent_field) = parent_alias {
             self.fields.insert(parent_field.to_owned());
         }
-        if let Some(config) = renderer.r#virtual.as_deref() {
-            self.mark_virtual_table_ancestor(config);
+        if let Some(config) = renderer.r#virtual.as_deref()
+            && let VirtualAriaMode::TableRow {
+                rowcount_target_field: Some(field),
+                ..
+            } = resolve_virtual_aria_mode(
+                &self.ancestors,
+                config,
+                parent_alias.is_some(),
+                &renderer.template,
+                renderer.span,
+            )?
+        {
+            self.fields.insert(field);
         }
         Ok(())
     }
@@ -1370,7 +1355,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_style_imports(&mut code)?;
         self.emit_component_imports(&mut code)?;
         self.emit_module_statements(&mut code)?;
-        self.emit_virtual_constants(&mut code)?;
+        self.emit_virtual_numbers(&mut code)?;
         self.emit_component_style_sheet(&mut code)?;
         self.emit_template_factory(&mut code)?;
         self.emit_kernel_spec(&mut code)?;
@@ -1415,13 +1400,21 @@ impl<'a> CodeGenerator<'a> {
         Ok(module)
     }
 
-    /// Values of `<For virtual>` options that read module constants. They are
-    /// computed at module scope, where no generated local shadows the authored
-    /// names.
-    fn emit_virtual_constants(&self, code: &mut String) -> CompilerResult<()> {
-        for constant in self.virtual_lists.iter().flat_map(|spec| &spec.constants) {
-            writeln!(code, "const {} = {};", constant.name, constant.source)
+    /// Reads the module constants of `<For virtual>` options. A function at
+    /// module scope, because no generated local shadows the authored names
+    /// there, and because a constant from an import cycle may not have a value
+    /// before the first list connects.
+    fn emit_virtual_numbers(&self, code: &mut String) -> CompilerResult<()> {
+        for spec in &self.virtual_lists {
+            if !spec.numbers.is_empty() {
+                writeln!(
+                    code,
+                    "const {} = () => ({{ {} }});",
+                    spec.numbers_function(),
+                    spec.numbers.join(", ")
+                )
                 .map_err(format_error)?;
+            }
         }
         Ok(())
     }
@@ -1553,14 +1546,11 @@ impl<'a> CodeGenerator<'a> {
         let tag_name = self.element_tag_name(element)?;
         let is_component_element = is_pascal_case_identifier(&element.tag_name);
         let lower_tag = tag_name.to_ascii_lowercase();
-        let static_role = static_string_attribute(element, "role");
-        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
-        let contains_virtual = element_contains_virtual_list(element);
+        let ancestor = ElementAncestor::new(element, lower_tag.clone(), field.clone());
         let sole_list = sole_list_child(element);
-        let needs_virtual_rowcount_hole =
-            is_table_or_grid_container(&lower_tag, static_role.as_deref())
-                && !has_aria_rowcount
-                && contains_virtual;
+        let needs_virtual_rowcount_hole = ancestor.is_table_or_grid()
+            && !ancestor.has_aria_rowcount
+            && ancestor.contains_virtual_list;
         let needs_hole = element
             .attributes
             .iter()
@@ -1599,19 +1589,7 @@ impl<'a> CodeGenerator<'a> {
         {
             self.virtual_thead_row_index = Some(1);
         }
-        let header_rows = if is_table_or_grid_container(&lower_tag, static_role.as_deref()) {
-            count_static_table_header_rows(element)
-        } else {
-            None
-        };
-        self.element_ancestors.push(ElementAncestor {
-            tag_name: lower_tag,
-            field: field.clone(),
-            static_role,
-            has_aria_rowcount,
-            header_rows,
-            contains_virtual_list: contains_virtual,
-        });
+        self.element_ancestors.push(ancestor);
 
         let children_steps_start = self.update_steps.len();
         if !is_void_html_element(&tag_name) {
@@ -2154,9 +2132,9 @@ impl<'a> CodeGenerator<'a> {
             && self
                 .virtual_lists
                 .iter()
-                .any(|spec| !spec.constants.is_empty())
+                .any(|spec| !spec.numbers.is_empty())
         {
-            kernel_helpers.push("checkVirtualNumber as __naosCheckVirtualNumber");
+            kernel_helpers.push("checkVirtualNumbers as __naosCheckVirtualNumbers");
         }
         if self.uses_duplicate_key_warning {
             kernel_helpers.push("warnDuplicateKey as __naosWarnDuplicateKey");
@@ -2473,6 +2451,9 @@ impl<'a> CodeGenerator<'a> {
         for spec in &self.virtual_lists {
             let field = &spec.field;
             writeln!(code, "  #{field}Virtual;").map_err(format_error)?;
+            if !spec.numbers.is_empty() {
+                writeln!(code, "  #{field}Numbers;").map_err(format_error)?;
+            }
             writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
             writeln!(code, "  #{field}Count = 0;").map_err(format_error)?;
@@ -2620,11 +2601,15 @@ impl<'a> CodeGenerator<'a> {
                 _ => String::new(),
             };
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
-            for constant in &spec.constants {
-                let check = format!(
-                    "__naosCheckVirtualNumber(this.localName, \"{}\", {}, {});",
-                    constant.option, constant.name, constant.is_count
-                );
+            if !spec.numbers.is_empty() {
+                writeln!(
+                    code,
+                    "      this.#{field}Numbers = {}();",
+                    spec.numbers_function()
+                )
+                .map_err(format_error)?;
+                let check =
+                    format!("__naosCheckVirtualNumbers(this.localName, this.#{field}Numbers);");
                 match self.mode {
                     CompileMode::Production => {}
                     CompileMode::Development => {
@@ -3627,8 +3612,6 @@ impl<'a> CodeGenerator<'a> {
         let children_steps_start = self.update_steps.len();
 
         let lower_tag = tag_name.to_ascii_lowercase();
-        let static_role = static_string_attribute(element, "role");
-        let has_aria_rowcount = element_has_named_attribute(element, "aria-rowcount");
 
         if lower_tag == "tr"
             && let Some(next_row_index) = self.virtual_thead_row_index.as_mut()
@@ -3654,20 +3637,8 @@ impl<'a> CodeGenerator<'a> {
             self.virtual_thead_row_index = Some(1);
         }
 
-        let contains_virtual = element_contains_virtual_list(element);
-        let header_rows = if is_table_or_grid_container(&lower_tag, static_role.as_deref()) {
-            count_static_table_header_rows(element)
-        } else {
-            None
-        };
-        self.element_ancestors.push(ElementAncestor {
-            tag_name: lower_tag,
-            field: field.clone(),
-            static_role,
-            has_aria_rowcount,
-            header_rows,
-            contains_virtual_list: contains_virtual,
-        });
+        self.element_ancestors
+            .push(ElementAncestor::new(element, lower_tag, field.clone()));
 
         let parent_svg = self.svg_children;
         let parent_svg_text = self.svg_text;
@@ -4690,7 +4661,8 @@ impl<'a> CodeGenerator<'a> {
         if let Some(virtual_config) = renderer.r#virtual.as_deref() {
             let spec = VirtualListSpec::new(field.clone(), virtual_config);
             let virtual_config = &spec.config.clone();
-            let aria_mode = self.resolve_virtual_aria_mode(
+            let aria_mode = resolve_virtual_aria_mode(
+                &self.element_ancestors,
                 virtual_config,
                 matches!(target, ListMountTarget::ExistingParent(_)),
                 &renderer.template,
@@ -5436,133 +5408,6 @@ impl<'a> CodeGenerator<'a> {
         patch_lines.extend(patch_body.into_iter().map(|line| format!("  {line}")));
         patch_lines.push("}".to_owned());
         self.list_methods.push(patch_lines);
-    }
-
-    fn resolve_virtual_aria_mode(
-        &self,
-        config: &TemplateListVirtual,
-        is_sole_child: bool,
-        row_template: &TemplateElement,
-        span: Option<DiagnosticSpan>,
-    ) -> CompilerResult<VirtualAriaMode> {
-        if config.scroller == TemplateListVirtualScroller::SelfContainer && !is_sole_child {
-            return Err(unsupported_with_code_at(
-                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                "<For> `virtual.scroller: \"self\"` requires <For> to be the sole child of its container element.",
-                DIAGNOSTIC_HINT_LISTS,
-                span,
-            ));
-        }
-
-        let Some(parent) = self.element_ancestors.last() else {
-            return Err(unsupported_with_code_at(
-                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                "Cannot determine ARIA list or grid semantics for a root-level virtual <For>; wrap it in a list (`<ul>`, `<ol>`, `role=\"listbox\"`) or table/grid container.",
-                DIAGNOSTIC_HINT_LISTS,
-                span,
-            ));
-        };
-
-        // A log is a live region that only grows at its end. Every row that
-        // scrolling mounts would be announced as a new message.
-        if self
-            .element_ancestors
-            .iter()
-            .any(|ancestor| ancestor.static_role.as_deref() == Some("log"))
-        {
-            return Err(unsupported_with_code_at(
-                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                "A virtual <For> can't be inside `role=\"log\"`. A log is a live region, so screen readers would read old messages out again whenever scrolling mounts their rows. Use a list such as `<ul>` (or `role=\"feed\"` with `<article>` rows), and announce new messages from a separate, visually hidden `role=\"log\"` element that holds no virtual list.",
-                DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
-                span,
-            ));
-        }
-
-        let parent_role = parent.static_role.as_deref();
-        let is_feed = parent_role == Some("feed");
-        if is_feed && !may_be_article(row_template) {
-            return Err(unsupported_with_code_at(
-                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                format!(
-                    "A `role=\"feed\"` contains only articles, but this virtual <For> renders <{}> rows. Return an `<article>` or add `role=\"article\"` to the row.",
-                    row_template.tag_name
-                ),
-                DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
-                span,
-            ));
-        }
-
-        let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
-            || matches!(
-                parent_role,
-                Some("grid" | "table" | "treegrid" | "rowgroup")
-            );
-
-        if is_table_body_or_grid {
-            let table_ancestor = self.element_ancestors.iter().rev().find(|ancestor| {
-                is_table_or_grid_container(&ancestor.tag_name, ancestor.static_role.as_deref())
-            });
-            let write_rowindex = !element_has_named_attribute(row_template, "aria-rowindex");
-            let header_rows = if let Some(explicit) = &config.header_rows {
-                explicit.source().to_owned()
-            } else if let Some(ancestor) = table_ancestor {
-                if let Some(counted) = ancestor.header_rows {
-                    counted.to_string()
-                } else if !write_rowindex {
-                    "0".to_owned()
-                } else {
-                    return Err(unsupported_with_code_at(
-                        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                        "Virtual table/grid header rows cannot be counted statically; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
-                        DIAGNOSTIC_HINT_LISTS,
-                        span,
-                    ));
-                }
-            } else if !write_rowindex {
-                "0".to_owned()
-            } else {
-                return Err(unsupported_with_code_at(
-                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                    "Virtual table/grid body has no enclosing table or grid in this template; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
-                    DIAGNOSTIC_HINT_LISTS,
-                    span,
-                ));
-            };
-            let rowcount_target_field = table_ancestor
-                .filter(|ancestor| !ancestor.has_aria_rowcount)
-                .map(|ancestor| ancestor.field.clone());
-            return Ok(VirtualAriaMode::TableRow {
-                rowcount_target_field,
-                header_rows,
-                write_rowindex,
-            });
-        }
-
-        let is_list_container = is_feed
-            || matches!(parent_role, Some("listbox" | "menu" | "tree" | "list"))
-            || matches!(parent.tag_name.as_str(), "ul" | "ol" | "menu");
-
-        if is_list_container {
-            if config.header_rows.is_some() {
-                return Err(unsupported_with_code_at(
-                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-                    "<For> `virtual.headerRows` is only supported inside table or grid containers.",
-                    DIAGNOSTIC_HINT_LISTS,
-                    span,
-                ));
-            }
-            return Ok(VirtualAriaMode::SetPos {
-                write_setsize: !element_has_named_attribute(row_template, "aria-setsize"),
-                write_posinset: !element_has_named_attribute(row_template, "aria-posinset"),
-            });
-        }
-
-        Err(unsupported_with_code_at(
-            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
-            "Cannot determine ARIA list or grid semantics for virtual <For>; add a static `role` (for example `role=\"listbox\"`, `role=\"list\"`, `role=\"feed\"`, or `role=\"grid\"`) or render inside `<ul>`, `<ol>`, or `<tbody>`.",
-            DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
-            span,
-        ))
     }
 
     fn emit_list_row_template(
@@ -8497,61 +8342,46 @@ enum ListMountTarget<'a> {
 
 struct VirtualListSpec {
     field: String,
-    /// The authored options, with each [`VirtualConstant`] read by its name.
+    /// The authored options. The ones the compiler doesn't know are read from
+    /// the `#<field>Numbers` object, which `connected()` creates.
     config: TemplateListVirtual,
-    constants: Vec<VirtualConstant>,
-}
-
-/// A `virtual` option whose value the compiler doesn't know.
-struct VirtualConstant {
-    /// The generated module-level `const`.
-    name: String,
-    /// The option as authored below `virtual`, for the development check.
-    option: &'static str,
-    /// The authored expression.
-    source: String,
-    /// Whether the option counts rows instead of measuring pixels.
-    is_count: bool,
+    /// The properties of that object, such as `size: ROW + GAP`.
+    numbers: Vec<String>,
 }
 
 impl VirtualListSpec {
     fn new(field: String, authored: &TemplateListVirtual) -> Self {
         let mut config = authored.clone();
-        let mut constants = Vec::new();
-        let mut hoist = |number: &mut TemplateListVirtualNumber,
-                         suffix: &str,
-                         option: &'static str,
-                         is_count: bool| {
+        let mut numbers = Vec::new();
+        let mut collect = |option: &str, number: &mut TemplateListVirtualNumber| {
             if let TemplateListVirtualNumber::Constant(source) = number {
-                let name = format!("__naosVirtual{}{suffix}", capitalize_ascii(&field));
-                constants.push(VirtualConstant {
-                    name: name.clone(),
-                    option,
-                    source: std::mem::replace(source, name),
-                    is_count,
-                });
+                numbers.push(format!("{option}: {source}"));
+                *source = format!("this.#{field}Numbers.{option}");
             }
         };
         match &mut config.layout {
-            TemplateListVirtualLayout::Fixed(size) => hoist(size, "Size", "size", false),
-            TemplateListVirtualLayout::Measured(estimate) => {
-                hoist(estimate, "Estimate", "estimate", false);
-            }
+            TemplateListVirtualLayout::Fixed(size) => collect("size", size),
+            TemplateListVirtualLayout::Measured(estimate) => collect("estimate", estimate),
         }
         if let Some(overscan) = &mut config.overscan {
-            hoist(overscan, "Overscan", "overscan", true);
+            collect("overscan", overscan);
         }
         if let Some(header_rows) = &mut config.header_rows {
-            hoist(header_rows, "HeaderRows", "headerRows", true);
+            collect("headerRows", header_rows);
         }
         if let Some(TemplateListVirtualScaled::MaxSize(max_size)) = &mut config.scaled {
-            hoist(max_size, "MaxSize", "scaled.maxSize", false);
+            collect("maxSize", max_size);
         }
         Self {
             field,
             config,
-            constants,
+            numbers,
         }
+    }
+
+    /// Name of the module-level function that returns the numbers.
+    fn numbers_function(&self) -> String {
+        format!("__naosVirtual{}Numbers", capitalize_ascii(&self.field))
     }
 }
 
@@ -8570,6 +8400,31 @@ struct ElementAncestor {
     contains_virtual_list: bool,
 }
 
+impl ElementAncestor {
+    fn new(element: &TemplateElement, tag_name: String, field: String) -> Self {
+        let mut ancestor = Self {
+            tag_name,
+            field,
+            static_role: static_role(element),
+            has_aria_rowcount: element_has_named_attribute(element, "aria-rowcount"),
+            header_rows: None,
+            contains_virtual_list: element_contains_virtual_list(element),
+        };
+        if ancestor.is_table_or_grid() {
+            ancestor.header_rows = count_static_table_header_rows(element);
+        }
+        ancestor
+    }
+
+    fn is_table_or_grid(&self) -> bool {
+        self.tag_name == "table"
+            || matches!(
+                self.static_role.as_deref(),
+                Some("grid" | "table" | "treegrid")
+            )
+    }
+}
+
 enum VirtualAriaMode {
     SetPos {
         write_setsize: bool,
@@ -8583,6 +8438,131 @@ enum VirtualAriaMode {
     },
 }
 
+/// The ARIA attributes a virtual list writes, from the element around it.
+fn resolve_virtual_aria_mode(
+    ancestors: &[ElementAncestor],
+    config: &TemplateListVirtual,
+    is_sole_child: bool,
+    row_template: &TemplateElement,
+    span: Option<DiagnosticSpan>,
+) -> CompilerResult<VirtualAriaMode> {
+    if config.scroller == TemplateListVirtualScroller::SelfContainer && !is_sole_child {
+        return Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "<For> `virtual.scroller: \"self\"` requires <For> to be the sole child of its container element.",
+            DIAGNOSTIC_HINT_LISTS,
+            span,
+        ));
+    }
+
+    let Some(parent) = ancestors.last() else {
+        return Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "Cannot determine ARIA list or grid semantics for a root-level virtual <For>; wrap it in a list (`<ul>`, `<ol>`, `role=\"listbox\"`) or table/grid container.",
+            DIAGNOSTIC_HINT_LISTS,
+            span,
+        ));
+    };
+
+    // A log is a live region that only grows at its end. Rows that scrolling
+    // mounts may be announced as new messages.
+    if ancestors
+        .iter()
+        .any(|ancestor| ancestor.static_role.as_deref() == Some("log"))
+    {
+        return Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "A virtual <For> can't be inside `role=\"log\"`. A log is a live region, and scrolling a virtual list mounts old rows again, so a screen reader may announce old messages as new. Use a list such as `<ul>` (or `role=\"feed\"` with `<article>` rows), and announce new messages from a separate, visually hidden `role=\"log\"` element that holds no virtual list.",
+            DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
+            span,
+        ));
+    }
+
+    let parent_role = parent.static_role.as_deref();
+    let is_feed = parent_role == Some("feed");
+    if is_feed && !may_be_article(row_template) {
+        return Err(unsupported_with_code_at(
+            DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+            "A `role=\"feed\"` contains only articles. Return an `<article>` without another role from this virtual <For>, or set `role=\"article\"` on the row.",
+            DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
+            span,
+        ));
+    }
+
+    let is_table_body_or_grid = matches!(parent.tag_name.as_str(), "tbody" | "table")
+        || matches!(
+            parent_role,
+            Some("grid" | "table" | "treegrid" | "rowgroup")
+        );
+
+    if is_table_body_or_grid {
+        let table_ancestor = ancestors
+            .iter()
+            .rev()
+            .find(|ancestor| ancestor.is_table_or_grid());
+        let write_rowindex = !element_has_named_attribute(row_template, "aria-rowindex");
+        let header_rows = if let Some(explicit) = &config.header_rows {
+            explicit.source().to_owned()
+        } else if let Some(ancestor) = table_ancestor {
+            if let Some(counted) = ancestor.header_rows {
+                counted.to_string()
+            } else if !write_rowindex {
+                "0".to_owned()
+            } else {
+                return Err(unsupported_with_code_at(
+                    DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                    "Virtual table/grid header rows cannot be counted statically; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
+                    DIAGNOSTIC_HINT_LISTS,
+                    span,
+                ));
+            }
+        } else if !write_rowindex {
+            "0".to_owned()
+        } else {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "Virtual table/grid body has no enclosing table or grid in this template; pass `headerRows` in `virtual` options or set `aria-rowindex` explicitly.",
+                DIAGNOSTIC_HINT_LISTS,
+                span,
+            ));
+        };
+        let rowcount_target_field = table_ancestor
+            .filter(|ancestor| !ancestor.has_aria_rowcount)
+            .map(|ancestor| ancestor.field.clone());
+        return Ok(VirtualAriaMode::TableRow {
+            rowcount_target_field,
+            header_rows,
+            write_rowindex,
+        });
+    }
+
+    let is_list_container = is_feed
+        || matches!(parent_role, Some("listbox" | "menu" | "tree" | "list"))
+        || matches!(parent.tag_name.as_str(), "ul" | "ol" | "menu");
+
+    if is_list_container {
+        if config.header_rows.is_some() {
+            return Err(unsupported_with_code_at(
+                DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+                "<For> `virtual.headerRows` is only supported inside table or grid containers.",
+                DIAGNOSTIC_HINT_LISTS,
+                span,
+            ));
+        }
+        return Ok(VirtualAriaMode::SetPos {
+            write_setsize: !element_has_named_attribute(row_template, "aria-setsize"),
+            write_posinset: !element_has_named_attribute(row_template, "aria-posinset"),
+        });
+    }
+
+    Err(unsupported_with_code_at(
+        DIAGNOSTIC_CODE_UNSUPPORTED_LIST_RENDERER,
+        "Cannot determine ARIA list or grid semantics for virtual <For>; add a static `role` (for example `role=\"listbox\"`, `role=\"list\"`, `role=\"feed\"`, or `role=\"grid\"`) or render inside `<ul>`, `<ol>`, or `<tbody>`.",
+        DIAGNOSTIC_HINT_VIRTUAL_CONTAINER,
+        span,
+    ))
+}
+
 fn static_string_attribute(element: &TemplateElement, name: &str) -> Option<String> {
     element
         .attributes
@@ -8594,6 +8574,15 @@ fn static_string_attribute(element: &TemplateElement, name: &str) -> Option<Stri
             } if attribute_name == name => Some(value.clone()),
             _ => None,
         })
+}
+
+/// The role of an element with a static `role` attribute. The other tokens are
+/// fallbacks for browsers that don't know the first one.
+fn static_role(element: &TemplateElement) -> Option<String> {
+    static_string_attribute(element, "role")?
+        .split_ascii_whitespace()
+        .next()
+        .map(str::to_ascii_lowercase)
 }
 
 fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
@@ -8611,24 +8600,16 @@ fn element_has_named_attribute(element: &TemplateElement, name: &str) -> bool {
 /// Whether a row can have the `article` role. Components and dynamic roles may
 /// set it where the compiler can't see it.
 fn may_be_article(row: &TemplateElement) -> bool {
-    let role = row.attributes.iter().find_map(|attribute| match attribute {
-        TemplateAttribute::Named { name, value } if name == "role" => Some(value),
-        _ => None,
-    });
-    match role {
-        Some(AttributeValue::Static(role)) => role == "article",
-        Some(_) => true,
-        None => {
+    static_role(row).map_or_else(
+        || {
             row.tag_name.eq_ignore_ascii_case("article")
                 || is_pascal_case_identifier(&row.tag_name)
                 || row.tag_name.contains('-')
+                || element_has_named_attribute(row, "role")
                 || has_spread_attribute(row)
-        }
-    }
-}
-
-fn is_table_or_grid_container(lower_tag: &str, static_role: Option<&str>) -> bool {
-    lower_tag == "table" || matches!(static_role, Some("grid" | "table" | "treegrid"))
+        },
+        |role| role == "article",
+    )
 }
 
 fn element_contains_virtual_list(element: &TemplateElement) -> bool {
@@ -8672,18 +8653,15 @@ fn count_static_table_header_rows(element: &TemplateElement) -> Option<u32> {
                             _ => return None,
                         }
                     }
-                } else if tag == "tr"
-                    || static_string_attribute(child_el, "role").as_deref() == Some("row")
-                {
+                } else if tag == "tr" || static_role(child_el).as_deref() == Some("row") {
                     count += 1;
-                } else if static_string_attribute(child_el, "role").as_deref() == Some("rowgroup") {
+                } else if static_role(child_el).as_deref() == Some("rowgroup") {
                     for group_child in &child_el.children {
                         match group_child {
                             TemplateChild::Text(text) if text.trim().is_empty() => {}
                             TemplateChild::Element(row)
                                 if row.tag_name.eq_ignore_ascii_case("tr")
-                                    || static_string_attribute(row, "role").as_deref()
-                                        == Some("row") =>
+                                    || static_role(row).as_deref() == Some("row") =>
                             {
                                 count += 1;
                             }

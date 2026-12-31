@@ -5754,47 +5754,54 @@ export const ROW = 36"#,
         assert_contains(&imported, "import BASE from \"./base.ts\"");
         assert_contains(&imported, "import * as sizes from \"./sizes.ts\"");
         assert_contains(&imported, "export const ROW = 36;");
-        assert_contains(
-            &imported,
-            "const __naosVirtualNode1Size = (ROW * 2) + (GAP / BASE);\n",
+        let numbers = imported
+            .lines()
+            .find(|line| line.starts_with("const __naosVirtualNode1Numbers"))
+            .expect("the options should be read at module scope")
+            .replace(' ', "");
+        assert_eq!(
+            numbers,
+            "const__naosVirtualNode1Numbers=()=>({size:(ROW)*2+GAP/BASE,overscan:sizes.OVERSCAN,maxSize:-ROW});"
         );
         assert_contains(
             &imported,
-            "const __naosVirtualNode1Overscan = sizes.OVERSCAN;\n",
+            "      this.#node1Numbers = __naosVirtualNode1Numbers();\n",
         );
-        assert_contains(&imported, "const __naosVirtualNode1MaxSize = -ROW;\n");
         assert_contains(
             &imported,
-            "__naosVirtualFixedLayout(__naosVirtualNode1Size), scroller: \"parent\", overscan: __naosVirtualNode1Overscan, maxScrollSize: __naosVirtualNode1MaxSize,",
+            "__naosVirtualFixedLayout(this.#node1Numbers.size), scroller: \"parent\", overscan: this.#node1Numbers.overscan, maxScrollSize: this.#node1Numbers.maxSize,",
         );
 
-        // Shorthand, and a constant declared after the component.
         let shorthand = code("import { estimate } from \"./rows.ts\"", "estimate");
-        assert_contains(&shorthand, "const __naosVirtualNode1Estimate = estimate;\n");
-        let below = format!(
-            "{}\nconst ROW: number = 36\n",
-            virtual_list_source("", "", "", "size: ROW")
+        assert_contains(
+            &shorthand,
+            "const __naosVirtualNode1Numbers = () => ({ estimate: estimate });\n",
         );
-        let below = transform_component_module_with_package(&below, "rows.wc.tsx", &test_package())
-            .expect("a constant below the component should compile")
-            .code;
-        let declared = below
-            .find("const ROW")
-            .expect("the constant should be kept");
-        let read = below
-            .find("const __naosVirtualNode1Size = ROW;")
-            .expect("the option should read the constant");
-        assert!(
-            declared < read,
-            "the constant must be initialized first:\n{below}"
-        );
+
+        // Only the statement with the component's options is dropped.
+        let own_options = code("const options = 24\nexport const GAP = 4", "size: options");
+        assert_contains(&own_options, "const options = 24;");
+        assert_contains(&own_options, "({ size: options })");
+
+        // A type has no value, so it can't hide the constant.
+        for setup in ["type ROW = number", "interface ROW {}"] {
+            let source = virtual_list_source("const ROW = 36", "", setup, "size: ROW");
+            let code =
+                transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                    .unwrap_or_else(|error| panic!("`{setup}` should compile: {error}"))
+                    .code;
+            assert_contains(&code, "({ size: ROW })");
+        }
+
+        // `?inline` means a style sheet only for CSS.
+        let inline = code("import { ROW } from \"./sizes.ts?inline\"", "size: ROW");
+        assert_contains(&inline, "import { ROW } from \"./sizes.ts?inline\"");
 
         // Literals are computed and checked by the compiler, without generated constants.
         let literal = code("", "size: 2 * (10 + 8), overscan: 12 / 4");
         assert_contains(&literal, "__naosVirtualFixedLayout(36)");
         assert_contains(&literal, "overscan: 3,");
-        assert!(!literal.contains("__naosVirtualNode1"), "{literal}");
-        assert!(!literal.contains("checkVirtualNumber"), "{literal}");
+        assert!(!literal.contains("Numbers"), "{literal}");
     }
 
     #[test]
@@ -5812,30 +5819,22 @@ export const ROW = 36"#,
             .expect("module constants should compile")
             .code
         };
-        let size_check =
-            "__naosCheckVirtualNumber(this.localName, \"size\", __naosVirtualNode1Size, false);";
-        let overscan_check = "__naosCheckVirtualNumber(this.localName, \"overscan\", __naosVirtualNode1Overscan, true);";
+        let read = "      this.#node1Numbers = __naosVirtualNode1Numbers();\n";
+        let check = "__naosCheckVirtualNumbers(this.localName, this.#node1Numbers);\n";
 
         let development = code(crate::CompileMode::Development);
         assert_contains(
             &development,
-            "checkVirtualNumber as __naosCheckVirtualNumber",
+            "checkVirtualNumbers as __naosCheckVirtualNumbers",
         );
+        assert_contains(&development, &format!("{read}      {check}"));
         assert_contains(
-            &development,
-            &format!("\n      {size_check}\n      {overscan_check}\n"),
-        );
-        let auto = code(crate::CompileMode::Auto);
-        assert_contains(
-            &auto,
-            &format!("if (import.meta.env?.DEV ?? true) {size_check}"),
+            &code(crate::CompileMode::Auto),
+            &format!("{read}      if (import.meta.env?.DEV ?? true) {check}"),
         );
         let production = code(crate::CompileMode::Production);
-        assert!(!production.contains("heckVirtualNumber"), "{production}");
-        assert_contains(
-            &production,
-            "__naosVirtualFixedLayout(__naosVirtualNode1Size)",
-        );
+        assert_contains(&production, read);
+        assert!(!production.contains("heckVirtualNumbers"), "{production}");
     }
 
     #[test]
@@ -5896,21 +5895,21 @@ export const ROW = 36"#,
             "",
             "",
             "size: ROW",
-            "`ROW` is only declared",
+            "`ROW` isn't in the compiled module",
         );
         reject(
             "import type { ROW } from \"./rows.ts\"",
             "",
             "",
             "size: ROW",
-            "`ROW` is imported as a type",
+            "`ROW` isn't in the compiled module",
         );
         reject(
             "import { type ROW } from \"./rows.ts\"",
             "",
             "",
             "size: ROW",
-            "`ROW` is imported as a type",
+            "`ROW` isn't in the compiled module",
         );
         // These imports don't reach the output, so the name would be undefined.
         reject(
@@ -5918,21 +5917,28 @@ export const ROW = 36"#,
             "",
             "",
             "size: ROW",
-            "`ROW` is imported from a `.wc` module",
+            "`ROW` isn't in the compiled module",
         );
         reject(
             "import ROW from \"./row.css?inline\"",
             "",
             "",
             "size: ROW",
-            "`ROW` is an import that the output doesn't keep",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "import { ROW } from \"./row.css?inline&x\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
         );
         reject(
             "export const options = { define: true }",
             "",
             "",
             "size: options",
-            "`options` holds the component's compile options",
+            "`options` isn't in the compiled module",
         );
         reject(
             "const SIZES = { row: 36 }",
@@ -6028,8 +6034,11 @@ export function OrderRows() {
             transform_component_module_with_package(source, "order-rows.wc.tsx", &test_package())
                 .expect("headerRows should accept a module constant")
                 .code;
-        let name = "__naosVirtualNode3HeaderRows";
-        assert_contains(&code, &format!("const {name} = dirty + 1;\n"));
+        let name = "this.#node3Numbers.headerRows";
+        assert_contains(
+            &code,
+            "const __naosVirtualNode3Numbers = () => ({ headerRows: dirty + 1 });\n",
+        );
         assert_contains(
             &code,
             &format!("setAttribute(\"aria-rowcount\", String({name} + node3Items.length));"),
@@ -6040,7 +6049,8 @@ export function OrderRows() {
         );
     }
 
-    /// Compiles a virtual list in `container`, a JSX element with a `$` for the list.
+    /// Compiles a virtual list in `container`, a JSX element with a `$` for the
+    /// list. The prerenderer has to accept and reject the same containers.
     fn compile_virtual_container(container: &str, row: &str) -> CompilerResult<String> {
         let list =
             format!("<For each={{[1, 2, 3]}} virtual={{{{ size: 36 }}}}>{{(id) => {row}}}</For>");
@@ -6054,8 +6064,16 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
 "#,
             container.replace('$', &list)
         );
-        transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
-            .map(|result| result.code)
+        let compiled =
+            transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                .map(|result| result.code);
+        let prerendered = render_declarative_shadow_dom_module(&source, "rows.wc.tsx", None);
+        assert_eq!(
+            compiled.as_ref().err().map(ToString::to_string),
+            prerendered.err().map(|error| error.to_string()),
+            "{container} {row}"
+        );
+        compiled
     }
 
     #[test]
@@ -6064,6 +6082,8 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
         for row in [
             "<article key={id}>{id}</article>",
             r#"<div key={id} role="article">{id}</div>"#,
+            r#"<div key={id} role={"article"}>{id}</div>"#,
+            r#"<div key={id} role="article group">{id}</div>"#,
             // The compiler can't see these roles.
             "<div key={id} role={role}>{id}</div>",
             "<div key={id} {...extra}>{id}</div>",
@@ -6074,6 +6094,15 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
                 .unwrap_or_else(|error| panic!("`{row}` should compile in a feed: {error}"));
             assert_contains(&code, "setAttribute(\"aria-setsize\"");
             assert_contains(&code, "setAttribute(\"aria-posinset\"");
+        }
+
+        // The first role counts, and an expression with a string is a string.
+        for container in [
+            r#"<section role={"feed"}>$</section>"#,
+            r#"<section role="feed list">$</section>"#,
+        ] {
+            compile_virtual_container(container, "<article key={id}>{id}</article>")
+                .unwrap_or_else(|error| panic!("`{container}` is a feed: {error}"));
         }
 
         // `-1` means that the total isn't known.
@@ -6088,6 +6117,8 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
         for (container, row) in [
             (feed, "<div key={id}>{id}</div>"),
             (feed, r#"<article key={id} role="listitem">{id}</article>"#),
+            (feed, r#"<article key={id} role={"button"}>{id}</article>"#),
+            (feed, r#"<div key={id} role="group article">{id}</div>"#),
             (r#"<ul role="feed">$</ul>"#, "<li key={id}>{id}</li>"),
         ] {
             let error = compile_virtual_container(container, row)
@@ -6102,6 +6133,8 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
         for container in [
             r#"<div role="log">$</div>"#,
             r#"<ul role="log">$</ul>"#,
+            r#"<ul role={"log"}>$</ul>"#,
+            r#"<ul role="log list">$</ul>"#,
             r#"<div role="log"><p>Today</p><ul>$</ul></div>"#,
             r#"<div role="log"><table><tbody>$</tbody></table></div>"#,
         ] {

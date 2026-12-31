@@ -46,22 +46,29 @@ export function ${name}() {
 `
 }
 
-async function mount(name: string, list: ListSource, mode?: "development" | "production") {
+/** `entry` is the module that loads the component, by default its own. */
+async function mount(
+  name: string,
+  list: ListSource,
+  mode?: "development" | "production",
+  entry = `${name}.gen.js`,
+) {
   const { code, tagName } = transformComponent({
     filename: join(sourceDirectory, `${name}.wc.tsx`),
     ...(mode ? { mode } : {}),
     packageJsonPath,
     source: listSource(name, list),
   })
-  const file = join(directory, `${name}.gen.js`)
   writeFileSync(
-    file,
+    join(directory, `${name}.gen.js`),
     code
       .replaceAll('"@naos-ui/runtime/internal"', JSON.stringify(fileUrl(runtimeEntry)))
       .replaceAll('"@naos-ui/virtual"', JSON.stringify(fileUrl(virtualEntry)))
-      .replaceAll('"./sizes.js"', JSON.stringify(fileUrl(join(directory, "sizes.js")))),
+      .replaceAll(/"\.\/(\w+\.js)"/gu, (_, file: string) =>
+        JSON.stringify(fileUrl(join(directory, file))),
+      ),
   )
-  await import(/* @vite-ignore */ fileUrl(file))
+  await import(/* @vite-ignore */ fileUrl(join(directory, entry)))
   const element = document.createElement(tagName)
   document.body.append(element)
   await new Promise((done) => setTimeout(done, 0))
@@ -129,15 +136,25 @@ describe("virtual options from module constants", () => {
     expect(rows.slice(0, 2).map((row) => row.getAttribute("aria-rowindex"))).toEqual(["4", "5"])
   })
 
+  it("reads a constant from a module that exports the component", async () => {
+    // The component runs before `ROW` has a value.
+    writeFileSync(
+      join(directory, "cycle.js"),
+      `export { CycleList } from ${JSON.stringify(fileUrl(join(directory, "CycleList.gen.js")))}
+export const ROW = 36
+`,
+    )
+    const list = { prelude: `import { ROW } from "./cycle.js"`, options: "size: ROW, overscan: 1" }
+    const root = await mount("CycleList", list, undefined, "cycle.js")
+    expect(spacers(root).map((spacer) => spacer.style.blockSize)).toEqual(["288px"])
+  })
+
   it.each([
     ["size: text", '`size` is "36". It must be a positive number.'],
     ["estimate: nothing", "`estimate` is undefined. It must be a positive number."],
     ["size: GAP - 4", "`size` is 0. It must be a positive number."],
     ["size: 36, overscan: GAP / 8", "`overscan` is 0.5. It must be a non-negative integer."],
-    [
-      "size: 36, scaled: { maxSize: -GAP }",
-      "`scaled.maxSize` is -4. It must be a positive number.",
-    ],
+    ["size: 36, scaled: { maxSize: -GAP }", "`maxSize` is -4. It must be a positive number."],
   ])("explains the wrong constant in `%s` in development", async (options, message) => {
     const name = `Wrong${options.replaceAll(/\W/gu, "")}`
     const prelude = `import { GAP, nothing, text } from "./sizes.js"`

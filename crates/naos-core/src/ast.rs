@@ -48,7 +48,7 @@ use crate::model::{
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 use crate::props::{AstFunctionProp, lower_function_props};
 use crate::source_map::collect_jsx_expression_spans;
-use crate::static_number::{StaticBindings, StaticNumber};
+use crate::static_number::StaticBindings;
 use crate::strip_types::TypeErasurePlan;
 
 /// Controls which AST-derived metadata is extracted during the single OXC parse.
@@ -620,9 +620,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                     )?;
                 }
                 Declaration::VariableDeclaration(declaration)
-                    if declaration.declarations.iter().any(|declarator| {
-                        binding_identifier_name(&declarator.id) == Some("options")
-                    }) =>
+                    if declares_component_options(declaration) =>
                 {
                     capture_exported_component_options(
                         self.source,
@@ -1207,6 +1205,17 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     }
 }
 
+/// Whether an exported declaration holds the component's compile options,
+/// which the generated module doesn't keep.
+pub(crate) fn declares_component_options(
+    declaration: &oxc_ast::ast::VariableDeclaration<'_>,
+) -> bool {
+    declaration
+        .declarations
+        .iter()
+        .any(|declarator| binding_identifier_name(&declarator.id) == Some("options"))
+}
+
 fn capture_exported_component_options(
     source: &str,
     erasure: &TypeErasurePlan,
@@ -1402,17 +1411,19 @@ fn property_key_name<'a>(key: &'a PropertyKey<'a>) -> Option<&'a str> {
     }
 }
 
+/// Whether the generated module drops imports from `source` or writes its own.
+pub(crate) fn is_replaced_import(source: &str) -> bool {
+    source == "@naos-ui/core" || source.contains(".wc") || is_inline_css_source(source)
+}
+
 fn capture_runtime_import(
     source: &str,
     erasure: &TypeErasurePlan,
     import: &oxc_ast::ast::ImportDeclaration<'_>,
     facts: &mut AstModuleFacts,
 ) -> CompilerResult<()> {
-    let import_source = import.source.value.as_str();
     if import.import_kind == ImportOrExportKind::Type
-        || import_source.is_some_and(|source| {
-            source == "@naos-ui/core" || source.contains(".wc") || is_inline_css_source(source)
-        })
+        || import.source.value.as_str().is_some_and(is_replaced_import)
     {
         return Ok(());
     }
@@ -1473,7 +1484,7 @@ fn capture_core_helper_imports(
     }
 }
 
-fn is_type_import_specifier(specifier: &ImportDeclarationSpecifier<'_>) -> bool {
+pub(crate) fn is_type_import_specifier(specifier: &ImportDeclarationSpecifier<'_>) -> bool {
     matches!(
         specifier,
         ImportDeclarationSpecifier::ImportSpecifier(specifier)
@@ -2045,6 +2056,17 @@ fn lower_jsx_attribute(
                     attribute.value.as_ref(),
                     SourceSpan::from_oxc(attribute.span).to_diagnostic(),
                 )?
+            } else if name == "role"
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(Expression::StringLiteral(role)) = container
+                    .expression
+                    .as_expression()
+                    .map(Expression::get_inner_expression)
+                && let Some(role) = role.value.as_str()
+            {
+                // The compiler reads static roles, so `role={"list"}` has to
+                // be as static as `role="list"`.
+                AttributeValue::Static(role.to_owned())
             } else {
                 match &attribute.value {
                     None => AttributeValue::Boolean,
@@ -2697,19 +2719,8 @@ fn lower_list_virtual(
     let mut scaled: Option<TemplateListVirtualScaled> = None;
     let mut on_range_change: Option<String> = None;
     let bindings = metadata.static_bindings.clone();
-    let positive = |option: &str, value: &Expression<'_>| {
-        lower_virtual_number(&bindings, option, value, "a positive number", |number| {
-            number > 0.0
-        })
-    };
-    let whole = |option: &str, value: &Expression<'_>| {
-        lower_virtual_number(
-            &bindings,
-            option,
-            value,
-            "a non-negative integer",
-            |number| number >= 0.0 && number.fract() == 0.0 && number <= f64::from(u32::MAX),
-        )
+    let number = |option: &str, value: &Expression<'_>| {
+        lower_virtual_number(source, erasure, &bindings, option, value)
     };
 
     for property in &object.properties {
@@ -2754,10 +2765,10 @@ fn lower_list_virtual(
         };
         let prop_value = property.value.get_inner_expression();
         match key_name {
-            "size" => size = Some(positive("size", &property.value)?),
-            "estimate" => estimate = Some(positive("estimate", &property.value)?),
-            "overscan" => overscan = Some(whole("overscan", &property.value)?),
-            "headerRows" => header_rows = Some(whole("headerRows", &property.value)?),
+            "size" => size = Some(number("size", &property.value)?),
+            "estimate" => estimate = Some(number("estimate", &property.value)?),
+            "overscan" => overscan = Some(number("overscan", &property.value)?),
+            "headerRows" => header_rows = Some(number("headerRows", &property.value)?),
             "scroller" => {
                 let Expression::StringLiteral(literal) = prop_value else {
                     return Err(unsupported_list_at(
@@ -2853,7 +2864,7 @@ fn lower_list_virtual(
                                 element_span,
                             ));
                         }
-                        max_size = Some(positive("scaled.maxSize", &scaled_prop.value)?);
+                        max_size = Some(number("scaled.maxSize", &scaled_prop.value)?);
                     }
                     scaled = Some(match max_size {
                         Some(value) => TemplateListVirtualScaled::MaxSize(value),
@@ -2945,14 +2956,14 @@ fn default_virtual_layout() -> TemplateListVirtualLayout {
     TemplateListVirtualLayout::Measured(TemplateListVirtualNumber::Literal("32".to_owned()))
 }
 
-/// Lowers a numeric `virtual` option. `allowed` checks a value the compiler
-/// can compute; the generated module checks the others in development.
+/// Lowers a numeric `virtual` option. The compiler checks a value it can
+/// compute; the generated module checks the others in development.
 fn lower_virtual_number(
+    source: &str,
+    erasure: &TypeErasurePlan,
     bindings: &StaticBindings,
     option: &str,
     expression: &Expression<'_>,
-    expected: &str,
-    allowed: impl Fn(f64) -> bool,
 ) -> CompilerResult<TemplateListVirtualNumber> {
     let reject = |message: String, span: Span| {
         unsupported_with_code_and_span(
@@ -2962,7 +2973,7 @@ fn lower_virtual_number(
             SourceSpan::from_oxc(span).to_diagnostic(),
         )
     };
-    let number = bindings.lower_number(expression).map_err(|rejected| {
+    let value = bindings.check_number(expression).map_err(|rejected| {
         reject(
             format!(
                 "<For> `virtual.{option}` is read once, when the list is created, so it must be a number, a module-level `const` or an import. {}",
@@ -2971,19 +2982,30 @@ fn lower_virtual_number(
             rejected.span,
         )
     })?;
-    match number.unwrapped() {
-        StaticNumber::Value(value) if value.is_finite() && allowed(value) => {
-            // Adding zero turns `-0` into `0`.
-            Ok(TemplateListVirtualNumber::Literal(
-                (value + 0.0).to_string(),
-            ))
-        }
-        StaticNumber::Value(_) => Err(reject(
+    let Some(value) = value else {
+        return Ok(TemplateListVirtualNumber::Constant(expression_source(
+            source, erasure, expression,
+        )?));
+    };
+    // The same rules as `checkVirtualNumbers()` in the runtime.
+    let (valid, expected) = if matches!(option, "overscan" | "headerRows") {
+        (
+            value >= 0.0 && value.fract() == 0.0,
+            "a non-negative integer",
+        )
+    } else {
+        (value > 0.0, "a positive number")
+    };
+    if !valid || !value.is_finite() {
+        return Err(reject(
             format!("<For> `virtual.{option}` must be {expected}."),
             expression.span(),
-        )),
-        StaticNumber::Expression(source) => Ok(TemplateListVirtualNumber::Constant(source)),
+        ));
     }
+    // Adding zero turns `-0` into `0`.
+    Ok(TemplateListVirtualNumber::Literal(
+        (value + 0.0).to_string(),
+    ))
 }
 
 fn required_list_key(element: &TemplateElement) -> CompilerResult<TemplateListKey> {

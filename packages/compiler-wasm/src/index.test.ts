@@ -147,7 +147,9 @@ export function List({ rows = [] }: { rows?: number[] }) {
 }
 `
     const { code } = transformComponent({ ...baseRequest, source })
-    expect(code).toContain("const __naosVirtualNode1Size = ROW + GAP;")
+    expect(code).toMatch(
+      /const __naosVirtualNode1Numbers = \(\) => \(\{ size: \(ROW *\) \+ GAP \}\);/u,
+    )
     if (nativeBindingAvailable) {
       const native = createRequire(import.meta.url)(nativeBindingPath) as {
         transformComponent: (request: object) => { code: string }
