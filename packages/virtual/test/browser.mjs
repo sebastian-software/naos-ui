@@ -322,6 +322,9 @@ try {
   const outDir = join(workDir, "out")
   await build({
     clean: true,
+    // Run from the package folder, tsdown would merge the package's own config
+    // and could split the bundle into chunks the page can't load.
+    config: false,
     dts: false,
     entry: { app: join(workDir, "entry.mjs") },
     format: ["esm"],
