@@ -125,6 +125,22 @@ exercise reset, disabled fieldsets, native validation and history navigation
 as well as repeated submission entries. An existing field can retain its tag,
 property semantics and registration entry when it adopts a compiled base.
 
+## Addendum (December 2026): Preview
+
+`formControl()` and `formControlKey` move from the Experimental to the Preview
+tier, so their API follows semver. The sections above describe the experimental
+phase and stay as they were.
+
+* The missing browser coverage exists. `examples/counter/tests/form-restore.spec.ts`
+  leaves a page and comes back in Chromium, Firefox and WebKit. It checks that
+  the page loaded again and that the browser passed the saved state to the
+  control. A form-associated element written by hand runs next to the compiled
+  ones and behaves the same.
+* The compiler now rejects two things it used to accept without keeping them: a
+  second `formControl()` in a component, and a `disabled` option that is not a
+  boolean prop.
+* The rest of the API is unchanged.
+
 ## Related Milestones
 
 Post-v0.1 forms, M22

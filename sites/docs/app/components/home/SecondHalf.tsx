@@ -144,8 +144,7 @@ function Connected() {
       </p>
       <p>
         Your own fields can take part in an ordinary <code>&lt;form&gt;</code>: submitted, reset,
-        and validated with the rest, so the CMS’s form handler gets the value.{" "}
-        <span className="preview">formControl() is experimental</span>
+        and validated with the rest, so the CMS’s form handler gets the value.
       </p>
       <Sign href={withBase("showcase/?app=launchpad")}>A form built this way, live</Sign>
       <Block label="On the page">{'addEventListener("blocks-change", …)'}</Block>

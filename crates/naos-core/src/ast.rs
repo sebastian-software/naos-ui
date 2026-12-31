@@ -28,11 +28,12 @@ use crate::error::{
     DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
     DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
     DIAGNOSTIC_HINT_EFFECT_CALLBACK, DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_FACTORY_RESULT,
-    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP,
-    DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_MODULE_CODE,
-    DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_RESERVED_NAME, DIAGNOSTIC_HINT_SETUP_STATEMENT,
-    DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail, removed_authoring_api_with_span, unsupported,
-    unsupported_with_code, unsupported_with_code_and_span,
+    DIAGNOSTIC_HINT_FORM_CONTROL_DISABLED, DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+    DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS,
+    DIAGNOSTIC_HINT_MODULE_CODE, DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_RESERVED_NAME,
+    DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail,
+    removed_authoring_api_with_span, unsupported, unsupported_with_code,
+    unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
@@ -279,6 +280,9 @@ impl SourceSpan {
 pub(crate) struct AstComponentSemantics {
     pub(crate) states: Vec<StateDefinition>,
     pub(crate) form_controls: Vec<FormControlDefinition>,
+    /// Span of the `disabled` option of `formControl()`. `parse.rs` checks the
+    /// prop it names, whose kind is not known here.
+    pub(crate) form_disabled_span: Option<DiagnosticSpan>,
     pub(crate) computed: Vec<ComputedDefinition>,
     pub(crate) keyed_selectors: Vec<KeyedSelectorDefinition>,
     pub(crate) effects: Vec<EffectDefinition>,
@@ -3091,11 +3095,19 @@ fn capture_authoring_const(
             let Some(options) = call.arguments.first() else {
                 return Err(unsupported("formControl() requires an options object."));
             };
-            semantics
-                .form_controls
-                .push(capture_form_control_definition(
-                    source, erasure, metadata, local_name, options,
-                )?);
+            // An element has one submission value and one `ElementInternals`.
+            if !semantics.form_controls.is_empty() {
+                return Err(unsupported_setup_statement(
+                    format!(
+                        "A component can call formControl() only once, so `{local_name}` is not kept."
+                    ),
+                    call.span,
+                ));
+            }
+            let (form_control, disabled_span) =
+                capture_form_control_definition(source, erasure, metadata, local_name, options)?;
+            semantics.form_controls.push(form_control);
+            semantics.form_disabled_span = disabled_span;
         }
         Some(hook) if is_react_hook_name(hook) => {
             return Err(react_hook_error(hook, call.span));
@@ -3120,7 +3132,7 @@ fn capture_form_control_definition(
     metadata: &mut AstMetadata,
     local_name: &str,
     argument: &Argument<'_>,
-) -> CompilerResult<FormControlDefinition> {
+) -> CompilerResult<(FormControlDefinition, Option<DiagnosticSpan>)> {
     let Argument::ObjectExpression(options) = argument else {
         return Err(unsupported(
             "formControl() requires a static object literal.",
@@ -3134,6 +3146,7 @@ fn capture_form_control_definition(
     let mut restore_callback = None;
     let mut reset_callback = None;
     let mut disabled_expression = None;
+    let mut disabled_span = None;
     for property in &options.properties {
         let property = match property {
             ObjectPropertyKind::ObjectProperty(property) => property,
@@ -3148,8 +3161,8 @@ fn capture_form_control_definition(
                         ));
                     }
                     "disabled" => {
-                        return Err(unsupported(
-                            "formControl() option `disabled` must be a boolean prop identifier, not a method or accessor.",
+                        return Err(form_disabled_error(
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
                         ));
                     }
                     "value" | "state" | "validate" | "afterValidate" | "restore" | "reset" => {
@@ -3191,11 +3204,14 @@ fn capture_form_control_definition(
             continue;
         }
         if key == "disabled" {
-            let disabled =
-                erased_source_span(source, erasure, SourceSpan::from_oxc(property.value.span()))?
-                    .into_owned();
-            metadata.record_identifier_uses(&disabled, &property.value);
-            disabled_expression = Some(disabled);
+            let value = property.value.get_inner_expression();
+            let span = SourceSpan::from_oxc(value.span()).to_diagnostic();
+            let Expression::Identifier(prop) = value else {
+                return Err(form_disabled_error(span));
+            };
+            metadata.record_identifier_uses(&prop.name, value);
+            disabled_expression = Some(prop.name.to_string());
+            disabled_span = Some(span);
             continue;
         }
         let Expression::ArrowFunctionExpression(arrow) = property.value.get_inner_expression()
@@ -3242,7 +3258,7 @@ fn capture_form_control_definition(
         }
     }
 
-    Ok(FormControlDefinition {
+    let form_control = FormControlDefinition {
         model,
         local_name: local_name.to_owned(),
         value_expression: value_expression
@@ -3253,7 +3269,19 @@ fn capture_form_control_definition(
         restore_callback,
         reset_callback,
         disabled_expression,
-    })
+    };
+    Ok((form_control, disabled_span))
+}
+
+/// `disabled` names the prop that a disabled `<fieldset>` turns on, so the
+/// compiler cannot apply it to any other expression.
+pub(crate) fn form_disabled_error(span: DiagnosticSpan) -> CompilerError {
+    unsupported_with_code_and_span(
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        "formControl() option `disabled` must be a boolean prop identifier.",
+        DIAGNOSTIC_HINT_FORM_CONTROL_DISABLED,
+        span,
+    )
 }
 
 fn form_callback_source(

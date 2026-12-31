@@ -437,8 +437,8 @@ hydration. Later prop or attribute changes do not bind `selected` back to
 
 ## Form Controls
 
-`formControl()` is an experimental authoring helper for custom controls that
-need to participate in a real `<form>`.
+`formControl()` is an authoring helper for custom controls that need to
+participate in a real `<form>`. A component can call it once.
 
 ```ts snippet
 export function Toggle({ disabled = false, pressed = false, value = "on" }) {
@@ -455,6 +455,16 @@ export function Toggle({ disabled = false, pressed = false, value = "on" }) {
 }
 ```
 
+`disabled` takes a boolean prop, which is then also true while an enclosing
+`<fieldset>` is disabled. The compiler rejects any other expression. Without a
+`reset` arrow, a form reset returns every `state()` of the component to its
+initial value.
+
+The browser reads the field name from the host's `name` attribute and skips
+the field if the host has a `disabled` attribute. A component that declares
+these props should list them in `options.reflect`. Otherwise a property write
+such as `element.name = "seats"` doesn't change what the form submits.
+
 Use `model: "checked"` to generate `checked` and `defaultChecked`, or
 `model: "value"` to generate `value` and `defaultValue`. The current property
 follows the HTML attribute until an explicit property assignment, including
@@ -464,7 +474,7 @@ authored reset callback runs. The compiler adopts pre-upgrade properties.
 These updates are synchronous and silent. The component owns user events,
 editor drafts and the format of its submission and restoration data.
 
-Use an expression or block-body arrow for `value`. Return a string, File, FormData, or null. A FormData value can supply repeated or independently named entries. Pass an optional `state` arrow to preserve separate browser restoration data, even when the submitted value is null. When `state` is omitted, the browser uses its default restoration behavior.
+Use an expression or block-body arrow for `value`. Return a string, File, FormData, or null. A FormData value can supply repeated or independently named entries. Pass an optional `state` arrow to preserve separate browser restoration data, even when the submitted value is null. When `state` is omitted, the browser saves the submitted value.
 
 ```ts snippet
 const form = formControl({
@@ -485,6 +495,28 @@ const form = formControl({
 ```
 
 The compiler attaches one `ElementInternals` to the form-associated host. Validation receives those internals after the submission value is synchronized. A validator can supply a shadow descendant as the focus anchor. The browser passes its saved string, File, or FormData and the mode (`"restore"` or `"autocomplete"`) to `restore`. The control decides how to read saved state and when to emit user events.
+
+### Restoring State
+
+Browsers save the state of a control when the user leaves the page, and pass it
+to `restore` when the user comes back and the page loads again. Without a
+`restore` arrow the control starts with its defaults. If the browser kept the
+whole page in its back/forward cache, the control still has its value and
+`restore` doesn't run.
+
+This works in Chromium, Firefox and WebKit, also for prerendered Declarative
+Shadow DOM and for components that are defined after the page has loaded. The
+[versions we checked](platform-support.md#browsers) differ in some details, for
+any form-associated element and not only for Naos:
+
+- Firefox doesn't restore controls that a script added to the page. Put the
+  form in the served HTML.
+- Firefox saves nothing for a page sent with `Cache-Control: no-store`.
+- Only Firefox restores a `File`. Strings and `FormData` work everywhere.
+- Only Firefox restores state on a normal reload.
+- `autocomplete="off"` on the form turns restoration off in all of them.
+
+### Validity And Handle
 
 The generated element exposes `form`, `labels`, `validity`, `validationMessage`,
 `willValidate`, `checkValidity()`, `reportValidity()`, and `setCustomValidity(message)`.

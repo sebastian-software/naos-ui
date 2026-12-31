@@ -2551,6 +2551,74 @@ mod tests {
     }
 
     #[test]
+    fn form_control_rejects_a_second_call_that_would_not_be_kept() {
+        let source = r#"
+          import { formControl } from "@naos-ui/core";
+          export function Field({ value = "" }) {
+            const form = formControl({ value: () => value });
+            const other = formControl({ value: () => "other" });
+            return <button onClick={() => { other.sync() }}>{value}</button>;
+          }"#;
+        let error =
+            transform_component_module(source, "field.wc.tsx").expect_err("second form control");
+        let diagnostic = &error.diagnostics_with_source("field.wc.tsx", Some(source))[0];
+        assert_eq!(diagnostic.code, "NAOS_UNSUPPORTED_SETUP_STATEMENT");
+        assert!(
+            diagnostic.message.contains("only once, so `other`"),
+            "{}",
+            diagnostic.message
+        );
+        assert_eq!(diagnostic.loc.as_ref().map(|loc| loc.start_line), Some(5));
+    }
+
+    #[test]
+    fn form_control_disabled_takes_a_boolean_prop_and_nothing_else() {
+        let source = |disabled: &str| {
+            format!(
+                r#"
+          import {{ formControl, state }} from "@naos-ui/core";
+          export function Field({{ disabled: off = false, name = "", rich = [] }}) {{
+            const busy = state(false);
+            const form = formControl({{ value: () => name, disabled: {disabled} }});
+            return <input disabled={{off || busy()}} />;
+          }}"#
+            )
+        };
+        for prop in ["off", "(off)", "off as boolean", "off!"] {
+            let code = transform_component_module(&source(prop), "field.wc.tsx")
+                .unwrap_or_else(|error| panic!("`{prop}`: {error}"))
+                .code;
+            assert!(
+                code.contains("formDisabled(disabled)"),
+                "`{prop}` follows the fieldset"
+            );
+        }
+        for expression in [
+            "off || busy()",
+            "!!off",
+            "busy()",
+            "true",
+            "name",
+            "rich",
+            "missing",
+        ] {
+            let source = source(expression);
+            let error = transform_component_module(&source, "field.wc.tsx")
+                .expect_err(&format!("`{expression}` has no effect"));
+            let diagnostic = &error.diagnostics_with_source("field.wc.tsx", Some(&source))[0];
+            assert!(
+                diagnostic
+                    .message
+                    .contains("`disabled` must be a boolean prop"),
+                "{}",
+                diagnostic.message
+            );
+            let span = diagnostic.span.expect("span of the option value");
+            assert_eq!(&source[span.start..span.end], expression);
+        }
+    }
+
+    #[test]
     fn form_control_presents_the_final_validity_with_or_without_a_validator() {
         for validator in ["", "validate: (internals) => internals.setValidity({}),"] {
             let source = format!(

@@ -1,5 +1,6 @@
 use crate::ast::{
     AnalysisMode, AstComponentSemantics, AstMetadata, AstModuleFacts, analyze_module,
+    form_disabled_error,
 };
 use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
@@ -132,6 +133,19 @@ fn analyze_function_component(
             DIAGNOSTIC_HINT_PROP_NAME_CONFLICT,
             prop.span,
         ));
+    }
+    if let (Some(disabled), Some(span)) = (
+        function_component
+            .semantics
+            .form_controls
+            .first()
+            .and_then(|form| form.disabled_expression.as_deref()),
+        function_component.semantics.form_disabled_span,
+    ) && !props
+        .iter()
+        .any(|prop| prop.local_name == disabled && prop.kind == PropKind::Boolean)
+    {
+        return Err(form_disabled_error(span));
     }
     Ok(ComponentModule {
         package: package.clone(),
