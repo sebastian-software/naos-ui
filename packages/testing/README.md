@@ -6,8 +6,8 @@ flush (`flush()` / `nextTick()` are tied to the real scheduler), drive
 updates with `setProps()` / `setAttrs()`, capture typed CustomEvents, and
 query shadow content including named parts across nested shadow roots.
 
-**Stability: experimental.** Under active design; breaking changes may land in
-minor 1.x releases and are explicitly flagged in `CHANGELOG.md`.
+**Stability: preview.** Follows semver throughout 2.x; breaking changes to the
+harness wait for a major release.
 
 ```ts
 import { mount } from "@naos-ui/testing"
@@ -22,6 +22,10 @@ changes.count // 1
 
 component.unmount()
 ```
+
+`mount()` and `setProps()` check props against the element's declared type, so
+a misspelled prop or a wrong value fails the type check. A tag without a
+declaration takes any prop.
 
 ## Testing Your Own Components
 

@@ -1,13 +1,62 @@
 import { scheduleNaosUpdate } from "@naos-ui/runtime"
 
+/** Values these `HTMLElement` setters take besides the type their getter returns. */
+type SetterTypes = {
+  classList: string
+  part: string
+  style: string
+  textContent: null
+}
+
+type IsWritable<Host, Key extends keyof Host> =
+  (<Probe>() => Probe extends Pick<Host, Key> ? 1 : 2) extends <Probe>() => Probe extends {
+    -readonly [Name in Key]: Host[Name]
+  }
+    ? 1
+    : 2
+    ? true
+    : false
+
+type WritableKey<Host, Key extends keyof Host> = Key extends unknown
+  ? IsWritable<Host, Key> extends true
+    ? Key
+    : never
+  : never
+
+// Resolved once: checking all of its members again for every element is slow.
+type WritableHTMLElementKey = WritableKey<HTMLElement, keyof HTMLElement>
+
+/**
+ * Properties a test can assign on `Host`: its writable members with their
+ * types. `undefined` restores a component prop's default. A plain
+ * `HTMLElement`, the type of an element the compiler has no declaration for,
+ * takes any property.
+ */
+export type NaosElementProps<Host extends HTMLElement = HTMLElement> = {
+  [
+    Key in keyof Host as HTMLElement extends Host
+      ? string
+      : Key extends keyof HTMLElement
+        ? Extract<Key, WritableHTMLElementKey>
+        : WritableKey<Host, Key>
+  ]?: HTMLElement extends Host
+    ? unknown
+    : Host[Key] | (Key extends keyof SetterTypes ? SetterTypes[Key] : never) | undefined
+}
+
 /** Options for {@link mount}. */
-export type NaosMountOptions = {
+export type NaosMountOptions<Host extends HTMLElement = HTMLElement> = {
   /** Initial attribute values applied before the element upgrades. */
   attrs?: Record<string, string>
-  /** Host container the element is appended to. Defaults to a fresh `<div>` in `document.body`. */
+  /**
+   * Host container the element is appended to; the element renders only while
+   * this is in the document. Defaults to a fresh `<div>` in `document.body`.
+   */
   container?: Element
+  // The conditional makes TypeScript resolve Host before it types a function
+  // prop's parameters; a mapped type alone leaves them implicitly any.
   /** Initial property values assigned before the element is connected. */
-  props?: Record<string, unknown>
+  props?: [Host] extends [unknown] ? NaosElementProps<Host> : never
 }
 
 /** Events recorded by {@link captureEvents} or `mounted.capture()`. */
@@ -43,12 +92,19 @@ export type NaosMountedComponent<Host extends HTMLElement = HTMLElement> = {
   /** Captures typed CustomEvents dispatched by the element. */
   capture<Detail = unknown>(name: string): NaosEventCapture<Detail>
   /** Assigns properties and awaits the runtime flush. */
-  setProps(props: Record<string, unknown>): Promise<void>
+  setProps(props: NaosElementProps<Host>): Promise<void>
   /** Sets (or removes with `null`) attributes and awaits the runtime flush. */
   setAttrs(attrs: Record<string, string | null>): Promise<void>
   /** Removes the element, disposes captures, and removes an owned container. */
   unmount(): void
 }
+
+/** The element type `mount()` returns for a tag name or element. */
+type HostOf<Target extends string | HTMLElement> = Target extends keyof HTMLElementTagNameMap
+  ? HTMLElementTagNameMap[Target]
+  : Target extends HTMLElement
+    ? Target
+    : HTMLElement
 
 /**
  * Waits for exactly one turn of the Naos runtime scheduler, the same
@@ -79,6 +135,10 @@ export async function flush(turns = DEFAULT_FLUSH_TURNS): Promise<void> {
  * Create (or take) an element, apply `attrs` and `props`, append it to a
  * container, and wait for its first render.
  *
+ * An element that is already in the document moves to the container, so it
+ * disconnects and connects again. An error the component throws while it
+ * renders doesn't reject: the runtime reports it as an uncaught error.
+ *
  * @example
  * ```ts
  * const counter = await mount("naos-counter", { attrs: { label: "Clicks" } })
@@ -89,16 +149,16 @@ export async function flush(turns = DEFAULT_FLUSH_TURNS): Promise<void> {
  */
 export async function mount<TagName extends keyof HTMLElementTagNameMap>(
   tag: TagName,
-  options?: NaosMountOptions,
+  options?: NaosMountOptions<HTMLElementTagNameMap[TagName]>,
 ): Promise<NaosMountedComponent<HTMLElementTagNameMap[TagName]>>
 export async function mount<Host extends HTMLElement>(
   element: Host,
-  options?: NaosMountOptions,
+  options?: NaosMountOptions<Host>,
 ): Promise<NaosMountedComponent<Host>>
-export async function mount(
-  tagOrElement: string | HTMLElement,
-  options?: NaosMountOptions,
-): Promise<NaosMountedComponent>
+export async function mount<Target extends string | HTMLElement>(
+  tagOrElement: Target,
+  options?: NaosMountOptions<HostOf<Target>>,
+): Promise<NaosMountedComponent<HostOf<Target>>>
 export async function mount(
   tagOrElement: string | HTMLElement,
   options: NaosMountOptions = {},

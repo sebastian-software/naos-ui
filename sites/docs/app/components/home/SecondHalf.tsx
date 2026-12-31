@@ -235,7 +235,7 @@ const YARD = [
   },
   {
     href: "guide/testing/",
-    stage: "Experimental",
+    stage: "Preview",
     text: "Mount a compiled element in your unit tests, press its buttons, and check what it did.",
     title: "Testing",
   },
