@@ -1421,9 +1421,8 @@ export class NaosRouter<
       if (!isInside) continue
       if (mutation.removedNodes.length > 0) hasRemovals = true
       for (const added of mutation.addedNodes) {
-        // An element that is no longer there was removed again, or a later
-        // record says where it went.
-        if (!(added instanceof Element) || added.parentNode !== target) continue
+        // It may have been removed again since then, or moved on.
+        if (!(added instanceof Element) || !this.#isInsideLinkRoot(added)) continue
         if (this.#prefetchObserver) {
           if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
           if (added.firstElementChild) {
@@ -1477,7 +1476,8 @@ export class NaosRouter<
     let current: Node | null = node
     while (current) {
       if ((linkRoot as Node).contains(current)) return true
-      const root = current.getRootNode()
+      // A form has its fields as properties, also one named "getRootNode".
+      const root: Node = Node.prototype.getRootNode.call(current)
       current = isShadowRoot(root) ? root.host : null
     }
     return false

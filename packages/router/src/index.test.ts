@@ -3036,7 +3036,7 @@ describe("shadow DOM links and forms", () => {
   })
 
   it("ignores a component that is gone again before the observer reports", async () => {
-    document.body.innerHTML = `<div data-host></div><main data-outlet></main>`
+    document.body.innerHTML = `<div data-host></div><div data-new></div><main data-outlet></main>`
     const outlet = document.querySelector("[data-outlet]")
     const host = document.querySelector("[data-host]")
     if (!outlet || !host) throw new Error("Missing short-lived component setup.")
@@ -3054,7 +3054,8 @@ describe("shadow DOM links and forms", () => {
       )
       root.append(gone, moved)
       gone.remove()
-      document.body.append(moved)
+      // The router doesn't know this shadow root yet, only the component that moves there.
+      document.querySelector("[data-new]")!.attachShadow({ mode: "open" }).append(moved)
       await new Promise((resolve) => setTimeout(resolve, 0))
       expect(listeners[0]).not.toHaveBeenCalled()
       expect(listeners[1]).toHaveBeenCalledWith("submit", expect.any(Function))
