@@ -1409,26 +1409,21 @@ export class NaosRouter<
   }
 
   #onDomMutations = (mutations: MutationRecord[]): void => {
-    // Removed component trees must not stay registered (and reachable)
-    // until the next commit. Skip when no shadow roots are tracked.
-    if (
-      this.#shadowRoots.size > 0 &&
-      mutations.some((mutation) => mutation.removedNodes.length > 0)
-    ) {
-      this.#pruneShadowRoots()
-    }
     // A list adds its rows to one parent, with one record per row.
     let target: Node | null = null
     let isInside = false
+    let hasRemovals = false
     for (const mutation of mutations) {
-      if (mutation.addedNodes.length === 0) continue
       if (mutation.target !== target) {
         target = mutation.target
         isInside = this.#isInsideLinkRoot(target)
       }
       if (!isInside) continue
+      if (mutation.removedNodes.length > 0) hasRemovals = true
       for (const added of mutation.addedNodes) {
-        if (!(added instanceof Element)) continue
+        // An element that is no longer there was removed again, or a later
+        // record says where it went.
+        if (!(added instanceof Element) || added.parentNode !== target) continue
         if (this.#prefetchObserver) {
           if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
           if (added.firstElementChild) {
@@ -1442,6 +1437,9 @@ export class NaosRouter<
         }
       }
     }
+    // Removed component trees must not stay registered (and reachable)
+    // until the next commit.
+    if (hasRemovals) this.#pruneShadowRoots()
   }
 
   #startDomObserver(): void {

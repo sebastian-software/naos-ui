@@ -3035,6 +3035,34 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
+  it("ignores a component that is gone again before the observer reports", async () => {
+    document.body.innerHTML = `<div data-host></div><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const host = document.querySelector("[data-host]")
+    if (!outlet || !host) throw new Error("Missing short-lived component setup.")
+    const root = host.attachShadow({ mode: "open" })
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "*", tag: "app-shadow-item" }] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      const [gone, moved] = [document.createElement("div"), document.createElement("div")]
+      const listeners = [gone, moved].map((element) =>
+        vi.spyOn(element.attachShadow({ mode: "open" }), "addEventListener"),
+      )
+      root.append(gone, moved)
+      gone.remove()
+      document.body.append(moved)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(listeners[0]).not.toHaveBeenCalled()
+      expect(listeners[1]).toHaveBeenCalledWith("submit", expect.any(Function))
+    } finally {
+      router.stop()
+    }
+  })
+
   it("keeps listening on a host that is taken out and put back before the observers report", async () => {
     defineShadowHost(
       "app-shadow-moved",
