@@ -167,7 +167,8 @@ subscriptions and keep idle subscriptions alive for `subscriptionKeepAlive` ms
 so rapid unmount/remount cycles avoid re-subscribing. Cache writes apply
 `structuralSharing` by default (pass `structuralSharing: false` on the cache or
 resource to opt out) and skip listener notifications when state and `data` are
-unchanged. `mutate(next, options?)` writes optimistic data and rolls it back on
+unchanged. List items with an `id`, `_id` or `key` keep their identity when the
+list gains, loses or moves items. `mutate(next, options?)` writes optimistic data and rolls it back on
 failure unless `rollbackOnError` is `false`.
 `@naos-ui/data` intentionally has no provider SDK dependencies; provider-specific
 adapters such as Convex should live in separate optional packages.

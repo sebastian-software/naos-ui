@@ -2794,6 +2794,60 @@ describe("structural sharing and equality bail-out", () => {
     expect(result.extra).toBe(changed.extra)
   })
 
+  it.each(["id", "_id", "key"])("keeps list items with the same %s when they move", (name) => {
+    const item = (known: unknown, title = `Item ${known}`) => ({ [name]: known, title })
+    const prev = [item(1), item("b"), item(3n)]
+    const [one, b, three] = prev
+
+    const added = replaceEqualDeep(prev, [item(0), item(1), item("b"), item(3n)])
+    expect(added).toEqual([item(0), one, b, three])
+    expect(added.slice(1).map((entry, index) => entry === prev[index])).toEqual([true, true, true])
+
+    const removed = replaceEqualDeep(prev, [item("b"), item(3n)])
+    expect(removed[0]).toBe(b)
+    expect(removed[1]).toBe(three)
+
+    const changed = replaceEqualDeep(prev, [item(3n), item("b", "New"), item(1)])
+    expect(changed).toEqual([item(3n), item("b", "New"), item(1)])
+    expect(changed[0]).toBe(three)
+    expect(changed[2]).toBe(one)
+  })
+
+  it("shares what is equal inside a list item that moved and changed", () => {
+    const prev = [{ id: 1 }, { id: 2, tags: ["a"], author: { name: "Ada" } }]
+    const next = [{ id: 2, tags: ["a", "b"], author: { name: "Ada" } }]
+    const [shared] = replaceEqualDeep(prev, next)
+    expect(shared).toEqual(next[0])
+    expect((shared as { author: object }).author).toBe(prev[1]!.author)
+  })
+
+  it("gives the right result for lists with repeated, missing or odd keys", () => {
+    const lists: unknown[][] = [
+      [{ id: 1, a: 1 }, { id: 1, a: 2 }, { id: 2 }],
+      [
+        { id: 1, a: 2 },
+        { id: 1, a: 1 },
+      ],
+      [{ a: 1 }, { id: 1, a: 2 }, "text", null],
+      [{ id: null, a: 1 }, { id: {}, a: 2 }, { id: NaN }, { id: "1", a: 1 }],
+      [],
+      // Holes stay holes, also at the end.
+      Array.from({ length: 2 }),
+      Object.assign([{ id: 2 }], { length: 3 }),
+      // oxlint-disable-next-line no-sparse-arrays
+      [, { id: 1, a: 1 }],
+    ]
+    for (const prev of lists) {
+      for (const next of lists) {
+        const [before, after] = [structuredClone(prev), structuredClone(next)]
+        const shared = replaceEqualDeep(prev, next)
+        expect(shared).toStrictEqual(after)
+        expect(Object.keys(shared)).toEqual(Object.keys(after))
+        expect([prev, next]).toStrictEqual([before, after])
+      }
+    }
+  })
+
   it("preserves unchanged references across SWR refetches and skips identical write notifications", async () => {
     const cache = new NaosResourceCache()
     let calls = 0
