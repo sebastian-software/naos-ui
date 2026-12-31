@@ -12,6 +12,7 @@ import type {
 const DEFAULT_OVERSCAN = 5
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
+const SMOOTH_SCROLL_MS = 1000
 
 /**
  * Binds a headless layout to a vertically scrolling container element.
@@ -22,7 +23,8 @@ const PIN_END_THRESHOLD_PX = 2
  * - Disables native `overflow-anchor` on the resolved scroller.
  * - Delegates row measurement, jump correction, and iOS/smooth `scrollend`
  *   deferral to `layout.bindMeasurer` so fixed-size bundles pay zero overhead.
- * - Supports prepend anchoring (`setLength(n, true)`) and `anchor: "end"` for chat/streaming.
+ * - Holds the reader's rows in place when `setLength()` is told how many rows
+ *   changed above them, and supports `anchor: "end"` for chat/streaming.
  */
 export function containerDriver(
   container: HTMLElement,
@@ -63,7 +65,11 @@ export function containerDriver(
   let direction = 0
   let pinnedToEnd = isEnd
   let pendingScrollTop: number | null = null
+  let pendingInstant = false
   let scrollOverride: number | null = null
+  // A correction would stop a smooth `scrollToIndex()` halfway, so rows aren't
+  // held until it ends (or should have, without `scrollend` support).
+  let smoothUntil = 0
   let destroyed = Boolean(signal?.aborted)
 
   function measureGeometry(): void {
@@ -153,21 +159,35 @@ export function containerDriver(
 
   function settleScroll(top: number, afterFlush = false): void {
     const applied = getTop()
-    if (Math.abs(applied - top) > 1) schedulePostRenderScroll(top, afterFlush)
+    if (Math.abs(applied - top) > 1) schedulePostRenderScroll(top, afterFlush, afterFlush)
     lastScrollTop = applied || top
   }
 
+  /** Corrections don't animate under CSS `scroll-behavior: smooth`, or the rows would glide. */
+  function scrollInstantly(top: number): void {
+    if (scroller.scrollTo) scroller.scrollTo({ top, behavior: "instant" })
+    else scroller.scrollTop = top
+  }
+
   function applyPendingScroll(): void {
-    const target = pendingScrollTop
+    let target = pendingScrollTop!
     pendingScrollTop = scrollOverride = null
-    if (destroyed || target === null) return
-    scroller.scrollTop = Math.min(maxScroll(!isRoot || target < Infinity), target)
+    if (destroyed) return
+    // Content above the list can change in the same render: a "loading" row
+    // that goes away, or another list on the same scroller.
+    target -= containerOffset
+    measureOffset()
+    target += containerOffset
+    const top = Math.min(maxScroll(!isRoot || target < Infinity), target)
+    if (pendingInstant) scrollInstantly(top)
+    else scroller.scrollTop = top
     lastScrollTop = getTop()
     measurer?.onScroll(true)
   }
 
-  function schedulePostRenderScroll(targetTop: number, afterFlush = false): void {
+  function schedulePostRenderScroll(targetTop: number, afterFlush = false, instant = false): void {
     const next = Math.max(0, targetTop)
+    pendingInstant = instant
     scrollOverride = next === Infinity ? maxScroll() : next
     if (pendingScrollTop === null)
       queueMicrotask(afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll)
@@ -197,8 +217,9 @@ export function containerDriver(
     setScrollOffset(px) {
       if (isEnd && pinnedToEnd) schedulePostRenderScroll(Infinity, true)
       else {
-        const nextTop = Math.max(0, Math.min(maxScroll(isRoot), px + containerOffset))
-        scroller.scrollTop = nextTop
+        // The DOM's end, not the list's: the reader can be in content after it.
+        const nextTop = Math.max(0, Math.min(maxScroll(true), px + containerOffset))
+        scrollInstantly(nextTop)
         settleScroll(nextTop, true)
       }
     },
@@ -226,6 +247,7 @@ export function containerDriver(
   }
 
   function handleScrollEnd(): void {
+    smoothUntil = 0
     if (refreshOffset()) syncRange(true)
   }
 
@@ -287,8 +309,21 @@ export function containerDriver(
     signal?.addEventListener("abort", destroy, { once: true })
   }
 
-  function setLength(count: number, shift = false): void {
-    const shiftDelta = layout.setLength(count, shift)
+  function anchorRange(): readonly [number, number] | undefined {
+    const top = (scrollOverride ?? getTop()) - containerOffset
+    // Above the list, the reader sees where it starts, so its rows move down.
+    // Chats load older messages there and hold the first message instead.
+    if (
+      viewportSize &&
+      Date.now() > smoothUntil &&
+      (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1)
+    )
+      return layout.range(top, top + viewportSize)
+  }
+
+  function setLength(count: number, shift = 0, at?: number): void {
+    const held = shift && anchorRange()
+    const delta = layout.setLength(count, shift, at)
     if (layout.total() !== checkedTotal) {
       checkedTotal = layout.total()
       // Rows can spill out of a list with its own height and make an ancestor
@@ -298,15 +333,9 @@ export function containerDriver(
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
       })
     }
-    // Prepends push the reader's content down only once the list starts at or
-    // above the viewport top.
-    if (viewportSize > 0) {
-      if (shift && shiftDelta && getTop() >= containerOffset) {
-        schedulePostRenderScroll(getTop() + shiftDelta)
-      } else if (isEnd && pinnedToEnd && count > 0) {
-        schedulePostRenderScroll(Infinity)
-      }
-    }
+    if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta, false, true)
+    else if (isEnd && pinnedToEnd && count > 0 && viewportSize > 0)
+      schedulePostRenderScroll(Infinity)
     syncRange(false, true)
   }
 
@@ -325,6 +354,7 @@ export function containerDriver(
           ? "auto"
           : requested
       const smooth = behavior === "smooth"
+      smoothUntil = smooth ? Date.now() + SMOOTH_SCROLL_MS : 0
 
       // Without `Element.scrollTo` (jsdom), jump.
       if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
@@ -352,6 +382,7 @@ export function containerDriver(
       return scroller
     },
     setLength,
+    anchorRange,
     segments: (persistedIndices?: readonly number[]): NaosVirtualSegment[] =>
       computeVirtualSegments(layout, start, end, persistedIndices),
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),

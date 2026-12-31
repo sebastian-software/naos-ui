@@ -5549,7 +5549,8 @@ export function Feed({ posts = [] }: { posts?: Array<{ id: string; body: string 
         assert!(js.contains("anchor: \"end\""));
         assert!(js.contains(".observeRow("));
         assert!(js.contains(".unobserveRow("));
-        assert!(js.contains("shiftNext:"));
+        assert!(js.contains("syncItems as __naosVirtualSyncItems"));
+        assert!(!js.contains("shiftNext"));
 
         // Bare `virtual` defaults to measuredLayout(32) + containerDriver("parent").
         let bare = r#"
@@ -5571,6 +5572,52 @@ export function BareVirtual({ items = [] }: { items?: string[] } = {}) {
         assert!(bare_js.contains("__naosVirtualMeasuredLayout(32)"));
         assert!(bare_js.contains("scroller: \"parent\""));
         assert!(!bare_js.contains("fixedLayout"));
+    }
+
+    #[test]
+    fn transform_component_module_should_sync_each_virtual_list_with_its_previous_items() {
+        let authored = r#"
+import { For } from "@naos-ui/core"
+
+type Row = { id: string }
+
+export function Lists({ a = [], b = [] }: { a?: Row[]; b?: Row[] } = {}) {
+  return (
+    <div>
+      <ul><For each={a} virtual={{ size: 32 }}>{(row) => <li key={row.id}>{row.id}</li>}</For></ul>
+      <ul><For each={b} virtual={{ estimate: 32 }}>{(item, at) => <li key={`${item.id}-b`}>{at}</li>}</For></ul>
+    </div>
+  )
+}
+"#;
+        let js = transform_component_module_with_package(authored, "lists.wc.tsx", &test_package())
+            .expect("two virtual lists should transform")
+            .code;
+
+        let calls: Vec<_> = js
+            .lines()
+            .filter(|line| line.contains("__naosVirtualSyncItems("))
+            .collect();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].contains("=> (row.id)"), "{}", calls[0]);
+        assert!(
+            calls[1].contains("(item, at) => (`${item.id}-b`)"),
+            "{}",
+            calls[1]
+        );
+        // Each list compares with its own previous items and remembers the new ones.
+        let fields: Vec<_> = calls
+            .iter()
+            .map(|line| {
+                let start = line.find("this.#").expect("previous items field");
+                line[start..].split(',').next().expect("field")
+            })
+            .collect();
+        assert_ne!(fields[0], fields[1]);
+        for field in fields {
+            assert!(js.contains(&format!("{} = [];", field.trim_start_matches("this."))));
+            assert!(js.contains(&format!("{field} = ")));
+        }
     }
 
     #[test]

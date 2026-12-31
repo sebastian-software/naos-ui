@@ -8,8 +8,8 @@ As shipped, two parts of this text differ from the code:
 * `paginatedResource()` (and `pagedWindowResource()` from RFC 0013) keep their
   own state. They are not built on `NaosResourceCache` and take no `cache`
   option, so their keys don't dedupe, hydrate, or share pages.
-* `shiftNext()` exists only on the compiler's internal virtual handle, which
-  is not public API. There is no public `virtual.shiftNext()`.
+* There is no `shiftNext()`. `<For virtual>` compares the old and new items and
+  keeps the reader's place on its own when rows are added or removed above it.
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)

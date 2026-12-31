@@ -874,7 +874,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
         if (op === 0) {
           // Grow or shrink (non-shift)
           const nextLen = nextInt(80)
-          layout.setLength(nextLen, false)
+          layout.setLength(nextLen)
           if (nextLen > oracleSizes.length) {
             while (oracleSizes.length < nextLen) oracleSizes.push(-1)
           } else {
@@ -885,7 +885,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
           const prevTotal = oracleTotal()
           const nextLen = nextInt(80)
           const delta = nextLen - oracleSizes.length
-          const shiftPx = layout.setLength(nextLen, true)
+          const shiftPx = layout.setLength(nextLen, delta)
           if (delta > 0) {
             oracleSizes = [...Array.from({ length: delta }, () => -1), ...oracleSizes]
           } else if (delta < 0) {
@@ -1165,9 +1165,9 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       const totalBefore = layout.total()
       const estimate = layout.size(50)
 
-      // Five items prepended with `shiftNext()`: every row moves down by five.
+      // Five items prepended: every row moves down by five.
       // The first five rows leave the window; the rest are re-observed.
-      driver.setLength(105, true)
+      driver.setLength(105, 5)
       rows.slice(0, 5).forEach((row) => driver.unobserveRow(row as unknown as Element))
       rows.slice(5).forEach((row, i) => driver.observeRow(row as unknown as Element, i + 10))
 
@@ -1191,7 +1191,9 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       layout.setLength(10_000)
       const scroller = createFakeElement("ul", { clientHeight: 320 })
       // A smooth scroll starts where it is and moves later.
-      scroller.scrollTo = () => {}
+      scroller.scrollTo = ({ top, behavior }: { top?: number; behavior?: ScrollBehavior }) => {
+        if (behavior !== "smooth") scroller.scrollTop = top!
+      }
       const driver = containerDriver(scroller as unknown as HTMLElement, {
         layout,
         scroller: "self",
@@ -1271,7 +1273,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
         expect(html.scrollTop).toBe(0)
 
         // Prepending to a list below the viewport leaves the reader where they are.
-        driver.setLength(105, true)
+        driver.setLength(105, 5)
         await Promise.resolve()
         await Promise.resolve()
         expect(html.scrollTop).toBe(0)
@@ -1497,8 +1499,8 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
     await Promise.resolve()
     expect(scroller.scrollTop).toBe(1000)
 
-    // Prepend 20 older messages via shift=true -> scrollTop shifts by +800px
-    driver.setLength(130, true)
+    // Prepend 20 older messages -> scrollTop moves by +800px
+    driver.setLength(130, 20)
     await Promise.resolve()
     expect(scroller.scrollTop).toBe(1800)
 
@@ -2516,15 +2518,15 @@ describe("December 2026 audit, P2 regressions", () => {
     win.dispatch("scroll")
     // 100 rows prepended: scaling starts, and the list's DOM grows by 280px to
     // its cap. The footer moves down with it.
-    driver.setLength(2870, true)
+    driver.setLength(2870, 100)
     await settle()
     expect(html.scrollTop).toBe(1000 + 102_280)
     // More rows prepended: the capped DOM, and the footer, stay put.
-    driver.setLength(2970, true)
+    driver.setLength(2970, 100)
     await settle()
     expect(html.scrollTop).toBe(1000 + 102_280)
     // Removed from the front again: scaling stops, and the footer moves back up.
-    driver.setLength(2770, true)
+    driver.setLength(2770, -200)
     await settle()
     expect(html.scrollTop).toBe(1000 + 102_000)
     driver.destroy()
@@ -2881,7 +2883,7 @@ describe("December 2026 audit, P2 regressions", () => {
     })
     scroller.scrollTop = 2000
     scroller.dispatch("scroll")
-    driver.setLength(0, true)
+    driver.setLength(0, -100)
     for (let i = 0; i < 4; i += 1) await Promise.resolve()
     expect(scroller.scrollTop).toBe(0)
     driver.destroy()
@@ -3212,7 +3214,7 @@ describe("performance hot paths (#540)", () => {
         // Shift prepend / head drop
         const delta = nextInt(25) - 10
         const nextLen = Math.max(0, oracle.length + delta)
-        layout.setLength(nextLen, true)
+        layout.setLength(nextLen, nextLen - oracle.length)
         if (nextLen === 0) {
           oracle.length = 0
         } else if (nextLen > oracle.length) {

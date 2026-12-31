@@ -11,6 +11,7 @@ import type {
 const DEFAULT_OVERSCAN = 5
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
+const SMOOTH_SCROLL_MS = 1000
 
 function prefersReducedMotion(): boolean {
   if (typeof globalThis.matchMedia !== "function") return false
@@ -54,7 +55,11 @@ export function windowDriver(
   let direction = 0
   let pinnedToEnd = anchor === "end"
   let pendingScrollY: number | null = null
+  let pendingBehavior: ScrollBehavior = "auto"
   let scrollOverride: number | null = null
+  // A correction would stop a smooth `scrollToIndex()` halfway, so rows aren't
+  // held until it ends (or should have, without `scrollend` support).
+  let smoothUntil = 0
   let destroyed = Boolean(signal?.aborted)
 
   function isVirtualDisabled(): boolean {
@@ -136,17 +141,22 @@ export function windowDriver(
     }
   }
 
-  function schedulePostRenderScroll(targetY: number): void {
+  function schedulePostRenderScroll(targetY: number, behavior: ScrollBehavior): void {
     const next = Math.max(0, targetY)
+    pendingBehavior = behavior
     const hadPending = pendingScrollY !== null
     pendingScrollY = next
     if (hadPending) return
     queueMicrotask(() => {
-      const target = pendingScrollY
+      let target = pendingScrollY!
       pendingScrollY = null
       scrollOverride = null
-      if (destroyed || target === null) return
-      scrollWindowTo(target, "auto")
+      if (destroyed) return
+      // Content above the list can change in the same render.
+      target -= containerOffset
+      measureOffset()
+      target += containerOffset
+      scrollWindowTo(target, pendingBehavior)
       lastScrollY = win?.scrollY || target
       measurer?.onScroll(true)
     })
@@ -184,7 +194,8 @@ export function windowDriver(
       getScrollOffset: () => (win.scrollY || 0) - containerOffset,
       setScrollOffset(px) {
         const nextY = Math.max(0, px + containerOffset)
-        scrollWindowTo(nextY, "auto")
+        // Under CSS `scroll-behavior: smooth`, "auto" would let the rows glide.
+        scrollWindowTo(nextY, "instant")
         lastScrollY = win.scrollY || nextY
       },
       getViewportSize: () => viewportSize,
@@ -215,6 +226,7 @@ export function windowDriver(
   }
 
   function handleScrollEnd(): void {
+    smoothUntil = 0
     if (!destroyed && refreshOffset()) syncRange(true)
   }
 
@@ -246,16 +258,29 @@ export function windowDriver(
     signal?.addEventListener("abort", destroy, { once: true })
   }
 
-  function setLength(count: number, shift = false): void {
-    const shiftDelta = layout.setLength(count, shift)
-    if (shift && shiftDelta !== 0 && viewportSize > 0 && (win?.scrollY || 0) >= containerOffset) {
-      const nextY = Math.max(0, (win?.scrollY || 0) + shiftDelta)
+  function anchorRange(): readonly [number, number] | undefined {
+    const top = (scrollOverride ?? win?.scrollY ?? 0) - containerOffset
+    if (
+      viewportSize > 0 &&
+      Date.now() > smoothUntil &&
+      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1)
+    ) {
+      return layout.range(top, top + viewportSize)
+    }
+    return undefined
+  }
+
+  function setLength(count: number, shift = 0, at?: number): void {
+    const held = shift !== 0 && anchorRange()
+    const delta = layout.setLength(count, shift, at)
+    if (held) {
+      const nextY = Math.max(0, (scrollOverride ?? win?.scrollY ?? 0) + delta)
       scrollOverride = nextY
-      schedulePostRenderScroll(nextY)
+      schedulePostRenderScroll(nextY, "instant")
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
       const bottomY = Math.max(0, layout.total() + containerOffset - viewportSize)
       scrollOverride = bottomY
-      schedulePostRenderScroll(bottomY)
+      schedulePostRenderScroll(bottomY, "auto")
     }
     syncRange(false, Boolean(measurer))
   }
@@ -273,6 +298,7 @@ export function windowDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
+    smoothUntil = behavior === "smooth" ? Date.now() + SMOOTH_SCROLL_MS : 0
     scrollWindowTo(target, behavior)
     measurer?.onScrollTo(clamped, align, behavior === "smooth")
     if (behavior !== "smooth") lastScrollY = win?.scrollY || target
@@ -291,6 +317,7 @@ export function windowDriver(
     },
     scroller: win,
     setLength,
+    anchorRange,
     segments: (persistedIndices?: readonly number[]): NaosVirtualSegment[] =>
       computeVirtualSegments(layout, start, end, persistedIndices),
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),

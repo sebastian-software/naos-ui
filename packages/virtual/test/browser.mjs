@@ -536,7 +536,6 @@ try {
         chatUl.scrollTop = 4000
         await waitFrames(4)
         const chatBeforePrepend = chatUl.scrollTop
-        chatEl[Symbol.for("naos.virtual")].shiftNext()
         chatEl.messages = [
           ...Array.from({ length: 20 }, (_, i) => ({ id: -19 + i, text: `Old ${i}` })),
           ...afterStream,

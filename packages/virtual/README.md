@@ -11,8 +11,10 @@ pnpm add @naos-ui/virtual
 ```
 
 - Pure headless layouts: `fixedLayout` for fixed row sizes and
-  `measuredLayout` for variable heights (Fenwick-tree prefix sums,
-  `ResizeObserver` correction, and prepend shifting)
+  `measuredLayout` for variable heights (Fenwick-tree prefix sums and
+  `ResizeObserver` correction)
+- `syncItems` keeps the row at the top of the viewport in place when rows are
+  added or removed above it
 - Scroll drivers: `containerDriver` (composed-tree scroller lookup),
   `windowDriver` (document scrolling), `horizontalContainerDriver`
   (horizontal lists), and `scaledContainerDriver` (coordinate scaling for

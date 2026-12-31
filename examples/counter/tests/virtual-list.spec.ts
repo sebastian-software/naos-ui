@@ -33,9 +33,16 @@ test("virtualized 100k list mounts only a small DOM window and jumps/filters cle
   await expect(targetRow).toHaveAttribute("aria-selected", "true")
   await expect(host.locator("[data-selected-row]")).toHaveText("#50001")
 
-  // Filter down to Alerts (every 10th row -> 10,000 rows) and jump back to top.
+  // Filter down to Alerts (every 10th row -> 10,000 rows). The selected row is one of
+  // them and keeps its place on screen.
+  const rowTop = () => targetRow.evaluate((row) => row.getBoundingClientRect().top)
+  const topBefore = await rowTop()
   await host.locator("[data-filter='alert']").click()
   await expect(host.locator("[data-total-count]")).toHaveText("10,000")
+  await expect(targetRow).toHaveAttribute("aria-posinset", "5001")
+  expect(Math.abs((await rowTop()) - topBefore)).toBeLessThanOrEqual(1)
+
+  // Jump back to top.
   await host.locator("[data-jump='start']").click()
   await expect.poll(async () => rows.first().getAttribute("aria-setsize")).toBe("10000")
   await expect(rows.first()).toHaveAttribute("aria-posinset", "1")
@@ -86,7 +93,7 @@ test("measured chat demo mounts pinned to end, streams replies, and prepends wit
   expect(Math.max(...heights)).toBeGreaterThan(Math.min(...heights) + 20)
 
   // Scroll up slightly to inspect a mid-feed anchor message, then prepend 12 older messages
-  // via shiftNext() and confirm the anchor stays stable in the viewport.
+  // and confirm the anchor stays in place. The demo only updates its state.
   const anchorBefore = await feed.evaluate((el) => {
     el.scrollTop = Math.max(0, el.scrollTop - 160)
     el.dispatchEvent(new Event("scroll"))
@@ -264,3 +271,94 @@ test("virtual list keeps a constant width while scrolling", async ({ page }) => 
   const fixedAfter = await measureWidth(fixedList)
   expect(Math.abs(fixedAfter - fixedBefore)).toBeLessThanOrEqual(0.5)
 })
+
+for (const [name, scroller] of [
+  ["fixed", "ul"],
+  ["scaled", "ul"],
+  ["panel", ".panel"],
+  ["window", null],
+] as const) {
+  test(`rows stay in place when rows change above the reader (${name} list)`, async ({ page }) => {
+    await page.goto("/virtual-place.html")
+    const tag = `demo-place-${name}-list`
+    await page.waitForFunction((tagName) => customElements.get(tagName) !== undefined, tag)
+
+    const results = await page.evaluate(
+      async ({ tagName, selector, varied }) => {
+        type Row = { id: number; height: number }
+        const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+        const settle = async () => {
+          for (let i = 0; i < 6; i += 1) await frame()
+        }
+        const range = (from: number, to: number): Row[] =>
+          Array.from({ length: to - from }, (_, i) => ({
+            id: from + i,
+            height: varied ? 30 + (((from + i) * 37 + 6000) % 60) : 40,
+          }))
+
+        const mount = async (rows: Row[], top: number) => {
+          const host = document.createElement(tagName) as HTMLElement & { rows: Row[] }
+          host.rows = rows
+          document.body.replaceChildren(host)
+          await settle()
+          const root = host.shadowRoot!
+          const scroller = selector ? root.querySelector(selector)! : document.scrollingElement!
+          const viewTop = () => (selector ? scroller.getBoundingClientRect().top : 0)
+          scroller.scrollTop = top
+          await settle()
+          const rowTop = (id: number) =>
+            (root.querySelector(`li[data-id="${id}"]`)?.getBoundingClientRect().top ?? Number.NaN) -
+            viewTop()
+          const firstVisible = () =>
+            [...root.querySelectorAll<HTMLElement>("li[data-id]")]
+              .filter((row) => row.getBoundingClientRect().bottom > viewTop() + 1)
+              .map((row) => Number(row.dataset.id))
+              .sort((a, b) => rowTop(a) - rowTop(b))[0]!
+          return { host, root, scroller, rowTop, firstVisible }
+        }
+
+        const drifts: Record<string, number[]> = {}
+        const changes: Record<string, (rows: Row[]) => Row[]> = {
+          "added above": (rows) => [...range(-20, 0), ...rows],
+          "added at both ends": (rows) => [...range(-20, 0), ...rows, ...range(1000, 1030)],
+          "removed above": (rows) => rows.filter((row) => row.id < 10 || row.id >= 30),
+          "fixed length": (rows) => [...rows.slice(3), ...range(1000, 1003)],
+        }
+        for (const [label, change] of Object.entries(changes)) {
+          const rows = range(0, 1000)
+          const view = await mount(rows, 4015)
+          const id = view.firstVisible()
+          const before = view.rowTop(id)
+          view.host.rows = change(rows)
+          await frame()
+          // Right after the update, and once every new row is measured.
+          const first = view.rowTop(id) - before
+          await settle()
+          drifts[label] = [first, view.rowTop(id) - before]
+        }
+
+        const top = await mount(range(0, 1000), 0)
+        top.host.rows = range(-20, 1000)
+        await settle()
+        const firstAtTop = [top.firstVisible(), top.scroller.scrollTop]
+
+        const sorted = await mount(range(0, 1000), 4015)
+        const offset = sorted.scroller.scrollTop
+        sorted.host.rows = range(0, 1000).reverse()
+        await settle()
+        const reversedBy = sorted.scroller.scrollTop - offset
+
+        return { drifts, firstAtTop, reversedBy }
+      },
+      { tagName: tag, selector: scroller, varied: name === "panel" || name === "window" },
+    )
+
+    for (const [change, drift] of Object.entries(results.drifts)) {
+      for (const px of drift) expect(Math.abs(px), change).toBeLessThanOrEqual(1.01)
+    }
+    // A reader at the very top sees the new rows.
+    expect(results.firstAtTop).toEqual([-20, 0])
+    // A new order isn't followed. Measuring the new rows can move it by a few pixels.
+    expect(Math.abs(results.reversedBy)).toBeLessThan(100)
+  })
+}

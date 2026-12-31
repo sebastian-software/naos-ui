@@ -48,11 +48,12 @@ export type NaosVirtualLayout = {
   /** Current logical item count. */
   length(): number
   /**
-   * Updates the logical item count. When `shift` is true, treats the count delta
-   * as an insertion/removal at the start of the list (prepends) and returns the
-   * pixel delta to apply to the scroll offset to keep the viewport anchored.
+   * Updates the logical item count. `shift` is the number of items inserted
+   * (positive) or removed (negative) directly above the item that was at index
+   * `at`, by default at the start of the list. The rest of the count change
+   * happens at the end. Returns how far that item moved in pixels.
    */
-  setLength(count: number, shift?: boolean): number
+  setLength(count: number, shift?: number, at?: number): number
   /** Records a measured block size for `index` and returns the delta in pixels. */
   setSize(index: number, size: number): number
   /** Block size of a single item (excluding gap) in pixels. */
@@ -133,8 +134,21 @@ export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElemen
   readonly total: number
   /** Resolved scrollport element or window. */
   readonly scroller: Scroller
-  /** Updates the logical item count and recalculates the active window synchronously. */
-  setLength(count: number, shift?: boolean): void
+  /**
+   * Updates the logical item count and recalculates the active window
+   * synchronously. `shift` is the number of items inserted (positive) or removed
+   * (negative) above the reader, directly above the item that was at index `at`
+   * (by default at the start of the list). The driver scrolls by their size, so
+   * the rows in the `anchorRange()` stay where they are.
+   */
+  setLength(count: number, shift?: number, at?: number): void
+  /**
+   * The visible items `[start, end)` that stay in place when `setLength()` gets
+   * a `shift`. `undefined` when there is nothing to hold: the list isn't laid
+   * out or lies below the viewport, it is pinned to its end, or, with
+   * `anchor: "start"`, the reader is at its start and new items should show up.
+   */
+  anchorRange(): readonly [start: number, end: number] | undefined
   /** Computes alternating spacer and contiguous item-run segments for the current window. */
   segments(persistedIndices?: readonly number[]): NaosVirtualSegment[]
   /** Registers a mounted row element for measurement (no-op for fixed layouts). */

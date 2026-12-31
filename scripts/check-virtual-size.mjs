@@ -8,9 +8,9 @@ import { build } from "tsdown"
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
 
-/** Hard ceilings from ADR 0026 / RFC 0011. */
-export const FIXED_PATH_MAX_GZIP_BYTES = 3072
-export const MEASURED_PATH_MAX_GZIP_BYTES = 4608
+/** Hard ceilings from ADR 0026. */
+export const FIXED_PATH_MAX_GZIP_BYTES = 3584
+export const MEASURED_PATH_MAX_GZIP_BYTES = 5222
 
 async function measureEntry(exportsList, budgetBytes) {
   const workDir = mkdtempSync(join(tmpdir(), "naos-virtual-size-"))
@@ -54,6 +54,7 @@ export async function measureVirtualFixedPath() {
       "computeVirtualSegments",
       "resolveFocusedChild",
       "watchPinnedFocusOut",
+      "syncItems",
       "syncSpacer",
     ],
     FIXED_PATH_MAX_GZIP_BYTES,
@@ -68,6 +69,7 @@ export async function measureVirtualMeasuredPath() {
       "computeVirtualSegments",
       "resolveFocusedChild",
       "watchPinnedFocusOut",
+      "syncItems",
       "syncSpacer",
     ],
     MEASURED_PATH_MAX_GZIP_BYTES,

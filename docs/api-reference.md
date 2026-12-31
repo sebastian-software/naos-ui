@@ -205,13 +205,14 @@ See [Actions](actions.md).
 
 | Export                                                   | Stability    | Purpose                                                                                                |
 | -------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------ |
-| `fixedLayout(itemSize, options?)`                        | Experimental | Fixed-size layout engine (`<= 3.0 kB` min+gz with `containerDriver`).                                  |
-| `measuredLayout(estimate, options?)`                     | Experimental | Variable-size layout with Fenwick-tree prefix sums, jump correction, and prepend `shift`.              |
+| `fixedLayout(itemSize, options?)`                        | Experimental | Fixed-size layout engine (`<= 3.5 kB` min+gz with `containerDriver`).                                  |
+| `measuredLayout(estimate, options?)`                     | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                |
 | `containerDriver(container, options)`                    | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`. |
 | `windowDriver(container, options)`                       | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                |
 | `scaledContainerDriver(container, options)`              | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits.                 |
 | `horizontalContainerDriver(container, options)`          | Experimental | Inline-axis driver for horizontal strips and grid columns.                                             |
 | `computeVirtualSegments(layout, start, end, persisted?)` | Experimental | Spacer and item-run segments for a window plus persisted rows (focused rows outside the window).       |
+| `syncItems(driver, previous, items, keyOf)`              | Experimental | Tell a driver about new items and keep the reader's row in place. Used by compiled lists.              |
 | `resolveScroller(container, target?)`                    | Experimental | Find the vertical scrollport for a container, across shadow roots.                                     |
 | `resolveHorizontalScroller(container, target?)`          | Experimental | Find the horizontal scrollport for a container.                                                        |
 | `resolveFocusedChild(container)`                         | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                 |

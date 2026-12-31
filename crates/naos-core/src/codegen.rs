@@ -2240,6 +2240,7 @@ impl<'a> CodeGenerator<'a> {
             if uses_scaled_container {
                 virtual_imports.push("scaledContainerDriver as __naosVirtualScaledContainerDriver");
             }
+            virtual_imports.push("syncItems as __naosVirtualSyncItems");
             virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
             virtual_imports.push("watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut");
             if uses_window {
@@ -2458,7 +2459,7 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
             writeln!(code, "  #{field}PersistedSource;").map_err(format_error)?;
             writeln!(code, "  #{field}PersistedAt = [];").map_err(format_error)?;
-            writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
+            writeln!(code, "  #{field}Items = [];").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
             if spec.config.on_range_change.is_some() {
@@ -2553,7 +2554,7 @@ impl<'a> CodeGenerator<'a> {
             let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
             )
             .map_err(format_error)?;
         }
@@ -4683,14 +4684,13 @@ impl<'a> CodeGenerator<'a> {
                 virtual_config.layout,
                 TemplateListVirtualLayout::Measured(_)
             );
-            let shift_variable = format!("{field}Shift");
+            // Finds the reader's rows in the new items and keeps them in place.
+            let key_expression = lowered_key_expr.as_ref().unwrap_or(&renderer.index_name);
             virtual_update_lines.push(format!(
-                "  const {shift_variable} = this.#{field}ShiftNext;"
+                "  __naosVirtualSyncItems({driver_variable}, this.#{field}Items, {items_variable}, ({}, {}) => ({key_expression}));",
+                renderer.item_name, renderer.index_name
             ));
-            virtual_update_lines.push(format!("  this.#{field}ShiftNext = false;"));
-            virtual_update_lines.push(format!(
-                "  {driver_variable}.setLength({items_variable}.length, {shift_variable});"
-            ));
+            virtual_update_lines.push(format!("  this.#{field}Items = {items_variable};"));
             if let VirtualAriaMode::TableRow {
                 rowcount_target_field: Some(ref target_field),
                 header_rows,

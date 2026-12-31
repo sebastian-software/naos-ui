@@ -59,9 +59,9 @@ also give each row exactly that height (`li { block-size: 36px; }` here): the
 engine computes offsets and spacers from `size`, not from the rendered rows.
 The same applies to the feed example below (`size: 40`).
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 3.5 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.1 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -70,13 +70,36 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
 | `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts `overscan` rows or roughly a third of a viewport's worth (estimated from the first visible row's size), whichever is more. |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
-| `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
+| `anchor` | `"start" \| "end"` | `"end"` starts at the bottom and stays there while rows are appended, for chat and streaming feeds. It also decides what a reader at the very top sees when rows are added there, see [Keeping the Reader's Place](#keeping-the-readers-place). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
 
 The options object must be a static object literal. `size` and `estimate` are
 mutually exclusive, and `virtual` cannot be combined with `motion="flip"`.
+
+### Keeping the Reader's Place
+
+When rows are added or removed above the viewport, the rows on screen stay
+where they are. This needs no call from you: the list compares the keys of the
+old and the new array and corrects the scroll offset in the same update.
+
+- The first visible row that is still in the list stays in place. If all visible
+  rows are gone, the rows after them move up.
+- At the very top of the list, new rows appear and push the others down. With
+  `anchor: "end"`, the first row stays in place instead and the new rows are
+  above it, so older chat messages can load while the reader is at the top.
+- A list with `anchor: "end"` that is scrolled to its end stays at the end.
+- After a new sort order or a different result set, the scroll offset stays as
+  it is. One row that moves within the list, such as a conversation that jumps
+  to the top, doesn't count as a new order.
+
+Pass a new array for each change, and give rows stable keys. The list can't see
+a change made inside the same array, and with the index as `key` every row looks
+unchanged.
+
+One case isn't covered: when more than 1,000 rows above the reader are replaced
+by as many others, the list can lose the place.
 
 ### Known Limits
 
@@ -88,10 +111,9 @@ is, but they don't make unmounted rows readable. If users need to search or
 browse the full content, add an explicit search field or leave the list
 unvirtualized.
 
-Jumping to an index and keeping the scroll position stable while you prepend
-items are not part of the public `<For virtual>` API yet. The compiler wires
-an internal handle for its own demos and tests, but that handle isn't
-semver-protected (see the
+Jumping to an index is not part of the public `<For virtual>` API yet. The
+compiler wires an internal handle for its own demos and tests, but that handle
+isn't semver-protected (see the
 [generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md#internal-details)),
 so application code shouldn't rely on it.
 
@@ -180,9 +202,9 @@ buffer are still below the viewport, so tune the threshold together with
 
 For bidirectional feeds (such as chat history), call `feed.loadPrevious()`
 from `onRangeChange` when `start` falls below a threshold and
-`snapshot.hasPrevious` is `true`. Prepended rows currently shift the visible
-content, because scroll correction for prepends isn't public API yet (see
-[Known Limits](#known-limits)).
+`snapshot.hasPrevious` is `true`. Set `anchor: "end"` for them: the visible rows
+stay in place either way, but only with `"end"` also for a reader who reached the
+very top before the older rows arrived.
 
 ## Async Server Search
 

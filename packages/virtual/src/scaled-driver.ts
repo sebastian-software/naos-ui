@@ -13,6 +13,7 @@ const DEFAULT_OVERSCAN = 5
 const DEFAULT_MAX_SCROLL_SIZE = 10_000_000
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
+const SMOOTH_SCROLL_MS = 1000
 /** Scaled scroll steps up to this many viewports move 1:1; larger ones (scrollbar drags) map by ratio. */
 const SCALED_STEP_VIEWPORTS = 2
 
@@ -116,6 +117,9 @@ export function scaledContainerDriver(
   // interpolate between the logical start and the exact target.
   let smoothTarget: { fromDom: number; fromLogical: number; dom: number; logical: number } | null =
     null
+  // A correction would stop any smooth `scrollToIndex()` halfway, so rows aren't
+  // held until it ends (or should have, without `scrollend` support).
+  let smoothUntil = 0
   // Whether the last sync was scaled: when scaling ends without a length change
   // (a measured batch shrank the list), the DOM still sits at the scaled spot.
   let syncedScaled = false
@@ -336,10 +340,10 @@ export function scaledContainerDriver(
     }
   }
 
-  /** Whether the viewport top is inside the list (with `bounded`, also not past its DOM range). */
-  function isInList(bounded: boolean): boolean {
+  /** Whether the viewport top is inside the list, not in content before or after it. */
+  function isInList(): boolean {
     const raw = rawScroll()
-    return viewportSize > 0 && raw >= 0 && (!bounded || raw <= maxDomScroll() + 1)
+    return viewportSize > 0 && raw >= 0 && raw <= maxDomScroll() + 1
   }
 
   /** Scrolls to `next` once rendered, or drops a stale pending scroll when already there. */
@@ -534,10 +538,14 @@ export function scaledContainerDriver(
   }
 
   function applyPendingScroll(): void {
-    const target = pendingScroll
+    let target = pendingScroll
     pendingScroll = null
     scrollOverride = null
     if (destroyed || target === null) return
+    // Content before the list can change in the same render.
+    target -= containerOffset
+    measureOffset()
+    target += containerOffset
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     const from = getScroll()
@@ -620,7 +628,7 @@ export function scaledContainerDriver(
         scheduleEnd(true)
         return
       }
-      const next = Math.max(0, Math.min(maxScroll(isRoot), anchorReader(position)))
+      const next = Math.max(0, Math.min(maxScroll(true), anchorReader(position)))
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next
@@ -677,6 +685,7 @@ export function scaledContainerDriver(
    */
   function handleScrollEnd(): void {
     smoothTarget = null
+    smoothUntil = 0
     if (destroyed) return
     const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
@@ -789,17 +798,28 @@ export function scaledContainerDriver(
     signal?.addEventListener("abort", destroy, { once: true })
   }
 
-  function setLength(count: number, shift = false): void {
+  function anchorRange(): readonly [number, number] | undefined {
+    const top = readerPosition()
+    if (
+      viewportSize > 0 &&
+      Date.now() > smoothUntil &&
+      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1)
+    ) {
+      return layout.range(top, top + viewportSize)
+    }
+    return undefined
+  }
+
+  function setLength(count: number, shift = 0, at?: number): void {
     // Read before the length changes the scale ratio.
+    const held = shift !== 0 && anchorRange()
     const wasScaled = isScaled()
     const logical = syncLogical()
     // How far a footer reader is past the list's DOM end.
     const past = overhang(rawScroll(), maxDomScroll())
     const prevCount = layout.length()
-    const inList = isInList(false)
-    // Not in content after the list (a document footer).
-    const inListRange = isInList(true)
-    const shiftDelta = layout.setLength(count, shift)
+    const inList = isInList()
+    const delta = layout.setLength(count, shift, at)
     if (!horizontal && target === "parent" && layout.total() !== checkedTotal) {
       checkedTotal = layout.total()
       queueMicrotask(followSpilledRows)
@@ -810,10 +830,10 @@ export function scaledContainerDriver(
       dropPendingScroll()
       smoothTarget = null
     }
-    if (shift && shiftDelta !== 0 && inList) {
+    if (held) {
       // Past the list's end, positions continue 1:1, like a measured
       // correction's: a footer reader moves only with the list's DOM end.
-      const px = Math.max(0, logical + past + shiftDelta)
+      const px = Math.max(0, logical + past + delta)
       const next = anchorReader(px)
       // The position is already in the new mode.
       syncedScaled = isScaled()
@@ -821,11 +841,11 @@ export function scaledContainerDriver(
       schedulePostRenderScroll(next)
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
       scheduleEnd()
-    } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
+    } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inList) {
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
       if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
-    } else if (!inListRange) {
+    } else if (!inList) {
       // A reader in a header or footer stays put; re-read the position at the
       // new list edge on the next sync.
       anchorDom = Number.NaN
@@ -868,6 +888,7 @@ export function scaledContainerDriver(
         typeof getComputedStyle === "function" &&
         getComputedStyle(scroller).scrollBehavior === "smooth")
     const smooth = animated && Math.abs(next - getScroll()) > 1
+    smoothUntil = smooth ? Date.now() + SMOOTH_SCROLL_MS : 0
 
     if (isScaled()) {
       // Land on the exact logical target, not on the rounded DOM position
@@ -977,6 +998,7 @@ export function scaledContainerDriver(
       return scroller
     },
     setLength,
+    anchorRange,
     segments,
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
     unobserveRow: (element: Element) => measurer?.unobserve(element),

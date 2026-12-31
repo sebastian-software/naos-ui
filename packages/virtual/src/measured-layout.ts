@@ -54,7 +54,9 @@ export function measuredLayout(
   let measuredSum = 0
   let medianAdopted = false
   /** Lets a bound measurer move its row indices along with a shifted `setLength`. */
-  let shiftRows: ((delta: number) => void) | undefined
+  let moveRows: ((from: number, by: number) => void) | undefined
+  /** Row that the last `setLength` holds in place, or `-1`. */
+  let heldRow = -1
 
   function updateHighestBit(): void {
     highestBit = count > 0 ? 1 << (31 - Math.clz32(count)) : 0
@@ -123,47 +125,29 @@ export function measuredLayout(
     }
   }
 
-  function setLength(nextRaw: number, shift = false): number {
+  function setLength(nextRaw: number, shift = 0, at?: number): number {
     const nextCount = nextRaw > 0 && valid(nextRaw) ? Math.floor(nextRaw) : 0
-    if (nextCount === count) return 0
+    // Rows from `from` on move by `by`, then the end grows or shrinks to the
+    // new count. Slots past the count always stay unmeasured.
+    const by = Math.max(-count, shift)
+    const from = at ?? Math.max(0, -by)
+    const start = Math.min(from, from + by)
+    const moved = count + by
+    const before = offset(from)
 
-    const prevCount = count
-    const prevTotal = shift ? total() : 0
-
-    if (nextCount === 0) {
-      sizes.fill(UNMEASURED, 0, prevCount)
-      count = measuredCount = measuredSum = highestBit = 0
-      return shift ? total() - prevTotal : 0
+    ensureCapacity(Math.max(nextCount, moved))
+    if (by) {
+      forgetMeasured(start, from)
+      sizes.copyWithin(from + by, from, count)
+      sizes.fill(UNMEASURED, from, from + by)
+      sizes.fill(UNMEASURED, moved, count)
+      moveRows?.(from, by)
     }
-
-    ensureCapacity(nextCount)
-
-    if (shift) {
-      const delta = nextCount - prevCount
-      if (delta > 0) {
-        sizes.copyWithin(delta, 0, prevCount)
-        sizes.fill(UNMEASURED, 0, delta)
-      } else {
-        forgetMeasured(0, -delta)
-        sizes.copyWithin(0, -delta, prevCount)
-        sizes.fill(UNMEASURED, nextCount, prevCount)
-      }
-      count = nextCount
-      fillTree(1, count)
-      shiftRows?.(delta)
-      return total() - prevTotal
-    }
-
-    count = nextCount
-    if (nextCount > prevCount) {
-      sizes.fill(UNMEASURED, prevCount, nextCount)
-      fillTree(prevCount + 1, nextCount)
-    } else {
-      forgetMeasured(nextCount, prevCount)
-      sizes.fill(UNMEASURED, nextCount, prevCount)
-      updateHighestBit()
-    }
-    return 0
+    forgetMeasured(nextCount, moved)
+    sizes.fill(UNMEASURED, nextCount, Math.max(nextCount, moved))
+    fillTree((by ? start : count) + 1, (count = nextCount))
+    heldRow = at === undefined ? -1 : from + by
+    return offset(from + by) - before
   }
 
   function setSize(index: number, rawPx: number): number {
@@ -305,14 +289,18 @@ export function measuredLayout(
       bumpScrollEndFallback()
     }
 
-    // Sizes moved with the shift; keep observed rows on the same items.
-    shiftRows = (delta) => {
+    // Sizes moved with the shift; keep observed rows on the same items. Rows in
+    // the removed range have no index until they render again elsewhere.
+    moveRows = (from, by) => {
       elementAt.clear()
+      const move = (index: number): number =>
+        index >= from ? index + by : index >= from + by ? -1 : index
       for (const element of observed) {
-        const index = indexByElement.get(element)! + delta
+        const index = move(indexByElement.get(element)!)
         indexByElement.set(element, index)
         elementAt.set(index, element)
       }
+      if (pendingAlign && (pendingAlign.index = move(pendingAlign.index)) < 0) pendingAlign = null
     }
 
     function listen(add: boolean): void {
@@ -401,6 +389,18 @@ export function measuredLayout(
         const prevIndex = indexByElement.get(element)
         indexByElement.set(element, index)
         if (prevIndex !== undefined && prevIndex !== index) {
+          if (!layoutChangeQueued) {
+            layoutChangeQueued = true
+            const row = heldRow
+            const before = offset(row)
+            queueMicrotask(() => {
+              layoutChangeQueued = false
+              // Sizes carried around above the held row moved it.
+              if (row >= 0) pendingJump += offset(row) - before
+              if (!deferringJump) flushPendingJump()
+              if (!destroyed) hooks.onLayoutChanged(pendingJump)
+            })
+          }
           // A retained row moved (sort, filter, insert). The old index now holds
           // another item: unless a row already claimed it, fall back to the
           // estimate there. ResizeObserver won't fire again for an unchanged
@@ -411,13 +411,6 @@ export function measuredLayout(
           }
           const px = sizeByElement.get(element)
           if (px !== undefined) setSize(index, px)
-          if (!layoutChangeQueued) {
-            layoutChangeQueued = true
-            queueMicrotask(() => {
-              layoutChangeQueued = false
-              if (!destroyed) hooks.onLayoutChanged(pendingJump)
-            })
-          }
         }
         elementAt.set(index, element)
         if (ro && !observed.has(element)) {
@@ -459,7 +452,7 @@ export function measuredLayout(
         listen(false)
         observed.clear()
         elementAt.clear()
-        shiftRows = undefined
+        moveRows = undefined
         ro?.disconnect()
       },
     }

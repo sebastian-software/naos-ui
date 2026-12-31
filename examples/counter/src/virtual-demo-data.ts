@@ -8,7 +8,6 @@ export type VirtualHandle = {
     index: number,
     options?: { align?: VirtualScrollAlign; behavior?: ScrollBehavior },
   ) => void
-  shiftNext: () => void
   unpersist: (key: unknown) => void
 }
 
