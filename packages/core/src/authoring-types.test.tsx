@@ -13,6 +13,8 @@ import {
   state,
   type ComponentOptions,
   type ElementRef,
+  type VirtualListHandle,
+  type VirtualOptions,
 } from "@naos-ui/core"
 
 type NaosCore = typeof import("@naos-ui/core")
@@ -189,3 +191,48 @@ function FunctionCounter({ enabled = true, label = "Count", onChange }: Function
 ;<For each={[1]} motion="fade">
   {(item) => <span key={item}>{item}</span>}
 </For>
+
+function VirtualLists() {
+  // `let list: VirtualListHandle | null = null` would be `null` in the handlers.
+  let list = null as VirtualListHandle | null
+  let field = null as HTMLInputElement | null
+  const show = (index: number) => {
+    list?.scrollToIndex(index)
+    list?.scrollToIndex(index, { align: "nearest", behavior: "smooth" })
+    // @ts-expect-error "auto" is a behavior, not an alignment
+    list?.scrollToIndex(index, { align: "auto" })
+    // @ts-expect-error a handle can only jump
+    list?.measure()
+  }
+  void show
+  return (
+    <ul>
+      <For each={[1]} virtual={{ size: 32, ref: list }}>
+        {(item) => <li key={item}>{item}</li>}
+      </For>
+      <For
+        each={[1]}
+        virtual={{ size: 32, ref: (handle) => handle.scrollToIndex(1, { align: "center" }) }}
+      >
+        {(item) => <li key={item}>{item}</li>}
+      </For>
+      {/* @ts-expect-error a virtual list has a handle, not an element */}
+      <For each={[1]} virtual={{ size: 32, ref: field }}>
+        {(item) => <li key={item}>{item}</li>}
+      </For>
+    </ul>
+  )
+}
+void VirtualLists
+
+// @ts-expect-error the ref is an option of `virtual`, not an attribute of <For>
+;<For each={[1]} ref={() => undefined} virtual={{ size: 32 }}>
+  {(item) => <li key={item}>{item}</li>}
+</For>
+
+const virtualOptions: VirtualOptions = {
+  size: 32,
+  // @ts-expect-error a ref receives the handle, a string can't
+  ref: "list",
+}
+void virtualOptions

@@ -11,10 +11,12 @@ export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
   horizontal?: boolean
   getScrollOffset(): number
+  /** The largest scroll offset the rendered rows allow right now. */
+  getMaxScrollOffset(): number
   /** Scrolls to `px`. `correction` is the jump that `px` adds to `getScrollOffset()`, if any. */
   setScrollOffset(px: number, correction?: number): void
   getViewportSize(): number
-  isAnchorEnd(): boolean
+  /** Whether an `anchor: "end"` list is at its end and stays there. */
   isPinnedToEnd(): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
   /**

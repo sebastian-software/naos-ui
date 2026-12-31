@@ -274,8 +274,19 @@ export function measuredLayout(
     let layoutChangeQueued = false
     let destroyed = false
 
+    /**
+     * Drops `pendingAlign` once the user scrolled away from it. Rows shorter
+     * than their estimate can move the end of the scroller above the target;
+     * the browser then scrolls there on its own.
+     */
+    function checkTarget(): void {
+      if (Math.abs(hooks.getScrollOffset() - Math.min(alignAt, hooks.getMaxScrollOffset())) > 1) {
+        pendingAlign = null
+      }
+    }
+
     function flushPendingJump(): void {
-      if (destroyed || pendingJump === 0) return
+      if (pendingJump === 0) return
       const delta = pendingJump
       pendingJump = 0
       hooks.setScrollOffset(hooks.getScrollOffset() + delta, delta)
@@ -288,7 +299,7 @@ export function measuredLayout(
       deferringJump = false
       // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
       // the user took over mid-flight.
-      if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
+      checkTarget()
       flushPendingJump()
       alignAt = hooks.getScrollOffset()
     }
@@ -300,7 +311,6 @@ export function measuredLayout(
     }
 
     function handleTouchEnd(): void {
-      if (destroyed) return
       deferringJump = true
       bumpScrollEndFallback()
     }
@@ -354,7 +364,7 @@ export function measuredLayout(
       if (measuredPairs.length === 0) return
 
       let changed = false
-      const pinEnd = hooks.isAnchorEnd() && hooks.isPinnedToEnd()
+      const pinEnd = hooks.isPinnedToEnd()
       const totalBefore = total()
       const anchorSizeBefore = size(anchorIndex)
 
@@ -435,10 +445,8 @@ export function measuredLayout(
       onScroll(programmatic?: boolean): void {
         if (deferringJump) {
           if (!programmatic) bumpScrollEndFallback()
-        } else if (pendingAlign) {
-          if (programmatic) alignAt = hooks.getScrollOffset()
-          else if (Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
-        }
+        } else if (programmatic) alignAt = hooks.getScrollOffset()
+        else checkTarget()
       },
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }

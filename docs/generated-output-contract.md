@@ -82,11 +82,15 @@ The following generated behavior is user-facing in 2.x. The
 - every signal Naos aborts has an `AbortError` as its reason. All of them share
   one object, so its identity, message and stack carry no information;
 - virtualized `<For virtual>` / `<For virtual={{ size | estimate, ... }}>` lists
-  render only the active viewport window plus any persisted (focused or
-  explicitly pinned) rows, separated in normal flow by `aria-hidden="true"`
+  render only the active viewport window plus the row that has the focus,
+  separated in normal flow by `aria-hidden="true"`
   spacer elements, and emit logical `aria-setsize`/`aria-posinset` (for list
   containers) or `aria-rowcount`/`aria-rowindex` (for table/grid containers)
   unless explicitly authored;
+- `virtual={{ ref }}` receives a `VirtualListHandle` with `scrollToIndex()`. A
+  call takes effect in the element's next update, after the rows written before
+  it are rendered. A call from `onConnected()` takes effect before the first
+  paint. An empty list keeps the last call until it has rows;
 - explicit Declarative Shadow DOM prerendering emits host HTML with
   `<template shadowrootmode="open">`;
 - generated client classes reuse an existing declarative shadow root before

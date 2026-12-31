@@ -256,6 +256,8 @@ pub struct TemplateListVirtual {
     pub scaled: Option<TemplateListVirtualScaled>,
     /// Optional callback expression notified after flushes when `(start, end, count)` changes.
     pub on_range_change: Option<String>,
+    /// Optional setup variable or arrow function that receives the list handle.
+    pub r#ref: Option<String>,
 }
 
 /// Imported component used as a PascalCase JSX element.

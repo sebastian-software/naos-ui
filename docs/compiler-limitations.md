@@ -175,7 +175,7 @@ compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for
 reduced-motion users. `<Index>` and keyed `.map()` do not expose this option.
 
-`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows?, scaled?, onRangeChange? }}>`
+`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows?, scaled?, onRangeChange?, ref? }}>`
 windows item-keyed `<For>` lists via `@naos-ui/virtual` and emits logical ARIA
 attributes (`aria-setsize`/`aria-posinset` on list containers,
 `aria-rowcount`/`aria-rowindex` on table/grid containers). Current boundaries:
@@ -199,6 +199,8 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   `virtual`) selects `measuredLayout` (Fenwick-tree prefix sums, median
   estimation, jump-based scroll correction).
 * `scroller` accepts `"parent"` (default), `"self"`, or `"window"`.
+* `ref` takes a setup `let` variable or an inline arrow function. The variable
+  can't be shared with another list or an element.
   `scroller: "self"` requires `<For>` to be the sole child of its container;
   authors always own scroller layout and `overflow` in CSS.
   `"parent"` uses the nearest `overflow-y: auto | scroll | overlay` ancestor and
@@ -420,7 +422,8 @@ Currently unsupported:
   imports.
 * Setup statements the compiler does not keep: helper functions or arrows
   (other than keyed selectors), plain `const` values, `let` variables that are
-  not `ref={el}` element refs, destructuring, React hooks, bare expressions,
+  not refs (`ref={el}` on an element or `virtual={{ ref: list }}` on a `<For>`),
+  destructuring, React hooks, bare expressions,
   `if` statements or early returns, and a second `return`. Each one fails with
   `NAOS_UNSUPPORTED_SETUP_STATEMENT` and a span. Inline handlers in JSX
   attributes and derive values with `computed()`.

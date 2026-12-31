@@ -1,7 +1,13 @@
-import { For, effect, host, state, type ComponentOptions, type VirtualRange } from "@naos-ui/core"
+import {
+  For,
+  effect,
+  state,
+  type ComponentOptions,
+  type VirtualListHandle,
+  type VirtualRange,
+} from "@naos-ui/core"
 import { bindResource, type NaosPagedWindowRow } from "@naos-ui/data"
 import css from "./virtual-window-demo.wc.css?inline"
-import { readVirtualHandle } from "./virtual-demo-data.js"
 import {
   WINDOW_TOTAL_COUNT,
   createPagedWindowView,
@@ -15,6 +21,7 @@ export const options = {
 } satisfies ComponentOptions
 
 export function VirtualWindow() {
+  let list = null as VirtualListHandle | null
   const sort = state<WindowSort>("newest")
   const rows = state<readonly NaosPagedWindowRow<WindowOrderItem>[]>(
     createPagedWindowView(getPagedWindowHandle("newest").resource.snapshot()),
@@ -45,7 +52,7 @@ export function VirtualWindow() {
             aria-pressed={sort() === "newest"}
             onClick={() => {
               sort.set("newest")
-              readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })
+              list?.scrollToIndex(0, { align: "start" })
             }}
           >
             Newest
@@ -56,7 +63,7 @@ export function VirtualWindow() {
             aria-pressed={sort() === "priority"}
             onClick={() => {
               sort.set("priority")
-              readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })
+              list?.scrollToIndex(0, { align: "start" })
             }}
           >
             Priority
@@ -67,25 +74,21 @@ export function VirtualWindow() {
           <button
             type="button"
             data-window-jump="start"
-            onClick={() => readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })}
+            onClick={() => list?.scrollToIndex(0, { align: "start" })}
           >
             #1
           </button>
           <button
             type="button"
             data-window-jump="middle"
-            onClick={() =>
-              readVirtualHandle(host().element)?.scrollToIndex(24_999, { align: "start" })
-            }
+            onClick={() => list?.scrollToIndex(24_999, { align: "start" })}
           >
             #25,000
           </button>
           <button
             type="button"
             data-window-jump="end"
-            onClick={() =>
-              readVirtualHandle(host().element)?.scrollToIndex(49_949, { align: "start" })
-            }
+            onClick={() => list?.scrollToIndex(49_949, { align: "start" })}
           >
             #49,950
           </button>
@@ -111,6 +114,7 @@ export function VirtualWindow() {
             size: 38,
             overscan: 4,
             scroller: "self",
+            ref: list,
             onRangeChange: ({ start, end }: VirtualRange) => {
               getPagedWindowHandle(sort()).resource.setRange({ start, end })
             },

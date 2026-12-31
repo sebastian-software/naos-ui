@@ -1087,6 +1087,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       const layout = measuredLayout(36)
       layout.setLength(10_000)
       const scroller = createFakeElement("ul", { clientHeight: 320 })
+      Object.assign(scroller, { scrollHeight: 10_000 * 36 })
       const driver = containerDriver(scroller as unknown as HTMLElement, {
         layout,
         scroller: "self",
@@ -1194,6 +1195,7 @@ describe("measuredLayout (Fenwick tree, median estimate, shift)", () => {
       const layout = measuredLayout(36)
       layout.setLength(10_000)
       const scroller = createFakeElement("ul", { clientHeight: 320 })
+      Object.assign(scroller, { scrollHeight: 10_000 * 36 })
       // A smooth scroll starts where it is and moves later.
       scroller.scrollTo = () => {}
       const driver = containerDriver(scroller as unknown as HTMLElement, {
@@ -4227,6 +4229,152 @@ describe("scrollToIndex before initial measurement (#594)", () => {
         for (let i = 0; i < 4; i += 1) await Promise.resolve()
 
         expect(scrollerState.pos).toBe(20_000)
+        driver.destroy()
+      } finally {
+        ro.restore()
+      }
+    }
+  })
+})
+
+describe("scrollToIndex in a list that stays at its end", () => {
+  /** Drivers over 1,000 rows of 30px in a 300px viewport, at the end. */
+  async function setupDrivers() {
+    const createLayout = () => {
+      const layout = fixedLayout(30)
+      layout.setLength(1000)
+      return layout
+    }
+    const element = (create: typeof containerDriver, maxScrollSize?: number) => {
+      const scroller = createFakeElement("ul", { clientHeight: 300 })
+      Object.assign(scroller, { scrollHeight: 1e9 })
+      // A smooth scroll starts where it is and moves later.
+      scroller.scrollTo = ({ top, behavior }) => {
+        if (behavior !== "smooth") scroller.scrollTop = top!
+      }
+      const driver = create(scroller as unknown as HTMLElement, {
+        layout: createLayout(),
+        scroller: "self",
+        anchor: "end",
+        overscan: 2,
+        onRange() {},
+        ...(maxScrollSize ? { maxScrollSize } : {}),
+      })
+      return { driver, scroll: () => scroller.dispatch("scroll"), top: () => scroller.scrollTop }
+    }
+    let onWindowScroll = (): void => {}
+    const win = {
+      scrollY: 0,
+      innerHeight: 300,
+      scrollTo: ({ top, behavior }: { top: number; behavior?: ScrollBehavior }) => {
+        if (behavior !== "smooth") win.scrollY = top
+      },
+      addEventListener(type: string, listener: () => void) {
+        if (type === "scroll") onWindowScroll = listener
+      },
+      removeEventListener() {},
+    }
+    const windowList = createFakeElement("ul")
+    windowList.getBoundingClientRect = () => ({ top: -win.scrollY }) as DOMRect
+    Object.assign(windowList, {
+      ownerDocument: { defaultView: win, documentElement: { style: {}, scrollHeight: 1e9 } },
+    })
+    const lists = [
+      element(containerDriver),
+      element(scaledContainerDriver),
+      // 30,000px of rows in a 10,000px scroll range.
+      element(scaledContainerDriver, 10_000),
+      {
+        driver: windowDriver(windowList as unknown as HTMLElement, {
+          layout: createLayout(),
+          anchor: "end",
+          overscan: 2,
+          onRange() {},
+        }),
+        scroll: () => onWindowScroll(),
+        top: () => win.scrollY,
+      },
+    ]
+    for (const { driver, scroll } of lists) {
+      driver.setLength(1001)
+      await settle()
+      scroll()
+      expect(driver.end).toBe(1001)
+    }
+    return lists
+  }
+
+  async function settle(): Promise<void> {
+    for (let i = 0; i < 4; i += 1) await Promise.resolve()
+  }
+
+  it("jumps away although the scroll to a new last row still waits for the render", async () => {
+    for (const { driver, scroll, top } of await setupDrivers()) {
+      driver.setLength(1002)
+      driver.scrollToIndex(0, { align: "start" })
+      await settle()
+      scroll()
+      expect(top()).toBe(0)
+      expect(driver.start).toBe(0)
+      driver.destroy()
+    }
+  })
+
+  it("leaves a smooth jump away alone when rows are added meanwhile", async () => {
+    for (const { driver, top } of await setupDrivers()) {
+      const before = top()
+      driver.scrollToIndex(0, { align: "start", behavior: "smooth" })
+      driver.setLength(1100)
+      await settle()
+      expect(top()).toBe(before)
+      driver.destroy()
+    }
+  })
+
+  it("leaves a smooth jump back to the end alone when rows are added meanwhile", async () => {
+    for (const { driver, scroll, top } of await setupDrivers()) {
+      driver.scrollToIndex(0, { align: "start" })
+      scroll()
+      driver.scrollToIndex(1000, { align: "end", behavior: "smooth" })
+      driver.setLength(1100)
+      await settle()
+      expect(top()).toBe(0)
+      driver.destroy()
+    }
+  })
+})
+
+describe("scrollToIndex near the end of a measured list", () => {
+  it("keeps the last row in view when rows shorter than their estimate move the end up", async () => {
+    for (const create of [containerDriver, scaledContainerDriver]) {
+      const ro = installFakeResizeObserver()
+      try {
+        const layout = measuredLayout(40)
+        layout.setLength(1000)
+        const scroller = createFakeElement("ul", { clientHeight: 400 })
+        let scrollHeight = 40_000
+        Object.defineProperty(scroller, "scrollHeight", { get: () => scrollHeight })
+        const driver = create(scroller as unknown as HTMLElement, {
+          layout,
+          scroller: "self",
+          onRange() {},
+        })
+        const last = createFakeElement("li")
+        driver.observeRow(last as unknown as Element, 999)
+        driver.scrollToIndex(999, { align: "end" })
+        scroller.dispatch("scroll")
+        expect(scroller.scrollTop).toBe(39_600)
+
+        // The rows rendered 200px shorter; the browser clamps the scroll offset
+        // and reports that before the rows are measured.
+        scrollHeight = 39_800
+        scroller.scrollTop = 39_400
+        scroller.dispatch("scroll")
+
+        // The last row then measures 60px taller: the jump still aims at it.
+        ro.measure([[last, 100]])
+        for (let i = 0; i < 4; i += 1) await Promise.resolve()
+        expect(scroller.scrollTop + 400).toBe(layout.offset(999) + 100)
         driver.destroy()
       } finally {
         ro.restore()

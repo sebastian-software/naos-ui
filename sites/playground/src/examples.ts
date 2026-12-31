@@ -608,7 +608,7 @@ export function ShuffleList() {
 }
 `
 
-const virtualListExample = `import { For, state } from "@naos-ui/core"
+const virtualListExample = `import { For, host, state, type VirtualListHandle } from "@naos-ui/core"
 
 export const options = {
   styles: [
@@ -616,6 +616,8 @@ export const options = {
     :host { display: block; width: min(380px, 100%); font: 0.9rem/1.4 system-ui, sans-serif; color: var(--stage-fg, #0f172a); }
     section { display: grid; gap: 0.6rem; min-width: 0; }
     header { display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; font-variant-numeric: tabular-nums; color: var(--stage-muted, #475569); }
+    form { display: flex; gap: 0.5rem; align-items: center; font-size: 0.82rem; }
+    input { width: 6rem; }
     strong { color: #0d7468; }
     ul {
       margin: 0;
@@ -661,6 +663,9 @@ export function VirtualRows() {
   const selected = state(0)
   const windowLabel = state("1-8 / 10,000")
   const isSelected = (id: number) => selected() === id
+  let list = null as VirtualListHandle | null
+  let viewport = null as HTMLUListElement | null
+  let target = null as HTMLInputElement | null
 
   return (
     <section>
@@ -668,13 +673,28 @@ export function VirtualRows() {
         <span>Window: {windowLabel()}</span>
         <strong>Selected: #{selected() + 1}</strong>
       </header>
-      <ul role="listbox" aria-label="Virtualized rows">
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          const id = Number(target?.value) - 1
+          list?.scrollToIndex(id, { align: "center" })
+          // Render the row now, so it can take the focus.
+          host().flushSync()
+          viewport?.querySelector<HTMLElement>(\`[data-id="\${id}"]\`)?.focus({ preventScroll: true })
+        }}
+      >
+        <label for="target">Go to row</label>
+        <input id="target" ref={target} type="number" min="1" max="10000" value="5000" />
+        <button type="submit">Go</button>
+      </form>
+      <ul ref={viewport} role="listbox" aria-label="Virtualized rows">
         <For
           each={rows()}
           virtual={{
             size: 36,
             overscan: 4,
             scroller: "self",
+            ref: list,
             onRangeChange: ({ start, end, count }) => {
               windowLabel.set(\`\${start + 1}-\${end} / \${count.toLocaleString()}\`)
             },
@@ -684,6 +704,8 @@ export function VirtualRows() {
             <li
               key={row.id}
               role="option"
+              tabindex="-1"
+              data-id={row.id}
               aria-selected={isSelected(row.id)}
               onClick={() => selected.set(row.id)}
             >
@@ -958,7 +980,7 @@ export const examples: readonly PlaygroundExample[] = [
     id: "virtual-list",
     label: "Virtual list (10,000 rows)",
     description:
-      "<For virtual={{ size: 36, onRangeChange }}> windows large keyed lists with live range updates.",
+      "<For virtual={{ size: 36, onRangeChange, ref }}> windows large keyed lists with live range updates and jumps to any row.",
     category: "data-virtual",
     source: virtualListExample,
   },

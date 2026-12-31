@@ -187,8 +187,11 @@ export function windowDriver(
         scrollWindowTo(nextY, "auto")
         lastScrollY = win.scrollY || nextY
       },
+      getMaxScrollOffset: () =>
+        (container.ownerDocument.scrollingElement ?? docEl!).scrollHeight -
+        viewportSize -
+        containerOffset,
       getViewportSize: () => viewportSize,
-      isAnchorEnd: () => anchor === "end",
       isPinnedToEnd: () => pinnedToEnd,
       targetOffsetForIndex(index, align) {
         const top = targetOffsetForIndex(index, align)
@@ -252,7 +255,7 @@ export function windowDriver(
       const nextY = Math.max(0, (win?.scrollY || 0) + shiftDelta)
       scrollOverride = nextY
       schedulePostRenderScroll(nextY)
-    } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
+    } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
       const bottomY = Math.max(0, layout.total() + containerOffset - viewportSize)
       scrollOverride = bottomY
       schedulePostRenderScroll(bottomY)
@@ -269,13 +272,21 @@ export function windowDriver(
     const target = targetOffsetForIndex(clamped, align)
     if (target === null) return syncRange(true)
 
+    // The jump replaces a scroll still waiting for the render, such as the
+    // one that keeps a chat at its end.
+    pendingScrollY = scrollOverride = null
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
+    const smooth = behavior === "smooth"
+
     scrollWindowTo(target, behavior)
-    measurer?.onScrollTo(clamped, align, behavior === "smooth")
-    if (behavior !== "smooth") lastScrollY = win?.scrollY || target
+    measurer?.onScrollTo(clamped, align, smooth)
+    if (!smooth) lastScrollY = win?.scrollY || target
+    // Away from the end, the pin must not pull a smooth scroll back. One to
+    // the end pins once it arrives.
+    if (!smooth || pinnedToEnd) updatePinEnd(target)
     syncRange(true)
   }
 
