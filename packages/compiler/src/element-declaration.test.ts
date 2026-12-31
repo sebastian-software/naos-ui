@@ -237,6 +237,21 @@ describe("renderNaosElementDeclaration", () => {
     expect(declaration).toContain("  items: readonly AcmeItem[] | undefined;")
     expect(declaration).toContain("  label: string;")
   })
+
+  it("keeps the plain type of props that HTMLElement declares too", () => {
+    const declaration = renderNaosElementDeclaration({
+      className: "AcmeNoteElement",
+      tagName: "acme-note",
+      props: [
+        { propName: "title", attributeName: "title", kind: "string", defaultValue: '""' },
+        { propName: "tone", attributeName: "tone", kind: "string", defaultValue: '"calm"' },
+      ],
+      propTypes: { title: 'NoteProps["title"]', tone: 'NoteProps["tone"]' },
+    })
+
+    expect(declaration).toContain("  title: string;")
+    expect(declaration).toContain('  tone: NoteProps["tone"];')
+  })
 })
 
 describe("renderNaosElementDeclaration output", () => {

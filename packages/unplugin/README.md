@@ -40,9 +40,11 @@ plugin writes prerendered HTML; use `renderDeclarativeShadowDom()` for that.
 
 With `dts` on, tsdown's bundled declarations describe the element class instead
 of the component function, in `.d.ts`, `.d.mts` and `.d.cts` files. Props keep
-the types you wrote, and each tag gets its `HTMLElementTagNameMap` entry. Event
-details that use a named type show up as `unknown`; write the type inline to
-keep it, as in `event<{ id: string }>("select")`.
+the types you wrote, including unions like `"s" | "m"`, and each tag gets its
+`HTMLElementTagNameMap` entry. Without a default, a string prop can also be `""`
+and a number prop `0`, because that's what the element returns while the
+attribute isn't set. Event details that use a named type show up as `unknown`;
+write the type inline to keep it, as in `event<{ id: string }>("select")`.
 
 tsdown builds default to `mode: "auto"`: the app that uses the component
 decides through `import.meta.env.DEV` whether dev checks run. CommonJS has no
@@ -56,8 +58,17 @@ setup, including Oxlint and Oxfmt.
 Webpack, Rspack and esbuild aren't supported. To add a bundler yourself, build
 on `transformComponent({ filename, source })` and
 `renderDeclarativeShadowDom(...)` from `@naos-ui/compiler`. They're the stable
-integration points, and this plugin uses them too. `naosUnpluginFactory` is the
-factory behind this plugin, if you'd rather start from unplugin.
+integration points, and this plugin uses them too. If you'd rather start from
+unplugin, `@naos-ui/unplugin/factory` exports the factory behind this plugin:
+
+```ts snippet
+import { naosUnpluginFactory } from "@naos-ui/unplugin/factory"
+import { createUnplugin } from "unplugin"
+
+export const plugin = createUnplugin(naosUnpluginFactory)
+```
+
+Its types are unplugin's own, so add `unplugin` to your dependencies.
 
 ## Options
 

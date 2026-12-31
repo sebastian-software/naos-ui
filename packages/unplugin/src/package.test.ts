@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { pathToFileURL } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
@@ -77,5 +77,26 @@ describe("built package", () => {
 
     expect(stdout).toContain('"app-card"')
     expect(stdout).toContain(":host{display:block}")
+  })
+
+  // unplugin's own types need webpack, Rspack and the rest to be installed.
+  it.each(["mts", "cts"])("declares naosPlugin without bundler types in .d.%s", async (type) => {
+    const dist = fileURLToPath(new URL("../dist/", import.meta.url))
+    const seen = new Set<string>()
+    const packages = new Set<string>()
+    const visit = async (file: string) => {
+      if (seen.has(file)) return
+      seen.add(file)
+      const declaration = await readFile(join(dist, file), "utf8")
+      for (const [, specifier = ""] of declaration.matchAll(/from "([^"]+)"/g)) {
+        if (specifier.startsWith("./")) {
+          await visit(specifier.replace(/\.([cm])js$/, ".d.$1ts"))
+        } else {
+          packages.add(specifier)
+        }
+      }
+    }
+    await visit(`index.d.${type}`)
+    expect([...packages]).toEqual(["@naos-ui/compiler"])
   })
 })

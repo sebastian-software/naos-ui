@@ -10,6 +10,7 @@ export default defineConfig({
     tsconfig: "./tsconfig.build.json",
   },
   entry: {
+    factory: "./src/factory.ts",
     index: "./src/index.ts",
   },
   failOnWarn: false,

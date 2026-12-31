@@ -6,9 +6,11 @@ import { fileURLToPath } from "node:url"
 
 import { rolldown, watch as rolldownWatch } from "rolldown"
 import { rollup, watch as rollupWatch } from "rollup"
+import type { VitePlugin } from "unplugin"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-import { naosPlugin, naosUnpluginFactory } from "./index.js"
+import { naosUnpluginFactory } from "./factory.js"
+import { naosPlugin } from "./index.js"
 import { minifyCss } from "./minify-css.js"
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..")
@@ -187,8 +189,8 @@ export function Field() {
 
     it("keeps reading import.meta.env under Vite unless mode or dev is set", async () => {
       const viteTransform = async (options?: Parameters<typeof naosPlugin.vite>[0]) => {
-        const plugin = naosPlugin.vite(options)
-        const hook = (Array.isArray(plugin) ? plugin[0] : plugin)?.transform
+        const plugin = naosPlugin.vite(options) as VitePlugin
+        const hook = plugin.transform
         const handler = typeof hook === "function" ? hook : hook?.handler
         if (typeof handler !== "function") throw new Error("Expected transform hook")
         const result = await handler.call(

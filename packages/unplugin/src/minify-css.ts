@@ -11,6 +11,7 @@ export function minifyCss(css: string): string {
   let parenDepth = 0
   let pendingSpace = false
   let pendingComment = false
+  let isCustomProperty = false
 
   // The last output chunk: one character, or a whole escape such as `\:`.
   const lastChar = (): string => (out.length > 0 ? out[out.length - 1]! : "")
@@ -18,9 +19,12 @@ export function minifyCss(css: string): string {
   // whitespace: it only needs a space where its removal would fuse two tokens.
   const separate = () => {
     const prev = lastChar()
+    if (parenDepth === 0 && (!prev || /[{};]/.test(prev))) {
+      isCustomProperty = css.startsWith("--", index)
+    }
     if (
       pendingSpace
-        ? needsSpaceBefore(prev, css[index]!, parenDepth)
+        ? needsSpaceBefore(prev, css[index]!, parenDepth > 0 || isCustomProperty)
         : pendingComment && (isEmptyValue(prev, css[index]!) || wouldFuse(prev, css, index))
     ) {
       out.push(" ")
@@ -202,7 +206,12 @@ function wouldFuse(prev: string, css: string, index: number): boolean {
   return prev === "/" && next === "*"
 }
 
-function needsSpaceBefore(prev: string, next: string, parenDepth: number): boolean {
+/**
+ * Whether the whitespace between two tokens means something. `isValue` is set
+ * inside parentheses and in a custom property, where `+` is a math operator:
+ * `--gap: 10px + 2px` can end up in a `calc()`. Elsewhere it's a combinator.
+ */
+function needsSpaceBefore(prev: string, next: string, isValue: boolean): boolean {
   if (!prev) {
     return false
   }
@@ -212,8 +221,8 @@ function needsSpaceBefore(prev: string, next: string, parenDepth: number): boole
   if (next === "{" || next === "}" || next === ";" || next === "," || next === ")") {
     return false
   }
-  // Never drop spaces around math operators inside calc()/min()/max()/clamp().
-  if (parenDepth > 0 && (prev === "+" || prev === "-" || next === "+" || next === "-")) {
+  // Never drop spaces around math operators, as in calc()/min()/max()/clamp().
+  if (isValue && !/[{};:]/.test(prev) && /[+-]/.test(prev + next)) {
     return true
   }
   // Safe delimiters whose adjacent whitespace is never semantically required
@@ -222,10 +231,10 @@ function needsSpaceBefore(prev: string, next: string, parenDepth: number): boole
   if (prev === "{" || prev === "}" || prev === ";" || prev === "," || prev === "(") {
     return false
   }
-  if (parenDepth === 0 && (prev === ">" || prev === "+" || prev === "~")) {
+  if (!isValue && (prev === ">" || prev === "+" || prev === "~")) {
     return false
   }
-  if (parenDepth === 0 && (next === ">" || next === "+" || next === "~")) {
+  if (!isValue && (next === ">" || next === "+" || next === "~")) {
     return false
   }
   // Inside declarations, space after `:` is optional (`--x: 1` is `--x:1`)

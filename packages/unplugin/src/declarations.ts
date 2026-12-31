@@ -9,6 +9,7 @@ type RolldownTransformContext = ThisParameterType<
 export type DtsProgram = ReturnType<RolldownTransformContext["parse"]>
 type Statement = DtsProgram["body"][number]
 type ComponentFunction = Extract<Statement, { params: unknown }>
+type TypeNode = Extract<Statement, { type: "TSTypeAliasDeclaration" }>["typeAnnotation"]
 
 /**
  * The component source that `rolldown-plugin-dts` (and so tsdown) generates the
@@ -22,15 +23,22 @@ export function componentSourcePath(id: string): string | null {
  * Turns the declarations TypeScript emits for a component's source into those
  * of its compiled module. The source exports a function and `options`, the
  * compiled module exports the element class instead. Everything else the module
- * exports stays, including the types that props refer to.
+ * exports stays, including the types that props refer to. Both the function and
+ * `options` also stay as local declarations, for types that refer to them, such
+ * as `Parameters<typeof Card>[0]`. Bundling removes them when nothing does.
  *
- * Returns `null` if the module doesn't declare the component function.
+ * Returns `null` if the module doesn't declare the component function, or if
+ * it already declares the class. tsdown can run this twice on one module.
  */
 export function renderModuleDeclaration(
   code: string,
   program: DtsProgram,
   component: NaosElementDeclarationInput,
 ): string | null {
+  if (program.body.some((node) => isClass(node, component.className))) {
+    return null
+  }
+
   let output = ""
   let end = 0
   let isRendered = false
@@ -39,12 +47,19 @@ export function renderModuleDeclaration(
     const componentFunction = findComponentFunction(statement, component.exportName)
     if (componentFunction) {
       // Rendered in place, so the component's doc comment describes the class.
-      const propTypes = richPropTypes(code, componentFunction, component.props ?? [])
+      const propTypes = authoredPropTypes(code, componentFunction, component.props ?? [])
       output += code.slice(end, statement.start)
       output += renderNaosElementDeclaration({ ...component, propTypes })
+      if (component.exportName !== component.className) {
+        output += renderLocal(code, componentFunction)
+      }
       end = statement.end
       isRendered = true
-    } else if (isComponentOptions(statement) || isDefaultExportOf(statement, component)) {
+    } else if (isComponentOptions(statement)) {
+      output += code.slice(end, statement.start).replace(TRAILING_DOC_COMMENT, "")
+      output += renderLocal(code, statement.declaration)
+      end = statement.end
+    } else if (isDefaultExportOf(statement, component)) {
       output += code.slice(end, statement.start).replace(TRAILING_DOC_COMMENT, "")
       end = statement.end
     }
@@ -54,6 +69,16 @@ export function renderModuleDeclaration(
 }
 
 const TRAILING_DOC_COMMENT = /\/\*\*(?:[^*]|\*(?!\/))*\*\/\s*$/
+
+function isClass(statement: Statement, name: string): boolean {
+  return statement.type === "ClassDeclaration" && statement.id?.name === name
+}
+
+/** The declaration without its `export`. */
+function renderLocal(code: string, declaration: { start: number; end: number }): string {
+  const text = code.slice(declaration.start, declaration.end)
+  return text.startsWith("declare ") ? `${text}\n` : `declare ${text}\n`
+}
 
 function findComponentFunction(
   statement: Statement,
@@ -71,7 +96,12 @@ function findComponentFunction(
 }
 
 /** `export const options`, which the compiler reads and then drops. */
-function isComponentOptions(statement: Statement): boolean {
+function isComponentOptions(statement: Statement): statement is Extract<
+  Statement,
+  { type: "ExportNamedDeclaration" }
+> & {
+  declaration: { start: number; end: number }
+} {
   if (
     statement.type !== "ExportNamedDeclaration" ||
     statement.declaration?.type !== "VariableDeclaration"
@@ -95,11 +125,11 @@ function isDefaultExportOf(
 }
 
 /**
- * The authored types of props that aren't plain attributes. They can name the
+ * The types of props as the component's author wrote them. They can name the
  * module's own types and imports here, because the class ends up in the same
  * module.
  */
-function richPropTypes(
+function authoredPropTypes(
   code: string,
   componentFunction: ComponentFunction,
   props: NonNullable<NaosElementDeclarationInput["props"]>,
@@ -114,29 +144,39 @@ function richPropTypes(
 
   const propTypes: Record<string, string> = {}
   for (const { defaultValue, kind, propName } of props) {
-    if (kind !== "rich") {
+    const type = authoredType(code, annotation, propName)
+    if (type === null) {
       continue
     }
     const hasDefault = defaultValue !== "" && defaultValue !== "undefined"
-    if (annotation.type === "TSTypeLiteral") {
-      const member = annotation.members.find(
-        (candidate) =>
-          candidate.type === "TSPropertySignature" &&
-          (candidate.key.type === "Identifier"
-            ? candidate.key.name
-            : candidate.key.type === "Literal" && candidate.key.value) === propName,
-      )
-      const type = member?.type === "TSPropertySignature" && member.typeAnnotation?.typeAnnotation
-      if (type) {
-        const text = code.slice(type.start, type.end)
-        propTypes[propName] = member.optional && !hasDefault ? `(${text}) | undefined` : text
-      }
-      continue
+    if (kind === "rich") {
+      propTypes[propName] = hasDefault ? `Exclude<${type}, undefined>` : type
+    } else if (kind === "string" || kind === "number") {
+      // A prop without a default starts as `""` or `0`, whatever its type says.
+      const isUnset = defaultValue === '""' || defaultValue === "0"
+      propTypes[propName] = `NonNullable<${type}>${isUnset ? ` | ${defaultValue}` : ""}`
     }
-    const text = code.slice(annotation.start, annotation.end)
-    const propsType = annotation.type === "TSTypeReference" ? text : `(${text})`
-    const member = `${propsType}[${JSON.stringify(propName)}]`
-    propTypes[propName] = hasDefault ? `Exclude<${member}, undefined>` : member
   }
   return propTypes
+}
+
+function authoredType(code: string, annotation: TypeNode, propName: string): string | null {
+  if (annotation.type !== "TSTypeLiteral") {
+    const text = code.slice(annotation.start, annotation.end)
+    const propsType = annotation.type === "TSTypeReference" ? text : `(${text})`
+    return `${propsType}[${JSON.stringify(propName)}]`
+  }
+  const member = annotation.members.find(
+    (candidate) =>
+      candidate.type === "TSPropertySignature" &&
+      (candidate.key.type === "Identifier"
+        ? candidate.key.name
+        : candidate.key.type === "Literal" && candidate.key.value) === propName,
+  )
+  const type = member?.type === "TSPropertySignature" && member.typeAnnotation?.typeAnnotation
+  if (!type) {
+    return null
+  }
+  const text = code.slice(type.start, type.end)
+  return member.optional ? `(${text}) | undefined` : text
 }

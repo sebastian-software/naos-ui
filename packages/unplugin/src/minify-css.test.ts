@@ -58,6 +58,22 @@ describe("minifyCss (#582)", () => {
     })
   })
 
+  describe("operators in custom properties", () => {
+    it.each([
+      // `width: calc(var(--size))` needs the spaces around the operator.
+      ["a{--size: 10px + 2px;}", "a{--size:10px + 2px}"],
+      ["a{--size: 10px - 2px;}", "a{--size:10px - 2px}"],
+      ["a{--size:\n  10px\n  + 2px;\n}", "a{--size:10px + 2px}"],
+      ["a{--offset: + 2px;}", "a{--offset:+ 2px}"],
+      ["a{--size: -1px; margin: -1px}", "a{--size:-1px;margin:-1px}"],
+      // Selectors after a custom property are still tight.
+      ["a{--x: 1 + 2; > b + c{d: e}}", "a{--x:1 + 2;>b+c{d:e}}"],
+      ["a{--x: 1 + 2} b + c{d: e}", "a{--x:1 + 2}b+c{d:e}"],
+    ])("%s", (input, expected) => {
+      expect(minifyCss(input)).toBe(expected)
+    })
+  })
+
   describe("empty custom properties", () => {
     it.each([
       ["a{--x: ;}", "a{--x: }"],

@@ -357,7 +357,7 @@ HTML; call `renderNaosDeclarativeShadowDom()` for that.
 | Export                | Stability    | Purpose                                                                                                    |
 | --------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
 | `naosPlugin`          | Experimental | Plugin with `.rolldown()` (also for tsdown), `.rollup()` and `.vite()` accessors. Also the default export. |
-| `naosUnpluginFactory` | Experimental | The unplugin factory behind `naosPlugin`, for composing custom unplugin instances.                         |
+| `naosUnpluginFactory` | Experimental | The factory behind `naosPlugin`, for your own unplugin instance. From `@naos-ui/unplugin/factory`.         |
 
 Options: `include` and `exclude` (regular expressions), `domBackend`, `mode`
 (`"development"`, `"production"`, or `"auto"`; defaults to `"auto"` under Vite

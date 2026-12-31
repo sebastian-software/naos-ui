@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
+import { promisify } from "node:util"
 
+import { rolldown } from "rolldown"
 import { build, type InlineConfig } from "tsdown"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -48,6 +52,9 @@ export { default as Pill } from "./pill.wc.tsx"
 `,
 }
 
+const run = promisify(execFile)
+const typescript = dirname(fileURLToPath(import.meta.resolve("typescript/package.json")))
+
 let root: string
 
 beforeEach(async () => {
@@ -60,6 +67,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await rm(root, { force: true, recursive: true })
 })
 
@@ -92,6 +100,7 @@ describe("tsdown", () => {
         /export \{.*PillElement as Pill, TableElement as Table, type TableProps \}/,
       )
       expect(declaration, file).not.toContain("declare function")
+      expect(declaration.match(/declare class TableElement/g), file).toHaveLength(1)
     }
   })
 
@@ -106,6 +115,87 @@ describe("tsdown", () => {
     expect(declaration).toMatch(/"select": CustomEvent<\{\s*id: string;\s*\}>;/)
     // The types those refer to come along.
     expect(declaration).toContain("interface Row {")
+  })
+
+  it.each([
+    ["ESM", "index.js"],
+    ["CommonJS", "index.cjs"],
+  ])("type-checks in a strict %s consumer", async (_label, file) => {
+    await writeFile(
+      join(root, "src", "card.wc.tsx"),
+      `export type CardProps = { size?: "small" | "large"; tone?: "calm" | "loud"; level?: 1 | 2; dir?: "ltr" | "rtl" }
+
+export const options = { tag: "lib-card" }
+
+export function Card({ size, tone = "calm", level, dir = "ltr" }: CardProps) {
+  return <p dir={dir}>{size}{tone}{level}</p>
+}
+
+// Types that refer to what the compiled module no longer has.
+export type CardInput = Parameters<typeof Card>[0]
+export type CardOptions = typeof options
+`,
+    )
+    await writeFile(join(root, "src", "index.ts"), 'export * from "./card.wc"\n')
+    await buildLibrary({ format: ["esm", "cjs"] }, { mode: "production" })
+    await writeFile(
+      join(root, "consumer.ts"),
+      `import { Card, type CardInput, type CardOptions } from "./dist/${file}"
+
+const input: CardInput = { size: "small" }
+const options: CardOptions = { tag: "x" }
+// Without a default, props start empty.
+const unset: Pick<Card, "size" | "level"> = { size: "", level: 0 }
+const card = new Card()
+card.size = "large"
+card.tone = "loud"
+card.level = 2
+card.dir = "rtl"
+
+// @ts-expect-error not one of the sizes
+card.size = "huge"
+// @ts-expect-error tone has a default, so it is never empty
+card.tone = ""
+// @ts-expect-error not one of the levels
+card.level = 3
+// @ts-expect-error not one of the sizes
+document.createElement("lib-card").size = "huge"
+
+export { input, options, unset }
+`,
+    )
+    await writeFile(
+      join(root, "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: { module: "nodenext", noEmit: true, strict: true, types: [] },
+        files: ["consumer.ts"],
+      }),
+    )
+    const check = run(process.execPath, [join(typescript, "bin/tsc"), "-p", root])
+    await expect(check.catch((error: { stdout: string }) => error)).resolves.toMatchObject({
+      stdout: "",
+    })
+  })
+
+  it("doesn't change how the same plugin instance builds with Rolldown", async () => {
+    vi.stubEnv("NODE_ENV", "production")
+    const plugin = naosPlugin.rolldown()
+    const bundle = async () => {
+      const build = await rolldown({
+        external: /^@naos-ui\//,
+        input: join(root, "src/pill.wc.tsx"),
+        plugins: [plugin],
+      })
+      const { output } = await build.generate()
+      await build.close()
+      return output[0].code
+    }
+
+    const before = await bundle()
+    expect(before).not.toContain("import.meta.env")
+    const read = await buildLibrary({ plugins: [plugin] })
+    expect(await read("index.js")).toContain("import.meta.env?.DEV")
+    expect(await bundle()).toBe(before)
   })
 
   it("keeps the module's other exports and drops the compiled-away options", async () => {

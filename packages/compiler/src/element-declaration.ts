@@ -188,10 +188,13 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
     }
   }
   for (const prop of props) {
-    const type = propType(prop, input.propTypes)
+    const authored = propType(prop, input.propTypes)
     const accepted = Object.hasOwn(HTML_ELEMENT_MEMBER_PRIMITIVES, prop.propName)
       ? HTML_ELEMENT_MEMBER_PRIMITIVES[prop.propName]?.split(" ")
       : undefined
+    // A type of its own can't be checked against HTMLElement's member of the
+    // same name, so such a prop keeps the plain type it has at runtime.
+    const type = accepted && !accepted.includes(authored) ? propType(prop) : authored
     if (accepted === undefined || accepted.includes(type)) {
       lines.push(`  ${prop.propName}: ${type};`)
     } else {
@@ -199,7 +202,7 @@ export function renderNaosElementDeclaration(input: NaosElementDeclarationInput)
       // The compiler rejects such props (NAOS_PROP_NAME_CONFLICT); this only
       // guards hand-built input. `never` keeps the class an HTMLElement.
       lines.push(
-        `  /** Conflicts with HTMLElement's \`${prop.propName}\`; the runtime value is ${type}. */`,
+        `  /** Conflicts with HTMLElement's \`${prop.propName}\`; the runtime value is ${authored}. */`,
         `  ${prop.propName}: never;`,
       )
     }
