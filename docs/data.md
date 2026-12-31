@@ -258,17 +258,23 @@ export function OrdersTable() {
 `rows` is the same array until a page loads, changes or is dropped, so a new
 range or a starting fetch doesn't render the list again. It never changes
 itself: an older array still shows what it did. Methods such as `map()` and
-`filter()` work, but they read all `totalCount` rows. Use `rows.slice(start, end)`
-to get a part of them.
+`filter()` work, but they read all `totalCount` rows, and so do `Object.keys()`
+and test matchers such as `toEqual()`. Use `rows.slice(start, end)` to get a part
+of them.
+
+The array creates its rows when they are read. That's why `structuredClone()` and
+`postMessage()` refuse it, `Object.freeze()` throws, and the console shows it as
+empty. Take a `slice()` for these as well.
 
 Key the rows by `index`, as above. With another key, the list searches all
 `totalCount` rows when the focused row is no longer at its old position.
 
 `refetch()` reloads the pages in the active window and its prefetch band, and
-drops the others. `invalidatePage(pageIndex)` reloads one page. The rows in view
-stay until the new ones arrive, also if that fails, and `fetchingPages` lists the
-pages that are on their way. Rows whose data didn't change stay the same objects,
-so the list only updates the others.
+drops the others. `invalidatePage(pageIndex)` reloads one page, or drops it if
+it's outside the band. Dropped pages load again once they're needed. The rows in
+view stay until the new ones arrive, also if that fails, and `fetchingPages`
+lists the pages that are on their way. Rows whose data didn't change stay the
+same objects, so the list only updates the others.
 
 A page result's `totalCount` updates the count. When it grows, pages that were
 cut short by the old count are fetched again and the range widens back to what

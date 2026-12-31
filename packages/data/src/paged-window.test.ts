@@ -458,6 +458,27 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("stops re-syncing when a listener reports the same range every time", async () => {
+    let calls = 0
+    const resource = pagedWindowResource(
+      "disagreeing-listener",
+      async (_key, { pageIndex, offset, limit }) => {
+        calls += 1
+        if (calls > 100) return new Promise<never>(() => {})
+        return {
+          items: makePage(pageIndex, 10, offset + limit),
+          totalCount: pageIndex === 0 ? 20 : 0,
+        }
+      },
+      { totalCount: 0, pageSize: 10, prefetchPages: 1 },
+    )
+    resource.subscribe(() => resource.setRange({ start: 0, end: 10 }))
+    for (let i = 0; i < 40; i += 1) await flushMicrotasks()
+    expect(calls).toBeLessThan(30)
+    expect(resource.snapshot().fetchingPages).toEqual([])
+    resource.dispose()
+  })
+
   it("shows no rows a shrinking count dropped, even when their refetch fails", async () => {
     let serverTotal = 20
     let failPageOne = false
@@ -608,6 +629,59 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     expect(resource.snapshot().fetchingPages).toEqual([])
     expect(resource.snapshot().rows[19]!.kind).toBe("item")
     resource.dispose()
+  })
+
+  it("waits in refetch() for a page a listener reloads when it arrives", async () => {
+    let calls = 0
+    const resource = pagedWindowResource(
+      "reloading-listener",
+      async () => {
+        calls += 1
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        return { items: [`load ${calls}`], totalCount: 1 }
+      },
+      { totalCount: 1 },
+    )
+    let isReloaded = false
+    resource.subscribe(() => {
+      if (isReloaded || resource.snapshot().loadedPageCount === 0) return
+      isReloaded = true
+      resource.invalidatePage(0)
+    })
+    await resource.refetch()
+    expect(resource.snapshot().fetchingPages).toEqual([])
+    expect(resource.snapshot().rows[0]).toMatchObject({ item: `load ${calls}` })
+    resource.dispose()
+  })
+
+  it("forgets a delayed fetch once the range is back on loaded pages", async () => {
+    vi.useFakeTimers()
+    try {
+      let isBroken = false
+      const fetches: number[] = []
+      const resource = pagedWindowResource(
+        "debounced-return",
+        async (_key, { pageIndex }) => {
+          fetches.push(pageIndex)
+          if (isBroken) throw new Error("offline")
+          return { items: makePage(pageIndex, 10, 100), totalCount: 100 }
+        },
+        { totalCount: 100, pageSize: 10, prefetchPages: 0, debounce: 50, lazy: false },
+      )
+      await vi.advanceTimersByTimeAsync(0)
+      resource.setRange({ start: 50, end: 60 })
+      resource.setRange({ start: 0, end: 10 })
+      isBroken = true
+      resource.invalidatePage(0)
+      await vi.advanceTimersByTimeAsync(0)
+      isBroken = false
+      await vi.advanceTimersByTimeAsync(100)
+      expect(fetches).toEqual([0, 0])
+      expect(resource.snapshot()).toMatchObject({ status: "error", failedPages: [0] })
+      resource.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("fetches page 0 to discover the count when totalCount is 0", async () => {
@@ -973,6 +1047,56 @@ describe("pagedWindowResource rows", () => {
     expect(() => (rows as unknown[]).reverse()).toThrow(TypeError)
   })
 
+  it("compare and list like an array", async () => {
+    const { resource, server } = versioned({ totalCount: 12 })
+    await settled()
+    const { rows } = resource.snapshot()
+    expect(rows).toStrictEqual([...rows])
+    expect(Object.keys(rows)).toEqual(Object.keys([...rows]))
+    expect(Reflect.ownKeys(rows)).toEqual(Reflect.ownKeys([...rows]))
+    expect(Object.hasOwn(rows, 11)).toBe(true)
+    expect(Object.hasOwn(rows, 12)).toBe(false)
+    expect({ ...rows }[11]).toBe(rows[11])
+
+    server.label = (id) => (id === 9 ? "changed" : `#${id}`)
+    await resource.refetch()
+    const next = resource.snapshot().rows
+    expect(next).toHaveLength(rows.length)
+    expect(next).not.toEqual(rows)
+    expect([...next]).not.toEqual(rows)
+  })
+
+  it("refuse every change and still work afterwards", async () => {
+    const { resource } = versioned({ totalCount: 12 })
+    await settled()
+    const rows = resource.snapshot().rows as unknown[]
+    const before = [...rows]
+    expect(() => Object.freeze(rows)).toThrow(TypeError)
+    expect(() => Object.preventExtensions(rows)).toThrow(TypeError)
+    expect(() => Object.defineProperty(rows, 0, { value: "mine" })).toThrow(TypeError)
+    expect(() => Object.setPrototypeOf(rows, null)).toThrow(TypeError)
+    expect(() => delete rows[0]).toThrow(TypeError)
+    expect(() => (rows[0] = "mine")).toThrow(TypeError)
+    expect(() => (rows.length = 0)).toThrow(TypeError)
+    expect(rows).toHaveLength(12)
+    expect([...rows]).toEqual(before)
+  })
+
+  it("contain the same placeholder for as long as it is in use", async () => {
+    const { resource } = versioned({ totalCount: 5000 })
+    await settled()
+    const { rows } = resource.snapshot()
+    const row = rows[4000]!
+    expect(rows.includes(row)).toBe(true)
+    expect(rows.indexOf(row)).toBe(4000)
+
+    resource.setRange({ start: 4000, end: 4010 })
+    await settled()
+    expect(resource.snapshot().rows[4000]!.kind).toBe("item")
+    expect(rows[4000]).toBe(row)
+    expect(rows.indexOf(row)).toBe(4000)
+  })
+
   it("are the same array until a row or the count changes", async () => {
     const { resource, server } = versioned()
     await settled()
@@ -1021,6 +1145,99 @@ describe("pagedWindowResource rows", () => {
     expect(resource.snapshot().rows[0]).toBe(rows[0])
     expect(resource.snapshot().rows[1]).not.toBe(rows[1])
     expect(rows[1]).toEqual({ kind: "item", index: 1, item: { id: 1, label: "#1" } })
+  })
+
+  it("are shared between two arrays, no matter when they are read", async () => {
+    const { resource, server } = versioned()
+    await settled()
+    const { rows } = resource.snapshot()
+    server.label = (id) => (id === 1 ? "changed" : `#${id}`)
+    await resource.refetch()
+    const next = resource.snapshot().rows
+    expect(next[0]).toBe(rows[0])
+    expect(next[1]).not.toBe(rows[1])
+    expect(next[2]).toBe(rows[2])
+  })
+
+  it("are the same array when only rows outside the count differ", async () => {
+    let total = 6
+    const items = ["a", "b", "c", "d", "e", "f"]
+    const resource = pagedWindowResource(
+      "shrinking",
+      async (_key, { offset, limit }) => ({
+        items: items.slice(offset, offset + limit),
+        totalCount: total,
+      }),
+      { totalCount: 6, pageSize: 3, initialRange: { start: 0, end: 6 } },
+    )
+    await resource.refetch()
+    total = 5
+    resource.invalidatePage(0)
+    await settled()
+    const { rows } = resource.snapshot()
+    expect(rows).toHaveLength(5)
+    resource.invalidatePage(1)
+    await settled()
+    expect(resource.snapshot().rows).toBe(rows)
+  })
+
+  it("are the same array when an empty list turns out to be empty", async () => {
+    const resource = pagedWindowResource("empty", async () => ({ items: [], totalCount: 0 }), {
+      totalCount: 0,
+    })
+    const { rows } = resource.snapshot()
+    await resource.refetch()
+    expect(resource.snapshot().status).toBe("success")
+    expect(resource.snapshot().rows).toBe(rows)
+  })
+
+  it("tell -0 from 0, and keep NaN", async () => {
+    let items = [0, Number.NaN]
+    const resource = pagedWindowResource("numbers", async () => ({ items }), { totalCount: 2 })
+    await resource.refetch()
+    const { rows } = resource.snapshot()
+    items = [-0, Number.NaN]
+    await resource.refetch()
+    const next = resource.snapshot().rows
+    expect(next[0]).toEqual({ kind: "item", index: 0, item: -0 })
+    expect(next[1]).toBe(rows[1])
+  })
+
+  it("stay when the new data can't be compared, and the page counts as failed", async () => {
+    let isBroken = false
+    const resource = pagedWindowResource(
+      "throwing",
+      async () => ({
+        items: [
+          {
+            id: 1,
+            get label() {
+              if (isBroken) throw new Error("unreadable")
+              return "fine"
+            },
+          },
+          { id: 2 },
+        ],
+        totalCount: isBroken ? 1 : 2,
+      }),
+      { totalCount: 2 },
+    )
+    await resource.refetch()
+    const { rows } = resource.snapshot()
+    isBroken = true
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({
+      status: "error",
+      fetchingPages: [],
+      failedPages: [0],
+      totalCount: 2,
+    })
+    expect((resource.snapshot().error as Error).message).toBe("unreadable")
+    expect(resource.snapshot().rows).toBe(rows)
+
+    isBroken = false
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "success", failedPages: [] })
   })
 
   it("stay when a reload fails, and the reload is tried again", async () => {

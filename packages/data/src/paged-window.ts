@@ -106,8 +106,10 @@ const DEFAULT_PAGE_SIZE = 100
 const DEFAULT_PREFETCH_PAGES = 1
 const DEFAULT_MAX_CACHED_PAGES = 20
 // Count changes a page result may answer with an immediate re-sync before the
-// next setRange(), invalidatePage() or refetch().
+// next range, invalidatePage() or refetch().
 const MAX_COUNT_RESYNCS = 8
+// Placeholders to create before looking for ones that nothing refers to anymore.
+const MIN_PLACEHOLDER_SWEEP = 1024
 const EMPTY_PAGES: readonly number[] = Object.freeze([])
 const EMPTY_RANGE: NaosPagedWindowRange = Object.freeze({ start: 0, end: 0 })
 
@@ -239,21 +241,22 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   let requestedRange: NaosPagedWindowRange = options.initialRange ?? { start: 0, end: pageSize }
   let range: NaosPagedWindowRange = clampRange(requestedRange, totalCount)
 
+  type Row = NaosPagedWindowRow<Item>
+  type LoadedRow = Extract<Row, { kind: "item" }>
+  type Placeholder = Extract<Row, { kind: "placeholder" }>
   // Each page remembers the limit it was requested with, so a page cut short
   // by an older, smaller totalCount is fetched again once the count grows.
-  // Loaded row wrappers are memoized per slot and discarded with the page.
   type CachedPage = {
-    readonly items: readonly Item[]
+    /** At most `limit` rows. */
+    readonly rows: readonly LoadedRow[]
     readonly limit: number
     /** Shown until its reload arrives. */
     stale?: boolean
-    readonly rows: Array<
-      { readonly kind: "item"; readonly index: number; readonly item: Item } | undefined
-    >
   }
   const pages = new Map<number, CachedPage>()
-  const maxCachedPlaceholders = Math.min(4096, Math.max(256, pageSize * 4))
-  const placeholders = new Map<number, { readonly kind: "placeholder"; readonly index: number }>()
+  // A placeholder stays the same object for as long as something refers to it.
+  const placeholders = new Map<number, WeakRef<Placeholder>>()
+  let placeholderSweepSize = MIN_PLACEHOLDER_SWEEP
   const inFlight = new Map<number, { controller: AbortController; promise: Promise<void> }>()
   // Failed pages and their errors, in failure order, until each page loads.
   const failedPages = new Map<number, unknown>()
@@ -266,78 +269,66 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let countResyncs = 0
 
-  function getPlaceholder(index: number): { readonly kind: "placeholder"; readonly index: number } {
-    const existing = placeholders.get(index)
-    if (existing !== undefined) {
-      return existing
+  function getPlaceholder(index: number): Placeholder {
+    const existing = placeholders.get(index)?.deref()
+    if (existing !== undefined) return existing
+    if (placeholders.size >= placeholderSweepSize) {
+      for (const [key, reference] of placeholders) {
+        if (reference.deref() === undefined) placeholders.delete(key)
+      }
+      placeholderSweepSize = Math.max(MIN_PLACEHOLDER_SWEEP, placeholders.size * 2)
     }
-    const row = { kind: "placeholder" as const, index }
-    if (placeholders.size >= maxCachedPlaceholders) {
-      const oldest = placeholders.keys().next().value
-      if (oldest !== undefined) placeholders.delete(oldest)
-    }
-    placeholders.set(index, row)
+    const row: Placeholder = { kind: "placeholder", index }
+    placeholders.set(index, new WeakRef(row))
     return row
   }
 
-  function prunePlaceholdersForRange(start: number, end: number): void {
-    if (placeholders.size === 0 || end <= start) return
-    if (end - start <= placeholders.size) {
-      for (let i = start; i < end; i += 1) {
-        placeholders.delete(i)
-      }
-    } else {
-      for (const index of placeholders.keys()) {
-        if (index >= start && index < end) {
-          placeholders.delete(index)
-        }
-      }
-    }
-  }
-
-  function prunePlaceholdersPast(limit: number): void {
-    if (placeholders.size === 0) return
-    for (const index of placeholders.keys()) {
-      if (index >= limit) {
-        placeholders.delete(index)
-      }
-    }
-  }
-
   // `snapshot().rows`, until a page or the count changes.
-  let currentRows: readonly NaosPagedWindowRow<Item>[] | undefined
+  let currentRows: readonly Row[] | undefined
 
   /** The rows as they are now, also after pages were loaded or dropped. */
-  function createRows(): readonly NaosPagedWindowRow<Item>[] {
+  function createRows(): readonly Row[] {
     const count = totalCount
     const shown = new Map(pages)
-    const rowAt = (index: number): NaosPagedWindowRow<Item> => {
-      const page = shown.get(Math.floor(index / pageSize))
-      const within = index % pageSize
-      // Rows past the page's limit were dropped by a shrinking count.
-      return page !== undefined && within < Math.min(page.items.length, page.limit)
-        ? (page.rows[within] ??= { kind: "item", index, item: page.items[within]! })
-        : getPlaceholder(index)
-    }
+    const rowAt = (index: number): Row =>
+      shown.get(Math.floor(index / pageSize))?.rows[index % pageSize] ?? getPlaceholder(index)
     const indexOf = (property: string | symbol): number => {
       const index = typeof property === "string" ? Number(property) : -1
       return index >= 0 && index < count && String(Math.floor(index)) === property ? index : -1
     }
-    return new Proxy<NaosPagedWindowRow<Item>[]>([], {
+    return new Proxy<Row[]>([], {
       get(target, property) {
         if (property === "length") return count
         const index = indexOf(property)
         return index < 0 ? Reflect.get(target, property) : rowAt(index)
       },
       has: (target, property) => indexOf(property) >= 0 || Reflect.has(target, property),
+      ownKeys: () => [...Array.from({ length: count }, (_, index) => String(index)), "length"],
+      getOwnPropertyDescriptor(target, property) {
+        // The array under the proxy has a writable length, so this one must be
+        // too. `set` refuses to write it all the same.
+        if (property === "length") {
+          return { value: count, writable: true, enumerable: false, configurable: false }
+        }
+        const index = indexOf(property)
+        return index < 0
+          ? Reflect.getOwnPropertyDescriptor(target, property)
+          : { value: rowAt(index), writable: false, enumerable: true, configurable: true }
+      },
       set: () => false,
+      defineProperty: () => false,
+      deleteProperty: () => false,
+      preventExtensions: () => false,
+      setPrototypeOf: () => false,
     })
   }
 
   function dropPage(pageIndex: number): boolean {
-    const dropped = pages.delete(pageIndex)
-    if (dropped) currentRows = undefined
-    return dropped
+    const page = pages.get(pageIndex)
+    if (page === undefined) return false
+    pages.delete(pageIndex)
+    if (page.rows.length > 0) currentRows = undefined
+    return true
   }
 
   function buildSnapshot(): NaosPagedWindowState<Item> {
@@ -399,9 +390,9 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     return { visMin, visMax, bandMin, bandMax, orderedPages }
   }
 
-  function pageLimit(pageIndex: number): number {
-    if (totalCount === 0) return pageIndex === 0 ? pageSize : 0
-    return Math.min(pageSize, Math.max(0, totalCount - pageIndex * pageSize))
+  function pageLimit(pageIndex: number, count = totalCount): number {
+    if (count === 0) return pageIndex === 0 ? pageSize : 0
+    return Math.min(pageSize, Math.max(0, count - pageIndex * pageSize))
   }
 
   function isComplete(pageIndex: number): boolean {
@@ -478,6 +469,45 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     inFlight.clear()
   }
 
+  /**
+   * The count and the page a result leads to. Comparing it with the old rows can
+   * run code of the items, such as getters, so nothing changes until it's done.
+   */
+  function readResult(
+    result: NaosPagedWindowPageResult<Item>,
+    pageIndex: number,
+    limit: number,
+  ): { count: number; page: CachedPage } {
+    let count = totalCount
+    if (
+      result.totalCount !== undefined &&
+      Number.isFinite(result.totalCount) &&
+      result.totalCount >= 0
+    ) {
+      count = Math.floor(result.totalCount)
+    } else if (totalCount === 0 && pageIndex === 0) {
+      // Discovery without a reported count: trust what page 0 returned.
+      count = result.items.length
+    }
+    // A page only counts as complete up to what the count allowed when it
+    // arrived: a shrinking count may have cut the response short.
+    const stored = Math.min(limit, pageLimit(pageIndex, count))
+    // After a reload, rows with the same data stay the same objects.
+    const old = pages.get(pageIndex)?.rows ?? []
+    const items = replaceEqualDeep(
+      old.map((row) => row.item),
+      result.items.slice(0, stored),
+    )
+    const offset = pageIndex * pageSize
+    const rows = Array.from(items, (item, i): LoadedRow => {
+      const row = old[i]
+      return row !== undefined && Object.is(row.item, item)
+        ? row
+        : { kind: "item", index: offset + i, item }
+    })
+    return { count, page: { rows, limit: stored } }
+  }
+
   function fetchPage(pageIndex: number, runGen: number): Promise<void> {
     const existing = inFlight.get(pageIndex)
     if (existing) return existing.promise
@@ -487,130 +517,110 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     const limit = pageLimit(pageIndex)
     if (limit <= 0) return Promise.resolve()
 
+    const isObsolete = (): boolean => disposed || runGen !== generation || controller.signal.aborted
+
+    const fail = (error: unknown): void => {
+      if (isObsolete()) return
+      inFlight.delete(pageIndex)
+      failedPages.delete(pageIndex)
+      // The count may have shrunk while this fetch ran, so that the cached
+      // page is complete after all: nothing failed that still needs loading.
+      if (!isComplete(pageIndex)) failedPages.set(pageIndex, error)
+      refreshStatus()
+      emit()
+    }
+
     const promise = runWindowPageFetchWithRetry(
       fetcher,
       resourceArgument,
       { pageIndex, offset, limit, signal: controller.signal },
       options.retry,
-    ).then(
-      (result) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        inFlight.delete(pageIndex)
-        failedPages.delete(pageIndex)
+    ).then((result) => {
+      if (isObsolete()) return
+      let loaded: ReturnType<typeof readResult>
+      try {
+        loaded = readResult(result, pageIndex, limit)
+      } catch (error) {
+        fail(error)
+        return
+      }
+      const { count, page } = loaded
+      inFlight.delete(pageIndex)
+      failedPages.delete(pageIndex)
 
-        let nextTotal: number | undefined
-        if (
-          result.totalCount !== undefined &&
-          Number.isFinite(result.totalCount) &&
-          result.totalCount >= 0
-        ) {
-          nextTotal = Math.floor(result.totalCount)
-        } else if (totalCount === 0 && pageIndex === 0) {
-          // Discovery without a reported count: trust what page 0 returned.
-          nextTotal = result.items.length
+      const countChanged = count !== totalCount
+      if (countChanged) {
+        currentRows = undefined
+        totalCount = count
+        range = clampRange(requestedRange, totalCount)
+        for (const [cachedIndex, cached] of Array.from(pages.entries())) {
+          const allowed = pageLimit(cachedIndex)
+          if (cachedIndex * pageSize >= totalCount) {
+            pages.delete(cachedIndex)
+          } else if (cached.limit > allowed) {
+            // Rows past the new count are gone: if the count grows again,
+            // this page is short and loads the new rows.
+            pages.set(cachedIndex, {
+              ...cached,
+              rows: cached.rows.slice(0, allowed),
+              limit: allowed,
+            })
+          }
         }
-        const totalChanged = nextTotal !== undefined && nextTotal !== totalCount
-        if (totalChanged) {
+        for (const failedPage of Array.from(failedPages.keys())) {
+          if (pageLimit(failedPage) === 0 || isComplete(failedPage)) {
+            failedPages.delete(failedPage)
+          }
+        }
+      }
+
+      if (offset < totalCount || pageIndex === 0) {
+        const old = pages.get(pageIndex)?.rows ?? []
+        if (page.rows.length !== old.length || page.rows.some((row, i) => row !== old[i])) {
           currentRows = undefined
-          totalCount = nextTotal!
-          range = clampRange(requestedRange, totalCount)
-          for (const [cachedPage, page] of Array.from(pages.entries())) {
-            const allowed = pageLimit(cachedPage)
-            if (cachedPage * pageSize >= totalCount) {
-              pages.delete(cachedPage)
-            } else if (page.limit > allowed) {
-              // Rows past the new count are gone: if the count grows again,
-              // this page is short and loads the new rows.
-              pages.set(cachedPage, {
-                items: page.items,
-                limit: allowed,
-                stale: page.stale,
-                rows: page.rows.slice(0, allowed),
-              })
-            }
-          }
-          prunePlaceholdersPast(totalCount)
-          for (const failedPage of Array.from(failedPages.keys())) {
-            if (pageLimit(failedPage) === 0 || isComplete(failedPage)) {
-              failedPages.delete(failedPage)
-            }
-          }
         }
-
-        // A page only counts as complete up to what the count allowed when
-        // it arrived: a shrinking count may have cut the response short.
-        const stored = Math.min(limit, pageLimit(pageIndex))
-        if (pageIndex * pageSize < totalCount || pageIndex === 0) {
-          // After a reload, rows with the same data stay the same objects.
-          const old = pages.get(pageIndex)
-          const items = replaceEqualDeep(old?.items, result.items.slice())
-          const isSame = old !== undefined && items === old.items && stored === old.limit
-          if (!isSame) currentRows = undefined
-          pages.delete(pageIndex)
-          pages.set(pageIndex, {
-            items,
-            limit: stored,
-            rows: isSame
-              ? old.rows
-              : (old?.rows.map((row, i) => (row?.item === items[i] ? row : undefined)) ?? []),
-          })
-          prunePlaceholdersForRange(
-            pageIndex * pageSize,
-            pageIndex * pageSize + Math.min(items.length, stored),
-          )
-        }
-        // Protect the whole band: evicting a prefetched page as it arrives
-        // would make every count change fetch it again.
-        const { bandMin, bandMax } = computeBands()
-        evictOverflow(bandMin, bandMax)
-        status = "success"
-        refreshStatus()
-        emit()
-        // A new count can extend the band, and this page or others may be
-        // short for it. Chain those fetches, so refetch() waits for them too.
-        // The budget stops a server whose pages disagree about the count
-        // from bouncing between them forever; setRange(), invalidatePage()
-        // and refetch() renew it.
-        if ((totalChanged || stored < pageLimit(pageIndex)) && countResyncs < MAX_COUNT_RESYNCS) {
-          countResyncs += 1
-          syncActiveBand(true)
-          return bandSettled()
-        }
-      },
-      (error) => {
-        if (disposed || runGen !== generation || controller.signal.aborted) return
-        inFlight.delete(pageIndex)
-        failedPages.delete(pageIndex)
-        // The count may have shrunk while this fetch ran, so that the cached
-        // page is complete after all: nothing failed that still needs loading.
-        if (isComplete(pageIndex)) {
-          refreshStatus()
-          emit()
-          return
-        }
-        failedPages.set(pageIndex, error)
-        refreshStatus()
-        emit()
-      },
-    )
+        pages.delete(pageIndex)
+        pages.set(pageIndex, page)
+      }
+      // Protect the whole band: evicting a prefetched page as it arrives
+      // would make every count change fetch it again.
+      const { bandMin, bandMax } = computeBands()
+      evictOverflow(bandMin, bandMax)
+      status = "success"
+      refreshStatus()
+      emit()
+      // A new count can extend the band, and this page or others may be
+      // short for it. Chain those fetches, so refetch() waits for them too.
+      // The budget stops a server whose pages disagree about the count
+      // from bouncing between them forever; another range, invalidatePage()
+      // and refetch() renew it.
+      if ((countChanged || page.limit < pageLimit(pageIndex)) && countResyncs < MAX_COUNT_RESYNCS) {
+        countResyncs += 1
+        syncActiveBand(true)
+        return bandSettled()
+      }
+    }, fail)
 
     inFlight.set(pageIndex, { controller, promise })
     return promise
   }
 
-  // Settles once every page fetch in the active band has, including fetches
-  // those pages chain after a count change.
-  function bandSettled(): Promise<void> {
-    const waits: Promise<void>[] = []
-    for (const pageIndex of computeBands().orderedPages) {
-      const entry = inFlight.get(pageIndex)
-      if (entry) waits.push(entry.promise)
+  // Settles once no page of the active band is being fetched, including those
+  // that start meanwhile after a count change or from a listener.
+  async function bandSettled(): Promise<void> {
+    for (;;) {
+      const waits = computeBands().orderedPages.flatMap(
+        (pageIndex) => inFlight.get(pageIndex)?.promise ?? [],
+      )
+      if (waits.length === 0) return
+      await Promise.all(waits)
     }
-    return Promise.all(waits).then(() => undefined)
   }
 
   function syncActiveBand(immediate: boolean, suppressEmit = false): Promise<void>[] {
     if (disposed) return []
+    // This run replaces a delayed one, also when it finds nothing to load.
+    clearDebounce()
     const { bandMin, bandMax, orderedPages } = computeBands()
     const aborted = abortOutOfBand(bandMin, bandMax)
 
@@ -642,7 +652,6 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       return promises
     }
 
-    clearDebounce()
     if (!immediate && debounceMs > 0) {
       if (abortedAny && !suppressEmit) emit()
       debounceTimer = setTimeout(() => {
@@ -665,7 +674,13 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
   function setRange(nextRange: NaosPagedWindowRange): void {
     if (disposed) return
-    countResyncs = 0
+    if (nextRange.start !== requestedRange.start || nextRange.end !== requestedRange.end) {
+      countResyncs = 0
+    } else if (countResyncs >= MAX_COUNT_RESYNCS) {
+      // A listener may report the same range after every page. With pages that
+      // disagree about the count, that would load them forever.
+      return
+    }
     requestedRange = { start: nextRange.start, end: nextRange.end }
     const clamped = clampRange(nextRange, totalCount)
     if (clamped.start === range.start && clamped.end === range.end) {
@@ -729,7 +744,6 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     if (disposed) return
     disposed = true
     abortAll()
-    placeholders.clear()
     listeners.clear()
   }
 

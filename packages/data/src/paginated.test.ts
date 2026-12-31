@@ -417,6 +417,34 @@ describe("paginatedResource persistent seenKeys deduplication", () => {
     resource.dispose()
   })
 
+  it("still knows the items it has when a reload can't be compared with them", async () => {
+    type Item = { readonly id: number; readonly label: string }
+    let isBroken = false
+    const resource = paginatedResource(
+      "unreadable-reload",
+      async (_key, { cursor }: { cursor?: string }) => {
+        if (cursor) return { items: [1, 2].map((id): Item => ({ id, label: "more" })) }
+        const item: Item = {
+          id: isBroken ? 2 : 1,
+          get label(): string {
+            if (isBroken) throw new Error("unreadable")
+            return "first"
+          },
+        }
+        return { items: [item], nextCursor: "next" }
+      },
+      { dedupeBy: (item: Item) => item.id },
+    )
+    await resource.refetch()
+    isBroken = true
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "error", fetching: false })
+    isBroken = false
+    await resource.loadMore()
+    expect(resource.snapshot().items.map((item) => item.id)).toEqual([1, 2])
+    resource.dispose()
+  })
+
   it("records a throwing dedupeBy for every direction and retries from the same cursor", async () => {
     const error = new Error("dedupe failed")
     let failing = true
