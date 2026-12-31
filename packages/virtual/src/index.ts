@@ -14,7 +14,6 @@ export type {
   NaosVirtualDriver,
   NaosVirtualDriverOptions,
   NaosVirtualLayout,
-  NaosVirtualLayoutOptions,
   NaosVirtualScaledDriverOptions,
   NaosVirtualScrollToOptions,
   NaosVirtualSegment,

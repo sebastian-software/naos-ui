@@ -1,6 +1,7 @@
 import {
   containerDriver,
   fixedLayout,
+  measuredLayout,
   scaledContainerDriver,
   syncItems,
   syncSpacer,
@@ -18,13 +19,37 @@ type Row = { id: number }
  */
 export function mountDriverList(
   kind: ListKind,
-  options: { size?: number; anchor?: "end"; maxScrollSize?: number; cssSmooth?: boolean } = {},
+  options: {
+    size?: number
+    anchor?: "end"
+    maxScrollSize?: number
+    cssSmooth?: boolean
+    /** Rows of different heights that the list has to measure. */
+    measured?: boolean
+    css?: string
+    /** Height of the content below a window list. */
+    footer?: number
+    /**
+     * The rows are in a `<tbody>`, or next to a header in an element without a
+     * box, which is what the compiler generates for a list with siblings.
+     */
+    rowsIn?: "table" | "wrapper"
+  } = {},
 ) {
-  const { size = 40, anchor, maxScrollSize, cssSmooth } = options
+  const { size = 40, anchor, maxScrollSize, cssSmooth, measured, css = "", footer = 900 } = options
+  const { rowsIn } = options
   const inWindow = kind === "window"
-  document.body.innerHTML = inWindow
-    ? `<div style="height:100px"></div><div data-list></div><div style="height:900px"></div>`
-    : `<div data-box style="height:400px;overflow:auto"><div data-list></div></div>`
+  const inTable = rowsIn === "table"
+  const inner = inTable
+    ? `<table class="list"><tbody data-list></tbody></table>`
+    : rowsIn === "wrapper"
+      ? `<div class="list"><div class="row" style="height:30px">Header</div><div data-list style="display:contents"></div></div>`
+      : `<div class="list" data-list></div>`
+  document.body.innerHTML =
+    `<style>${css}</style>` +
+    (inWindow
+      ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
+      : `<div data-box style="height:400px;overflow:auto">${inner}</div>`)
   const list = document.querySelector<HTMLElement>("[data-list]")!
   const box = inWindow
     ? document.documentElement
@@ -35,7 +60,8 @@ export function mountDriverList(
   let items: Row[] = []
   const elements = new Map<number, HTMLElement>()
   const spacers: HTMLElement[] = []
-  const common = { layout: fixedLayout(size), anchor, onRange: () => render() }
+  const layout = measured ? measuredLayout(size) : fixedLayout(size)
+  const common = { layout, anchor, onRange: () => render() }
   const driver: NaosVirtualDriver<HTMLElement | Window> = inWindow
     ? windowDriver(list, common)
     : kind === "scaled"
@@ -52,19 +78,26 @@ export function mountDriverList(
         spacer += 1
         continue
       }
-      for (const { id } of items.slice(segment.start, segment.end)) {
+      for (const [i, { id }] of items.slice(segment.start, segment.end).entries()) {
         let element = elements.get(id)
         if (!element) {
-          element = document.createElement("div")
+          element = document.createElement(inTable ? "tr" : "div")
+          element.className = "row"
           element.dataset.id = String(id)
-          element.style.height = `${size}px`
-          element.textContent = String(id)
+          element.style.height = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
+          if (inTable) element.insertCell().textContent = String(id)
+          else element.textContent = String(id)
           elements.set(id, element)
         }
+        driver.observeRow(element, segment.start + i)
         nodes.push(element)
       }
     }
-    for (const [id, element] of elements) if (!nodes.includes(element)) elements.delete(id)
+    for (const [id, element] of elements) {
+      if (nodes.includes(element)) continue
+      driver.unobserveRow(element)
+      elements.delete(id)
+    }
     list.replaceChildren(...nodes)
   }
 
@@ -77,9 +110,10 @@ export function mountDriverList(
     /** Fires `scroll` and `scrollend`. */
     events: inWindow ? document : box,
     items: () => items,
-    set(next: Row[]): void {
+    set(next: Row[], beforeRender?: () => void): void {
       syncItems(driver, items, next, (row) => row.id)
       items = next
+      beforeRender?.()
       render()
     },
     rowTop,
@@ -88,6 +122,20 @@ export function mountDriverList(
       const visible = [...elements.keys()].filter((id) => rowTop(id) > 1 - size)
       const first = visible.sort((a, b) => rowTop(a) - rowTop(b))[0]
       return items.findIndex((row) => row.id === first)
+    },
+    /** Waits for corrections, or for a smooth scroll to stand still. */
+    async settle(frames = 4): Promise<void> {
+      for (let still = 0, top = Number.NaN; still < frames;) {
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        still = box.scrollTop === top ? still + 1 : 0
+        top = box.scrollTop
+      }
+    },
+    /** How far the end of the last row is below the end of the viewport. */
+    lastRowToEnd(): number {
+      const height = inWindow ? document.documentElement.clientHeight : box.clientHeight
+      const row = elements.get(items.at(-1)!.id)
+      return (row?.getBoundingClientRect().bottom ?? Number.NaN) - viewTop() - height
     },
     /** How far the end of the list is below the end of the viewport. */
     distanceToEnd(): number {

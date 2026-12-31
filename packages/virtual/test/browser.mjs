@@ -252,6 +252,83 @@ const SCALED_CHAT_SOURCE = CHAT_SOURCE.replace("VirtualChatList", "VirtualScaled
   .replace("estimate: 40", "estimate: 72, scaled: true")
   .replace("height: 40px", "height: 24px")
 
+// Static content next to `<For virtual>` puts the rows in an element without a box.
+const SIBLING_SOURCE = `
+import { For, type VirtualListHandle } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  .view { height: 400px; overflow-y: auto; }
+  .grid { display: flex; flex-direction: column; gap: 8px; }
+  .grid > *, .row { flex: none; }
+  .head { height: 60px; position: sticky; top: 0; }
+  .row { height: 40px; }
+  .foot { height: 100px; }
+\`],
+}
+
+export function VirtualSiblingList({
+  items = [],
+  onList,
+}: {
+  items?: Array<{ id: number }>
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
+  return (
+    <div class="view">
+      <div role="grid" class="grid">
+        <div role="row" class="head">Header</div>
+        <For each={items} virtual={{ size: 40, ref: (list) => onList?.(list) }}>
+          {(item) => <div role="row" class="row" key={item.id} data-id={item.id}>{item.id}</div>}
+        </For>
+        <div class="foot">Footer</div>
+      </div>
+    </div>
+  )
+}
+`
+
+// `<Show>` and sibling elements put the rows into a wrapper without a box.
+const WRAPPED_DRIVERS = {
+  fixed: 'size: 40, scroller: "parent"',
+  measured: 'estimate: 40, scroller: "parent"',
+  scaled: 'size: 40, scaled: true, scroller: "parent"',
+  window: 'size: 40, scroller: "window"',
+}
+const wrappedLists = Object.entries(WRAPPED_DRIVERS).flatMap(([driver, options]) =>
+  ["show", "sibling"].flatMap((wrapper) =>
+    ["start", "end"].map((anchor) => {
+      const name = `Wrapped${[driver, wrapper, anchor].map((part) => part[0].toUpperCase() + part.slice(1)).join("")}`
+      const list = `<For each={items} virtual={{ ${options}, anchor: "${anchor}", ref: (list) => onList?.(list) }}>
+          {(item) => <li key={item.id} data-id={item.id}>{item.id}</li>}
+        </For>`
+      const source = `
+import { For, Show, type VirtualListHandle } from "@naos-ui/core"
+
+export const options = {
+  styles: [\`
+  ul { margin: 0; padding: 0; list-style: none; ${driver === "window" ? "" : "height: 400px; overflow: auto;"} }
+  li { height: 40px; box-sizing: border-box; }
+\`],
+}
+
+export function ${name}({
+  items = [],
+  open = true,
+  onList,
+}: {
+  items?: Array<{ id: number }>
+  open?: boolean
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
+  return <ul>${wrapper === "show" ? `<Show when={open}>${list}</Show>` : `<li>{open ? "Header" : ""}</li>${list}`}</ul>
+}
+`
+      return { name, driver, wrapper, anchor, source }
+    }),
+  ),
+)
+
 const packageJsonPath = join(rootDir, "packages/virtual/package.json")
 const compiledList = transformComponent({
   source: LIST_SOURCE,
@@ -278,12 +355,24 @@ const compiledScaledChat = transformComponent({
   filename: join(rootDir, "packages/virtual/src/virtual-scaled-chat.wc.tsx"),
   packageJsonPath,
 })
+const compiledSibling = transformComponent({
+  source: SIBLING_SOURCE,
+  filename: join(rootDir, "packages/virtual/src/virtual-sibling-list.wc.tsx"),
+  packageJsonPath,
+})
 const compiledWindow = transformComponent({
   source: WINDOW_SOURCE,
   filename: join(rootDir, "packages/virtual/src/virtual-window-list.wc.tsx"),
   packageJsonPath,
 })
 
+for (const list of wrappedLists) {
+  list.compiled = transformComponent({
+    source: list.source,
+    filename: join(rootDir, `packages/virtual/src/${list.name}.wc.tsx`),
+    packageJsonPath,
+  })
+}
 const compiledDoc = transformComponent({
   source: DOC_SOURCE,
   filename: join(rootDir, "packages/virtual/src/virtual-doc-feed.wc.tsx"),
@@ -304,8 +393,12 @@ try {
   writeFileSync(join(workDir, "measured.mjs"), rewrite(compiledMeasured.code))
   writeFileSync(join(workDir, "chat.mjs"), rewrite(compiledChat.code))
   writeFileSync(join(workDir, "scaled-chat.mjs"), rewrite(compiledScaledChat.code))
+  writeFileSync(join(workDir, "sibling.mjs"), rewrite(compiledSibling.code))
   writeFileSync(join(workDir, "window.mjs"), rewrite(compiledWindow.code))
   writeFileSync(join(workDir, "doc.mjs"), rewrite(compiledDoc.code))
+  for (const { name, compiled } of wrappedLists) {
+    writeFileSync(join(workDir, `${name}.mjs`), rewrite(compiled.code))
+  }
   writeFileSync(
     join(workDir, "entry.mjs"),
     `
@@ -331,8 +424,10 @@ try {
     import "./measured.mjs"
     import "./chat.mjs"
     import "./scaled-chat.mjs"
+    import "./sibling.mjs"
     import "./window.mjs"
     import "./doc.mjs"
+    ${wrappedLists.map(({ name }) => `import "./${name}.mjs"`).join("\n    ")}
     import * as NaosVirtual from ${JSON.stringify(virtualPath)}
     import { resolveScroller } from ${JSON.stringify(join(rootDir, "packages/virtual/src/dom.ts"))}
     globalThis.__naosVirtual = NaosVirtual
@@ -1758,17 +1853,584 @@ try {
           chat.messages = Array.from({ length: 1000 }, (_, i) => ({ id: i, text: `${i}` }))
           document.body.append(chat)
           await waitFrames()
+          const ul = chat.shadowRoot.querySelector("ul")
+          const belowEnd = () => {
+            const last = ul.querySelector("[data-id='999']")
+            return last && last.getBoundingClientRect().bottom - ul.getBoundingClientRect().bottom
+          }
+          const mounted = belowEnd()
           chat.style.display = "none"
           await waitFrames()
           chat.style.display = ""
           await waitFrames()
-          return "rendered"
+          return { mounted, shownAgain: belowEnd() }
         }, compiledScaledChat.tagName)
         .catch(String),
       new Promise((r) => setTimeout(r, 10_000, "the page froze")),
     ])
-    assert.equal(scaledChat, "rendered", "a scaled list with short rows starts at its end")
+    assert.deepEqual(
+      scaledChat,
+      { mounted: 0, shownAgain: 0 },
+      "a scaled list with short rows starts at its end",
+    )
     await page5.close()
+
+    // Spacing between rows from CSS, on a fresh page: every mounted row is where
+    // it is in the same list with all rows rendered.
+    const page6 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page6Errors = []
+    page6.on("pageerror", (err) => page6Errors.push(String(err)))
+    await page6.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page6.addScriptTag({ type: "module", content: bundleCode })
+    await page6.exposeFunction("setPageHeight", (height) =>
+      page6.setViewportSize({ width: 800, height }),
+    )
+    const spacing = await page6.evaluate(async () => {
+      const V = globalThis.__naosVirtual
+      const COUNT = 600
+      const waitFrames = async (n = 3) => {
+        for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(r))
+      }
+      /** Mounts 40px rows in a shadow root and renders the driver's segments like generated code. */
+      const mount = async ({ css, create, layout, scroller = "self", off = false, anchor }) => {
+        const host = document.createElement("div")
+        const root = host.attachShadow({ mode: "open" })
+        const table = css.includes("td")
+        root.innerHTML = `<style>
+          ul { margin: 0; padding: 0; list-style: none; }
+          .view { height: 400px; overflow-y: auto; }
+          .row { height: 40px; box-sizing: border-box; }
+          ${css}
+        </style>${
+          table
+            ? '<div class="view"><table><tbody class="list"></tbody></table></div>'
+            : scroller === "self"
+              ? '<ul class="list view"></ul>'
+              : '<div class="view"><h2>Header</h2><ul class="list"></ul></div>'
+        }`
+        document.body.append(host)
+        const list = root.querySelector(".list")
+        const view = root.querySelector(".view")
+        if (off) list.dataset.naosVirtual = "off"
+        const rows = new Map()
+        const spacers = []
+        let queued = false
+        const render = () => {
+          queued = false
+          driver.setLength(COUNT)
+          const nodes = []
+          let used = 0
+          for (const segment of driver.segments()) {
+            if (segment.kind === "spacer") {
+              spacers[used] = V.syncSpacer(list, spacers[used], segment.size)
+              nodes.push(spacers[used++])
+              continue
+            }
+            for (let i = segment.start; i < segment.end; i += 1) {
+              if (!rows.has(i)) {
+                const row = document.createElement(table ? "tr" : "li")
+                row.className = "row"
+                if (table) row.innerHTML = "<td></td>"
+                rows.set(i, row)
+              }
+              nodes.push(rows.get(i))
+            }
+          }
+          for (const [i, row] of rows) {
+            if (nodes.includes(row)) continue
+            driver.unobserveRow(row)
+            row.remove()
+            rows.delete(i)
+          }
+          for (const node of Array.from(list.children)) {
+            if (!nodes.includes(node)) node.remove()
+          }
+          nodes.forEach((node, i) => {
+            if (list.children[i] !== node) list.insertBefore(node, list.children[i] ?? null)
+          })
+          for (const [i, row] of rows) driver.observeRow(row, i)
+        }
+        const onRange = () => {
+          if (queued) return
+          queued = true
+          queueMicrotask(render)
+        }
+        const driver = V[create](list, {
+          layout: V[layout](40),
+          onRange,
+          anchor,
+          ...(create === "windowDriver" ? {} : { scroller: table ? "parent" : scroller }),
+        })
+        onRange()
+        await waitFrames()
+        const top = (i) => {
+          const row = rows.get(i)
+          return row
+            ? row.getBoundingClientRect().top - view.getBoundingClientRect().top - view.clientTop
+            : Infinity
+        }
+        return {
+          driver,
+          view,
+          top,
+          positions: () => new Map([...rows.keys()].map((i) => [i, top(i) + view.scrollTop])),
+          remove() {
+            driver.destroy()
+            host.remove()
+          },
+        }
+      }
+
+      const result = {}
+      const CASES = {
+        margin: ".row { margin-bottom: 8px }",
+        margins: ".row { margin: 6px 0 8px }",
+        gap: ".list { display: flex; flex-direction: column; gap: 8px } .row { flex: none }",
+        grid: ".list { display: grid; row-gap: 8px }",
+        padding: ".list { padding: 20px 0 } .row + .row, [aria-hidden] + .row { margin-top: 8px }",
+        // `border-spacing` is 2px by default.
+        table: "td { padding: 0 }",
+      }
+      for (const [name, css] of Object.entries(CASES)) {
+        const all = await mount({
+          css,
+          create: "containerDriver",
+          layout: "fixedLayout",
+          off: true,
+        })
+        const expected = all.positions()
+        const height = all.view.scrollHeight
+        all.remove()
+        for (const create of ["containerDriver", "scaledContainerDriver"]) {
+          for (const layout of ["fixedLayout", "measuredLayout"]) {
+            const list = await mount({ css, create, layout })
+            let worst = 0
+            const check = () => {
+              for (const [i, position] of list.positions()) {
+                worst = Math.max(worst, Math.abs(position - expected.get(i)))
+              }
+              worst = Math.max(worst, Math.abs(list.view.scrollHeight - height))
+            }
+            check()
+            for (let step = 0; step < 6; step += 1) {
+              list.view.scrollTop += 150
+              await waitFrames(2)
+              check()
+            }
+            list.driver.scrollToIndex(300, { align: "start" })
+            await waitFrames()
+            check()
+            worst = Math.max(worst, Math.abs(list.top(300)))
+            list.view.scrollTop = 1e6
+            await waitFrames()
+            check()
+            result[`${name} ${create} ${layout}`] = Math.round(worst)
+            list.remove()
+          }
+        }
+      }
+
+      // A `size` that already includes the margin keeps working.
+      for (const create of ["containerDriver", "scaledContainerDriver"]) {
+        const included = await mount({
+          css: ".row { height: 32px; margin-bottom: 8px }",
+          create,
+          layout: "fixedLayout",
+        })
+        // Where a row of 32px is in a viewport of 400px.
+        for (const [align, top] of [
+          ["start", 0],
+          ["center", 184],
+          ["end", 368],
+        ]) {
+          included.driver.scrollToIndex(300, { align })
+          await waitFrames()
+          result[`margin in size ${create} ${align}`] = Math.round(included.top(300) - top)
+          result[`margin in size ${create} ${align} height`] =
+            included.view.scrollHeight - COUNT * 40
+        }
+        included.remove()
+      }
+
+      // Measuring must not start the rows' own transitions.
+      const animated = await mount({
+        css: ".row { transition: all 1s } .row + .row { margin-top: 8px }",
+        create: "containerDriver",
+        layout: "fixedLayout",
+      })
+      result["transition running"] = animated.view.getAnimations({ subtree: true }).length
+      animated.driver.scrollToIndex(300, { align: "start" })
+      await waitFrames()
+      result["transition"] = Math.round(animated.top(300))
+      animated.remove()
+
+      // A media query changes the spacing while the reader is far from the top.
+      for (const [name, css] of [
+        ["gap", (px) => `.list { display: grid; row-gap: ${px}px }`],
+        ["margin", (px) => `.row { margin-top: ${px}px }`],
+      ]) {
+        for (const create of ["containerDriver", "scaledContainerDriver"]) {
+          const list = await mount({
+            css: `${css(8)} .view { height: 60vh } @media (max-height: 500px) { ${css(18)} }`,
+            create,
+            layout: "measuredLayout",
+          })
+          list.driver.scrollToIndex(300, { align: "start" })
+          await waitFrames()
+          await globalThis.setPageHeight(450)
+          await waitFrames()
+          result[`${name} media query ${create}`] = Math.round(list.top(300))
+          list.driver.scrollToIndex(320, { align: "start" })
+          await waitFrames()
+          result[`${name} jump after media query ${create}`] = Math.round(list.top(320))
+          list.remove()
+          await globalThis.setPageHeight(600)
+        }
+      }
+
+      // The header above the list and its margins, in a scroller with a border.
+      for (const create of ["containerDriver", "scaledContainerDriver"]) {
+        for (const css of ["", CASES.margins]) {
+          const parent = await mount({
+            css: `.view { border: 3px solid } ${css}`,
+            create,
+            layout: "fixedLayout",
+            scroller: "parent",
+          })
+          parent.driver.scrollToIndex(300, { align: "start" })
+          await waitFrames()
+          result[`parent scroller ${create} ${css}`] = Math.round(parent.top(300))
+          parent.remove()
+        }
+      }
+
+      // The page scrolls.
+      const page = await mount({
+        css: `.view { height: auto; overflow: visible } ${CASES.margin}`,
+        create: "windowDriver",
+        layout: "measuredLayout",
+        scroller: "window",
+      })
+      page.driver.scrollToIndex(300, { align: "start" })
+      await waitFrames()
+      result["window driver"] = Math.round(page.top(300) + page.view.getBoundingClientRect().top)
+      page.remove()
+
+      // A chat with 500px of other content above it is hidden, the viewport
+      // changes, and the chat shows again: it is back at its end.
+      for (const create of ["containerDriver", "scaledContainerDriver", "windowDriver"]) {
+        for (const layout of ["fixedLayout", "measuredLayout"]) {
+          const isWindow = create === "windowDriver"
+          const chat = await mount({
+            css: `h2 { height: 500px; margin: 0 } .list { display: grid; row-gap: 8px }
+              .view { ${isWindow ? "height: auto; overflow: visible" : "height: 60vh"} }`,
+            create,
+            layout,
+            scroller: isWindow ? "window" : "parent",
+            anchor: "end",
+          })
+          const list = chat.view.querySelector(".list")
+          const scroller = isWindow ? document.scrollingElement : chat.view
+          const belowEnd = () =>
+            Math.round(
+              list.getBoundingClientRect().bottom -
+                (isWindow ? 0 : scroller.getBoundingClientRect().top) -
+                scroller.clientHeight,
+            )
+          const name = `hidden chat ${create} ${layout}`
+          result[`${name} mounted`] = belowEnd()
+          list.style.display = "none"
+          await waitFrames()
+          const position = scroller.scrollTop
+          await globalThis.setPageHeight(450)
+          await waitFrames()
+          result[`${name} moved the content around it`] =
+            scroller.scrollTop - Math.min(position, scroller.scrollHeight - scroller.clientHeight)
+          list.style.display = ""
+          await waitFrames(5)
+          result[`${name} shown`] = belowEnd()
+          chat.remove()
+          await globalThis.setPageHeight(600)
+        }
+      }
+
+      // A chat on the page with a footer below it: a shorter window doesn't pull
+      // a reader of the footer back.
+      const footer = document.createElement("footer")
+      footer.style.height = "300px"
+      const chat = await mount({
+        css: ".view { height: auto; overflow: visible }",
+        create: "windowDriver",
+        layout: "fixedLayout",
+        scroller: "window",
+        anchor: "end",
+      })
+      document.body.append(footer)
+      await waitFrames()
+      window.scrollBy(0, 10)
+      await waitFrames()
+      const position = window.scrollY
+      await globalThis.setPageHeight(410)
+      await waitFrames()
+      result["window footer"] = window.scrollY - position
+      await globalThis.setPageHeight(600)
+      chat.remove()
+      footer.remove()
+      window.scrollTo(0, 0)
+      return result
+    })
+    assert.deepEqual(page6Errors, [])
+    assert.deepEqual(
+      Object.entries(spacing).filter(([, off]) => off !== 0),
+      [],
+      "rows with spacing from CSS are where they belong",
+    )
+
+    // A list between a sticky header and a footer in the same grid.
+    const siblings = await page6.evaluate(async (tag) => {
+      const waitFrames = async (n = 4) => {
+        for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(r))
+      }
+      const grid = document.createElement(tag)
+      let list = null
+      grid.onList = (handle) => (list = handle)
+      grid.items = Array.from({ length: 1000 }, (_, i) => ({ id: i }))
+      document.body.append(grid)
+      await waitFrames()
+      const view = grid.shadowRoot.querySelector(".view")
+      const position = (i) => {
+        const row = grid.shadowRoot.querySelector(`[data-id="${i}"]`)
+        return row && row.getBoundingClientRect().top - view.getBoundingClientRect().top
+      }
+      const first = position(0)
+      // 100 rows of 40px + 8px down.
+      view.scrollTop = 4800
+      await waitFrames()
+      const scrolled = position(102)
+      list.scrollToIndex(500, { align: "start" })
+      await waitFrames()
+      const jumped = position(500)
+      grid.remove()
+      return { first, scrolled, jumped }
+    }, compiledSibling.tagName)
+    assert.deepEqual(
+      siblings,
+      { first: 68, scrolled: 68 + 2 * 48, jumped: 0 },
+      "a list next to static content follows the scroller",
+    )
+
+    // Chats stay at their end when the keyboard opens and closes, and when a
+    // message is shorter than its estimate.
+    const pinned = await page6.evaluate(
+      async ({ chatTag }) => {
+        const waitFrames = async (n = 4) => {
+          for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(r))
+        }
+        const result = {}
+        for (const [name, css] of [
+          ["plain", ""],
+          ["short", "ul li { height: 24px }"],
+          ["short with margin", "ul li { height: 24px; margin-bottom: 8px }"],
+        ]) {
+          const chat = document.createElement(chatTag)
+          let messages = Array.from({ length: 500 }, (_, i) => ({ id: i, text: `${i}` }))
+          chat.messages = messages
+          document.body.append(chat)
+          const style = document.createElement("style")
+          style.textContent = css
+          chat.shadowRoot.append(style)
+          await waitFrames()
+          const ul = chat.shadowRoot.querySelector("ul")
+          const atEnd = () =>
+            ul.scrollHeight - ul.clientHeight - ul.scrollTop < 1 &&
+            ul.querySelector(`[data-id="${messages.length - 1}"]`) !== null
+          const steps = { mounted: atEnd() }
+          ul.style.height = "170px"
+          await waitFrames()
+          steps.shrunk = atEnd()
+          messages = [...messages, { id: messages.length, text: "new" }]
+          chat.messages = messages
+          await waitFrames()
+          steps.appended = atEnd()
+          ul.style.height = "320px"
+          await waitFrames()
+          steps.grown = atEnd()
+
+          // A reader who scrolled up stays where they are.
+          ul.scrollTop -= 1000
+          await waitFrames()
+          const top = ul.getBoundingClientRect().top
+          const row = [...ul.querySelectorAll("[data-id]")].find(
+            (li) => li.getBoundingClientRect().top >= top,
+          )
+          const before = row.getBoundingClientRect().top
+          ul.style.height = "170px"
+          await waitFrames()
+          steps.readerStays = row.isConnected && row.getBoundingClientRect().top === before
+          result[name] = steps
+          chat.remove()
+        }
+        return result
+      },
+      { chatTag: compiledChat.tagName },
+    )
+    const stays = { mounted: true, shrunk: true, appended: true, grown: true, readerStays: true }
+    assert.deepEqual(pinned, { plain: stays, short: stays, "short with margin": stays })
+    assert.deepEqual(page6Errors, [])
+    await page6.close()
+    console.log("SPACING AND PINNED END CHECKS PASSED:", {
+      scaledChat,
+      spacing,
+      siblings,
+      pinned,
+    })
+
+    // Lists inside `<Show>` and next to siblings, where the rows' parent has no box.
+    const page7 = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    const page7Errors = []
+    page7.on("pageerror", (err) => page7Errors.push(String(err)))
+    await page7.setContent(`<!doctype html><html><body style="margin:0"></body></html>`)
+    await page7.addScriptTag({ type: "module", content: bundleCode })
+    const wrapped = await page7.evaluate(
+      async (lists) => {
+        const waitFrames = async (n = 5) => {
+          for (let i = 0; i < n; i += 1) await new Promise((r) => requestAnimationFrame(r))
+        }
+        const rows = (count) => Array.from({ length: count }, (_, id) => ({ id }))
+        const result = {}
+        for (const { name, tag, driver, wrapper, anchor } of lists) {
+          const header = wrapper === "sibling" ? 40 : 0
+          let list, handle, ul
+          const mount = async (hidden = false) => {
+            document.body.replaceChildren()
+            scrollTo(0, 0)
+            list = document.createElement(tag)
+            list.onList = (value) => (handle = value)
+            list.items = rows(1000)
+            list.style.display = hidden ? "none" : "block"
+            document.body.append(list)
+            await waitFrames()
+            ul = list.shadowRoot.querySelector("ul")
+          }
+          const show = async (shown) => {
+            list.style.display = shown ? "block" : "none"
+            await waitFrames()
+          }
+          const view = () =>
+            driver === "window"
+              ? { top: 0, bottom: innerHeight }
+              : { top: ul.getBoundingClientRect().top, bottom: ul.getBoundingClientRect().bottom }
+          const rect = (id) =>
+            list.shadowRoot.querySelector(`[data-id="${id}"]`)?.getBoundingClientRect()
+          /** Where a row is in the viewport; `null` when it isn't mounted. */
+          const top = (id) => (rect(id) ? rect(id).top - view().top : null)
+          const atEnd = () => {
+            const last = rect(list.items.length - 1)
+            return last !== undefined && Math.abs(last.bottom - view().bottom) < 1
+          }
+          const isFilled = () => {
+            const { top, bottom } = view()
+            const mounted = [...list.shadowRoot.querySelectorAll("[data-id]")].map((row) =>
+              row.getBoundingClientRect(),
+            )
+            return (
+              Math.min(...mounted.map((row) => row.top)) <= top &&
+              Math.max(...mounted.map((row) => row.bottom)) >= bottom
+            )
+          }
+          const steps = {}
+          /** Adds and removes rows above row `id`, which must not move. */
+          const holds = async (id) => {
+            const before = top(id)
+            const added = Array.from({ length: 30 }, (_, i) => ({ id: -30 + i }))
+            list.items = [...added, ...list.items]
+            await waitFrames()
+            const held = top(id) === before && isFilled()
+            list.items = list.items.slice(30)
+            await waitFrames()
+            return held && top(id) === before && isFilled()
+          }
+
+          await mount()
+          if (anchor === "start") {
+            steps.first = top(0) === header
+            const scroller = driver === "window" ? document.scrollingElement : ul
+            // Down and up again, in steps smaller and larger than the viewport.
+            for (const y of [200, 4000, 4300, 30_000, 400]) {
+              scroller.scrollTop = y
+              await waitFrames()
+              steps[`scrolled to ${y}`] =
+                isFilled() && top(Math.ceil(y / 40)) === header + 40 * Math.ceil(y / 40) - y
+            }
+            handle.scrollToIndex(500, { align: "start" })
+            await waitFrames()
+            steps.jumped = top(500) === 0 && isFilled()
+            steps.held = await holds(500)
+            // A jump while the list is hidden happens when it's shown.
+            await show(false)
+            handle.scrollToIndex(700, { align: "start" })
+            await waitFrames()
+            await show(true)
+            steps.jumpedHidden = top(700) === 0 && isFilled()
+            steps.heldAfterwards = await holds(700)
+          } else {
+            steps.mounted = atEnd()
+            list.items = rows(1010)
+            await waitFrames()
+            steps.appended = atEnd()
+            await show(false)
+            list.items = rows(1020)
+            await waitFrames()
+            await show(true)
+            steps.shownAgain = atEnd()
+            list.items = []
+            await waitFrames()
+            list.items = rows(1000)
+            await waitFrames()
+            steps.refilled = atEnd()
+            // A banner above the list that shows up without a scroll.
+            const banner = document.createElement("div")
+            banner.style.height = "100px"
+            list.before(banner)
+            await waitFrames()
+            list.items = rows(1010)
+            await waitFrames()
+            steps.movedDown = atEnd()
+            await mount(true)
+            list.items = rows(1010)
+            await waitFrames()
+            await show(true)
+            steps.filledHidden = atEnd()
+            handle.scrollToIndex(500, { align: "start" })
+            await waitFrames()
+            steps.held = await holds(500)
+            handle.scrollToIndex(1009, { align: "end" })
+            await waitFrames()
+            list.items = rows(1020)
+            await waitFrames()
+            steps.jumpedToEnd = atEnd()
+          }
+          if (wrapper === "show") {
+            list.open = false
+            await waitFrames()
+            list.open = true
+            await waitFrames()
+            steps.opened = isFilled() && (anchor === "start" || atEnd())
+          }
+          result[name] = Object.keys(steps).filter((step) => !steps[step])
+        }
+        return result
+      },
+      wrappedLists.map((list) => ({ ...list, tag: list.compiled.tagName, compiled: undefined })),
+    )
+    assert.deepEqual(
+      wrapped,
+      Object.fromEntries(wrappedLists.map(({ name }) => [name, []])),
+      "lists inside `<Show>` and next to siblings scroll, jump and stay at their end",
+    )
+    assert.deepEqual(page7Errors, [])
+    await page7.close()
+    console.log("WRAPPED LIST CHECKS PASSED:", wrappedLists.length)
   } finally {
     await browser.close()
   }

@@ -139,11 +139,18 @@ beforeEach(() => {
     configurable: true,
     get: () => listHeight,
   })
+  // The first row, which shows where a list starts, moves up when the list scrolls.
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return new DOMRect(0, -(this.parentElement?.scrollTop ?? 0))
+  })
 })
 
 afterEach(() => {
   document.body.replaceChildren()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   if (clientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight)
 })
 

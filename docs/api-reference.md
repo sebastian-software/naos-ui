@@ -214,8 +214,8 @@ scrolled away.
 
 | Export                                            | Stability    | Purpose                                                                                                                                     |
 | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.6 kB` min+gz with `containerDriver`).                                                                       |
-| `measuredLayout(estimate, options?)`              | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                                                     |
+| `fixedLayout(itemSize)`                           | Experimental | Fixed-size layout engine (`<= 4.2 kB` min+gz with `containerDriver`).                                                                       |
+| `measuredLayout(estimate)`                        | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                                                     |
 | `containerDriver(container, options)`             | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`.                                      |
 | `windowDriver(container, options)`                | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                                                     |
 | `scaledContainerDriver(container, options)`       | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. Also scrolls horizontally with `axis: "horizontal"`. |
@@ -225,7 +225,6 @@ scrolled away.
 | `resolveFocusedChild(container)`                  | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                                                      |
 | `watchPinnedFocusOut(row, onLeave, signal?)`      | Experimental | Call `onLeave` once focus leaves a row pinned outside the window.                                                                           |
 | `NaosVirtualLayout`                               | Experimental | What a layout function returns: item count, sizes and offsets.                                                                              |
-| `NaosVirtualLayoutOptions`                        | Experimental | Options for both layout functions: `gap` and `padding`.                                                                                     |
 | `NaosVirtualDriver`                               | Experimental | What a driver function returns: the window, `segments()`, row measurement and `scrollToIndex()`.                                            |
 | `NaosVirtualDriverOptions`                        | Experimental | Options for `containerDriver()`.                                                                                                            |
 | `NaosVirtualScaledDriverOptions`                  | Experimental | Options for `scaledContainerDriver()`, with `axis` and `maxScrollSize`.                                                                     |

@@ -53,13 +53,14 @@ give it a constrained height and scrollable overflow in your component CSS, for
 example `ul { block-size: 24rem; overflow: auto; }`. Without that, the driver
 sees no viewport and mounts only a small fixed window of rows. With `size`,
 also give each row exactly that height (`li { block-size: 36px; }` here): the
-engine computes offsets and spacers from `size`, not from the rendered rows.
+engine computes offsets and spacers from `size`. Space between the rows is
+measured for you, see [Spacing Between Rows](#spacing-between-rows).
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 3.6 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 4.2 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 5.1 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.7 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -68,7 +69,7 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
 | `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts `overscan` rows or roughly a third of a viewport's worth (estimated from the first visible row's size), whichever is more. |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
-| `anchor` | `"start" \| "end"` | `"end"` starts at the bottom and stays there while rows are appended, for chat and streaming feeds. It also decides what a reader at the very top sees when rows are added there, see [Changes Above the Reader](#changes-above-the-reader). |
+| `anchor` | `"start" \| "end"` | `"end"` starts at the last row and stays there when rows are added or the viewport changes size, until the reader scrolls up, for chat and streaming feeds. It also decides what a reader at the very top sees when rows are added there, see [Changes Above the Reader](#changes-above-the-reader). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
@@ -86,6 +87,22 @@ that, so the compiler rejects them. The same goes for properties such as
 `SIZES.row`: store the value in a `const` at the top of the file first. A
 constant that turns out not to be a valid number throws an error with the
 option's name in development.
+
+### Spacing Between Rows
+
+Space rows in CSS as you would in any other list: with `margin` on the rows,
+`gap` on a flex or grid list with one column, or `border-spacing` on a table.
+The list measures the distance between the rendered rows, so `size` and
+`estimate` are the height of one row without the space around it. A `size` that
+already includes the space, such as `ROW_HEIGHT + GAP`, works too.
+
+Give all rows the same spacing. If some have a different margin, such as a
+heading with more space above it, the rows below shift by the difference
+whenever that row enters or leaves the DOM. Use `padding` inside such rows, with
+`estimate`, so the space counts as part of their height.
+
+When the spacing changes later, for example with a theme, the list notices once
+it changes size or the next scroll ends.
 
 ### Containers
 

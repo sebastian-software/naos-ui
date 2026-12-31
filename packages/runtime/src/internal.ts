@@ -3304,6 +3304,18 @@ type ListJump = [index: number, options?: object, waitsAt?: number]
 /** Drivers whose hidden list a jump waits for, with what ends the wait. */
 const hiddenLists = /* @__PURE__ */ new WeakMap<JumpDriver, () => void>()
 
+/**
+ * The element whose box a list has. `<Show>` and sibling elements put rows into
+ * a `display: contents` wrapper, which has none itself.
+ */
+function boxOf(list: Element): Element {
+  let box = list
+  while (getComputedStyle(box).display === "contents") {
+    box = box.parentElement ?? (box.getRootNode() as ShadowRoot).host
+  }
+  return box
+}
+
 /** The scroll offset of a scroller, or `undefined` while it has no viewport. */
 function scrollOffset(scroller: HTMLElement | Window): number | undefined {
   if ("scrollY" in scroller) return scroller.scrollY
@@ -3351,7 +3363,8 @@ export function runListJump(
   if (!kernel.element.isConnected) return false
   const { scroller } = driver
   // `checkVisibility()` also knows a closed <details> and `content-visibility`.
-  const isShown = () => scrollOffset(scroller) !== undefined && list.checkVisibility?.() !== false
+  const isShown = () =>
+    scrollOffset(scroller) !== undefined && boxOf(list).checkVisibility?.() !== false
   const shown = isShown()
   const stop = hiddenLists.get(driver)
   if (stop && shown) {
@@ -3407,7 +3420,7 @@ function watchHiddenList(
   hiddenLists.set(driver, stop)
   scrolls.addEventListener("scroll", update)
   signal.addEventListener("abort", stop)
-  observer.observe(list)
+  observer.observe(boxOf(list))
   if (!("scrollY" in scroller)) observer.observe(scroller)
 }
 

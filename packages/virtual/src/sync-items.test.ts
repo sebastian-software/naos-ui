@@ -245,7 +245,8 @@ describe("syncItems", () => {
 
 describe("layouts that move rows in setLength", () => {
   it("returns how far fixed rows moved", () => {
-    const layout = fixedLayout(30, { gap: 10 })
+    const layout = fixedLayout(30)
+    layout.setGap(10, 30)
     layout.setLength(100)
     expect(layout.setLength(115, 5)).toBe(200)
     expect(layout.setLength(108, -7)).toBe(-280)
@@ -348,6 +349,7 @@ function setup(
   const scroller = {
     nodeType: 1,
     style: {},
+    children: [],
     clientHeight: 400,
     clientWidth: 400,
     get scrollHeight() {
@@ -389,6 +391,7 @@ function setup(
     : {
         nodeType: 1,
         style: {},
+        children: [],
         parentNode: scroller,
         ownerDocument: { defaultView: win, documentElement: { style: {} } },
         getAttribute: () => null,

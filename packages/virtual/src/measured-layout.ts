@@ -1,6 +1,5 @@
 import type {
   NaosVirtualLayout,
-  NaosVirtualLayoutOptions,
   NaosVirtualMeasureHooks,
   NaosVirtualRowMeasurer,
   NaosVirtualScrollAlign,
@@ -28,23 +27,10 @@ function isIosTouchPlatform(): boolean {
  * estimation once measured content exceeds the viewport, prepend `shift`, and
  * jump-based scroll correction with batched ResizeObserver measurement.
  */
-export function measuredLayout(
-  initialEstimate: number,
-  options?: NaosVirtualLayoutOptions,
-): NaosVirtualLayout {
-  const gap = options?.gap ?? 0
-  const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []
-  const valid = (v: number): boolean => v >= 0 && v < Infinity
-  if (!(
-    initialEstimate > 0 &&
-    valid(initialEstimate) &&
-    valid(gap) &&
-    valid(paddingStart) &&
-    valid(paddingEnd)
-  )) {
-    throw new RangeError("Invalid options")
-  }
+export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
+  if (!(initialEstimate > 0 && initialEstimate < Infinity)) throw new RangeError("Invalid estimate")
 
+  let gap = 0
   let count = 0
   let highestBit = 0
   let estimate = initialEstimate
@@ -102,7 +88,7 @@ export function measuredLayout(
 
   /** Largest index in `[0, count]` whose prefix sum is `<= targetPx` in O(log n). */
   function bitFindIndex(targetPx: number): number {
-    if (targetPx <= 0 || count === 0) return 0
+    if (targetPx <= 0) return 0
     let idx = 0
     let acc = 0
     for (let bit = highestBit; bit > 0; bit >>= 1) {
@@ -126,7 +112,7 @@ export function measuredLayout(
   }
 
   function setLength(nextRaw: number, shift = 0, at = Math.max(0, -shift)): number {
-    const nextCount = nextRaw > 0 && valid(nextRaw) ? Math.floor(nextRaw) : 0
+    const nextCount = nextRaw > 0 && nextRaw < Infinity ? Math.floor(nextRaw) : 0
     // All rows move at the start of the list, wherever the change was: the rows
     // around the reader keep their sizes. Then the end grows or shrinks to the
     // new count. Slots past the count always stay unmeasured.
@@ -148,6 +134,13 @@ export function measuredLayout(
     fillTree(by ? 1 : count + 1, (count = nextCount))
     heldRow = at + shift
     return offset(heldRow) - before
+  }
+
+  function setGap(px: number): number {
+    const delta = px - gap
+    gap = px
+    fillTree(1, count)
+    return delta
   }
 
   function setSize(index: number, rawPx: number): number {
@@ -186,31 +179,20 @@ export function measuredLayout(
   }
 
   function offset(index: number): number {
-    if (index <= 0 || count === 0) return paddingStart
-    if (index >= count) return paddingStart + bitPrefixSum(count) - gap
-    return paddingStart + bitPrefixSum(index)
+    return index < count ? bitPrefixSum(index) : count && bitPrefixSum(count) - gap
   }
 
-  const total = (): number => offset(count) + paddingEnd
+  const total = (): number => offset(count)
 
   function findIndex(px: number): number {
-    if (count === 0 || px <= paddingStart) return 0
-    const idx = bitFindIndex(px - paddingStart)
-    return idx >= count ? count - 1 : idx
+    return Math.max(0, Math.min(count - 1, bitFindIndex(px)))
   }
 
   function range(startPx: number, endPx: number): readonly [number, number] {
     if (count === 0 || endPx <= startPx) return [0, 0]
-    const start = bitFindIndex(startPx - paddingStart + gap)
-
-    let end: number
-    if (endPx <= paddingStart) {
-      end = 0
-    } else {
-      const target = endPx - paddingStart
-      const idx = bitFindIndex(target)
-      end = idx < count && bitPrefixSum(idx) < target ? idx + 1 : idx
-    }
+    const start = bitFindIndex(startPx)
+    const idx = bitFindIndex(endPx)
+    const end = idx < count && bitPrefixSum(idx) < endPx ? idx + 1 : idx
     return [start, Math.max(start, end)]
   }
 
@@ -297,7 +279,12 @@ export function measuredLayout(
 
     function bumpScrollEndFallback(): void {
       clearTimeout(scrollEndTimer)
-      scrollEndTimer = setTimeout(finishDeferral, SCROLL_END_FALLBACK_MS)
+      // On a busy page, a smooth jump can stand still for longer. A correction
+      // would stop it.
+      scrollEndTimer = setTimeout(
+        () => (hooks.isRunning() ? bumpScrollEndFallback() : finishDeferral()),
+        SCROLL_END_FALLBACK_MS,
+      )
     }
 
     function handleTouchEnd(): void {
@@ -320,7 +307,7 @@ export function measuredLayout(
     function listen(add: boolean): void {
       const method = add ? "addEventListener" : "removeEventListener"
       const opts = { passive: true }
-      target[method]("scrollend", finishDeferral, opts)
+      target[method]("scrollend", finishDeferral)
       if (watchIosTouch) {
         target[method]("touchend", handleTouchEnd, opts)
         target[method]("touchcancel", handleTouchEnd, opts)
@@ -342,7 +329,7 @@ export function measuredLayout(
 
       for (const entry of entries) {
         const idx = indexByElement.get(entry.target)
-        if (idx === undefined || idx < 0 || idx >= count) continue
+        if (!(idx! >= 0 && idx! < count)) continue
         const box = entry.borderBoxSize?.[0]
         const rect = horizontal ? "width" : "height"
         const px =
@@ -350,9 +337,9 @@ export function measuredLayout(
           entry.contentRect[rect] ||
           entry.target.getBoundingClientRect()[rect]
         // Rows of a hidden list have no size yet, or keep the one they had.
-        if (!px && entry.target.parentElement?.checkVisibility?.() === false) continue
+        if (!px && hooks.isHidden()) continue
         sizeByElement.set(entry.target, px)
-        measuredPairs.push([idx, px])
+        measuredPairs.push([idx!, px])
       }
 
       if (measuredPairs.length === 0) return
@@ -379,13 +366,8 @@ export function measuredLayout(
         if (anchorOffsetBefore < anchorScroll) pendingJump += size(anchorIndex) - anchorSizeBefore
       }
 
-      if (pendingJump !== 0) {
-        if (deferringJump) {
-          bumpScrollEndFallback()
-        } else {
-          flushPendingJump()
-        }
-      }
+      if (!deferringJump) flushPendingJump()
+      else if (pendingJump !== 0) bumpScrollEndFallback()
 
       if (pendingAlign && !deferringJump) {
         const nextTop = hooks.targetOffsetForIndex(pendingAlign.index, pendingAlign.align)
@@ -471,6 +453,7 @@ export function measuredLayout(
     measured: true,
     length: () => count,
     setLength,
+    setGap,
     setSize,
     size,
     offset,

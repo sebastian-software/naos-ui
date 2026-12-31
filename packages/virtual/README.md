@@ -23,6 +23,8 @@ pnpm add @naos-ui/virtual
   streaming feeds, and `AbortSignal` teardown
 - `data-naos-virtual="off"` on the list, its scroller, or an element between
   them renders every row
+- Spacing between rows comes from your CSS: the drivers measure margins, `gap`
+  and `border-spacing` on the rendered rows
 - Segmented spacer math that keeps persisted (focused or active) rows at their
   true scroll coordinates in normal flow
 - Zero runtime dependencies and `sideEffects: false`
@@ -37,9 +39,10 @@ and
 ## Build a list by hand
 
 Pick a layout and a driver, render what `driver.segments()` returns, and create
-the spacers with `syncSpacer()` or `syncHorizontalSpacer()`. When the items
-change, `syncItems()` sets the new length and keeps the reader's place. If rows
-can take focus, `resolveFocusedChild()` finds the row to keep in the DOM, and
+the spacers with `syncSpacer()` or `syncHorizontalSpacer()`. The container may
+hold only those rows and spacers. When the items change, `syncItems()` sets the
+new length and keeps the reader's place. If rows can take focus,
+`resolveFocusedChild()` finds the row to keep in the DOM, and
 `watchPinnedFocusOut()` tells you when you can remove it.
 
 Get layouts and drivers from the package's functions instead of writing your

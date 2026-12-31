@@ -1,28 +1,15 @@
-import type { NaosVirtualLayout, NaosVirtualLayoutOptions } from "./types.js"
+import type { NaosVirtualLayout } from "./types.js"
 
 /**
  * Pure arithmetic layout for uniform-size items. Zero DOM access.
  *
  * Algorithms and interface shape follow RFC 0011 (inspired by virtua, MIT).
  */
-export function fixedLayout(
-  itemSize: number,
-  options?: NaosVirtualLayoutOptions,
-): NaosVirtualLayout {
-  const gap = options?.gap ?? 0
-  const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []
-  const valid = (v: number): boolean => v >= 0 && v < Infinity
-  if (!(
-    itemSize > 0 &&
-    valid(itemSize) &&
-    valid(gap) &&
-    valid(paddingStart) &&
-    valid(paddingEnd)
-  )) {
-    throw new RangeError("Invalid options")
-  }
+export function fixedLayout(itemSize: number): NaosVirtualLayout {
+  if (!(itemSize > 0 && itemSize < Infinity)) throw new RangeError("Invalid size")
 
-  const step = itemSize + gap
+  // From the start of one item to the start of the next.
+  let step = itemSize
   let count = 0
 
   function setLength(nextCount: number, shift = 0): number {
@@ -35,23 +22,20 @@ export function fixedLayout(
   }
 
   function offset(index: number): number {
-    if (index <= 0 || count === 0) return paddingStart
-    if (index >= count) return paddingStart + count * step - gap
-    return paddingStart + index * step
+    return Math.max(0, index < count ? index * step : count && (count - 1) * step + itemSize)
   }
 
-  const total = (): number => offset(count) + paddingEnd
+  const total = (): number => offset(count)
 
   function findIndex(px: number): number {
-    return count === 0 || px <= paddingStart
-      ? 0
-      : Math.min(count - 1, Math.floor((px - paddingStart) / step))
+    return Math.max(0, Math.min(count - 1, Math.floor(px / step)))
   }
 
   function range(startPx: number, endPx: number): readonly [number, number] {
     if (count === 0 || endPx <= startPx) return [0, 0]
-    const start = Math.max(0, Math.min(count, Math.floor((startPx - paddingStart + gap) / step)))
-    const end = Math.max(start, Math.min(count, Math.ceil((endPx - paddingStart) / step)))
+    // `count` for a reader past the end.
+    const start = Math.max(0, Math.min(count, Math.floor(startPx / step)))
+    const end = Math.max(start, Math.min(count, Math.ceil(endPx / step)))
     return [start, end]
   }
 
@@ -59,6 +43,7 @@ export function fixedLayout(
     measured: false,
     length: () => count,
     setLength,
+    setGap: (px, rowSize) => -step + (step = px + (itemSize = rowSize)),
     setSize: () => 0,
     size,
     offset,
