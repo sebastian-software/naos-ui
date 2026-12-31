@@ -134,6 +134,72 @@ function runWindowPageFetchWithRetry<Item, Key extends NaosEnabledResourceKey>(
   )
 }
 
+type Placeholder = Extract<NaosPagedWindowRow<never>, { kind: "placeholder" }>
+
+/** Keeps each placeholder the same object for as long as something refers to it. */
+class Placeholders {
+  readonly #references = new Map<number, WeakRef<Placeholder>>()
+  #sweepSize = MIN_PLACEHOLDER_SWEEP
+
+  get(index: number): Placeholder {
+    const references = this.#references
+    const existing = references.get(index)?.deref()
+    if (existing !== undefined) return existing
+    if (references.size >= this.#sweepSize) {
+      for (const [key, reference] of references) {
+        if (reference.deref() === undefined) references.delete(key)
+      }
+      this.#sweepSize = Math.max(MIN_PLACEHOLDER_SWEEP, references.size * 2)
+    }
+    const row: Placeholder = { kind: "placeholder", index }
+    references.set(index, new WeakRef(row))
+    return row
+  }
+}
+
+/**
+ * An array of `count` rows that reads them from `pages` on demand. It lives
+ * outside the resource, so an old array doesn't keep pages that load later.
+ */
+function createRows<Item>(
+  count: number,
+  pageSize: number,
+  pages: ReadonlyMap<number, { readonly rows: readonly NaosPagedWindowRow<Item>[] }>,
+  placeholders: Placeholders,
+): readonly NaosPagedWindowRow<Item>[] {
+  const rowAt = (index: number): NaosPagedWindowRow<Item> =>
+    pages.get(Math.floor(index / pageSize))?.rows[index % pageSize] ?? placeholders.get(index)
+  const indexOf = (property: string | symbol): number => {
+    const index = typeof property === "string" ? Number(property) : -1
+    return index >= 0 && index < count && String(Math.floor(index)) === property ? index : -1
+  }
+  return new Proxy<NaosPagedWindowRow<Item>[]>([], {
+    get(target, property, receiver) {
+      if (property === "length") return count
+      const index = indexOf(property)
+      return index < 0 ? Reflect.get(target, property, receiver) : rowAt(index)
+    },
+    has: (target, property) => indexOf(property) >= 0 || Reflect.has(target, property),
+    ownKeys: () => [...Array.from({ length: count }, (_, index) => String(index)), "length"],
+    getOwnPropertyDescriptor(target, property) {
+      // The array under the proxy has a writable length, so this one must be
+      // too. `set` refuses to write it all the same.
+      if (property === "length") {
+        return { value: count, writable: true, enumerable: false, configurable: false }
+      }
+      const index = indexOf(property)
+      return index < 0
+        ? Reflect.getOwnPropertyDescriptor(target, property)
+        : { value: rowAt(index), writable: false, enumerable: true, configurable: true }
+    },
+    set: () => false,
+    defineProperty: () => false,
+    deleteProperty: () => false,
+    preventExtensions: () => false,
+    setPrototypeOf: () => false,
+  })
+}
+
 function disabledPagedWindowResource<Item, Error = unknown>(
   pageSize: number,
 ): NaosPagedWindowResource<Item, Error> {
@@ -243,7 +309,6 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
   type Row = NaosPagedWindowRow<Item>
   type LoadedRow = Extract<Row, { kind: "item" }>
-  type Placeholder = Extract<Row, { kind: "placeholder" }>
   // Each page remembers the limit it was requested with, so a page cut short
   // by an older, smaller totalCount is fetched again once the count grows.
   type CachedPage = {
@@ -254,9 +319,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     stale?: boolean
   }
   const pages = new Map<number, CachedPage>()
-  // A placeholder stays the same object for as long as something refers to it.
-  const placeholders = new Map<number, WeakRef<Placeholder>>()
-  let placeholderSweepSize = MIN_PLACEHOLDER_SWEEP
+  const placeholders = new Placeholders()
   const inFlight = new Map<number, { controller: AbortController; promise: Promise<void> }>()
   // Failed pages and their errors, in failure order, until each page loads.
   const failedPages = new Map<number, unknown>()
@@ -269,59 +332,8 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   let debounceTimer: ReturnType<typeof setTimeout> | undefined
   let countResyncs = 0
 
-  function getPlaceholder(index: number): Placeholder {
-    const existing = placeholders.get(index)?.deref()
-    if (existing !== undefined) return existing
-    if (placeholders.size >= placeholderSweepSize) {
-      for (const [key, reference] of placeholders) {
-        if (reference.deref() === undefined) placeholders.delete(key)
-      }
-      placeholderSweepSize = Math.max(MIN_PLACEHOLDER_SWEEP, placeholders.size * 2)
-    }
-    const row: Placeholder = { kind: "placeholder", index }
-    placeholders.set(index, new WeakRef(row))
-    return row
-  }
-
   // `snapshot().rows`, until a page or the count changes.
   let currentRows: readonly Row[] | undefined
-
-  /** The rows as they are now, also after pages were loaded or dropped. */
-  function createRows(): readonly Row[] {
-    const count = totalCount
-    const shown = new Map(pages)
-    const rowAt = (index: number): Row =>
-      shown.get(Math.floor(index / pageSize))?.rows[index % pageSize] ?? getPlaceholder(index)
-    const indexOf = (property: string | symbol): number => {
-      const index = typeof property === "string" ? Number(property) : -1
-      return index >= 0 && index < count && String(Math.floor(index)) === property ? index : -1
-    }
-    return new Proxy<Row[]>([], {
-      get(target, property) {
-        if (property === "length") return count
-        const index = indexOf(property)
-        return index < 0 ? Reflect.get(target, property) : rowAt(index)
-      },
-      has: (target, property) => indexOf(property) >= 0 || Reflect.has(target, property),
-      ownKeys: () => [...Array.from({ length: count }, (_, index) => String(index)), "length"],
-      getOwnPropertyDescriptor(target, property) {
-        // The array under the proxy has a writable length, so this one must be
-        // too. `set` refuses to write it all the same.
-        if (property === "length") {
-          return { value: count, writable: true, enumerable: false, configurable: false }
-        }
-        const index = indexOf(property)
-        return index < 0
-          ? Reflect.getOwnPropertyDescriptor(target, property)
-          : { value: rowAt(index), writable: false, enumerable: true, configurable: true }
-      },
-      set: () => false,
-      defineProperty: () => false,
-      deleteProperty: () => false,
-      preventExtensions: () => false,
-      setPrototypeOf: () => false,
-    })
-  }
 
   function dropPage(pageIndex: number): boolean {
     const page = pages.get(pageIndex)
@@ -344,7 +356,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       failedPages:
         failedPages.size > 0 ? Array.from(failedPages.keys()).sort((a, b) => a - b) : EMPTY_PAGES,
       error: lastError,
-      rows: (currentRows ??= createRows()),
+      rows: (currentRows ??= createRows<Item>(totalCount, pageSize, new Map(pages), placeholders)),
     }
   }
 
@@ -530,21 +542,21 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
       emit()
     }
 
-    const promise = runWindowPageFetchWithRetry(
+    const loaded = runWindowPageFetchWithRetry(
       fetcher,
       resourceArgument,
       { pageIndex, offset, limit, signal: controller.signal },
       options.retry,
     ).then((result) => {
       if (isObsolete()) return
-      let loaded: ReturnType<typeof readResult>
+      let next: ReturnType<typeof readResult>
       try {
-        loaded = readResult(result, pageIndex, limit)
+        next = readResult(result, pageIndex, limit)
       } catch (error) {
         fail(error)
         return
       }
-      const { count, page } = loaded
+      const { count, page } = next
       inFlight.delete(pageIndex)
       failedPages.delete(pageIndex)
 
@@ -600,6 +612,11 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         return bandSettled()
       }
     }, fail)
+    // A fetcher may ignore the signal, but nobody should wait for it after that.
+    const aborted = new Promise<void>((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(), { once: true })
+    })
+    const promise = Promise.race([loaded, aborted])
 
     inFlight.set(pageIndex, { controller, promise })
     return promise
@@ -674,7 +691,9 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
   function setRange(nextRange: NaosPagedWindowRange): void {
     if (disposed) return
-    if (nextRange.start !== requestedRange.start || nextRange.end !== requestedRange.end) {
+    const isRepeated =
+      nextRange.start === requestedRange.start && nextRange.end === requestedRange.end
+    if (!isRepeated || failedPages.size > 0) {
       countResyncs = 0
     } else if (countResyncs >= MAX_COUNT_RESYNCS) {
       // A listener may report the same range after every page. With pages that
@@ -731,12 +750,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     // Failed pages keep reporting their error until they load again.
     status = pages.size > 0 ? "success" : "pending"
     refreshStatus()
-    const promises = syncActiveBand(true)
-    if (promises.length === 0) {
-      emit()
-      return Promise.resolve()
-    }
-    // A listener may have started more band pages while the fetches began.
+    if (syncActiveBand(true).length === 0) emit()
     return bandSettled()
   }
 

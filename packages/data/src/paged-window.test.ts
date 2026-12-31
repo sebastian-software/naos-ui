@@ -654,6 +654,67 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("waits in refetch() for a range that a listener sets while none is visible", async () => {
+    const resource = pagedWindowResource(
+      "empty-range-listener",
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2))
+        return { items: ["row"] }
+      },
+      { totalCount: 1, initialRange: { start: 0, end: 0 } },
+    )
+    resource.subscribe(() => resource.setRange({ start: 0, end: 1 }))
+    await resource.refetch()
+    expect(resource.snapshot().fetchingPages).toEqual([])
+    expect(resource.snapshot().rows[0]!.kind).toBe("item")
+    resource.dispose()
+  })
+
+  it("doesn't wait in refetch() for a fetcher that ignores being aborted", async () => {
+    for (const abort of ["invalidatePage", "refetch", "setRange", "dispose"] as const) {
+      let calls = 0
+      const resource = pagedWindowResource(
+        "ignored-signal",
+        (_key, { pageIndex }) => {
+          calls += 1
+          return calls === 1
+            ? new Promise<never>(() => {})
+            : { items: makePage(pageIndex, 10, 100), totalCount: 100 }
+        },
+        { totalCount: 100, pageSize: 10, prefetchPages: 0 },
+      )
+      const settled = resource.refetch()
+      if (abort === "invalidatePage") resource.invalidatePage(0)
+      else if (abort === "setRange") resource.setRange({ start: 50, end: 60 })
+      else void resource[abort]()
+      await settled
+      expect(resource.snapshot().loadedPageCount, abort).toBe(abort === "dispose" ? 0 : 1)
+      resource.dispose()
+    }
+  })
+
+  it("retries a failed page for the same range after many count changes", async () => {
+    let calls = 0
+    const resource = pagedWindowResource(
+      "growing-then-failing",
+      async (_key, { limit }) => {
+        calls += 1
+        if (calls === 9) throw new Error("offline")
+        const total = Math.min(calls + 1, 10)
+        return { items: makePage(0, limit, total), totalCount: total }
+      },
+      { totalCount: 1, pageSize: 10, prefetchPages: 0 },
+    )
+    await resource.refetch()
+    expect(resource.snapshot()).toMatchObject({ status: "error", failedPages: [0] })
+    resource.setRange({ start: 0, end: 10 })
+    for (let i = 0; i < 5; i += 1) await flushMicrotasks()
+    const { rows, ...snapshot } = resource.snapshot()
+    expect(snapshot).toMatchObject({ status: "success", totalCount: 10, fetchingPages: [] })
+    expect(rows[9]!.kind).toBe("item")
+    resource.dispose()
+  })
+
   it("forgets a delayed fetch once the range is back on loaded pages", async () => {
     vi.useFakeTimers()
     try {
