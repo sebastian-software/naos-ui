@@ -64,6 +64,9 @@
   border: 0;
   background: transparent;
   color: inherit;
+  /* Opening ends the delayed change of the last exit. Without this, Chromium
+     keeps it, and it would cut the next exit short. */
+  transition: none;
 }
 
 [part~="positioner"][data-fallback-positioned] {

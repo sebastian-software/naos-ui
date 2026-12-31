@@ -173,7 +173,9 @@ describe("primitive behavior kernels", () => {
       removeAttribute: () => undefined,
       setAttribute: () => undefined,
     } as unknown as HTMLElement
+    triggerAttrs.clear()
     expect(showTopLayerPopover(canceled, trigger)).toBe(false)
+    expect(triggerAttrs.size).toBe(0)
 
     // Runtimes without Popover API (such as happy-dom) degrade cleanly and mark fallback.
     const attrs = new Map<string, string>()

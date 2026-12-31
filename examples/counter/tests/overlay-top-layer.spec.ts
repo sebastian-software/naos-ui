@@ -707,6 +707,17 @@ test.describe("native CSS @starting-style and allow-discrete transitions (#248)"
           ["overlay", 250, 0],
         ])
       }
+
+      // Reopening ends that wait, so a second exit gets its full time again.
+      const waiting = await host.evaluate((el) => {
+        const pos = el.shadowRoot!.querySelector<HTMLElement>("[part~='positioner']")!
+        ;(el as HTMLElement & { open: boolean }).open = true
+        void getComputedStyle(pos).display
+        const animations = pos.getAnimations().length
+        ;(el as HTMLElement & { open: boolean }).open = false
+        return animations
+      })
+      expect(waiting).toBe(0)
       await expect(content).toBeHidden()
 
       // prefers-reduced-motion: reduce collapses the exit to 1ms on both positioner and content.

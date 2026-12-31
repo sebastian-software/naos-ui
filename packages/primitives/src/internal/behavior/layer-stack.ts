@@ -101,20 +101,8 @@ function isSubtreeSkipped(element: HTMLElement): boolean {
 
 function isElementVisible(element: HTMLElement): boolean {
   if (element.closest("[hidden], [inert]")) return false
-  // Safari before 17.4 lacks `checkVisibility()`, Chrome before 121 its newer option name.
-  if (typeof element.checkVisibility === "function") {
-    return element.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })
-  }
-  const view = element.ownerDocument.defaultView
-  if (!view) return true
-  if (view.getComputedStyle(element).visibility === "hidden") return false
-  let current: Element | null = element
-  while (current) {
-    if (view.getComputedStyle(current).display === "none") return false
-    const parent: Node | null = current.assignedSlot ?? current.parentNode
-    current = parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null
-  }
-  return true
+  // Without `checkVisibility()` (Safari before 17.4, happy-dom) only attributes count.
+  return element.checkVisibility?.({ visibilityProperty: true }) !== false
 }
 
 /**
