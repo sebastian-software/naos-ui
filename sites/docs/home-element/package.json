@@ -1,0 +1,8 @@
+{
+  "name": "acme-elements",
+  "private": true,
+  "type": "module",
+  "naos": {
+    "tagPrefix": "acme"
+  }
+}

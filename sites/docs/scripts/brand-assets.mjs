@@ -3,10 +3,11 @@
 // - favicon.ico, apple-touch-icon.png: the Naos icons Kerameikos renders from the mark
 // - icon.svg: the small Naos mark on its paper disc, readable on light and dark tabs
 // - og-image.png: the 1200×630 social preview card, rendered here from the Naos lockup
+//   and the photo that opens the home page
 //
-// Without these files Ardo would emit its own owl icons. The card uses only the
-// lockup paths and the Cinzel Hellenic font that Kerameikos ships, and resvg
-// loads no system fonts, so the same inputs always render the same image.
+// Without these files Ardo would emit its own owl icons. The card uses only
+// that photo, the lockup paths and the Cinzel Hellenic font that Kerameikos ships,
+// and resvg loads no system fonts, so the same inputs always render the same image.
 //
 // Run: node sites/docs/scripts/brand-assets.mjs (the docs dev and build scripts do).
 
@@ -23,12 +24,11 @@ function kerameikos(subpath) {
 }
 
 const COLORS = {
-  paper: "#faf9f4",
-  parchment: "#f3efe3",
-  hair: "#ddd6c6",
-  ink: "#0e2a4d",
-  ink2: "#3f5471",
-  accent: "#866026",
+  stone: "#f3eee3",
+  ink: "#16242f",
+  ink2: "#44515a",
+  clay: "#a94b29",
+  clayDeep: "#8a3d22",
 }
 
 /** The lockup's outer <svg> element, placed at x/y and scaled to the given height. */
@@ -41,26 +41,28 @@ function placeLockup(svg, { x, y, height }) {
   return `<svg x="${x}" y="${y}" width="${scaledWidth}" height="${height}" viewBox="${viewBox}">${inner}</svg>`
 }
 
-function socialCardSvg(lockupSvg) {
+function socialCardSvg(lockupSvg, photo) {
   const display = `font-family="Cinzel Hellenic"`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
-  <rect width="1200" height="630" fill="${COLORS.paper}"/>
-  ${placeLockup(lockupSvg, { x: 96, y: 72, height: 120 })}
-  <text x="96" y="276" ${display} font-size="22" letter-spacing="4.8" fill="${COLORS.accent}">RUST/OXC COMPILER FOR WEB COMPONENTS</text>
-  <text ${display} font-size="74" fill="${COLORS.ink}">
-    <tspan x="92" y="372">React-like TSX in.</tspan>
-    <tspan x="92" y="460">Native elements out.</tspan>
+  <rect width="1200" height="630" fill="${COLORS.stone}"/>
+  <svg x="690" y="0" width="510" height="630" viewBox="430 0 594 733" preserveAspectRatio="xMidYMid slice">
+    <image href="data:image/jpeg;base64,${photo.toString("base64")}" width="1100" height="733"/>
+  </svg>
+  ${placeLockup(lockupSvg, { x: 72, y: 64, height: 104 })}
+  <text ${display} font-size="70" letter-spacing="3">
+    <tspan x="70" y="318" fill="${COLORS.ink}">WRITE TSX.</tspan>
+    <tspan x="70" y="402" fill="${COLORS.clay}">PLACE A TAG.</tspan>
   </text>
-  <rect y="528" width="1200" height="102" fill="${COLORS.parchment}"/>
-  <rect y="528" width="1200" height="1" fill="${COLORS.hair}"/>
-  <text x="96" y="589" ${display} font-size="22" letter-spacing="3" fill="${COLORS.ink2}">naos-ui.dev</text>
-  <text x="1104" y="589" ${display} font-size="22" letter-spacing="3" fill="${COLORS.ink2}" text-anchor="end">Part of the Kerameikos family</text>
+  <rect x="72" y="446" width="92" height="3" fill="${COLORS.clay}"/>
+  <text x="72" y="500" ${display} font-size="24" letter-spacing="1" fill="${COLORS.ink2}">React-style components for CMS pages</text>
+  <text x="72" y="566" ${display} font-size="22" letter-spacing="2.4" fill="${COLORS.clayDeep}">naos-ui.dev</text>
 </svg>`
 }
 
 async function renderSocialCard() {
   const lockup = await readFile(kerameikos("marks/naos/lockup.svg"), "utf8")
-  const resvg = new Resvg(socialCardSvg(lockup), {
+  const photo = await readFile(`${publicDir}home/photos/fitting-1100.jpg`)
+  const resvg = new Resvg(socialCardSvg(lockup, photo), {
     fitTo: { mode: "width", value: 1200 },
     font: {
       loadSystemFonts: false,

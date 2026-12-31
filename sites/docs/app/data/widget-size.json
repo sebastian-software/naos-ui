@@ -1,0 +1,29 @@
+{
+  "measuredAt": "2026-12-31",
+  "rows": [
+    {
+      "gzip": 5606,
+      "name": "Naos",
+      "raw": 13317,
+      "version": "2.1.0"
+    },
+    {
+      "gzip": 6367,
+      "name": "Preact",
+      "raw": 14871,
+      "version": "11.3.0"
+    },
+    {
+      "gzip": 7013,
+      "name": "Lit",
+      "raw": 18029,
+      "version": "3.3.3"
+    },
+    {
+      "gzip": 68089,
+      "name": "React",
+      "raw": 219603,
+      "version": "19.3.1"
+    }
+  ]
+}

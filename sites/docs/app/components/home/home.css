@@ -1,0 +1,1249 @@
+/* The home page. It wears the Kerameikos family look (kerameikos/ui.css), which is light only.
+ * The docs pages keep their own theme, so everything here hangs on .naos-home. */
+
+html:has(.naos-home) {
+  /* From kerameikos/ui/page.css, which would restyle the docs if it were loaded. */
+  font-size: min(
+    calc(
+      1rem + clamp(0rem, -0.5625rem + 2.5svmin, 0.125rem) +
+        clamp(0rem, -0.5rem + 0.7813svmin, 0.125rem)
+    ),
+    clamp(1.125rem, 1rem + 0.1563vw, 1.25rem)
+  );
+  /* Ardo and Kerameikos both switch to dark with the system. This page has one look only. */
+  color-scheme: light !important;
+  overflow-x: clip;
+  scroll-padding-top: 6rem;
+}
+
+/* Without a product menu, the family header leaves the menu button next to the name. */
+html:has(.naos-home) header nav + details {
+  margin-left: auto;
+}
+
+html:has(.naos-home) body {
+  margin: 0;
+  overflow-x: clip;
+  background: var(--kr-surface-ground);
+  color: var(--kr-color-ink);
+  font: 400 var(--kr-step-0) / var(--kr-line-height-body) var(--kr-font-information);
+}
+
+html:has(.naos-home) :focus-visible {
+  outline: 3px solid var(--kr-surface-focus);
+  outline-offset: 3px;
+}
+
+.naos-home {
+  container-type: inline-size;
+  --cord-gap: 3.1rem;
+  --cord-width: 3px;
+  --cord: repeating-linear-gradient(
+    -38deg,
+    var(--kr-color-clay-line) 0 3px,
+    var(--kr-color-clay-deep) 3px 4px
+  );
+  --pin: radial-gradient(circle, var(--kr-color-clay-deep) 4.5px, transparent 5px);
+  --columns-gap: 4rem;
+}
+
+.naos-home > * {
+  --edge: calc(max(0px, (100cqw - var(--kr-layout-page)) / 2) + min(6cqw, 4.6667rem));
+  --middle: calc(50cqw + var(--columns-gap) / 2);
+}
+
+.naos-home *,
+.naos-home *::before,
+.naos-home *::after {
+  box-sizing: border-box;
+}
+
+.naos-home :is(h1, h2, h3, p, figure, dl, dd, ul, table) {
+  margin: 0;
+  padding: 0;
+}
+
+.naos-home :is(h1, h2, h3) {
+  color: inherit;
+  font-weight: 400;
+  text-wrap: balance;
+}
+
+.naos-home h2 {
+  font: 400 var(--kr-step-4) / 1.2 var(--kr-font-voice);
+}
+
+.naos-home h3 {
+  font: 600 1rem / 1.35 var(--kr-font-information);
+}
+
+.naos-home p {
+  text-wrap: pretty;
+}
+
+.naos-home ul {
+  list-style: none;
+}
+
+.naos-home em {
+  color: var(--kr-surface-label);
+  font-style: normal;
+}
+
+.naos-home img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.naos-home :is(a:not([class]), .fineprint a) {
+  color: inherit;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+}
+
+.naos-home :is(code, pre) {
+  font-family: var(--kr-font-code);
+}
+
+.naos-home :is(p, dd, summary) > code {
+  padding: 0.1em 0.35em;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: var(--kr-radius-chip);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: 0.86em;
+  overflow-wrap: anywhere;
+}
+
+.naos-home .label {
+  color: var(--kr-surface-label);
+  font: 500 var(--kr-step--2) / 1.4 var(--kr-font-information);
+  letter-spacing: var(--kr-caps-label);
+  text-transform: uppercase;
+}
+
+.naos-home .fineprint {
+  color: var(--kr-surface-ink-soft);
+  font-size: var(--kr-step--1);
+}
+
+/* --- Buttons ------------------------------------------------------------- */
+
+.naos-home .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.9rem 1.4rem;
+  align-items: center;
+}
+
+.naos-home .btn {
+  display: inline-block;
+  padding: 0.75rem 1.35rem;
+  border: 0;
+  border-radius: var(--kr-radius-hair);
+  background: var(--kr-surface-accent);
+  color: var(--kr-surface-on-accent);
+  font: 600 1rem / 1.3 var(--kr-font-information);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.naos-home .btn:hover {
+  background: var(--kr-surface-accent-hover);
+}
+
+.naos-home .btn--quiet {
+  padding-inline: 0.1rem;
+  border-bottom: 2px solid var(--kr-surface-line);
+  background: none;
+  color: inherit;
+}
+
+.naos-home .btn--quiet:hover {
+  background: none;
+  color: var(--kr-surface-link-hover);
+}
+
+.naos-home .btn--small {
+  padding: 0.5rem 0.95rem;
+  font-size: var(--kr-step--1);
+}
+
+/* --- Opening ------------------------------------------------------------- */
+
+.opening {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 27rem) minmax(0, 1fr);
+  column-gap: 3.5rem;
+  padding: calc(var(--kr-layout-island-room-bold) + 1.8rem) 0 0 var(--edge);
+}
+
+.naos-home h1 {
+  margin: 0.5rem 0 1.7rem;
+  font: 400 var(--kr-step-6) / 1.12 var(--kr-font-inscription);
+  letter-spacing: var(--kr-caps-inscription);
+  text-transform: uppercase;
+}
+
+.naos-home h1 em {
+  display: block;
+}
+
+.naos-home .lede {
+  font-size: var(--kr-step-1);
+  line-height: 1.55;
+}
+
+.opening .actions {
+  margin: 2rem 0 1.3rem;
+}
+
+.opening__photo img {
+  height: 37rem;
+  margin-top: 1.6rem;
+  object-fit: cover;
+  object-position: 60% 40%;
+}
+
+.slip {
+  z-index: 1;
+  grid-column: 2;
+  width: min(31rem, 88%);
+  margin: -6.5rem 0 0 -4.5rem;
+  padding: 1.5rem 1.7rem 1.6rem;
+  background: var(--kr-texture-paper);
+  box-shadow: var(--kr-shadow-card);
+  transform: rotate(-1deg);
+}
+
+.naos-home .slip__tag {
+  margin: 0.35rem 0 0.9rem;
+  padding-bottom: 0.8rem;
+  border-bottom: var(--cord-width) solid;
+  border-image: var(--cord) 1;
+}
+
+.naos-home .slip__tag code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--kr-step-2);
+  letter-spacing: -0.02em;
+}
+
+.slip li {
+  display: grid;
+  grid-template-columns: 6.2rem 1fr;
+  color: var(--kr-color-ink2);
+  font-size: var(--kr-step--1);
+  line-height: 1.85;
+}
+
+.slip b {
+  color: var(--kr-color-clay-deep);
+  font-weight: 600;
+}
+
+/* --- The cord ------------------------------------------------------------ */
+
+/* A stretch of cord from --from down, across to --to, and down again, pinned at both corners. */
+.turn,
+.opening__drop {
+  height: 6.5rem;
+  background:
+    var(--pin) calc(var(--from) - 4.5px) 50% / 12px 12px,
+    var(--pin) calc(var(--to) - 4.5px) 50% / 12px 12px,
+    var(--cord) var(--from) 0 / var(--cord-width) 50%,
+    var(--cord) var(--left) 50% / var(--across) var(--cord-width),
+    var(--cord) var(--to) 100% / var(--cord-width) 50%;
+  background-repeat: no-repeat;
+}
+
+.turn--right {
+  --from: var(--edge);
+  --to: var(--middle);
+  --left: var(--edge);
+  --across: calc(var(--middle) - var(--edge));
+}
+
+.turn--left {
+  --from: var(--middle);
+  --to: var(--edge);
+  --left: var(--edge);
+  --across: calc(var(--middle) - var(--edge));
+}
+
+.opening__drop {
+  --from: 62cqw;
+  --to: var(--edge);
+  --left: var(--edge);
+  --across: calc(62cqw - var(--edge));
+  grid-column: 1 / -1;
+  width: 100cqw;
+  height: 8rem;
+  margin-left: calc(-1 * var(--edge));
+}
+
+.stop__columns,
+.stop__below,
+.yard,
+.compared {
+  position: relative;
+}
+
+.stop__columns::before,
+.stop__below::before,
+.yard::before,
+.compared::before {
+  position: absolute;
+  inset-block: 0;
+  left: var(--edge);
+  width: var(--cord-width);
+  background: var(--cord);
+  content: "";
+}
+
+.stop--right .stop__columns::before {
+  left: var(--middle);
+}
+
+/* A pin where the cord starts again, and one where it ends. */
+.hinge + .stop::before,
+.compared::after {
+  position: absolute;
+  left: calc(var(--edge) - 4.5px);
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  background: var(--pin);
+  content: "";
+}
+
+.hinge + .stop {
+  position: relative;
+}
+
+.compared::after {
+  bottom: -6px;
+}
+
+/* --- Stops --------------------------------------------------------------- */
+
+.stop__columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 var(--columns-gap);
+  align-items: start;
+  padding: 1.6rem var(--edge) 3.4rem;
+}
+
+.stop__text {
+  position: relative;
+  display: grid;
+  gap: 1.15rem;
+  justify-items: start;
+  padding-left: var(--cord-gap);
+}
+
+.stop--left .stop__columns {
+  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1fr);
+}
+
+.stop--right .stop__text {
+  grid-column: 2;
+}
+
+.stop--right .stop__media {
+  grid-row: 1;
+  grid-column: 1;
+}
+
+.stop__media {
+  min-width: 0;
+  padding-top: 7.5rem;
+}
+
+.stop__below {
+  display: grid;
+  gap: 3.4rem;
+  padding: 0.5rem var(--edge) 3.4rem calc(var(--edge) + var(--cord-gap));
+}
+
+.naos-home .bridge {
+  max-width: 27rem;
+  margin-bottom: 0.7rem;
+  font: italic 400 var(--kr-step-1) / 1.45 var(--kr-font-voice);
+}
+
+.naos-home .photo img {
+  width: 100%;
+  aspect-ratio: 3 / 2;
+  object-fit: cover;
+}
+
+/* Photos run off the page on their own side. */
+.naos-home .photo--bleed img {
+  width: calc(100% + var(--edge));
+  max-width: none;
+  margin-left: calc(-1 * var(--edge));
+}
+
+.naos-home .photo--bleed-right img {
+  width: calc(100% + var(--edge));
+  max-width: none;
+}
+
+.naos-home .block {
+  position: relative;
+  display: grid;
+  gap: 0.1rem;
+  max-width: calc(100% + var(--cord-gap) + 0.9rem);
+  margin: 0.6rem 0 0 calc(-1 * var(--cord-gap) - 0.9rem);
+  padding: 0.75rem 1.6rem 0.85rem calc(var(--cord-gap) + 0.9rem);
+  border-radius: var(--kr-radius-hair);
+  background:
+    linear-gradient(rgb(214 196 158 / 55%), rgb(203 183 143 / 55%)), var(--kr-surface-ground);
+  box-shadow:
+    inset 0 2px 0 rgb(255 252 240 / 75%),
+    inset 2px 0 0 rgb(255 252 240 / 45%),
+    inset 0 -3px 0 rgb(92 68 34 / 26%),
+    inset -3px 0 0 rgb(92 68 34 / 14%),
+    var(--kr-shadow-plate);
+}
+
+.naos-home .block__label {
+  color: #5d4520;
+  font: 500 var(--kr-step--2) / 1.4 var(--kr-font-information);
+  letter-spacing: var(--kr-caps-label);
+  text-transform: uppercase;
+}
+
+.naos-home .block code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 1rem;
+}
+
+.also {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2rem 3rem;
+}
+
+.also__item {
+  display: grid;
+  gap: 0.45rem;
+  align-content: start;
+  justify-items: start;
+  font-size: var(--kr-step--1);
+}
+
+.naos-home .also__item h3,
+.naos-home .checks dt {
+  color: var(--kr-surface-label);
+  font: 500 var(--kr-step--2) / 1.4 var(--kr-font-information);
+  letter-spacing: var(--kr-caps-label);
+  text-transform: uppercase;
+}
+
+.also__item h3::before {
+  display: block;
+  width: 2.1rem;
+  height: 2px;
+  margin-bottom: 0.8rem;
+  background: var(--kr-surface-line);
+  content: "";
+}
+
+/* --- Tablets and notes --------------------------------------------------- */
+
+.naos-home .tablet {
+  position: relative;
+  min-width: 0;
+}
+
+.tablet figcaption {
+  margin-bottom: 0.55rem;
+  color: var(--kr-surface-ink-soft);
+  font-size: var(--kr-step--1);
+}
+
+.naos-home .tablet pre {
+  margin: 0;
+  padding: 1.15rem 1.3rem;
+  border: 9px solid;
+  border-color: #96714a #84633f #765736 #8d6a45;
+  overflow: auto;
+  background: var(--kr-texture-wax);
+  box-shadow:
+    inset 0 3px 10px rgb(0 0 0 / 50%),
+    var(--kr-shadow-card);
+  color: var(--kr-color-wax-ink);
+  font-size: 0.69rem;
+  line-height: 1.65;
+  tab-size: 2;
+}
+
+.tablet .tk-c {
+  color: var(--kr-color-wax-dim);
+}
+
+.tablet .tk-k {
+  color: #d3b98f;
+}
+
+.tablet .tk-s {
+  color: var(--kr-color-green-light);
+}
+
+.tablet .tk-t {
+  color: var(--kr-color-clay-light);
+}
+
+.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: 2.5rem;
+  align-items: start;
+}
+
+.naos-home .note {
+  padding: 1.1rem 1.3rem 1.2rem;
+  background: var(--kr-texture-note);
+  box-shadow: var(--kr-shadow-card);
+  color: var(--kr-color-ink);
+  font-size: var(--kr-step--1);
+  transform: rotate(1.2deg);
+}
+
+.naos-home .note__title {
+  margin-bottom: 0.35rem;
+  color: var(--kr-color-clay-deep);
+  font: 500 var(--kr-step--2) / 1.4 var(--kr-font-information);
+  letter-spacing: var(--kr-caps-label);
+  text-transform: uppercase;
+}
+
+.note--corner {
+  position: relative;
+  width: 17rem;
+  margin: -4.5rem -1.2rem 0 auto;
+}
+
+.naos-home .tablet--prose pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.naos-home .note--wide {
+  max-width: 34rem;
+  transform: rotate(-0.6deg);
+}
+
+/* --- I Written ----------------------------------------------------------- */
+
+.rosetta {
+  width: 100%;
+  margin-top: 1.4rem;
+}
+
+.rosetta table {
+  width: 100%;
+  margin-top: 0.7rem;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.rosetta th {
+  padding-bottom: 0.4rem;
+  color: var(--kr-surface-label);
+  font: 500 var(--kr-step--2) / 1.4 var(--kr-font-information);
+  letter-spacing: var(--kr-caps-label);
+  text-align: left;
+  text-transform: uppercase;
+}
+
+.rosetta td {
+  padding: 0.5rem 1rem 0.5rem 0;
+  border-top: 1px solid var(--kr-surface-rule);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+
+.rosetta td:first-child {
+  color: var(--kr-color-ink2);
+}
+
+/* --- III Weighed --------------------------------------------------------- */
+
+.weighed,
+.entered {
+  position: relative;
+  color: var(--kr-surface-ink);
+}
+
+.weighed__inner {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: 3.4rem var(--columns-gap);
+  align-items: center;
+  padding: 4.5rem var(--edge) 4.5rem calc(var(--edge) + var(--cord-gap));
+}
+
+.weighed__inner::before,
+.entered__inner::before {
+  position: absolute;
+  inset-block: 0;
+  left: var(--edge);
+  width: var(--cord-width);
+  background: repeating-linear-gradient(-38deg, #f3b793 0 3px, #d08d66 3px 4px);
+  content: "";
+}
+
+.weighed__text {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.weighed h2 {
+  font-size: var(--kr-step-5);
+}
+
+.weighed .also {
+  grid-column: 1 / -1;
+}
+
+.scale table {
+  width: 100%;
+  border-spacing: 0 0.55rem;
+}
+
+.scale caption {
+  margin-bottom: 0.4rem;
+  font-size: var(--kr-step--1);
+  text-align: left;
+}
+
+.scale th {
+  width: 7.6rem;
+  font-weight: 600;
+  text-align: left;
+}
+
+.scale small {
+  font-weight: 400;
+  opacity: 0.8;
+}
+
+.scale td {
+  display: flex;
+  gap: 0.8rem;
+  align-items: center;
+  padding-right: 4.6rem;
+}
+
+.scale__bar {
+  flex: none;
+  min-width: 3px;
+  height: 1.9rem;
+  /* Courses of blocks: every bar is a stretch of wall. */
+  background:
+    repeating-linear-gradient(90deg, transparent 0 1.55rem, rgb(80 40 20 / 28%) 1.55rem 1.63rem),
+    #e6b999;
+}
+
+.scale tr[data-us] .scale__bar {
+  background-color: #fff3df;
+}
+
+.scale b {
+  white-space: nowrap;
+}
+
+.scale .fineprint {
+  margin-top: 1rem;
+}
+
+/* --- IV Placed ----------------------------------------------------------- */
+
+.proof {
+  display: grid;
+}
+
+.proof img {
+  border: 1px solid rgb(22 36 47 / 14%);
+  box-shadow: var(--kr-shadow-card);
+}
+
+.proof figcaption,
+.still figcaption {
+  margin-top: 0.6rem;
+  color: var(--kr-surface-ink-soft);
+  font-size: var(--kr-step--1);
+}
+
+.proof figure:first-child {
+  width: 78%;
+}
+
+.proof figure + figure {
+  width: 92%;
+  margin: 1.6rem 0 0 auto;
+}
+
+.recipes {
+  max-width: 62rem;
+}
+
+.recipes > p {
+  margin-top: 1.4rem;
+}
+
+.recipes details {
+  border-top: 1px solid var(--kr-surface-rule);
+}
+
+.recipes details:last-of-type {
+  border-bottom: 1px solid var(--kr-surface-rule);
+}
+
+.naos-home .recipes__title {
+  margin-bottom: 1.1rem;
+  font: 400 var(--kr-step-3) / 1.25 var(--kr-font-voice);
+}
+
+.naos-home summary {
+  position: relative;
+  padding: 0.75rem 2rem 0.75rem 0;
+  font-weight: 600;
+  list-style: none;
+  cursor: pointer;
+}
+
+.naos-home summary::-webkit-details-marker {
+  display: none;
+}
+
+.naos-home summary::after {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.3rem;
+  color: var(--kr-surface-label);
+  content: "+";
+}
+
+.naos-home details[open] > summary::after {
+  content: "–";
+}
+
+.recipes__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 1.5rem 2.5rem;
+  padding-bottom: 1.6rem;
+}
+
+.recipes__body > div {
+  display: grid;
+  gap: 0.5rem;
+  align-content: start;
+}
+
+.naos-home .recipes pre {
+  margin: 0;
+  padding: 0.9rem 1.1rem;
+  overflow: auto;
+  background: var(--kr-texture-paper);
+  box-shadow: inset 0 0 0 1px var(--kr-surface-rule);
+  font-size: 0.76rem;
+  line-height: 1.6;
+}
+
+.naos-home .recipes__note {
+  color: var(--kr-surface-ink-soft);
+  font-size: var(--kr-step--1);
+}
+
+/* --- V Standing ---------------------------------------------------------- */
+
+.still iframe {
+  display: block;
+  width: min(100%, 27rem);
+  height: 20rem;
+  border: 0;
+  background: #fffdf8;
+  box-shadow: var(--kr-shadow-card);
+  color-scheme: light;
+}
+
+.still figcaption {
+  max-width: 27rem;
+}
+
+/* --- VI Entered ---------------------------------------------------------- */
+
+.naos-home .entered__photo img {
+  height: clamp(16rem, 42cqw, 38rem);
+  object-fit: cover;
+  object-position: 50% 62%;
+}
+
+.entered__inner {
+  position: relative;
+  display: grid;
+  gap: 2.8rem;
+  padding: 3.6rem var(--edge) 5rem calc(var(--edge) + var(--cord-gap));
+}
+
+.entered__text {
+  display: grid;
+  gap: 1.15rem;
+  max-width: 44rem;
+}
+
+.entered h2 {
+  font-size: var(--kr-step-5);
+}
+
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 2.5rem;
+  align-items: start;
+}
+
+.mock {
+  overflow: hidden;
+  border-radius: var(--kr-radius-plate);
+  background: #fff;
+  box-shadow: var(--kr-shadow-bubble);
+  color: #333;
+  font-family: system-ui, sans-serif;
+}
+
+.naos-home .mock__bar {
+  padding: 0.5rem 1rem;
+  background: #e8e6e1;
+  color: #55524c;
+  font-size: 0.75rem;
+}
+
+.mock__page {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  padding: 1.6rem 1.8rem 1.8rem;
+}
+
+.mock__page > div {
+  width: 100%;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 10%);
+}
+
+.naos-home .mock__page > h3 {
+  font:
+    600 1.7rem / 1.2 system-ui,
+    sans-serif;
+}
+
+.mock__button {
+  padding: 0.6rem 1.1rem;
+  border: 0;
+  border-radius: 4px;
+  background: #333;
+  color: #fff;
+  font:
+    600 0.95rem system-ui,
+    sans-serif;
+}
+
+/* A theme with strong opinions. Its selectors match everything the shadow root doesn't hide. */
+.mock[data-loud] :is(section, div, label, input, output, p) {
+  letter-spacing: 0.04em;
+}
+
+.mock[data-loud] .mock__page {
+  background: #fff7c9;
+}
+
+.naos-home .mock[data-loud] :is(h3, label, output, button) {
+  border: 4px dashed #d6006c;
+  border-radius: 0;
+  background: #00d5c8;
+  color: #5b00b5;
+  font:
+    700 1.6rem/1.1 "Comic Sans MS",
+    "Chalkboard SE",
+    fantasy;
+  text-transform: uppercase;
+  transform: rotate(-1.2deg);
+}
+
+.naos-home .mock[data-loud] :is(p:not(.mock__bar), input) {
+  color: #c40058;
+  font:
+    italic 1.15rem/1.4 "Comic Sans MS",
+    "Chalkboard SE",
+    fantasy;
+}
+
+.fields {
+  display: grid;
+  gap: 1rem;
+  padding: 1.5rem 1.6rem 1.7rem;
+  background: var(--kr-texture-paper);
+  box-shadow: var(--kr-shadow-bubble);
+  color: var(--kr-color-ink);
+  font-size: var(--kr-step--1);
+}
+
+.naos-home .fields__title {
+  font: 400 var(--kr-step-3) / 1.25 var(--kr-font-voice);
+}
+
+.fields label {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 600;
+}
+
+.fields input:not([type="radio"], [type="checkbox"]) {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid #8b8371;
+  border-radius: var(--kr-radius-hair);
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-weight: 400;
+}
+
+.fields fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.fields legend {
+  margin-bottom: 0.3rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.fields :is(.fields__swatch, .fields__check) {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  font-weight: 400;
+}
+
+.fields input:is([type="radio"], [type="checkbox"]) {
+  accent-color: var(--kr-color-clay);
+}
+
+.fields__swatch span {
+  width: 1.1rem;
+  height: 0.75rem;
+  border-radius: 1px;
+}
+
+.naos-home .fields__result {
+  display: grid;
+  gap: 0.2rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--kr-color-clay-wash);
+}
+
+.fields__result span {
+  color: var(--kr-color-ink2);
+}
+
+.naos-home .fields__result code {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 0.8rem;
+}
+
+/* --- The hinge ----------------------------------------------------------- */
+
+.naos-home .hinge {
+  padding: 6rem var(--edge) 4.5rem;
+}
+
+.hinge p {
+  max-width: 48rem;
+  font: 400 var(--kr-step-6) / 1.18 var(--kr-font-voice);
+  text-wrap: balance;
+}
+
+/* --- X Extended ---------------------------------------------------------- */
+
+.yard,
+.compared {
+  display: grid;
+  gap: 2.6rem;
+  padding: 1.6rem var(--edge) 4rem calc(var(--edge) + var(--cord-gap));
+}
+
+.yard__text,
+.compared__text {
+  display: grid;
+  gap: 1.15rem;
+  max-width: 40rem;
+}
+
+.naos-home .preview {
+  display: inline-block;
+  padding: 0.05em 0.5em;
+  border: 1px solid var(--kr-surface-sign-line);
+  border-radius: 1em;
+  color: var(--kr-surface-label);
+  font-size: var(--kr-step--2);
+  white-space: nowrap;
+}
+
+/* --- XI Checked ---------------------------------------------------------- */
+
+.checks {
+  display: grid;
+  gap: 1.1rem;
+}
+
+.naos-home .checks dt {
+  margin-bottom: 0.15rem;
+}
+
+/* --- XII Compared -------------------------------------------------------- */
+
+.compared__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1.4rem;
+}
+
+.compared__grid article {
+  display: grid;
+  gap: 0.7rem;
+  align-content: start;
+  padding: 1.3rem 1.3rem 1.4rem;
+  background: var(--kr-texture-paper);
+  box-shadow: var(--kr-shadow-paper);
+  font-size: var(--kr-step--1);
+}
+
+.naos-home .compared__grid h3 {
+  font: 400 var(--kr-step-3) / 1.2 var(--kr-font-voice);
+}
+
+.compared__grid article > :last-child {
+  align-self: end;
+  justify-self: start;
+}
+
+/* --- Questions ----------------------------------------------------------- */
+
+.questions {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1fr);
+  gap: 2rem var(--columns-gap);
+  padding: 4.5rem var(--edge) 6rem;
+}
+
+.questions details {
+  border-top: 1px solid var(--kr-surface-rule);
+}
+
+.questions details:last-child {
+  border-bottom: 1px solid var(--kr-surface-rule);
+}
+
+.questions details > p {
+  max-width: 38rem;
+  padding-bottom: 1.3rem;
+}
+
+/* --- Closing ------------------------------------------------------------- */
+
+.close {
+  color: var(--kr-surface-ink);
+}
+
+.close__inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 3rem var(--columns-gap);
+  padding: 5.5rem var(--edge);
+}
+
+.close h2 {
+  grid-column: 1 / -1;
+  max-width: 46rem;
+  font-size: var(--kr-step-6);
+}
+
+.close__act {
+  display: grid;
+  gap: 1.8rem;
+  align-content: start;
+  justify-items: start;
+}
+
+.prompt {
+  display: grid;
+  gap: 0.6rem;
+  justify-items: start;
+}
+
+.naos-home .prompt code {
+  display: block;
+  padding: 0.8rem 1rem;
+  font-size: 0.8rem;
+}
+
+.starts ul {
+  display: grid;
+  gap: 0.7rem;
+  margin-top: 0.8rem;
+}
+
+.why {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 2rem var(--columns-gap);
+  align-items: center;
+  padding: 5.5rem var(--edge);
+}
+
+.why > div {
+  display: grid;
+  gap: 1rem;
+}
+
+.why img {
+  box-shadow: var(--kr-shadow-card);
+}
+
+/* --- Phones and small tablets -------------------------------------------- */
+
+@media screen and (max-width: 59.9375em) {
+  .naos-home {
+    --cord-gap: 2.1rem;
+  }
+
+  .opening {
+    display: block;
+    padding-top: calc(var(--kr-layout-island-room-bold) + 1.6rem);
+  }
+
+  .opening__text {
+    padding-right: var(--edge);
+  }
+
+  .opening__photo img {
+    height: auto;
+    aspect-ratio: 4 / 3;
+    margin-left: calc(-1 * var(--edge));
+    width: 100cqw;
+  }
+
+  .slip {
+    width: auto;
+    margin: -3rem var(--edge) 0 0;
+    padding: 1.2rem 1.2rem 1.3rem;
+  }
+
+  .opening__drop,
+  .turn {
+    --from: var(--edge);
+    --to: var(--edge);
+    --across: 0px;
+    height: 3rem;
+  }
+
+  .stop .stop__columns,
+  .weighed__inner,
+  .workbench,
+  .questions,
+  .close__inner,
+  .why,
+  .pair,
+  .recipes__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .stop--right .stop__columns::before {
+    left: var(--edge);
+  }
+
+  .stop--right .stop__text,
+  .stop--right .stop__media {
+    grid-row: auto;
+    grid-column: 1;
+  }
+
+  .stop__media {
+    padding: 2.4rem 0 0 var(--cord-gap);
+  }
+
+  .naos-home :is(.photo--bleed, .photo--bleed-right) img {
+    width: calc(100% + var(--edge));
+    margin-left: 0;
+  }
+
+  .also,
+  .compared__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .naos-home .tablet pre {
+    border-width: 6px;
+    padding: 0.9rem;
+  }
+
+  .note--corner {
+    margin: 1.4rem 0 0;
+  }
+
+  .proof figure:first-child,
+  .proof figure + figure {
+    width: 100%;
+  }
+
+  .naos-home .hinge {
+    padding-block: 4rem 2.5rem;
+  }
+
+  .mock__page {
+    padding: 1.1rem;
+  }
+
+  .scale th {
+    width: 6.2rem;
+  }
+
+  .scale small {
+    display: block;
+    line-height: 1.2;
+  }
+}
+
+@media screen and (min-width: 60em) and (max-width: 73.75em) {
+  .compared__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media screen and (max-width: 34em) {
+  .naos-home .yard ul {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
