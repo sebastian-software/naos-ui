@@ -147,3 +147,47 @@ test("waitForAnimations() settles on timeout, abort and a canceled animation", a
   })
   expect(settled).toEqual(["running", false, false])
 })
+
+test("moves start where the element was, also inside a scaled parent", async ({ page }) => {
+  await open(page)
+  const starts = await page.evaluate(async () => {
+    // How far from its old place the element is when its move starts.
+    const offset = (element: Element, first: DOMRect, animation: Animation | undefined) => {
+      animation?.pause()
+      if (animation) animation.currentTime = 0
+      const now = element.getBoundingClientRect()
+      return [now.left - first.left, now.top - first.top].map((px) => Math.round(Math.abs(px)))
+    }
+    const scaled = () => {
+      const parent = box()
+      // At the top of the window, because moves outside it aren't animated.
+      parent.style.cssText =
+        "position: fixed; inset: 0 auto auto 0; width: 200px; transform: scale(2, 0.5); transform-origin: 0 0"
+      return parent
+    }
+
+    const moved = box(scaled())
+    moved.style.cssText = "width: 20px; height: 20px; transform: scale(1.5) rotate(10deg)"
+    const first = moved.getBoundingClientRect()
+    moved.style.margin = "40px 0 0 50px"
+    const [flip] = motion.flipMovedElements(new Map([[moved, first]]))
+
+    const list = scaled()
+    const rows = [box(list), box(list), box(list)]
+    for (const row of rows) row.style.height = "40px"
+    const dispose = motion.autoLayout(list)
+    const before = rows[0]!.getBoundingClientRect()
+    list.append(rows[0]!)
+    await Promise.resolve()
+    const result = [
+      offset(moved, first, flip),
+      offset(rows[0]!, before, rows[0]!.getAnimations()[0]),
+    ]
+    dispose()
+    return result
+  })
+  expect(starts).toEqual([
+    [0, 0],
+    [0, 0],
+  ])
+})

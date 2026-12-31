@@ -111,6 +111,7 @@ export type NaosAutoLayoutOptions = {
 
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const DEFAULT_ANIMATION_TIMEOUT = 4000
+const MAX_TIMER_DELAY = 2 ** 31 - 1
 const DEFAULT_SPRING_SAMPLE_COUNT = 24
 const SPRING_CACHE_LIMIT = 64
 const VIEWPORT_CULL_MARGIN = 64
@@ -212,8 +213,8 @@ export function waitForAnimations(
     options.signal?.addEventListener("abort", finish, { once: true })
 
     const timeoutMs = options.timeout ?? DEFAULT_ANIMATION_TIMEOUT
-    // Timers overflow at Infinity and would fire at once.
-    if (timeoutMs !== false && timeoutMs !== Infinity) {
+    // A longer delay overflows the timer, which would then fire at once.
+    if (timeoutMs !== false && !(timeoutMs > MAX_TIMER_DELAY)) {
       timeout = globalThis.setTimeout(finish, Math.max(0, timeoutMs))
     }
 
@@ -384,7 +385,8 @@ export function springMotionTokenCss(
  * place: if it hasn't moved, the animation keeps running untouched. If it
  * has, the old animation is canceled and the new one starts from the
  * element's visual position (the first rect), so an interrupted move doesn't
- * snap and doesn't bake the old transform into the new keyframes.
+ * snap and doesn't bake the old transform into the new keyframes. Scaled
+ * ancestors are taken into account, rotated or skewed ones aren't.
  *
  * @returns The animations it started. Elements that didn't move have none, and
  * neither do live-measured ones that start and end outside the viewport.
@@ -464,6 +466,14 @@ export function flipMovedElements(
   if (visibleMoves.length === 0) return []
 
   const baseTransforms = visibleMoves.map((move) => transformForElement(move.element))
+  // Rects are in viewport pixels, but a scaled ancestor scales the offset too.
+  const parentScales = new Map<Element | null, { x: number; y: number }>()
+  for (const { element } of visibleMoves) {
+    const parent = element.parentElement
+    if (!parentScales.has(parent)) {
+      parentScales.set(parent, renderedScale(parent, parent?.getBoundingClientRect?.()))
+    }
+  }
 
   const timing = options.duration == null || options.easing == null ? spring("snappy") : undefined
   const duration = options.duration ?? timing?.duration
@@ -473,7 +483,8 @@ export function flipMovedElements(
   // Write pass.
   visibleMoves.forEach(({ deltaX, deltaY, element }, index) => {
     const baseTransform = baseTransforms[index]!
-    const fromTransform = transformWithOffset(baseTransform, deltaX, deltaY)
+    const scale = parentScales.get(element.parentElement)!
+    const fromTransform = transformWithOffset(baseTransform, deltaX / scale.x, deltaY / scale.y)
     const toTransform = baseTransform === "none" ? "translate(0px, 0px)" : baseTransform
     const animation = element.animate([{ transform: fromTransform }, { transform: toTransform }], {
       duration,
@@ -748,13 +759,11 @@ function measureContainerOrigin(container: Element): {
     typeof container.getBoundingClientRect === "function"
       ? container.getBoundingClientRect()
       : undefined
-  const { offsetHeight, offsetWidth } = container as Partial<HTMLElement>
-  const scaleX = renderedScale(rect?.width, offsetWidth)
-  const scaleY = renderedScale(rect?.height, offsetHeight)
+  const scale = renderedScale(container, rect)
   return {
     origin: {
-      left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scaleX,
-      top: (rect?.top ?? 0) - (container.scrollTop || 0) * scaleY,
+      left: (rect?.left ?? 0) - (container.scrollLeft || 0) * scale.x,
+      top: (rect?.top ?? 0) - (container.scrollTop || 0) * scale.y,
     },
     rect,
   }
@@ -901,13 +910,15 @@ function isMoveVisible(firstRect: RectLike, lastRect: RectLike, visibleRect: Bou
 /**
  * Rendered size over layout size. `offset*` values are rounded to whole
  * pixels, so a difference of under a pixel is rounding, not a transform. That
- * makes the scale approximate for transformed containers with fractional
- * sizes or a scale within a pixel of 1; the leftover error is under a pixel
- * per container size of scroll distance.
+ * makes the scale approximate for transformed elements with fractional sizes
+ * or a scale within a pixel of 1; the leftover error is under a pixel per
+ * element size of distance. An element without a size counts as unscaled.
  */
-function renderedScale(rendered: number | undefined, layout: number | undefined) {
-  if (rendered == null || !layout || Math.abs(rendered - layout) < 1) return 1
-  return rendered / layout
+function renderedScale(element: Element | null, rect: DOMRectReadOnly | undefined) {
+  const { offsetHeight, offsetWidth } = (element ?? {}) as Partial<HTMLElement>
+  const ratio = (rendered: number | undefined, layout: number | undefined) =>
+    !rendered || !layout || Math.abs(rendered - layout) < 1 ? 1 : rendered / layout
+  return { x: ratio(rect?.width, offsetWidth), y: ratio(rect?.height, offsetHeight) }
 }
 
 function isElementNode(node: Node): node is Element {

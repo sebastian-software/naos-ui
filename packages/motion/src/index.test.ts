@@ -185,19 +185,43 @@ describe("@naos-ui/motion", () => {
     expect(settled).toBe(true)
   })
 
-  it("does not time out with an infinite timeout", async () => {
+  it("resolves at the timeout and not before", async () => {
+    vi.useFakeTimers()
+    try {
+      const element = {
+        getAnimations: () => [{ finished: new Promise(() => undefined), playState: "running" }],
+      } as unknown as Element
+      const settledAfter = async (timeout: number | undefined, ms: number) => {
+        let settled = false
+        void waitForAnimations(element, { reducedMotion: false, timeout }).then(() => {
+          settled = true
+        })
+        await vi.advanceTimersByTimeAsync(ms - 1)
+        const early = settled
+        await vi.advanceTimersByTimeAsync(1)
+        return [early, settled]
+      }
+
+      expect(await settledAfter(250, 250)).toEqual([false, true])
+      expect(await settledAfter(undefined, 4000)).toEqual([false, true])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it.each([Infinity, 2 ** 31])("does not time out early with a timeout of %d", async (timeout) => {
     const controller = new AbortController()
     const element = {
       getAnimations: () => [{ finished: new Promise(() => undefined), playState: "running" }],
     } as unknown as Element
 
-    const wait = waitForAnimations(element, { signal: controller.signal, timeout: Infinity })
+    const wait = waitForAnimations(element, { signal: controller.signal, timeout })
     let settled = false
     void wait.then(() => {
       settled = true
     })
 
-    // A timer set to Infinity overflows and fires within a millisecond.
+    // Timers can't hold these delays and would fire within a millisecond.
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(settled).toBe(false)
 
