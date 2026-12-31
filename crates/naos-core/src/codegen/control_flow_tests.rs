@@ -124,7 +124,7 @@ fn closed_branches_should_be_built_when_they_first_open() {
     // Built before the branch is shown and before its bindings run.
     let update = update_method(&code);
     let build = update
-        .find("if (this.#node1Active && !this.#node1ContentBuilt) this.#buildNode1Content();")
+        .find("if (this.#node1Active && !this.#node1ContentBuilt && __naosBuildBranch(__naosInstance, this.#node1Content, this.#buildNode1Content)) return;")
         .unwrap_or_else(|| panic!("{update}"));
     for after in [
         "__naosShowBranch(this.#node1Content",
@@ -136,21 +136,30 @@ fn closed_branches_should_be_built_when_they_first_open() {
         );
     }
     assert!(
-        update.contains(
-            "if (!this.#node1Active && !this.#node1FallbackBuilt) this.#buildNode1Fallback();"
-        ),
+        update
+            .contains("if (!this.#node1Active && !this.#node1FallbackBuilt && __naosBuildBranch("),
         "{update}"
     );
-    assert!(!update.contains("#buildNode5Match1"), "{update}");
-    // Prerendered HTML holds all branches, so `hydrate()` only finishes them.
+    assert!(!update.contains("#buildNode6Match1"), "{update}");
+    // Prerendered HTML holds all branches. Their listeners come after the refs
+    // of the component, like when they are built later.
     let hydrate = &code[code.find("    hydrate(").expect("hydrate")..];
     let hydrate = &hydrate[..hydrate.find("\n    },\n").expect("end of hydrate")];
-    assert!(hydrate.contains("this.#wireNode1Content();"), "{hydrate}");
+    for (method, value) in [(mount, "false;"), (hydrate, "true;")] {
+        for field in ["node1Content", "node1Fallback", "node6Match0"] {
+            assert!(
+                method.contains(&format!("this.#{field}Built = ")),
+                "{method}"
+            );
+        }
+        assert!(method.contains(&format!("Built = {value}")), "{method}");
+    }
     assert!(
-        hydrate.contains("this.#node1FallbackBuilt = true;"),
-        "{hydrate}"
+        code.contains(
+            "    wire() {\n      if (this.#node1ContentBuilt) this.#wireNode1Content();\n    },"
+        ),
+        "{code}"
     );
-    assert!(!code.contains("    wire() {"), "{code}");
     let wire = &code[code.find("  #wireNode1Content() {").expect("wire method")..];
     assert!(
         wire.contains("addEventListener(\"click\", () => this.#setS1(1));"),

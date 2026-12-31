@@ -41,6 +41,11 @@ Naos needs durable, 2.x-compatible decisions for all three.
      `display: none` and guards inactive branch bindings so they neither
      evaluate nor write while hidden. Toggles stay free of allocations and
      child Custom Elements aren't disconnected.
+   - Children connect while their branch is being built and may change the
+     component. It doesn't update until the branch is complete. Then a complete
+     update replaces the running one, so a condition such as `when={user()}`
+     still protects the bindings behind it. A build that fails is undone and
+     tried again with the next update.
    - Declarative Shadow DOM still contains every branch, so hydration stays
      deterministic and adopts all of them at once.
    - A branch is built at mount if the component needs its content from the

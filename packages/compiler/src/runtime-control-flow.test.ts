@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { transformComponent } from "./index.js"
 
@@ -72,6 +72,52 @@ export function Lazy() {
         <Show when={open()}><rect width={label().length} height="1" /></Show>
       </svg>
     </div>
+  )
+}
+`
+
+const reentrantSource = `
+import { Match, Show, Switch, on, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosReentrantLog?: string[] }).__naosReentrantLog = [] as string[])
+let failures = 1
+const options = () => {
+  if (failures-- > 0) throw new Error("no options yet")
+  return {}
+}
+const record = (event: Event) => {
+  log.push((event.currentTarget as HTMLElement).className)
+}
+
+export function Reentrant({ label = "old", mode = "" }: { label?: string; mode?: string } = {}) {
+  const user = state<{ name: string } | null>({ name: "Ada" })
+  return (
+    <section onReady={() => user.set(null)}>
+      <Show when={mode === "guard" && user()} fallback={<i>anon</i>}>
+        <x-act data-act="ready" />
+        <b>{user()!.name}</b>
+      </Show>
+      <Switch>
+        <Match when={mode === "switch" && user()}>
+          <x-act data-act="ready" />
+          <b>{user()!.name}</b>
+        </Match>
+        <Match><u>none</u></Match>
+      </Switch>
+      <Show when={mode === "prop"}>
+        <x-act data-act="prop" />
+        <x-act data-label={label}>{label}</x-act>
+      </Show>
+      <Show when={mode === "move"}>
+        <x-act data-act="move" />
+        <x-act data-label={label}>{label}</x-act>
+      </Show>
+      <Show when={mode === "fail"}>
+        <button class="before" onClick={record} />
+        <button class="options" onClick={on(record, options())} />
+        <button class="after" onClick={record} />
+      </Show>
+    </section>
   )
 }
 `
@@ -437,6 +483,7 @@ beforeAll(async () => {
   directory = mkdtempSync(join(buildDirectory, "runtime-control-flow-"))
   compile("guard", guardSource)
   compile("lazy", lazySource)
+  compile("reentrant", reentrantSource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
@@ -463,6 +510,23 @@ beforeAll(async () => {
       },
     )
   }
+  if (!customElements.get("x-act")) {
+    customElements.define(
+      "x-act",
+      class extends HTMLElement {
+        connectedCallback() {
+          const { act } = this.dataset
+          const { host } = this.getRootNode() as ShadowRoot
+          if (act === "ready") this.dispatchEvent(new CustomEvent("ready", { bubbles: true }))
+          if (act === "prop") (host as HTMLElement & { label: string }).label = "new"
+          if (act === "move") {
+            delete this.dataset.act
+            document.body.append(host)
+          }
+        }
+      },
+    )
+  }
   if (!customElements.get("x-disconnect-emitter")) {
     customElements.define(
       "x-disconnect-emitter",
@@ -482,6 +546,7 @@ beforeAll(async () => {
   for (const name of [
     "guard",
     "lazy",
+    "reentrant",
     "rows",
     "chart",
     "selection",
@@ -630,6 +695,66 @@ describe("branches that were closed so far", () => {
     const rect = root.querySelector("rect")!
     expect(rect.namespaceURI).toBe(SVG_NAMESPACE)
     expect(rect.getAttribute("width")).toBe("1")
+    done()
+  })
+})
+
+describe("a component that changes while a branch is built", () => {
+  async function open(mode: string) {
+    const view = await mount("reentrant")
+    document.body.append(document.createElement("hr"))
+    ;(view.element as HTMLElement & { mode: string }).mode = mode
+    // Changes of public props render at once.
+    const text = visibleText(view.root.querySelector("section")!)
+    await tick()
+    expect(visibleText(view.root.querySelector("section")!)).toBe(text)
+    expect(view.root.querySelectorAll("x-act").length).toBeLessThan(3)
+    return { ...view, text }
+  }
+
+  it("closes the branch again before its bindings run", async () => {
+    for (const mode of ["guard", "switch"]) {
+      const { text, errors, done } = await open(mode)
+      expect(errors).toEqual([])
+      expect(text).toBe("anonnone")
+      done()
+      document.body.replaceChildren()
+    }
+  })
+
+  it("renders the change once all children of the branch exist", async () => {
+    const { root, text, errors, done } = await open("prop")
+    expect(errors).toEqual([])
+    expect(text).toBe("anonnonenew")
+    expect(root.querySelector<HTMLElement>("x-act:last-child")!.dataset.label).toBe("new")
+    done()
+  })
+
+  it("can move while a child connects", async () => {
+    const { element, text, errors, done } = await open("move")
+    expect(errors).toEqual([])
+    expect(document.body.lastChild).toBe(element)
+    expect(text).toBe("anonnoneold")
+    done()
+  })
+
+  it("builds the branch again after a failure", async () => {
+    vi.stubGlobal("reportError", () => {})
+    const { element, root, errors, done } = await open("fail")
+    vi.unstubAllGlobals()
+    expect(errors.map(String)).toEqual(["Error: no options yet"])
+    expect(root.querySelector("button")).toBeNull()
+    element.remove()
+    document.body.append(element)
+    await tick()
+    const buttons = [...root.querySelectorAll("button")]
+    for (const button of buttons) button.click()
+    expect((globalThis as { __naosReentrantLog?: string[] }).__naosReentrantLog).toEqual([
+      "before",
+      "options",
+      "after",
+    ])
+    expect(errors).toHaveLength(1)
     done()
   })
 })

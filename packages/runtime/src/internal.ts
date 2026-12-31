@@ -368,6 +368,8 @@ const F_DECLARATIVE_ROOT = 128
 const F_DOM_PREPARING = 256
 const F_DOM_PREPARED = 512
 const F_IN_QUEUE = 1024
+/** A branch is being built, so not all nodes that an update needs exist. */
+const F_BUILDING = 2048
 
 /** Bit flags packed into `Kernel.flags` (single 32-bit SMI). */
 export const KERNEL_MOUNTED = F_MOUNTED
@@ -1847,7 +1849,7 @@ export function flushSync(kernel: Kernel): void {
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
   kernel.flags &= ~F_PROP_FLUSH_QUEUED
-  if (!(kernel.flags & F_MOUNTED)) return
+  if ((kernel.flags & (F_MOUNTED | F_BUILDING)) !== F_MOUNTED) return
 
   let flushError: unknown
   let didFail = false
@@ -2473,6 +2475,30 @@ export function showBranch(element: HTMLElement, visible: boolean): void {
     element.hidden = !visible
     element.style.display = visible ? "contents" : "none"
   }
+}
+
+/**
+ * Builds the content of a `<Show>`/`<Switch>` branch that opens for the first
+ * time. Its children connect in here and may change the component, which can
+ * even close the branch again. Such a change waits until everything is built.
+ * Then a complete update replaces the running one, which ends on `true`. A
+ * build that fails leaves nothing behind, and the next update tries it again.
+ */
+export function buildBranch(kernel: Kernel, container: Element, build: () => void): boolean {
+  let isBuilt = false
+  kernel.flags |= F_BUILDING
+  try {
+    build.call(kernel.element)
+    isBuilt = true
+  } finally {
+    kernel.flags &= ~F_BUILDING
+    if (!isBuilt) container.replaceChildren()
+  }
+  if (!kernel.dirtyMask && !kernel.cold?.dirtyOverflow) return false
+  // For the effects of what has changed.
+  scheduleFlush(kernel)
+  kernel.spec.update!.call(kernel.element, kernel, -1 as unknown as DirtySources)
+  return true
 }
 
 /** `showBranch()` for the `<g>`/`<tspan>` containers SVG uses, which have no `hidden`. */

@@ -76,9 +76,13 @@ const fileUrl = (path: string) => pathToFileURL(path).href
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 let nextTag = 0
 
-function compile(source: string, name: string, domBackend?: DomBackend) {
+function compile(
+  source: string,
+  name: string,
+  options?: { domBackend?: DomBackend; mode?: "production" },
+) {
   const filename = join(sourceDirectory, `${name}.wc.tsx`)
-  const result = transformComponent({ domBackend, filename, packageJsonPath, source })
+  const result = transformComponent({ ...options, filename, packageJsonPath, source })
   const html = renderDeclarativeShadowDom({ filename, packageJsonPath, source }).html
   return { code: result.code, html, tagName: result.tagName }
 }
@@ -345,6 +349,41 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(errors).toEqual([])
   })
 
+  it("attaches listeners of a branch after the refs, and builds it when hydration fails", async () => {
+    const source = `
+      import { Show, on, state } from "@naos-ui/core"
+      const check = (element: HTMLElement) => {
+        if (element.title === "fail" && element.hasAttribute("data-naos-node")) throw new Error("bad prerender")
+      }
+      export function Wired({ title = "" }: { title?: string }) {
+        const count = state(0)
+        let box: HTMLInputElement | null = null
+        return (
+          <div>
+            <input type="checkbox" checked ref={box} />
+            <p title={title} ref={(element) => check(element)} />
+            <Show when={true}>
+              <button onClick={on(() => count.set(count() + 1), { once: !!box?.checked })}>{count()}</button>
+            </Show>
+          </div>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(source, "wired", { mode: "production" })
+    for (const title of ["", "fail"]) {
+      const page = title ? html.replace("<p ", `<p title="${title}" `) : html
+      const { errors, root } = await hydrate(code, page, tagName)
+      const button = root.querySelector("button")!
+      button.click()
+      await tick()
+      button.click()
+      await tick()
+      expect(button.textContent).toBe("1")
+      expect(root.querySelectorAll("button")).toHaveLength(1)
+      expect(errors).toEqual([])
+    }
+  })
+
   it("handles adjacent, empty, mixed, and SVG dynamic text without wrapper elements", async () => {
     const edgeSource = `
       import { state } from "@naos-ui/core"
@@ -449,7 +488,7 @@ describe("hydration markers for components with static rows (#452)", () => {
   })
 
   it("hydrates prerendered markup with the template backend", async () => {
-    const { code, html, tagName } = compile(panelSource, "panel", "template")
+    const { code, html, tagName } = compile(panelSource, "panel", { domBackend: "template" })
     expect(code).toContain("__naosCreateTemplate`")
     expect(hydrationLookups(code)).toHaveLength(2)
     expect(count(html, "data-naos-node=")).toBe(1)
@@ -517,7 +556,7 @@ describe("hydration markers for components with static rows (#452)", () => {
         )
       }
     `
-    const { code, html, tagName } = compile(richSource, "rich-template", "template")
+    const { code, html, tagName } = compile(richSource, "rich-template", { domBackend: "template" })
     expect(code).toContain("__naosCreateTemplate`")
     expect(code).toContain("__naosDefineForm(this, {")
     expect(code).toContain("__naosReconcileKeyedList")

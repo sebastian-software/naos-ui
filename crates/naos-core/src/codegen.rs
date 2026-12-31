@@ -643,6 +643,7 @@ const ROW_DIRTY: &str = "__naosDirty";
 const WRITE_HELPERS: &[&str] = &[
     "attrKeyword as __naosAttrKeyword",
     "attrValue as __naosAttrValue",
+    "buildBranch as __naosBuildBranch",
     "control as __naosControl",
     "diffAttr as __naosDiffAttr",
     "el as __naosEl",
@@ -766,13 +767,18 @@ impl LazyBranch {
         branch_method_name(&self.field)
     }
 
-    fn built_line(&self) -> String {
-        format!("this.#{} = true;", Self::built_field(&self.field))
-    }
-
     /// Attaches the listeners once the nodes exist.
     fn wire_line(&self) -> Option<String> {
         (!self.listener_lines.is_empty()).then(|| format!("this.#wire{}();", self.method_name()))
+    }
+
+    /// Notes for each of `branches` whether its content exists.
+    fn built_line(branches: &[Self], built: bool) -> String {
+        let targets = branches
+            .iter()
+            .map(|branch| format!("this.#{} = ", Self::built_field(&branch.field)))
+            .collect::<String>();
+        format!("{targets}{built};")
     }
 }
 
@@ -788,10 +794,13 @@ struct BranchBuild {
 }
 
 impl BranchBuild {
+    /// Builds the branch if `condition` opens it for the first time. If that
+    /// changed the component, a complete update has already run.
     fn when(&self, condition: &str) -> String {
         format!(
-            "if ({condition} && !this.#{}) this.#build{}();",
+            "if ({condition} && !this.#{} && __naosBuildBranch(__naosInstance, this.#{}, this.#build{})) return;",
             LazyBranch::built_field(&self.field),
+            self.field,
             branch_method_name(&self.field)
         )
     }
@@ -2921,6 +2930,11 @@ impl<'a> CodeGenerator<'a> {
         } else {
             self.emit_mount_ops(code)?;
         }
+        if !self.lazy_branches.is_empty() {
+            // Also after a hydration that failed.
+            let line = LazyBranch::built_line(&self.lazy_branches, false);
+            writeln!(code, "      {line}").map_err(format_error)?;
+        }
         writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
@@ -3006,10 +3020,9 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
-        // Prerendered HTML holds every branch, also the closed ones. The flags
-        // come last: after an error `mount()` starts over without content.
-        let wiring = self.lazy_branches.iter().filter_map(LazyBranch::wire_line);
-        for line in wiring.chain(self.lazy_branches.iter().map(LazyBranch::built_line)) {
+        if !self.lazy_branches.is_empty() {
+            // Prerendered HTML holds every branch, also the closed ones.
+            let line = LazyBranch::built_line(&self.lazy_branches, true);
             writeln!(code, "      {line}").map_err(format_error)?;
         }
         writeln!(code, "    }},").map_err(format_error)?;
@@ -3022,16 +3035,12 @@ impl<'a> CodeGenerator<'a> {
         for branch in &self.lazy_branches {
             let name = branch.method_name();
             let container = format!("this.#{}", branch.field);
-            // The flag comes first: content that connects or fails in here
-            // must not be built twice.
-            let mut lines = vec![branch.built_line()];
-            lines.extend(branch_build_lines(
-                &branch.ops,
-                &branch.variable,
-                &container,
-                |field| self.is_elided(field),
-            ));
+            let mut lines =
+                branch_build_lines(&branch.ops, &branch.variable, &container, |field| {
+                    self.is_elided(field)
+                });
             lines.extend(branch.wire_line());
+            lines.push(LazyBranch::built_line(std::slice::from_ref(branch), true));
             writeln!(code, "  #build{name}() {{").map_err(format_error)?;
             for line in lines.iter().flat_map(|line| line.lines()) {
                 writeln!(code, "    {line}").map_err(format_error)?;
@@ -3050,14 +3059,21 @@ impl<'a> CodeGenerator<'a> {
 
     /// Refs and listeners need the nodes of either `mount()` or `hydrate()`.
     fn emit_wire(&self, code: &mut String) -> CompilerResult<()> {
-        if self.ref_lines.is_empty() && self.listener_lines.is_empty() {
+        // The branches that are there already, because they were prerendered.
+        let branches = self.lazy_branches.iter().filter_map(|branch| {
+            let built = LazyBranch::built_field(&branch.field);
+            Some(format!("if (this.#{built}) {}", branch.wire_line()?))
+        });
+        let branches = branches.collect::<Vec<_>>();
+        if self.ref_lines.is_empty() && self.listener_lines.is_empty() && branches.is_empty() {
             return Ok(());
         }
         writeln!(code, "    wire() {{").map_err(format_error)?;
         if self.ref_uses_self_alias {
             writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
         }
-        for line in self.ref_lines.iter().chain(&self.listener_lines) {
+        let own = self.ref_lines.iter().chain(&self.listener_lines);
+        for line in own.chain(&branches) {
             writeln!(code, "      {line}").map_err(format_error)?;
         }
         writeln!(code, "    }},").map_err(format_error)?;
