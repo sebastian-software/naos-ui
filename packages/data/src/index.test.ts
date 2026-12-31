@@ -10,6 +10,7 @@ import {
   replaceEqualDeep,
   subscriptionResource,
   type NaosResource,
+  type NaosResourceSubscriptionNext,
 } from "./index.js"
 
 describe("resource keys", () => {
@@ -80,6 +81,26 @@ describe("resource keys", () => {
     expect(key(foreign.view)).toBe(key(new DataView(new Uint8Array([1, 2]).buffer)))
     expect(key(new Uint8Array([9, 1, 2]).subarray(1))).toBe(key(new Uint8Array([1, 2])))
     expect(key(new ArrayBuffer(0))).not.toBe(key({}))
+    // A changed prototype doesn't make it a plain object.
+    const bare = (byte: number) => Object.setPrototypeOf(new Uint8Array([byte]).buffer, null)
+    expect(key(bare(1))).toBe(key(new Uint8Array([1]).buffer))
+    expect(key(bare(1))).not.toBe(key(bare(2)))
+    // Neither do properties of its own.
+    const tagged = (byte: number, extra: object) => Object.assign(bare(byte) as object, extra)
+    expect(key(tagged(1, { tag: 1 }))).not.toBe(key(tagged(2, { tag: 1 })))
+  })
+
+  it("reads nothing but the keys of an object", () => {
+    const strict = new Proxy({ page: 1 } as Record<PropertyKey, unknown>, {
+      get(target, name) {
+        if (!(name in target)) throw new Error(`Unknown property ${String(name)}`)
+        return target[name]
+      },
+      has() {
+        throw new Error("Not expected")
+      },
+    })
+    expect(normalizeResourceKey([strict]).key).toBe('~[{"page":1}]')
   })
 
   it.each([
@@ -1694,6 +1715,191 @@ describe("cache eviction", () => {
     }
   })
 
+  it("starts the window over when an idle entry is written", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.retain("idle")()
+      vi.advanceTimersByTime(30)
+      cache.set("idle", { data: "written", status: "success" })
+
+      vi.advanceTimersByTime(49)
+      expect(cache.snapshot("idle")).toEqual({ data: "written", status: "success" })
+      vi.advanceTimersByTime(1)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts an idle entry whose mutations overlapped", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", 1]])
+      let resolveFirst!: (value: number) => void
+      let rejectSecond!: (error: Error) => void
+      const firstDone = cache.mutate(
+        "idle",
+        new Promise<number>((resolve) => {
+          resolveFirst = resolve
+        }),
+      )
+      const secondDone = cache.mutate<number>(
+        "idle",
+        new Promise<number>((_resolve, reject) => {
+          rejectSecond = reject
+        }),
+        { optimisticData: 3 },
+      )
+
+      resolveFirst(2)
+      await firstDone
+      // The rollback writes to the entry that the first mutation released.
+      rejectSecond(new Error("offline"))
+      await expect(secondDone).rejects.toThrow("offline")
+      expect(cache.snapshot("idle")).toEqual({ data: 2, status: "success" })
+
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts an idle entry after a write that failed, but not one that replaced it", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", { value: 1 }]])
+      const write = (read: () => number) =>
+        cache.set("idle", {
+          data: Object.defineProperty({}, "value", { enumerable: true, get: read }),
+          status: "success",
+        })
+      expect(() =>
+        write(() => {
+          throw new Error("unreadable")
+        }),
+      ).toThrow("unreadable")
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+
+      cache.hydrate([["idle", { value: 1 }]])
+      write(() => {
+        cache.delete("idle")
+        cache.set("idle", { data: "new", status: "success" })
+        return 2
+      })
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ data: "new", status: "success" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("evicts what a subscription pushed before it failed to start", () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      expect(() =>
+        cache.attachSubscription<number, string, string>("live", "live", (_key, { next }) => {
+          next(null, 1)
+          throw new Error("no socket")
+        }),
+      ).toThrow("no socket")
+      expect(cache.snapshot("live")).toEqual({ data: 1, status: "success" })
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("live")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("drops a subscription's update when its updater deletes the key", () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    let push: NaosResourceSubscriptionNext<string, string> | undefined
+    cache.attachSubscription<string, string, string>("live", "live", (_key, { next }) => {
+      push = next
+      return () => {}
+    })
+    push!(null, () => {
+      cache.delete("live")
+      return "late"
+    })
+    expect(cache.snapshot("live")).toEqual({ status: "pending" })
+  })
+
+  it.each([0, 50])(
+    "keeps what replaced the entry of a failed subscription (keepAlive %i)",
+    async (keepAlive) => {
+      vi.useFakeTimers()
+      try {
+        const cache = new NaosResourceCache({ keepAlive })
+        const replace = (): void => {
+          cache.delete("live")
+          cache.set("live", { data: "new", status: "success" })
+        }
+        const attach = (fail: (attempt: number, signal: AbortSignal) => void): void => {
+          let attempt = 0
+          expect(() =>
+            cache.attachSubscription<string, string, string>(
+              "live",
+              "live",
+              (_key, { next, signal }) => {
+                next(null, "pushed")
+                fail(++attempt, signal)
+                throw new Error("no socket")
+              },
+            ),
+          ).toThrow("no socket")
+          vi.advanceTimersByTime(100)
+          expect(cache.snapshot("live")).toEqual({ data: "new", status: "success" })
+          cache.delete("live")
+        }
+
+        // Replaced by an abort handler, or by the subscriber itself.
+        attach((_attempt, signal) => signal.addEventListener("abort", replace))
+        attach(replace)
+        // The same when a consumer joined, so the cache connects a second time.
+        const report = vi.fn()
+        vi.stubGlobal("reportError", report)
+        const join = (): void => {
+          cache.attachSubscription<string, string, string>("live", "live", () => () => {})
+        }
+        attach((attempt, signal) => {
+          if (attempt === 1) join()
+          else signal.addEventListener("abort", replace)
+        })
+        attach((attempt) => (attempt === 1 ? join() : replace()))
+        await flush()
+        expect(report).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it("keeps an entry while a fetch handle that was answered from the cache is held", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.hydrate([["idle", 1]])
+      vi.advanceTimersByTime(40)
+      const handle = cache.startFetch("idle", "idle", async () => 2)
+      expect(await handle.promise).toBe(1)
+
+      vi.advanceTimersByTime(100)
+      expect(cache.snapshot("idle")).toEqual({ data: 1, status: "success" })
+      handle.release()
+      vi.advanceTimersByTime(50)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("cancels a pending eviction when the key is used again", async () => {
     vi.useFakeTimers()
     try {
@@ -2905,7 +3111,7 @@ describe("single shared eviction timer", () => {
     }
   })
 
-  it("evicts staggered entries in FIFO order and re-arms only when the head is cancelled", () => {
+  it("evicts staggered entries in FIFO order with one timer that re-arms when it fires", () => {
     vi.useFakeTimers()
     try {
       const cache = new NaosResourceCache({ keepAlive: 100 })
@@ -2933,12 +3139,15 @@ describe("single shared eviction timer", () => {
       const unsubB = cache.subscribe("b", () => {})
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
 
-      // Cancelling head entry "a" re-arms the single timer for new head "c" (at t=160).
+      // Neither does cancelling head entry "a". The timer fires for it at t=100
+      // and arms itself for "c" (at t=160).
       const unsubA = cache.subscribe("a", () => {})
       expect(vi.getTimerCount()).toBe(1)
-      expect(setTimeoutSpy).toHaveBeenCalledTimes(2)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
 
       vi.advanceTimersByTime(99) // t = 159
+      expect(vi.getTimerCount()).toBe(1)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(2)
       expect(cache.snapshot("c")).toEqual({ status: "success", data: "c" })
 
       vi.advanceTimersByTime(1) // t = 160

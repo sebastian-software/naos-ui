@@ -425,19 +425,26 @@ export class NaosResourceCache {
     structuralSharing = this.#structuralSharing,
   ): void {
     this.#restored.delete(key)
+    const isIdle = this.#evictions.has(key)
     const entry = this.#entry<Data, Error>(key)
-    let nextState = state
-    if (structuralSharing && state.data !== undefined && entry.state.data !== undefined) {
-      const sharedData = replaceEqualDeep(entry.state.data, state.data)
-      if (!Object.is(sharedData, state.data)) {
-        nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
+    try {
+      let nextState = state
+      if (structuralSharing && state.data !== undefined && entry.state.data !== undefined) {
+        const sharedData = replaceEqualDeep(entry.state.data, state.data)
+        if (!Object.is(sharedData, state.data)) {
+          nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
+        }
       }
+      if (statesEqual(entry.state, nextState)) {
+        return
+      }
+      entry.state = nextState
+      notifyListeners(entry.listeners)
+    } finally {
+      // Nobody releases an idle entry again, so its window starts over here,
+      // unless code that ran during the write replaced the entry.
+      if (isIdle && this.#entries.get(key) === entry) this.#scheduleEviction(key)
     }
-    if (statesEqual(entry.state, nextState)) {
-      return
-    }
-    entry.state = nextState
-    notifyListeners(entry.listeners)
   }
 
   /** Listen for changes to a key. Returns the unsubscribe function. */
@@ -712,7 +719,7 @@ export class NaosResourceCache {
     ) {
       return {
         promise: Promise.resolve(previous.data),
-        release: once(() => this.#scheduleEviction(key)),
+        release: this.retain(key),
       }
     }
 
@@ -874,14 +881,10 @@ export class NaosResourceCache {
 
         if (typeof data === "function") {
           const previousData = stateData(this.snapshot<Data, Error>(key))
-          this.#set<Data, Error>(
-            key,
-            {
-              data: (data as (current: Data | undefined) => Data)(previousData),
-              status: "success",
-            },
-            structuralSharing,
-          )
+          const nextData = (data as (current: Data | undefined) => Data)(previousData)
+          // The updater may have deleted the key, which ends this attempt.
+          if (signal.aborted) return
+          this.#set<Data, Error>(key, { data: nextData, status: "success" }, structuralSharing)
           return
         }
 
@@ -917,6 +920,11 @@ export class NaosResourceCache {
       // this record, so connect once more on their behalf, as each would have
       // done had it not joined.
       record.references -= 1
+      // The attempt may have pushed a value before it failed. Only that entry
+      // goes with it, not one that an abort handler puts in its place.
+      const ownEntry = (): CacheEntry<unknown, unknown> | undefined =>
+        this.#subscriptions.get(key) === record ? this.#entries.get(key) : undefined
+      let entry = ownEntry()
       // Unregister an unreferenced record before aborting it, so an abort
       // handler that opens a fallback subscription for this key starts a
       // fresh one instead of joining (and retrying) the failed attempt.
@@ -931,6 +939,7 @@ export class NaosResourceCache {
           connect()
           connected = true
         } catch (retryError) {
+          entry = ownEntry()
           // The caller gets its own error below; this one belongs to the
           // joined consumers, which have no call to throw it from.
           reportListenerError(retryError)
@@ -941,6 +950,7 @@ export class NaosResourceCache {
           this.#subscriptions.delete(key)
         }
         record.controller.abort()
+        if (entry && this.#entries.get(key) === entry) this.#scheduleEviction(key)
       }
       throw error
     }
@@ -1136,16 +1146,10 @@ export class NaosResourceCache {
   }
 
   #cancelEviction(key: string): void {
-    if (!this.#evictions.has(key)) {
-      return
-    }
-    const wasHead = this.#evictions.keys().next().value === key
-    this.#evictions.delete(key)
-    if (this.#evictions.size === 0) {
-      this.#clearEvictionTimer()
-    } else if (wasHead) {
-      this.#armEvictionTimer()
-    }
+    // The timer stays when the first deadline goes away. It then finds nothing
+    // due and arms itself for the next one. Asking for the first entry here
+    // would step over all the ones deleted before.
+    if (this.#evictions.delete(key) && this.#evictions.size === 0) this.#clearEvictionTimer()
   }
 
   #clearEvictionTimer(): void {
@@ -1604,12 +1608,10 @@ function stableStringify(value: unknown, ancestors: object[]): string {
   }
 
   // Binary data (Convex bytes, for example) keys by its type and contents.
-  // The checks use built-in internal-slot accessors, which work across realms
-  // (iframes) and can't be spoofed by a toStringTag.
-  if (isArrayBuffer(value) || ArrayBuffer.isView(value)) {
-    const bytes = isArrayBuffer(value)
-      ? new Uint8Array(value)
-      : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  if (isBinary(value)) {
+    const bytes = ArrayBuffer.isView(value)
+      ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+      : new Uint8Array(value)
     const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
     return `${binaryType(value)}(${hex})`
   }
@@ -1649,6 +1651,20 @@ const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
   ArrayBuffer.prototype,
   "byteLength",
 )?.get
+
+// The checks use built-in internal-slot accessors, which work across realms
+// (iframes) and can't be spoofed by a toStringTag or a changed prototype.
+function isBinary(value: object): value is ArrayBuffer | ArrayBufferView {
+  if (ArrayBuffer.isView(value)) return true
+  if (Array.isArray(value)) return false
+  // The accessor for an ArrayBuffer throws for everything else, which is slow.
+  // An ordinary object with keys goes without it. A buffer only looks like one
+  // if someone gave it both the prototype and a property of a plain object.
+  if (Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length > 0) {
+    return false
+  }
+  return isArrayBuffer(value)
+}
 
 // The byteLength getter throws for anything but an ArrayBuffer, from any realm.
 function isArrayBuffer(value: object): value is ArrayBuffer {
