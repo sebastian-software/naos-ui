@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test"
 import { examples } from "../src/examples"
 import { componentExamples } from "../../shared/component-examples"
+import { replaceEditorText } from "./editor-input"
 
 // These flows drive the side-by-side studio. On a phone the editor and the
 // preview are separate views; tests/layout.spec.ts covers that layout.
@@ -98,7 +99,7 @@ test("opens a linked example, switches studio tabs and themes, and recovers afte
   await page.getByRole("tab", { name: "Preview" }).click()
 
   // Invalid edit surfaces diagnostics, switching example recovers cleanly
-  await page.locator(".cm-content").fill("export function Broken( {")
+  await replaceEditorText(page, "export function Broken( {")
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#diagnostics")).toBeVisible()
 
@@ -126,7 +127,7 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
 
   const edited = "export function Shared() {\n  return <p>Edited in the playground</p>\n}\n"
-  await page.locator(".cm-content").fill(edited)
+  await replaceEditorText(page, edited)
   await expect(preview.getByText("Edited in the playground")).toBeVisible()
 
   // The copied link carries the edit and reproduces it in a fresh browser.
@@ -196,11 +197,10 @@ test("shares and keeps edited code, and marks a stale preview after a failed bui
 
   // A failed build marks the source and dims the last good preview.
   // Conditional JSX is rejected with a source location (parse errors carry none).
-  await page
-    .locator(".cm-content")
-    .fill(
-      "export function Shared({ flag = false }) {\n  return <p>{flag ? <b>yes</b> : <i>no</i>}</p>\n}\n",
-    )
+  await replaceEditorText(
+    page,
+    "export function Shared({ flag = false }) {\n  return <p>{flag ? <b>yes</b> : <i>no</i>}</p>\n}\n",
+  )
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#diagnostics")).toBeVisible()
   await expect(page.locator("#preview")).toHaveAttribute("data-stale", "true")
@@ -240,11 +240,10 @@ test("compiles deeply nested input without crashing the renderer", async ({ page
   // compiler unit tests (diagnostic, trap, fresh instance) and, for the
   // editor's own parser, by tests/editor-stack.spec.ts.
   const depth = 900
-  await page
-    .locator(".cm-content")
-    .fill(
-      `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`,
-    )
+  await replaceEditorText(
+    page,
+    `export function Deep() {\n  return ${"<div>".repeat(depth)}deepest${"</div>".repeat(depth)}\n}\n`,
+  )
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(preview.getByText("deepest")).toBeVisible()
   await expect(page.locator("#diagnostics")).toBeHidden()
@@ -280,7 +279,7 @@ test("runs user code in an opaque-origin sandbox that cannot reach the playgroun
   )
 }
 `
-  await page.locator(".cm-content").fill(probe)
+  await replaceEditorText(page, probe)
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(preview.getByText("origin null")).toBeVisible()
   await expect(preview.getByText(/^parent /)).toHaveText("parent blocked SecurityError")
@@ -299,11 +298,10 @@ test("renders edits in a fresh frame and reports errors from user code", async (
   const firstFrame = await page.locator(ACTIVE_FRAME).elementHandle()
 
   // A debounced edit renders in a new frame that replaces the old one.
-  await page
-    .locator(".cm-content")
-    .fill(
-      'export function Updated() {\n  return <button onClick={() => { throw new Error("clicked boom") }}>Explode</button>\n}\n',
-    )
+  await replaceEditorText(
+    page,
+    'export function Updated() {\n  return <button onClick={() => { throw new Error("clicked boom") }}>Explode</button>\n}\n',
+  )
   await expect(preview.getByRole("button", { name: "Explode" })).toBeVisible()
   expect(await firstFrame?.evaluate((frame) => frame.isConnected)).toBe(false)
   await expect(page.locator("#preview iframe")).toHaveCount(1)
@@ -314,11 +312,10 @@ test("renders edits in a fresh frame and reports errors from user code", async (
   await expect(page.locator("#preview-error")).toHaveText("Preview error: clicked boom")
 
   // A module that fails to load keeps the last working preview and says why.
-  await page
-    .locator(".cm-content")
-    .fill(
-      'import "@naos-ui/primitives/missing"\n\nexport function Broken() {\n  return <p>never</p>\n}\n',
-    )
+  await replaceEditorText(
+    page,
+    'import "@naos-ui/primitives/missing"\n\nexport function Broken() {\n  return <p>never</p>\n}\n',
+  )
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await expect(page.locator("#preview-error")).toContainText("Preview failed:")
   await expect(page.locator("#preview")).toHaveAttribute("data-stale", "true")
@@ -331,7 +328,9 @@ test("captures events and form data from the sandboxed preview", async ({ page }
   const preview = page.frameLocator(ACTIVE_FRAME)
   await expect(preview.getByRole("button", { name: /Count/ })).toBeVisible()
 
-  await page.locator(".cm-content").fill(`export function Inspected() {
+  await replaceEditorText(
+    page,
+    `export function Inspected() {
   return (
     <form>
       <input name="release" value="v2" />
@@ -349,7 +348,8 @@ test("captures events and form data from the sandboxed preview", async ({ page }
     </form>
   )
 }
-`)
+`,
+  )
   await page.getByRole("button", { name: "Run", exact: true }).click()
   await preview.getByRole("button", { name: "Press" }).click()
   await expect(page.locator("#event-badge")).toHaveText("1")
