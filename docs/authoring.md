@@ -887,6 +887,49 @@ installed on the row element: `currentTarget`, bubbling order and
 * handlers on an element that has a `ref`, a spread or a child component inside,
   and handlers on a component itself
 
+### Formatting dates and numbers in rows
+
+When the items of a list change, Naos evaluates the row expressions of all
+rendered items again and writes only the values that differ. Reading a field
+costs next to nothing, but `toLocaleString()`, `toLocaleDateString()` and
+`toLocaleTimeString()` are slow when you pass options, because browsers create a
+new formatter for each call. In our benchmarks, 1,000 such calls took 15 to 76 ms
+depending on the browser. That time is spent when the list is created and again
+for each change.
+
+Create the formatter once in the module and call its `format()` method in the
+row. The same 1,000 calls then took 1 ms or less:
+
+```tsx
+import { For, state } from "@naos-ui/core"
+
+type Order = { id: string; placedAt: number; total: number }
+
+const dates = new Intl.DateTimeFormat("en-US", { dateStyle: "medium" })
+const dollars = new Intl.NumberFormat("en-US", { currency: "USD", style: "currency" })
+
+export function OrderList() {
+  const orders = state<Order[]>([])
+
+  return (
+    <ul>
+      <For each={orders()}>
+        {(order) => (
+          <li key={order.id}>
+            {dates.format(order.placedAt)}: {dollars.format(order.total)}
+          </li>
+        )}
+      </For>
+    </ul>
+  )
+}
+```
+
+For other expensive work, compute the value once when the data arrives and keep it
+on the item.
+
+### Child components and control flow
+
 PascalCase child components are rewritten to inferred Custom Element tags.
 Direct `.wc` imports are preserved as side-effect imports so the generated child
 element module still runs.
