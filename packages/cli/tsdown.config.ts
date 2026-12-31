@@ -3,7 +3,7 @@ import { defineConfig } from "tsdown/config"
 export default defineConfig({
   clean: true,
   deps: {
-    skipNodeModulesBundle: true,
+    neverBundle: true,
   },
   dts: {
     build: true,

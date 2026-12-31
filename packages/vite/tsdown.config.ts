@@ -11,7 +11,7 @@ const VITE_IMPORT = /^import \{([^}]*)\} from "vite";$/gm
 export default defineConfig({
   clean: true,
   deps: {
-    skipNodeModulesBundle: true,
+    neverBundle: true,
   },
   dts: {
     build: true,

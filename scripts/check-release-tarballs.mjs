@@ -3,8 +3,9 @@
 // Usage: node scripts/check-release-tarballs.mjs <dir> [--expect all|js|native|any] [--version <v>]
 //
 // Every tarball must belong to the release set, carry the release version, ship
-// a LICENSE, contain its entry points, and declare no pnpm-only dependency
-// specs (`workspace:` or `catalog:`), which npm can't install.
+// a LICENSE, contain its entry points, bundle no third-party code, and declare
+// no pnpm-only dependency specs (`workspace:` or `catalog:`), which npm can't
+// install.
 
 import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
@@ -170,7 +171,34 @@ export function validateTarballEntries(entries, { file, version }) {
     }
   }
 
+  // Dependencies stay imports. A bundled copy can't be updated or deduplicated,
+  // and some break: 2.1.0 shipped esbuild inside @naos-ui/unplugin (#620).
+  for (const [path, contents] of entries) {
+    for (const dependency of bundledDependencies(path, contents)) {
+      const file = path.slice("package/".length, -".map".length)
+      errors.push(`${label}: ${file} bundles ${dependency}`)
+    }
+  }
+
   return { errors, manifest }
+}
+
+/** Packages whose code a source map lists as a source of the published file. */
+function bundledDependencies(path, contents) {
+  if (!/\.[cm]?js\.map$/.test(path)) {
+    return []
+  }
+  let sources
+  try {
+    sources = JSON.parse(contents.toString("utf8")).sources
+  } catch {
+    return []
+  }
+  const names = (Array.isArray(sources) ? sources : []).flatMap((source) => {
+    const match = /.*(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)/.exec(source ?? "")
+    return match ? [match[1]] : []
+  })
+  return new Set(names)
 }
 
 function entryPoints(manifest) {
