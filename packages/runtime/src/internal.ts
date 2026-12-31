@@ -1912,7 +1912,8 @@ export function flush(kernel: Kernel): void {
       return
     }
     if (kernel.flags & F_BRANCH_PASS) {
-      ;[dirty, extra, connection] = branchesHook!.settle(kernel, mask, overflow, connection)
+      ;[dirty, extra] = branchesHook!.settle(kernel, mask, overflow, connection)
+      connection = kernel.connection
     }
     kernel.spec.syncFormValue?.call(kernel.element, kernel, dirty, extra)
     // A host moved while rendering already ran its effects in the reconnect.
@@ -2579,15 +2580,14 @@ function recordPass(kernel: Kernel, mask: number, overflow: Set<string> | null):
 
 /**
  * Inserts the new branches and updates the bindings of what changed meanwhile.
- * Returns the dirty sources of the whole update for its effects, and the
- * connection they belong to: a host that moved meanwhile left them to it.
+ * Returns the dirty sources of the whole update for its effects.
  */
 function settleBranches(
   kernel: Kernel,
   mask: number,
   overflow: Set<string> | null,
   connection: number,
-): readonly [dirty: DirtySources, overflow: DirtySources, connection: number] {
+): readonly [dirty: DirtySources, overflow: DirtySources] {
   const pass = branchPasses.get(kernel)!
   const isBitmask = kernel.spec.bitmask === true
   const toDirty = (passMask: number, passOverflow: Set<string> | null): DirtySources =>
@@ -2596,7 +2596,9 @@ function settleBranches(
       : passMask === -1
         ? null
         : (passOverflow ?? emptyDirtySet)
-  recordPass(kernel, mask, overflow)
+  // If the host moved before its first new branch, the effects already ran for
+  // what changed up to then.
+  if (pass.connection === connection) recordPass(kernel, mask, overflow)
   // Only new branches need another pass. Other changes are up to the next update.
   while (pass.branches.length > 0) {
     insertBranches(kernel, pass)
@@ -2611,11 +2613,7 @@ function settleBranches(
     runUpdatePass(kernel, toDirty(nextMask, next), isBitmask ? next : null)
   }
   finishBranches(kernel)
-  return [
-    toDirty(pass.mask, pass.overflow),
-    isBitmask ? pass.overflow : null,
-    pass.connection === kernel.connection ? connection : kernel.connection,
-  ]
+  return [toDirty(pass.mask, pass.overflow), isBitmask ? pass.overflow : null]
 }
 
 /** `showBranch()` for the `<g>`/`<tspan>` containers SVG uses, which have no `hidden`. */

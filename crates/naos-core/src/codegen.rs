@@ -755,6 +755,16 @@ struct LazyBranch {
     variable: String,
     ops: Vec<DomOp>,
     listener_lines: Vec<String>,
+    state: BranchState,
+}
+
+/// The field that says which branch of a `<Show>`/`<Switch>` is active.
+struct BranchState {
+    field: String,
+    /// Its value while this branch is active.
+    active: String,
+    /// Its value while none is.
+    none: &'static str,
 }
 
 impl LazyBranch {
@@ -3037,9 +3047,23 @@ impl<'a> CodeGenerator<'a> {
                 branch_build_lines(&branch.ops, &branch.variable, "__naosContent", |field| {
                     self.is_elided(field)
                 });
-            lines.extend(branch.wire_line());
-            // Last, so a build that fails is tried again.
-            lines.push(LazyBranch::built_line(std::slice::from_ref(branch), true));
+            let built = LazyBranch::built_line(std::slice::from_ref(branch), true);
+            // Last, so a build that fails is tried again. Only the listeners
+            // can fail. The branch isn't active then, or updates would bind
+            // the nodes the next try replaces.
+            if let Some(wire) = branch.wire_line() {
+                let BranchState {
+                    field,
+                    active,
+                    none,
+                } = &branch.state;
+                lines.insert(0, format!("this.#{field} = {none};"));
+                lines.push(wire);
+                lines.push(built);
+                lines.push(format!("this.#{field} = {active};"));
+            } else {
+                lines.push(built);
+            }
             lines.push("return __naosContent;".to_owned());
             writeln!(code, "  #build{name}() {{").map_err(format_error)?;
             for line in lines.iter().flat_map(|line| line.lines()) {
@@ -4145,14 +4169,25 @@ impl<'a> CodeGenerator<'a> {
             && self.math_children == MathChildren::Outside
             && self.virtual_thead_row_index.is_none();
         let is_eager = self.builds_branches_at_mount(element);
-        let content = self.emit_branch(&content_variable, &content_field, is_eager, |generator| {
-            generator.emit_children(
-                &content_variable,
-                &element.children,
-                can_hoist_static,
-                element.span,
-            )
-        });
+        let state = |is_active: bool| BranchState {
+            field: active_field.clone(),
+            active: is_active.to_string(),
+            none: "null",
+        };
+        let content = self.emit_branch(
+            &content_variable,
+            &content_field,
+            state(true),
+            is_eager,
+            |generator| {
+                generator.emit_children(
+                    &content_variable,
+                    &element.children,
+                    can_hoist_static,
+                    element.span,
+                )
+            },
+        );
         self.branch_guards.pop();
         lines.extend(content?.map(|build| build.when(&active)));
         lines.push(control_flow_visibility_update(
@@ -4165,10 +4200,15 @@ impl<'a> CodeGenerator<'a> {
             // evaluated, and then the fallback doesn't exist yet.
             self.branch_guards
                 .push((format!("{active} === false"), when_dependencies.clone()));
-            let fallback =
-                self.emit_branch(&fallback_variable, &fallback_field, is_eager, |generator| {
+            let fallback = self.emit_branch(
+                &fallback_variable,
+                &fallback_field,
+                state(false),
+                is_eager,
+                |generator| {
                     generator.emit_show_fallback(&fallback_variable, fallback, element.span)
-                });
+                },
+            );
             self.branch_guards.pop();
             lines.extend(fallback?.map(|build| build.when(&inactive)));
         }
@@ -4205,6 +4245,7 @@ impl<'a> CodeGenerator<'a> {
         &mut self,
         variable: &str,
         field: &str,
+        state: BranchState,
         is_eager: bool,
         emit: impl FnOnce(&mut Self) -> CompilerResult<()>,
     ) -> CompilerResult<Option<BranchBuild>> {
@@ -4231,6 +4272,7 @@ impl<'a> CodeGenerator<'a> {
             variable: variable.to_owned(),
             ops: self.mount_ops.split_off(ops_start),
             listener_lines: self.listener_lines.split_off(listeners_start),
+            state,
         });
         Ok(Some(BranchBuild {
             field: field.to_owned(),
@@ -4364,14 +4406,25 @@ impl<'a> CodeGenerator<'a> {
             let can_hoist_static = !self.svg_children
                 && self.math_children == MathChildren::Outside
                 && self.virtual_thead_row_index.is_none();
-            let branch = self.emit_branch(&branch_variable, branch_field, is_eager, |generator| {
-                generator.emit_children(
-                    &branch_variable,
-                    &switch_match.children,
-                    can_hoist_static,
-                    element.span,
-                )
-            });
+            let state = BranchState {
+                field: selected_field.clone(),
+                active: match_index.to_string(),
+                none: "-1",
+            };
+            let branch = self.emit_branch(
+                &branch_variable,
+                branch_field,
+                state,
+                is_eager,
+                |generator| {
+                    generator.emit_children(
+                        &branch_variable,
+                        &switch_match.children,
+                        can_hoist_static,
+                        element.span,
+                    )
+                },
+            );
             self.branch_guards.pop();
             update_lines.extend(branch?.map(|build| build.when(&is_selected)));
             update_lines.push(control_flow_visibility_update(

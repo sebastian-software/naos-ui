@@ -286,6 +286,79 @@ export function Cascade({
 }
 `
 
+// Opens a branch whose listener fails, in the middle of an update.
+const retrySource = `
+import { For, Match, Show, Switch, on, state } from "@naos-ui/core"
+
+let failures = 1
+const options = () => {
+  if (failures-- > 0) throw new Error("no options yet")
+  return {}
+}
+export const failAgain = () => {
+  failures = 1
+}
+
+export function Retry({
+  first = false,
+  kind = "",
+  second = false,
+}: { first?: boolean; kind?: string; second?: boolean } = {}) {
+  const rows = state([1, 2])
+  return (
+    <div>
+      <Show when={first}><x-chain id="a" data-first={first} /></Show>
+      <Show when={second && kind === "show"}>
+        <button onClick={on(() => {}, options())}>{kind}</button>
+        <Show when={first}><i>nested</i></Show>
+        <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+      </Show>
+      <Show
+        when={!second || kind !== "fallback"}
+        fallback={
+          <p>
+            <button onClick={on(() => {}, options())}>{kind}</button>
+            <Show when={first}><i>nested</i></Show>
+            <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+          </p>
+        }
+      >
+        <u />
+      </Show>
+      <Switch>
+        <Match when={second && kind === "switch"}>
+          <button onClick={on(() => {}, options())}>{kind}</button>
+          <Show when={first}><i>nested</i></Show>
+          <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+`
+
+const movedSource = `
+import { Show, effect, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosMovedLog?: string[] }).__naosMovedLog = [] as string[])
+
+export function Moved({ isActive = false }: { isActive?: boolean } = {}) {
+  const ready = state(false)
+  effect(() => {
+    log.push("ready " + ready())
+  })
+  effect(() => {
+    log.push("active " + isActive)
+  })
+  return (
+    <div>
+      <x-chain data-first={isActive} onReady={() => ready.set(true)} />
+      <Show when={isActive && ready()}><b>open</b></Show>
+    </div>
+  )
+}
+`
+
 const nestedFallbackSource = `
 import { Show, host } from "@naos-ui/core"
 
@@ -729,6 +802,8 @@ beforeAll(async () => {
   compile("editor", editorSource)
   compile("panel", panelSource(tags.editor!))
   compile("cascade", cascadeSource)
+  compile("retry", retrySource)
+  compile("moved", movedSource)
   compile("nested-fallback", nestedFallbackSource)
   compile("controls", controlsSource)
   compile("rows", rowsSource)
@@ -831,6 +906,8 @@ beforeAll(async () => {
     "editor",
     "panel",
     "cascade",
+    "retry",
+    "moved",
     "nested-fallback",
     "controls",
     "rows",
@@ -1065,6 +1142,45 @@ describe("a component that changes while children of a new branch connect", () =
     }
     Object.assign(element, { first: true })
     expect(connected).toEqual(["a of 1", "b of 2"])
+    expect(errors).toEqual([])
+    onChain = undefined
+    done()
+  })
+
+  it("keeps the content of a branch whose build failed in between", async () => {
+    vi.stubGlobal("reportError", () => {})
+    for (const kind of ["show", "fallback", "switch"]) {
+      const { element, root, errors, done } = await mount("retry")
+      const { failAgain } = (await import(
+        /* @vite-ignore */ fileUrl(join(directory, "retry.gen.js"))
+      )) as { failAgain: () => void }
+      failAgain()
+      Object.assign(element, { kind })
+      onChain = (_id, event) => {
+        if (event === "data-first") Object.assign(element, { second: true })
+      }
+      Object.assign(element, { first: true })
+      expect(errors.map(String), kind).toEqual(["Error: no options yet"])
+      expect(visibleText(root.querySelector("div")!), kind).toBe(`${kind}nested12`)
+      onChain = undefined
+      done()
+    }
+    vi.unstubAllGlobals()
+  })
+
+  it("runs its effects for a change after it moved and before a branch opens", async () => {
+    const { element, root, errors, done } = await mount("moved")
+    const log = (globalThis as { __naosMovedLog?: string[] }).__naosMovedLog!
+    log.length = 0
+    onChain = (_id, event) => {
+      if (event !== "data-first") return
+      document.body.append(element)
+      root.querySelector("x-chain")!.dispatchEvent(new CustomEvent("ready"))
+    }
+    Object.assign(element, { isActive: true })
+    await tick()
+    expect(visibleText(root.querySelector("div")!)).toBe("open")
+    expect(log).toEqual(["ready false", "active true", "ready true"])
     expect(errors).toEqual([])
     onChain = undefined
     done()
