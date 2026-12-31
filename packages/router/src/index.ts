@@ -1423,24 +1423,35 @@ export class NaosRouter<
       for (const added of mutation.addedNodes) {
         // It may have been removed again since then, or moved on.
         if (!(added instanceof Element) || !this.#isInsideLinkRoot(added)) continue
-        if (this.#prefetchObserver) {
-          // The fields of a form hide its methods of the same name.
-          const { matches, querySelectorAll } = Element.prototype
-          if (matches.call(added, VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
-          if (added.firstElementChild) {
-            for (const anchor of querySelectorAll.call(added, VIEWPORT_PREFETCH_SELECTOR)) {
-              this.#prefetchObserver.observe(anchor)
-            }
-          }
-        }
-        if (added.shadowRoot || added.firstElementChild) {
-          this.#discoverShadowRoots(openShadowRootsWithin(added))
+        try {
+          this.#discoverWithin(added)
+        } catch (error) {
+          // The other changes may come from unrelated components.
+          this.#reportDetachedFailure(error)
         }
       }
     }
     // Removed component trees must not stay registered (and reachable)
     // until the next commit.
     if (hasRemovals) this.#pruneShadowRoots()
+  }
+
+  /** Finds viewport links and shadow roots in an element that was added. */
+  #discoverWithin(added: Element): void {
+    const hasChildren = Boolean(added.firstElementChild)
+    if (this.#prefetchObserver) {
+      // The fields of a form hide its methods of the same name.
+      const { matches, querySelectorAll } = Element.prototype
+      if (matches.call(added, VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+      if (hasChildren) {
+        for (const anchor of querySelectorAll.call(added, VIEWPORT_PREFETCH_SELECTOR)) {
+          this.#prefetchObserver.observe(anchor)
+        }
+      }
+    }
+    if (hasChildren || openShadowRootOf(added)) {
+      this.#discoverShadowRoots(openShadowRootsWithin(added))
+    }
   }
 
   #startDomObserver(): void {
@@ -3487,8 +3498,11 @@ function findEventAnchor(event: Event): HTMLAnchorElement | null {
   return null
 }
 
+// Not with `instanceof`: a component made in an iframe and moved here keeps the
+// classes of the iframe.
 function isShadowRoot(value: unknown): value is ShadowRoot {
-  return typeof ShadowRoot !== "undefined" && value instanceof ShadowRoot
+  const { nodeType, host } = (value ?? {}) as Partial<ShadowRoot>
+  return nodeType === 11 && Boolean(host)
 }
 
 /** Open shadow roots on an event's path below (inside) the router's link root. */
@@ -3518,41 +3532,34 @@ function isCacheableLinkHref(href: string): boolean {
   )
 }
 
+let nativeShadowRoot: ((this: Element) => ShadowRoot | null) | undefined
+
+/**
+ * The open shadow root of `element`, from the native getter: the fields of a
+ * form hide its properties of the same name, and custom elements can override
+ * them.
+ */
+function openShadowRootOf(element: Element): ShadowRoot | null {
+  nativeShadowRoot ??= Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")!.get!
+  return nativeShadowRoot.call(element)
+}
+
 /** Every open shadow root hosted at or below `root`, including nested ones. */
 function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
   const roots: ShadowRoot[] = []
-  const doc =
-    root instanceof Node ? (root.nodeType === 9 ? (root as Document) : root.ownerDocument) : null
-  const showElement = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_ELEMENT : 1
-  const canWalk = Boolean(doc && typeof doc.createTreeWalker === "function")
-  const visit = (node: ParentNode) => {
+  if (!(root instanceof Node)) return roots
+  const collect = (element: Element) => {
+    const shadowRoot = openShadowRootOf(element)
+    if (!shadowRoot) return
+    roots.push(shadowRoot)
+    visit(shadowRoot)
+  }
+  const visit = (node: ParentNode & Node) => {
     if (!node.firstElementChild) return
-    if (canWalk && node instanceof Node) {
-      const walker = doc!.createTreeWalker(node, showElement)
-      let current = walker.nextNode()
-      while (current) {
-        const shadowRoot = (current as Element).shadowRoot
-        if (isShadowRoot(shadowRoot)) {
-          roots.push(shadowRoot)
-          visit(shadowRoot)
-        }
-        current = walker.nextNode()
-      }
-      return
-    }
-    for (const element of node.querySelectorAll("*")) {
-      const shadowRoot = element.shadowRoot
-      if (isShadowRoot(shadowRoot)) {
-        roots.push(shadowRoot)
-        visit(shadowRoot)
-      }
-    }
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT)
+    while (walker.nextNode()) collect(walker.currentNode as Element)
   }
-  const own = root instanceof Element ? root.shadowRoot : null
-  if (isShadowRoot(own)) {
-    roots.push(own)
-    visit(own)
-  }
+  if (root instanceof Element) collect(root)
   visit(root)
   return roots
 }

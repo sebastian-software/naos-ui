@@ -3064,9 +3064,58 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
-  it.each(["matches", "querySelectorAll", "getRootNode", "parentNode", "shadowRoot"])(
-    "finds components next to a form with a field named %s",
-    async (name) => {
+  describe("next to an odd element", () => {
+    const formWithFields = (...names: string[]) => {
+      const form = document.createElement("form")
+      for (const name of names) {
+        const field = document.createElement("input")
+        field.name = name
+        form.append(field)
+        // happy-dom has no properties for the fields. In browsers they win.
+        Object.defineProperty(form, name, { value: field })
+      }
+      return form
+    }
+    const elementThatThrows = (name: string) =>
+      Object.defineProperty(document.createElement("div"), name, {
+        get() {
+          throw new Error(`No ${name}.`)
+        },
+      })
+
+    it.each([
+      ["a form with a field named matches", () => formWithFields("matches")],
+      ["a form with a field named getRootNode", () => formWithFields("getRootNode")],
+      ["a form with a field named shadowRoot", () => formWithFields("shadowRoot")],
+      [
+        "a form with fields named ownerDocument and querySelectorAll",
+        () => formWithFields("ownerDocument", "querySelectorAll"),
+      ],
+      ["an element with a shadowRoot that throws", () => elementThatThrows("shadowRoot")],
+    ])("finds components in and after %s", async (_, createOdd) => {
+      const listeners = await listenersAfterAdding(() => {
+        const odd = createOdd()
+        const inner = odd.appendChild(document.createElement("div"))
+        return { added: odd, hosts: [inner] }
+      })
+      for (const listen of listeners) {
+        expect(listen).toHaveBeenCalledWith("submit", expect.any(Function))
+      }
+    })
+
+    it("reports an element it can't look into, and goes on with the others", async () => {
+      const report = vi.fn()
+      vi.stubGlobal("reportError", report)
+      const [listen] = await listenersAfterAdding(() => ({
+        added: elementThatThrows("firstElementChild"),
+        hosts: [],
+      }))
+      expect(report).toHaveBeenCalledWith(new Error("No firstElementChild."))
+      expect(listen).toHaveBeenCalledWith("submit", expect.any(Function))
+    })
+
+    /** Adds an element and a component after it, and spies on their shadow roots. */
+    async function listenersAfterAdding(create: () => { added: Element; hosts: Element[] }) {
       vi.stubGlobal(
         "IntersectionObserver",
         class {
@@ -3077,7 +3126,7 @@ describe("shadow DOM links and forms", () => {
       document.body.innerHTML = `<div data-host></div><main data-outlet></main>`
       const outlet = document.querySelector("[data-outlet]")
       const host = document.querySelector("[data-host]")
-      if (!outlet || !host) throw new Error("Missing named field setup.")
+      if (!outlet || !host) throw new Error("Missing odd element setup.")
       const root = host.attachShadow({ mode: "open" })
       const router = createRouter({
         outlet,
@@ -3086,25 +3135,20 @@ describe("shadow DOM links and forms", () => {
       router.start()
       try {
         await waitForRouterWork()
-        const form = document.createElement("form")
-        form.innerHTML = `<input name="${name}"><div></div>`
-        // happy-dom has no properties for the fields. In browsers they win.
-        Object.defineProperty(form, name, { value: form.firstElementChild })
+        const { added, hosts } = create()
         const component = document.createElement("div")
-        const listeners = [form.lastElementChild!, component].map((element) =>
+        const listeners = [...hosts, component].map((element) =>
           vi.spyOn(element.attachShadow({ mode: "open" }), "addEventListener"),
         )
-        root.append(form, component)
+        root.append(added, component)
         await new Promise((resolve) => setTimeout(resolve, 0))
-        for (const listen of listeners) {
-          expect(listen).toHaveBeenCalledWith("submit", expect.any(Function))
-        }
+        return listeners
       } finally {
         router.stop()
         vi.unstubAllGlobals()
       }
-    },
-  )
+    }
+  })
 
   it("keeps listening on a host that is taken out and put back before the observers report", async () => {
     defineShadowHost(
