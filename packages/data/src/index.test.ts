@@ -11,7 +11,9 @@ import {
   subscriptionResource,
   type NaosResource,
   type NaosResourceMutateOptions,
+  type NaosResourceSubscriber,
   type NaosResourceSubscriptionNext,
+  type NaosResourceSubscriptionOptions,
 } from "./index.js"
 
 describe("resource keys", () => {
@@ -1575,6 +1577,27 @@ describe("staleTime", () => {
     cache.set("other", cache.snapshot("key"))
     open(1000)
     expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+
+    await cache.mutate("key", "created", { populateCache: false })
+    cache.set("other", cache.snapshot("key"))
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+
+    // The cache takes the state as it is, whatever it was made of.
+    class Loaded {
+      get data() {
+        return 42
+      }
+      get status() {
+        return "success" as const
+      }
+    }
+    const loaded = new Loaded()
+    for (const key of ["one", "two"]) {
+      cache.set(key, loaded)
+      expect(cache.snapshot(key).data).toBe(42)
+    }
   })
 
   it("joins a running fetch even with fresh data", async () => {
@@ -2372,6 +2395,19 @@ describe("cache eviction", () => {
 })
 
 describe("subscriptionResource", () => {
+  it("accepts options without a data type next to a typed subscriber", () => {
+    const cache = new NaosResourceCache()
+    const options: NaosResourceSubscriptionOptions = { subscriptionKeepAlive: 0 }
+    const subscriber: NaosResourceSubscriber<number, string> = (_key, { next }) => {
+      next(null, 1)
+      return () => {}
+    }
+    cache.attachSubscription("typed", "typed", subscriber, options)
+    expect(cache.snapshot("typed")).toEqual({ data: 1, status: "success" })
+    // @ts-expect-error -- the initial data has to fit the subscriber
+    cache.attachSubscription("typed", "typed", subscriber, { initialData: "one" })
+  })
+
   it("shares one subscription for equivalent keys", () => {
     const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const dispose = vi.fn()
