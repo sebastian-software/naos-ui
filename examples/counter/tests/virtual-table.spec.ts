@@ -103,6 +103,7 @@ test("virtual table tells assistive technology its size, positions and order", a
   const { host, grid, rows, scrollTo, sortButton } = await openTable(page)
 
   await expect(grid).toHaveAttribute("aria-rowcount", "50001")
+  await expect(grid).toHaveAttribute("aria-multiselectable", "true")
   await expect(host.locator("thead tr")).toHaveAttribute("aria-rowindex", "1")
   await expect(rows.first()).toHaveAttribute("aria-rowindex", "2")
   await expect(rows.first().getByRole("rowheader")).toHaveText("#1")
@@ -145,12 +146,14 @@ test("virtual table moves the focus with the keyboard, also to rows that aren't 
     ["PageUp", 49_994, 7],
     ["ArrowUp", 49_993, 7],
     ["Home", 49_993, 0],
-    ["Control+Home", 2, 0],
-    ["PageUp", 2, 0],
-    ["ArrowUp", 1, 0],
+    ["Control+Home", 1, 0],
+    ["PageUp", 1, 0],
     ["ArrowUp", 1, 0],
     ["End", 1, 7],
     ["ArrowDown", 2, 7],
+    ["ArrowUp", 1, 7],
+    ["PageDown", 8, 7],
+    ["PageUp", 1, 7],
   ]
   for (const [key, row, column] of steps) {
     await page.keyboard.press(key)
@@ -230,11 +233,90 @@ test("virtual table sorts from the first row and keeps focus and selection", asy
   await page.keyboard.press("Control+End")
   await expect(rows.last().getByRole("rowheader")).toHaveText("#1")
   await expect(rows.last()).toHaveAttribute("aria-selected", "true")
+})
 
-  // Moving through the header doesn't move the rows.
+test("virtual table shows the first rows when the focus goes up to the header", async ({
+  page,
+}) => {
+  const { viewport, rows, focus, scrollTo, sortButton } = await openTable(page)
+  const scrollTop = () => viewport.evaluate((element) => element.scrollTop)
+
+  await rows.nth(5).getByRole("gridcell").first().click()
+  await scrollTo(100)
+  await page.keyboard.press("PageUp")
+  expect(await focus()).toEqual({ row: 1, column: 1, visible: true })
+  expect(await scrollTop()).toBe(0)
+
+  // Inside the header, the rows stay where they are.
   await scrollTo(100_000)
   await sortButton("Order").focus()
+  for (const [key, column] of [
+    ["ArrowRight", 1],
+    ["PageUp", 1],
+    ["ArrowUp", 1],
+    ["Home", 0],
+  ] as const) {
+    await page.keyboard.press(key)
+    expect(await focus(), key).toEqual({ row: 1, column, visible: true })
+    expect(await scrollTop(), key).toBe(100_000)
+  }
+
+  await page.keyboard.press("Control+Home")
+  expect(await focus()).toEqual({ row: 1, column: 0, visible: true })
+  expect(await scrollTop()).toBe(0)
+})
+
+test("virtual table leaves keys to other controls and to input methods", async ({ page }) => {
+  const { host, rows, focus } = await openTable(page)
+  const selected = host.locator("[data-selected-count]")
+  const cell = rows.nth(1).getByRole("gridcell").first()
+
+  // Playwright can't compose text, so these events are made by hand.
+  type Press = { key: string; ctrlKey?: boolean; shiftKey?: boolean; isComposing?: boolean }
+  const isCanceled = (press: Press) =>
+    cell.evaluate((element, options) => {
+      const event = new KeyboardEvent("keydown", {
+        ...options,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      })
+      return !element.dispatchEvent(event)
+    }, press)
+  await cell.focus()
+  expect(await isCanceled({ key: "ArrowDown", isComposing: true })).toBe(false)
+  expect(await isCanceled({ key: " ", isComposing: true })).toBe(false)
+  expect(await isCanceled({ key: " ", ctrlKey: true })).toBe(false)
+  expect(await focus()).toEqual({ row: 3, column: 1, visible: true })
+  await expect(selected).toHaveText("0")
+  expect(await isCanceled({ key: " ", shiftKey: true })).toBe(true)
+  await expect(selected).toHaveText("1")
+
+  // In an input, the arrow keys move the caret and Space writes a space.
+  await cell.evaluate((element) => {
+    element.innerHTML = `<input value="ab">`
+    const input = element.querySelector("input")!
+    input.focus()
+    input.setSelectionRange(0, 0)
+  })
   await page.keyboard.press("ArrowRight")
-  expect(await focus()).toEqual({ row: 1, column: 1, visible: true })
-  expect(await viewport.evaluate((element) => element.scrollTop)).toBe(100_000)
+  await page.keyboard.press("Space")
+  await expect(cell.locator("input")).toBeFocused()
+  await expect(cell.locator("input")).toHaveValue("a b")
+
+  // Space presses a button in a cell.
+  await cell.evaluate((element) => {
+    element.innerHTML = `<button type="button" tabindex="-1">Open</button>`
+    const button = element.querySelector("button")!
+    button.addEventListener("click", (event) => {
+      event.stopPropagation()
+      button.textContent = "Opened"
+    })
+    button.focus()
+  })
+  await page.keyboard.press("Space")
+  await expect(cell.getByRole("button")).toHaveText("Opened")
+  await expect(selected).toHaveText("1")
+  await page.keyboard.press("ArrowDown")
+  expect(await focus()).toEqual({ row: 4, column: 1, visible: true })
 })

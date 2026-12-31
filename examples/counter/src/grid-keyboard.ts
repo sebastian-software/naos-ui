@@ -8,9 +8,14 @@ export type GridKeyboardOptions = {
 const FIRST_ROW = 2
 
 /**
- * Keyboard support for a virtual `<table role="grid">` with one header row. It follows
- * https://www.w3.org/WAI/ARIA/apg/patterns/grid/. The table's parent is the scroll container.
- * Every cell needs a `tabindex="-1"`, or exactly one button that has it.
+ * Keyboard support for a virtual `<table role="grid">`. It follows
+ * https://www.w3.org/WAI/ARIA/apg/patterns/grid/ and is made for simple grids:
+ *
+ * - There is one sticky header row, every row has the same number of cells, and no cell spans
+ *   several rows or columns.
+ * - A cell has a `tabindex="-1"` and only text in it, or exactly one button with that `tabindex`.
+ *   Other controls keep their keys, but nothing here moves the focus into them or out again.
+ * - The table's parent is the scroll container.
  *
  * Rows are counted as in `aria-rowindex`, which `<For virtual>` writes: 1 is the header, 2 the
  * first row below it.
@@ -57,19 +62,20 @@ export function gridKeyboard(grid: HTMLTableElement, options: GridKeyboardOption
   grid.addEventListener(
     "keydown",
     (event) => {
+      if (!isForGrid(event)) return
       const { row, column } = positionOf(event.target as Element)
       const lastRow = Number(grid.ariaRowCount)
       const lastColumn = grid.rows[0]!.cells.length - 1
       const page = pageSize(grid)
       const toEdge = event.ctrlKey || event.metaKey
       const next: Record<string, [row: number, column: number]> = toEdge
-        ? { Home: [FIRST_ROW, 0], End: [lastRow, lastColumn] }
+        ? { Home: [1, 0], End: [lastRow, lastColumn] }
         : {
             ArrowUp: [row - 1, column],
             ArrowDown: [row + 1, column],
             ArrowLeft: [row, column - 1],
             ArrowRight: [row, column + 1],
-            PageUp: [Math.max(row - page, FIRST_ROW), column],
+            PageUp: [row - page, column],
             PageDown: [row + page, column],
             Home: [row, 0],
             End: [row, lastColumn],
@@ -77,9 +83,35 @@ export function gridKeyboard(grid: HTMLTableElement, options: GridKeyboardOption
       const target = next[event.key]
       if (!target || event.altKey || event.shiftKey) return
       event.preventDefault()
+      // The header is always visible. Going up to it also shows the first rows, but moving inside
+      // it leaves the rows where they are.
+      if (target[0] < FIRST_ROW && (row >= FIRST_ROW || toEdge)) {
+        grid.parentElement!.scrollTo({ top: 0, behavior: "instant" })
+      }
       focusCell(clamp(target[0], 1, lastRow), clamp(target[1], 0, lastColumn))
     },
     { signal },
+  )
+}
+
+/**
+ * Whether a key press selects the row of the focused cell: Space or Shift+Space. If the cell has a
+ * button, Space presses that button instead.
+ */
+export function isRowSelectionKey(event: KeyboardEvent): boolean {
+  const { key, ctrlKey, altKey, metaKey, target } = event
+  if (key !== " " || ctrlKey || altKey || metaKey) return false
+  return isForGrid(event) && (target as Element).matches("th, td")
+}
+
+/** Keys that belong to another control in a cell, or to an input method, aren't for the grid. */
+function isForGrid(event: KeyboardEvent): boolean {
+  const target = event.target as HTMLElement
+  return (
+    !event.defaultPrevented &&
+    !event.isComposing &&
+    !target.isContentEditable &&
+    target.matches("th, td, th button, td button")
   )
 }
 

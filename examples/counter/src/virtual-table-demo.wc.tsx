@@ -7,7 +7,7 @@ import {
   type ComponentOptions,
   type VirtualListHandle,
 } from "@naos-ui/core"
-import { gridKeyboard } from "./grid-keyboard.js"
+import { gridKeyboard, isRowSelectionKey } from "./grid-keyboard.js"
 import css from "./virtual-table-demo.wc.css?inline"
 import { ORDERS, nextSort, sortOrders, toggled, type OrderSort } from "./virtual-table-data.js"
 
@@ -98,7 +98,7 @@ export function VirtualTable() {
                   aria-selected={selected().has(order.id)}
                   onClick={() => selected.set(toggled(selected(), order.id))}
                   onKeyDown={(event) => {
-                    if (event.key !== " ") return
+                    if (!isRowSelectionKey(event)) return
                     event.preventDefault()
                     selected.set(toggled(selected(), order.id))
                   }}
