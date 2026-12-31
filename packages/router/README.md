@@ -254,7 +254,7 @@ focus does, and `viewport` when the link stays in view (via
 `IntersectionObserver`; environments without the API skip viewport prefetch).
 The router waits 65 ms for the pointer and the focus and 150 ms for the
 viewport, so crossing or scrolling past a list of links doesn't load all of
-them.
+them. A link in view that goes to the page that is open doesn't prefetch it.
 
 ## View Transitions
 
