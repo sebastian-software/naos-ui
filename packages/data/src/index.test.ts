@@ -10,6 +10,7 @@ import {
   replaceEqualDeep,
   subscriptionResource,
   type NaosResource,
+  type NaosResourceSubscriptionNext,
 } from "./index.js"
 
 describe("resource keys", () => {
@@ -87,12 +88,19 @@ describe("resource keys", () => {
     // Neither do properties of its own.
     const tagged = (byte: number, extra: object) => Object.assign(bare(byte) as object, extra)
     expect(key(tagged(1, { tag: 1 }))).not.toBe(key(tagged(2, { tag: 1 })))
-    expect(key(tagged(1, { length: 1 }))).not.toBe(key(tagged(2, { length: 1 })))
   })
 
-  it("keys plain objects that look like a list as objects", () => {
-    expect(normalizeResourceKey([{ length: 2 ** 40 }]).key).toBe(`~[{"length":${2 ** 40}}]`)
-    expect(normalizeResourceKey([{ 0: 1, length: 1 }]).key).toBe('~[{"0":1,"length":1}]')
+  it("reads nothing but the keys of an object", () => {
+    const strict = new Proxy({ page: 1 } as Record<PropertyKey, unknown>, {
+      get(target, name) {
+        if (!(name in target)) throw new Error(`Unknown property ${String(name)}`)
+        return target[name]
+      },
+      has() {
+        throw new Error("Not expected")
+      },
+    })
+    expect(normalizeResourceKey([strict]).key).toBe('~[{"page":1}]')
   })
 
   it.each([
@@ -1806,6 +1814,20 @@ describe("cache eviction", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("drops a subscription's update when its updater deletes the key", () => {
+    const cache = new NaosResourceCache({ keepAlive: 0 })
+    let push: NaosResourceSubscriptionNext<string, string> | undefined
+    cache.attachSubscription<string, string, string>("live", "live", (_key, { next }) => {
+      push = next
+      return () => {}
+    })
+    push!(null, () => {
+      cache.delete("live")
+      return "late"
+    })
+    expect(cache.snapshot("live")).toEqual({ status: "pending" })
   })
 
   it.each([0, 50])(

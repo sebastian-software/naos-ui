@@ -881,14 +881,10 @@ export class NaosResourceCache {
 
         if (typeof data === "function") {
           const previousData = stateData(this.snapshot<Data, Error>(key))
-          this.#set<Data, Error>(
-            key,
-            {
-              data: (data as (current: Data | undefined) => Data)(previousData),
-              status: "success",
-            },
-            structuralSharing,
-          )
+          const nextData = (data as (current: Data | undefined) => Data)(previousData)
+          // The updater may have deleted the key, which ends this attempt.
+          if (signal.aborted) return
+          this.#set<Data, Error>(key, { data: nextData, status: "success" }, structuralSharing)
           return
         }
 
@@ -1661,11 +1657,11 @@ const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
 function isBinary(value: object): value is ArrayBuffer | ArrayBufferView {
   if (ArrayBuffer.isView(value)) return true
   if (Array.isArray(value)) return false
-  // The accessor for an ArrayBuffer throws for every other object, which is
-  // slow. A typed array takes an ArrayBuffer as its memory and copies the items
-  // of anything else, so with nothing to copy it can rule the others out.
-  if (!("length" in value) && !(Symbol.iterator in value)) {
-    if (new Uint8Array(value as ArrayBuffer, 0, 0).buffer !== value) return false
+  // The accessor for an ArrayBuffer throws for everything else, which is slow.
+  // An ordinary object with keys goes without it. A buffer only looks like one
+  // if someone gave it both the prototype and a property of a plain object.
+  if (Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length > 0) {
+    return false
   }
   return isArrayBuffer(value)
 }
