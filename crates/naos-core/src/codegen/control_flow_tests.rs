@@ -143,11 +143,13 @@ fn closed_branches_should_be_built_when_they_first_open() {
             "{step}: {update}"
         );
     }
-    let first_arm = update.find("#buildNode6Match0");
-    assert!(
-        update.find("__naosShowBranch(this.#node6Match1") < first_arm,
-        "{update}"
-    );
+    let [last_arm, first_build] =
+        ["__naosShowBranch(this.#node6Match1", "#buildNode6Match0"].map(|step| {
+            update
+                .find(step)
+                .unwrap_or_else(|| panic!("{step}: {update}"))
+        });
+    assert!(last_arm < first_build, "{update}");
     assert!(
         update.contains("if (!this.#node1Active && !this.#node1FallbackBuilt) __naosInsertBranch("),
         "{update}"
