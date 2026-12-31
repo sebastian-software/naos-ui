@@ -65,6 +65,18 @@ function mountDialog(props: NaosElementProps<NaosDialogElement>) {
 }
 ```
 
+Props you define first need `satisfies`. Without it, TypeScript turns a value
+like `"small"` into `string`, which a prop with fixed values rejects, and it
+doesn't report misspelled props:
+
+```ts
+import { mount, type NaosElementProps } from "@naos-ui/testing"
+import type { NaosDialogElement } from "@naos-ui/primitives/dialog"
+
+const props = { label: "Delete", open: true } satisfies NaosElementProps<NaosDialogElement>
+const dialog = await mount("naos-dialog", { props })
+```
+
 The check has a few gaps:
 
 * A component whose props all exist on `HTMLElement`, for example a single
@@ -133,8 +145,8 @@ it("re-renders when the status prop changes", async () => {
 ## Driving Updates
 
 ```ts snippet
-await component.setProps({ label: "Submit", variant: "primary" })
-await component.setAttrs({ "aria-label": "Submit", hidden: null })
+await component.setProps({ label: "Delete now", open: true })
+await component.setAttrs({ "aria-label": "Delete now", hidden: null })
 ```
 
 Both helpers await the flush, so assertions immediately after them observe the
