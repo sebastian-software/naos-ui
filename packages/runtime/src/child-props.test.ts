@@ -913,9 +913,9 @@ describe("reflected parent writes of an unchanged value (#575)", () => {
       numberProp,
       booleanProp,
     ])
+    const coerce = Object.values(spec.props!).map((definition) => vi.spyOn(definition, "coerce"))
     const card = mounted(spec)
     const element = card.element as unknown as Element
-    const read = vi.spyOn(card.element, "getAttribute")
     const write = (label: unknown, count: unknown, active: unknown) => {
       setChildAttr(element, "label", label)
       setChildAttr(element, "count", count)
@@ -923,10 +923,11 @@ describe("reflected parent writes of an unchanged value (#575)", () => {
     }
 
     write("a", 1, true)
+    // Nothing was looked at beyond the current value.
+    for (const spy of coerce) expect(spy).not.toHaveBeenCalled()
     write("a", "1", "yes")
     expect(card.passes).toEqual([])
     expect(card.element.writes).toEqual([])
-    expect(read).not.toHaveBeenCalled()
 
     // Values that differ, and the ones that restore a default, still arrive.
     write("b", 2, false)
@@ -934,6 +935,17 @@ describe("reflected parent writes of an unchanged value (#575)", () => {
     write(null, undefined, null)
     expect(card.kernel.props).toMatchObject({ label: "a", count: 1, active: true })
     expect(card.passes).toHaveLength(6)
+  })
+
+  it("evaluates a default once per write that restores it", () => {
+    let next = 0
+    const countUp: typeof numberProp = () => numberProp(() => (next += 1))
+    const card = mounted(propsSpec({ shadow: false, defaults: { count: 0 } }, [countUp]))
+    for (const value of [Number.NaN, "bad", Number.POSITIVE_INFINITY]) {
+      setChildAttr(card.element as unknown as Element, "count", value)
+    }
+    expect(next).toBe(3)
+    expect(card.kernel.props.count).toBe(3)
   })
 
   it("writes an attribute that is named like an Object member", () => {
@@ -978,6 +990,30 @@ describe("live accessors on the class prototype (#575)", () => {
     })
     return { create, writes }
   }
+
+  it("belong to their own class, not to a subclass that installed none", () => {
+    class Base extends FakeElement {}
+    class Sub extends Base {}
+    Object.defineProperty(Base.prototype, Symbol.for("naos.live"), { value: new Set(["value"]) })
+    const spec = { ...childSpec, ...valueSpec } as KernelSpec
+    const written = (type: typeof Base) => {
+      const writes: unknown[] = []
+      Object.defineProperty(type.prototype, "value", {
+        configurable: true,
+        set(value) {
+          writes.push(value)
+        },
+      })
+      const element = new type()
+      const kernel = createKernel(element as unknown as HTMLElement, spec)
+      ;(element as unknown as { [K]: Kernel })[K] = kernel
+      connect(kernel)
+      setChildProp(element as unknown as Element, "value", "7", "")
+      return writes
+    }
+    expect(written(Base)).toEqual(["7"])
+    expect(written(Sub)).toEqual([])
+  })
 
   it("receive a parent's dynamic writes once the child is mounted", () => {
     const { create, writes } = liveChild("value", valueSpec)

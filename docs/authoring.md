@@ -612,12 +612,13 @@ effect(() => {
 
 `host()` returns a typed lifecycle handle:
 
-* `id`: a stable instance id derived from a host `id` attribute or the
-  element's root-local order. The order is read on the first `id` read while
-  the host is connected and kept from then on, so components that never read
-  `id` skip the lookup. An order-derived id that another host already holds,
-  or that an element in the same root carries as its `id` attribute, moves to
-  the next free number.
+* `id`: a stable instance id, taken from the host's `id` attribute or derived
+  from the element's order in its root. The first `id` read of any connected
+  host numbers all hosts with that tag name in the root by their position.
+  Hosts added later count on from there. A number is never used twice, and one
+  that is already part of another host's id or of an element's `id` attribute
+  is skipped. Once read, the id stays with the host, also when it moves.
+  Components that never read `id` skip all of this.
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
 * `props`: the current generated prop values.

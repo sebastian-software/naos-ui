@@ -568,6 +568,7 @@ let adoptPropsHook: ((kernel: Kernel) => void) | undefined
 let attrChangedHook: typeof attrChanged | undefined
 let reflectAdoptedHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let attrRemovalsHook: ((kernel: Kernel) => void) | undefined
+let keepHostIdHook: ((kernel: Kernel) => void) | undefined
 let liveWritesHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let flushChildrenHook: ((start: number) => void) | undefined
 let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) => void) | undefined
@@ -1169,7 +1170,9 @@ function adoptUpgradeProps(kernel: Kernel): void {
 const LIVE = /* @__PURE__ */ Symbol.for("naos.live")
 
 function hasLiveAccessor(element: Element, name: string): boolean {
-  return (element as { [LIVE]?: Set<string> })[LIVE]?.has(name) === true
+  const prototype = Object.getPrototypeOf(element) as { [LIVE]?: Set<string> }
+  // A subclass has its own accessors, so the names of its base don't count.
+  return Object.hasOwn(prototype, LIVE) && prototype[LIVE]!.has(name)
 }
 
 /**
@@ -1432,10 +1435,11 @@ export function setChildAttr(
  * Whether a mounted child's prop already has the value, so that writing it
  * would change nothing. A list writes the props of every row on each update,
  * and most of them are unchanged. Reflected props are left out: their
- * attribute can be out of step with an unchanged prop (#575).
+ * attribute can be out of step with an unchanged prop (#575). So are values
+ * that restore a default, which is evaluated once per write.
  */
 function holdsValue(kernel: Kernel, name: string, value: unknown, prop: string): boolean {
-  if (typeof value !== "string" && typeof value !== "number" && value !== true) return false
+  if (typeof value !== "string" && value !== true && !Number.isFinite(value)) return false
   const definition = kernel.spec.props?.[prop]
   return (
     definition?.source !== undefined &&
@@ -1443,7 +1447,7 @@ function holdsValue(kernel: Kernel, name: string, value: unknown, prop: string):
     definition.attribute === name &&
     !definition.reflect &&
     (kernel.flags & F_MOUNTED) !== 0 &&
-    Object.is(kernel.props[definition.source], definition.coerce(value))
+    Object.is(kernel.props[definition.source], value)
   )
 }
 
@@ -1617,8 +1621,9 @@ export function connect(kernel: Kernel): void {
     if (!(kernel.flags & F_MOUNTED)) return
     markAllDirty(kernel)
   }
-  // The previous connection's aborted signal; this one creates its own on request.
   const cold = kernel.cold
+  if (cold?.hostId) keepHostIdHook?.(kernel)
+  // The previous connection's aborted signal; this one creates its own on request.
   if (cold?.lifecycleAbort?.signal.aborted) cold.lifecycleAbort = null
 
   kernel.flags |= F_EFFECTS_CONNECTED
@@ -4463,10 +4468,9 @@ export function reportError(kernel: Kernel, error: unknown): void {
 
 /**
  * Returns the instance id: the host's own `id` attribute, otherwise its tag name
- * and its position among same-tag elements in its root. The position is read
- * on the first read while the host is connected and then kept, so
- * server-rendered and hydrated instances agree. Until then only the `id`
- * attribute is known.
+ * and a number that follows the order of these elements in its root. It is
+ * derived on the first read while the host is connected and then kept. Until
+ * then only the `id` attribute is known.
  */
 export function hostId(kernel: Kernel): string {
   // An odd connection count means connected; a detached host has no root order.
@@ -4482,39 +4486,69 @@ export function ensureHostId(kernel: Kernel): void {
     return
   }
   const element = kernel.element
-  const root = element.getRootNode() as Partial<Document>
-  let id: string
-  // A number can collide with the `id` attribute of an unrelated element.
-  do id = `${element.localName}-${hostNumber(element, root)}`
-  while (root.getElementById?.(id))
-  ensureCold(kernel).hostId = id
+  const tag = element.localName
+  const root = element.getRootNode()
+  const numbers = hostNumbers.get(root)?.get(tag) ?? numberHosts(root, tag)
+  let number = numbers.byHost.get(element) ?? (numbers.last += 1)
+  while (numbers.taken.has(number) || hasElementWithId(root, `${tag}-${number}`)) {
+    number = numbers.last += 1
+  }
+  numbers.byHost.set(element, number)
+  ensureCold(kernel).hostId = `${tag}-${number}`
+  keepHostIdHook = keepHostId
 }
 
-type HostNumbers = { last: number; unread: WeakMap<Element, number> }
+type HostNumbers = {
+  last: number
+  /** The position of each host at the first read, or the number it got later. */
+  byHost: WeakMap<Element, number>
+  /** Numbers in ids that hosts brought along: from another root, or as an attribute. */
+  taken: Set<number>
+}
 
 /** Per root and tag name, the numbers that order-derived host ids are made of. */
-const hostNumbers = new WeakMap<object, Map<string, HostNumbers>>()
+const hostNumbers = new WeakMap<Node, Map<string, HostNumbers>>()
 
 /**
- * The first read in a root numbers the hosts of that tag by their position.
- * Later hosts count on from there. No number is handed out twice, since a
- * removed host keeps its id and may come back. Neither rule needs another scan
- * of the root, so reading the ids of a long list stays linear.
+ * Numbers the hosts of a tag by their position in the root. This happens once,
+ * at the first read of an id. Later hosts count on from there, and no number
+ * is handed out twice, since a removed host keeps its id and may come back.
+ * So reading the ids of a long list stays linear.
  */
-function hostNumber(element: Element, root: Partial<Document>): number {
-  let byTag = hostNumbers.get(root)
-  if (!byTag) hostNumbers.set(root, (byTag = new Map()))
-  let numbers = byTag.get(element.localName)
-  if (!numbers) {
-    numbers = { last: 0, unread: new WeakMap() }
-    byTag.set(element.localName, numbers)
-    for (const host of root.querySelectorAll?.(element.localName) ?? []) {
-      numbers.unread.set(host, (numbers.last += 1))
-    }
-  }
-  const position = numbers.unread.get(element)
-  numbers.unread.delete(element)
-  return position ?? (numbers.last += 1)
+function numberHosts(root: Node, tag: string): HostNumbers {
+  const numbers: HostNumbers = { last: 0, byHost: new WeakMap(), taken: new Set() }
+  const byTag = hostNumbers.get(root) ?? new Map<string, HostNumbers>()
+  hostNumbers.set(root, byTag.set(tag, numbers))
+  const query = member(root as Document, "querySelectorAll") as Document["querySelectorAll"] | null
+  const hosts = query?.call(root, tag) ?? []
+  numbers.last = hosts.length
+  hosts.forEach((host, index) => {
+    numbers.byHost.set(host, index + 1)
+    takeHostId(numbers, host)
+  })
+  return numbers
+}
+
+/** Keeps the hosts numbered later away from an id that `host` already has. */
+function takeHostId(numbers: HostNumbers, host: Element): void {
+  const id = (host as KernelElement)[K]?.cold?.hostId || host.id
+  const prefix = `${host.localName}-`
+  const number = id?.startsWith(prefix) ? Number(id.slice(prefix.length)) : 0
+  if (!Number.isSafeInteger(number) || number < 1) return
+  numbers.taken.add(number)
+  numbers.last = Math.max(numbers.last, number)
+}
+
+/** A host that arrives with an id from another root keeps it. */
+function keepHostId(kernel: Kernel): void {
+  const host = kernel.element
+  const numbers = hostNumbers.get(host.getRootNode())?.get(host.localName)
+  if (numbers && !numbers.byHost.has(host)) takeHostId(numbers, host)
+}
+
+function hasElementWithId(root: Node, id: string): boolean {
+  const find = member(root as Document, "getElementById") as Document["getElementById"] | undefined
+  return Boolean(find?.call(root, id))
 }
 
 function markKeyedSelectorsDirty(

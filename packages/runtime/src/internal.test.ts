@@ -1463,6 +1463,114 @@ describe("shared runtime kernel", () => {
     expect(new Set([named.id, ...ids]).size).toBe(3)
   })
 
+  describe("with hosts that already have an id", () => {
+    type Host = { element: FakeElement; instance: Kernel }
+    /** A root whose hosts connect and disconnect like in a document. */
+    function hostRoot() {
+      let hosts: Host[] = []
+      const node = {
+        querySelectorAll: () => hosts.map(({ element }) => element),
+      } as unknown as Node
+      return {
+        add(host = createHost(), at = hosts.length) {
+          hosts = hosts.toSpliced(at, 0, host)
+          host.element.getRootNode = () => node
+          connect(host.instance)
+          return host
+        },
+        remove(host: Host) {
+          hosts = hosts.filter((other) => other !== host)
+          host.element.getRootNode = () => host.element as unknown as Node
+          disconnect(host.instance)
+          return host
+        },
+        ids: () => hosts.map(({ instance }) => hostApi(instance)().id),
+      }
+    }
+    function createHost(id = ""): Host {
+      const element = new FakeElement()
+      element.id = id
+      const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
+      ;(element as unknown as { [K]: Kernel })[K] = instance
+      return { element, instance }
+    }
+
+    it("numbers later hosts around one that moved in from another root", () => {
+      const from = hostRoot()
+      const to = hostRoot()
+      const moving = [from.add(), from.add()][1]!
+      from.ids()
+      to.add()
+      to.ids()
+
+      to.add(from.remove(moving))
+      to.add()
+      expect(to.ids()).toEqual(["x-kernel-1", "x-kernel-2", "x-kernel-3"])
+    })
+
+    it("numbers the first hosts around one that moved in from another root", () => {
+      const from = hostRoot()
+      const to = hostRoot()
+      const moving = from.add()
+      from.ids()
+
+      to.add(from.remove(moving))
+      to.add(undefined, 0)
+      to.add()
+      expect(new Set(to.ids()).size).toBe(3)
+    })
+
+    it("leaves the number of an unread host alone when another one brings it along", () => {
+      const from = hostRoot()
+      const to = hostRoot()
+      const moving = [from.add(), from.add()][1]!
+      from.ids()
+      const first = to.add()
+      to.add()
+      // This numbers both hosts, but only the first one has its id now.
+      expect(hostApi(first.instance)().id).toBe("x-kernel-1")
+
+      to.add(from.remove(moving))
+      expect(new Set(to.ids()).size).toBe(3)
+    })
+
+    it("does not reuse the id attribute of a host that is away for a moment", () => {
+      const root = hostRoot()
+      root.add()
+      const named = root.add(createHost("x-kernel-3"))
+      root.ids()
+
+      root.remove(named)
+      root.add()
+      root.ids()
+      root.add(named)
+      expect(new Set(root.ids()).size).toBe(3)
+    })
+  })
+
+  it("reads the order from a document with a form named like its methods", () => {
+    const element = new FakeElement()
+    class NamedDocument {
+      get [Symbol.toStringTag]() {
+        return "HTMLDocument"
+      }
+      querySelectorAll() {
+        return [element]
+      }
+      getElementById() {
+        return null
+      }
+    }
+    const root = Object.assign(new NamedDocument(), {
+      querySelectorAll: { localName: "form" },
+      getElementById: { localName: "form" },
+    })
+    element.getRootNode = () => root as unknown as Node
+    const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
+    connect(instance)
+    expect(hostApi(instance)().id).toBe("x-kernel-1")
+  })
+
   it("scans a root once, however many hosts leave and arrive", () => {
     let present: FakeElement[] = []
     let scans = 0
