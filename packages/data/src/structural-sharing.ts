@@ -87,7 +87,7 @@ function takeNext(value: unknown, traversal: Traversal): unknown {
     taken.add(node)
     if (!isPlainArray(node) && !isPlainObject(node)) continue
     for (const child of Object.values(node)) {
-      if (child !== null && typeof child === "object") nodes.push(child)
+      if (child !== null && typeof child === "object" && !taken.has(child)) nodes.push(child)
     }
   }
   return value
