@@ -35,6 +35,44 @@ export function Guard() {
 }
 `
 
+const hiddenListsSource = `
+import { For, Index, Match, Show, Switch, state } from "@naos-ui/core"
+
+export function HiddenLists() {
+  const rows = state([{ id: 1, name: "one" }, { id: 2, name: "two" }])
+  const open = state(true)
+  const unit = state("kg")
+  const selected = state(1)
+  const isSelected = (id: number) => selected() === id
+  return (
+    <div>
+      <button class="toggle" onClick={() => open.set(!open())}>toggle</button>
+      <button
+        class="change"
+        onClick={() => {
+          rows.set(rows().map((row) => ({ ...row, name: row.name.toUpperCase() })))
+          unit.set("lb")
+          selected.set(2)
+        }}
+      >
+        change
+      </button>
+      <Show when={open()}>
+        <ul>
+          <For each={rows()}>{(row) => <li key={row.id} aria-selected={isSelected(row.id)}>{row.name} {unit()}</li>}</For>
+        </ul>
+        <ol><Index each={rows()}>{(row) => <li>{row().name} {unit()}</li>}</Index></ol>
+      </Show>
+      <Switch>
+        <Match when={open()}>
+          <ul><For each={rows()} keepAlive>{(row) => <li key={row.id}>{unit()}</li>}</For></ul>
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+`
+
 const rowsSource = `
 import { For, Match, Show, Switch, state } from "@naos-ui/core"
 
@@ -396,6 +434,7 @@ beforeAll(async () => {
   directory = mkdtempSync(join(buildDirectory, "runtime-control-flow-"))
   compile("guard", guardSource)
   compile("rows", rowsSource)
+  compile("hidden-lists", hiddenListsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
   compile("keep-alive", keepAliveSource)
@@ -424,6 +463,7 @@ beforeAll(async () => {
   for (const name of [
     "guard",
     "rows",
+    "hidden-lists",
     "chart",
     "selection",
     "keep-alive",
@@ -507,6 +547,22 @@ describe("bindings behind a hidden branch outside #update", () => {
     await view.click(".name")
     expect(view.errors).toEqual([])
     expect(view.root.querySelector<HTMLElement>("[data-ref]")!.dataset.ref).toBe("n")
+    view.done()
+  })
+})
+
+describe("lists behind a hidden branch", () => {
+  it("catch up with every change when the branch opens again", async () => {
+    const view = await mount("hidden-lists")
+    const rows = () => [...view.root.querySelectorAll("li")].map((row) => row.textContent)
+    expect(rows()).toEqual(["one kg", "two kg", "one kg", "two kg", "kg", "kg"])
+
+    await view.click(".toggle")
+    await view.click(".change")
+    await view.click(".toggle")
+    expect(view.errors).toEqual([])
+    expect(rows()).toEqual(["ONE lb", "TWO lb", "ONE lb", "TWO lb", "lb", "lb"])
+    expect(view.root.querySelector("[aria-selected=true]")!.textContent).toBe("TWO lb")
     view.done()
   })
 })
