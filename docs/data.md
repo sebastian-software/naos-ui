@@ -135,9 +135,9 @@ const countries = fetchResource(
   fetches, `Number.POSITIVE_INFINITY` reuses loaded data of any age.
 * The time starts when data arrives: from a fetch, a subscription, `cache.set()`
   or a mutation result. `initialData` and `optimisticData` don't count as
-  loaded.
+  loaded. When an optimistic mutation rolls back, the data is as old as it was.
 * A mutation that keeps its result out of the cache (`populateCache: false`)
-  makes the data stale. So do a failed fetch and `cache.set()` with
+  makes the data stale. So do a failed or aborted fetch and `cache.set()` with
   `stale: true`.
 * It's checked when a resource starts. Nothing fetches on its own once the time
   is over, and `refetch()` always fetches.

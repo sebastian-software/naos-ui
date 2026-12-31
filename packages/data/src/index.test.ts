@@ -10,6 +10,7 @@ import {
   replaceEqualDeep,
   subscriptionResource,
   type NaosResource,
+  type NaosResourceMutateOptions,
   type NaosResourceSubscriptionNext,
 } from "./index.js"
 
@@ -1403,6 +1404,152 @@ describe("staleTime", () => {
     await expect(
       resource.mutate?.(Promise.reject(new Error("nope")), { optimisticData: 20 }),
     ).rejects.toThrow("nope")
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it("doesn't take the initialData of a subscription for loaded data", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    let push: NaosResourceSubscriptionNext<number> | undefined
+    const connect = () =>
+      subscriptionResource(
+        "key",
+        (_key, { next }) => {
+          push = next as NaosResourceSubscriptionNext<number>
+          return () => {}
+        },
+        { cache, initialData: 32, subscriptionKeepAlive: 0 },
+      )
+    const seeded = connect()
+    expect(seeded.snapshot()).toEqual({ data: 32, status: "success" })
+    seeded.dispose()
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await settle()
+
+    connect()
+    push!(null, 50)
+    const resource = open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot()).toEqual({ data: 50, status: "success" })
+  })
+
+  it("fetches while an optimistic mutation hides the loaded data", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    let fail!: (error: Error) => void
+    const pending = new Promise<number>((_resolve, reject) => (fail = reject))
+    const mutation = cache.mutate("key", pending, { optimisticData: 32 })
+    open(Number.POSITIVE_INFINITY).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    // The rollback brings the loaded data back, and its age.
+    fail(new Error("nope"))
+    await expect(mutation).rejects.toThrow("nope")
+    vi.advanceTimersByTime(500)
+    open(501).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("keeps a newer result fresh when an older mutation settles", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    for (const populateCache of [undefined, false] as const) {
+      let finish!: (value: number) => void
+      const older = cache.mutate<number, number>(
+        "key",
+        new Promise<number>((resolve) => (finish = resolve)),
+        { populateCache } as NaosResourceMutateOptions<number>,
+      )
+      await cache.mutate<number>("key", 4)
+      finish(3)
+      await older
+      const resource = open(Number.POSITIVE_INFINITY)
+      expect(resource.snapshot()).toEqual({ data: 4, status: "success" })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it("rolls back to a result that arrived meanwhile, and to its age", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    const mutate = (optimisticData: number) => {
+      let settlers!: { resolve: (value: number) => void; reject: (error: Error) => void }
+      const next = new Promise<number>((resolve, reject) => (settlers = { reject, resolve }))
+      return { ...settlers, done: cache.mutate<number>("key", next, { optimisticData }) }
+    }
+    // A mutation result under a later mutation that fails.
+    const first = mutate(10)
+    const second = mutate(20)
+    first.resolve(3)
+    await first.done
+    second.reject(new Error("nope"))
+    await expect(second.done).rejects.toThrow("nope")
+    expect(open(Number.POSITIVE_INFINITY).snapshot()).toEqual({ data: 3, status: "success" })
+    expect(fetcher).not.toHaveBeenCalled()
+
+    // A fetch result under a mutation that fails.
+    cache.delete("key")
+    open()
+    const third = mutate(30)
+    await settle()
+    third.reject(new Error("nope"))
+    await expect(third.done).rejects.toThrow("nope")
+    expect(open(Number.POSITIVE_INFINITY).snapshot()).toEqual({ data: 1, status: "success" })
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it("fetches when a mutation without a result overlapped the last fetch", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    // Nothing to show yet, so the older fetch still fills the cache.
+    const resource = open()
+    await cache.mutate("key", "created", { populateCache: false })
+    await settle()
+    expect(resource.snapshot()).toEqual({ data: 1, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+
+    // What a later mutation rolls back to is outdated as well.
+    let finish!: (value: string) => void
+    const created = cache.mutate("key", new Promise<string>((resolve) => (finish = resolve)), {
+      populateCache: false,
+    })
+    let fail!: (error: Error) => void
+    const failing = cache.mutate("key", new Promise<number>((_, reject) => (fail = reject)), {
+      optimisticData: 9,
+    })
+    finish("created")
+    await created
+    fail(new Error("nope"))
+    await expect(failing).rejects.toThrow("nope")
+    expect(resource.snapshot()).toEqual({ data: 2, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("fetches after a retry of a failed fetch was aborted", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    const resource = open()
+    await settle()
+    fetcher.mockRejectedValueOnce(new Error("offline"))
+    await expect(resource.refetch?.()).rejects.toThrow("offline")
+    open().dispose()
+    resource.dispose()
+    expect(cache.snapshot("key")).toEqual({ data: 1, stale: true, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it("keeps the age of data that is also set for another key", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    vi.advanceTimersByTime(1000)
+    cache.set("other", cache.snapshot("key"))
     open(1000)
     expect(fetcher).toHaveBeenCalledTimes(2)
   })
