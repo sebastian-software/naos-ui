@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { transformComponent } from "./index.js"
 
@@ -17,20 +17,23 @@ const packageJsonPath = resolve(sourceDirectory, "../package.json")
 const fileUrl = (path: string) => pathToFileURL(path).href
 
 const source = `
-import { For, host, onConnected, type VirtualListHandle } from "@naos-ui/core"
+import { For, Show, host, onConnected, type VirtualListHandle } from "@naos-ui/core"
 
 export function JumpList({
   rows = [],
   start = -1,
+  open = false,
   onList,
   onReady,
 }: {
   rows?: number[]
+  open?: boolean
   start?: number
   onList?: (list: VirtualListHandle) => void
   onReady?: (list: VirtualListHandle | null) => void
 } = {}) {
   let list = null as VirtualListHandle | null
+  let shown = null as VirtualListHandle | null
   onConnected(() => {
     onReady?.(list)
     if (start >= 0) list?.scrollToIndex(start, { align: "start" })
@@ -38,6 +41,14 @@ export function JumpList({
   return (
     <div>
       <button class="now" onClick={() => { list?.scrollToIndex(700); host().flushSync() }}>now</button>
+      <button class="show" onClick={() => shown?.scrollToIndex(500, { align: "start" })}>show</button>
+      <Show when={open}>
+        <ul class="branch">
+          <For each={rows} virtual={{ size: 30, overscan: 2, scroller: "self", ref: shown }}>
+            {(row) => <li key={row} data-row={row}>{row}</li>}
+          </For>
+        </ul>
+      </Show>
       <ul class="first">
         <For each={rows} virtual={{ size: 30, overscan: 2, scroller: "self", ref: list }}>
           {(row) => <li key={row} data-row={row}>{row}</li>}
@@ -56,6 +67,7 @@ export function JumpList({
 type Handle = { scrollToIndex(index: number, options?: { align?: string }): void }
 type JumpList = HTMLElement & {
   rows: number[]
+  open: boolean
   start: number
   onList: (list: Handle) => void
   onReady: (list: Handle | null) => void
@@ -66,6 +78,33 @@ let tagName = ""
 const thousand = Array.from({ length: 1000 }, (_, row) => row)
 const clientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight")
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)))
+/** The size of every list. 0 while they are hidden. */
+let listHeight = 300
+let observers: FakeResizeObserver[] = []
+
+class FakeResizeObserver {
+  targets = new Set<Element>()
+  constructor(readonly callback: () => void) {
+    observers.push(this)
+  }
+  observe(target: Element) {
+    this.targets.add(target)
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target)
+  }
+  disconnect() {
+    this.targets.clear()
+  }
+}
+
+/** Hides or shows the lists the way `display: none` on an element around them does. */
+async function setHidden(hidden: boolean) {
+  listHeight = hidden ? 0 : 300
+  for (const observer of observers.filter((one) => one.targets.size > 0)) observer.callback()
+  await tick()
+}
 
 beforeAll(async () => {
   const buildDirectory = resolve(sourceDirectory, "../build")
@@ -93,14 +132,18 @@ afterAll(() => {
 
 beforeEach(() => {
   // Lists of 300px: ten rows fit.
+  listHeight = 300
+  observers = []
+  vi.stubGlobal("ResizeObserver", FakeResizeObserver)
   Object.defineProperty(HTMLElement.prototype, "clientHeight", {
     configurable: true,
-    get: () => 300,
+    get: () => listHeight,
   })
 })
 
 afterEach(() => {
   document.body.replaceChildren()
+  vi.unstubAllGlobals()
   if (clientHeight) Object.defineProperty(HTMLElement.prototype, "clientHeight", clientHeight)
 })
 
@@ -191,6 +234,141 @@ describe("the ref of a virtual list", () => {
     element.rows = [...thousand, 1000]
     await tick()
     expect(rows("second")).toContain(0)
+  })
+
+  it("keeps the last jump of a hidden list until it shows, and only once", async () => {
+    await setHidden(true)
+    const { element, rows } = create({ rows: thousand, start: 500 })
+    document.body.append(element)
+    await frame()
+    // Hidden lists still render their first rows.
+    expect(rows("first")).toContain(0)
+    expect(rows("first").length).toBeLessThan(30)
+
+    // An update meanwhile doesn't lose the jump, nor does a resize that shows nothing.
+    element.rows = [...thousand, 1000]
+    await setHidden(true)
+    await frame()
+    await setHidden(false)
+    expect(rows("first")).toContain(500)
+    expect(rows("second")).toContain(0)
+
+    const first = element.shadowRoot!.querySelector(".first")!
+    first.scrollTop = 0
+    first.dispatchEvent(new Event("scroll"))
+    await setHidden(true)
+    await setHidden(false)
+    expect(rows("first")).toContain(0)
+  })
+
+  it("watches a hidden list once, however many jumps wait for it", async () => {
+    await setHidden(true)
+    let list!: Handle
+    const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
+    document.body.append(element)
+    await tick()
+    const before = observers.length
+    for (const row of [100, 200, 300]) {
+      list.scrollToIndex(row, { align: "start" })
+      await tick()
+    }
+    expect(observers).toHaveLength(before + 1)
+    await setHidden(false)
+    expect(rows("second")).toContain(300)
+    // Only the drivers still watch their lists.
+    expect(observers.filter((observer) => observer.targets.size > 0)).toHaveLength(before)
+  })
+
+  for (const waitsFor of ["rows", "a viewport"] as const) {
+    /** Mounts a list with a jump to row 500 that waits, and a way to end the wait. */
+    async function mountWaiting() {
+      let list!: Handle
+      if (waitsFor === "a viewport") await setHidden(true)
+      const { element, rows } = create({
+        onList: (handle) => (list = handle),
+        rows: waitsFor === "rows" ? [] : thousand,
+      })
+      document.body.append(element)
+      list.scrollToIndex(500, { align: "start" })
+      await frame()
+      const end = async () => {
+        element.rows = thousand
+        await setHidden(false)
+      }
+      return { element, end, list, rows }
+    }
+
+    it(`runs a jump that waited for ${waitsFor}`, async () => {
+      const { end, rows } = await mountWaiting()
+      await end()
+      expect(rows("second")).toContain(500)
+    })
+
+    it(`drops a jump that waits for ${waitsFor} when the element disconnects`, async () => {
+      const { element, end, list, rows } = await mountWaiting()
+      element.remove()
+      expect(observers.filter((observer) => observer.targets.size > 0)).toHaveLength(0)
+      document.body.append(element)
+      await end()
+      expect(rows("second")).toContain(0)
+      expect(rows("second")).not.toContain(500)
+
+      list.scrollToIndex(700)
+      await tick()
+      expect(rows("second")).toContain(700)
+    })
+  }
+
+  it("drops a jump that waits for rows when the reader scrolls first", async () => {
+    let list!: Handle
+    const { element, rows } = create({ onList: (handle) => (list = handle) })
+    document.body.append(element)
+    list.scrollToIndex(500, { align: "start" })
+    await frame()
+    // The list shares its scroller with content that is already there.
+    const second = element.shadowRoot!.querySelector(".second")!
+    second.scrollTop = 60
+    second.dispatchEvent(new Event("scroll"))
+    element.rows = thousand
+    await tick()
+    expect(second.scrollTop).toBe(60)
+    expect(rows("second")).toContain(2)
+    expect(rows("second")).not.toContain(500)
+
+    // The next jump counts from there.
+    list.scrollToIndex(500, { align: "start" })
+    await tick()
+    expect(rows("second")).toContain(500)
+  })
+
+  it("treats a list in a closed <Show> like any other hidden list", async () => {
+    for (const scrollsFirst of [false, true]) {
+      const { element, rows } = create({ rows: thousand })
+      document.body.append(element)
+      element.shadowRoot!.querySelector<HTMLElement>(".show")!.click()
+      await frame()
+      if (scrollsFirst) element.shadowRoot!.querySelector(".branch")!.scrollTop = 60
+      element.open = true
+      await tick()
+      expect(rows("branch").includes(500), String(scrollsFirst)).toBe(!scrollsFirst)
+      expect(rows("branch").length).toBeGreaterThan(9)
+      element.remove()
+    }
+  })
+
+  it("keeps a jump requested while the element is disconnected", async () => {
+    let list!: Handle
+    const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
+    document.body.append(element)
+    await tick()
+    element.remove()
+    list.scrollToIndex(500, { align: "start" })
+    await frame()
+    // Until it is back, the page around it scrolls without this list.
+    element.shadowRoot!.querySelector(".second")!.scrollTop = 60
+    document.body.append(element)
+    await tick()
+    expect(rows("second")).toContain(500)
   })
 
   it("goes to the first or last row for an index outside the list", async () => {

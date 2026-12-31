@@ -6164,20 +6164,26 @@ export function Lists({ rows = [], onList }: {
         // Every list gets a handle of its own, also in both branches of a <Show>.
         assert_contains(
             &js,
-            "this.#refs.first = { scrollToIndex: (index, options) => { this.#node3Jump = [index, options];",
+            "this.#refs.first = { scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
         );
         assert_contains(
             &js,
-            "this.#refs.second = { scrollToIndex: (index, options) => { this.#node6Jump = [index, options];",
+            "this.#refs.second = { scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
         );
         assert_contains(
             &js,
-            "({ scrollToIndex: (index, options) => { this.#node8Jump = [index, options];",
+            "({ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
         );
         assert_contains(
             &js,
             "(this.#refs.first ?? null)?.scrollToIndex(500, { align: \"start\" })",
         );
+        for field in ["node3", "node6", "node8"] {
+            assert_contains(
+                &js,
+                &format!("this.#{field}Virtual, this.#{field}Jump = [index, options]) }}"),
+            );
+        }
         // The jump runs after the list rendered the rows written before it.
         let update = js.find("    update(").expect("update");
         let set_length = js[update..].find("node3Driver.setLength(").expect("length");
@@ -6185,9 +6191,17 @@ export function Lists({ rows = [], onList }: {
             .find("__naosReconcileKeyedNodes(this.#node3,")
             .expect("render");
         let jump = js[update..]
-            .find("node3Driver.scrollToIndex(...node3Jump);")
+            .find("__naosRunListJump(this[__naosKernel], ")
             .expect("jump");
         assert!(set_length < render && render < jump);
+        // A disconnect drops the jumps that still wait for rows or a viewport.
+        let disconnected = &js[js.find("    disconnected() {").expect("disconnected")..];
+        for field in ["node3", "node6", "node8"] {
+            assert_contains(
+                &disconnected[..disconnected.find("    },").expect("end")],
+                &format!("this.#{field}Jump = undefined;"),
+            );
+        }
     }
 
     #[test]
@@ -6221,6 +6235,7 @@ export function Plain({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
         let plain = compile("");
         assert!(!plain.contains("Jump"), "{plain}");
         assert!(!plain.contains("scrollToIndex"), "{plain}");
+        assert!(!plain.contains("disconnected()"), "{plain}");
         assert!(compile(", ref: list").contains("Jump"));
         // The instance has no way in besides the ref.
         for removed in ["persist", "Persisted", "measure()", "range:"] {
@@ -6301,6 +6316,105 @@ export function Bad({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
                 "expected `{label}` error to contain `{expected}`, got `{message}`"
             );
         }
+    }
+
+    #[test]
+    fn transform_component_module_should_read_list_refs_only_from_a_for() {
+        // `virtual` is an ordinary property of any other element.
+        let source = r#"
+import { state } from "@naos-ui/core"
+
+export function Wrapper() {
+  const rows = state<string[]>([])
+  return <x-widget virtual={{ ref: rows }} onPick={() => rows.set([])} />
+}
+"#;
+        let js = transform_component_module_with_package(source, "wrapper.wc.tsx", &test_package())
+            .expect("an object property named `virtual` should compile")
+            .code;
+        assert_contains(&js, "{ ref: this.#accS0() }");
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_assignments_to_refs() {
+        let compile = |handler: &str| {
+            let source = format!(
+                r#"
+import {{ For, onConnected, type VirtualListHandle }} from "@naos-ui/core"
+
+export function Written({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
+  let list = null as VirtualListHandle | null
+  let field = null as HTMLInputElement | null
+  onConnected(() => {{ {handler} }})
+  return (
+    <div>
+      <input ref={{field}} />
+      <ul role="list">
+        <For each={{rows}} virtual={{{{ size: 32, ref: list }}}}>{{(row) => <li key={{row}}>{{row}}</li>}}</For>
+      </ul>
+    </div>
+  )
+}}
+"#
+            );
+            transform_component_module_with_package(&source, "written.wc.tsx", &test_package())
+        };
+        for name in ["list", "field"] {
+            for write in [
+                "REF = null",
+                "(REF) = null",
+                "(REF as any) = null",
+                "REF! = null",
+                "REF ??= other",
+                "REF += 1",
+                "REF++",
+                "--REF",
+                "[REF] = others",
+                "[REF = null] = others",
+                "[...REF] = others",
+                "({ REF } = others)",
+                "({ REF = null } = others)",
+                "({ a: REF, ...rest } = others)",
+                "({ a: [REF] } = others)",
+                "for (REF of others) others.pop()",
+                "for (REF in others) others.pop()",
+                "const release = () => { if (others) REF = null }; release()",
+            ] {
+                let handler = write.replace("REF", name);
+                let error =
+                    compile(&handler).expect_err(&format!("`{handler}` should be rejected"));
+                assert!(
+                    error.to_string().contains(&format!(
+                        "`{name}` is a ref, so only the compiler assigns it."
+                    )),
+                    "{handler}: {error}"
+                );
+            }
+        }
+        for read in [
+            "list?.scrollToIndex(1); field?.focus()",
+            "if (field) field.value = 'a'",
+            "let list = 1; list += 1",
+            "for (let field of others) field = null",
+            "((list) => { list = 1 })(2)",
+            "function next(field = 1) { field++ } next()",
+            "{ var field = 1; field = 2 }",
+        ] {
+            compile(read).unwrap_or_else(|error| panic!("`{read}` should compile: {error}"));
+        }
+        // The template's own handlers follow the same rule.
+        let error = transform_component_module_with_package(
+            r#"
+export function Closing() {
+  let field = null as HTMLInputElement | null
+  return <div><input ref={field} /><button onClick={() => { field = null }}>Close</button></div>
+}
+"#,
+            "closing.wc.tsx",
+            &test_package(),
+        )
+        .expect_err("an assignment in a template handler should be rejected");
+        assert!(error.to_string().contains("`field` is a ref"), "{error}");
     }
 
     #[test]

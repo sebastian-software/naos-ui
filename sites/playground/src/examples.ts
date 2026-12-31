@@ -677,7 +677,7 @@ export function VirtualRows() {
         onSubmit={(event) => {
           event.preventDefault()
           const id = Number(target?.value) - 1
-          list?.scrollToIndex(id, { align: "center" })
+          list?.scrollToIndex(id, { align: "center", behavior: "instant" })
           // Render the row now, so it can take the focus.
           host().flushSync()
           viewport?.querySelector<HTMLElement>(\`[data-id="\${id}"]\`)?.focus({ preventScroll: true })

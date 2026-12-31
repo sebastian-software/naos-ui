@@ -3126,6 +3126,92 @@ export function checkVirtualNumbers(tagName: string, numbers: Record<string, unk
   }
 }
 
+/** What a jump uses of a driver of `@naos-ui/virtual`. */
+type JumpDriver = {
+  readonly scroller: HTMLElement | Window
+  measure(): void
+  scrollToIndex(index: number, options?: object): void
+}
+
+/** The arguments of `scrollToIndex()` and, once it waits, the scroll offset it waits at. */
+type ListJump = [index: number, options?: object, waitsAt?: number]
+
+/** Drivers whose hidden list a jump waits for. They share one observer per list. */
+const hiddenLists = /* @__PURE__ */ new WeakSet<JumpDriver>()
+
+/** The scroll offset of a scroller, or `undefined` while it has no viewport. */
+function scrollOffset(scroller: HTMLElement | Window): number | undefined {
+  if ("scrollY" in scroller) return scroller.scrollY
+  return scroller.clientHeight ? scroller.scrollTop : undefined
+}
+
+/**
+ * Notes where the reader is while a jump waits, so it can tell whether they
+ * scrolled. It does so in the next frame, because until then the driver, or a
+ * router that just mounted the page, may scroll as well.
+ */
+function holdListJump(kernel: Kernel, driver: JumpDriver | undefined, jump: ListJump): void {
+  globalThis.requestAnimationFrame?.(() => {
+    jump[2] = driver && kernel.element.isConnected ? scrollOffset(driver.scroller) : undefined
+  })
+}
+
+/** `scrollToIndex()` of a virtual list's `ref`. Like a state write, it waits for the next update. */
+export function requestListJump(
+  kernel: Kernel,
+  source: number | string,
+  driver: JumpDriver | undefined,
+  jump: ListJump,
+): void {
+  holdListJump(kernel, driver, jump)
+  markStructuralDirty(kernel, source)
+  scheduleFlush(kernel)
+}
+
+/**
+ * Generated code calls this with a requested jump after it rendered the list.
+ * Returns `false` while the list is empty, hidden or disconnected. The jump
+ * then stays for the next update, which also comes once a hidden list shows. A
+ * reader who scrolled in the meantime stays where they are.
+ */
+export function runListJump(
+  kernel: Kernel,
+  source: number | string,
+  list: Element,
+  driver: JumpDriver,
+  jump: ListJump,
+  count: number,
+): boolean {
+  // The next connection brings a new driver.
+  if (!kernel.element.isConnected) return false
+  const offset = scrollOffset(driver.scroller)
+  if (jump[2] !== undefined && offset !== undefined && jump[2] !== offset) return true
+  const isShown = () =>
+    scrollOffset(driver.scroller) !== undefined && list.getClientRects().length > 0
+  if (isShown()) {
+    if (count > 0) {
+      jump[2] = undefined
+      driver.measure()
+      driver.scrollToIndex(jump[0], jump[1])
+      return true
+    }
+  } else if (!hiddenLists.has(driver) && globalThis.ResizeObserver) {
+    hiddenLists.add(driver)
+    const observer = new ResizeObserver(() => {
+      if (!isShown()) return
+      observer.disconnect()
+      hiddenLists.delete(driver)
+      markStructuralDirty(kernel, source)
+      scheduleFlush(kernel)
+    })
+    observer.observe(list)
+    if (!("scrollY" in driver.scroller)) observer.observe(driver.scroller)
+    lifecycleSignal(kernel).addEventListener("abort", () => observer.disconnect(), { once: true })
+  }
+  holdListJump(kernel, driver, jump)
+  return false
+}
+
 let sharedInertDocument: Document | undefined
 
 /**

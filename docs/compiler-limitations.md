@@ -198,9 +198,9 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
 * `size` selects `fixedLayout` (no row ResizeObserver); `estimate` (or bare
   `virtual`) selects `measuredLayout` (Fenwick-tree prefix sums, median
   estimation, jump-based scroll correction).
-* `scroller` accepts `"parent"` (default), `"self"`, or `"window"`.
 * `ref` takes a setup `let` variable or an inline arrow function. The variable
   can't be shared with another list or an element.
+* `scroller` accepts `"parent"` (default), `"self"`, or `"window"`.
   `scroller: "self"` requires `<For>` to be the sole child of its container;
   authors always own scroller layout and `overflow` in CSS.
   `"parent"` uses the nearest `overflow-y: auto | scroll | overlay` ancestor and

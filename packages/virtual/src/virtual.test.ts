@@ -727,7 +727,7 @@ describe("containerDriver & DOM helpers", () => {
     expect(scroller.listenerCount("scroll")).toBe(0)
   })
 
-  it("downgrades smooth scrollToIndex to auto when prefers-reduced-motion matches", () => {
+  it("jumps instantly for a smooth scrollToIndex when prefers-reduced-motion matches", () => {
     const layout = fixedLayout(32)
     layout.setLength(1000)
 
@@ -747,8 +747,31 @@ describe("containerDriver & DOM helpers", () => {
         onRange: () => {},
       })
       driver.scrollToIndex(100, { align: "start", behavior: "smooth" })
-      expect(scrollCalls).toEqual([{ top: 3200, behavior: "auto" }])
+      // "auto" would still animate under CSS `scroll-behavior: smooth`.
+      expect(scrollCalls).toEqual([{ top: 3200, behavior: "instant" }])
       driver.destroy()
+
+      const windowCalls: ScrollToOptions[] = []
+      const windowList = createFakeElement("ul")
+      Object.assign(windowList, {
+        ownerDocument: {
+          defaultView: {
+            scrollY: 0,
+            innerHeight: 320,
+            scrollTo: (options: ScrollToOptions) => windowCalls.push(options),
+            addEventListener() {},
+            removeEventListener() {},
+          },
+          documentElement: { style: {}, scrollHeight: 1e6 },
+        },
+      })
+      const pageDriver = windowDriver(windowList as unknown as HTMLElement, {
+        layout,
+        onRange: () => {},
+      })
+      pageDriver.scrollToIndex(100, { align: "start", behavior: "smooth" })
+      expect(windowCalls).toEqual([{ top: 3200, behavior: "instant" }])
+      pageDriver.destroy()
     } finally {
       globalThis.matchMedia = prevMatchMedia
     }
@@ -4238,8 +4261,8 @@ describe("scrollToIndex before initial measurement (#594)", () => {
 })
 
 describe("scrollToIndex in a list that stays at its end", () => {
-  /** Drivers over 1,000 rows of 30px in a 300px viewport, at the end. */
-  async function setupDrivers() {
+  /** Drivers over 1,000 rows of 30px in a 300px viewport, scrolled to the end or not yet. */
+  async function setupDrivers(atEnd = true) {
     const createLayout = () => {
       const layout = fixedLayout(30)
       layout.setLength(1000)
@@ -4295,6 +4318,7 @@ describe("scrollToIndex in a list that stays at its end", () => {
         top: () => win.scrollY,
       },
     ]
+    if (!atEnd) return lists
     for (const { driver, scroll } of lists) {
       driver.setLength(1001)
       await settle()
@@ -4315,6 +4339,19 @@ describe("scrollToIndex in a list that stays at its end", () => {
       await settle()
       scroll()
       expect(top()).toBe(0)
+      expect(driver.start).toBe(0)
+      driver.destroy()
+    }
+  })
+
+  it("jumps to a row near the top although the list still waits to start at its end", async () => {
+    for (const { driver, scroll, top } of await setupDrivers(false)) {
+      // The scroller is still at 0, where row 1 is in view.
+      driver.setLength(1001)
+      driver.scrollToIndex(1)
+      await settle()
+      scroll()
+      expect(top()).toBeLessThanOrEqual(30)
       expect(driver.start).toBe(0)
       driver.destroy()
     }

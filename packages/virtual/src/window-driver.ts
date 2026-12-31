@@ -156,7 +156,7 @@ export function windowDriver(
     const itemStart = layout.offset(index) + containerOffset
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
-    const currentY = win?.scrollY || 0
+    const currentY = scrollOverride ?? (win?.scrollY || 0)
 
     let target: number
     if (align === "start") target = itemStart
@@ -277,7 +277,7 @@ export function windowDriver(
     pendingScrollY = scrollOverride = null
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
-      requested === "smooth" && prefersReducedMotion() ? "auto" : requested
+      requested === "smooth" && prefersReducedMotion() ? "instant" : requested
 
     const smooth = behavior === "smooth"
 

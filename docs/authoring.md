@@ -770,7 +770,8 @@ names are accepted through the JSX index signature.
 Use `ref` when component logic needs a direct element handle without querying
 the shadow root. On a static element, identifier refs are assigned once at
 mount or hydration. Inline arrow refs also run once. Use `onConnected()` and
-`onDisconnected()` for work tied to the host's connection.
+`onDisconnected()` for work tied to the host's connection. Only the compiler
+assigns the variable. Component code that does (`button = null`) doesn't compile.
 
 Declare the variable as `null as Type | null`. With `let button: Type | null =
 null`, TypeScript sees that nothing in the source assigns it and treats it as

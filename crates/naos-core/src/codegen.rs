@@ -826,6 +826,7 @@ struct CodeGenerator<'a> {
     uses_delegated_rows: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
+    uses_list_jumps: bool,
     virtual_lists: Vec<VirtualListSpec>,
     keep_alive_lists: Vec<KeepAliveListSpec>,
     element_ancestors: Vec<ElementAncestor>,
@@ -917,6 +918,7 @@ impl<'a> CodeGenerator<'a> {
             uses_delegated_rows: false,
             uses_static_listen: false,
             uses_row_refs: false,
+            uses_list_jumps: false,
             virtual_lists: Vec::new(),
             keep_alive_lists: Vec::new(),
             element_ancestors: Vec::new(),
@@ -2131,6 +2133,10 @@ impl<'a> CodeGenerator<'a> {
         if self.uses_row_refs {
             kernel_helpers.push("createRowRef as __naosCreateRowRef");
         }
+        if self.uses_list_jumps {
+            kernel_helpers.push("requestListJump as __naosRequestListJump");
+            kernel_helpers.push("runListJump as __naosRunListJump");
+        }
         if self.uses_reconcile_keyed_list {
             kernel_helpers.push("reconcileKeyedList as __naosReconcileKeyedList");
         }
@@ -2663,10 +2669,19 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_disconnected_method(&self, code: &mut String) -> CompilerResult<()> {
-        if self.module.disconnected_callbacks.is_empty() && self.keep_alive_lists.is_empty() {
+        if self.module.disconnected_callbacks.is_empty()
+            && self.keep_alive_lists.is_empty()
+            && !self.uses_list_jumps
+        {
             return Ok(());
         }
         writeln!(code, "    disconnected() {{").map_err(format_error)?;
+        for spec in &self.virtual_lists {
+            if spec.config.r#ref.is_some() {
+                writeln!(code, "      this.#{}Jump = undefined;", spec.field)
+                    .map_err(format_error)?;
+            }
+        }
         for spec in &self.keep_alive_lists {
             if spec.dispose_lines.is_empty() {
                 writeln!(
@@ -4704,7 +4719,7 @@ impl<'a> CodeGenerator<'a> {
                 // Like a state write, a jump waits for the next update: by then
                 // the list has the rows written before the call.
                 let handle = format!(
-                    "{{ scrollToIndex: (index, options) => {{ this.#{field}Jump = [index, options]; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }}"
+                    "{{ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], {vlist_bit}, this.#{field}Virtual, this.#{field}Jump = [index, options]) }}"
                 );
                 self.emit_ref_binding(
                     &handle,
@@ -4737,12 +4752,8 @@ impl<'a> CodeGenerator<'a> {
                 "  {driver_variable}.setLength({items_variable}.length, {shift_variable});"
             ));
             if let Some(jump) = &jump_variable {
-                // An empty list keeps the jump for the rows that arrive later.
                 virtual_update_lines.push(format!(
-                    "  if ({items_variable}.length === 0) {jump} = undefined;"
-                ));
-                virtual_update_lines.push(format!(
-                    "  else if ({jump}Pass === 0) this.#{field}Jump = undefined;"
+                    "  if ({jump}Pass === 0) this.#{field}Jump = undefined;"
                 ));
             }
             if let VirtualAriaMode::TableRow {
@@ -5053,13 +5064,14 @@ impl<'a> CodeGenerator<'a> {
                 // The list has its new size now, so the jump can reach every row.
                 // Render the rows it lands on in the same update, and jump again
                 // until they stay the same: rows shorter than their estimate move
-                // the end of the list.
+                // the end of the list. An empty or hidden list keeps the jump.
+                self.uses_list_jumps = true;
                 virtual_update_lines.push(format!("  if ({jump}) {{"));
                 virtual_update_lines
                     .push(format!("    const {{ start, end }} = {driver_variable};"));
-                virtual_update_lines.push(format!("    {driver_variable}.measure();"));
-                virtual_update_lines
-                    .push(format!("    {driver_variable}.scrollToIndex(...{jump});"));
+                virtual_update_lines.push(format!(
+                    "    if (!__naosRunListJump(this[__naosKernel], {vlist_bit}, this.#{field}, {driver_variable}, {jump}, {items_variable}.length)) {{ this.#{field}Jump ??= {jump}; {jump} = undefined; }}"
+                ));
                 virtual_update_lines.push(format!(
                     "    if (({next_records_variable}.size === 0 || start !== {driver_variable}.start || end !== {driver_variable}.end) && ++{jump}Pass < 5) continue;"
                 ));

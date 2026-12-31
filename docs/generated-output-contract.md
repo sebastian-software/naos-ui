@@ -90,7 +90,8 @@ The following generated behavior is user-facing in 2.x. The
 - `virtual={{ ref }}` receives a `VirtualListHandle` with `scrollToIndex()`. A
   call takes effect in the element's next update, after the rows written before
   it are rendered. A call from `onConnected()` takes effect before the first
-  paint. An empty list keeps the last call until it has rows;
+  paint. An empty or hidden list keeps the last call until it has rows and
+  shows, unless its scroller scrolls or the element disconnects first;
 - explicit Declarative Shadow DOM prerendering emits host HTML with
   `<template shadowrootmode="open">`;
 - generated client classes reuse an existing declarative shadow root before

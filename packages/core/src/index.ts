@@ -118,14 +118,15 @@ export type VirtualListHandle = {
   /**
    * Scroll until the row at `index` is visible. Like a state write, the jump
    * waits for the next update, so it reaches rows you added right before the
-   * call. `host().flushSync()` runs it at once. An empty list keeps the last
-   * jump until it has rows. An index outside the list goes to the first or last
-   * row.
+   * call. `host().flushSync()` runs it at once. While the list is empty or
+   * hidden, the last jump waits until it has rows and shows, unless the reader
+   * scrolls first or the component is disconnected. An index outside the list
+   * goes to the first or last row.
    *
    * @param options.align - Where the row ends up in the viewport. `"nearest"`,
    *   the default, scrolls only as far as needed.
    * @param options.behavior - `"smooth"` animates, except for people who prefer
-   *   reduced motion.
+   *   reduced motion. `"auto"`, the default, follows the CSS `scroll-behavior`.
    */
   scrollToIndex(
     index: number,

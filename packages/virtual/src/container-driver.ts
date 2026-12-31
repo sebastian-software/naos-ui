@@ -325,7 +325,7 @@ export function containerDriver(
       const requested = scrollOptions?.behavior ?? "auto"
       const behavior: ScrollBehavior =
         requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
-          ? "auto"
+          ? "instant"
           : requested
       const smooth = behavior === "smooth"
 

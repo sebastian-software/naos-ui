@@ -19,7 +19,7 @@ export const options = {
 
 export type JumpRow = { id: number; size: number }
 
-/** Jumps through the `ref` of three lists, used by tests/virtual-list.spec.ts. */
+/** Jumps through the `ref` of several lists, used by tests/virtual-list.spec.ts. */
 export function VirtualJumpProbe({
   rows = [],
   start = -1,
@@ -36,6 +36,8 @@ export function VirtualJumpProbe({
   let list = null as VirtualListHandle | null
   let chat = null as VirtualListHandle | null
   let hidden = null as VirtualListHandle | null
+  let scaledViewport = null as HTMLUListElement | null
+  let scaled = null as VirtualListHandle | null
 
   onConnected(() => {
     if (start >= 0) list?.scrollToIndex(start, { align: "start" })
@@ -57,13 +59,26 @@ export function VirtualJumpProbe({
         type="button"
         data-action="focus"
         onClick={() => {
-          list?.scrollToIndex(500, { align: "center" })
-          // Render the row now, so it can take the focus.
+          // The recipe from the virtualization guide.
+          list?.scrollToIndex(500, { align: "center", behavior: "instant" })
           host().flushSync()
           viewport?.querySelector<HTMLElement>("[data-row='500']")?.focus({ preventScroll: true })
         }}
       >
         Focus row 500
+      </button>
+      <button
+        type="button"
+        data-action="focus-scaled"
+        onClick={() => {
+          scaled?.scrollToIndex(500, { align: "center", behavior: "instant" })
+          host().flushSync()
+          scaledViewport
+            ?.querySelector<HTMLElement>("[data-row='500']")
+            ?.focus({ preventScroll: true })
+        }}
+      >
+        Focus row 500 of the scaled list
       </button>
       <button
         type="button"
@@ -105,6 +120,24 @@ export function VirtualJumpProbe({
           {(row) => (
             <li key={row.id} data-row={row.id} style={{ blockSize: "40px" }}>
               Message {row.id}
+            </li>
+          )}
+        </For>
+      </ul>
+      <ul ref={scaledViewport} data-list="scaled">
+        <For
+          each={rows}
+          virtual={{
+            size: 40,
+            overscan: 2,
+            scroller: "self",
+            scaled: { maxSize: 20_000 },
+            ref: scaled,
+          }}
+        >
+          {(row) => (
+            <li key={row.id} data-row={row.id} tabindex="-1" style={{ blockSize: "40px" }}>
+              Scaled {row.id}
             </li>
           )}
         </For>
