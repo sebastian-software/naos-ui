@@ -1334,366 +1334,124 @@ describe("shared runtime kernel", () => {
     expect(hostApi(instanceKernel)().signal.aborted).toBe(false)
   })
 
-  it("derives the host id lazily on its first read", () => {
-    const element = new FakeElement()
-    const getRootNode = vi.spyOn(element, "getRootNode")
-    const lazy = createKernel(element as unknown as HTMLElement, { shadow: false })
-    const host = hostApi(lazy)
-
-    // Before the first connection only the id attribute is known.
-    expect(host().id).toBe("")
-    connect(lazy)
-    // Connecting and reading other host fields never scan the root.
-    void host().signal
-    void host().element
-    expect(getRootNode).not.toHaveBeenCalled()
-    expect(lazy.cold?.hostId ?? "").toBe("")
-
-    expect(host().id).toBe("x-kernel-1")
-    expect(host().id).toBe("x-kernel-1")
-    expect(getRootNode).toHaveBeenCalledOnce()
-
-    // A detached host has no root order to read; the id stays open until the
-    // host is connected again.
-    disconnect(lazy)
-    const detached = createKernel(new FakeElement() as unknown as HTMLElement, { shadow: false })
-    connect(detached)
-    disconnect(detached)
-    expect(hostApi(detached)().id).toBe("")
-    expect(detached.cold?.hostId ?? "").toBe("")
-    connect(detached)
-    expect(hostApi(detached)().id).toBe("x-kernel-1")
-
-    const named = new FakeElement()
-    named.id = "own"
-    const withAttribute = createKernel(named as unknown as HTMLElement, { shadow: false })
-    expect(hostApi(withAttribute)().id).toBe("own")
-
-    const unread = new FakeElement()
-    unread.getRootNode = () => {
-      throw new Error("the root-local order must not be read")
-    }
-    const withoutId = createKernel(unread as unknown as HTMLElement, {
-      shadow: false,
-      hostId: false,
-    })
-    connect(withoutId)
-    expect(withoutId.cold).toBeNull()
-  })
-
-  it("connects many hosts in one root without an order scan per host", () => {
-    const hosts = Array.from({ length: 50 }, () => new FakeElement())
-    let scans = 0
-    for (const host of hosts) {
-      host.getRootNode = () => {
-        scans += 1
-        return { querySelectorAll: () => hosts } as unknown as Node
-      }
-    }
-    const kernels = hosts.map((host) =>
-      createKernel(host as unknown as HTMLElement, { shadow: false }),
-    )
-    for (const instance of kernels) connect(instance)
-    expect(scans).toBe(0)
-    expect(hostApi(kernels[2]!)().id).toBe("x-kernel-3")
-    expect(scans).toBe(1)
-  })
-
-  it("never hands out an order-derived id that another host in the root holds", () => {
-    const hosts = Array.from({ length: 3 }, () => new FakeElement())
-    let present = [...hosts]
-    const root = { querySelectorAll: () => present } as unknown as Node
-    for (const host of hosts) host.getRootNode = () => root
-    const [first, second, third] = hosts.map((host) =>
-      createKernel(host as unknown as HTMLElement, { shadow: false }),
-    )
-    for (const instance of [first!, second!, third!]) connect(instance)
-
-    expect(hostApi(second!)().id).toBe("x-kernel-2")
-    // The first host leaves, so the third now sits at position 2.
-    present = present.filter((host) => host !== hosts[0])
-    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
-    disconnect(first!)
-    expect(hostApi(third!)().id).toBe("x-kernel-3")
-    expect(hostApi(second!)().id).toBe("x-kernel-2")
-  })
-
-  it("keeps ids unique when a sibling is removed and others are appended or prepended", () => {
-    let present: FakeElement[] = []
-    const root = { querySelectorAll: () => present } as unknown as Node
-    const add = (where: "append" | "prepend") => {
+  describe("host ids", () => {
+    // Every test has its own tag name, since the numbers count on across roots.
+    function createHost(tag: string, id = "") {
       const element = new FakeElement()
-      element.getRootNode = () => root
-      present = where === "append" ? [...present, element] : [element, ...present]
-      const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
-      connect(instance)
-      return { element, instance }
-    }
-    const hosts = [add("append"), add("append"), add("append")]
-    const ids = hosts.map(({ instance }) => hostApi(instance)().id)
-    expect(ids).toEqual(["x-kernel-1", "x-kernel-2", "x-kernel-3"])
-
-    // #345: removing the first host and appending one put two hosts at index 2.
-    const removed = hosts.shift()!
-    present = present.filter((element) => element !== removed.element)
-    removed.element.getRootNode = () => removed.element as unknown as Node
-    disconnect(removed.instance)
-    hosts.push(add("append"), add("prepend"))
-    const live = hosts.map(({ instance }) => hostApi(instance)().id)
-    expect(new Set(live).size).toBe(live.length)
-    expect(live).not.toContain("x-kernel-1")
-    // Ids already read stay with their instance.
-    expect(live.slice(0, 2)).toEqual(["x-kernel-2", "x-kernel-3"])
-  })
-
-  it("skips an order-derived id that an element in the root carries as its id", () => {
-    const hosts = Array.from({ length: 2 }, () => new FakeElement())
-    const named = new FakeElement()
-    named.id = "x-kernel-2"
-    const root = {
-      querySelectorAll: () => [named, ...hosts],
-      getElementById: (id: string) => (id === named.id ? named : null),
-    } as unknown as Node
-    for (const host of hosts) host.getRootNode = () => root
-    const ids = hosts.map((host) => {
-      const instance = createKernel(host as unknown as HTMLElement, { shadow: false })
-      connect(instance)
-      return hostApi(instance)().id
-    })
-    expect(new Set([named.id, ...ids]).size).toBe(3)
-  })
-
-  describe("with hosts that already have an id", () => {
-    type Host = { element: FakeElement; instance: Kernel }
-    /** A root whose hosts connect and disconnect like in a document. */
-    function hostRoot() {
-      let hosts: Host[] = []
-      const node = {
-        querySelectorAll: () => hosts.map(({ element }) => element),
-      } as unknown as Node
-      return {
-        add(host = createHost(), at = hosts.length) {
-          hosts = hosts.toSpliced(at, 0, host)
-          host.element.getRootNode = () => node
-          connect(host.instance)
-          return host
-        },
-        /** Adds hosts with one insertion. All are in the DOM before the first one connects. */
-        addTogether(...added: Host[]) {
-          hosts = [...hosts, ...added]
-          for (const host of added) host.element.getRootNode = () => node
-          for (const host of added) {
-            connect(host.instance)
-            void hostApi(host.instance)().id
-          }
-        },
-        remove(host: Host) {
-          hosts = hosts.filter((other) => other !== host)
-          host.element.getRootNode = () => host.element as unknown as Node
-          disconnect(host.instance)
-          return host
-        },
-        first: () => hosts[0]!,
-        ids: () => hosts.map(({ instance }) => hostApi(instance)().id),
-      }
-    }
-    function createHost(id = ""): Host {
-      const element = new FakeElement()
+      element.localName = tag
       element.id = id
       const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
-      ;(element as unknown as { [K]: Kernel })[K] = instance
-      return { element, instance }
+      return { element, instance, read: () => hostApi(instance)().id }
+    }
+    function connectHost(tag: string, id = "") {
+      const host = createHost(tag, id)
+      connect(host.instance)
+      return host
     }
 
-    it("numbers later hosts around one that moved in from another root", () => {
-      const from = hostRoot()
-      const to = hostRoot()
-      const moving = [from.add(), from.add()][1]!
-      from.ids()
-      to.add()
-      to.ids()
+    it("derives the id on its first read while the host is connected", () => {
+      const { element, instance, read } = createHost("x-lazy")
+      const getRootNode = vi.spyOn(element, "getRootNode")
 
-      to.add(from.remove(moving))
-      to.add()
-      expect(to.ids().slice(0, 2)).toEqual(["x-kernel-1", "x-kernel-2"])
-      expect(new Set(to.ids()).size).toBe(3)
+      // Before the first connection only the id attribute is known.
+      expect(read()).toBe("")
+      connect(instance)
+      // Connecting and reading other host fields don't derive it.
+      void hostApi(instance)().signal
+      void hostApi(instance)().element
+      expect(getRootNode).not.toHaveBeenCalled()
+      expect(instance.cold?.hostId ?? "").toBe("")
+
+      expect(read()).toBe("x-lazy-1")
+      expect(read()).toBe("x-lazy-1")
+      expect(getRootNode).toHaveBeenCalledOnce()
+
+      // It stays open while a host is detached, and stays the same once read.
+      const detached = connectHost("x-lazy")
+      disconnect(detached.instance)
+      disconnect(instance)
+      expect(detached.read()).toBe("")
+      expect(read()).toBe("x-lazy-1")
+      connect(detached.instance)
+      connect(instance)
+      expect(detached.read()).toBe("x-lazy-2")
+      expect(read()).toBe("x-lazy-1")
     })
 
-    it("numbers the first hosts around one that moved in from another root", () => {
-      const from = hostRoot()
-      const to = hostRoot()
-      const moving = from.add()
-      from.ids()
+    it("takes the id attribute, which may be set until the first read", () => {
+      expect(createHost("x-named", "own").read()).toBe("own")
 
-      to.add(from.remove(moving))
-      to.add(undefined, 0)
-      to.add()
-      expect(new Set(to.ids()).size).toBe(3)
+      const host = connectHost("x-named")
+      host.element.id = "late"
+      expect(host.read()).toBe("late")
+      host.element.id = "changed"
+      expect(host.read()).toBe("late")
     })
 
-    it("leaves the number of an unread host alone when another one brings it along", () => {
-      const from = hostRoot()
-      const to = hostRoot()
-      const moving = [from.add(), from.add()][1]!
-      from.ids()
-      const first = to.add()
-      to.add()
-      // This numbers both hosts, but only the first one has its id now.
-      expect(hostApi(first.instance)().id).toBe("x-kernel-1")
-
-      to.add(from.remove(moving))
-      expect(new Set(to.ids()).size).toBe(3)
-    })
-
-    it("respects the id that an unread host got while it was in another root", () => {
-      const root = hostRoot()
-      const other = hostRoot()
-      for (let index = 0; index < 3; index += 1) other.add()
-      other.ids()
-      const first = root.add()
-      const traveler = root.add()
-      const unread = root.add()
-      expect(hostApi(first.instance)().id).toBe("x-kernel-1")
-
-      other.add(root.remove(traveler))
-      other.ids()
-      root.add(other.remove(traveler))
-      root.remove(unread)
-      root.add()
-      expect(new Set(root.ids()).size).toBe(3)
-    })
-
-    it("sees the id of a host that arrives in the same insertion", () => {
-      const from = hostRoot()
-      const moving = [from.add(), from.add(), from.add()][2]!
-      from.ids()
-      const to = hostRoot()
-      to.add()
-      to.add()
-      to.ids()
-
-      to.addTogether(createHost(), from.remove(moving))
-      expect(new Set(to.ids()).size).toBe(4)
-
-      // Also when that insertion brings the first hosts of a root.
-      const fresh = hostRoot()
-      fresh.addTogether(createHost(), from.remove(from.first()))
-      expect(new Set(fresh.ids()).size).toBe(2)
-    })
-
-    it.each([false, true])(
-      "reserves an id attribute for a host that leaves (numbered before: %s)",
-      (isNumbered) => {
-        const root = hostRoot()
-        if (isNumbered) {
-          const first = root.add()
-          const unread = root.add()
-          void hostApi(first.instance)().id
-          root.remove(unread)
-        }
-        const named = root.add(createHost("x-kernel-3"))
-        void hostApi(named.instance)().id
-        root.remove(named)
-        while (root.ids().length < 5) root.add()
-        root.add(named)
-        expect(new Set(root.ids()).size).toBe(6)
-      },
-    )
-
-    it("keeps counting next to an id attribute with a huge number", () => {
-      const root = hostRoot()
-      root.add(createHost(`x-kernel-${Number.MAX_SAFE_INTEGER}`))
-      for (let index = 0; index < 3; index += 1) root.add()
-      root.ids()
-      for (let index = 0; index < 3; index += 1) root.add()
-      expect(new Set(root.ids()).size).toBe(7)
-    })
-
-    it("does not reuse the id attribute of a host that is away for a moment", () => {
-      const root = hostRoot()
-      root.add()
-      const named = root.add(createHost("x-kernel-3"))
-      root.ids()
-
-      root.remove(named)
-      root.add()
-      root.ids()
-      root.add(named)
-      expect(new Set(root.ids()).size).toBe(3)
-    })
-  })
-
-  it("reads the order from a document with a form named like its methods", () => {
-    const element = new FakeElement()
-    class NamedDocument {
-      get [Symbol.toStringTag]() {
-        return "HTMLDocument"
-      }
-      querySelectorAll() {
-        return [element]
-      }
-      getElementById() {
-        return null
-      }
-    }
-    const root = Object.assign(new NamedDocument(), {
-      querySelectorAll: { localName: "form" },
-      getElementById: { localName: "form" },
-    })
-    element.getRootNode = () => root as unknown as Node
-    const instance = createKernel(element as unknown as HTMLElement, { shadow: false })
-    connect(instance)
-    expect(hostApi(instance)().id).toBe("x-kernel-1")
-  })
-
-  it("scans a root once, however many hosts leave and arrive", () => {
-    let present: FakeElement[] = []
-    let scans = 0
-    const root = {
-      querySelectorAll: () => {
-        scans += 1
-        return present
-      },
-    } as unknown as Node
-    const ids = new Set<string>()
-    for (let round = 0; round < 3; round += 1) {
-      // A list that is cleared and rendered again: 50 new hosts each time.
-      present = Array.from({ length: 50 }, () => new FakeElement())
-      const kernels = present.map((element) => {
-        element.getRootNode = () => root
-        return createKernel(element as unknown as HTMLElement, { shadow: false })
+    it("allocates nothing for a component that never reads its id", () => {
+      const element = new FakeElement()
+      const instance = createKernel(element as unknown as HTMLElement, {
+        shadow: false,
+        hostId: false,
       })
-      for (const instance of kernels) connect(instance)
-      for (const instance of kernels) ids.add(hostApi(instance)().id)
-      for (const instance of kernels) disconnect(instance)
-    }
-    expect(ids.size).toBe(150)
-    expect(scans).toBe(1)
-  })
+      connect(instance)
+      expect(instance.cold).toBeNull()
+    })
 
-  it("keeps a detached host's id reserved for when it reconnects", () => {
-    const hosts = Array.from({ length: 2 }, () => new FakeElement())
-    let present: FakeElement[] = [hosts[0]!]
-    const root = { querySelectorAll: () => present } as unknown as Node
-    const [leaving, arriving] = hosts.map((host) =>
-      createKernel(host as unknown as HTMLElement, { shadow: false }),
-    )
-    hosts[0]!.getRootNode = () => root
-    connect(leaving!)
-    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+    it("never repeats an id, also not one of a host that left and may come back", () => {
+      const ids = Array.from({ length: 20 }, (_, index) => {
+        const host = connectHost("x-unique")
+        const id = host.read()
+        if (index % 2 === 0) disconnect(host.instance)
+        return id
+      })
+      expect(new Set(ids).size).toBe(20)
+    })
 
-    // The first host is detached; another takes its position meanwhile.
-    present = [hosts[1]!]
-    hosts[0]!.getRootNode = () => hosts[0] as unknown as Node
-    disconnect(leaving!)
-    hosts[1]!.getRootNode = () => root
-    connect(arriving!)
-    expect(hostApi(arriving!)().id).not.toBe("x-kernel-1")
+    it("does not search the root for other hosts", () => {
+      const host = createHost("x-direct")
+      const querySelectorAll = vi.fn(() => [])
+      host.element.getRootNode = () => ({ querySelectorAll }) as unknown as Node
+      connect(host.instance)
+      expect(host.read()).toBe("x-direct-1")
+      expect(querySelectorAll).not.toHaveBeenCalled()
+    })
 
-    present = [hosts[0]!, hosts[1]!]
-    hosts[0]!.getRootNode = () => root
-    connect(leaving!)
-    expect(hostApi(leaving!)().id).toBe("x-kernel-1")
+    it("skips an id that an element in the root carries", () => {
+      const host = createHost("x-skip")
+      const getElementById = (id: string) => (id === "x-skip-1" ? {} : null)
+      host.element.getRootNode = () => ({ getElementById }) as unknown as Node
+      connect(host.instance)
+      expect(host.read()).toBe("x-skip-2")
+    })
+
+    it("counts on from an id attribute that looks like a derived id", () => {
+      // Its host may be detached when the next one asks, or lose the attribute.
+      const named = connectHost("x-look", "x-look-3")
+      expect(named.read()).toBe("x-look-3")
+      expect(connectHost("x-look").read()).toBe("x-look-4")
+
+      for (const id of [`x-look-${Number.MAX_SAFE_INTEGER}`, "x-look-1", "x-look-a", "x-look-9.5"])
+        expect(connectHost("x-look", id).read()).toBe(id)
+      expect(connectHost("x-look").read()).toBe("x-look-5")
+      expect(connectHost("x-look").read()).toBe("x-look-6")
+    })
+
+    it("asks a document with a form named like its method", () => {
+      class NamedDocument {
+        get [Symbol.toStringTag]() {
+          return "HTMLDocument"
+        }
+        getElementById(id: string) {
+          return id === "x-form-1" ? {} : null
+        }
+      }
+      const root = Object.assign(new NamedDocument(), { getElementById: { localName: "form" } })
+      const host = createHost("x-form")
+      host.element.getRootNode = () => root as unknown as Node
+      connect(host.instance)
+      expect(host.read()).toBe("x-form-2")
+    })
   })
 
   it("shares the element's prop and state records with the kernel", () => {

@@ -568,7 +568,6 @@ let adoptPropsHook: ((kernel: Kernel) => void) | undefined
 let attrChangedHook: typeof attrChanged | undefined
 let reflectAdoptedHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let attrRemovalsHook: ((kernel: Kernel) => void) | undefined
-let keepHostIdHook: ((kernel: Kernel) => void) | undefined
 let liveWritesHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let flushChildrenHook: ((start: number) => void) | undefined
 let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) => void) | undefined
@@ -1588,7 +1587,6 @@ function computeDepth(element: HTMLElement): number {
 
 /** Refreshes cached tree depth after `moveBefore()` keeps the host connected (#534). */
 export function connectedMove(kernel: Kernel): void {
-  if (kernel.cold?.hostId) keepHostIdHook?.(kernel)
   const next = computeDepth(kernel.element)
   if (next === kernel.depth) return
   kernel.depth = next
@@ -4468,92 +4466,40 @@ export function reportError(kernel: Kernel, error: unknown): void {
 
 /**
  * Returns the instance id: the host's own `id` attribute, otherwise its tag name
- * and a number that follows the order of these elements in its root. It is
- * derived on the first read while the host is connected and then kept. Until
- * then only the `id` attribute is known.
+ * and a number. It is derived on the first read while the host is connected and
+ * then kept. Until then only the `id` attribute is known.
  */
 export function hostId(kernel: Kernel): string {
-  // An odd connection count means connected; a detached host has no root order.
+  // An odd connection count means connected.
   if (!kernel.cold?.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
   return kernel.cold?.hostId || kernel.element.id
 }
 
-export function ensureHostId(kernel: Kernel): void {
-  if (kernel.cold?.hostId) return
-  const element = kernel.element
-  const root = element.getRootNode()
-  const { numbers, taken } = idsIn(root)
-  let id = element.id
-  if (id) {
-    taken.add(id)
-  } else {
-    const tag = element.localName
-    const byHost = numbers.get(tag) ?? numberHosts(root, tag)
-    let number = byHost.get(element) ?? nextHostNumber(tag)
-    while (taken.has((id = `${tag}-${number}`)) || hasElementWithId(root, id)) {
-      number = nextHostNumber(tag)
-    }
-    byHost.set(element, number)
-  }
-  ensureCold(kernel).hostId = id
-  keepHostIdHook = keepHostId
-}
-
-type RootIds = {
-  /** By tag name, the position of each host at the first read, or the number it got later. */
-  numbers: Map<string, WeakMap<Element, number>>
-  /** Ids that hosts brought along: from another root, or as an attribute. */
-  taken: Set<string>
-}
-
-const rootIds = new WeakMap<Node, RootIds>()
-
 /**
- * The last number in a derived host id, by tag name. All roots share it, so a
- * host never brings along a number that another root hands out later.
+ * The last number in a derived host id, by tag name. It only counts up and
+ * doesn't depend on the root, so hosts can leave, move and come back without
+ * meeting another one with their id.
  */
 const lastHostNumbers = new Map<string, number>()
 
-function idsIn(root: Node): RootIds {
-  let ids = rootIds.get(root)
-  if (!ids) rootIds.set(root, (ids = { numbers: new Map(), taken: new Set() }))
-  return ids
-}
-
-function nextHostNumber(tag: string): number {
-  const number = lastHostNumbers.get(tag)! + 1
+export function ensureHostId(kernel: Kernel): void {
+  if (kernel.cold?.hostId) return
+  const element = kernel.element
+  const tag = element.localName
+  let id = element.id
+  let number = lastHostNumbers.get(tag) ?? 0
+  if (id) {
+    // An attribute that looks like a derived id: count on from there. The limit
+    // leaves room to count, and no counter gets that far on its own.
+    const own = id.startsWith(`${tag}-`) ? Number(id.slice(tag.length + 1)) : 0
+    if (Number.isInteger(own) && own < 2 ** 52) number = Math.max(number, own)
+  } else {
+    const root = element.getRootNode()
+    do id = `${tag}-${(number += 1)}`
+    while (hasElementWithId(root, id))
+  }
   lastHostNumbers.set(tag, number)
-  return number
-}
-
-/**
- * Numbers the hosts of a tag by their position in the root. This happens once
- * per root, at the first read of an id. Later hosts get the next number, and
- * none is handed out twice, since a removed host keeps its id and may come
- * back. So reading all ids of a long list takes linear time.
- */
-function numberHosts(root: Node, tag: string): WeakMap<Element, number> {
-  const { numbers, taken } = idsIn(root)
-  const byHost = new WeakMap<Element, number>()
-  numbers.set(tag, byHost)
-  const query = member(root as Document, "querySelectorAll") as Document["querySelectorAll"] | null
-  const hosts = query?.call(root, tag) ?? []
-  lastHostNumbers.set(tag, Math.max(lastHostNumbers.get(tag) ?? 0, hosts.length))
-  hosts.forEach((host, index) => {
-    byHost.set(host, index + 1)
-    // A host that arrived just now may not have run its `connect()` yet.
-    const id = (host as KernelElement)[K]?.cold?.hostId || host.id
-    if (id) taken.add(id)
-  })
-  return byHost
-}
-
-/** Reserves the id of a connected host in its root, unless it was numbered there. */
-function keepHostId(kernel: Kernel): void {
-  const host = kernel.element
-  const id = kernel.cold!.hostId!
-  const { numbers, taken } = idsIn(host.getRootNode())
-  if (id !== `${host.localName}-${numbers.get(host.localName)?.get(host)}`) taken.add(id)
+  ensureCold(kernel).hostId = id
 }
 
 function hasElementWithId(root: Node, id: string): boolean {

@@ -164,7 +164,7 @@ export type IndexProps<T> = {
 
 /** Lifecycle handle returned by {@link host}. */
 export type HostHandle<Props extends object = Record<string, unknown>> = {
-  /** Stable instance id from the host `id` attribute or its root-local order. */
+  /** Stable instance id: the host `id` attribute, or the tag name and a unique number. */
   readonly id: string
   /** The generated custom element instance. */
   readonly element: HTMLElement
