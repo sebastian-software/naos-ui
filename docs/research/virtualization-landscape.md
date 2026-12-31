@@ -57,9 +57,10 @@ current npm versions, with frameworks left out of the bundle.
 
 **Correction (2026-12-31).** The first row is wrong about the accessibility tree.
 In a prototype with 500 rows, only 42 had text in Chromium's accessibility tree
-and only 16 in Firefox's, so screen readers can't read the skipped ones. A plain
-list also performed as well as one with `content-visibility: auto`, which rules
-it out in the rule of thumb below. See Part 4 of
+and only 16 in Firefox's, so screen readers can't read the skipped ones. It also
+hardly helps where long lists are slowest: in a simple test, 5,000 rows took about
+300 ms in WebKit, with and without it. The rule of thumb below no longer
+recommends it. See Part 4 of
 [RFC 0013](../rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
 
 **Hard limits.**
@@ -78,8 +79,8 @@ it out in the rule of thumb below. See Part 4 of
 
 **Rule of thumb (estimated, not measured):**
 
-- Up to about 5–10k simple rows: all rows in the DOM plus `content-visibility`
-  is often enough.
+- Up to about 2,000 simple rows: all rows in the DOM are often enough. Until
+  2026-12-31, this said 5–10k rows plus `content-visibility`.
 - From about 100k rows: true windowing is required.
 - At 1M rows: windowing plus a workaround for the maximum element height.
 

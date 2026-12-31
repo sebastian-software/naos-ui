@@ -284,12 +284,15 @@ Events (`bubbles: true, composed: true`):
 > **Dropped on 2026-12-31**, after a prototype of both modes in Chromium, Firefox
 > and WebKit:
 >
-> - **Hybrid.** A plain `<For>` is as good as `content-visibility: auto` on each
->   row. `content-visibility` also hides text from screen readers: of 500 rows,
->   only 42 had text in Chromium's accessibility tree and only 16 in Firefox's.
->   In Safari, it makes long lists slower.
+> - **Hybrid.** `content-visibility: auto` on each row hides text from screen
+>   readers: of 500 rows, only 42 had text in Chromium's accessibility tree and
+>   only 16 in Firefox's. It also hardly helps in WebKit, the slowest of the three.
+>   In a simple test with two elements per row, 5,000 rows took about 300 ms there,
+>   with and without it. 2,000 rows in a plain `<For>` took about 100 ms in WebKit
+>   and 30 to 50 ms in the other two, so lists of that size don't need a mode. The
+>   numbers depend on the work per row.
 > - **Searchable, one stub per row.** 30,000 `until-found` stubs take 5 seconds
->   in Safari.
+>   in WebKit.
 > - **Searchable, one stub per block of rows.** It relies on browser behavior that
 >   no specification covers.
 >

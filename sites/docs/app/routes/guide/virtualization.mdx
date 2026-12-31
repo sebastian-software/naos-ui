@@ -299,9 +299,10 @@ rest is up to you:
   cells. Otherwise the browser fits the columns to the rows in the DOM, and they
   change their width while you scroll.
 * **Sticky header.** `scrollToIndex()` doesn't know about it, so
-  `align: "start"` puts the row behind the header. Use `"center"`, or give the
-  cells a `scroll-margin-block-start` and call `scrollIntoView()` on the row once
-  it is rendered.
+  `align: "start"` puts the row behind the header. Use `"center"`. Or give the
+  body cells a `scroll-margin-block-start` as high as the header, and scroll to a
+  cell once its row is rendered: `row.cells[0].scrollIntoView({ block: "nearest" })`.
+  Calling it on the row doesn't work, because the margin belongs to the cells.
 * **Stripes.** Take them from the `index` that `<For>` passes to each row.
   `:nth-child()` counts the rows in the DOM, so the stripes flip while you
   scroll.
@@ -317,7 +318,10 @@ rows. You can copy its
 [component](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/src/virtual-table-demo.wc.tsx)
 and the
 [keyboard support](https://github.com/sebastian-software/naos-ui/blob/main/examples/counter/src/grid-keyboard.ts),
-which works for any virtual table with one header row.
+which is made for simple grids: one header row, the same number of cells in every
+row, and only text or a single button in a cell. Inputs and other controls keep
+their own keys. For those, add `Enter` to go into a cell and `Escape` to leave it,
+as the grid pattern describes.
 
 ### Find In Page
 
@@ -325,11 +329,16 @@ The browser's own search (`Ctrl+F` or `Cmd+F`) only finds rows that are in the
 DOM. If people need to search the list, there are two good ways.
 
 **Up to about 2,000 simple rows, leave `virtual` out.** Then find-in-page,
-screen readers, printing and text selection work without extra code. 2,000 rows
-with a few elements each take 40 to 90 ms on a fast laptop, and longer on a
-phone. Don't add `content-visibility: auto` to the rows to speed this up:
-Chromium and Firefox then hide the text of skipped rows from screen readers, and
-Safari gets slower with it from about 5,000 rows on.
+screen readers, printing and text selection work without extra code.
+
+In a simple test on a fast laptop, with two elements per row, 2,000 rows took
+about 30 to 50 ms in Chromium and Firefox, and about 100 ms in WebKit, the engine
+of Safari. 5,000 rows took about 300 ms in WebKit. Your numbers depend on what is
+in a row, and phones are slower, so measure your own list.
+
+Don't add `content-visibility: auto` to the rows to speed this up. It hardly helps
+in WebKit, and Chromium and Firefox then hide the text of skipped rows from screen
+readers.
 
 **For longer lists, add your own search field.** Search the data and jump to the
 matches:
@@ -357,7 +366,9 @@ export function SearchableLog({ entries = [] }: { entries?: Entry[] }) {
   const term = state("")
   const step = state(-1)
   const matches = computed(() => findMatches(entries, term().trim().toLowerCase()))
-  const current = computed(() => matches()[step() % matches().length] ?? -1)
+  const current = computed(() =>
+    step() < 0 ? -1 : (matches()[step() % matches().length] ?? -1),
+  )
   let list = null as VirtualListHandle | null
 
   return (
