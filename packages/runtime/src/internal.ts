@@ -396,13 +396,6 @@ export const KERNEL_IN_QUEUE = F_IN_QUEUE
 export class KernelCold {
   /** Overflow dirty sources when a component has > 31 sources or uses string sources. */
   declare dirtyOverflow?: Set<string> | null
-  /** Containers of branches that the running update has built, each with its content. */
-  declare newBranches?: Array<readonly [container: Element, content: DocumentFragment]>
-  /**
-   * The sources of all passes of an update that builds branches, whose effects
-   * run once for all of them, and the connection the first branch was built in.
-   */
-  declare passSources?: { connection: number; mask: number; overflow: Set<string> | null }
   /** Legacy runtime-managed state record for `stateAccessor()`. */
   declare state?: Record<string, unknown>
   /** Computed-value cache for overflow or runtime `computedAccessor()` reads. */
@@ -601,6 +594,17 @@ let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) 
 let updatePassDepth = 0
 let batchingChild: Kernel | null = null
 const syncChildFlushes: Kernel[] = []
+/** What an update remembers from the first new branch it builds until its effects run. */
+type BranchPass = {
+  /** The new branches that aren't in the document yet. */
+  readonly branches: Array<readonly [container: Element, content: DocumentFragment]>
+  /** The connection the first branch was built in. */
+  readonly connection: number
+  /** The sources of all update passes so far. */
+  mask: number
+  overflow: Set<string> | null
+}
+const branchPasses = new WeakMap<Kernel, BranchPass>()
 /** The element whose `setProp()` is reflecting its own attribute right now. */
 let reflectingElement: Element | null = null
 
@@ -2528,16 +2532,16 @@ export function insertBranch(
   build: () => DocumentFragment,
 ): void {
   branchesHook = { insert: insertBranches, record: recordPass, settle: settleBranches }
-  const cold = ensureCold(kernel)
   if (!(kernel.flags & F_BRANCHES_WAITING)) {
-    cold.passSources = { connection: kernel.connection, mask: 0, overflow: null }
+    const { connection } = kernel
+    branchPasses.set(kernel, { branches: [], connection, mask: 0, overflow: null })
   }
   kernel.flags |= F_BRANCHES_WAITING | F_BRANCHES_LOCKED
   let hasMissedFlush: number
   try {
     const content = build.call(kernel.element)
     // A branch inside another new one arrives in the document together with it.
-    if (container.isConnected) (cold.newBranches ??= []).push([container, content])
+    if (container.isConnected) branchPasses.get(kernel)!.branches.push([container, content])
     else container.append(content)
   } finally {
     hasMissedFlush = kernel.flags & F_FLUSH_MISSED
@@ -2549,7 +2553,7 @@ export function insertBranch(
 
 /** Inserts the branches that an update pass has built. */
 function insertBranches(kernel: Kernel): void {
-  const branches = kernel.cold?.newBranches?.splice(0) ?? []
+  const { branches } = branchPasses.get(kernel)!
   // Inner updates may have built a later branch first.
   branches.sort(([a], [b]) => (a.compareDocumentPosition(b) & 4 ? -1 : 1))
   kernel.flags |= F_BRANCHES_LOCKED
@@ -2561,9 +2565,9 @@ function insertBranches(kernel: Kernel): void {
 
 /** Remembers what a pass has updated, for the effects at the end of the update. */
 function recordPass(kernel: Kernel, mask: number, overflow: Set<string> | null): void {
-  const sources = kernel.cold!.passSources!
-  sources.mask |= mask
-  if (overflow) sources.overflow = new Set([...(sources.overflow ?? []), ...overflow])
+  const pass = branchPasses.get(kernel)!
+  pass.mask |= mask
+  if (overflow) pass.overflow = new Set([...(pass.overflow ?? []), ...overflow])
 }
 
 /**
@@ -2577,7 +2581,6 @@ function settleBranches(
   overflow: Set<string> | null,
   connection: number,
 ): readonly [dirty: DirtySources, overflow: DirtySources, connection: number] {
-  const cold = kernel.cold!
   const isBitmask = kernel.spec.bitmask === true
   const toDirty = (passMask: number, passOverflow: Set<string> | null): DirtySources =>
     isBitmask
@@ -2587,16 +2590,16 @@ function settleBranches(
         : (passOverflow ?? emptyDirtySet)
   recordPass(kernel, mask, overflow)
   for (;;) {
-    const sources = cold.passSources!
-    if (sources.connection === connection) connection = kernel.connection
-    const nextMask = kernel.dirtyMask
-    const next = cold.dirtyOverflow ?? null
+    const pass = branchPasses.get(kernel)!
+    if (pass.connection === connection) connection = kernel.connection
+    const { cold, dirtyMask: nextMask } = kernel
+    const next = cold?.dirtyOverflow ?? null
     let hasNewBranches = false
     if (kernel.flags & F_MOUNTED && (nextMask || next)) {
       kernel.flags &= ~(F_FLUSH_SCHEDULED | F_STRUCTURAL_ONLY | F_NON_STRUCTURAL)
       kernel.dirtyMask = 0
-      cold.dirtyOverflow = null
-      if (!isBitmask) cold.computed?.clear()
+      if (cold) cold.dirtyOverflow = null
+      if (!isBitmask) cold?.computed?.clear()
       try {
         runUpdatePass(kernel, toDirty(nextMask, next), isBitmask ? next : null)
       } finally {
@@ -2608,10 +2611,10 @@ function settleBranches(
     // Only more new branches need another pass. Other changes are up to the
     // next update.
     if (!hasNewBranches) {
-      const all = cold.passSources!
-      return [toDirty(all.mask, all.overflow), isBitmask ? all.overflow : null, connection]
+      branchPasses.delete(kernel)
+      return [toDirty(pass.mask, pass.overflow), isBitmask ? pass.overflow : null, connection]
     }
-    recordPass(kernel, sources.mask, sources.overflow)
+    recordPass(kernel, pass.mask, pass.overflow)
   }
 }
 
