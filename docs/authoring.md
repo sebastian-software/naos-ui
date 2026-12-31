@@ -900,12 +900,13 @@ export function Dashboard() {
 ```
 
 `<Show>`, `<Switch>/<Match>`, `<For>`, and `<Index>` are compiler primitives,
-not runtime components. `<Show>` keeps its branch mounted and toggles visibility
-with `display: none` while guarding inactive branch bindings so they do not
-evaluate or write while hidden. This gives zero-allocation toggles and
-predictable Declarative Shadow DOM hydration. When you need true unmount/remount
-lifecycle (for example, disconnecting a child Custom Element or reclaiming heavy
-DOM while closed), render a 0-or-1-item keyed `<For>` instead. `<Switch>`
+not runtime components. `<Show>` builds a branch when it first opens. After that
+the branch stays mounted: `<Show>` toggles visibility with `display: none` and
+its bindings neither evaluate nor write while it is hidden. A closed panel costs
+almost nothing until it is opened, and toggling it doesn't create anything.
+When you need true unmount/remount lifecycle (for example, disconnecting a child
+Custom Element or reclaiming heavy DOM while closed), render a 0-or-1-item keyed
+`<For>` instead. `<Switch>`
 chooses the first matching `<Match when={...}>` arm and supports one trailing
 `<Match>` without `when` as an explicit default. `<For>` is item-keyed and
 preserves row nodes by the returned element's `key`. It can opt into FLIP move
@@ -917,6 +918,17 @@ animation), windowing with `virtual`, or bounded row retention with `keepAlive`.
 stay mounted while their values rebind. The narrow typed `.map()` form remains
 supported as item-keyed list shorthand, without list-motion, virtualization, or
 retention options.
+
+So the content of a branch that never opened isn't there yet:
+
+* Child components in it are created and connected when it opens. In a branch
+  that is open from the start this happens right after `onConnected()`.
+* `new FormData(form)` doesn't have its fields, and it has them from the first
+  opening on, also while the branch is closed.
+* `querySelector()` doesn't find it. Use a `ref` instead: a branch with a `ref`,
+  a form action or a virtual list in it is built with the component.
+
+Prerendered Declarative Shadow DOM contains all branches, open or closed.
 
 When a keyed list frequently toggles filters (such as switching between "All",
 "Active", and "Completed" views), pass `keepAlive` (default cap `1000` retained

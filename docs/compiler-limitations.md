@@ -133,7 +133,8 @@ The owned template IR supports:
   order and stop at the first match.
 * Bindings inside a `<Show>` or `<Match>` branch are evaluated only while that
   branch is active, so `<Show when={user()}>{user().name}</Show>` is safe when
-  `user()` is `null`. Both branches stay mounted.
+  `user()` is `null`. A branch is built when it first opens and stays mounted
+  from then on.
 * `<Show>` and `<Switch>` inside list rows and inside inline SVG. Inside SVG,
   branch and list containers are `<g>` elements (`<tspan>` inside `<text>`)
   instead of `display: contents` spans.

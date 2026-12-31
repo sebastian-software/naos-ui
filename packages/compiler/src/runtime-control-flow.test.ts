@@ -35,6 +35,47 @@ export function Guard() {
 }
 `
 
+const lazySource = `
+import { For, Match, Show, Switch, state } from "@naos-ui/core"
+
+export function Lazy() {
+  const open = state(false)
+  const inner = state(false)
+  const step = state(0)
+  const label = state("a")
+  const clicks = state(0)
+  const connects = state(0)
+  const items = state([{ id: 1 }, { id: 2 }])
+  return (
+    <div onReady={() => connects.set(connects() + 1)}>
+      <button class="open" onClick={() => open.set(!open())}>open</button>
+      <button class="inner" onClick={() => inner.set(!inner())}>inner</button>
+      <button class="step" onClick={() => step.set(step() + 1)}>step</button>
+      <button class="label" onClick={() => label.set(label() + "b")}>label</button>
+      <output>{connects()}</output>
+      <form>
+        <Show when={open()} fallback={<i title={label()}>closed</i>}>
+          <h2>Static <b>heading</b></h2>
+          <input name="field" value="x" />
+          <button type="button" class="count" title={label()} onClick={() => clicks.set(clicks() + 1)}>{clicks()}</button>
+          <x-lazy-child data-label={label()} />
+          <ul><For each={items()}>{(item) => <li key={item.id}>{item.id}</li>}</For></ul>
+          <Show when={inner()}><em>{label()}</em></Show>
+        </Show>
+      </form>
+      <Switch>
+        <Match when={step() === 0}><p>zero</p></Match>
+        <Match when={step() === 1}><p>one</p><x-lazy-child /></Match>
+        <Match><p>many</p></Match>
+      </Switch>
+      <svg viewBox="0 0 10 10">
+        <Show when={open()}><rect width={label().length} height="1" /></Show>
+      </svg>
+    </div>
+  )
+}
+`
+
 const rowsSource = `
 import { For, Match, Show, Switch, state } from "@naos-ui/core"
 
@@ -395,6 +436,7 @@ beforeAll(async () => {
   mkdirSync(buildDirectory, { recursive: true })
   directory = mkdtempSync(join(buildDirectory, "runtime-control-flow-"))
   compile("guard", guardSource)
+  compile("lazy", lazySource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
@@ -405,6 +447,22 @@ beforeAll(async () => {
   compile("keep-alive-child-disconnect", keepAliveChildDisconnectSource)
   compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
   compile("keep-alive-flip", keepAliveFlipSource)
+  if (!customElements.get("x-lazy-child")) {
+    customElements.define(
+      "x-lazy-child",
+      class extends HTMLElement {
+        connects = 0
+        connectedCallback() {
+          this.connects += 1
+          // Changes the state of the component that is just building it.
+          this.dispatchEvent(new CustomEvent("ready", { bubbles: true }))
+        }
+        disconnectedCallback() {
+          this.connects = -1
+        }
+      },
+    )
+  }
   if (!customElements.get("x-disconnect-emitter")) {
     customElements.define(
       "x-disconnect-emitter",
@@ -423,6 +481,7 @@ beforeAll(async () => {
   }
   for (const name of [
     "guard",
+    "lazy",
     "rows",
     "chart",
     "selection",
@@ -491,6 +550,87 @@ describe("Show and Switch branches", () => {
     expect(view.errors).toEqual([])
     expect(visibleText(view.root.querySelector("p")!)).toBe("anon")
     view.done()
+  })
+})
+
+describe("branches that were closed so far", () => {
+  const child = (root: ShadowRoot) =>
+    root.querySelector<HTMLElement & { connects: number }>("form x-lazy-child")
+
+  it("are built once, when they first open, and stay from then on", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    const form = root.querySelector("form")!
+    expect(form.querySelector("h2, input, ul, x-lazy-child, em")).toBeNull()
+    expect(form.querySelector("i")!.title).toBe("a")
+    expect([...new FormData(form).keys()]).toEqual([])
+    // Changes while it is closed neither build it nor get lost.
+    await click(".label")
+    expect(form.querySelector("h2")).toBeNull()
+
+    await click(".open")
+    const count = form.querySelector<HTMLElement>(".count")!
+    expect(form.querySelector("h2")!.outerHTML).toBe("<h2>Static <b>heading</b></h2>")
+    expect(count.title).toBe("ab")
+    expect(child(root)!.dataset.label).toBe("ab")
+    expect([...form.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["1", "2"])
+    expect([...new FormData(form).keys()]).toEqual(["field"])
+    expect(visibleText(form)).toBe("Static heading012")
+    await click(".count")
+    expect(count.textContent).toBe("1")
+
+    const nodes = [...form.querySelectorAll("*")]
+    await click(".open")
+    expect(visibleText(form)).toBe("closed")
+    await click(".label")
+    expect(count.title).toBe("ab")
+    await click(".open")
+    expect([...form.querySelectorAll("*")]).toEqual(nodes)
+    expect(count.title).toBe("abb")
+    expect(child(root)!.connects).toBe(1)
+    expect(root.querySelector("output")!.textContent).toBe("1")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("wait for every branch around them", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    await click(".inner")
+    expect(root.querySelector("em")).toBeNull()
+    await click(".open")
+    expect(root.querySelector("em")!.textContent).toBe("a")
+    await click(".inner")
+    await click(".label")
+    expect(root.querySelector("em")!.textContent).toBe("a")
+    await click(".inner")
+    expect(root.querySelector("em")!.textContent).toBe("ab")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("are built one by one in a Switch", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    const texts = () => [...root.querySelectorAll("p")].map((paragraph) => paragraph.textContent)
+    expect(texts()).toEqual(["zero"])
+    await click(".step")
+    expect(texts()).toEqual(["zero", "one"])
+    expect(root.querySelector("output")!.textContent).toBe("1")
+    await click(".step")
+    await click(".step")
+    expect(texts()).toEqual(["zero", "one", "many"])
+    const control = root.querySelector("p")!.closest('[data-naos-control="switch"]')!
+    expect(visibleText(control)).toBe("many")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("are built in the SVG namespace inside an svg", async () => {
+    const { root, click, done } = await mount("lazy")
+    expect(root.querySelector("svg *:not([data-naos-control], g)")).toBeNull()
+    await click(".open")
+    const rect = root.querySelector("rect")!
+    expect(rect.namespaceURI).toBe(SVG_NAMESPACE)
+    expect(rect.getAttribute("width")).toBe("1")
+    done()
   })
 })
 

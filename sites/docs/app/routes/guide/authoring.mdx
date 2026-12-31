@@ -20,8 +20,8 @@ subset.
 | `event()` | Typed `CustomEvent` dispatch helper. |
 | `on()` | Wraps a handler to add listener options or an invocation-scoped abort signal. |
 | `host()` | Current custom element and abort signal inside lifecycle work. |
-| `Show` | Static-analysis-friendly conditional rendering. |
-| `Switch` / `Match` | First-match-wins rendering when exactly one of several views should show. |
+| `Show` | Static-analysis-friendly conditional rendering. A branch is built when it first opens and stays mounted from then on. |
+| `Switch` / `Match` | First-match-wins rendering when exactly one of several views should show. Branches are built like those of `Show`. |
 | `For` | Item-keyed lists, with optional `motion="flip"` or `virtual` windowing. |
 | `Index` | Position-keyed lists whose rows rebind item accessors on update. |
 

@@ -80,6 +80,116 @@ fn show_should_evaluate_branch_bindings_only_while_the_branch_is_active() {
     assert!(code.contains("  #node1Active = false;"), "{code}");
 }
 
+/// The generated `mount()` method body.
+fn mount_method(code: &str) -> &str {
+    let start = code.find("    mount(").expect("generated mount method");
+    let end = code[start..]
+        .find("\n    },\n")
+        .map_or(code.len(), |end| start + end);
+    &code[start..end]
+}
+
+#[test]
+fn closed_branches_should_be_built_when_they_first_open() {
+    let source = r#"
+        import { Match, Show, Switch, state } from "@naos-ui/core";
+        export function Doc() {
+          const open = state(false);
+          const step = state(0);
+          return (
+            <div>
+              <Show when={open()} fallback={<i>Closed</i>}>
+                <button title={String(step())} onClick={() => step.set(1)}>Next</button>
+                <Show when={step() > 1}><b>Nested</b></Show>
+              </Show>
+              <Switch>
+                <Match when={step() === 0}><p>First</p></Match>
+                <Match>Only text</Match>
+              </Switch>
+            </div>
+          );
+        }
+    "#;
+    let code = transform(source);
+    let mount = mount_method(&code);
+    // `mount()` creates the containers and text, but no elements inside.
+    assert!(
+        mount.contains("this.#node1Content = __naosControl()"),
+        "{mount}"
+    );
+    assert!(mount.contains("\"Only text\""), "{mount}");
+    for later in ["button", "\"i\"", "Nested", "First"] {
+        assert!(!mount.contains(later), "{later}: {mount}");
+    }
+    // Built before the branch is shown and before its bindings run.
+    let update = update_method(&code);
+    let build = update
+        .find("if (this.#node1Active && !this.#node1ContentBuilt) this.#buildNode1Content();")
+        .unwrap_or_else(|| panic!("{update}"));
+    for after in [
+        "__naosShowBranch(this.#node1Content",
+        "\"title\", String(this.#s1)",
+    ] {
+        assert!(
+            update.find(after).is_some_and(|position| position > build),
+            "{after}: {update}"
+        );
+    }
+    assert!(
+        update.contains(
+            "if (!this.#node1Active && !this.#node1FallbackBuilt) this.#buildNode1Fallback();"
+        ),
+        "{update}"
+    );
+    assert!(!update.contains("#buildNode5Match1"), "{update}");
+    // Prerendered HTML holds all branches, so `hydrate()` only finishes them.
+    let hydrate = &code[code.find("    hydrate(").expect("hydrate")..];
+    let hydrate = &hydrate[..hydrate.find("\n    },\n").expect("end of hydrate")];
+    assert!(hydrate.contains("this.#wireNode1Content();"), "{hydrate}");
+    assert!(
+        hydrate.contains("this.#node1FallbackBuilt = true;"),
+        "{hydrate}"
+    );
+    assert!(!code.contains("    wire() {"), "{code}");
+    let wire = &code[code.find("  #wireNode1Content() {").expect("wire method")..];
+    assert!(
+        wire.contains("addEventListener(\"click\", () => this.#setS1(1));"),
+        "{wire}"
+    );
+}
+
+#[test]
+fn branches_the_component_needs_at_mount_should_not_wait() {
+    for (setup, content) in [
+        (
+            "let field = null as HTMLInputElement | null; onConnected(() => field?.focus());",
+            "<p><input ref={field} /></p>",
+        ),
+        (
+            "const rows = state<{ id: number }[]>([]);",
+            "<ul><For each={rows()} virtual={{ size: 20 }}>{(row) => <li key={row.id}>x</li>}</For></ul>",
+        ),
+        ("", "<form action={save}><button>Save</button></form>"),
+    ] {
+        let code = transform(&format!(
+            r#"
+            import {{ For, Show, onConnected, state }} from "@naos-ui/core";
+            async function save(data: FormData) {{ await Promise.resolve(data); }}
+            export function Doc() {{
+              const open = state(false);
+              {setup}
+              return <div><Show when={{open()}}>{content}</Show></div>;
+            }}
+            "#
+        ));
+        assert!(!code.contains("#buildNode"), "{code}");
+        assert!(
+            mount_method(&code).contains("this.#node1Content = __naosControl(0, "),
+            "{code}"
+        );
+    }
+}
+
 #[test]
 fn nested_show_branches_should_combine_their_guards() {
     let source = r#"
@@ -297,7 +407,7 @@ fn control_flow_inside_svg_should_use_svg_containers_on_the_client() {
     assert!(code.contains(r#"__naosSvgEl("line""#), "{code}");
     // Inside <text>, the containers are <tspan>s.
     assert!(
-        code.contains(r#"this.#node8Content = __naosSvgEl("tspan", 0, "#),
+        code.contains(r#"this.#node8Content.append(__naosSvgEl("tspan", 0, "#),
         "{code}"
     );
     // SVG has no `hidden`; branches toggle `display` only.

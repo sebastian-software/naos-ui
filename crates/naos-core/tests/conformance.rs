@@ -66,7 +66,7 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
             "__naosDefineComponent(\"x-composition-toggle-list\", CompositionToggleListElement, { packageName: ",
             "__naosHostApi(this[__naosKernel])",
             "this.#node0.addEventListener(\"click\", () => {",
-            "__naosControl(\n",
+            "this.#node1Content.append(",
             "__naosControl(\"for\"",
             "__naosInstance.root.append(",
             "__naosSetAttr(this.#node0, \"aria-pressed\"",
