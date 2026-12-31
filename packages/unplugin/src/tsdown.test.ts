@@ -136,11 +136,33 @@ export type CardInput = Parameters<typeof Card>[0]
 export type CardOptions = typeof options
 `,
     )
-    await writeFile(join(root, "src", "index.ts"), 'export * from "./card.wc"\n')
+    // Types that are called like something in the generated declaration.
+    await writeFile(
+      join(root, "src", "note.wc.tsx"),
+      `export type NoteElement = { size?: "small" | "large" }
+
+export function Note({ size }: NoteElement) {
+  return <p>{size}</p>
+}
+`,
+    )
+    await writeFile(
+      join(root, "src", "chip.wc.tsx"),
+      `type NonNullable = "small" | "large"
+
+export function Chip({ size, tone }: { size?: NonNullable; tone?: "calm" | "loud" }) {
+  return <p>{size}{tone}</p>
+}
+`,
+    )
+    await writeFile(
+      join(root, "src", "index.ts"),
+      'export * from "./card.wc"\nexport * from "./chip.wc"\nexport * from "./note.wc"\n',
+    )
     await buildLibrary({ format: ["esm", "cjs"] }, { mode: "production" })
     await writeFile(
       join(root, "consumer.ts"),
-      `import { Card, type CardInput, type CardOptions } from "./dist/${file}"
+      `import { Card, type CardInput, type CardOptions, Chip, Note, type NoteElement } from "./dist/${file}"
 
 const input: CardInput = { size: "small" }
 const options: CardOptions = { tag: "x" }
@@ -161,7 +183,14 @@ card.level = 3
 // @ts-expect-error not one of the sizes
 document.createElement("lib-card").size = "huge"
 
-export { input, options, unset }
+const noteProps: NoteElement = { size: "small" }
+const note: Note = document.createElement("lib-note")
+note.size = "large"
+// @ts-expect-error not one of the sizes
+new Note().size = "huge"
+const chipTone: string = new Chip().tone
+
+export { chipTone, input, noteProps, options, unset }
 `,
     )
     await writeFile(

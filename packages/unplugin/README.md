@@ -46,6 +46,12 @@ and a number prop `0`, because that's what the element returns while the
 attribute isn't set. Event details that use a named type show up as `unknown`;
 write the type inline to keep it, as in `event<{ id: string }>("select")`.
 
+Two things are different from the source. A component with type parameters gets
+plain prop types, such as `string` or `unknown`, because the class has none. And
+`Card` is a class in every other file, so put types like
+`Parameters<typeof Card>[0]` in the component's own file, or export its props
+type.
+
 tsdown builds default to `mode: "auto"`: the app that uses the component
 decides through `import.meta.env.DEV` whether dev checks run. CommonJS has no
 `import.meta`, so set `mode: "production"` if you also build `cjs`.

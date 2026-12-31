@@ -27,6 +27,9 @@ export function componentSourcePath(id: string): string | null {
  * `options` also stay as local declarations, for types that refer to them, such
  * as `Parameters<typeof Card>[0]`. Bundling removes them when nothing does.
  *
+ * The class gets another name if the module has a type of its own that is
+ * called `CardElement`. Only the module's exports matter to its users.
+ *
  * Returns `null` if the module doesn't declare the component function, or if
  * it already declares the class. tsdown can run this twice on one module.
  */
@@ -35,8 +38,13 @@ export function renderModuleDeclaration(
   program: DtsProgram,
   component: NaosElementDeclarationInput,
 ): string | null {
-  if (program.body.some((node) => isClass(node, component.className))) {
+  if (program.body.some((node) => isRenderedClass(node, component.className))) {
     return null
+  }
+  const names = declaredNames(program)
+  let className = component.className
+  while (names.has(className) || names.has(`${className}EventMap`)) {
+    className += "_"
   }
 
   let output = ""
@@ -47,12 +55,16 @@ export function renderModuleDeclaration(
     const componentFunction = findComponentFunction(statement, component.exportName)
     if (componentFunction) {
       // Rendered in place, so the component's doc comment describes the class.
-      const propTypes = authoredPropTypes(code, componentFunction, component.props ?? [])
+      const propTypes = UTILITY_TYPES.some((name) => names.has(name))
+        ? {}
+        : authoredPropTypes(code, componentFunction, component.props ?? [])
+      const declaration = renderNaosElementDeclaration({ ...component, className, propTypes })
       output += code.slice(end, statement.start)
-      output += renderNaosElementDeclaration({ ...component, propTypes })
-      if (component.exportName !== component.className) {
-        output += renderLocal(code, componentFunction)
-      }
+      output +=
+        className === component.className
+          ? declaration
+          : declaration.replace(`export type { ${className} };\n`, "")
+      output += renderLocal(code, componentFunction)
       end = statement.end
       isRendered = true
     } else if (isComponentOptions(statement)) {
@@ -70,8 +82,38 @@ export function renderModuleDeclaration(
 
 const TRAILING_DOC_COMMENT = /\/\*\*(?:[^*]|\*(?!\/))*\*\/\s*$/
 
-function isClass(statement: Statement, name: string): boolean {
-  return statement.type === "ClassDeclaration" && statement.id?.name === name
+/** What `authoredPropTypes()` uses. A module can have types of the same name. */
+const UTILITY_TYPES = ["Exclude", "NonNullable"]
+
+function isRenderedClass(statement: Statement, className: string): boolean {
+  return (
+    statement.type === "ClassDeclaration" && statement.id?.name.replace(/_+$/, "") === className
+  )
+}
+
+/** The names a module declares or imports at its top level. */
+function declaredNames(program: DtsProgram): Set<string> {
+  const names = new Set<string>()
+  for (const statement of program.body) {
+    if (statement.type === "ImportDeclaration") {
+      for (const specifier of statement.specifiers) {
+        names.add(specifier.local.name)
+      }
+      continue
+    }
+    const declaration =
+      statement.type === "ExportNamedDeclaration" ? statement.declaration : statement
+    if (declaration && "id" in declaration && declaration.id?.type === "Identifier") {
+      names.add(declaration.id.name)
+    } else if (declaration?.type === "VariableDeclaration") {
+      for (const { id } of declaration.declarations) {
+        if (id.type === "Identifier") {
+          names.add(id.name)
+        }
+      }
+    }
+  }
+  return names
 }
 
 /** The declaration without its `export`. */

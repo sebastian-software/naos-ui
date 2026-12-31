@@ -65,6 +65,7 @@ describe("minifyCss (#582)", () => {
       ["a{--size: 10px - 2px;}", "a{--size:10px - 2px}"],
       ["a{--size:\n  10px\n  + 2px;\n}", "a{--size:10px + 2px}"],
       ["a{--offset: + 2px;}", "a{--offset:+ 2px}"],
+      [String.raw`a{\2d -size: 10px + 2px;}`, String.raw`a{\2d -size:10px + 2px}`],
       ["a{--size: -1px; margin: -1px}", "a{--size:-1px;margin:-1px}"],
       // Selectors after a custom property are still tight.
       ["a{--x: 1 + 2; > b + c{d: e}}", "a{--x:1 + 2;>b+c{d:e}}"],

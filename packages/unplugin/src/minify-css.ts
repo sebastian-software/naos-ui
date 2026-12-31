@@ -20,7 +20,8 @@ export function minifyCss(css: string): string {
   const separate = () => {
     const prev = lastChar()
     if (parenDepth === 0 && (!prev || /[{};]/.test(prev))) {
-      isCustomProperty = css.startsWith("--", index)
+      // An escape can spell the dashes, as in `\2d -size`.
+      isCustomProperty = css.startsWith("--", index) || css[index] === "\\"
     }
     if (
       pendingSpace

@@ -67,6 +67,13 @@ what the element returns while the attribute isn't set.
 Event details keep their type when you write it inline, as in
 `event<{ id: string }>("select")`. A named type shows up as `unknown`.
 
+A component with type parameters gets plain prop types, such as `string` or
+`unknown`, because the element class has none.
+
+Outside the component's own file, `DataTable` is the class. So export the props
+type next to the component, as above. `Parameters<typeof DataTable>[0]` only
+works in the component's file.
+
 ### Dev Checks
 
 Naos has checks that only run in development, such as warnings for duplicate
