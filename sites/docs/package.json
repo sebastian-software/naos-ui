@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "ardo": "^6.9.1",
-    "kerameikos": "github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c"
+    "kerameikos": "github:sebastian-software/kerameikos#2d248a75803fa11eb1e529bbedbf0334dd32b152"
   },
   "devDependencies": {
     "@naos-ui/compiler": "workspace:^",
