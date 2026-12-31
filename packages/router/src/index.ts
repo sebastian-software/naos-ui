@@ -549,6 +549,8 @@ type RouteElement = HTMLElement & {
 /** Loader results per route level, outermost layout first, and what they were loaded for. */
 type LevelData = {
   readonly values: readonly unknown[]
+  /** Which of `values` weren't loaded, because their layouts keep them while they stay mounted. */
+  readonly kept: KeptData
   /** The router's `#dataGeneration` when the loaders started. */
   readonly generation: number
   // Copied, because apps can change a `URL` they navigated to.
@@ -557,8 +559,8 @@ type LevelData = {
   readonly search: string
 }
 
-/** Data a level already has, so its loader doesn't run. */
-type KnownData = ReadonlyArray<{ readonly data: unknown } | undefined>
+/** The data of mounted layouts by level, for those whose loader doesn't run again. */
+type KeptData = ReadonlyArray<{ readonly data: unknown } | undefined>
 
 type MountedLevel = {
   readonly element: RouteElement
@@ -1659,14 +1661,15 @@ export class NaosRouter<
     }
   }
 
-  /** Whether a link goes to the page that is mounted or loading. */
+  /** Whether a link goes to the page that is mounted, or to the one that is loading. */
   #isOpenPage(href: string): boolean {
     const url = parseUrl(href, this.#currentUrl())
-    const open = this.#activeNavigation?.url ?? this.#currentMatch?.url
-    return (
-      url !== null &&
-      removeTrailingSlash(url.pathname) === removeTrailingSlash(open?.pathname ?? "") &&
-      url.search === open?.search
+    return [this.#currentMatch?.url, this.#activeNavigation?.url].some(
+      (open) =>
+        url !== null &&
+        open !== undefined &&
+        removeTrailingSlash(url.pathname) === removeTrailingSlash(open.pathname) &&
+        url.search === open.search,
     )
   }
 
@@ -1873,16 +1876,13 @@ export class NaosRouter<
 
       const snapshot = options.type === "load" ? this.#takeSnapshot(url, matched) : null
       let levelData: LevelData
-      /** Data that this navigation doesn't load, because layouts keep it. */
-      let kept: KnownData | null = []
       if (snapshot) {
         const loadedFor = this.#loadedFor(url)
         await this.#loadRoutes(levels, navigation)
         if (!this.#isCurrent(navigation)) return null
-        levelData = { values: [snapshot.data], ...loadedFor }
+        levelData = { values: [snapshot.data], kept: [], ...loadedFor }
       } else {
-        const known = this.#keptData(levels, url, matchWithoutData.params)
-        kept = known
+        const kept = this.#keptData(levels, url, matchWithoutData.params)
         const prefetched = matched ? this.#consumePrefetchedData(url) : null
         const abortPrefetch =
           prefetched && !prefetched.settled ? () => prefetched.controller.abort() : null
@@ -1892,17 +1892,17 @@ export class NaosRouter<
           navigation.signal.addEventListener("abort", abortPrefetch, { once: true })
         }
         // Layouts that mounted since the prefetch started keep their data now.
-        for (const [index, data] of known.entries()) {
+        for (const [index, data] of kept.entries()) {
           if (data) prefetched?.levels[index]?.controller.abort()
         }
         const hasLoad = levels.some((level) => level.load)
         const hasLoader = levels.some(
-          (level, index) => level.loader && !known[index] && !prefetched?.levels[index],
+          (level, index) => level.loader && !kept[index] && !prefetched?.levels[index],
         )
         const linked = hasLoad && hasLoader ? createLinkedAbortController(navigation.signal) : null
         try {
           if (!hasLoad) {
-            levelData = await this.#loadLevels(levels, matchWithoutData, known, prefetched?.levels)
+            levelData = await this.#loadLevels(levels, matchWithoutData, kept, prefetched?.levels)
           } else {
             const loaderMatch = linked
               ? ({
@@ -1916,7 +1916,7 @@ export class NaosRouter<
               linked?.controller.abort(error)
               throw error
             })
-            const dataPromise = this.#loadLevels(levels, loaderMatch, known, prefetched?.levels)
+            const dataPromise = this.#loadLevels(levels, loaderMatch, kept, prefetched?.levels)
             ;[, levelData] = await Promise.all([loadPromise, dataPromise])
           }
         } catch (error) {
@@ -1930,6 +1930,7 @@ export class NaosRouter<
         if (!this.#isCurrent(navigation)) return null
       }
 
+      let { viewTransition } = options
       for (;;) {
         const match = {
           ...matchWithoutData,
@@ -1943,10 +1944,8 @@ export class NaosRouter<
           route,
           {
             focus: options.focus,
-            keptLevels: kept?.length,
             scroll: options.scroll,
-            // The first try had its transition already.
-            viewTransition: options.viewTransition && kept !== null,
+            viewTransition,
             updateHistory: advanceHistory,
             revertHistory: revertOwnHistory,
           },
@@ -1958,8 +1957,8 @@ export class NaosRouter<
         if (committed !== "outdated") return committed ? match : null
         if (!this.#isCurrent(navigation)) return null
         // A layout was removed that would have kept its data. It mounts again,
-        // so everything loads again, too.
-        kept = null
+        // so everything loads again, too. The transition has already run.
+        viewTransition = false
         levelData = await this.#loadLevels(levels, matchWithoutData)
         if (!this.#isCurrent(navigation)) return null
       }
@@ -2300,12 +2299,6 @@ export class NaosRouter<
     route: NaosRoute | NaosFallbackRoute,
     options: {
       readonly focus: boolean
-      /**
-       * The number of outermost layouts that have to be mounted still, because
-       * `levelData` contains data they had before. Nothing is committed if one
-       * isn't, and the result is `"outdated"`.
-       */
-      readonly keptLevels?: number
       readonly scroll: boolean
       readonly viewTransition: boolean
       /**
@@ -2343,14 +2336,11 @@ export class NaosRouter<
         // Every route callback runs before history or the DOM change, so a
         // throwing one leaves the previous view, URL and title in place.
         head = this.#resolveHead(match, route, chain)
-        if (
-          options.keptLevels &&
-          this.#countMounted(chain ?? [], match.params) < options.keptLevels
-        ) {
+        const levels = this.#prepareLevels(match, route, chain, levelData)
+        if (!levels) {
           isOutdated = true
           return
         }
-        const levels = this.#prepareLevels(match, route, chain, levelData)
         // New elements are still detached: their property setters run now,
         // so one that throws fails the mount before anything visible changed.
         for (const level of levels) {
@@ -2549,7 +2539,7 @@ export class NaosRouter<
   }
 
   /**
-   * The data, by level, that mounted layouts keep when the router goes to
+   * The loader data, by level, that mounted layouts keep when the router goes to
    * `url`. Going to the page that is open loads everything again, and so do
    * other search params, which any loader may read.
    */
@@ -2557,7 +2547,7 @@ export class NaosRouter<
     levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>,
     url: URL,
     params: Readonly<Record<string, string>>,
-  ): KnownData {
+  ): KeptData {
     const mounted = this.#mountedData
     if (
       mounted?.generation !== this.#dataGeneration ||
@@ -2569,7 +2559,9 @@ export class NaosRouter<
     return levels
       .slice(0, this.#countMounted(levels, params))
       .map((level, index) =>
-        "revalidate" in level && level.revalidate ? undefined : { data: mounted.values[index] },
+        level.loader && !(level as NaosRoute).revalidate
+          ? { data: mounted.values[index] }
+          : undefined,
       )
   }
 
@@ -2578,18 +2570,24 @@ export class NaosRouter<
    * that create or configure it (`createElement`, `props`, `attrs`). Nothing is
    * mounted or changed yet, so a throwing callback leaves the current view,
    * reused layouts included, as it was.
+   *
+   * Returns `null` if a layout has to mount again whose data was only kept for
+   * the element that is gone.
    */
   #prepareLevels(
     match: NaosRouteMatch<Routes[number]>,
     route: NaosRoute | NaosFallbackRoute,
     chain?: readonly NaosRoute[],
     levelData?: LevelData,
-  ): PreparedLevel[] {
+  ): PreparedLevel[] | null {
     const routes: ReadonlyArray<NaosRoute | NaosFallbackRoute> = chain ?? [route]
     const prepared: PreparedLevel[] = []
-    const mountedCount = this.#countMounted(routes, match.params)
 
     for (let index = 0; index < routes.length; index += 1) {
+      // Counted for every level, because the callbacks can remove layouts.
+      const mounted =
+        index < this.#countMounted(routes, match.params) ? this.#mountedLevels[index] : undefined
+      if (!mounted && levelData?.kept[index]) return null
       const level = routes[index]!
       const isLeaf = index === routes.length - 1
       // Layout levels get a match describing their own route and loader data;
@@ -2611,7 +2609,6 @@ export class NaosRouter<
         this.outlet.firstElementChild?.localName === level.tag
           ? (this.outlet.firstElementChild as RouteElement)
           : null
-      const mounted = index < mountedCount ? this.#mountedLevels[index] : undefined
 
       const element =
         serverElement ??
@@ -2837,29 +2834,29 @@ export class NaosRouter<
   }
 
   /**
-   * Loads the data of every level in parallel, except for `known` data and
+   * Loads the data of every level in parallel, except for `kept` data and
    * levels a prefetch loads already.
    */
   async #loadLevels(
     levels: ReadonlyArray<NaosRoute | NaosFallbackRoute>,
     leafMatch: NaosRouteMatch,
-    known: KnownData = [],
+    kept: KeptData = [],
     prefetched: PrefetchEntry["levels"] = [],
   ): Promise<LevelData> {
     const loadedFor = this.#loadedFor(leafMatch.url)
     const leaf = levels.at(-1)
     const load = (level: NaosRoute | NaosFallbackRoute, index: number): unknown => {
-      const own = known[index]
+      const own = kept[index]
       if (own) return own.data
       return prefetched[index]?.data ?? this.#runLoader(level, levelMatch(leafMatch, level, leaf))
     }
     // Flat routes keep the single-loader path (and its timing) unchanged.
     const values =
       levels.length === 1 ? [await load(levels[0]!, 0)] : await Promise.all(levels.map(load))
-    return { values, ...loadedFor }
+    return { values, kept, ...loadedFor }
   }
 
-  #loadedFor({ pathname, search }: URL): Omit<LevelData, "values"> {
+  #loadedFor({ pathname, search }: URL): Omit<LevelData, "kept" | "values"> {
     return { generation: this.#dataGeneration, pathname: removeTrailingSlash(pathname), search }
   }
 

@@ -1269,19 +1269,30 @@ describe("prefetch", () => {
       await restOnLink()
       expect(loader).toHaveBeenCalledTimes(1)
 
-      // The page that is open, or loads by itself, doesn't need it.
+      // The page that loads by itself doesn't need it.
       intersect([anchor])
-      await router.navigate("/items/9")
-      expect(loader).toHaveBeenCalledTimes(1)
+      const navigation = router.navigate("/items/9")
       await restOnLink()
+      await navigation
       expect(loader).toHaveBeenCalledTimes(1)
+      // Nor does the page that is open, also while another one loads.
+      let finish: (data: { ready: boolean }) => void = () => {}
+      loader.mockImplementationOnce(
+        () => new Promise((resolve) => (finish = resolve)) as unknown as { ready: boolean },
+      )
+      intersect([anchor])
+      const next = router.navigate("/items/10")
+      await restOnLink()
+      finish({ ready: true })
+      await next
+      expect(loader).toHaveBeenCalledTimes(2)
+      loader.mockClear()
 
       // Stopped while a link waits.
-      anchor.setAttribute("href", "/items/8")
       intersect([anchor])
       router.stop()
       await restOnLink()
-      expect(loader).toHaveBeenCalledTimes(1)
+      expect(loader).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
       vi.unstubAllGlobals()
@@ -2032,7 +2043,9 @@ describe("data of layouts that stay mounted", () => {
   }
 
   /** `/shop/:region` > `shelf/:shelf` > `item/:item`, and a page outside. */
-  function setup(options: { readonly revalidate?: boolean } = {}) {
+  function setup(
+    options: { readonly props?: () => Record<string, unknown>; readonly revalidate?: boolean } = {},
+  ) {
     document.body.innerHTML = `<main data-outlet></main>`
     const calls: string[] = []
     const server = { version: 0 }
@@ -2060,6 +2073,7 @@ describe("data of layouts that stay mounted", () => {
           tag: "app-kept-layout",
           loader: loader("shop"),
           revalidate: options.revalidate,
+          props: options.props,
           children: [
             { path: "info", tag: "app-kept-page", loader: loader("info") },
             {
@@ -2193,6 +2207,46 @@ describe("data of layouts that stay mounted", () => {
       await router.navigate("/shop/eu/shelf/1/item/3")
       expect(loaded()).toEqual(["item"])
     }
+  })
+
+  it("loads again when a callback of a layout removes the one inside", async () => {
+    let remove = () => {}
+    const { layout, loaded, router, server } = setup({
+      props: () => {
+        remove()
+        return {}
+      },
+    })
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    loaded()
+    const [shop, shelf] = [layout(), layout().querySelector("app-kept-layout")!]
+    remove = () => {
+      shelf.remove()
+      server.version = 1
+    }
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(loaded()).toEqual(["item", "shop", "shelf", "item"])
+    expect(layout()).toBe(shop)
+    const mounted = layout().querySelector<ReturnType<typeof layout>>("app-kept-layout")!
+    expect(mounted.naosRoute!.data).toEqual({ name: "shelf", version: 1 })
+    expect(mounted.querySelector("app-kept-page")).not.toBeNull()
+  })
+
+  it("doesn't load again when a removed layout kept no data", async () => {
+    const { layout, loaded, router, waits } = setup({ revalidate: true })
+    await router.navigate("/shop/eu/info")
+    loaded()
+    let finish = () => {}
+    waits.item = new Promise((resolve) => (finish = resolve))
+    const navigation = router.navigate("/shop/eu/shelf/1/item/1")
+    await waitForRouterWork()
+    const shop = layout()
+    shop.remove()
+    finish()
+    await navigation
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    expect(layout()).not.toBe(shop)
+    expect(layout().querySelector("app-kept-page")).not.toBeNull()
   })
 
   it("stops a prefetch that a failed navigation took over", async () => {
