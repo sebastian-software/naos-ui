@@ -559,6 +559,11 @@ describe("lists behind a hidden branch", () => {
 
     await view.click(".toggle")
     await view.click(".change")
+    for (const list of view.root.querySelectorAll("ul, ol")) {
+      expect(visibleText(list.parentElement!)).toBe("")
+    }
+    expect(rows()).toEqual(["one kg", "two kg", "one kg", "two kg", "kg", "kg"])
+
     await view.click(".toggle")
     expect(view.errors).toEqual([])
     expect(rows()).toEqual(["ONE lb", "TWO lb", "ONE lb", "TWO lb", "lb", "lb"])
