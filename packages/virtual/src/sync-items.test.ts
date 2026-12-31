@@ -16,100 +16,195 @@ const range = (from: number, to: number): Row[] =>
   Array.from({ length: to - from }, (_, i) => ({ id: from + i }))
 const byId = (row: Row): number => row.id
 
-describe("syncItems", () => {
-  /** The `setLength()` calls for a reader who sees the rows `[first, last)`. */
-  function calls(previous: Row[], items: Row[], visible?: readonly [number, number]) {
-    const setLength = vi.fn()
-    const keyOf = vi.fn(byId)
-    syncItems({ anchorRange: () => visible, setLength }, previous, items, keyOf)
-    return { args: setLength.mock.calls, keys: keyOf.mock.calls.length }
+/** The numbers from 0 to `count` in an order that depends only on `seed`. */
+function shuffled(count: number, seed: number): number[] {
+  const order = Array.from({ length: count }, (_, i) => i)
+  let state = seed
+  for (let i = count - 1; i > 0; i -= 1) {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) >>> 0
+    const other = Math.floor((state / 2 ** 32) * (i + 1))
+    ;[order[i], order[other]] = [order[other]!, order[i]!]
   }
+  return order
+}
 
-  it("only passes the length on for a scroll render or without a reader to hold", () => {
+describe("syncItems", () => {
+  /**
+   * What the driver is told when the reader sees the rows `[first, last)`:
+   * which row to hold, before and after the change, and how many keys it took.
+   */
+  function sync<Item>(
+    previous: Item[],
+    items: Item[],
+    visible: readonly [number, number] | undefined,
+    keyOf: (item: Item, index: number) => unknown,
+  ) {
+    const setLength = vi.fn()
+    const key = vi.fn(keyOf)
+    syncItems({ anchorRange: () => visible, setLength }, previous, items, key)
+    expect(setLength).toHaveBeenCalledOnce()
+    const [count, shift, at] = setLength.mock.calls[0]!
+    expect(count).toBe(items.length)
+    return { held: at < 0 ? undefined : [at, at + shift], keys: key.mock.calls.length }
+  }
+  const held = (previous: Row[], items: Row[], visible: readonly [number, number]) =>
+    sync(previous, items, visible, byId).held
+
+  it("compares nothing for a scroll render or without a reader to hold", () => {
     const rows = range(0, 100)
-    expect(calls(rows, rows, [50, 60])).toEqual({ args: [[100]], keys: 0 })
-    expect(calls(rows, range(-5, 100))).toEqual({ args: [[105]], keys: 0 })
+    expect(sync(rows, rows, [50, 60], byId)).toEqual({ held: undefined, keys: 0 })
+    expect(sync(rows, range(-5, 100), undefined, byId)).toEqual({ held: undefined, keys: 0 })
+    expect(sync([], rows, [0, 0], byId)).toEqual({ held: undefined, keys: 0 })
   })
 
-  it("compares a single row when nothing changed above the reader", () => {
-    const { args, keys } = calls(range(0, 100_000), range(0, 100_010), [500, 520])
-    expect(args).toEqual([[100_010, 0, 500]])
-    expect(keys).toBe(2)
-  })
-
-  it("counts rows added or removed above the reader and finds where", () => {
+  it("holds the first visible row wherever rows are added or removed", () => {
     const rows = range(0, 100)
-    expect(calls(rows, range(-20, 100), [50, 60]).args).toEqual([[120, 20, 0]])
-    // Added at both ends: only the rows above count.
-    expect(calls(rows, range(-3, 140), [50, 60]).args).toEqual([[143, 3, 0]])
-    expect(calls(rows, range(7, 100), [50, 60]).args).toEqual([[93, -7, 7]])
-    // In the middle of the list.
-    const inserted = [...range(0, 30), ...range(1000, 1004), ...range(30, 100)]
-    expect(calls(rows, inserted, [50, 60]).args).toEqual([[104, 4, 30]])
-    const removed = rows.filter((row) => row.id < 20 || row.id >= 26)
-    expect(calls(rows, removed, [50, 60]).args).toEqual([[94, -6, 26]])
+    const visible = [50, 60] as const
+    expect(held(rows, range(0, 130), visible)).toEqual([50, 50])
+    expect(held(rows, range(-20, 100), visible)).toEqual([50, 70])
+    expect(held(rows, range(-3, 140), visible)).toEqual([50, 53])
+    expect(held(rows, range(7, 100), visible)).toEqual([50, 43])
     // A fixed-length log that drops its oldest rows.
-    expect(calls(rows, range(5, 105), [50, 60]).args).toEqual([[100, -5, 5]])
+    expect(held(rows, range(5, 105), visible)).toEqual([50, 45])
+    // In the middle of the list, and directly above the reader.
+    const inserted = [...range(0, 30), ...range(1000, 1004), ...range(30, 100)]
+    expect(held(rows, inserted, visible)).toEqual([50, 54])
+    const directly = [...range(0, 50), ...range(1000, 1004), ...range(50, 100)]
+    expect(held(rows, directly, visible)).toEqual([50, 54])
+    const removed = rows.filter((row) => row.id < 20 || row.id >= 26)
+    expect(held(rows, removed, visible)).toEqual([50, 44])
   })
 
-  it("continues with the next visible row, then with the rows above, when rows are gone", () => {
-    const rows = range(0, 100)
-    const without = (from: number, to: number) => [
-      ...range(-2, 0),
-      ...rows.filter((row) => row.id < from || row.id >= to),
-    ]
-    // Rows 48 to 52 are gone: row 53 takes the reference's place.
-    expect(calls(rows, without(48, 53), [50, 60]).args).toEqual([[97, -3, 53]])
-    // Every visible row is gone: the row above the gap stays, the rest moves up.
-    expect(calls(rows, without(48, 62), [50, 60]).args).toEqual([[88, 2, 0]])
+  it("holds the first visible row that still exists, however many are gone", () => {
+    const rows = range(0, 5000)
+    const without = (from: number, to: number) =>
+      rows.filter((row) => row.id < from || row.id >= to)
+    expect(held(rows, without(48, 53), [50, 60])).toEqual([53, 48])
+    // 80 rows of 10px are on screen and the first 50 of them go away.
+    expect(held(rows, without(2000, 2050), [2000, 2080])).toEqual([2050, 2000])
+    // Only every tenth row stays, here 2,000 to 2,040 around the reader.
+    const filtered = rows.filter((row) => row.id % 10 === 0)
+    expect(held(rows, filtered, [2015, 2023])).toEqual([2020, 202])
   })
 
-  it("holds the other rows when some visible rows move elsewhere", () => {
-    const rows = range(0, 100)
-    // The first visible row jumps to the top together with a new row.
-    const bumped = [rows[50]!, { id: 900 }, ...rows.filter((row) => row.id !== 50)]
-    expect(calls(rows, bumped, [50, 60]).args[0]!.slice(0, 2)).toEqual([101, 1])
-    // A row below the viewport jumps to the top: everything moves by one.
-    const fromBelow = [rows[80]!, ...rows.filter((row) => row.id !== 80)]
-    expect(calls(rows, fromBelow, [50, 60]).args).toEqual([[100, 1, 0]])
+  it("moves the next row up when none of the visible rows is left", () => {
+    const rows = range(0, 5000)
+    const others = rows.filter((row) => row.id < 48 || row.id >= 62)
+    expect(held(rows, others, [50, 60])).toEqual([50, 48])
+    expect(held(rows, [...range(-5, 0), ...others], [50, 60])).toEqual([50, 53])
+    // Every tenth row stays, and none of them is on screen.
+    const filtered = rows.filter((row) => row.id % 10 === 0)
+    expect(held(rows, filtered, [2011, 2018])).toEqual([2011, 202])
   })
 
-  it("leaves the offset alone after a new order or a new result set", () => {
+  it("doesn't follow a single row that moves elsewhere", () => {
     const rows = range(0, 100)
-    const shuffled = [...rows].sort((a, b) => ((a.id * 7919) % 101) - ((b.id * 7919) % 101))
-    for (const items of [[...rows].reverse(), shuffled, range(500, 600), []]) {
-      expect(calls(rows, items, [50, 60]).args).toEqual([[items.length]])
+    const moved = (id: number, to: number, added: Row[] = []) => {
+      const others = rows.filter((row) => row.id !== id)
+      return [...added, ...others.slice(0, to), rows[id]!, ...others.slice(to)]
     }
+    const visible = [50, 60] as const
+    // To the top and to the end, from the first visible row and from others.
+    expect(held(rows, moved(50, 0), visible)).toEqual([51, 51])
+    expect(held(rows, moved(50, 0, range(-3, 0)), visible)).toEqual([51, 54])
+    expect(held(rows, moved(50, 99), visible)?.[0]).toBeGreaterThan(50)
+    expect(held(rows, moved(55, 0), visible)).toEqual([50, 51])
+    expect(held(rows, moved(80, 0), visible)).toEqual([50, 51])
+    expect(held(rows, moved(10, 99), visible)).toEqual([50, 49])
+    expect(held(rows, moved(45, 99), visible)).toEqual([50, 49])
   })
 
-  it("holds content after the list, but not when the list is refilled", () => {
-    const rows = range(0, 100)
-    // Appended rows are above that reader as well.
-    expect(calls(rows, range(0, 110), [100, 100]).args).toEqual([
-      [100, 0, 0],
-      [110, 10, 100],
-    ])
-    expect(calls(rows, range(-4, 97), [100, 100]).args).toEqual([
-      [104, 4, 0],
-      [101, -3, 104],
-    ])
-    expect(calls(rows, range(500, 550), [100, 100]).args).toEqual([[50]])
-    expect(calls([], rows, [0, 0]).args).toEqual([[100]])
+  it("doesn't follow several visible rows that move together", () => {
+    const rows = range(0, 5000)
+    const moved = (ids: number[], toEnd = false) => {
+      const others = rows.filter((row) => !ids.includes(row.id))
+      const some = ids.map((id) => rows[id]!)
+      return toEnd ? [...others, ...some] : [...some, ...others]
+    }
+    const visible = [3005, 3013] as const
+    expect(held(rows, moved([3005, 3006]), visible)).toBeUndefined()
+    expect(held(rows, moved([3006, 3010]), visible)).toBeUndefined()
+    expect(held(rows, moved([3005, 3006], true), visible)).toBeUndefined()
+    // The first visible row itself didn't move.
+    expect(held(rows, moved([3006, 3010], true), visible)).toEqual([3005, 3005])
   })
 
-  it("compares a bounded number of rows, however long the list is", () => {
+  it("holds nothing when the rows around the reader are in a new order", () => {
+    // The row in the middle keeps its index, all others move.
+    const reversed = range(0, 5001).reverse()
+    expect(held(range(0, 5001), reversed, [3005, 3015])).toBeUndefined()
+    const rows = range(0, 20_000)
+    const visible = [10_000, 10_012] as const
+    for (let seed = 1; seed <= 20; seed += 1) {
+      expect(
+        held(
+          rows,
+          shuffled(20_000, seed).map((i) => rows[i]!),
+          visible,
+        ),
+      ).toBeUndefined()
+    }
+    // Days in reverse order, with ten rows per day in the same order as before.
+    const day = (row: Row) => Math.floor(row.id / 10)
+    const byDay = [...rows].sort((a, b) => day(b) - day(a) || a.id - b.id)
+    expect(held(rows, byDay, visible)).toBeUndefined()
+    // Two rows that swap their places are two that moved.
+    const swapped = [...range(-5, 0), ...rows]
+    ;[swapped[10_008], swapped[10_014]] = [swapped[10_014]!, swapped[10_008]!]
+    expect(held(rows, swapped.slice(0, -8), visible)).toBeUndefined()
+  })
+
+  it("holds nothing when too few rows are left to tell their order", () => {
+    const rows = range(0, 1000)
+    const results = [rows[505]!, rows[510]!, rows[990]!, ...range(5000, 5100)]
+    expect(held(rows, results, [500, 510])).toBeUndefined()
+    expect(held(rows, range(5000, 6000), [500, 510])).toBeUndefined()
+    expect(held(rows, [], [500, 510])).toBeUndefined()
+    // One of these six has moved, and the other five are too few to be sure.
+    const moved = [507, 500, 502, 505, 509, 511].map((id) => rows[id]!)
+    expect(held(rows, [...moved, ...range(5000, 5100)], [500, 510])).toBeUndefined()
+    // In a short list, all rows are enough.
+    expect(held(range(0, 2), range(-10, 5), [0, 1])).toEqual([0, 10])
+    expect(held(range(0, 6), range(2, 5), [1, 4])).toEqual([2, 0])
+    expect(held(range(0, 3), range(0, 3).reverse(), [0, 2])).toBeUndefined()
+  })
+
+  it("holds nothing when several rows share a key", () => {
     const rows = range(0, 100_000)
-    expect(calls(rows, range(-20, 100_000), [50_000, 50_020]).keys).toBeLessThan(1500)
-    // Nothing to find: the search still ends.
-    expect(calls(rows, range(200_000, 300_000), [50_000, 50_020]).keys).toBeLessThan(2500)
-    // Very small rows fill the viewport.
-    expect(calls(rows, [...rows].reverse(), [40_000, 60_000]).keys).toBeLessThan(25_000)
+    const shared = (row: Row) => (row.id + 100_000) % 100
+    const visible = [5000, 5010] as const
+    // Seven rows added above, some removed at the end: the key is at 1,000 places.
+    expect(sync(rows, range(-7, 99_950), visible, shared).held).toBeUndefined()
+    expect(sync(rows, range(3, 99_950), visible, shared).held).toBeUndefined()
+    // Only rows above changed, so there is no need to look any further.
+    expect(sync(rows, range(-1, 100_000), visible, shared).held).toEqual([5000, 5001])
+    expect(sync(rows, range(-7, 99_950), visible, () => "row").held).toBeUndefined()
+    expect(sync(range(0, 20), range(-5, 16), [10, 20], () => "row").held).toBeUndefined()
+  })
+
+  it("holds the end of the list for a reader in the content after it", () => {
+    const rows = range(0, 5000)
+    expect(held(rows, range(0, 5010), [5000, 5000])).toEqual([5000, 5010])
+    expect(held(rows, range(0, 4990), [5000, 5000])).toEqual([5000, 4990])
+    expect(held(rows, range(-4, 4900), [5000, 5000])).toEqual([5000, 4904])
+    expect(held(rows, range(9000, 9100), [5000, 5000])).toEqual([5000, 100])
+  })
+
+  it("looks through the list only when the row isn't where it was or moved with the end", () => {
+    const rows = range(0, 100_000)
+    const visible = [50_000, 50_020] as const
+    for (const items of [range(0, 100_010), range(-20, 100_000), range(9, 100_000)]) {
+      expect(sync(rows, items, visible, byId).keys).toBeLessThan(100)
+    }
+    // Rows added and removed: one pass, not one per row it looks for.
+    expect(sync(rows, range(-20, 99_000), visible, byId).keys).toBeLessThan(100_000)
   })
 
   it("survives a previous array that the author shortened in place", () => {
     const rows = range(0, 100)
     rows.length = 55
-    expect(calls(rows, range(200, 255), [50, 60]).args).toEqual([[55]])
+    expect(held(rows, range(200, 255), [50, 60])).toBeUndefined()
+    expect(held(rows, range(0, 55), [70, 80])).toEqual([70, 70])
   })
 })
 
@@ -122,22 +217,28 @@ describe("layouts that move rows in setLength", () => {
     expect(layout.setLength(200)).toBe(0)
   })
 
-  it("moves measured sizes from the row where the change happened", () => {
+  it("moves measured sizes along with the rows and returns how far the held row moved", () => {
     const layout = measuredLayout(10)
     layout.setLength(6)
     ;[11, 12, 13, 14, 15, 16].forEach((px, i) => layout.setSize(i, px))
     const sizes = () => Array.from({ length: layout.length() }, (_, i) => layout.size(i))
 
-    // Two rows inserted before row 3, one appended.
-    expect(layout.setLength(9, 2, 3)).toBe(20)
-    expect(sizes()).toEqual([11, 12, 13, 10, 10, 14, 15, 16, 10])
+    // Two rows added at the start, one at the end.
+    expect(layout.setLength(9, 2)).toBe(20)
+    expect(sizes()).toEqual([10, 10, 11, 12, 13, 14, 15, 16, 10])
     expect(layout.total()).toBe(111)
 
-    // Rows 1 and 2 removed, and the last one.
-    expect(layout.setLength(6, -2, 3)).toBe(-25)
-    expect(sizes()).toEqual([11, 10, 10, 14, 15, 16])
-    expect(layout.total()).toBe(76)
-    expect(layout.offset(3)).toBe(31)
+    // Three rows removed above the one at index 5, and the last two.
+    const before = layout.offset(5)
+    expect(layout.setLength(4, -3, 5)).toBe(layout.offset(2) - before)
+    expect(sizes()).toEqual([12, 13, 14, 15])
+    expect(layout.offset(2)).toBe(25)
+
+    // Rows removed at the end, which is what a reader after the list holds.
+    expect(layout.setLength(2, -2, 4)).toBe(-29)
+    expect(sizes()).toEqual([12, 13])
+    expect(layout.setLength(5, 3, 2)).toBe(30)
+    expect(sizes()).toEqual([12, 13, 10, 10, 10])
   })
 
   it("matches a plain array across random moves", () => {
@@ -148,27 +249,29 @@ describe("layouts that move rows in setLength", () => {
     }
     const layout = measuredLayout(20)
     let oracle: number[] = []
+    const sum = (sizes: number[]) => sizes.reduce((total, px) => total + px, 0)
     for (let step = 0; step < 500; step += 1) {
       const at = next(oracle.length + 1)
-      const shift = next(2) ? next(6) : -next(Math.min(5, at) + 1)
-      const kept = [
-        ...oracle.slice(0, Math.min(at, at + shift)),
-        ...Array.from({ length: Math.max(0, shift) }, () => 20),
-        ...oracle.slice(at),
-      ]
-      const count = Math.max(0, kept.length + next(5) - 2)
-      const removed = oracle.slice(at + Math.min(0, shift), at).reduce((sum, px) => sum + px, 0)
+      const shift = next(2) ? next(6) : 0 - next(Math.min(5, at) + 1)
+      // Rows change at the start, except below a reader after the list's end.
+      const kept =
+        at === oracle.length
+          ? [...oracle]
+          : [...Array.from({ length: Math.max(0, shift) }, () => 20), ...oracle.slice(-shift)]
+      if (at < oracle.length && shift >= 0) kept.splice(shift, Infinity, ...oracle)
+      const count = at === oracle.length ? at + shift : Math.max(0, kept.length + next(5) - 2)
+      const before = sum(oracle.slice(0, at))
       const moved = layout.setLength(count, shift, at)
-      // The end is cut off after the move, so only a kept row's distance counts.
-      if (at + shift < count) expect(moved).toBe(shift > 0 ? shift * 20 : 0 - removed)
       oracle = Array.from({ length: count }, (_, i) => kept[i] ?? 20)
+      // The end is cut off after the move, so only a kept row's distance counts.
+      if (at + shift <= count) expect(moved).toBe(sum(oracle.slice(0, at + shift)) - before)
       if (count) {
         const index = next(count)
         oracle[index] = 10 + next(50)
         layout.setSize(index, oracle[index]!)
       }
       expect(Array.from({ length: count }, (_, i) => layout.size(i))).toEqual(oracle)
-      expect(layout.total()).toBe(oracle.reduce((sum, px) => sum + px, 0))
+      expect(layout.total()).toBe(sum(oracle))
     }
   })
 })
@@ -179,16 +282,31 @@ type Scroll = { top?: number; left?: number; behavior?: ScrollBehavior }
 /** A list in a 400px scroller, between `state.header` and `state.footer` pixels of content. */
 function setup(
   kind: "self" | "parent" | "window" | "scaled" | "horizontal",
-  options: { anchor?: "start" | "end"; layout?: NaosVirtualLayout; maxScrollSize?: number } = {},
+  options: {
+    anchor?: "start" | "end"
+    layout?: NaosVirtualLayout
+    maxScrollSize?: number
+    /** Under CSS `scroll-behavior: smooth`. */
+    css?: boolean
+  } = {},
 ) {
+  if (options.css) {
+    vi.stubGlobal("getComputedStyle", () => ({ overflowY: "auto", scrollBehavior: "smooth" }))
+  }
   const listeners = new Map<string, Listener>()
-  const state = { header: kind === "parent" || kind === "window" ? 100 : 0, footer: 0, pos: 0 }
+  const state = {
+    header: kind === "parent" || kind === "window" ? 100 : 0,
+    footer: 0,
+    pos: 0,
+    limit: Infinity,
+  }
   const scrolls: Scroll[] = []
   const layout = options.layout ?? fixedLayout(40)
   const move = (scroll: Scroll): void => {
     scrolls.push(scroll)
-    // A smooth scroll is still where it started.
-    if (scroll.behavior !== "smooth") state.pos = Math.max(0, scroll.top ?? scroll.left ?? 0)
+    // A smooth scroll is still where it started. Browsers round the others.
+    if (scroll.behavior === "smooth" || (scroll.behavior === "auto" && options.css)) return
+    state.pos = Math.max(0, Math.min(state.limit, Math.round(scroll.top ?? scroll.left ?? 0)))
   }
   const domTotal = (): number => Math.min(layout.total(), options.maxScrollSize ?? Infinity)
   const scroller = {
@@ -334,6 +452,7 @@ const lists: Record<string, () => ReturnType<typeof setup>> = {
 describe("keeping the reader's place", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.useRealTimers()
   })
 
   for (const [list, create] of Object.entries(lists)) {
@@ -349,7 +468,10 @@ describe("keeping the reader's place", () => {
         const before = view.screenTop(id)
         view.set(apply(range(0, 1000)))
         await settle()
-        expect(view.screenTop(id)).toBeCloseTo(before, 3)
+        // A scaled list renders for the exact position, and the browser rounds it.
+        expect(Math.abs(view.screenTop(id) - before)).toBeLessThanOrEqual(
+          list === "a scaled list" ? 0.5 : 0.001,
+        )
         view.driver.destroy()
       })
     }
@@ -401,10 +523,10 @@ describe("keeping the reader's place", () => {
       view.set(range(-5, 120))
       await settle()
       expect(view.state.pos).toBe(end + 50 + 25 * 40)
-      // A new result set isn't followed.
-      view.set(range(5000, 5100))
+      // Also when it gets shorter.
+      view.set(range(-5, 100))
       await settle()
-      expect(view.state.pos).toBe(end + 50 + 25 * 40)
+      expect(view.state.pos).toBe(end + 50 + 5 * 40)
     }
   })
 
@@ -438,34 +560,207 @@ describe("keeping the reader's place", () => {
     }
   })
 
-  it("corrects without animating under CSS scroll-behavior: smooth", async () => {
-    for (const kind of ["self", "parent", "window", "scaled"] as const) {
-      const view = setup(kind)
-      view.set(range(0, 100))
+  it("doesn't drift when the browser rounds every correction", async () => {
+    for (const kind of ["self", "parent", "window", "scaled", "horizontal"] as const) {
+      const view = setup(kind, { layout: fixedLayout(40.3) })
+      let rows = range(0, 1000)
+      view.set(rows)
       await settle()
-      view.scrollTo(2010)
-      view.scrolls.length = 0
-      view.set(range(-10, 100))
-      await settle()
-      expect(view.scrolls).toEqual([{ top: 2410, behavior: "instant" }])
+      view.scrollTo(4010)
+      const before = view.screenTop(100)
+      for (let id = -1; id >= -101; id -= 1) {
+        rows = [{ id }, ...rows]
+        view.set(rows)
+        await settle()
+        view.dispatch("scroll")
+        view.dispatch("scrollend")
+        expect(Math.abs(view.screenTop(100) - before)).toBeLessThanOrEqual(0.501)
+      }
     }
   })
 
-  it("doesn't stop a smooth scrollToIndex halfway", async () => {
-    for (const kind of ["self", "window", "scaled"] as const) {
+  it("forgets what was rounded off once the reader scrolls", async () => {
+    for (const kind of ["self", "parent", "window", "scaled", "horizontal"] as const) {
+      const view = setup(kind, { layout: fixedLayout(40.25) })
+      view.set(range(0, 1000))
+      await settle()
+      view.scrollTo(4010)
+      view.set(range(-1, 1000))
+      await settle()
+      expect(view.state.pos).toBe(4050)
+      view.scrollTo(4100)
+      view.set(range(-2, 1000))
+      await settle()
+      // 4,140.25, not 4,140.5.
+      expect(view.state.pos).toBe(4140)
+    }
+  })
+
+  it("counts from where the scroller stopped when it can't scroll as far as asked", async () => {
+    for (const kind of ["self", "parent", "window", "scaled"] as const) {
       const view = setup(kind)
+      view.set(range(0, 1000))
+      await settle()
+      view.state.limit = 2010
+      view.driver.scrollToIndex(200, { align: "start" })
+      await settle()
+      expect(view.state.pos).toBe(2010)
+      view.state.limit = Infinity
+      view.set(range(-10, 1000))
+      await settle()
+      expect(view.state.pos).toBe(2410)
+    }
+  })
+
+  it("doesn't drift in a list that is scaled", async () => {
+    const view = setup("scaled", { layout: fixedLayout(40.5), maxScrollSize: 20_000 })
+    let rows = range(0, 1000)
+    view.set(rows)
+    await settle()
+    view.scrollTo(4010)
+    const id = view.driver.start + 4
+    const before = view.screenTop(id)
+    for (let added = -1; added >= -101; added -= 1) {
+      rows = [{ id: added }, ...rows]
+      view.set(rows)
+      await settle()
+      view.dispatch("scroll")
+      view.dispatch("scrollend")
+    }
+    expect(Math.abs(view.screenTop(id) - before)).toBeLessThanOrEqual(1)
+  })
+
+  it("corrects without animating under CSS scroll-behavior: smooth", async () => {
+    for (const kind of ["self", "parent", "window", "scaled"] as const) {
+      for (const anchor of ["start", "end"] as const) {
+        const view = setup(kind, { css: true, anchor })
+        view.set(range(0, 100))
+        await settle()
+        // A chat opens at its end and stays there.
+        view.set(range(0, 110))
+        await settle()
+        const end = view.state.header + 110 * 40 - 400
+        expect(view.state.pos).toBe(anchor === "end" ? end : 0)
+        view.scrollTo(2010)
+        view.set(range(-10, 110))
+        await settle()
+        expect(view.state.pos).toBe(2410)
+        expect(view.scrolls.every((scroll) => scroll.behavior === "instant")).toBe(true)
+      }
+    }
+  })
+
+  for (const css of [false, true]) {
+    it(`doesn't stop a smooth scrollToIndex halfway${css ? " under CSS smooth scrolling" : ""}`, async () => {
+      vi.useFakeTimers()
+      for (const kind of ["self", "window", "scaled"] as const) {
+        const view = setup(kind, { css })
+        let rows = range(0, 100)
+        view.set(rows)
+        await settle()
+        view.scrollTo(410)
+        const jump = async () => {
+          view.driver.scrollToIndex(80, { align: "start", behavior: css ? "auto" : "smooth" })
+          await settle()
+          view.scrolls.length = 0
+        }
+        const prepend = async () => {
+          rows = [{ id: -rows.length }, ...rows]
+          view.set(rows)
+          await settle()
+        }
+        await jump()
+        // It takes longer than any browser needs, and one frame hangs for a while.
+        await prepend()
+        for (const [pos, ms] of [
+          [420, 100],
+          [1500, 3000],
+          [2900, 800],
+        ] as const) {
+          vi.advanceTimersByTime(ms)
+          view.scrollTo(pos)
+          await prepend()
+        }
+        expect(view.scrolls).toEqual([])
+        // It arrived, so the next row is held.
+        view.scrollTo(view.state.header + 80 * 40)
+        await prepend()
+        expect(view.scrolls).toHaveLength(1)
+
+        // The user scrolls the other way halfway through, with and without `scrollend`.
+        await jump()
+        view.scrollTo(3000)
+        view.scrollTo(2990)
+        await prepend()
+        expect(view.scrolls).toHaveLength(1)
+        view.scrollTo(410)
+        await jump()
+        view.scrollTo(500)
+        view.dispatch("scrollend")
+        await prepend()
+        expect(view.scrolls).toHaveLength(1)
+      }
+    })
+  }
+
+  it("lets a smooth jump in a scaled list reach its row while the list grows", async () => {
+    const view = setup("scaled", { maxScrollSize: 20_000 })
+    view.set(range(0, 5000))
+    await settle()
+    view.driver.scrollToIndex(4000, { align: "start", behavior: "smooth" })
+    const target = view.scrolls[0]!.top!
+    for (const part of [0.2, 0.6]) {
+      view.scrollTo(target * part)
+      const index = view.driver.start
+      view.set(range(part === 0.2 ? -500 : -700, 5000))
+      await settle()
+      // Rows aren't held, but the frame after the change continues where it was.
+      expect(Math.abs(view.driver.start - index)).toBeLessThanOrEqual(1)
+    }
+    expect(view.scrolls).toHaveLength(1)
+    view.scrollTo(target)
+    view.dispatch("scrollend")
+    // Row 3300 is at index 4000 now, and the scrollbar moved to the new ratio.
+    expect(view.screenTop(3300)).toBeCloseTo(0)
+    expect(view.scrolls).toHaveLength(2)
+  })
+
+  it("finishes a smooth jump at once when the list starts or stops being scaled", async () => {
+    for (const [before, after] of [
+      [400, 5000],
+      [5000, 400],
+    ] as const) {
+      const view = setup("scaled", { maxScrollSize: 20_000 })
+      view.set(range(0, before))
+      await settle()
+      view.driver.scrollToIndex(300, { align: "start", behavior: "smooth" })
+      view.scrollTo(view.scrolls[0]!.top! / 2)
+      view.set(range(0, after))
+      await settle()
+      expect(Math.abs(view.screenTop(300))).toBeLessThanOrEqual(0.5)
+    }
+  })
+
+  it("isn't pulled back to the end by a row that arrives as a smooth jump away starts", async () => {
+    for (const kind of ["self", "window", "scaled"] as const) {
+      const view = setup(kind, { anchor: "end" })
       view.set(range(0, 100))
       await settle()
-      view.scrollTo(2010)
-      view.driver.scrollToIndex(80, { align: "start", behavior: "smooth" })
       view.scrolls.length = 0
-      view.set(range(-10, 100))
+      view.driver.scrollToIndex(10, { align: "start", behavior: "smooth" })
+      view.set(range(0, 101))
       await settle()
-      expect(view.scrolls).toEqual([])
-      view.dispatch("scrollend")
-      view.set(range(-20, 100))
+      view.scrollTo(view.state.pos - 1)
+      view.set(range(0, 102))
       await settle()
-      expect(view.scrolls).toEqual([{ top: 2410, behavior: "instant" }])
+      expect(view.scrolls).toHaveLength(1)
+      // A jump back to the end stays there, whatever arrives on the way.
+      view.scrollTo(1000)
+      view.driver.scrollToIndex(101, { align: "end", behavior: "smooth" })
+      view.scrollTo(1500)
+      view.set(range(0, 110))
+      await settle()
+      expect(view.state.pos).toBe(view.state.header + 110 * 40 - 400)
     }
   })
 
@@ -506,5 +801,29 @@ describe("keeping the reader's place", () => {
     await settle()
     expect(view.layout.size(0)).toBe(90)
     expect(view.screenTop(51)).toBe(before)
+  })
+
+  it("holds the next visible row when the first one is gone and measured rows are above it", async () => {
+    const measure = stubResizeObserver()
+    const view = setup("self", { layout: measuredLayout(40) })
+    const rows = range(0, 100)
+    view.set(rows)
+    await settle()
+    view.scrollTo(50 * 40 + 10)
+    const elements = [48, 49, 50, 51].map((index) => {
+      const element = {} as Element
+      view.driver.observeRow(element, index)
+      return element
+    })
+    elements.forEach((element, i) => measure([element], 60 + 10 * i))
+    await settle()
+    const before = view.screenTop(51)
+    view.set(rows.filter((row) => row.id !== 50))
+    view.driver.unobserveRow(elements[2]!)
+    // Rows 48 and 49 keep their index, row 51 moves up.
+    ;[48, 49, 50].forEach((index, i) => view.driver.observeRow(elements[i === 2 ? 3 : i]!, index))
+    await settle()
+    expect(view.screenTop(51)).toBeCloseTo(before)
+    expect([48, 49, 50].map((index) => view.layout.size(index))).toEqual([60, 70, 90])
   })
 })

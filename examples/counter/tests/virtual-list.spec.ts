@@ -1,4 +1,5 @@
-import { expect, test } from "@playwright/test"
+import { expect, test, type JSHandle, type Page } from "@playwright/test"
+import type { ListKind, mountDriverList } from "../fixtures/virtual-place/driver-list.ts"
 
 test("virtualized 100k list mounts only a small DOM window and jumps/filters cleanly", async ({
   page,
@@ -34,13 +35,26 @@ test("virtualized 100k list mounts only a small DOM window and jumps/filters cle
   await expect(host.locator("[data-selected-row]")).toHaveText("#50001")
 
   // Filter down to Alerts (every 10th row -> 10,000 rows). The selected row is one of
-  // them and keeps its place on screen.
-  const rowTop = () => targetRow.evaluate((row) => row.getBoundingClientRect().top)
+  // them and keeps its place in the list. The line above the list may wrap differently.
+  const rowTop = () =>
+    targetRow.evaluate(
+      (row) => row.getBoundingClientRect().top - row.parentElement!.getBoundingClientRect().top,
+    )
   const topBefore = await rowTop()
   await host.locator("[data-filter='alert']").click()
   await expect(host.locator("[data-total-count]")).toHaveText("10,000")
   await expect(targetRow).toHaveAttribute("aria-posinset", "5001")
   expect(Math.abs((await rowTop()) - topBefore)).toBeLessThanOrEqual(1)
+
+  // Without an alert on screen, the list goes on with the next one.
+  await host.locator("[data-filter='all']").click()
+  await expect(host.locator("[data-total-count]")).toHaveText("100,000")
+  await viewport.evaluate((list) => (list.scrollTop = 30_001 * 40))
+  await expect(viewport.locator("li[data-row-id='30001']")).toBeAttached()
+  await host.locator("[data-filter='alert']").click()
+  const nextAlert = viewport.locator("li[data-row-id='30010']")
+  await expect(nextAlert).toHaveAttribute("aria-posinset", "3002")
+  await expect(nextAlert).toBeInViewport({ ratio: 0.9 })
 
   // Jump back to top.
   await host.locator("[data-jump='start']").click()
@@ -360,5 +374,98 @@ for (const [name, scroller] of [
     expect(results.firstAtTop).toEqual([-20, 0])
     // A new order isn't followed. Measuring the new rows can move it by a few pixels.
     expect(Math.abs(results.reversedBy)).toBeLessThan(100)
+  })
+}
+
+type DriverList = ReturnType<typeof mountDriverList>
+
+/** Mounts a list that is driven without a component. */
+async function driverList(
+  page: Page,
+  kind: ListKind,
+  options: Parameters<typeof mountDriverList>[1],
+): Promise<JSHandle<DriverList>> {
+  await page.goto("/virtual-place.html")
+  return page.evaluateHandle(
+    async ({ kind, options }) => {
+      const path = "/fixtures/virtual-place/driver-list.ts"
+      const fixture = (await import(path)) as { mountDriverList: typeof mountDriverList }
+      return fixture.mountDriverList(kind, options)
+    },
+    { kind, options },
+  )
+}
+
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`rows don't drift when the browser rounds each correction (${kind})`, async ({ page }) => {
+    const handle = await driverList(page, kind, { size: 40.5 })
+    const drift = await handle.evaluate(async (list) => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+      list.set(Array.from({ length: 500 }, (_, id) => ({ id })))
+      await frame()
+      list.box.scrollTo({ top: 4010, behavior: "instant" })
+      await frame()
+      await frame()
+      const { id } = list.items()[list.firstIndex()]!
+      const before = list.rowTop(id)
+      for (let added = 1; added <= 40; added += 1) {
+        list.set([{ id: -added }, ...list.items()])
+        await frame()
+      }
+      return list.rowTop(id) - before
+    })
+    expect(Math.abs(drift)).toBeLessThanOrEqual(1)
+  })
+
+  for (const cssSmooth of [false, true]) {
+    test(`a smooth scrollToIndex() arrives while rows are added above it (${kind}${cssSmooth ? ", CSS" : ""})`, async ({
+      page,
+    }) => {
+      const options = { cssSmooth, maxScrollSize: kind === "scaled" ? 20_000 : undefined }
+      const handle = await driverList(page, kind, options)
+      const result = await handle.evaluate(async (list) => {
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+        const event = (type: string) =>
+          new Promise((resolve) => list.events.addEventListener(type, resolve, { once: true }))
+        list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
+        await wait(50)
+        const animates = getComputedStyle(list.box).scrollBehavior === "smooth"
+        const moving = event("scroll")
+        const arrived = event("scrollend").then(() => true)
+        list.driver.scrollToIndex(2500, {
+          align: "start",
+          behavior: animates ? "auto" : "smooth",
+        })
+        await moving
+        const startedAt = list.firstIndex()
+        // Once it has arrived, rows are held again.
+        for (let added = 1, end = false; !end && list.firstIndex() < 2500; added += 1) {
+          const ids = Array.from({ length: 5 }, (_, i) => ({ id: -5 * added + i }))
+          list.set([...ids, ...list.items()])
+          end = Boolean(await Promise.race([arrived, wait(40)]))
+        }
+        await wait(50)
+        return { startedAt, index: list.firstIndex() }
+      })
+      // It was on its way when the first rows arrived, and got to the index it was sent to.
+      expect(result.startedAt).toBeLessThan(2400)
+      expect(result.index).toBe(2500)
+    })
+  }
+
+  test(`a list stays at its end without animating under CSS smooth scrolling (${kind})`, async ({
+    page,
+  }) => {
+    const handle = await driverList(page, kind, { cssSmooth: true, anchor: "end" })
+    const distances = await handle.evaluate(async (list) => {
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+      list.set(Array.from({ length: 300 }, (_, id) => ({ id })))
+      await frame()
+      const opened = list.distanceToEnd()
+      list.set(Array.from({ length: 320 }, (_, id) => ({ id })))
+      await frame()
+      return [opened, list.distanceToEnd()]
+    })
+    for (const distance of distances) expect(Math.abs(distance)).toBeLessThanOrEqual(1)
   })
 }

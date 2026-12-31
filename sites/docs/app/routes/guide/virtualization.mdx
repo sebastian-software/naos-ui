@@ -60,7 +60,7 @@ The same applies to the feed example below (`size: 40`).
 
 Use `size` for fixed-height rows (`fixedLayout`, `<= 3.5 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 5.1 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.0 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -160,25 +160,27 @@ of them.
 ### Changes Above the Reader
 
 When rows are added or removed above the viewport, the rows on screen stay
-where they are. This needs no call from you: the list compares the keys of the
-old and the new array and corrects the scroll offset in the same update.
+where they are, and you don't have to call anything. The rule is: **the first
+visible row that still exists stays in place, unless the rows around it changed
+their order.**
 
-- The first visible row that is still in the list stays in place. If all visible
-  rows are gone, the rows after them move up.
+- When none of the visible rows is left, the next row takes their place. So a
+  filter keeps the reader in the same part of the list.
+- One row that moves doesn't count as a new order. When a conversation jumps to
+  the top of the list, the others stay where they are.
+- After a new sort order, when several of the rows around the reader move at
+  once, or when only a few of them are left in a different result set, the
+  scroll offset stays as it is.
+- A reader who has scrolled past the list, to a footer for example, stays there.
 - At the very top of the list, new rows appear and push the others down. With
   `anchor: "end"`, the first row stays in place instead and the new rows are
   above it, so older chat messages can load while the reader is at the top.
 - A list with `anchor: "end"` that is scrolled to its end stays at the end.
-- After a new sort order or a different result set, the scroll offset stays as
-  it is. One row that moves within the list, such as a conversation that jumps
-  to the top, doesn't count as a new order.
 
-Pass a new array for each change, and give rows stable keys. The list can't see
-a change made inside the same array, and with the index as `key` every row looks
-unchanged.
-
-One case isn't covered: when more than 1,000 rows above the reader are replaced
-by as many others, the list can lose the place.
+The list compares the keys of the old and the new array. Pass a new array for
+each change, and give each row a key of its own that stays the same. The list
+can't see a change made inside the same array, and with the index as `key` every
+row looks unchanged.
 
 ### Known Limits
 

@@ -1,4 +1,5 @@
 import { isVirtualOff, resolveScroller } from "./dom.js"
+import { scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import type {
   NaosVirtualDriver,
@@ -12,7 +13,6 @@ import type {
 const DEFAULT_OVERSCAN = 5
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
-const SMOOTH_SCROLL_MS = 1000
 
 /**
  * Binds a headless layout to a vertically scrolling container element.
@@ -52,7 +52,7 @@ export function containerDriver(
   }
   const target = options.scroller ?? "parent"
   bind(resolveScroller(container, target))
-  const getTop = (): number => scroller.scrollTop || 0
+  const [getTop, scrolled, isRunning, ended] = scrollState(() => scroller.scrollTop || 0)
 
   let start = 0
   let end = 0
@@ -65,11 +65,8 @@ export function containerDriver(
   let direction = 0
   let pinnedToEnd = isEnd
   let pendingScrollTop: number | null = null
-  let pendingInstant = false
+  let pendingBehavior: ScrollBehavior = "instant"
   let scrollOverride: number | null = null
-  // A correction would stop a smooth `scrollToIndex()` halfway, so rows aren't
-  // held until it ends (or should have, without `scrollend` support).
-  let smoothUntil = 0
   let destroyed = Boolean(signal?.aborted)
 
   function measureGeometry(): void {
@@ -90,7 +87,7 @@ export function containerDriver(
         ? 0
         : container.getBoundingClientRect().top -
           (isRoot ? 0 : scroller.getBoundingClientRect().top) +
-          getTop()
+          (scroller.scrollTop || 0)
   }
 
   function computeRange(): readonly [number, number] {
@@ -135,7 +132,8 @@ export function containerDriver(
   }
 
   function updatePinEnd(top: number): void {
-    if (isEnd && viewportSize > 0 && pendingScrollTop !== Infinity) {
+    // While a smooth scroll runs, where it goes counts.
+    if (!isRunning() && isEnd && viewportSize > 0 && pendingScrollTop !== Infinity) {
       const delta = top - maxScroll(!isRoot)
       pinnedToEnd = delta >= -PIN_END_THRESHOLD_PX && (!isRoot || delta <= PIN_END_THRESHOLD_PX)
     }
@@ -157,16 +155,21 @@ export function containerDriver(
     )
   }
 
-  function settleScroll(top: number, afterFlush = false): void {
+  function settleScroll(top: number, afterFlush: boolean, behavior?: ScrollBehavior): void {
     const applied = getTop()
-    if (Math.abs(applied - top) > 1) schedulePostRenderScroll(top, afterFlush, afterFlush)
+    if (Math.abs(applied - top) > 1) schedulePostRenderScroll(top, afterFlush, behavior)
     lastScrollTop = applied || top
   }
 
-  /** Corrections don't animate under CSS `scroll-behavior: smooth`, or the rows would glide. */
-  function scrollInstantly(top: number): void {
-    if (scroller.scrollTo) scroller.scrollTo({ top, behavior: "instant" })
+  /**
+   * Scrolls and returns whether that animates. Corrections never do, or the
+   * rows would glide under CSS `scroll-behavior: smooth`.
+   */
+  function scrollTo(top: number, behavior: ScrollBehavior = "instant"): boolean {
+    // Without `Element.scrollTo` (jsdom), jump.
+    if (scroller.scrollTo) scroller.scrollTo({ top, behavior })
     else scroller.scrollTop = top
+    return scrolled(top, behavior, scroller)
   }
 
   function applyPendingScroll(): void {
@@ -179,15 +182,18 @@ export function containerDriver(
     measureOffset()
     target += containerOffset
     const top = Math.min(maxScroll(!isRoot || target < Infinity), target)
-    if (pendingInstant) scrollInstantly(top)
-    else scroller.scrollTop = top
+    scrollTo(top, pendingBehavior)
     lastScrollTop = getTop()
     measurer?.onScroll(true)
   }
 
-  function schedulePostRenderScroll(targetTop: number, afterFlush = false, instant = false): void {
+  function schedulePostRenderScroll(
+    targetTop: number,
+    afterFlush = false,
+    behavior: ScrollBehavior = "instant",
+  ): void {
     const next = Math.max(0, targetTop)
-    pendingInstant = instant
+    pendingBehavior = behavior
     scrollOverride = next === Infinity ? maxScroll() : next
     if (pendingScrollTop === null)
       queueMicrotask(afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll)
@@ -215,16 +221,15 @@ export function containerDriver(
     // tell scrolls there apart.
     getScrollOffset: () => (scrollOverride ?? getTop()) - containerOffset,
     setScrollOffset(px) {
-      if (isEnd && pinnedToEnd) schedulePostRenderScroll(Infinity, true)
+      if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
       else {
         // The DOM's end, not the list's: the reader can be in content after it.
         const nextTop = Math.max(0, Math.min(maxScroll(true), px + containerOffset))
-        scrollInstantly(nextTop)
+        scrollTo(nextTop)
         settleScroll(nextTop, true)
       }
     },
     getViewportSize: () => viewportSize,
-    isAnchorEnd: () => isEnd,
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
       const top = targetOffsetForIndex(index, align)
@@ -247,7 +252,8 @@ export function containerDriver(
   }
 
   function handleScrollEnd(): void {
-    smoothUntil = 0
+    ended()
+    updatePinEnd(getTop())
     if (refreshOffset()) syncRange(true)
   }
 
@@ -313,11 +319,7 @@ export function containerDriver(
     const top = (scrollOverride ?? getTop()) - containerOffset
     // Above the list, the reader sees where it starts, so its rows move down.
     // Chats load older messages there and hold the first message instead.
-    if (
-      viewportSize &&
-      Date.now() > smoothUntil &&
-      (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1)
-    )
+    if (viewportSize && !isRunning() && (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1))
       return layout.range(top, top + viewportSize)
   }
 
@@ -333,9 +335,8 @@ export function containerDriver(
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
       })
     }
-    if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta, false, true)
-    else if (isEnd && pinnedToEnd && count > 0 && viewportSize > 0)
-      schedulePostRenderScroll(Infinity)
+    if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
+    else if (pinnedToEnd && count > 0 && viewportSize > 0) schedulePostRenderScroll(Infinity)
     syncRange(false, true)
   }
 
@@ -353,16 +354,10 @@ export function containerDriver(
         requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
           ? "auto"
           : requested
-      const smooth = behavior === "smooth"
-      smoothUntil = smooth ? Date.now() + SMOOTH_SCROLL_MS : 0
-
-      // Without `Element.scrollTo` (jsdom), jump.
-      if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
-      else scroller.scrollTop = nextTop
-      if (!smooth) {
-        settleScroll(nextTop)
-        updatePinEnd(lastScrollTop)
-      }
+      ended()
+      updatePinEnd(nextTop)
+      const smooth = scrollTo(nextTop, behavior)
+      if (behavior !== "smooth") settleScroll(nextTop, false, behavior)
       measurer?.onScrollTo(clamped, align, smooth)
     }
     syncRange(true)

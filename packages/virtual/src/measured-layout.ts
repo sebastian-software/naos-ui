@@ -54,8 +54,8 @@ export function measuredLayout(
   let measuredSum = 0
   let medianAdopted = false
   /** Lets a bound measurer move its row indices along with a shifted `setLength`. */
-  let moveRows: ((from: number, by: number) => void) | undefined
-  /** Row that the last `setLength` holds in place, or `-1`. */
+  let shiftRows: ((by: number) => void) | undefined
+  /** Row that the last `setLength` holds in place, if any. */
   let heldRow = -1
 
   function updateHighestBit(): void {
@@ -125,29 +125,29 @@ export function measuredLayout(
     }
   }
 
-  function setLength(nextRaw: number, shift = 0, at?: number): number {
+  function setLength(nextRaw: number, shift = 0, at = Math.max(0, -shift)): number {
     const nextCount = nextRaw > 0 && valid(nextRaw) ? Math.floor(nextRaw) : 0
-    // Rows from `from` on move by `by`, then the end grows or shrinks to the
+    // All rows move at the start of the list, wherever the change was: the rows
+    // around the reader keep their sizes. Then the end grows or shrinks to the
     // new count. Slots past the count always stay unmeasured.
-    const by = Math.max(-count, shift)
-    const from = at ?? Math.max(0, -by)
-    const start = Math.min(from, from + by)
+    const by = at < count ? Math.max(-count, shift) : 0
+    const added = Math.max(0, by)
     const moved = count + by
-    const before = offset(from)
+    const before = offset(at)
 
     ensureCapacity(Math.max(nextCount, moved))
     if (by) {
-      forgetMeasured(start, from)
-      sizes.copyWithin(from + by, from, count)
-      sizes.fill(UNMEASURED, from, from + by)
+      forgetMeasured(0, added - by)
+      sizes.copyWithin(added, added - by, count)
+      sizes.fill(UNMEASURED, 0, added)
       sizes.fill(UNMEASURED, moved, count)
-      moveRows?.(from, by)
+      shiftRows?.(by)
     }
     forgetMeasured(nextCount, moved)
     sizes.fill(UNMEASURED, nextCount, Math.max(nextCount, moved))
-    fillTree((by ? start : count) + 1, (count = nextCount))
-    heldRow = at === undefined ? -1 : from + by
-    return offset(from + by) - before
+    fillTree(by ? 1 : count + 1, (count = nextCount))
+    heldRow = at + shift
+    return offset(heldRow) - before
   }
 
   function setSize(index: number, rawPx: number): number {
@@ -289,18 +289,15 @@ export function measuredLayout(
       bumpScrollEndFallback()
     }
 
-    // Sizes moved with the shift; keep observed rows on the same items. Rows in
-    // the removed range have no index until they render again elsewhere.
-    moveRows = (from, by) => {
+    // Sizes moved with the shift; keep observed rows on the same items.
+    shiftRows = (by) => {
       elementAt.clear()
-      const move = (index: number): number =>
-        index >= from ? index + by : index >= from + by ? -1 : index
       for (const element of observed) {
-        const index = move(indexByElement.get(element)!)
+        const index = indexByElement.get(element)! + by
         indexByElement.set(element, index)
         elementAt.set(index, element)
       }
-      if (pendingAlign && (pendingAlign.index = move(pendingAlign.index)) < 0) pendingAlign = null
+      if (pendingAlign) pendingAlign.index += by
     }
 
     function listen(add: boolean): void {
@@ -342,7 +339,7 @@ export function measuredLayout(
       if (measuredPairs.length === 0) return
 
       let changed = false
-      const pinEnd = hooks.isAnchorEnd() && hooks.isPinnedToEnd()
+      const pinEnd = hooks.isPinnedToEnd()
       const totalBefore = total()
       const anchorSizeBefore = size(anchorIndex)
 
@@ -396,7 +393,7 @@ export function measuredLayout(
             queueMicrotask(() => {
               layoutChangeQueued = false
               // Sizes carried around above the held row moved it.
-              if (row >= 0) pendingJump += offset(row) - before
+              pendingJump += offset(row) - before
               if (!deferringJump) flushPendingJump()
               if (!destroyed) hooks.onLayoutChanged(pendingJump)
             })
@@ -452,7 +449,7 @@ export function measuredLayout(
         listen(false)
         observed.clear()
         elementAt.clear()
-        moveRows = undefined
+        shiftRows = undefined
         ro?.disconnect()
       },
     }

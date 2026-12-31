@@ -1,4 +1,5 @@
 import { isVirtualOff, resolveHorizontalScroller, resolveScroller } from "./dom.js"
+import { isSmooth, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import type {
   NaosVirtualDriver,
@@ -13,7 +14,6 @@ const DEFAULT_OVERSCAN = 5
 const DEFAULT_MAX_SCROLL_SIZE = 10_000_000
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)"
 const PIN_END_THRESHOLD_PX = 2
-const SMOOTH_SCROLL_MS = 1000
 /** Scaled scroll steps up to this many viewports move 1:1; larger ones (scrollbar drags) map by ratio. */
 const SCALED_STEP_VIEWPORTS = 2
 
@@ -82,8 +82,11 @@ export function scaledContainerDriver(
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
   let rtl = false
-  const getScroll = (): number =>
+  const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
+  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
+  // Scaled, the logical position holds what the browser rounds off.
+  const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
   // smooth`, a plain `scrollTop` write would animate, and the animation would
   // read as the user scrolling. `scrollToIndex` passes the caller's behavior.
@@ -92,6 +95,7 @@ export function scaledContainerDriver(
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
+    scrolled(px, behavior, scroller)
   }
 
   let start = 0
@@ -120,9 +124,6 @@ export function scaledContainerDriver(
   // interpolate between the logical start and the exact target.
   let smoothTarget: { fromDom: number; fromLogical: number; dom: number; logical: number } | null =
     null
-  // A correction would stop any smooth `scrollToIndex()` halfway, so rows aren't
-  // held until it ends (or should have, without `scrollend` support).
-  let smoothUntil = 0
   // Whether the last sync was scaled: when scaling ends without a length change
   // (a measured batch shrank the list), the DOM still sits at the scaled spot.
   let syncedScaled = false
@@ -417,7 +418,7 @@ export function scaledContainerDriver(
         ? containerRect.top - top
         : rtl
           ? right - containerRect.right
-          : containerRect.left - left) + getScroll()
+          : containerRect.left - left) + readScroll()
   }
 
   /** Re-reads the container offset; returns whether it changed. */
@@ -425,10 +426,15 @@ export function scaledContainerDriver(
     const prev = containerOffset
     measureOffset()
     if (containerOffset === prev) return false
-    if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(getScroll())
-    }
+    updatePinEnd(getScroll())
     return true
+  }
+
+  function updatePinEnd(pos: number): void {
+    // While a smooth scroll runs, where it goes counts.
+    if (!isRunning() && anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
+      pinnedToEnd = isAtEnd(pos)
+    }
   }
 
   function computeWindowLeading(winStart: number, winEnd: number): number {
@@ -644,7 +650,6 @@ export function scaledContainerDriver(
       }
     },
     getViewportSize: () => viewportSize,
-    isAnchorEnd: () => anchor === "end",
     isPinnedToEnd: () => pinnedToEnd,
     // The reachable destination, so a finished smooth scroll matches it.
     // Scaled targets are already clamped, and scrolls land on them exactly.
@@ -673,9 +678,7 @@ export function scaledContainerDriver(
       direction = current > lastScroll ? 1 : -1
       lastScroll = current
     }
-    if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(current)
-    }
+    updatePinEnd(current)
     measurer?.onScroll()
     syncRange(true, false, true)
   }
@@ -688,8 +691,9 @@ export function scaledContainerDriver(
    */
   function handleScrollEnd(): void {
     smoothTarget = null
-    smoothUntil = 0
+    ended()
     if (destroyed) return
+    updatePinEnd(getScroll())
     const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
       if (offsetChanged) syncRange(true)
@@ -805,7 +809,7 @@ export function scaledContainerDriver(
     const top = readerPosition()
     if (
       viewportSize > 0 &&
-      Date.now() > smoothUntil &&
+      !isRunning() &&
       (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1)
     ) {
       return layout.range(top, top + viewportSize)
@@ -818,6 +822,7 @@ export function scaledContainerDriver(
     const held = shift !== 0 && anchorRange()
     const wasScaled = isScaled()
     const logical = syncLogical()
+    const jump = isRunning() ? smoothTarget : null
     // How far a footer reader is past the list's DOM end.
     const past = overhang(rawScroll(), maxDomScroll())
     const prevCount = layout.length()
@@ -846,8 +851,12 @@ export function scaledContainerDriver(
       scheduleEnd()
     } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inList) {
       // The ratio changed: keep the same logical position under the viewport
-      // and move the DOM onto the new ratio for it (#375).
-      if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
+      // and move the DOM onto the new ratio for it (#375). A smooth jump keeps
+      // the target it already has. When scaling starts or ends, that target is
+      // somewhere else, so the jump finishes at once.
+      if (layout.length() > 0 && !(jump && wasScaled && isScaled())) {
+        deferScroll(anchorLogical(clampLogical(jump ? jump.logical : logical)))
+      }
     } else if (!inList) {
       // A reader in a header or footer stays put; re-read the position at the
       // new list edge on the next sync.
@@ -884,28 +893,21 @@ export function scaledContainerDriver(
     // `scroll-behavior: smooth`.
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "instant" : requested
-    // Under CSS `scroll-behavior: smooth`, "auto" animates like "smooth".
-    const animated =
-      behavior === "smooth" ||
-      (behavior === "auto" &&
-        typeof getComputedStyle === "function" &&
-        getComputedStyle(scroller).scrollBehavior === "smooth")
-    const smooth = animated && Math.abs(next - getScroll()) > 1
-    smoothUntil = smooth ? Date.now() + SMOOTH_SCROLL_MS : 0
+    const smooth = isSmooth(behavior, scroller) && Math.abs(next - getScroll()) > 1
+    ended()
+    updatePinEnd(next)
 
-    if (isScaled()) {
-      // Land on the exact logical target, not on the rounded DOM position
-      // mapped back through the ratio (#377).
-      if (smooth) {
-        smoothTarget = {
-          fromDom: currentDomContentScroll(),
-          fromLogical,
-          dom: logicalToDom(targetLogical),
-          logical: targetLogical,
-        }
-      } else {
-        anchorLogical(targetLogical)
+    // Land on the exact logical target, not on the rounded DOM position
+    // mapped back through the ratio (#377).
+    if (smooth) {
+      smoothTarget = {
+        fromDom: currentDomContentScroll(),
+        fromLogical,
+        dom: logicalToDom(targetLogical),
+        logical: targetLogical,
       }
+    } else if (isScaled()) {
+      anchorLogical(targetLogical)
     }
     if (smooth && behavior === "auto" && next > renderedMaxScroll() + 1) {
       // CSS smooth would animate toward a target the rows don't reach yet and
@@ -925,9 +927,6 @@ export function scaledContainerDriver(
         syncAnchorDom()
       }
       lastScroll = applied || next
-      if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = isAtEnd(lastScroll)
-      }
     }
     measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth || offsetChanged) syncRange(true, true)

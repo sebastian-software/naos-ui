@@ -14,7 +14,6 @@ export type NaosVirtualMeasureHooks = {
   /** Scrolls to `px`. `correction` is the jump that `px` adds to `getScrollOffset()`, if any. */
   setScrollOffset(px: number, correction?: number): void
   getViewportSize(): number
-  isAnchorEnd(): boolean
   isPinnedToEnd(): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
   /**
@@ -46,10 +45,10 @@ export type NaosVirtualLayout = {
   /** Current logical item count. */
   length(): number
   /**
-   * Updates the logical item count. `shift` is the number of items inserted
-   * (positive) or removed (negative) directly above the item that was at index
-   * `at`, by default at the start of the list. The rest of the count change
-   * happens at the end. Returns how far that item moved in pixels.
+   * Updates the logical item count. `shift` is the number of items added
+   * (positive) or removed (negative) above the item that was at index `at`, by
+   * default the first one that stays. The rest of the count change happens
+   * below it. Returns how far that item moved in pixels.
    */
   setLength(count: number, shift?: number, at?: number): number
   /** Records a measured block size for `index` and returns the delta in pixels. */
@@ -139,10 +138,12 @@ export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElemen
   readonly scroller: Scroller
   /**
    * Updates the logical item count and recalculates the active window
-   * synchronously. `shift` is the number of items inserted (positive) or removed
-   * (negative) above the reader, directly above the item that was at index `at`
-   * (by default at the start of the list). The driver scrolls by their size, so
-   * the rows in the `anchorRange()` stay where they are.
+   * synchronously. To hold an item in place, pass how far its index moves as
+   * `shift`: the number of items added (positive) or removed (negative) above
+   * it. The driver then scrolls by their size, unless `anchorRange()` is
+   * `undefined`. `at` is the item's index before the change. Measured rows need
+   * it when items changed anywhere else than at the start of the list.
+   * `syncItems()` finds both.
    */
   setLength(count: number, shift?: number, at?: number): void
   /**
@@ -150,6 +151,7 @@ export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElemen
    * a `shift`. `undefined` when there is nothing to hold: the list isn't laid
    * out or lies below the viewport, it is pinned to its end, or, with
    * `anchor: "start"`, the reader is at its start and new items should show up.
+   * Also while a smooth `scrollToIndex()` runs, which a correction would stop.
    */
   anchorRange(): readonly [start: number, end: number] | undefined
   /** Computes alternating spacer and contiguous item-run segments for the current window. */
