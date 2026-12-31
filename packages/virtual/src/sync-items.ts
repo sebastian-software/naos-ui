@@ -1,8 +1,5 @@
 import type { NaosVirtualDriver } from "./types.js"
 
-/** Rows above and below the visible ones that also show whether the list kept its order. */
-const NEARBY_ROWS = 20
-
 /**
  * Tells the driver about new items. The first visible row that still exists
  * stays in place, unless the rows around it changed their order. One of them
@@ -20,38 +17,33 @@ export function syncItems<Item>(
 ): void {
   const count = items.length
   const total = previous.length
-  // The index of the row to hold, before and after the change.
-  let from = -1
-  let to = -1
-
   // Scrolling re-renders with the same array.
-  const visible = previous !== items && total > 0 && driver.anchorRange()
+  const visible = total && previous !== items && driver.anchorRange()
   if (visible) {
     const [first, last] = visible
-    const nearby = new Map<unknown, number>()
-    const end = Math.min(total, last + NEARBY_ROWS)
-    for (let i = Math.max(0, first - NEARBY_ROWS); i < end; i += 1) {
-      nearby.set(keyOf(previous[i]!, i), i)
-    }
-    /** Where the nearby row at `i` was, or `-1` for any other row. */
-    const oldIndex = (i: number): number =>
-      i >= 0 && i < count ? (nearby.get(keyOf(items[i]!, i)) ?? -1) : -1
+    // In content after the list, the end of the list is held.
+    if (first >= total) return driver.setLength(count, count - total, first)
 
-    // Most changes leave the row at its index, or add or remove rows only
-    // above it. In content after the list, the end of the list is held.
-    const moved = first + count - total
-    if (oldIndex(first) === first) from = to = first
-    else if (first >= total || oldIndex(moved) === first) {
-      from = first
-      to = moved
-    } else {
+    /**
+     * Looks through a part of the new items for the rows that were up to
+     * `distance` away from the visible ones, and holds one of them if at least
+     * `enough` of them, or all, are there in the same order.
+     */
+    const hold = (begin: number, end: number, distance: number, enough: number): boolean => {
+      const nearby = new Map<unknown, number>()
+      for (let i = first - distance; i < last + distance; i += 1) {
+        if (i in previous) nearby.set(keyOf(previous[i]!, i), i)
+      }
+      // The index of the row to hold, before and after the change.
+      let from = -1
+      let to = -1
       let found = 0
       let moves = 0
       let before = -1
       let beforeThat = -1
-      for (let i = 0; i < count; i += 1) {
-        const index = oldIndex(i)
-        if (index < 0) continue
+      for (let i = begin; i < end && i < count; i += 1) {
+        const index = nearby.get(keyOf(items[i]!, i))
+        if (index === undefined) continue
         found += 1
         if (index > before) {
           beforeThat = before
@@ -60,19 +52,31 @@ export function syncItems<Item>(
             to = i
           }
         } else {
-          // Either this row has moved or the one before it, which isn't held then.
+          // Either this row has moved or the one before it, which isn't held
+          // then. A second one means a new order.
           moves += 1
+          if (moves > 1) return false
           if (index <= beforeThat) continue
           if (from === before) from = to = -1
         }
         before = index
       }
-      // A few rows can be in order by chance, so it takes more of them when one
-      // has moved, unless there are no more to compare.
-      if (moves > 1 || found < (moves ? 8 : Math.min(4, nearby.size, count))) from = to = -1
+      if (found < Math.min(enough, nearby.size, count)) return false
       // None of the visible rows is left: the next one takes their place.
-      else if (from >= last) from = first
+      if (from >= last) from = first
+      driver.setLength(count, to - from, from)
+      return true
     }
+
+    // Most changes leave all these rows together, not far from where they were.
+    // Otherwise, a few rows can be in order by chance, so it takes eight. When
+    // fewer are left, as after a filter, rows further away show the order.
+    if (
+      hold(Math.max(0, first - 500), first + 500, 20, count) ||
+      hold(0, count, 20, 8) ||
+      hold(0, count, 2000, 8)
+    )
+      return
   }
-  driver.setLength(count, to - from, from)
+  driver.setLength(count)
 }

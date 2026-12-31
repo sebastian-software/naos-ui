@@ -108,6 +108,8 @@ export function scaledContainerDriver(
   let lastScroll = getScroll()
   let direction = 0
   let pinnedToEnd = anchor === "end"
+  // Where a smooth jump to the end of the list goes.
+  let endJump = Number.NaN
   let pendingScroll: number | null = null
   let pendingBehavior: ScrollBehavior = "instant"
   let scrollTask = 0
@@ -431,10 +433,14 @@ export function scaledContainerDriver(
   }
 
   function updatePinEnd(pos: number): void {
-    // While a smooth scroll runs, where it goes counts.
-    if (!isRunning() && anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(pos)
+    if (isRunning() || viewportSize <= 0 || pendingScroll === Infinity) return
+    pinnedToEnd = isAtEnd(pos)
+    // Rows can have moved the end while a smooth jump was on its way there.
+    if (Math.abs(pos - endJump) < 1) {
+      pinnedToEnd = true
+      scheduleEnd()
     }
+    endJump = Number.NaN
   }
 
   function computeWindowLeading(winStart: number, winEnd: number): number {
@@ -538,7 +544,11 @@ export function scaledContainerDriver(
   /** Within the pin threshold of the list end (on the document, from either side). */
   function isAtEnd(pos: number): boolean {
     const end = maxScroll(!isRoot)
-    return pos >= end - PIN_END_THRESHOLD_PX && (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
+    return (
+      anchor === "end" &&
+      pos >= end - PIN_END_THRESHOLD_PX &&
+      (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
+    )
   }
 
   /** The furthest the rendered DOM scrolls now (NaN when the scroller can't tell). */
@@ -818,6 +828,7 @@ export function scaledContainerDriver(
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
+    if (endJump >= 0) updatePinEnd(getScroll())
     // Read before the length changes the scale ratio.
     const held = shift !== 0 && anchorRange()
     const wasScaled = isScaled()
@@ -894,8 +905,9 @@ export function scaledContainerDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "instant" : requested
     const smooth = isSmooth(behavior, scroller) && Math.abs(next - getScroll()) > 1
-    ended()
-    updatePinEnd(next)
+    const toEnd = isAtEnd(next)
+    pinnedToEnd = toEnd && !smooth
+    endJump = toEnd && smooth ? next : Number.NaN
 
     // Land on the exact logical target, not on the rounded DOM position
     // mapped back through the ratio (#377).

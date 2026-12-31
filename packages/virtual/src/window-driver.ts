@@ -56,6 +56,8 @@ export function windowDriver(
   let lastScrollY = getY()
   let direction = 0
   let pinnedToEnd = anchor === "end"
+  // Where a smooth jump to the end of the list goes.
+  let endJump = NaN
   let pendingScrollY: number | null = null
   let scrollOverride: number | null = null
   let destroyed = Boolean(signal?.aborted)
@@ -97,12 +99,23 @@ export function windowDriver(
     return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
   }
 
+  function maxScroll(): number {
+    return Math.max(0, layout.total() + containerOffset - viewportSize)
+  }
+
+  function isAtEnd(top: number): boolean {
+    return anchor === "end" && top >= maxScroll() - PIN_END_THRESHOLD_PX
+  }
+
   function updatePinEnd(top: number): void {
-    // While a smooth scroll runs, where it goes counts.
-    if (!isRunning() && anchor === "end" && viewportSize > 0) {
-      const maxScroll = Math.max(0, layout.total() + containerOffset - viewportSize)
-      pinnedToEnd = top >= maxScroll - PIN_END_THRESHOLD_PX
+    if (isRunning() || viewportSize <= 0) return
+    pinnedToEnd = isAtEnd(top)
+    // Rows can have moved the end while a smooth jump was on its way there.
+    if (Math.abs(top - endJump) < 1) {
+      pinnedToEnd = true
+      schedulePostRenderScroll(maxScroll())
     }
+    endJump = NaN
   }
 
   function refreshOffset(): boolean {
@@ -272,12 +285,13 @@ export function windowDriver(
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
+    if (endJump >= 0) updatePinEnd(getY())
     const held = shift !== 0 && anchorRange()
     const delta = layout.setLength(count, shift, at)
     if (held) {
       schedulePostRenderScroll((scrollOverride ?? getY()) + delta)
     } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
-      schedulePostRenderScroll(layout.total() + containerOffset - viewportSize)
+      schedulePostRenderScroll(maxScroll())
     }
     syncRange(false, Boolean(measurer))
   }
@@ -295,9 +309,10 @@ export function windowDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "auto" : requested
 
-    ended()
-    updatePinEnd(target)
+    const toEnd = isAtEnd(target)
     const smooth = scrollWindowTo(target, behavior)
+    pinnedToEnd = toEnd && !isRunning()
+    endJump = toEnd ? target : NaN
     measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth) lastScrollY = getY() || target
     syncRange(true)

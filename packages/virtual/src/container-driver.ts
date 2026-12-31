@@ -64,6 +64,8 @@ export function containerDriver(
   let lastScrollTop = getTop()
   let direction = 0
   let pinnedToEnd = isEnd
+  // Where a smooth jump to the end of the list goes.
+  let endJump = NaN
   let pendingScrollTop: number | null = null
   let pendingBehavior: ScrollBehavior = "instant"
   let scrollOverride: number | null = null
@@ -131,12 +133,17 @@ export function containerDriver(
     if (notify && !destroyed) onRange()
   }
 
-  function updatePinEnd(top: number): void {
-    // While a smooth scroll runs, where it goes counts.
-    if (!isRunning() && isEnd && viewportSize > 0 && pendingScrollTop !== Infinity) {
-      const delta = top - maxScroll(!isRoot)
-      pinnedToEnd = delta >= -PIN_END_THRESHOLD_PX && (!isRoot || delta <= PIN_END_THRESHOLD_PX)
-    }
+  /** Whether the list stays at its end: with `top` as the position, or as where a jump goes. */
+  function updatePinEnd(top: number, isJump = false): void {
+    const running = isRunning()
+    if (!isEnd || !viewportSize || pendingScrollTop === Infinity || (running && !isJump)) return
+    // Rows can have moved the end while a smooth jump was on its way there.
+    const arrived = !isJump && Math.abs(top - endJump) < 1
+    const delta = top - maxScroll(!isRoot)
+    const atEnd = (isRoot ? Math.abs(delta) : -delta) <= PIN_END_THRESHOLD_PX
+    pinnedToEnd = arrived || (atEnd && !running)
+    endJump = atEnd && running ? top : NaN
+    if (arrived) schedulePostRenderScroll(Infinity)
   }
 
   function refreshOffset(): boolean {
@@ -324,7 +331,6 @@ export function containerDriver(
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
-    const held = shift && anchorRange()
     const delta = layout.setLength(count, shift, at)
     if (layout.total() !== checkedTotal) {
       checkedTotal = layout.total()
@@ -335,8 +341,8 @@ export function containerDriver(
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
       })
     }
-    if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
-    else if (pinnedToEnd && count > 0 && viewportSize > 0) schedulePostRenderScroll(Infinity)
+    if (shift) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
+    else if (pinnedToEnd && count) schedulePostRenderScroll(Infinity)
     syncRange(false, true)
   }
 
@@ -354,9 +360,8 @@ export function containerDriver(
         requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
           ? "auto"
           : requested
-      ended()
-      updatePinEnd(nextTop)
       const smooth = scrollTo(nextTop, behavior)
+      updatePinEnd(nextTop, true)
       if (behavior !== "smooth") settleScroll(nextTop, false, behavior)
       measurer?.onScrollTo(clamped, align, smooth)
     }

@@ -453,6 +453,68 @@ for (const kind of ["container", "window", "scaled"] as const) {
     })
   }
 
+  test(`a smooth jump to the end stays there with the rows that arrive on the way (${kind})`, async ({
+    page,
+  }) => {
+    const handle = await driverList(page, kind, { anchor: "end" })
+    const result = await handle.evaluate(async (list) => {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+      list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
+      await wait(50)
+      list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
+      await wait(50)
+      const arrived = new Promise((resolve) =>
+        list.events.addEventListener("scrollend", resolve, { once: true }),
+      )
+      list.driver.scrollToIndex(2999, { align: "end", behavior: "smooth" })
+      await wait(100)
+      list.set([{ id: -1 }, ...list.items()])
+      await wait(20)
+      const onTheWay = list.distanceToEnd()
+      list.set([...list.items(), { id: 3000 }])
+      await arrived
+      await wait(50)
+      const there = list.distanceToEnd()
+      // The reader is at the end now, so the list stays there.
+      list.set([...list.items(), { id: 3001 }])
+      await wait(50)
+      return { onTheWay, there, later: list.distanceToEnd() }
+    })
+    expect(result.onTheWay).toBeGreaterThan(1000)
+    expect(Math.abs(result.there)).toBeLessThanOrEqual(1)
+    expect(Math.abs(result.later)).toBeLessThanOrEqual(1)
+  })
+
+  test(`rows are held again after a smooth jump that stopped without a scrollend (${kind})`, async ({
+    page,
+  }) => {
+    // Safari has the event only since 26.2.
+    await page.addInitScript(() =>
+      window.addEventListener("scrollend", (event) => event.stopImmediatePropagation(), true),
+    )
+    for (const anchor of [undefined, "end"] as const) {
+      const handle = await driverList(page, kind, { anchor })
+      const drift = await handle.evaluate(async (list) => {
+        const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+        list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
+        await wait(50)
+        list.driver.scrollToIndex(100, { align: "start", behavior: "instant" })
+        await wait(50)
+        list.driver.scrollToIndex(2999, { align: "end", behavior: "smooth" })
+        await wait(100)
+        // Stops the animation where it is, like a finger on the list.
+        list.box.scrollTo({ top: list.box.scrollTop, behavior: "instant" })
+        await wait(1200)
+        const { id } = list.items()[list.firstIndex()]!
+        const before = list.rowTop(id)
+        list.set([{ id: -2 }, { id: -1 }, ...list.items()])
+        await wait(50)
+        return list.rowTop(id) - before
+      })
+      expect(Math.abs(drift)).toBeLessThanOrEqual(1)
+    }
+  })
+
   test(`a list stays at its end without animating under CSS smooth scrolling (${kind})`, async ({
     page,
   }) => {

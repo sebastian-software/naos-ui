@@ -45,7 +45,7 @@ describe("syncItems", () => {
     expect(setLength).toHaveBeenCalledOnce()
     const [count, shift, at] = setLength.mock.calls[0]!
     expect(count).toBe(items.length)
-    return { held: at < 0 ? undefined : [at, at + shift], keys: key.mock.calls.length }
+    return { held: at >= 0 ? [at, at + shift] : undefined, keys: key.mock.calls.length }
   }
   const held = (previous: Row[], items: Row[], visible: readonly [number, number]) =>
     sync(previous, items, visible, byId).held
@@ -152,6 +152,40 @@ describe("syncItems", () => {
     const swapped = [...range(-5, 0), ...rows]
     ;[swapped[10_008], swapped[10_014]] = [swapped[10_014]!, swapped[10_008]!]
     expect(held(rows, swapped.slice(0, -8), visible)).toBeUndefined()
+  })
+
+  it("isn't fooled by a row that ends up where rows added above would move it", () => {
+    const rows = range(0, 5001)
+    // Row 3000 moves up by the 1,000 rows that are gone, but the order is reversed.
+    const reversed = [...rows].reverse().slice(0, 4001)
+    expect(held(rows, reversed, [3000, 3010])).toBeUndefined()
+    // The same with days in reverse order: its direct neighbors move with it.
+    const day = (row: Row) => Math.floor(row.id / 10)
+    const byDay = [...rows].sort((a, b) => day(b) - day(a) || a.id - b.id)
+    const index = byDay.findIndex((row) => row.id === 3005)
+    const gone = byDay.length + index - 3005
+    expect(held(rows, byDay.slice(0, gone), [3005, 3015])).toBeUndefined()
+    // One row added above, and the last of 999 new ones has the key of row 3000.
+    const added = [...range(-1, 5001), ...range(6000, 6999)]
+    const key = (row: Row, i: number) => (i === 4000 ? 3000 : row.id)
+    const setLength = vi.fn()
+    const driver = { anchorRange: () => [3000, 3010] as const, setLength }
+    syncItems(driver, rows, added, (row, i) => (added[i] === row ? key(row, i) : row.id))
+    expect(setLength).toHaveBeenCalledExactlyOnceWith(6001, 1, 3000)
+  })
+
+  it("looks further when only a few rows near the reader are left", () => {
+    const rows = range(0, 5000)
+    for (const step of [15, 40, 400]) {
+      const filtered = rows.filter((row) => row.id % step === 0)
+      const first = Math.ceil(1500 / step) * step
+      expect(held(rows, filtered, [first, first + 10])).toEqual([first, first / step])
+      // Also when none of the rows on screen or right around them is left.
+      if (step > 100) expect(held(rows, filtered, [1450, 1460])).toEqual([1450, 4])
+    }
+    // More rows also show that the order is a different one.
+    const some = rows.filter((row) => row.id % 15 === 0).reverse()
+    expect(held(rows, some, [1500, 1510])).toBeUndefined()
   })
 
   it("holds nothing when too few rows are left to tell their order", () => {

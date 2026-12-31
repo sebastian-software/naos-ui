@@ -6,6 +6,9 @@ export function isSmooth(behavior: ScrollBehavior, element: Element): boolean {
   )
 }
 
+/** Without a `scrollend` (Safari before 26.2), a scroll that stands still for this long has ended. */
+const STANDSTILL_MS = 1000
+
 /**
  * Two things about a scroll position that the browser doesn't tell: what it
  * rounded off when the driver scrolled there, and whether a smooth scroll is
@@ -18,7 +21,8 @@ type ScrollState = [
   scrolled: (px: number, behavior: ScrollBehavior, element: Element) => boolean,
   /**
    * Whether a smooth scroll is running. Any other scroll would stop it halfway.
-   * It ends at its target, or when the user scrolls away from it.
+   * It ends at its target, when the user scrolls away from it, or when it
+   * stands still.
    */
   isRunning: () => boolean,
   /** Call on `scrollend`: the user may have stopped a smooth scroll. */
@@ -30,6 +34,7 @@ export function scrollState(read: () => number): ScrollState {
   let landed = 0
   let target = NaN
   let distance = 0
+  let movedAt = 0
 
   const ended = (): void => {
     target = NaN
@@ -49,8 +54,11 @@ export function scrollState(read: () => number): ScrollState {
     },
     () => {
       const left = Math.abs(target - read())
-      if (left < 1 || left > distance + 1) ended()
-      distance = Math.min(distance, left)
+      if (left < distance) {
+        distance = left
+        movedAt = Date.now()
+      }
+      if (left < 1 || left > distance + 1 || Date.now() > movedAt + STANDSTILL_MS) ended()
       return target === target
     },
     ended,
