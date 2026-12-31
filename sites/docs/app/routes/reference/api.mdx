@@ -172,7 +172,7 @@ Optional backend-neutral data resource layer for Custom Element applications.
 | --- | --- | --- |
 | `fetchResource()` | Experimental | Pull-based resource with cache, deduplication, retry, `AbortSignal`, `refetch()`, and `mutate()`. |
 | `paginatedResource()` | Experimental | Cursor-based bidirectional paging (`loadMore()`, `loadPrevious()`, `refetch()`, `dispose()`, plus `dedupeBy`, `debounce`, `retry`, and `lazy` options). |
-| `pagedWindowResource()` | Experimental | Sparse offset paging for a known `totalCount`: `setRange()` fetches the visible window's pages, `rowAt()` and `slice()` return rows or placeholders. |
+| `pagedWindowResource()` | Experimental | Sparse offset paging for a known `totalCount`: `setRange()` fetches the visible window's pages, `rows` has all rows, with placeholders for those that aren't loaded. |
 | `subscriptionResource()` | Experimental | Push-based resource for WebSockets and live backend adapters. |
 | `bindResource()` | Experimental | Subscribes a Naos `effect()` to any `NaosResource`, `NaosPaginatedResource` or `NaosPagedWindowResource` with automatic cleanup. |
 

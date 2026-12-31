@@ -205,25 +205,16 @@ Pass the visible `{ start, end }` into `table.setRange({ start, end })`, for
 example from `<For virtual={{ onRangeChange }}>`. In-flight pages
 outside the active window + prefetch band are aborted immediately via
 `AbortSignal`, memory stays bounded by an LRU page cache that protects the
-active window and its prefetch band, and `snapshot().rowAt(index)` / `snapshot().slice(start, end)`
-resolve items or `{ kind: "placeholder", index }` without the resource
-allocating a dense `totalCount`-length array.
+active window and its prefetch band.
 
-To pair `pagedWindowResource()` with `<For virtual>` without materializing a
-dense `totalCount`-length array, wrap the snapshot in a tiny `Proxy` over `[]`
-that serves `length` from `snap.totalCount` and resolves numeric indices lazily
-through `snap.rowAt(index)` (see
-`examples/counter/src/virtual-window-demo.wc.tsx` for the full component and
-browser test):
+`snapshot().rows` is an array of all `totalCount` rows. A loaded row is
+`{ kind: "item", index, item }`, any other `{ kind: "placeholder", index }`. The
+rows are created when they are read, so it costs nothing to have 50,000 of them,
+and `<For virtual>` can take the array as it is:
 
 ```tsx
 import { For, effect, state } from "@naos-ui/core"
-import {
-  bindResource,
-  pagedWindowResource,
-  type NaosPagedWindowRow,
-  type NaosPagedWindowState,
-} from "@naos-ui/data"
+import { bindResource, pagedWindowResource, type NaosPagedWindowRow } from "@naos-ui/data"
 
 type OrderRow = { id: string; title: string }
 
@@ -236,41 +227,9 @@ const table = pagedWindowResource<OrderRow, readonly [string]>(
   { totalCount: 50_000, pageSize: 100, prefetchPages: 1, maxCachedPages: 20, debounce: 50 },
 )
 
-const pagedWindowViews = new WeakMap<
-  NaosPagedWindowState<unknown>,
-  readonly NaosPagedWindowRow<unknown>[]
->()
-
-function createPagedWindowView<Item>(
-  snap: NaosPagedWindowState<Item>,
-): readonly NaosPagedWindowRow<Item>[] {
-  const existing = pagedWindowViews.get(snap as NaosPagedWindowState<unknown>)
-  if (existing) return existing as readonly NaosPagedWindowRow<Item>[]
-  const cache = new Map<number, NaosPagedWindowRow<Item>>()
-  const view = new Proxy<NaosPagedWindowRow<Item>[]>([], {
-    get(target, prop, receiver) {
-      if (prop === "length") return snap.totalCount
-      if (typeof prop === "string" && /^\d+$/u.test(prop)) {
-        const index = Number(prop)
-        let row = cache.get(index)
-        if (!row) {
-          row = snap.rowAt(index)
-          cache.set(index, row)
-        }
-        return row
-      }
-      return Reflect.get(target, prop, receiver)
-    },
-  })
-  pagedWindowViews.set(snap as NaosPagedWindowState<unknown>, view)
-  return view
-}
-
 export function OrdersTable() {
-  const rows = state<readonly NaosPagedWindowRow<OrderRow>[]>(
-    createPagedWindowView(table.snapshot()),
-  )
-  effect(() => bindResource(table, (snap) => rows.set(createPagedWindowView(snap))))
+  const rows = state<readonly NaosPagedWindowRow<OrderRow>[]>(table.snapshot().rows)
+  effect(() => bindResource(table, (snap) => rows.set(snap.rows)))
 
   return (
     <ul>
@@ -294,20 +253,22 @@ export function OrdersTable() {
 }
 ```
 
-Two things to keep in mind about the snapshot views:
+`examples/counter/src/virtual-window-demo.wc.tsx` has the full component.
 
-* `rowAt()` returns a new row object on each call and `slice()` builds a new
-  array, so cache what you render rather than calling them on every read.
-* A snapshot is not frozen. `rowAt()` and `slice()` read the resource's live
-  page map, so an older snapshot shows pages that loaded or were evicted
-  after it was taken. Read `status`, `range`, `fetchingPages`, and
-  `failedPages` from the latest snapshot.
+`rows` is the same array until a page loads, changes or is dropped, so a new
+range or a starting fetch doesn't render the list again. It never changes
+itself: an older array still shows what it did. Methods such as `map()` and
+`filter()` work, but they read all `totalCount` rows. Use `rows.slice(start, end)`
+to get a part of them.
 
-`<For virtual>` takes an array and has no option to read rows by index, which is
-why the example wraps the snapshot in a `Proxy`. The list reads `length` and the
-rows near the viewport. Key the rows by `index`, as above. With another key, the
-list searches all `totalCount` rows when the focused row is no longer at its old
-position.
+Key the rows by `index`, as above. With another key, the list searches all
+`totalCount` rows when the focused row is no longer at its old position.
+
+`refetch()` reloads the pages in the active window and its prefetch band, and
+drops the others. `invalidatePage(pageIndex)` reloads one page. The rows in view
+stay until the new ones arrive, also if that fails, and `fetchingPages` lists the
+pages that are on their way. Rows whose data didn't change stay the same objects,
+so the list only updates the others.
 
 A page result's `totalCount` updates the count. When it grows, pages that were
 cut short by the old count are fetched again and the range widens back to what

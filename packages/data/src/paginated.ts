@@ -7,6 +7,7 @@ import type {
 import { normalizeResourceKey } from "./index.js"
 import { notifyListeners } from "./notify.js"
 import { runWithRetry } from "./retry.js"
+import { replaceEqualDeep } from "./structural-sharing.js"
 
 /** Which page a paginated fetch loads. */
 export type NaosPageDirection = "initial" | "next" | "previous"
@@ -285,7 +286,10 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       // Merging runs `dedupeBy`, which may throw: commit nothing before it.
       let merged: readonly Item[]
       try {
-        merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, seenKeys)
+        merged = replaceEqualDeep(
+          state.items,
+          mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, seenKeys),
+        )
       } catch (error) {
         fail(error)
         return

@@ -174,6 +174,25 @@ describe("paginatedResource", () => {
     resource.dispose()
   })
 
+  it("keeps items that didn't change when it refetches", async () => {
+    let title = "b"
+    const feed = paginatedResource("refetch-items", async () => ({
+      items: [
+        { id: 1, title: "a" },
+        { id: 2, title },
+      ],
+    }))
+    await feed.refetch()
+    const { items } = feed.snapshot()
+    await feed.refetch()
+    expect(feed.snapshot().items).toBe(items)
+    title = "c"
+    await feed.refetch()
+    expect(feed.snapshot().items[0]).toBe(items[0])
+    expect(feed.snapshot().items[1]).toEqual({ id: 2, title: "c" })
+    feed.dispose()
+  })
+
   it("aborts stale in-flight page requests on refetch and dispose without erroring", async () => {
     const signals: AbortSignal[] = []
     const staleMore = deferred<NaosPageResult<Row>>()
