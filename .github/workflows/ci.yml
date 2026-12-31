@@ -126,7 +126,7 @@ jobs:
         run: pnpm test:packages
 
   msrv:
-    name: Rust MSRV (1.98)
+    name: Rust MSRV (1.100)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -138,13 +138,13 @@ jobs:
       - name: Setup Rust (MSRV)
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          toolchain: "1.98.0"
+          toolchain: "1.100.0"
           targets: wasm32-unknown-unknown
 
       - name: Check workspace against MSRV
         env:
           # Override rust-toolchain.toml so rustup runs the MSRV compiler.
-          RUSTUP_TOOLCHAIN: "1.98.0"
+          RUSTUP_TOOLCHAIN: "1.100.0"
         run: |
           rustc --version
           cargo check --workspace --all-targets
