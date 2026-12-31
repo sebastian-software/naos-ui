@@ -926,8 +926,8 @@ So the content of a branch that never opened isn't there yet:
 * `new FormData(form)` doesn't have its fields, and it has them from the first
   opening on, also while the branch is closed.
 * `querySelector()` doesn't find it. Use a `ref` instead: a branch with a `ref`
-  (also in the rows of a list), a form action or a virtual list in it is built
-  with the component.
+  (also in the rows of a list), a form action, a virtual list or a `checked`
+  radio button in it is built with the component, and so is one in a `<select>`.
 
 Prerendered Declarative Shadow DOM contains all branches, open or closed.
 

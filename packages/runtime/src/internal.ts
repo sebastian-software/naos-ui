@@ -368,8 +368,8 @@ const F_DECLARATIVE_ROOT = 128
 const F_DOM_PREPARING = 256
 const F_DOM_PREPARED = 512
 const F_IN_QUEUE = 1024
-/** New branches are being inserted. What their children change waits until they're all there. */
-const F_INSERTING = 2048
+/** From building a new branch until all of the update pass are inserted. No other update runs. */
+const F_BUILDING = 2048
 
 /** Bit flags packed into `Kernel.flags` (single 32-bit SMI). */
 export const KERNEL_MOUNTED = F_MOUNTED
@@ -1852,7 +1852,9 @@ export function flushSync(kernel: Kernel): void {
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
   kernel.flags &= ~F_PROP_FLUSH_QUEUED
-  if ((kernel.flags & (F_MOUNTED | F_INSERTING)) !== F_MOUNTED) return
+  // While a new branch isn't in place yet, code of its children, of listener
+  // options and of handlers can ask for an update. The running one repeats then.
+  if ((kernel.flags & (F_MOUNTED | F_BUILDING)) !== F_MOUNTED) return
 
   let flushError: unknown
   let didFail = false
@@ -1880,7 +1882,7 @@ export function flush(kernel: Kernel): void {
     try {
       runUpdatePass(kernel, dirty, extra)
     } finally {
-      if (newBranches.length > branchStart) {
+      if (kernel.flags & F_BUILDING) {
         startsOver = insertBranchesHook!(kernel, branchStart, mask, overflow)
       }
     }
@@ -2493,18 +2495,21 @@ export function showBranch(element: HTMLElement, visible: boolean): void {
 }
 
 /**
- * Takes the content of a `<Show>`/`<Switch>` branch that opens for the first
+ * Builds the content of a `<Show>`/`<Switch>` branch that opens for the first
  * time. It goes into the document after the update pass, so its children find
  * all nodes with their bindings in place when they connect.
  */
-export function insertBranch(container: Element, content: DocumentFragment): void {
-  // A branch inside another new one arrives in the document together with it.
-  if (!container.isConnected) {
-    container.append(content)
-    return
-  }
+export function insertBranch(
+  kernel: Kernel,
+  container: Element,
+  build: () => DocumentFragment,
+): void {
   insertBranchesHook = insertBranches
-  newBranches.push(container, content)
+  kernel.flags |= F_BUILDING
+  const content = build.call(kernel.element)
+  // A branch inside another new one arrives in the document together with it.
+  if (container.isConnected) newBranches.push(container, content)
+  else container.append(content)
 }
 
 /**
@@ -2519,11 +2524,10 @@ function insertBranches(
   overflow: Set<string> | null,
 ): boolean {
   const branches = newBranches.splice(start)
-  kernel.flags |= F_INSERTING
   for (let index = 0; index < branches.length; index += 2) {
     branches[index]!.appendChild(branches[index + 1]!)
   }
-  kernel.flags &= ~F_INSERTING
+  kernel.flags &= ~F_BUILDING
   const changed = kernel.cold?.dirtyOverflow
   if (!kernel.dirtyMask && !changed) return false
   kernel.dirtyMask |= mask

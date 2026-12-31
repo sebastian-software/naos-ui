@@ -41,14 +41,17 @@ Naos needs durable, 2.x-compatible decisions for all three.
      `display: none` and guards inactive branch bindings so they neither
      evaluate nor write while hidden. Toggles stay free of allocations and
      child Custom Elements aren't disconnected.
-   - The branch is complete before it enters the document: the update creates
-     its content outside, writes its bindings and inserts it at the end. Only
-     then do its children connect. What they change in the component waits until
-     all new branches are inserted, and the update starts over with it. So a
-     condition such as `when={user()}` still protects the bindings behind it,
-     and effects run once.
+   - The update creates the content of the branch outside the document, writes
+     its bindings and inserts it at the end. Only then do its children connect.
+     From the first new branch until all of them are inserted, no other update
+     of the component runs: a change that comes meanwhile, or a `flushSync()`,
+     makes the update start over once they are. So a condition such as
+     `when={user()}` still protects the bindings behind it, and effects run
+     once and find the content.
    - If creating the content fails, for example in the options of a listener,
-     nothing of it is inserted, and the next update tries again. Errors in the
+     nothing of it is inserted, and the next update tries again. If a binding
+     fails after that, the update ends there, and the branch is inserted without
+     the bindings that didn't run. The next update writes them. Errors in the
      constructor or `connectedCallback()` of a child are reported by the
      browser and don't stop the branch.
    - Declarative Shadow DOM still contains every branch, so hydration stays
@@ -56,10 +59,13 @@ Naos needs durable, 2.x-compatible decisions for all three.
    - A branch is built at mount if the component needs its content from the
      start: identifier and callback refs, form actions and virtual lists. Refs
      in list rows count as well: they may focus or measure their element, so it
-     has to be in the document when they run. A
-     branch with only text is also built at mount, because a second code path
-     would cost more than the text node. List rows build both branches with the
-     row, which is a clone.
+     has to be in the document when they run. So is a branch whose late arrival
+     would change what a form submits: one inside a `<select>`, whose `value`
+     needs its options, and one with a radio button that has `checked`, which
+     unchecks the others of its group when it is inserted. A branch with only
+     text is also built at mount, because a second code path would cost more
+     than the text node. List rows build both branches with the row, which is a
+     clone.
    - Authors who need genuine unmount/remount lifecycle (disconnecting child
      Custom Elements, running `onDisconnected` / effect cleanups, or reclaiming
      DOM for heavy panels) use a 0-or-1-item keyed `<For>` instead, documented

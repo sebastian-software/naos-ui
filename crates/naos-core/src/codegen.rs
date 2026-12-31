@@ -797,7 +797,7 @@ impl BranchBuild {
     /// Builds the branch if `condition` opens it for the first time.
     fn when(&self, condition: &str) -> String {
         format!(
-            "if ({condition} && !this.#{}) __naosInsertBranch(this.#{}, this.#build{}());",
+            "if ({condition} && !this.#{}) __naosInsertBranch(__naosInstance, this.#{}, this.#build{});",
             LazyBranch::built_field(&self.field),
             self.field,
             branch_method_name(&self.field)
@@ -4144,7 +4144,8 @@ impl<'a> CodeGenerator<'a> {
         let can_hoist_static = !self.svg_children
             && self.math_children == MathChildren::Outside
             && self.virtual_thead_row_index.is_none();
-        let content = self.emit_branch(&content_variable, &content_field, |generator| {
+        let is_eager = self.builds_branches_at_mount(element);
+        let content = self.emit_branch(&content_variable, &content_field, is_eager, |generator| {
             generator.emit_children(
                 &content_variable,
                 &element.children,
@@ -4162,9 +4163,10 @@ impl<'a> CodeGenerator<'a> {
         if let Some(fallback) = optional_attribute(element, "fallback") {
             self.branch_guards
                 .push((inactive.clone(), when_dependencies.clone()));
-            let fallback = self.emit_branch(&fallback_variable, &fallback_field, |generator| {
-                generator.emit_show_fallback(&fallback_variable, fallback, element.span)
-            });
+            let fallback =
+                self.emit_branch(&fallback_variable, &fallback_field, is_eager, |generator| {
+                    generator.emit_show_fallback(&fallback_variable, fallback, element.span)
+                });
             self.branch_guards.pop();
             lines.extend(fallback?.map(|build| build.when(&inactive)));
         }
@@ -4179,15 +4181,29 @@ impl<'a> CodeGenerator<'a> {
         Ok(variable)
     }
 
+    /// Whether inserting the branches of this `<Show>`/`<Switch>` late would
+    /// change what a form submits: the `value` of a `<select>` needs its
+    /// options, and a checked radio unchecks the others of its group when it
+    /// enters the document.
+    fn builds_branches_at_mount(&self, control: &TemplateElement) -> bool {
+        may_check_radio(control)
+            || self
+                .element_ancestors
+                .iter()
+                .any(|ancestor| ancestor.tag_name == "select")
+    }
+
     /// Emits the content of a branch. `mount()` leaves it out and the update
-    /// builds it when the branch first opens, unless the component needs it
-    /// before: a ref promises its element from the start, one in a list row
-    /// runs before the update inserts the branch, and form actions and virtual
-    /// lists connect with the component. Text alone isn't worth it.
+    /// builds it when the branch first opens, unless it `is_eager` or the
+    /// component needs it before: a ref promises its element from the start,
+    /// one in a list row runs before the update inserts the branch, and form
+    /// actions and virtual lists connect with the component. Text alone isn't
+    /// worth it.
     fn emit_branch(
         &mut self,
         variable: &str,
         field: &str,
+        is_eager: bool,
         emit: impl FnOnce(&mut Self) -> CompilerResult<()>,
     ) -> CompilerResult<Option<BranchBuild>> {
         let needed_at_mount = |generator: &Self| {
@@ -4200,7 +4216,8 @@ impl<'a> CodeGenerator<'a> {
         let ops_start = self.mount_ops.len();
         let listeners_start = self.listener_lines.len();
         emit(self)?;
-        if needed_at_mount(self) != needed_before
+        if is_eager
+            || needed_at_mount(self) != needed_before
             || !self.mount_ops[ops_start..].iter().any(DomOp::adds_elements)
         {
             return Ok(None);
@@ -4333,6 +4350,7 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         update_lines.push(format!("{selected} = {selected_variable};"));
+        let is_eager = self.builds_branches_at_mount(element);
         let step_index = self.update_steps.len();
 
         for (match_index, switch_match) in matches.iter().enumerate() {
@@ -4344,7 +4362,7 @@ impl<'a> CodeGenerator<'a> {
             let can_hoist_static = !self.svg_children
                 && self.math_children == MathChildren::Outside
                 && self.virtual_thead_row_index.is_none();
-            let branch = self.emit_branch(&branch_variable, branch_field, |generator| {
+            let branch = self.emit_branch(&branch_variable, branch_field, is_eager, |generator| {
                 generator.emit_children(
                     &branch_variable,
                     &switch_match.children,
@@ -6897,6 +6915,35 @@ fn template_element_has_custom_elements(element: &TemplateElement) -> bool {
         TemplateChild::List(list) => template_element_has_custom_elements(&list.template),
         TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
     })
+}
+
+/// Whether the element is or contains a native radio with a `checked` state.
+fn may_check_radio(element: &TemplateElement) -> bool {
+    let may_have = |expected: &str, matches_value: &dyn Fn(&str) -> bool| {
+        element.attributes.iter().any(|attribute| match attribute {
+            TemplateAttribute::Spread { .. } => true,
+            TemplateAttribute::Named { name, value } => {
+                name.to_ascii_lowercase().ends_with(expected)
+                    && !matches!(value, AttributeValue::Static(value) if !matches_value(value))
+            }
+        })
+    };
+    if element.tag_name == "input"
+        && may_have("type", &|value| value.eq_ignore_ascii_case("radio"))
+        && may_have("checked", &|_| true)
+    {
+        return true;
+    }
+    let in_attributes = element.attributes.iter().any(|attribute| {
+        matches!(attribute, TemplateAttribute::Named { value: AttributeValue::Element(child), .. }
+            if may_check_radio(child))
+    });
+    in_attributes
+        || element.children.iter().any(|child| match child {
+            TemplateChild::Element(child) => may_check_radio(child),
+            TemplateChild::List(list) => may_check_radio(&list.template),
+            TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
+        })
 }
 
 fn merge_dependencies(

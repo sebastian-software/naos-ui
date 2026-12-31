@@ -156,6 +156,59 @@ export function Reentrant({ label = "old", mode = "" }: { label?: string; mode?:
 }
 `
 
+const earlySource = `
+import { Show, effect, host, on } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosEarlyLog?: string[] }).__naosEarlyLog = [] as string[])
+const options = (element: HTMLElement) => {
+  if (element.dataset.act === "options") element.setAttribute("label", "new")
+  return {}
+}
+const rename = (element: HTMLElement) => {
+  if (element.dataset.act === "sibling") element.setAttribute("label", "new")
+}
+
+export function Early({ isOpen = false, label = "old" }: { isOpen?: boolean; label?: string } = {}) {
+  effect(() => {
+    if (label === "new") log.push(host().root.querySelector("input") ? "found" : "missing")
+  })
+  return (
+    <form>
+      <Show when={isOpen && label}>
+        <button type="button" onClick={on(() => log.push(label), options(host().element))}>
+          {label}
+        </button>
+        <input value={label} />
+      </Show>
+      <x-notify data-open={isOpen} onReady={() => rename(host().element)} />
+    </form>
+  )
+}
+`
+
+const formSource = `
+import { Match, Show, Switch } from "@naos-ui/core"
+
+export function FormState({ isOpen = false }: { isOpen?: boolean } = {}) {
+  return (
+    <form>
+      <select name="show" value={isOpen ? "b" : "a"}>
+        <option value="a">A</option>
+        <Show when={isOpen}><option value="b">B</option></Show>
+      </select>
+      <select name="switch" value={isOpen ? "b" : "a"}>
+        <Switch>
+          <Match when={isOpen}><option value="b">B</option></Match>
+          <Match><option value="a">A</option></Match>
+        </Switch>
+      </select>
+      <Show when={isOpen}><input type="radio" name="radio" value="b" checked /></Show>
+      <input type="radio" name="radio" value="a" checked={isOpen} />
+    </form>
+  )
+}
+`
+
 const rowsSource = `
 import { For, Match, Show, Switch, state } from "@naos-ui/core"
 
@@ -518,6 +571,8 @@ beforeAll(async () => {
   compile("guard", guardSource)
   compile("lazy", lazySource)
   compile("reentrant", reentrantSource)
+  compile("early", earlySource)
+  compile("form-state", formSource)
   compile("siblings", siblingsSource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
@@ -563,6 +618,17 @@ beforeAll(async () => {
       },
     )
   }
+  if (!customElements.get("x-notify")) {
+    customElements.define(
+      "x-notify",
+      class extends HTMLElement {
+        static observedAttributes = ["data-open"]
+        attributeChangedCallback() {
+          this.dispatchEvent(new CustomEvent("ready"))
+        }
+      },
+    )
+  }
   if (!customElements.get("x-disconnect-emitter")) {
     customElements.define(
       "x-disconnect-emitter",
@@ -583,6 +649,8 @@ beforeAll(async () => {
     "guard",
     "lazy",
     "reentrant",
+    "early",
+    "form-state",
     "siblings",
     "rows",
     "chart",
@@ -791,6 +859,27 @@ describe("a component that changes while children of a new branch connect", () =
     done()
   })
 
+  it("builds and updates the branch once when the change comes before the children connect", async () => {
+    // From the options of a listener in it, and from an element after it.
+    for (const act of ["options", "sibling"]) {
+      const { element, root, errors, done } = await mount("early")
+      const log = (globalThis as { __naosEarlyLog?: string[] }).__naosEarlyLog!
+      element.dataset.act = act
+      log.length = 0
+      Object.assign(element, { isOpen: true })
+      expect(log.splice(0), act).toEqual(["found"])
+      const buttons = root.querySelectorAll("button")
+      expect(buttons, act).toHaveLength(1)
+      buttons[0]!.click()
+      expect(log.splice(0), act).toEqual(["new"])
+      Object.assign(element, { label: "newer" })
+      expect(buttons[0]!.textContent, act).toBe("newer")
+      expect(root.querySelector("input")!.value, act).toBe("newer")
+      expect(errors).toEqual([])
+      done()
+    }
+  })
+
   it("closes the branch again before its bindings run", async () => {
     for (const mode of ["guard", "switch"]) {
       const { text, errors, done } = await open(mode)
@@ -835,6 +924,21 @@ describe("a component that changes while children of a new branch connect", () =
     ])
     expect(errors).toHaveLength(1)
     expect(root.querySelector<HTMLElement & { connects: number }>("x-lazy-child")!.connects).toBe(1)
+    done()
+  })
+})
+
+describe("form fields in a branch", () => {
+  it("submit the same values after the first opening as after another one", async () => {
+    const { element, root, done } = await mount("form-state")
+    const values = () => Object.fromEntries(new FormData(root.querySelector("form")!))
+    expect(values()).toMatchObject({ show: "a", switch: "a" })
+    for (const isOpen of [true, false, true]) {
+      Object.assign(element, { isOpen })
+      const value = isOpen ? "b" : "a"
+      expect(values()).toMatchObject({ show: value, switch: value })
+      if (isOpen) expect(values().radio).toBe("a")
+    }
     done()
   })
 })

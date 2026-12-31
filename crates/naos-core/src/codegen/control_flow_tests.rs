@@ -124,7 +124,7 @@ fn closed_branches_should_be_built_when_they_first_open() {
     // Built before the branch is shown and before its bindings run.
     let update = update_method(&code);
     let build = update
-        .find("if (this.#node1Active && !this.#node1ContentBuilt) __naosInsertBranch(this.#node1Content, this.#buildNode1Content());")
+        .find("if (this.#node1Active && !this.#node1ContentBuilt) __naosInsertBranch(__naosInstance, this.#node1Content, this.#buildNode1Content);")
         .unwrap_or_else(|| panic!("{update}"));
     for after in [
         "__naosShowBranch(this.#node1Content",
@@ -196,6 +196,14 @@ fn branches_the_component_needs_at_mount_should_not_wait() {
             "<ul><For each={rows()}>{(row) => <li key={row.id}><input ref={(node) => node.focus()} /></li>}</For></ul>",
         ),
         ("", "<form action={save}><button>Save</button></form>"),
+        (
+            "",
+            "<label><input type=\"radio\" name=\"r\" checked /></label>",
+        ),
+        (
+            "const type = state(\"radio\");",
+            "<p><input type={type()} checked={open()} /></p>",
+        ),
     ] {
         let code = transform(&format!(
             r#"
@@ -209,10 +217,38 @@ fn branches_the_component_needs_at_mount_should_not_wait() {
             "#
         ));
         assert!(!code.contains("#buildNode"), "{code}");
+        let mount = mount_method(&code).split_whitespace().collect::<String>();
         assert!(
-            mount_method(&code).contains("this.#node1Content = __naosControl(0, "),
+            mount.contains("this.#node1Content=__naosControl(0,"),
             "{code}"
         );
+    }
+}
+
+#[test]
+fn options_of_a_select_should_exist_before_its_value_is_set() {
+    let code = transform(
+        r#"
+        import { Match, Show, Switch } from "@naos-ui/core";
+        export function Doc({ value = "a" }: { value?: string } = {}) {
+          return (
+            <Show when={value}>
+              <select value={value}>
+                <Show when={value === "b"}><option value="b">B</option></Show>
+                <optgroup label="More">
+                  <Switch><Match when={value === "c"}><option value="c">C</option></Match></Switch>
+                </optgroup>
+              </select>
+            </Show>
+          );
+        }
+        "#,
+    );
+    // Only the branch around the select waits.
+    assert_eq!(code.matches("__naosInsertBranch(").count(), 1, "{code}");
+    let build = &code[code.find("  #buildNode0Content() {").expect("build method")..];
+    for option in ["\"B\"", "\"C\""] {
+        assert!(build.contains(option), "{build}");
     }
 }
 
