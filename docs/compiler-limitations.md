@@ -44,7 +44,7 @@ Current analysis expects:
 * Destructured function props when props are needed.
 * A single JSX return that declares the component view.
 * `const` declarations for `state()`, `computed()`, `effect()`, `event()`, and
-  experimental `formControl()`.
+  `formControl()`.
 * A single root TSX element.
 
 OXC validates that the module parses as TSX before transform-specific analysis
@@ -91,11 +91,15 @@ value, not a controlled binding.
 
 `formControl()` accepts a statically analyzable options object. The required
 `value` callback returns the submitted value. Optional `state` and `restore`
-callbacks support browser state restoration. Optional `validate` and `reset`
-callbacks handle constraint validation and reset. The callbacks use arrow
-functions. `disabled` maps to a boolean prop identifier. Generated bindings combine that
+callbacks support browser state restoration. Optional `validate`,
+`afterValidate` and `reset` callbacks handle constraint validation and reset.
+The callbacks use synchronous arrow functions. The optional `model` is the
+literal `"value"` or `"checked"`. `disabled` takes a boolean prop identifier
+and no other expression. The prop's type may be an alias or imported; the
+compiler can't resolve those and leaves the check to TypeScript. Generated bindings combine that
 prop with the effective form-disabled state, including an enclosing fieldset,
-without reflecting the fieldset state onto the host attribute.
+without reflecting the fieldset state onto the host attribute. A component can
+call `formControl()` once.
 Form-associated elements reserve `form`, `labels`, `validity`,
 `validationMessage`, `willValidate`, `checkValidity`, `reportValidity`, and
 `setCustomValidity` for their generated native API.
@@ -403,6 +407,12 @@ Currently unsupported:
   `if` statements or early returns, and a second `return`. Each one fails with
   `NAOS_UNSUPPORTED_SETUP_STATEMENT` and a span. Inline handlers in JSX
   attributes and derive values with `computed()`.
+* `state()`, `computed()`, `event()`, `formControl()`, `effect()`, `inspect()`,
+  `onConnected()` and `onDisconnected()` anywhere but directly in the component
+  body, for example in an event handler, in the template or as an argument of
+  another call. They fail with `NAOS_UNSUPPORTED_SETUP_STATEMENT` too, because
+  the generated module doesn't import them. A second `formControl()` does as
+  well.
 * More than one exported component per `.wc.tsx` module, and arrow-function or
   `export const` components.
 * React hooks, Solid runtime signals, or framework lifecycle compatibility.

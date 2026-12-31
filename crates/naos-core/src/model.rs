@@ -382,6 +382,13 @@ impl FormValueModel {
     }
 }
 
+impl ComponentModule {
+    /// Local name of the prop that a disabled `<fieldset>` turns on.
+    pub(crate) fn form_disabled_prop(&self) -> Option<&str> {
+        self.form_controls.first()?.disabled_expression.as_deref()
+    }
+}
+
 /// Form-associated custom element declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FormControlDefinition {

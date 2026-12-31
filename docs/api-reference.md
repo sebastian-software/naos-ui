@@ -47,8 +47,8 @@ come from the TSDoc on each export.
 | `on(handler, options?)`         | Preview      | Optional listener-options and invocation-scoped abort-signal marker. Normal JSX listeners use bare handlers.                                  |
 | `host()`                        | Preview      | Current element, root, props, lifecycle signal, and update/task handle (`HostHandle`, below).                                                 |
 | `clx(...inputs)`                | Preview      | Join class names from strings, numbers, arrays and `{ name: active }` objects. Components use the runtime's copy.                             |
-| `formControl(options)`          | Experimental | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
-| `formControlKey`                | Experimental | Symbol for the form handle with native internals and synchronous form updates.                                                                |
+| `formControl(options)`          | Preview      | Submits native form values, validates through ElementInternals and restores saved browser state.                                              |
+| `formControlKey`                | Preview      | Symbol for the form handle with native internals and synchronous form updates.                                                                |
 | `Show`                          | Preview      | Explicit conditional control-flow primitive (keeps branches mounted with `display: none` and guards inactive bindings).                       |
 | `Switch`                        | Preview      | First-match-wins multi-way control-flow primitive.                                                                                            |
 | `Match`                         | Preview      | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |

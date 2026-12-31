@@ -62,6 +62,12 @@ otherwise:
   `ariaActiveDescendantElement` and fall back to ID references, which don't
   cross shadow roots. See [Accessibility](accessibility.md).
 
+`formControl()` components get their state back after history navigation in
+Chromium, Firefox and WebKit. This was checked in Playwright's Chromium 161,
+Firefox 162 and WebKit 27.2, and in the released Firefox 162 and macOS WebKit
+(Safari 27.3). [Restoring State](authoring.md#restoring-state) lists where the
+engines differ.
+
 In practice this means current Chrome, Edge, Firefox and Safari. Declarative
 Shadow DOM shipped in Chrome 111, Safari 16.4 and Firefox 123. The dialog
 features are much newer: Invoker Commands and `dialog.requestClose()` only
@@ -71,7 +77,8 @@ use `<naos-dialog>`.
 ## What CI Tests
 
 The browser tests in `examples/counter/tests/` run with Playwright against
-Chromium, Firefox and WebKit on every pull request. The primitives' unit tests
+Chromium, Firefox and WebKit on every pull request. They include form state
+restoration after a real history navigation. The primitives' unit tests
 run in `happy-dom`, which doesn't cover layout, real focus or assistive
 technology. Nothing in CI tests older browser versions, mobile browsers or
 screen readers.

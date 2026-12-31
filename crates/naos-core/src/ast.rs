@@ -28,11 +28,12 @@ use crate::error::{
     DIAGNOSTIC_CODE_UNSUPPORTED_SETUP_STATEMENT, DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
     DIAGNOSTIC_HINT_COMPONENT_OPTIONS, DIAGNOSTIC_HINT_COMPUTED_CALLBACK,
     DIAGNOSTIC_HINT_EFFECT_CALLBACK, DIAGNOSTIC_HINT_EVENT_HANDLER, DIAGNOSTIC_HINT_FACTORY_RESULT,
-    DIAGNOSTIC_HINT_FUNCTION_COMPONENT, DIAGNOSTIC_HINT_INSTANCE_SETUP,
-    DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS, DIAGNOSTIC_HINT_MODULE_CODE,
-    DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_RESERVED_NAME, DIAGNOSTIC_HINT_SETUP_STATEMENT,
-    DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail, removed_authoring_api_with_span, unsupported,
-    unsupported_with_code, unsupported_with_code_and_span,
+    DIAGNOSTIC_HINT_FORM_CONTROL_DISABLED, DIAGNOSTIC_HINT_FUNCTION_COMPONENT,
+    DIAGNOSTIC_HINT_INSTANCE_SETUP, DIAGNOSTIC_HINT_LIFECYCLE_CALLBACK, DIAGNOSTIC_HINT_LISTS,
+    DIAGNOSTIC_HINT_MODULE_CODE, DIAGNOSTIC_HINT_NESTING_DEPTH, DIAGNOSTIC_HINT_RESERVED_NAME,
+    DIAGNOSTIC_HINT_SETUP_STATEMENT, DIAGNOSTIC_HINT_SINGLE_ROOT, ParseErrorDetail,
+    removed_authoring_api_with_span, unsupported, unsupported_with_code,
+    unsupported_with_code_and_span,
 };
 use crate::model::{
     AttributeValue, ComponentImport, ComponentOptions, ComputedDefinition, DiagnosticSpan,
@@ -279,6 +280,9 @@ impl SourceSpan {
 pub(crate) struct AstComponentSemantics {
     pub(crate) states: Vec<StateDefinition>,
     pub(crate) form_controls: Vec<FormControlDefinition>,
+    /// Span of the `disabled` option of `formControl()`. `parse.rs` checks the
+    /// prop it names, whose kind is not known here.
+    pub(crate) form_disabled_span: Option<DiagnosticSpan>,
     pub(crate) computed: Vec<ComputedDefinition>,
     pub(crate) keyed_selectors: Vec<KeyedSelectorDefinition>,
     pub(crate) effects: Vec<EffectDefinition>,
@@ -577,6 +581,9 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                     facts.module_statements.push(ModuleStatement { source });
                 }
             }
+            if let Some(function) = self.program.body.iter().find_map(component_function) {
+                reject_misplaced_setup_helpers(function, &component_name, &facts.core_locals)?;
+            }
         }
         facts.metadata.type_erasure = self.type_erasure;
         facts.metadata.jsx_expression_spans = self.jsx_expression_spans;
@@ -651,6 +658,64 @@ fn is_component_function(function: &Function<'_>) -> bool {
             .id
             .as_ref()
             .is_some_and(|identifier| is_pascal_case_identifier(identifier.name.as_str()))
+}
+
+/// The exported component a statement declares.
+fn component_function<'p, 'a>(statement: &'p Statement<'a>) -> Option<&'p Function<'a>> {
+    let function = match statement {
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    is_component_function(function).then_some(function)
+}
+
+/// Helpers of `@naos-ui/core` that the compiler only reads as a statement of
+/// the component body. The generated module does not import them.
+const SETUP_HELPERS: [&str; 8] = [
+    "state",
+    "computed",
+    "event",
+    "formControl",
+    "effect",
+    "inspect",
+    "onConnected",
+    "onDisconnected",
+];
+
+/// Rejects setup helpers in a callback, in the template or in another call,
+/// where they would throw a `ReferenceError`. `capture_body_statement()` has
+/// already checked the calls that are statements of the component body.
+fn reject_misplaced_setup_helpers(
+    function: &Function<'_>,
+    component_name: &str,
+    core_locals: &[(String, String)],
+) -> CompilerResult<()> {
+    let mut setup_calls = Vec::new();
+    let mut keep_call = |expression: &Expression<'_>| {
+        if let Expression::CallExpression(call) = expression {
+            setup_calls.push(call.callee.span());
+        }
+    };
+    for statement in function.body.iter().flat_map(|body| &body.statements) {
+        match statement {
+            Statement::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    declarator.init.iter().for_each(&mut keep_call);
+                }
+            }
+            Statement::ExpressionStatement(statement) => keep_call(&statement.expression),
+            _ => {}
+        }
+    }
+    ScopedReferenceChecker::new(component_name, core_locals, Some(setup_calls))
+        .check(|checker| checker.visit_function(function, oxc_syntax::scope::ScopeFlags::Function))
 }
 
 /// Source of a module-scope statement the generated module keeps, or `None`
@@ -766,29 +831,8 @@ fn module_statement_source(
         }
     }
 
-    let mut checker = ModuleCodeChecker {
-        component_name,
-        class_name,
-        core_locals,
-        scopes: Vec::new(),
-        scope_stack: Vec::new(),
-        next_scope: 0,
-        collecting: true,
-        var_binding: false,
-        saved_var_binding: Vec::new(),
-        in_params: Vec::new(),
-        class_expression_name: None,
-        error: None,
-    };
-    // The first pass records what each nested scope binds, so hoisted
-    // bindings shadow references that come before them too.
-    checker.visit_statement(statement);
-    checker.collecting = false;
-    checker.next_scope = 0;
-    checker.visit_statement(statement);
-    if let Some(error) = checker.error {
-        return Err(error);
-    }
+    ScopedReferenceChecker::new(component_name, core_locals, None)
+        .check(|checker| checker.visit_statement(statement))?;
     Ok(Some(
         erased_source_span(source, erasure, SourceSpan::from_oxc(statement.span()))?.into_owned(),
     ))
@@ -821,15 +865,19 @@ fn reject_generated_export_name(
     ))
 }
 
-/// Rejects module code that would break once the component function becomes
-/// a generated class.
+/// Rejects code that would break once the component function becomes a
+/// generated class: module code that uses the component or a helper of
+/// `@naos-ui/core`, and misplaced setup helpers in the component.
 ///
 /// It runs twice over a statement: first to record which names each nested
 /// scope binds, then to check references against the scopes that enclose
 /// them, so a local `state` or `Card` shadows the module binding. Bindings of
 /// the statement itself are module-scope and can't shadow an import or the
 /// component, since redeclaring those doesn't parse.
-struct ModuleCodeChecker<'name> {
+struct ScopedReferenceChecker<'name> {
+    /// Callees of the setup calls the compiler has captured. Set when it
+    /// checks the component function instead of module code.
+    setup_calls: Option<Vec<Span>>,
     component_name: &'name str,
     class_name: String,
     /// `(imported, local)` value imports from `@naos-ui/core`.
@@ -848,8 +896,9 @@ struct ModuleCodeChecker<'name> {
     /// Function scopes whose parameters are being visited. Parameter
     /// defaults don't see the body's declarations.
     in_params: Vec<usize>,
-    /// The name of a class expression, which only its own scope binds.
-    class_expression_name: Option<String>,
+    /// The name of a class or function expression, which only its own scope
+    /// binds.
+    expression_name: Option<String>,
     error: Option<CompilerError>,
 }
 
@@ -862,7 +911,39 @@ struct CheckerScope {
     names: Vec<String>,
 }
 
-impl ModuleCodeChecker<'_> {
+impl<'name> ScopedReferenceChecker<'name> {
+    fn new(
+        component_name: &'name str,
+        core_locals: &'name [(String, String)],
+        setup_calls: Option<Vec<Span>>,
+    ) -> Self {
+        Self {
+            setup_calls,
+            component_name,
+            class_name: format!("{component_name}Element"),
+            core_locals,
+            scopes: Vec::new(),
+            scope_stack: Vec::new(),
+            next_scope: 0,
+            collecting: true,
+            var_binding: false,
+            saved_var_binding: Vec::new(),
+            in_params: Vec::new(),
+            expression_name: None,
+            error: None,
+        }
+    }
+
+    /// The first pass records what each nested scope binds, so hoisted
+    /// bindings shadow references that come before them too.
+    fn check(mut self, visit: impl Fn(&mut Self)) -> CompilerResult<()> {
+        visit(&mut self);
+        self.collecting = false;
+        self.next_scope = 0;
+        visit(&mut self);
+        self.error.map_or(Ok(()), Err)
+    }
+
     fn reject(&mut self, message: String, span: Span) {
         if !self.collecting && self.error.is_none() {
             self.error = Some(unsupported_with_code_and_span(
@@ -912,7 +993,7 @@ impl ModuleCodeChecker<'_> {
     }
 }
 
-impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
+impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     fn enter_scope(
         &mut self,
         flags: oxc_syntax::scope::ScopeFlags,
@@ -933,8 +1014,12 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
         self.scope_stack.push(scope);
         self.saved_var_binding.push(self.var_binding);
         self.var_binding = false;
-        if let Some(name) = self.class_expression_name.take() {
-            self.bind(&name, Some(scope));
+        if let Some(name) = self.expression_name.take()
+            && self.collecting
+        {
+            // Unlike the body's declarations, parameter defaults see it too.
+            self.scopes[scope].params.push(name.clone());
+            self.scopes[scope].names.push(name);
         }
     }
 
@@ -946,7 +1031,7 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
         let name = identifier.name.as_str();
         // Bound when the class scope opens, see `visit_class()`.
-        if self.class_expression_name.as_deref() == Some(name) {
+        if self.expression_name.as_deref() == Some(name) {
             return;
         }
         let scope = if self.var_binding {
@@ -993,13 +1078,16 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
 
     fn visit_function(&mut self, function: &Function<'a>, flags: oxc_syntax::scope::ScopeFlags) {
         // A declaration's name belongs to the enclosing scope, which in a
-        // module (strict code) is the enclosing block. The walk binds it in
-        // the function's own scope too, which is harmless.
-        if function.is_declaration()
-            && let Some(identifier) = &function.id
-        {
-            let scope = self.current_scope();
-            self.bind(identifier.name.as_str(), scope);
+        // module (strict code) is the enclosing block, an expression's only to
+        // the function's own scope. The walk binds a declaration's name in the
+        // function's own scope too, which is harmless.
+        if let Some(identifier) = &function.id {
+            if function.is_declaration() {
+                let scope = self.current_scope();
+                self.bind(identifier.name.as_str(), scope);
+            } else {
+                self.expression_name = Some(identifier.name.as_str().to_owned());
+            }
         }
         walk::walk_function(self, function, flags);
     }
@@ -1013,13 +1101,17 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
                 let scope = self.current_scope();
                 self.bind(identifier.name.as_str(), scope);
             } else {
-                self.class_expression_name = Some(identifier.name.as_str().to_owned());
+                self.expression_name = Some(identifier.name.as_str().to_owned());
             }
         }
         walk::walk_class(self, class);
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if self.setup_calls.is_some() {
+            walk::walk_jsx_element(self, element);
+            return;
+        }
         self.reject(
             "JSX outside the component's returned template is not supported.".to_owned(),
             element.span,
@@ -1027,6 +1119,10 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &oxc_ast::ast::JSXFragment<'a>) {
+        if self.setup_calls.is_some() {
+            walk::walk_jsx_fragment(self, fragment);
+            return;
+        }
         self.reject(
             "JSX outside the component's returned template is not supported.".to_owned(),
             fragment.span,
@@ -1065,6 +1161,22 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
         let name = identifier.name.as_str();
         if self.collecting || self.is_shadowed(name) {
+            return;
+        }
+        if let Some(setup_calls) = &self.setup_calls {
+            if self.error.is_none()
+                && !setup_calls.contains(&identifier.span)
+                && self.core_locals.iter().any(|(imported, local)| {
+                    local == name && SETUP_HELPERS.contains(&imported.as_str())
+                })
+            {
+                self.error = Some(unsupported_setup_statement(
+                    format!(
+                        "`{name}` from @naos-ui/core only works directly in the component body, not in another call, a callback or the template."
+                    ),
+                    identifier.span,
+                ));
+            }
             return;
         }
         if name == self.component_name {
@@ -3091,11 +3203,19 @@ fn capture_authoring_const(
             let Some(options) = call.arguments.first() else {
                 return Err(unsupported("formControl() requires an options object."));
             };
-            semantics
-                .form_controls
-                .push(capture_form_control_definition(
-                    source, erasure, metadata, local_name, options,
-                )?);
+            // An element has one submission value and one `ElementInternals`.
+            if !semantics.form_controls.is_empty() {
+                return Err(unsupported_setup_statement(
+                    format!(
+                        "A component can call formControl() only once, so `{local_name}` is not kept."
+                    ),
+                    call.span,
+                ));
+            }
+            let (form_control, disabled_span) =
+                capture_form_control_definition(source, erasure, metadata, local_name, options)?;
+            semantics.form_controls.push(form_control);
+            semantics.form_disabled_span = disabled_span;
         }
         Some(hook) if is_react_hook_name(hook) => {
             return Err(react_hook_error(hook, call.span));
@@ -3120,7 +3240,7 @@ fn capture_form_control_definition(
     metadata: &mut AstMetadata,
     local_name: &str,
     argument: &Argument<'_>,
-) -> CompilerResult<FormControlDefinition> {
+) -> CompilerResult<(FormControlDefinition, Option<DiagnosticSpan>)> {
     let Argument::ObjectExpression(options) = argument else {
         return Err(unsupported(
             "formControl() requires a static object literal.",
@@ -3134,6 +3254,7 @@ fn capture_form_control_definition(
     let mut restore_callback = None;
     let mut reset_callback = None;
     let mut disabled_expression = None;
+    let mut disabled_span = None;
     for property in &options.properties {
         let property = match property {
             ObjectPropertyKind::ObjectProperty(property) => property,
@@ -3148,8 +3269,8 @@ fn capture_form_control_definition(
                         ));
                     }
                     "disabled" => {
-                        return Err(unsupported(
-                            "formControl() option `disabled` must be a boolean prop identifier, not a method or accessor.",
+                        return Err(form_disabled_error(
+                            SourceSpan::from_oxc(method.span).to_diagnostic(),
                         ));
                     }
                     "value" | "state" | "validate" | "afterValidate" | "restore" | "reset" => {
@@ -3191,11 +3312,14 @@ fn capture_form_control_definition(
             continue;
         }
         if key == "disabled" {
-            let disabled =
-                erased_source_span(source, erasure, SourceSpan::from_oxc(property.value.span()))?
-                    .into_owned();
-            metadata.record_identifier_uses(&disabled, &property.value);
-            disabled_expression = Some(disabled);
+            let value = property.value.get_inner_expression();
+            let span = SourceSpan::from_oxc(value.span()).to_diagnostic();
+            let Expression::Identifier(prop) = value else {
+                return Err(form_disabled_error(span));
+            };
+            metadata.record_identifier_uses(&prop.name, value);
+            disabled_expression = Some(prop.name.to_string());
+            disabled_span = Some(span);
             continue;
         }
         let Expression::ArrowFunctionExpression(arrow) = property.value.get_inner_expression()
@@ -3242,7 +3366,7 @@ fn capture_form_control_definition(
         }
     }
 
-    Ok(FormControlDefinition {
+    let form_control = FormControlDefinition {
         model,
         local_name: local_name.to_owned(),
         value_expression: value_expression
@@ -3253,7 +3377,19 @@ fn capture_form_control_definition(
         restore_callback,
         reset_callback,
         disabled_expression,
-    })
+    };
+    Ok((form_control, disabled_span))
+}
+
+/// `disabled` names the prop that a disabled `<fieldset>` turns on, so the
+/// compiler cannot apply it to any other expression.
+pub(crate) fn form_disabled_error(span: DiagnosticSpan) -> CompilerError {
+    unsupported_with_code_and_span(
+        DIAGNOSTIC_CODE_UNSUPPORTED_SYNTAX,
+        "formControl() option `disabled` must be a boolean prop identifier.",
+        DIAGNOSTIC_HINT_FORM_CONTROL_DISABLED,
+        span,
+    )
 }
 
 fn form_callback_source(

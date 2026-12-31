@@ -26,6 +26,13 @@ export function Quantity({
   const changed = event<number>("quantity-change")
   const form = formControl({
     value: () => String(count()),
+    // What the browser keeps for history navigation. Its format is private to
+    // the component, so `restore` checks it before use.
+    state: () => `count:${count()}`,
+    restore: (saved) => {
+      const restored = typeof saved === "string" ? /^count:(\d+)$/.exec(saved) : null
+      if (restored) count.set(Number(restored[1]))
+    },
     reset: () => {
       count.set(value)
     },

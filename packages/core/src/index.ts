@@ -181,20 +181,26 @@ export type FormControlOptions = {
   model?: "checked" | "value"
   /** Submitted form value. `null` submits nothing. */
   value(): FormDataEntryValue | FormData | null
-  /** Browser restoration state, independently of submitted entries. */
+  /**
+   * State the browser saves for {@link FormControlOptions.restore | restore},
+   * independently of submitted entries. Defaults to the submitted value.
+   */
   state?(): FormDataEntryValue | FormData | null
-  /** Apply state the browser restored or autofilled. */
+  /** Apply state the browser saved or autofilled. Without it, nothing is restored. */
   restore?(state: FormDataEntryValue | FormData, mode: "restore" | "autocomplete"): void
   /** Return the validation anchor to also use it for custom messages. */
   validate?:
     ((internals: ElementInternals) => void) | ((internals: ElementInternals) => HTMLElement)
   /** Runs synchronously after field constraints and the stored custom message are applied. */
   afterValidate?(internals: ElementInternals): void
-  /** Restore defaults when the owning form resets. */
+  /**
+   * Restore defaults when the owning form resets. Without it, every `state()` of
+   * the component is initialized again from the current props.
+   */
   reset?(): void
   /**
    * Pass a boolean prop (usually `disabled`) to keep it `true` while an
-   * ancestor `<fieldset>` is disabled. Other expressions have no effect.
+   * ancestor `<fieldset>` is disabled. The compiler rejects other expressions.
    */
   disabled?: boolean
 }

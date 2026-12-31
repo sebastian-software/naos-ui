@@ -100,6 +100,54 @@ test("a disabled fieldset disables a compiled form control without overwriting i
   expect(await values()).toEqual({ seats: "2" })
 })
 
+test("a disabled fieldset disables a control whose prop type the compiler does not resolve", async ({
+  page,
+}) => {
+  const { form, values } = await mount(
+    page,
+    `<fieldset disabled>
+       <demo-form-control-probe name="seats"></demo-form-control-probe>
+     </fieldset>`,
+  )
+  const probe = form.locator("demo-form-control-probe")
+  await expect(probe.getByRole("button")).toBeDisabled()
+  expect(await values()).toEqual({})
+
+  await form.locator("fieldset").evaluate((element: HTMLFieldSetElement) => {
+    element.disabled = false
+  })
+  await expect(probe.getByRole("button")).toBeEnabled()
+  expect(await values()).toEqual({ seats: "2" })
+
+  await probe.evaluate((element) => {
+    ;(element as HTMLElement & { disabled: boolean }).disabled = true
+  })
+  await expect(probe.getByRole("button")).toBeDisabled()
+})
+
+test("a reset without a callback initializes the state again from the current props", async ({
+  page,
+}) => {
+  const { form, values } = await mount(
+    page,
+    `<demo-form-control-probe name="seats" value="2"></demo-form-control-probe>
+     <button type="reset">Reset</button>`,
+  )
+  const probe = form.locator("demo-form-control-probe")
+  const reset = form.getByRole("button", { name: "Reset" })
+  await probe.getByRole("button").click()
+  expect(await values()).toEqual({ seats: "3" })
+  await reset.click()
+  expect(await values()).toEqual({ seats: "2" })
+
+  await probe.evaluate((element) => {
+    ;(element as HTMLElement & { value: number }).value = 7
+  })
+  expect(await values()).toEqual({ seats: "2" })
+  await reset.click()
+  expect(await values()).toEqual({ seats: "7" })
+})
+
 // `form.parentNode` and `document.parentNode` return an element of that name.
 // The tests click inside the page, because a Playwright click walks up through
 // the form itself and hangs.

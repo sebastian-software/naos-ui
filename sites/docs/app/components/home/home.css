@@ -1001,16 +1001,6 @@ html:has(.naos-home) :focus-visible {
   max-width: 40rem;
 }
 
-.naos-home .preview {
-  display: inline-block;
-  padding: 0.05em 0.5em;
-  border: 1px solid var(--kr-surface-sign-line);
-  border-radius: 1em;
-  color: var(--kr-surface-label);
-  font-size: var(--kr-step--2);
-  white-space: nowrap;
-}
-
 /* --- XI Checked ---------------------------------------------------------- */
 
 .checks {

@@ -27,14 +27,14 @@ use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::operator::UnaryOperator;
 use oxc_syntax::scope::ScopeFlags;
 
-use crate::model::{ComponentModule, PropKind};
+use crate::model::ComponentModule;
 
 use super::escape_js_string;
 
 /// Compile-time classification of every component-level binding name.
 pub(super) struct LoweringEnv {
     bindings: BTreeMap<String, ComponentBinding>,
-    /// Name of the boolean prop combined with `this.#formDisabled`, if any.
+    /// Name of the prop combined with `this.#formDisabled`, if any.
     form_disabled_prop: Option<String>,
     /// Declared custom event names indexed by event index.
     event_names: Vec<String>,
@@ -136,14 +136,6 @@ impl LoweringEnv {
         if let Some(form) = module.form_controls.first() {
             bindings.insert(form.local_name.clone(), ComponentBinding::FormControl);
         }
-        let form_disabled_prop = module.form_controls.first().and_then(|form| {
-            let expr = form.disabled_expression.as_deref()?.trim();
-            module
-                .props
-                .iter()
-                .find(|prop| prop.local_name == expr && matches!(prop.kind, PropKind::Boolean))
-                .map(|prop| prop.local_name.clone())
-        });
         let event_names = module
             .events
             .iter()
@@ -152,7 +144,7 @@ impl LoweringEnv {
 
         Self {
             bindings,
-            form_disabled_prop,
+            form_disabled_prop: module.form_disabled_prop().map(ToOwned::to_owned),
             event_names,
             keeps_host_handle: false,
         }

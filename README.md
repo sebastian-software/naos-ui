@@ -72,7 +72,7 @@ The current 1.x implementation provides:
 - typed TypeScript authoring API and JSX surface
 - PascalCase function component authoring with kebab-case Custom Element output
 - `state()`, `computed()`, `effect()`, `onConnected()`/`onDisconnected()`,
-  `clx()`, and experimental `formControl()` authoring primitives
+  `clx()`, and `formControl()` authoring primitives
 - `<Show>`, `<Switch>`/`<Match>`, `<For>`, `<Index>`, and keyed `.map()`
   compile-time control flow, including `motion="flip"` reorders and
   `<For virtual>` list virtualization through `@naos-ui/virtual`
@@ -299,7 +299,7 @@ Current APIs:
 - JSX-owned event names with bare handlers or `on(handler, options?)`
 - `host()` for element, root, update, and abort-signal access
 - `clx()` for class composition
-- experimental `formControl()` for form-associated elements
+- `formControl()` for form-associated elements
 - `<Show>`, `<Switch>`/`<Match>`, `<For>`, `<Index>`, and keyed `.map()` as
   explicit compile-time control flow, with `<For motion="flip">` and
   `<For virtual>`

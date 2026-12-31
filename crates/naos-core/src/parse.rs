@@ -1,5 +1,6 @@
 use crate::ast::{
     AnalysisMode, AstComponentSemantics, AstMetadata, AstModuleFacts, analyze_module,
+    form_disabled_error,
 };
 use crate::dom_members::{self, html_element_member_kinds};
 use crate::error::{
@@ -133,6 +134,20 @@ fn analyze_function_component(
             prop.span,
         ));
     }
+    if let (Some(disabled), Some(span)) = (
+        function_component
+            .semantics
+            .form_controls
+            .first()
+            .and_then(|form| form.disabled_expression.as_deref()),
+        function_component.semantics.form_disabled_span,
+    ) && !props
+        .iter()
+        .zip(&function_component.props)
+        .any(|(prop, source)| prop.local_name == disabled && may_be_boolean(prop, source))
+    {
+        return Err(form_disabled_error(span));
+    }
     Ok(ComponentModule {
         package: package.clone(),
         class_name,
@@ -163,6 +178,17 @@ fn analyze_function_component(
             )
         })?,
     })
+}
+
+/// Whether nothing the compiler knows about a prop rules out a boolean. The
+/// type of a rich prop is unknown when it uses an alias or an import, so
+/// TypeScript checks that one.
+const fn may_be_boolean(prop: &PropDefinition, source: &AstFunctionProp) -> bool {
+    match prop.kind {
+        PropKind::Boolean => true,
+        PropKind::Rich => matches!(source.default_kind, None | Some(PropKind::Boolean)),
+        PropKind::String | PropKind::Number => false,
+    }
 }
 
 fn capture_function_component(
