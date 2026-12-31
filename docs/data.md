@@ -173,11 +173,11 @@ const feed = paginatedResource(
 Pair `paginatedResource()` with `<For virtual={{ size: 38, onRangeChange }}>` so
 scrolling near the end triggers `feed.loadMore()` explicitly, keeping fetching
 logic completely outside `@naos-ui/virtual`. `feed.loadPrevious()` prepends
-older history. Keeping the scroll position steady across a prepend has no
-public API yet: the chat demo uses `shiftNext()` on the compiler's internal
-virtual handle, which the
-[generated output contract](generated-output-contract.md#internal-details)
-excludes from semver. Don't call it from app code.
+older history, and the list keeps the rows on screen where they are. Use
+`anchor: "end"` for such a feed, so this also holds for a reader who has
+scrolled all the way up. The
+[virtualization guide](../sites/docs/app/routes/guide/virtualization.mdx#changes-above-the-reader)
+has the exact rules.
 
 ## Sparse Windowed Paging
 

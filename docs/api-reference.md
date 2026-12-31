@@ -211,11 +211,12 @@ scrolled away.
 
 | Export                                            | Stability    | Purpose                                                                                                                                     |
 | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.0 kB` min+gz with `containerDriver`).                                                                       |
-| `measuredLayout(estimate, options?)`              | Experimental | Variable-size layout with Fenwick-tree prefix sums, jump correction, and prepend `shift`.                                                   |
+| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.6 kB` min+gz with `containerDriver`).                                                                       |
+| `measuredLayout(estimate, options?)`              | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                                                     |
 | `containerDriver(container, options)`             | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`.                                      |
 | `windowDriver(container, options)`                | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                                                     |
 | `scaledContainerDriver(container, options)`       | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. Also scrolls horizontally with `axis: "horizontal"`. |
+| `syncItems(driver, previous, items, keyOf)`       | Experimental | Tell a driver about new items and keep the reader's row in place when rows change above it.                                                 |
 | `syncSpacer(container, existing, size)`           | Experimental | Create or update an `aria-hidden` block-axis spacer element.                                                                                |
 | `syncHorizontalSpacer(container, existing, size)` | Experimental | Create or update an `aria-hidden` inline-axis spacer element.                                                                               |
 | `resolveFocusedChild(container)`                  | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                                                      |

@@ -1,4 +1,5 @@
 import { isVirtualOff, resolveHorizontalScroller, resolveScroller } from "./dom.js"
+import { isSmooth, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import type {
   NaosVirtualDriver,
@@ -81,8 +82,11 @@ export function scaledContainerDriver(
   // RTL scrollers count `scrollLeft` from 0 down to negative values; positions
   // here always grow from the inline start.
   let rtl = false
-  const getScroll = (): number =>
+  const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) || 0
+  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll)
+  // Scaled, the logical position holds what the browser rounds off.
+  const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
   // smooth`, a plain `scrollTop` write would animate, and the animation would
   // read as the user scrolling. `scrollToIndex` passes the caller's behavior.
@@ -91,6 +95,7 @@ export function scaledContainerDriver(
       scroller.scrollTo(horizontal ? { left: rtl ? -px : px, behavior } : { top: px, behavior })
     } else if (horizontal) scroller.scrollLeft = rtl ? -px : px
     else scroller.scrollTop = px
+    scrolled(px, behavior, scroller)
   }
 
   let start = 0
@@ -103,6 +108,8 @@ export function scaledContainerDriver(
   let lastScroll = getScroll()
   let direction = 0
   let pinnedToEnd = anchor === "end"
+  // Where a smooth jump to the end of the list goes.
+  let endJump = Number.NaN
   let pendingScroll: number | null = null
   let pendingBehavior: ScrollBehavior = "instant"
   let scrollTask = 0
@@ -339,10 +346,10 @@ export function scaledContainerDriver(
     }
   }
 
-  /** Whether the viewport top is inside the list (with `bounded`, also not past its DOM range). */
-  function isInList(bounded: boolean): boolean {
+  /** Whether the viewport top is inside the list, not in content before or after it. */
+  function isInList(): boolean {
     const raw = rawScroll()
-    return viewportSize > 0 && raw >= 0 && (!bounded || raw <= maxDomScroll() + 1)
+    return viewportSize > 0 && raw >= 0 && raw <= maxDomScroll() + 1
   }
 
   /** Scrolls to `next` once rendered, or drops a stale pending scroll when already there. */
@@ -413,7 +420,7 @@ export function scaledContainerDriver(
         ? containerRect.top - top
         : rtl
           ? right - containerRect.right
-          : containerRect.left - left) + getScroll()
+          : containerRect.left - left) + readScroll()
   }
 
   /** Re-reads the container offset; returns whether it changed. */
@@ -421,10 +428,22 @@ export function scaledContainerDriver(
     const prev = containerOffset
     measureOffset()
     if (containerOffset === prev) return false
-    if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(getScroll())
-    }
+    updatePinEnd(getScroll())
     return true
+  }
+
+  function updatePinEnd(pos: number): void {
+    if (isRunning() || viewportSize <= 0 || pendingScroll === Infinity) return
+    pinnedToEnd = isAtEnd(pos)
+    // Rows can have moved the end while a smooth jump was on its way there.
+    if (Math.abs(pos - endJump) < 1) {
+      pinnedToEnd = true
+      // In a scaled list only the rows move. Chromium skips the `scrollend` of
+      // the jump when it is told to scroll to where it is.
+      if (!isAtEnd(pos)) scheduleEnd()
+      else if (isScaled()) anchorLogical(Infinity)
+    }
+    endJump = Number.NaN
   }
 
   function computeWindowLeading(winStart: number, winEnd: number): number {
@@ -528,7 +547,11 @@ export function scaledContainerDriver(
   /** Within the pin threshold of the list end (on the document, from either side). */
   function isAtEnd(pos: number): boolean {
     const end = maxScroll(!isRoot)
-    return pos >= end - PIN_END_THRESHOLD_PX && (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
+    return (
+      anchor === "end" &&
+      pos >= end - PIN_END_THRESHOLD_PX &&
+      (!isRoot || pos <= end + PIN_END_THRESHOLD_PX)
+    )
   }
 
   /** The furthest the rendered DOM scrolls now (NaN when the scroller can't tell). */
@@ -537,10 +560,15 @@ export function scaledContainerDriver(
   }
 
   function applyPendingScroll(): void {
-    const target = pendingScroll
+    let target = pendingScroll
     pendingScroll = null
     scrollOverride = null
-    if (destroyed || target === null) return
+    // A hidden list must not scroll what's around it.
+    if (destroyed || target === null || container.checkVisibility?.() === false) return
+    // Content before the list can change in the same render.
+    target -= containerOffset
+    measureOffset()
+    target += containerOffset
     const clamped =
       target === Infinity ? maxScroll(!isRoot) : Math.max(0, Math.min(maxScroll(true), target))
     const from = getScroll()
@@ -624,7 +652,7 @@ export function scaledContainerDriver(
         scheduleEnd(true)
         return
       }
-      const next = Math.max(0, Math.min(maxScroll(isRoot), anchorReader(position)))
+      const next = Math.max(0, Math.min(maxScroll(true), anchorReader(position)))
       setScroll(next)
       if (Math.abs(getScroll() - next) > 1) {
         scrollOverride = next
@@ -665,9 +693,7 @@ export function scaledContainerDriver(
       direction = current > lastScroll ? 1 : -1
       lastScroll = current
     }
-    if (anchor === "end" && viewportSize > 0 && pendingScroll !== Infinity) {
-      pinnedToEnd = isAtEnd(current)
-    }
+    updatePinEnd(current)
     measurer?.onScroll()
     syncRange(true, false, true)
   }
@@ -680,7 +706,9 @@ export function scaledContainerDriver(
    */
   function handleScrollEnd(): void {
     smoothTarget = null
+    ended()
     if (destroyed) return
+    updatePinEnd(getScroll())
     const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
       if (offsetChanged) syncRange(true)
@@ -792,17 +820,31 @@ export function scaledContainerDriver(
     signal?.addEventListener("abort", destroy, { once: true })
   }
 
-  function setLength(count: number, shift = false): void {
+  function anchorRange(): readonly [number, number] | undefined {
+    const top = readerPosition()
+    if (
+      viewportSize > 0 &&
+      !isRunning() &&
+      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
+      // Nobody reads a hidden list.
+      container.checkVisibility?.() !== false
+    ) {
+      return layout.range(top, top + viewportSize)
+    }
+    return undefined
+  }
+
+  function setLength(count: number, shift = 0, at?: number): void {
     // Read before the length changes the scale ratio.
+    const held = shift !== 0 && anchorRange()
     const wasScaled = isScaled()
     const logical = syncLogical()
+    const jump = isRunning() ? smoothTarget : null
     // How far a footer reader is past the list's DOM end.
     const past = overhang(rawScroll(), maxDomScroll())
     const prevCount = layout.length()
-    const inList = isInList(false)
-    // Not in content after the list (a document footer).
-    const inListRange = isInList(true)
-    const shiftDelta = layout.setLength(count, shift)
+    const inList = isInList()
+    const delta = layout.setLength(count, shift, at)
     if (!horizontal && target === "parent" && layout.total() !== checkedTotal) {
       checkedTotal = layout.total()
       queueMicrotask(followSpilledRows)
@@ -813,23 +855,26 @@ export function scaledContainerDriver(
       dropPendingScroll()
       smoothTarget = null
     }
-    if (shift && shiftDelta !== 0 && inList) {
+    if (held) {
       // Past the list's end, positions continue 1:1, like a measured
       // correction's: a footer reader moves only with the list's DOM end.
-      const px = Math.max(0, logical + past + shiftDelta)
+      const px = Math.max(0, logical + past + delta)
       const next = anchorReader(px)
       // The position is already in the new mode.
       syncedScaled = isScaled()
       scrollOverride = next
       schedulePostRenderScroll(next)
     } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
-      // A hidden list has no end to scroll the content around it to.
-      if (container.checkVisibility?.() !== false) scheduleEnd()
-    } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
+      scheduleEnd()
+    } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inList) {
       // The ratio changed: keep the same logical position under the viewport
-      // and move the DOM onto the new ratio for it (#375).
-      if (layout.length() > 0) deferScroll(anchorLogical(clampLogical(logical)))
-    } else if (!inListRange) {
+      // and move the DOM onto the new ratio for it (#375). A smooth jump keeps
+      // the target it already has. When scaling starts or ends, that target is
+      // somewhere else, so the jump finishes at once.
+      if (layout.length() > 0 && !(jump && wasScaled && isScaled())) {
+        deferScroll(anchorLogical(clampLogical(jump ? jump.logical : logical)))
+      }
+    } else if (!inList) {
       // A reader in a header or footer stays put; re-read the position at the
       // new list edge on the next sync.
       anchorDom = Number.NaN
@@ -865,27 +910,22 @@ export function scaledContainerDriver(
     // `scroll-behavior: smooth`.
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "instant" : requested
-    // Under CSS `scroll-behavior: smooth`, "auto" animates like "smooth".
-    const animated =
-      behavior === "smooth" ||
-      (behavior === "auto" &&
-        typeof getComputedStyle === "function" &&
-        getComputedStyle(scroller).scrollBehavior === "smooth")
-    const smooth = animated && Math.abs(next - getScroll()) > 1
+    const smooth = isSmooth(behavior, scroller) && Math.abs(next - getScroll()) > 1
+    const toEnd = isAtEnd(next)
+    pinnedToEnd = toEnd && !smooth
+    endJump = toEnd && smooth ? next : Number.NaN
 
-    if (isScaled()) {
-      // Land on the exact logical target, not on the rounded DOM position
-      // mapped back through the ratio (#377).
-      if (smooth) {
-        smoothTarget = {
-          fromDom: currentDomContentScroll(),
-          fromLogical,
-          dom: logicalToDom(targetLogical),
-          logical: targetLogical,
-        }
-      } else {
-        anchorLogical(targetLogical)
+    // Land on the exact logical target, not on the rounded DOM position
+    // mapped back through the ratio (#377).
+    if (smooth) {
+      smoothTarget = {
+        fromDom: currentDomContentScroll(),
+        fromLogical,
+        dom: logicalToDom(targetLogical),
+        logical: targetLogical,
       }
+    } else if (isScaled()) {
+      anchorLogical(targetLogical)
     }
     if (smooth && behavior === "auto" && next > renderedMaxScroll() + 1) {
       // CSS smooth would animate toward a target the rows don't reach yet and
@@ -895,10 +935,7 @@ export function scaledContainerDriver(
       setScroll(next, behavior)
     }
 
-    if (smooth) {
-      // Away from the end, the pin must not pull the scroll back.
-      pinnedToEnd &&= isAtEnd(next)
-    } else {
+    if (!smooth) {
       const applied = getScroll()
       if (Math.abs(applied - next) > 1) {
         // Retried after the render with the caller's behavior.
@@ -908,9 +945,6 @@ export function scaledContainerDriver(
         syncAnchorDom()
       }
       lastScroll = applied || next
-      if (anchor === "end" && viewportSize > 0) {
-        pinnedToEnd = isAtEnd(lastScroll)
-      }
     }
     measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth || offsetChanged) syncRange(true, true)
@@ -985,6 +1019,7 @@ export function scaledContainerDriver(
       return scroller
     },
     setLength,
+    anchorRange,
     segments,
     observeRow: (element: Element, index: number) => measurer?.observe(element, index),
     unobserveRow: (element: Element) => measurer?.unobserve(element),

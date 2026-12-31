@@ -196,6 +196,33 @@ describe("the ref of a virtual list", () => {
     expect(rows("first")).toContain(700)
   })
 
+  it("wins over holding the reader's rows when rows are added above in the same tick", async () => {
+    let list!: Handle
+    const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
+    document.body.append(element)
+    await tick()
+    const second = element.shadowRoot!.querySelector<HTMLElement>(".second")!
+    let first = 0
+    for (const jumpFirst of [false, true]) {
+      second.scrollTop = 6010
+      second.dispatchEvent(new Event("scroll"))
+      await tick()
+      first -= 20
+      if (jumpFirst) list.scrollToIndex(700, { align: "start" })
+      element.rows = [...Array.from({ length: 20 }, (_, i) => first + i), ...element.rows]
+      if (!jumpFirst) list.scrollToIndex(700, { align: "start" })
+      await tick()
+      expect(second.scrollTop).toBe(700 * 30)
+      expect(rows("second")).toContain(700 + first)
+
+      // Without a jump, the next rows leave it where it went.
+      first -= 5
+      element.rows = [...Array.from({ length: 5 }, (_, i) => first + i), ...element.rows]
+      await tick()
+      expect(second.scrollTop).toBe(705 * 30)
+    }
+  })
+
   it("starts at a row without ever creating the first ones", async () => {
     const created: number[] = []
     const { element, rows } = create({ rows: thousand, start: 500 })

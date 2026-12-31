@@ -4,15 +4,17 @@ Status: Implemented (#261, #262, #263) and released in 1.2.0. The data-backed
 `<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements were removed
 again in 2.0.0 (#589). `onRangeChange` and the `@naos-ui/data` resources stay.
 
-As shipped, two parts of this text differ from the code:
+As shipped, three parts of this text differ from the code:
 
 * `paginatedResource()` (and `pagedWindowResource()` from RFC 0013) keep their
   own state. They are not built on `NaosResourceCache` and take no `cache`
   option, so their keys don't dedupe, hydrate, or share pages.
-* `shiftNext()` exists only on the compiler's internal virtual handle, which
-  is not public API. There is no public `virtual.shiftNext()`.
-* That handle has no `range()` or `scrollToIndex()`. `onRangeChange` reports the
-  window, and `virtual={{ ref: list }}` gives components `list.scrollToIndex()`.
+* There is no `shiftNext()`. `<For virtual>` compares the old and new items and
+  keeps the reader's place on its own when rows are added or removed above it.
+* There is no host handle at `Symbol.for("naos.virtual")`. `onRangeChange`
+  reports the window, and `virtual={{ ref: list }}` gives components
+  `list.scrollToIndex()`.
+
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)

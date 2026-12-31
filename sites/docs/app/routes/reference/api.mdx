@@ -182,11 +182,12 @@ Tree-shakeable windowing engine backing `<For virtual>`.
 
 | Export | Stability | Notes |
 | --- | --- | --- |
-| `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.0 kB` min+gz with `containerDriver`). |
-| `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums, jump correction, and prepend anchoring through `setLength(count, true)`. |
+| `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.6 kB` min+gz with `containerDriver`). |
+| `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums and jump correction. |
 | `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |
 | `scaledContainerDriver()` | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. Also scrolls horizontally with `axis: "horizontal"`. |
+| `syncItems()` | Experimental | Tells a driver about new items and keeps the reader's row in place. Without it, pass the number of rows added (or, negative, removed) above the reader to `setLength(count, shift)`. |
 | `syncSpacer()`, `syncHorizontalSpacer()` | Experimental | Create or update the spacer elements for `driver.segments()`. |
 | `resolveFocusedChild()`, `watchPinnedFocusOut()` | Experimental | Keep a focused row in the DOM while it is scrolled away, and let go of it once focus leaves. |
 

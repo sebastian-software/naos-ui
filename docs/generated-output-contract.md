@@ -141,8 +141,7 @@ Generated implementation details are not semver-protected selectors:
   when it is that element's only child);
 - list row records, row prototypes, and the DOM operations a keyed
   reconciliation performs;
-- virtual list driver wiring, `data-naos-virtual-spacer` markers, and
-  `Symbol.for("naos.virtual")` internals;
+- virtual list driver wiring and `data-naos-virtual-spacer` markers;
 - the exact template HTML string and clone-hole paths used by the optional
   template DOM backend, and which static subtrees the imperative backend turns
   into templates.

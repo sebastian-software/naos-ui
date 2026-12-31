@@ -11,8 +11,10 @@ pnpm add @naos-ui/virtual
 ```
 
 - Pure headless layouts: `fixedLayout` for fixed row sizes and
-  `measuredLayout` for variable heights (Fenwick-tree prefix sums,
-  `ResizeObserver` correction, and prepend shifting)
+  `measuredLayout` for variable heights (Fenwick-tree prefix sums and
+  `ResizeObserver` correction)
+- `syncItems` keeps the row at the top of the viewport in place when rows are
+  added or removed above it
 - Scroll drivers: `containerDriver` (composed-tree scroller lookup),
   `windowDriver` (document scrolling), and `scaledContainerDriver` (horizontal
   lists, and coordinate scaling for lists taller than browser element-height
@@ -35,8 +37,9 @@ and
 ## Build a list by hand
 
 Pick a layout and a driver, render what `driver.segments()` returns, and create
-the spacers with `syncSpacer()` or `syncHorizontalSpacer()`. If rows can take
-focus, `resolveFocusedChild()` finds the row to keep in the DOM, and
+the spacers with `syncSpacer()` or `syncHorizontalSpacer()`. When the items
+change, `syncItems()` sets the new length and keeps the reader's place. If rows
+can take focus, `resolveFocusedChild()` finds the row to keep in the DOM, and
 `watchPinnedFocusOut()` tells you when you can remove it.
 
 Get layouts and drivers from the package's functions instead of writing your

@@ -471,7 +471,8 @@ style={{ "--probe-level": String(level()) }}</code></pre>
           <p>
             Adding <code>virtual</code> to <code>&lt;For&gt;</code> compiles directly to
             <code>@naos-ui/virtual</code> with generated ARIA positions, fixed-size and measured
-            Fenwick-tree layouts, prepend anchoring, and bottom-anchored streaming feeds.
+            Fenwick-tree layouts, and bottom-anchored streaming feeds. Rows added or removed above
+            the reader don&rsquo;t move the view.
           </p>
           <ul>
             <li>
@@ -487,7 +488,7 @@ style={{ "--probe-level": String(level()) }}</code></pre>
             <li>
               <strong>Measured chat feed:</strong> observes variable heights via
               <code>ResizeObserver</code>, pins to the end on mount (<code>anchor: "end"</code>),
-              and prepends older history via <code>shiftNext()</code> without jumping the viewport.
+              and loads older history without moving the messages on screen.
             </li>
             <li>
               <strong>Zero-cost opt-in:</strong> non-virtual <code>&lt;For&gt;</code> loops import

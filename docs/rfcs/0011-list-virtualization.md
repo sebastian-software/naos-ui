@@ -21,6 +21,11 @@ As of 2.x, two parts of this text differ from the code:
 
 Date: 2026-12-04
 
+Since then, compiled lists keep the reader's place on their own when rows are
+added or removed above it. The author calls nothing, and `setLength(n, shift)`
+takes the number of rows instead of a boolean. The size limits rose to 3.6 kB
+and 5.1 kB for it ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
+
 ## Summary
 
 Naos should virtualize long lists out of the box. The goal is that long

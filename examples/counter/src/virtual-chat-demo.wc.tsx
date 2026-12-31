@@ -1,10 +1,9 @@
-import { For, host, state, type ComponentOptions } from "@naos-ui/core"
+import { For, state, type ComponentOptions } from "@naos-ui/core"
 import css from "./virtual-chat-demo.wc.css?inline"
 import {
   appendChatReply,
   createInitialChatMessages,
   prependOlderChatMessages,
-  readVirtualHandle,
   type ChatMessage,
 } from "./virtual-demo-data.js"
 
@@ -23,7 +22,6 @@ export function VirtualChat() {
             type="button"
             data-action="prepend"
             onClick={() => {
-              readVirtualHandle(host().element)?.shiftNext()
               messages.update((current) => prependOlderChatMessages(current))
             }}
           >

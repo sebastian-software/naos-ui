@@ -57,9 +57,9 @@ engine computes offsets and spacers from `size`, not from the rendered rows.
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 3.0 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 3.6 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 4.5 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.1 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -68,7 +68,7 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `estimate` | `number` | Initial row height estimate in pixels (selects `measuredLayout`). |
 | `overscan` | `number` | Minimum extra rows mounted on each side of the viewport. In the direction you are scrolling, the engine mounts `overscan` rows or roughly a third of a viewport's worth (estimated from the first visible row's size), whichever is more. |
 | `scroller` | `"parent" \| "self" \| "window"` | Scroll container lookup (`"parent"` by default). |
-| `anchor` | `"start" \| "end"` | Pin initial scroll and appends to the bottom (`"end"` for chat / streaming feeds). |
+| `anchor` | `"start" \| "end"` | `"end"` starts at the bottom and stays there while rows are appended, for chat and streaming feeds. It also decides what a reader at the very top sees when rows are added there, see [Changes Above the Reader](#changes-above-the-reader). |
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
@@ -243,6 +243,39 @@ Here `viewport` is a `ref` on the `<ul>`, and each `<li>` has a `data-index` and
 only when it gets there, and the default is smooth too if your CSS sets
 `scroll-behavior: smooth`. The row then stays mounted for as long as it has the
 focus, even when the reader scrolls it away.
+
+### Changes Above the Reader
+
+When rows are added or removed above the viewport, the rows on screen stay
+where they are, and you don't have to call anything. The rule is: **the first
+visible row that still exists stays in place, unless the rows around it changed
+their order.**
+
+* When none of the visible rows is left, the next row takes their place. So a
+  filter keeps the reader in the same part of the list.
+* One row that moves doesn't count as a new order. When a conversation jumps to
+  the top of the list, the others stay where they are.
+* After a new sort order, or when several of the rows around the reader move at
+  once, the scroll offset stays as it is.
+* A filter can leave only a few rows near the reader. The list then looks up to
+  2,000 rows away in both directions and needs eight that are still in the same
+  order. With fewer, as in a different result set, the scroll offset stays as it
+  is.
+* While a smooth jump runs, no row is held, because that would stop the jump.
+  The jump ends where it was going, and a jump to the end of a list with
+  `anchor: "end"` goes on to the rows that arrived on the way.
+* A `scrollToIndex()` in the same update as new rows wins over keeping the
+  position. A hidden list doesn't scroll the page around it.
+* A reader who has scrolled past the list, to a footer for example, stays there.
+* At the very top of the list, new rows appear and push the others down. With
+  `anchor: "end"`, the first row stays in place instead and the new rows are
+  above it, so older chat messages can load while the reader is at the top.
+* A list with `anchor: "end"` that is scrolled to its end stays at the end.
+
+The list compares the keys of the old and the new array. Pass a new array for
+each change, and give each row a key of its own that stays the same. The list
+can't see a change made inside the same array, and with the index as `key` every
+row looks unchanged.
 
 ### Tables And Grids
 
@@ -425,12 +458,6 @@ the others. The generated ARIA attributes say how long the list is, but they
 don't make those rows readable. Leave a list that people read from start to end
 unvirtualized.
 
-Keeping the scroll position stable while you prepend items isn't part of the
-public `<For virtual>` API yet. The compiler wires an internal handle for its
-own chat demo, but that handle isn't semver-protected (see the
-[generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md#internal-details)),
-so application code shouldn't rely on it.
-
 The list re-reads where it starts inside its scroller on every scroll, so
 content above it that grows or shrinks is picked up with the next scroll.
 
@@ -516,9 +543,9 @@ buffer are still below the viewport, so tune the threshold together with
 
 For bidirectional feeds (such as chat history), call `feed.loadPrevious()`
 from `onRangeChange` when `start` falls below a threshold and
-`snapshot.hasPrevious` is `true`. Prepended rows currently shift the visible
-content, because scroll correction for prepends isn't public API yet (see
-[Known Limits](#known-limits)).
+`snapshot.hasPrevious` is `true`. Set `anchor: "end"` for them: the visible rows
+stay in place either way, but only with `"end"` also for a reader who reached the
+very top before the older rows arrived.
 
 ## Async Server Search
 

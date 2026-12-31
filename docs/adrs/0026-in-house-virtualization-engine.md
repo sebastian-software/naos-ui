@@ -39,9 +39,10 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 3 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path (phase 2): **≤ 4.5 kB min+gzip**, enforced when
-     `measuredLayout` lands.
+     **≤ 3.6 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 5.1 kB min+gzip**, enforced by the same check.
+   - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
+     place when rows change above it.
 4. **Explicit static authoring over implicit magic:**
    - Authors own scroller layout and `overflow` in CSS; the driver only sets
      `overflow-anchor: none`.
@@ -79,7 +80,7 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
   `docs/npm-publishing.md`) as a foundation package.
 - Naos owns correctness across Chromium, Firefox, and WebKit, which requires
   real-browser Playwright tests alongside pure mathematical unit/property tests.
-- CI enforces the 3 kB min+gzip ceiling on every change so accidental bloat is
+- CI enforces the min+gzip ceilings on every change so accidental bloat is
   caught immediately.
 
 ## Addendum (December 2026): No `/internal` Entry

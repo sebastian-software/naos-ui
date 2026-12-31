@@ -2258,6 +2258,7 @@ impl<'a> CodeGenerator<'a> {
             if uses_scaled_container {
                 virtual_imports.push("scaledContainerDriver as __naosVirtualScaledContainerDriver");
             }
+            virtual_imports.push("syncItems as __naosVirtualSyncItems");
             virtual_imports.push("syncSpacer as __naosVirtualSyncSpacer");
             virtual_imports.push("watchPinnedFocusOut as __naosVirtualWatchPinnedFocusOut");
             if uses_window {
@@ -2475,7 +2476,7 @@ impl<'a> CodeGenerator<'a> {
             }
             writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
-            writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
+            writeln!(code, "  #{field}Items = [];").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
             if spec.config.r#ref.is_some() {
@@ -2567,14 +2568,6 @@ impl<'a> CodeGenerator<'a> {
         .map_err(format_error)?;
         for registration in &self.list_keyed_registrations {
             writeln!(code, "    {registration}").map_err(format_error)?;
-        }
-        if let Some(first_virtual) = self.virtual_lists.first() {
-            let field = &first_virtual.field;
-            writeln!(
-                code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ shiftNext: () => {{ this.#{field}ShiftNext = true; }} }};"
-            )
-            .map_err(format_error)?;
         }
         writeln!(code, "  }}").map_err(format_error)?;
         Ok(())
@@ -4743,14 +4736,13 @@ impl<'a> CodeGenerator<'a> {
                 virtual_config.layout,
                 TemplateListVirtualLayout::Measured(_)
             );
-            let shift_variable = format!("{field}Shift");
+            // Finds the reader's rows in the new items and keeps them in place.
+            let key_expression = lowered_key_expr.as_ref().unwrap_or(&renderer.index_name);
             virtual_update_lines.push(format!(
-                "  const {shift_variable} = this.#{field}ShiftNext;"
+                "  __naosVirtualSyncItems({driver_variable}, this.#{field}Items, {items_variable}, ({}, {}) => ({key_expression}));",
+                renderer.item_name, renderer.index_name
             ));
-            virtual_update_lines.push(format!("  this.#{field}ShiftNext = false;"));
-            virtual_update_lines.push(format!(
-                "  {driver_variable}.setLength({items_variable}.length, {shift_variable});"
-            ));
+            virtual_update_lines.push(format!("  this.#{field}Items = {items_variable};"));
             if let Some(jump) = &jump_variable {
                 virtual_update_lines.push(format!(
                     "  if ({jump}Pass === 0) this.#{field}Jump = undefined;"

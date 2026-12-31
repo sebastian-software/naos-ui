@@ -1,14 +1,3 @@
-export type VirtualHandle = {
-  shiftNext: () => void
-}
-
-const VIRTUAL_SYMBOL = Symbol.for("naos.virtual")
-
-export function readVirtualHandle(hostElement: Element | null): VirtualHandle | undefined {
-  if (!hostElement) return undefined
-  return (hostElement as unknown as Record<symbol, VirtualHandle | undefined>)[VIRTUAL_SYMBOL]
-}
-
 export type VirtualRowCategory = "core" | "runtime" | "alert"
 
 export type VirtualRow = {
