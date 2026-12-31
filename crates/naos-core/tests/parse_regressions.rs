@@ -205,7 +205,7 @@ fn dropped_setup_statements_should_fail_with_a_spanned_diagnostic() {
             "for (const item of [1, 2]) console.log(item);",
             "This statement",
         ),
-        ("let unused = null;", "unused = null", "element ref"),
+        ("let unused = null;", "unused = null", "as a ref"),
     ];
     for (statement, expected_span, expected_message) in cases {
         let source = format!(

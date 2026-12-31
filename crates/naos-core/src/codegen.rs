@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, CallExpression, ChainElement, Expression, Function,
-    IdentifierReference, JSXExpression, ObjectPropertyKind, PropertyKey,
+    CallExpression, ChainElement, Expression, IdentifierReference, JSXExpression,
+    ObjectPropertyKind, PropertyKey,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -826,6 +826,7 @@ struct CodeGenerator<'a> {
     uses_delegated_rows: bool,
     uses_static_listen: bool,
     uses_row_refs: bool,
+    uses_list_jumps: bool,
     virtual_lists: Vec<VirtualListSpec>,
     keep_alive_lists: Vec<KeepAliveListSpec>,
     element_ancestors: Vec<ElementAncestor>,
@@ -917,6 +918,7 @@ impl<'a> CodeGenerator<'a> {
             uses_delegated_rows: false,
             uses_static_listen: false,
             uses_row_refs: false,
+            uses_list_jumps: false,
             virtual_lists: Vec::new(),
             keep_alive_lists: Vec::new(),
             element_ancestors: Vec::new(),
@@ -1891,6 +1893,10 @@ impl<'a> CodeGenerator<'a> {
             let TemplateAttribute::Named { name, value } = attribute else {
                 continue;
             };
+            // A `<Show>` fallback.
+            if let AttributeValue::Element(child_element) = value {
+                self.collect_element_refs(child_element)?;
+            }
             if name != "ref" {
                 continue;
             }
@@ -1930,7 +1936,16 @@ impl<'a> CodeGenerator<'a> {
                     self.collect_element_refs(child_element)?;
                 }
                 // Row callbacks are scoped to their keyed records.
-                TemplateChild::List(_) => {}
+                TemplateChild::List(renderer) => {
+                    if let Some(list_ref) = renderer
+                        .r#virtual
+                        .as_ref()
+                        .and_then(|config| config.r#ref.as_deref())
+                        && is_identifier(list_ref)
+                    {
+                        self.element_ref_names.push(list_ref.to_owned());
+                    }
+                }
                 TemplateChild::Expression(_) | TemplateChild::Text(_) => {}
             }
         }
@@ -2117,6 +2132,10 @@ impl<'a> CodeGenerator<'a> {
         }
         if self.uses_row_refs {
             kernel_helpers.push("createRowRef as __naosCreateRowRef");
+        }
+        if self.uses_list_jumps {
+            kernel_helpers.push("requestListJump as __naosRequestListJump");
+            kernel_helpers.push("runListJump as __naosRunListJump");
         }
         if self.uses_reconcile_keyed_list {
             kernel_helpers.push("reconcileKeyedList as __naosReconcileKeyedList");
@@ -2456,13 +2475,12 @@ impl<'a> CodeGenerator<'a> {
             }
             writeln!(code, "  #{field}Spacers = [];").map_err(format_error)?;
             writeln!(code, "  #{field}SpacerCount = 0;").map_err(format_error)?;
-            writeln!(code, "  #{field}Count = 0;").map_err(format_error)?;
-            writeln!(code, "  #{field}Persisted = new Set();").map_err(format_error)?;
-            writeln!(code, "  #{field}PersistedSource;").map_err(format_error)?;
-            writeln!(code, "  #{field}PersistedAt = [];").map_err(format_error)?;
             writeln!(code, "  #{field}ShiftNext = false;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusCleanup;").map_err(format_error)?;
             writeln!(code, "  #{field}FocusPinnedNode;").map_err(format_error)?;
+            if spec.config.r#ref.is_some() {
+                writeln!(code, "  #{field}Jump;").map_err(format_error)?;
+            }
             if spec.config.on_range_change.is_some() {
                 writeln!(code, "  #{field}RangeStart = -1;").map_err(format_error)?;
                 writeln!(code, "  #{field}RangeEnd = -1;").map_err(format_error)?;
@@ -2552,10 +2570,9 @@ impl<'a> CodeGenerator<'a> {
         }
         if let Some(first_virtual) = self.virtual_lists.first() {
             let field = &first_virtual.field;
-            let vlist_bit = self.source_bit_arg(&format!("#vlist:{field}"));
             writeln!(
                 code,
-                "    this[Symbol.for(\"naos.virtual\")] = {{ persist: (key) => {{ this.#{field}Persisted.add(key); this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }}, unpersist: (key) => {{ if (this.#{field}Persisted.delete(key)) {{ this.#{field}PersistedSource = undefined; __naosMarkStructuralDirty(this[__naosKernel], {vlist_bit}); __naosScheduleFlush(this[__naosKernel]); }} }}, scrollToIndex: (index, options) => this.#{field}Virtual?.scrollToIndex(index, options), shiftNext: () => {{ this.#{field}ShiftNext = true; }}, measure: () => this.#{field}Virtual?.measure(), range: () => ({{ start: this.#{field}Virtual?.start ?? 0, end: this.#{field}Virtual?.end ?? 0, count: this.#{field}Count }}) }};"
+                "    this[Symbol.for(\"naos.virtual\")] = {{ shiftNext: () => {{ this.#{field}ShiftNext = true; }} }};"
             )
             .map_err(format_error)?;
         }
@@ -2652,10 +2669,19 @@ impl<'a> CodeGenerator<'a> {
     }
 
     fn emit_disconnected_method(&self, code: &mut String) -> CompilerResult<()> {
-        if self.module.disconnected_callbacks.is_empty() && self.keep_alive_lists.is_empty() {
+        if self.module.disconnected_callbacks.is_empty()
+            && self.keep_alive_lists.is_empty()
+            && !self.uses_list_jumps
+        {
             return Ok(());
         }
         writeln!(code, "    disconnected() {{").map_err(format_error)?;
+        for spec in &self.virtual_lists {
+            if spec.config.r#ref.is_some() {
+                writeln!(code, "      this.#{}Jump = undefined;", spec.field)
+                    .map_err(format_error)?;
+            }
+        }
         for spec in &self.keep_alive_lists {
             if spec.dispose_lines.is_empty() {
                 writeln!(
@@ -4676,7 +4702,6 @@ impl<'a> CodeGenerator<'a> {
             let focused_key_variable = format!("{field}FocusedKey");
             let focused_index_variable = format!("{field}FocusedIndex");
             let focused_next_index_variable = format!("{field}FocusedNextIndex");
-            let persisted_indices_variable = format!("{field}PersistedIndices");
             let segments_variable = format!("{field}Segments");
             let segment_variable = format!("{field}Segment");
             let spacer_index_variable = format!("{field}SpacerIndex");
@@ -4684,9 +4709,33 @@ impl<'a> CodeGenerator<'a> {
             let prev_spacer_count_variable = format!("{field}PrevSpacerCount");
             let spacer_variable = format!("{field}Spacer");
             let prev_spacer_variable = format!("{field}PrevSpacer");
+            // Only lists with a `ref` can jump. Others keep the plain update.
+            let jump_variable = virtual_config
+                .r#ref
+                .is_some()
+                .then(|| format!("{field}Jump"));
+
+            if let Some(list_ref) = &virtual_config.r#ref {
+                // Like a state write, a jump waits for the next update: by then
+                // the list has the rows written before the call.
+                let handle = format!(
+                    "{{ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], {vlist_bit}, this.#{field}Virtual, this.#{field}Jump = [index, options]) }}"
+                );
+                self.emit_ref_binding(
+                    &handle,
+                    &AttributeValue::Expression(list_ref.clone()),
+                    renderer.span,
+                )?;
+            }
 
             virtual_update_lines.push(format!("const {driver_variable} = this.#{field}Virtual;"));
-            virtual_update_lines.push(format!("if ({driver_variable}) {{"));
+            if let Some(jump) = &jump_variable {
+                virtual_update_lines.push(format!("let {jump} = this.#{field}Jump;"));
+                virtual_update_lines.push(format!("let {jump}Pass = 0;"));
+                virtual_update_lines.push(format!("while ({driver_variable}) {{"));
+            } else {
+                virtual_update_lines.push(format!("if ({driver_variable}) {{"));
+            }
             virtual_update_lines.push(format!(
                 "  const {items_variable} = __naosListItems({lowered_each});"
             ));
@@ -4702,6 +4751,11 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!(
                 "  {driver_variable}.setLength({items_variable}.length, {shift_variable});"
             ));
+            if let Some(jump) = &jump_variable {
+                virtual_update_lines.push(format!(
+                    "  if ({jump}Pass === 0) this.#{field}Jump = undefined;"
+                ));
+            }
             if let VirtualAriaMode::TableRow {
                 rowcount_target_field: Some(ref target_field),
                 ref header_rows,
@@ -4743,7 +4797,6 @@ impl<'a> CodeGenerator<'a> {
                 .clone()
                 .unwrap_or_else(|| renderer.index_name.clone());
             virtual_update_lines.push(format!("  let {focused_next_index_variable} = -1;"));
-            virtual_update_lines.push(format!("  let {persisted_indices_variable};"));
             virtual_update_lines.push(format!("  if ({focused_key_variable} !== undefined) {{"));
             virtual_update_lines.push(format!(
                 "    if ({focused_index_variable} >= 0 && {focused_index_variable} < {items_variable}.length) {{"
@@ -4777,56 +4830,17 @@ impl<'a> CodeGenerator<'a> {
             ));
             virtual_update_lines.push("      }".to_owned());
             virtual_update_lines.push("    }".to_owned());
-            virtual_update_lines.push(format!(
-                "    if ({focused_next_index_variable} !== -1) ({persisted_indices_variable} ??= []).push({focused_next_index_variable});"
-            ));
             virtual_update_lines.push("  }".to_owned());
 
-            let key_is_row_local = match &renderer.kind {
-                TemplateListKind::ItemKeyed {
-                    key: TemplateListKey::Expression(key),
-                } => is_row_local_key_with_metadata(
-                    key,
-                    &renderer.item_name,
-                    &renderer.index_name,
-                    self.metadata,
-                ),
-                _ => true,
-            };
-            let rescan_condition = if key_is_row_local {
-                format!("this.#{field}PersistedSource !== {items_variable}")
-            } else {
-                "true".to_owned()
-            };
-            virtual_update_lines.push(format!("  if (this.#{field}Persisted.size > 0) {{"));
-            virtual_update_lines.push(format!("    if ({rescan_condition}) {{"));
+            // A list that starts with a jump reserves its full size first, so it
+            // never creates the rows at the top.
+            let first_jump = jump_variable.as_ref().map_or_else(String::new, |jump| {
+                format!(
+                    "{jump} && {jump}Pass === 0 && {previous_records_variable}.size === 0 ? [{{ kind: \"spacer\", size: {driver_variable}.total }}] : "
+                )
+            });
             virtual_update_lines.push(format!(
-                "      this.#{field}PersistedSource = {items_variable};"
-            ));
-            virtual_update_lines.push(format!("      this.#{field}PersistedAt = [];"));
-            virtual_update_lines.push(format!(
-                "      for (let {loop_index_variable} = 0; {loop_index_variable} < {items_variable}.length; {loop_index_variable} += 1) {{"
-            ));
-            virtual_update_lines.push(format!(
-                "        const {} = {items_variable}[{loop_index_variable}];",
-                renderer.item_name
-            ));
-            virtual_update_lines.push(format!(
-                "        const {} = {loop_index_variable};",
-                renderer.index_name
-            ));
-            virtual_update_lines.push(format!(
-                "        if (this.#{field}Persisted.has({key_expr_for_lookup})) this.#{field}PersistedAt.push({loop_index_variable});"
-            ));
-            virtual_update_lines.push("      }".to_owned());
-            virtual_update_lines.push("    }".to_owned());
-            virtual_update_lines.push(format!(
-                "    {persisted_indices_variable} = {persisted_indices_variable} ? [...{persisted_indices_variable}, ...this.#{field}PersistedAt] : this.#{field}PersistedAt;"
-            ));
-            virtual_update_lines.push("  }".to_owned());
-
-            virtual_update_lines.push(format!(
-                "  const {segments_variable} = {driver_variable}.segments({persisted_indices_variable});"
+                "  const {segments_variable} = {first_jump}{driver_variable}.segments({focused_next_index_variable} === -1 ? undefined : [{focused_next_index_variable}]);"
             ));
             let mut dispose_lines = list_dispose_lines(&row_template, &stale_record_variable);
             if is_measured {
@@ -5046,6 +5060,24 @@ impl<'a> CodeGenerator<'a> {
                 virtual_update_lines.push("  }".to_owned());
             }
 
+            if let Some(jump) = &jump_variable {
+                // The list has its new size now, so the jump can reach every row.
+                // Render the rows it lands on in the same update, and jump again
+                // until they stay the same: rows shorter than their estimate move
+                // the end of the list. An empty or hidden list keeps the jump.
+                self.uses_list_jumps = true;
+                virtual_update_lines.push(format!("  if ({jump}) {{"));
+                virtual_update_lines
+                    .push(format!("    const {{ start, end }} = {driver_variable};"));
+                virtual_update_lines.push(format!(
+                    "    if (!__naosRunListJump(this[__naosKernel], {vlist_bit}, this.#{field}, {driver_variable}, {jump}, {items_variable}.length)) {{ this.#{field}Jump ??= {jump}; {jump} = undefined; }}"
+                ));
+                virtual_update_lines.push(format!(
+                    "    if (({next_records_variable}.size === 0 || start !== {driver_variable}.start || end !== {driver_variable}.end) && ++{jump}Pass < 5) continue;"
+                ));
+                virtual_update_lines.push("  }".to_owned());
+            }
+
             virtual_update_lines.push(format!(
                 "  if ({focused_key_variable} !== undefined && {focused_next_index_variable} !== -1 && ({focused_next_index_variable} < {driver_variable}.start || {focused_next_index_variable} >= {driver_variable}.end)) {{"
             ));
@@ -5068,7 +5100,6 @@ impl<'a> CodeGenerator<'a> {
             virtual_update_lines.push(format!("    this.#{field}FocusCleanup = undefined;"));
             virtual_update_lines.push(format!("    this.#{field}FocusPinnedNode = undefined;"));
             virtual_update_lines.push("  }".to_owned());
-            virtual_update_lines.push(format!("  this.#{field}Count = {items_variable}.length;"));
             if let Some(on_range_change) = &virtual_config.on_range_change {
                 let lowered_cb = self.lower_update_expr(on_range_change);
                 let range_start_variable = format!("{field}RangeStart");
@@ -5105,6 +5136,9 @@ impl<'a> CodeGenerator<'a> {
                 ));
                 virtual_update_lines.push("    }".to_owned());
                 virtual_update_lines.push("  }".to_owned());
+            }
+            if jump_variable.is_some() {
+                virtual_update_lines.push("  break;".to_owned());
             }
             virtual_update_lines.push("}".to_owned());
 
@@ -6909,120 +6943,6 @@ fn collect_keyed_selector_uses(
             }
         }
         offset = close + 1;
-    }
-}
-
-fn is_row_local_key_with_metadata(
-    source: &str,
-    item_name: &str,
-    index_name: &str,
-    metadata: Option<&AstMetadata>,
-) -> bool {
-    if let Some(&local) = metadata.and_then(|meta| {
-        meta.row_local_keys.get(&(
-            source.to_owned(),
-            item_name.to_owned(),
-            index_name.to_owned(),
-        ))
-    }) {
-        return local;
-    }
-    is_row_local_key(source, item_name, index_name)
-}
-
-pub(crate) fn is_row_local_key_from_ast(
-    expression: &Expression<'_>,
-    item_name: &str,
-    index_name: &str,
-) -> bool {
-    let mut visitor = RowLocalKeyVisitor {
-        item_name,
-        index_name,
-        local: true,
-    };
-    visitor.visit_expression(expression);
-    visitor.local
-}
-
-/// Whether a list key expression reads only the row's item and index: property
-/// access, literals and operators over those two names. Calls (including methods on
-/// the item), `new`, tagged templates, `this`, `super`, `import.meta`, functions and
-/// assignments make it non-local, as does any other free name.
-fn is_row_local_key(source: &str, item_name: &str, index_name: &str) -> bool {
-    let allocator = Allocator::default();
-    let Ok(expression) = Parser::new(&allocator, source, SourceType::tsx()).parse_expression()
-    else {
-        return false;
-    };
-    if !source[expression.span().end as usize..].trim().is_empty() {
-        return false;
-    }
-    is_row_local_key_from_ast(&expression, item_name, index_name)
-}
-
-struct RowLocalKeyVisitor<'n> {
-    item_name: &'n str,
-    index_name: &'n str,
-    local: bool,
-}
-
-impl<'a> Visit<'a> for RowLocalKeyVisitor<'_> {
-    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        let name = identifier.name.as_str();
-        if name != self.item_name && name != self.index_name {
-            self.local = false;
-        }
-    }
-    fn visit_call_expression(&mut self, _: &CallExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_new_expression(&mut self, _: &oxc_ast::ast::NewExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_tagged_template_expression(&mut self, _: &oxc_ast::ast::TaggedTemplateExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
-        self.local = false;
-    }
-    fn visit_super(&mut self, _: &oxc_ast::ast::Super) {
-        self.local = false;
-    }
-    fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
-        self.local = false;
-    }
-    fn visit_new_target(&mut self, _: &oxc_ast::ast::NewTarget) {
-        self.local = false;
-    }
-    fn visit_import_expression(&mut self, _: &oxc_ast::ast::ImportExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {
-        self.local = false;
-    }
-    fn visit_class(&mut self, _: &oxc_ast::ast::Class<'a>) {
-        self.local = false;
-    }
-    fn visit_assignment_expression(&mut self, _: &oxc_ast::ast::AssignmentExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_update_expression(&mut self, _: &oxc_ast::ast::UpdateExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_await_expression(&mut self, _: &oxc_ast::ast::AwaitExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
-        self.local = false;
-    }
-    fn visit_jsx_element(&mut self, _: &oxc_ast::ast::JSXElement<'a>) {
-        self.local = false;
-    }
-    fn visit_jsx_fragment(&mut self, _: &oxc_ast::ast::JSXFragment<'a>) {
-        self.local = false;
     }
 }
 

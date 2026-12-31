@@ -5340,85 +5340,8 @@ export function VirtualList({ items = [] }: { items?: Array<{ id: string; label:
         assert!(js.contains("__naosVirtualResolveFocusedChild"));
         assert!(js.contains("__naosVirtualWatchPinnedFocusOut"));
         assert!(js.contains("__naosRegisterKeyedList"));
-        // Persisted keys resolve once per items array, not on every scroll flush (#386).
-        assert!(js.contains("if (this.#node1PersistedSource !== "));
-        assert!(
-            js.contains("this.#node1Persisted.add(key); this.#node1PersistedSource = undefined;")
-        );
-        assert!(js.contains(
-            "if (this.#node1Persisted.delete(key)) { this.#node1PersistedSource = undefined;"
-        ));
         // Components with virtual lists have connection-scoped observers and must not skip reconnect.
         assert!(!js.contains("connectedMoveCallback"));
-    }
-
-    #[test]
-    fn transform_component_module_should_cache_persisted_keys_only_for_row_local_keys() {
-        let compile = |key: &str| {
-            let source = format!(
-                r#"
-import {{ For, host }} from "@naos-ui/core"
-import * as keys from "./keys.ts"
-import {{ store }} from "./store.ts"
-
-export function GroupedList({{
-  group = "a",
-  items = [],
-}}: {{ group?: string; items?: Array<{{ id: string }}> }} = {{}}) {{
-  void keys
-  void store
-  return (
-    <ul>
-      <For each={{items}} virtual={{{{ size: 32, scroller: "self" }}}}>
-        {{(item, i) => <li key={{{key}}}>{{group}}{{item.id}}</li>}}
-      </For>
-    </ul>
-  )
-}}
-"#
-            );
-            transform_component_module_with_package(&source, "grouped-list.wc.tsx", &test_package())
-                .unwrap_or_else(|error| panic!("key {key} should transform: {error:?}"))
-                .code
-        };
-        let rescans_every_update = |js: &str| {
-            let scan = js
-                .find("if (this.#node1Persisted.size > 0) {")
-                .expect("persisted scan");
-            js[scan..]
-                .trim_start_matches("if (this.#node1Persisted.size > 0) {")
-                .trim_start()
-                .starts_with("if (true) {")
-        };
-
-        // Keys built from the row's item and index are cached per items array (#386).
-        for key in [
-            "item.id",
-            "`${item.id}-${i}`",
-            "item?.meta[\"key\"] ?? i",
-            "item.ids[i]",
-        ] {
-            let js = compile(key);
-            assert!(!rescans_every_update(&js), "{key} should be cached");
-            assert!(js.contains("this.#node1PersistedSource !== "), "{key}");
-        }
-        // Anything else can change while the array keeps its reference.
-        for key in [
-            "`${group}-${item.id}`",
-            "`${host().props.group}-${item.id}`",
-            "keys.forItem(item)",
-            "`${store.group}-${item.id}`",
-            "String(item.id)",
-            "item.getKey()",
-            "item?.getKey?.()",
-            "`${this.dataset.group}-${item.id}`",
-            "this.id",
-            "item.tag`${i}`",
-        ] {
-            let js = compile(key);
-            assert!(rescans_every_update(&js), "{key} should rescan");
-            assert!(!js.contains("this.#node1PersistedSource !== "), "{key}");
-        }
     }
 
     #[test]
@@ -6158,7 +6081,7 @@ export function VirtualRows({{ role = "article", extra }}: {{ role?: string; ext
     }
 
     #[test]
-    fn transform_component_module_should_lower_virtual_on_range_change_and_range_getter() {
+    fn transform_component_module_should_lower_virtual_on_range_change() {
         let source = r#"
 import { For, event, state } from "@naos-ui/core"
 
@@ -6183,17 +6106,341 @@ export function PagedList() {
             transform_component_module_with_package(source, "paged-list.wc.tsx", &test_package())
                 .expect("onRangeChange virtual list should compile");
 
-        assert_contains(&result.code, "Count = 0;");
         assert_contains(&result.code, "RangeStart = -1;");
         assert_contains(&result.code, "RangeEnd = -1;");
         assert_contains(&result.code, "RangeCount = -1;");
-        assert_contains(&result.code, "range: () => ({ start: this.#");
         assert_contains(
             &result.code,
             "OnRangeChange = ((range) => this.#emit0(range));",
         );
         assert_contains(&result.code, "queueMicrotask(() => {");
         assert_contains(&result.code, "OnRangeChange({ start:");
+    }
+
+    #[test]
+    fn transform_component_module_should_hand_each_virtual_list_to_its_ref() {
+        let source = r#"
+import { For, Show, state, type VirtualListHandle } from "@naos-ui/core"
+
+export function Lists({ rows = [], onList }: {
+  rows?: string[]
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
+  const open = state(false)
+  let first = null as VirtualListHandle | null
+  let second = null as VirtualListHandle | null
+  return (
+    <div>
+      <button type="button" onClick={() => first?.scrollToIndex(500, { align: "start" })}>Go</button>
+      <ul role="list">
+        <For each={rows} virtual={{ size: 32, scroller: "self", ref: first }}>
+          {(row) => <li key={row}>{row}</li>}
+        </For>
+      </ul>
+      <Show
+        when={open()}
+        fallback={
+          <ul role="list">
+            <For each={rows} virtual={{ size: 32, scroller: "self", ref: (list) => onList?.(list) }}>
+              {(row) => <li key={row}>{row}</li>}
+            </For>
+          </ul>
+        }
+      >
+        <ul role="list">
+          <For each={rows} virtual={{ size: 32, scroller: "self", ref: second }}>
+            {(row) => <li key={row}>{row}</li>}
+          </For>
+        </ul>
+      </Show>
+    </div>
+  )
+}
+"#;
+        let js = transform_component_module_with_package(source, "lists.wc.tsx", &test_package())
+            .expect("list refs should compile")
+            .code;
+
+        // Every list gets a handle of its own, also in both branches of a <Show>.
+        assert_contains(
+            &js,
+            "this.#refs.first = { scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
+        );
+        assert_contains(
+            &js,
+            "this.#refs.second = { scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
+        );
+        assert_contains(
+            &js,
+            "({ scrollToIndex: (index, options) => __naosRequestListJump(this[__naosKernel], ",
+        );
+        assert_contains(
+            &js,
+            "(this.#refs.first ?? null)?.scrollToIndex(500, { align: \"start\" })",
+        );
+        for field in ["node3", "node6", "node8"] {
+            assert_contains(
+                &js,
+                &format!("this.#{field}Virtual, this.#{field}Jump = [index, options]) }}"),
+            );
+        }
+        // The jump runs after the list rendered the rows written before it.
+        let update = js.find("    update(").expect("update");
+        let set_length = js[update..].find("node3Driver.setLength(").expect("length");
+        let render = js[update..]
+            .find("__naosReconcileKeyedNodes(this.#node3,")
+            .expect("render");
+        let jump = js[update..]
+            .find("__naosRunListJump(this[__naosKernel], ")
+            .expect("jump");
+        assert!(set_length < render && render < jump);
+        // A disconnect drops the jumps that still wait for rows or a viewport.
+        let disconnected = &js[js.find("    disconnected() {").expect("disconnected")..];
+        for field in ["node3", "node6", "node8"] {
+            assert_contains(
+                &disconnected[..disconnected.find("    },").expect("end")],
+                &format!("this.#{field}Jump = undefined;"),
+            );
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_only_emit_jumps_for_virtual_lists_with_a_ref() {
+        let compile = |options: &str| {
+            let source = format!(
+                r#"
+import {{ For, type VirtualListHandle }} from "@naos-ui/core"
+
+export function Plain({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
+  {}
+  return (
+    <ul role="list">
+      <For each={{rows}} virtual={{{{ size: 32, scroller: "self"{options} }}}}>
+        {{(row) => <li key={{row}}>{{row}}</li>}}
+      </For>
+    </ul>
+  )
+}}
+"#,
+                if options.is_empty() {
+                    ""
+                } else {
+                    "let list = null as VirtualListHandle | null"
+                }
+            );
+            transform_component_module_with_package(&source, "plain.wc.tsx", &test_package())
+                .expect("virtual list should compile")
+                .code
+        };
+        let plain = compile("");
+        assert!(!plain.contains("Jump"), "{plain}");
+        assert!(!plain.contains("scrollToIndex"), "{plain}");
+        assert!(!plain.contains("disconnected()"), "{plain}");
+        assert!(compile(", ref: list").contains("Jump"));
+        // The instance has no way in besides the ref.
+        for removed in ["persist", "Persisted", "measure()", "range:"] {
+            assert!(!plain.contains(removed), "{removed}: {plain}");
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_invalid_virtual_list_refs() {
+        let list = |options: &str| {
+            format!(
+                r#"<ul role="list"><For each={{rows}} virtual={{{{ size: 32, {options} }}}}>{{(row) => <li key={{row}}>{{row}}</li>}}</For></ul>"#
+            )
+        };
+        let declared = "let list = null as VirtualListHandle | null";
+        let cases = [
+            (
+                "a string",
+                "",
+                list("ref: \"list\""),
+                "<For> `virtual.ref` must be a setup `let` variable or an inline arrow function",
+            ),
+            (
+                "undefined",
+                "",
+                list("ref: undefined"),
+                "<For> `virtual.ref` must be a setup `let` variable or an inline arrow function",
+            ),
+            (
+                "a missing variable",
+                "",
+                list("ref: list"),
+                "<For> `virtual.ref` needs a setup variable. Declare it with `let list = null as VirtualListHandle | null`",
+            ),
+            (
+                "one variable for two lists",
+                declared,
+                format!("<div>{}{}</div>", list("ref: list"), list("ref: list")),
+                "`list` is already used by another `ref`. Each virtual list needs its own variable.",
+            ),
+            (
+                "one variable for an element and a list",
+                declared,
+                format!("<div><p ref={{list}} />{}</div>", list("ref: list")),
+                "`list` is already used by another `ref`. Each virtual list needs its own variable.",
+            ),
+            (
+                "a ref attribute on <For>",
+                declared,
+                r#"<ul role="list"><For each={rows} ref={list} virtual={{ size: 32 }}>{(row) => <li key={row}>{row}</li>}</For></ul>"#
+                    .to_owned(),
+                "<For> has no `ref` attribute. A virtual list takes it as an option",
+            ),
+            (
+                "an unused variable",
+                declared,
+                list("overscan: 2"),
+                "A setup `let` is only supported as a ref, `ref={list}` on an element or `virtual={{ ref: list }}` on a `<For>`.",
+            ),
+        ];
+        for (label, setup, jsx, expected) in cases {
+            let source = format!(
+                r#"
+import {{ For, type VirtualListHandle }} from "@naos-ui/core"
+
+export function Bad({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
+  {setup}
+  return {jsx}
+}}
+"#
+            );
+            let error =
+                transform_component_module_with_package(&source, "bad.wc.tsx", &test_package())
+                    .expect_err(&format!("{label} should be rejected"));
+            let message = error.to_string();
+            assert!(
+                message.contains(expected),
+                "expected `{label}` error to contain `{expected}`, got `{message}`"
+            );
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_read_list_refs_only_from_a_for() {
+        // `virtual` is an ordinary property of any other element.
+        let source = r#"
+import { state } from "@naos-ui/core"
+
+export function Wrapper() {
+  const rows = state<string[]>([])
+  return <x-widget virtual={{ ref: rows }} onPick={() => rows.set([])} />
+}
+"#;
+        let js = transform_component_module_with_package(source, "wrapper.wc.tsx", &test_package())
+            .expect("an object property named `virtual` should compile")
+            .code;
+        assert_contains(&js, "{ ref: this.#accS0() }");
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_assignments_to_refs() {
+        let compile = |handler: &str| {
+            let source = format!(
+                r#"
+import {{ For, onConnected, type VirtualListHandle }} from "@naos-ui/core"
+
+export function Written({{ rows = [] }}: {{ rows?: string[] }} = {{}}) {{
+  let list = null as VirtualListHandle | null
+  let field = null as HTMLInputElement | null
+  onConnected(() => {{ {handler} }})
+  return (
+    <div>
+      <input ref={{field}} />
+      <ul role="list">
+        <For each={{rows}} virtual={{{{ size: 32, ref: list }}}}>{{(row) => <li key={{row}}>{{row}}</li>}}</For>
+      </ul>
+    </div>
+  )
+}}
+"#
+            );
+            transform_component_module_with_package(&source, "written.wc.tsx", &test_package())
+        };
+        for name in ["list", "field"] {
+            for write in [
+                "REF = null",
+                "(REF) = null",
+                "(REF as any) = null",
+                "REF! = null",
+                "REF ??= other",
+                "REF += 1",
+                "REF++",
+                "--REF",
+                "[REF] = others",
+                "[REF = null] = others",
+                "[...REF] = others",
+                "({ REF } = others)",
+                "({ REF = null } = others)",
+                "({ a: REF, ...rest } = others)",
+                "({ a: [REF] } = others)",
+                "for (REF of others) others.pop()",
+                "for (REF in others) others.pop()",
+                "const release = () => { if (others) REF = null }; release()",
+            ] {
+                let handler = write.replace("REF", name);
+                let error =
+                    compile(&handler).expect_err(&format!("`{handler}` should be rejected"));
+                assert!(
+                    error.to_string().contains(&format!(
+                        "`{name}` is a ref, so only the compiler assigns it."
+                    )),
+                    "{handler}: {error}"
+                );
+            }
+        }
+        for read in [
+            "list?.scrollToIndex(1); field?.focus()",
+            "if (field) field.value = 'a'",
+            "let list = 1; list += 1",
+            "for (let field of others) field = null",
+            "((list) => { list = 1 })(2)",
+            "function next(field = 1) { field++ } next()",
+            "{ var field = 1; field = 2 }",
+        ] {
+            compile(read).unwrap_or_else(|error| panic!("`{read}` should compile: {error}"));
+        }
+        // The template's own handlers follow the same rule.
+        let error = transform_component_module_with_package(
+            r#"
+export function Closing() {
+  let field = null as HTMLInputElement | null
+  return <div><input ref={field} /><button onClick={() => { field = null }}>Close</button></div>
+}
+"#,
+            "closing.wc.tsx",
+            &test_package(),
+        )
+        .expect_err("an assignment in a template handler should be rejected");
+        assert!(error.to_string().contains("`field` is a ref"), "{error}");
+    }
+
+    #[test]
+    fn transform_component_module_should_bind_refs_inside_a_show_fallback() {
+        let source = r#"
+import { Show, state } from "@naos-ui/core"
+
+export function Fallback() {
+  const open = state(false)
+  let field = null as HTMLInputElement | null
+  return (
+    <div>
+      <button type="button" onClick={() => field?.focus()}>Focus</button>
+      <Show when={open()} fallback={<input ref={field} />}>
+        <p>Open</p>
+      </Show>
+    </div>
+  )
+}
+"#;
+        let js =
+            transform_component_module_with_package(source, "fallback.wc.tsx", &test_package())
+                .expect("fallback ref should compile")
+                .code;
+        assert_contains(&js, "this.#refs.field = this.#node");
+        assert_contains(&js, "(this.#refs.field ?? null)?.focus()");
     }
 
     #[test]

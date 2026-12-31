@@ -73,6 +73,7 @@ attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 | `headerRows` | `number` | Header row offset for generated `aria-rowindex` and `aria-rowcount`. |
 | `scaled` | `boolean \| { maxSize?: number }` | Opt-in scaled scrolling for very long lists. Coordinate scaling engages once the list is taller than `maxSize` (10,000,000 px by default), which keeps it under browser element-height limits. Not available with `scroller: "window"`. |
 | `onRangeChange` | `(range: VirtualRange) => void` | Fires after a flush whenever the mounted window `{ start, end, count }` changes. `start` and `end` include the overscan rows, not just the visible ones. |
+| `ref` | setup variable or `(list) => void` | Receives the list's `VirtualListHandle`, which [jumps to a row](#jump-to-a-row). |
 
 The options object must be an object literal. `size` and `estimate` are
 mutually exclusive, and `virtual` cannot be combined with `motion="flip"` or
@@ -157,6 +158,90 @@ The same can happen in any other live region, such as `aria-live="polite"`
 or `role="status"`. The compiler doesn't check those, so keep virtual lists out
 of them.
 
+### Jump To A Row
+
+Pass a setup variable as `ref`, and the list puts its `VirtualListHandle` there.
+`scrollToIndex()` reaches every row, including those that aren't rendered yet:
+
+```tsx
+import { For, onConnected, state, type VirtualListHandle } from "@naos-ui/core"
+
+export function MessageList() {
+  const messages = state(
+    Array.from({ length: 1_000 }, (_, id) => ({ id, text: `Message #${id + 1}` })),
+  )
+  let list = null as VirtualListHandle | null
+
+  // Start at message #501.
+  onConnected(() => {
+    list?.scrollToIndex(500, { align: "start" })
+  })
+
+  return (
+    <section>
+      <button
+        type="button"
+        onClick={() => {
+          messages.set([...messages(), { id: messages().length, text: "One more" }])
+          list?.scrollToIndex(messages().length - 1)
+        }}
+      >
+        Add a message
+      </button>
+      <ul>
+        <For each={messages()} virtual={{ size: 40, scroller: "self", ref: list }}>
+          {(message) => <li key={message.id}>{message.text}</li>}
+        </For>
+      </ul>
+    </section>
+  )
+}
+```
+
+| Option | Values | Purpose |
+| --- | --- | --- |
+| `align` | `"nearest" \| "start" \| "center" \| "end"` | Where the row ends up in the viewport. `"nearest"`, the default, scrolls only as far as needed and leaves a row alone that is already in view. |
+| `behavior` | `"auto" \| "instant" \| "smooth"` | As in `Element.scrollTo()`. A smooth scroll becomes an instant one for readers who prefer reduced motion. |
+
+* The list jumps with its next update, so it already has the rows you set just
+  before the call. Of several jumps before that update, the last one counts.
+* A jump from `onConnected()` is part of the first painted frame, also after
+  hydration. The list doesn't create the rows at its top first.
+* While the list is empty or hidden, the last jump waits until it has rows and
+  shows, unless the reader scrolls first or the component is disconnected. A
+  list in a closed `<details>` is hidden too, and so is one with
+  `display: contents`, because a virtual list needs a box of its own.
+* An index beyond the last row goes to the last row.
+* Each list needs its own variable. An inline arrow such as
+  `ref: (handle) => onReady(handle)` passes the handle on instead.
+* A smooth scroll across many rows of an `estimate` list can end next to its
+  row, because the rows in between are measured on the way. Jump without
+  `behavior: "smooth"` where it has to be exact.
+
+### Move Focus To A Row
+
+A row that isn't rendered can't take the focus. Jump to it, render it with
+`host().flushSync()`, then focus it:
+
+```tsx snippet
+<button
+  type="button"
+  onClick={() => {
+    list?.scrollToIndex(500, { align: "center", behavior: "instant" })
+    host().flushSync()
+    viewport?.querySelector<HTMLElement>("[data-index='500']")?.focus({ preventScroll: true })
+  }}
+>
+  Go to row 501
+</button>
+```
+
+Here `viewport` is a `ref` on the `<ul>`, and each `<li>` has a `data-index` and
+`tabindex="-1"`. This needs `behavior: "instant"`: a smooth jump renders the row
+only when it gets there, and the default is smooth too if your CSS sets
+`scroll-behavior: smooth`. The row then stays mounted for as long as it has the
+focus, even when the reader scrolls it away.
+
 ### Known Limits
 
 Only the rows near the viewport exist in the DOM. Browser find-in-page
@@ -167,10 +252,9 @@ is, but they don't make unmounted rows readable. If users need to search or
 browse the full content, add an explicit search field or leave the list
 unvirtualized.
 
-Jumping to an index and keeping the scroll position stable while you prepend
-items are not part of the public `<For virtual>` API yet. The compiler wires
-an internal handle for its own demos and tests, but that handle isn't
-semver-protected (see the
+Keeping the scroll position stable while you prepend items isn't part of the
+public `<For virtual>` API yet. The compiler wires an internal handle for its
+own chat demo, but that handle isn't semver-protected (see the
 [generated output contract](https://github.com/sebastian-software/naos-ui/blob/main/docs/generated-output-contract.md#internal-details)),
 so application code shouldn't rely on it.
 
@@ -371,7 +455,8 @@ active descendant. For a full combobox, use a component library and pass it
   list, variable-height chat feed, cursor-paged async feed, and a sparse
   offset-paged window.
 * [Playground — Virtual list](../../playground/?example=virtual-list): edit
-  `<For virtual>` with live `onRangeChange` window tracking.
+  `<For virtual>` with live `onRangeChange` window tracking and a field that
+  jumps to a row and focuses it.
 * [Playground — Async paged search](../../playground/?example=paged-search):
   edit a search field over a server-paged list, powered by `paginatedResource()`
   and `<For virtual>`.

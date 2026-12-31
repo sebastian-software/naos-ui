@@ -195,15 +195,15 @@ export function containerDriver(
     // tell scrolls there apart.
     getScrollOffset: () => (scrollOverride ?? getTop()) - containerOffset,
     setScrollOffset(px) {
-      if (isEnd && pinnedToEnd) schedulePostRenderScroll(Infinity, true)
+      if (pinnedToEnd) schedulePostRenderScroll(Infinity, true)
       else {
         const nextTop = Math.max(0, Math.min(maxScroll(isRoot), px + containerOffset))
         scroller.scrollTop = nextTop
         settleScroll(nextTop, true)
       }
     },
+    getMaxScrollOffset: () => scroller.scrollHeight - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
-    isAnchorEnd: () => isEnd,
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
       const top = targetOffsetForIndex(index, align)
@@ -303,7 +303,8 @@ export function containerDriver(
     if (viewportSize > 0) {
       if (shift && shiftDelta && getTop() >= containerOffset) {
         schedulePostRenderScroll(getTop() + shiftDelta)
-      } else if (isEnd && pinnedToEnd && count > 0) {
+      } else if (pinnedToEnd && count > 0 && container.checkVisibility?.() !== false) {
+        // A hidden list has no end to scroll the content around it to.
         schedulePostRenderScroll(Infinity)
       }
     }
@@ -319,20 +320,23 @@ export function containerDriver(
     refreshOffset()
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {
-      const requested = scrollOptions?.behavior ?? "auto"
-      const behavior: ScrollBehavior =
-        requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
-          ? "auto"
-          : requested
+      // The jump replaces a scroll still waiting for the render, such as the
+      // one that keeps a chat at its end.
+      pendingScrollTop = scrollOverride = null
+      let behavior = scrollOptions?.behavior ?? "auto"
+      // "auto" would still animate under CSS `scroll-behavior: smooth`.
+      if (behavior === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches) {
+        behavior = "instant"
+      }
       const smooth = behavior === "smooth"
 
       // Without `Element.scrollTo` (jsdom), jump.
       if (scroller.scrollTo) scroller.scrollTo({ top: nextTop, behavior })
       else scroller.scrollTop = nextTop
-      if (!smooth) {
-        settleScroll(nextTop)
-        updatePinEnd(lastScrollTop)
-      }
+      if (!smooth) settleScroll(nextTop)
+      // Away from the end, the pin must not pull a smooth scroll back. One to
+      // the end pins once it arrives.
+      if (!smooth || pinnedToEnd) updatePinEnd(nextTop)
       measurer?.onScrollTo(clamped, align, smooth)
     }
     syncRange(true)

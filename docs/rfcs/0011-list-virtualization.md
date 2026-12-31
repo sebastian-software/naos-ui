@@ -285,7 +285,8 @@ stays in generated code.
   the row (`!row.contains(event.relatedTarget)`).
 - Primitives and authors can add their own persisted keys through a
   package-private `persist(key)` hook on the host. This hook is the basis for
-  layer 3.
+  layer 3. (Removed before anything used it: only the focused row stays mounted
+  outside the window.)
 
 ### Layer 3: primitives (direction only)
 

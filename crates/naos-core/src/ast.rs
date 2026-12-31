@@ -16,9 +16,8 @@ use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::codegen::{
     HandlerMeta, IdentifierUse, StaticExpr, handler_meta_from_ast, identifier_uses_from_arguments,
-    identifier_uses_from_expression, identifier_uses_from_statements, is_row_local_key_from_ast,
-    lower_static_expr, merge_pure_calls, static_style_object_entries_from_ast,
-    validate_child_expression_ast,
+    identifier_uses_from_expression, identifier_uses_from_statements, lower_static_expr,
+    merge_pure_calls, static_style_object_entries_from_ast, validate_child_expression_ast,
 };
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP, DIAGNOSTIC_CODE_RESERVED_NAME,
@@ -102,8 +101,6 @@ pub(crate) struct AstMetadata {
     pub(crate) handler_meta: HashMap<String, HandlerMeta>,
     /// Pre-computed static `style={...}` object entries.
     pub(crate) style_entries: HashMap<String, Option<Vec<(String, String)>>>,
-    /// Pre-computed `is_row_local_key` decisions keyed by `(key, item_name, index_name)`.
-    pub(crate) row_local_keys: HashMap<(String, String, String), bool>,
     /// Trimmed child expressions already validated as JSX-free from the OXC AST.
     pub(crate) validated_child_expressions: HashSet<String>,
     /// Pre-lowered static-evaluable expression trees for DSD prerendering.
@@ -149,7 +146,6 @@ impl AstMetadata {
             effect_identifier_uses: HashMap::new(),
             handler_meta: HashMap::new(),
             style_entries: HashMap::new(),
-            row_local_keys: HashMap::new(),
             validated_child_expressions: HashSet::new(),
             static_exprs: HashMap::new(),
             static_bindings: StaticBindings::default(),
@@ -219,22 +215,6 @@ impl AstMetadata {
                 static_style_object_entries_from_ast(source, erasure, expression),
             );
         }
-    }
-
-    pub(crate) fn record_row_local_key(
-        &mut self,
-        key: &str,
-        item_name: &str,
-        index_name: &str,
-        expression: &Expression<'_>,
-    ) {
-        if !self.mode.collect_codegen_metadata() {
-            return;
-        }
-        let map_key = (key.to_owned(), item_name.to_owned(), index_name.to_owned());
-        self.row_local_keys
-            .entry(map_key)
-            .or_insert_with(|| is_row_local_key_from_ast(expression, item_name, index_name));
     }
 
     pub(crate) fn record_validated_child(&mut self, key: &str) {
@@ -587,7 +567,7 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                 }
             }
             if let Some(function) = self.program.body.iter().find_map(component_function) {
-                reject_misplaced_setup_helpers(function, &component_name, &facts.core_locals)?;
+                check_component_code(function, &component_name, &facts.core_locals)?;
             }
         }
         facts.metadata.type_erasure = self.type_erasure;
@@ -693,9 +673,10 @@ const SETUP_HELPERS: [&str; 8] = [
 ];
 
 /// Rejects setup helpers in a callback, in the template or in another call,
-/// where they would throw a `ReferenceError`. `capture_body_statement()` has
-/// already checked the calls that are statements of the component body.
-fn reject_misplaced_setup_helpers(
+/// where they would throw a `ReferenceError`, and assignments to refs.
+/// `capture_body_statement()` has already checked the calls that are
+/// statements of the component body.
+fn check_component_code(
     function: &Function<'_>,
     component_name: &str,
     core_locals: &[(String, String)],
@@ -870,7 +851,8 @@ fn reject_generated_export_name(
 
 /// Rejects code that would break once the component function becomes a
 /// generated class: module code that uses the component or a helper of
-/// `@naos-ui/core`, and misplaced setup helpers in the component.
+/// `@naos-ui/core`, and misplaced setup helpers and assigned refs in the
+/// component.
 ///
 /// It runs twice over a statement: first to record which names each nested
 /// scope binds, then to check references against the scopes that enclose
@@ -902,6 +884,8 @@ struct ScopedReferenceChecker<'name> {
     /// The name of a class or function expression, which only its own scope
     /// binds.
     expression_name: Option<String>,
+    /// The component's own `let` variables, which are all refs.
+    refs: Vec<String>,
     error: Option<CompilerError>,
 }
 
@@ -933,6 +917,7 @@ impl<'name> ScopedReferenceChecker<'name> {
             saved_var_binding: Vec::new(),
             in_params: Vec::new(),
             expression_name: None,
+            refs: Vec::new(),
             error: None,
         }
     }
@@ -984,7 +969,12 @@ impl<'name> ScopedReferenceChecker<'name> {
     }
 
     fn is_shadowed(&self, name: &str) -> bool {
-        self.scope_stack.iter().any(|scope| {
+        self.binding_scope(name).is_some()
+    }
+
+    /// The innermost enclosing scope that binds `name`.
+    fn binding_scope(&self, name: &str) -> Option<usize> {
+        self.scope_stack.iter().rev().copied().find(|scope| {
             let entry = &self.scopes[*scope];
             let names = if self.in_params.contains(scope) {
                 &entry.params
@@ -994,7 +984,27 @@ impl<'name> ScopedReferenceChecker<'name> {
             names.iter().any(|bound| bound == name)
         })
     }
+
+    /// The generated class keeps refs in a field that only it writes.
+    fn check_ref_write(&mut self, identifier: &IdentifierReference<'_>) {
+        let name = identifier.name.as_str();
+        if !self.collecting
+            && self.error.is_none()
+            && self.refs.iter().any(|variable| variable == name)
+            && self.binding_scope(name) == Some(COMPONENT_SCOPE)
+        {
+            self.error = Some(unsupported_setup_statement(
+                format!(
+                    "`{name}` is a ref, so only the compiler assigns it. Component code can read it."
+                ),
+                identifier.span,
+            ));
+        }
+    }
 }
+
+/// The component function is the first scope a component check enters.
+const COMPONENT_SCOPE: usize = 0;
 
 impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     fn enter_scope(
@@ -1057,6 +1067,19 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     }
 
     fn visit_variable_declaration(&mut self, declaration: &oxc_ast::ast::VariableDeclaration<'a>) {
+        if self.collecting
+            && self.setup_calls.is_some()
+            && declaration.kind == VariableDeclarationKind::Let
+            && self.current_scope() == Some(COMPONENT_SCOPE)
+        {
+            self.refs.extend(
+                declaration
+                    .declarations
+                    .iter()
+                    .filter_map(|declarator| binding_identifier_name(&declarator.id))
+                    .map(str::to_owned),
+            );
+        }
         let saved = self.var_binding;
         for declarator in &declaration.declarations {
             self.var_binding = declaration.kind == VariableDeclarationKind::Var;
@@ -1066,6 +1089,32 @@ impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
                 self.visit_expression(init);
             }
         }
+    }
+
+    fn visit_simple_assignment_target(
+        &mut self,
+        target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+    ) {
+        use oxc_ast::ast::SimpleAssignmentTarget;
+        if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target {
+            self.check_ref_write(identifier);
+        } else if let Some(Expression::Identifier(identifier)) =
+            // `(el as T) = x`
+            target
+                .get_expression()
+                .map(Expression::get_inner_expression)
+        {
+            self.check_ref_write(identifier);
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.check_ref_write(&property.binding);
+        walk::walk_assignment_target_property_identifier(self, property);
     }
 
     fn visit_formal_parameters(&mut self, params: &oxc_ast::ast::FormalParameters<'a>) {
@@ -1644,18 +1693,36 @@ fn analyze_component_body(
             &mut ref_variables,
         )?;
     }
-    if !ref_variables.is_empty() {
-        let mut refs = RefIdentifierVisitor::default();
-        refs.visit_function_body(body);
-        if let Some((name, span)) = ref_variables
-            .iter()
-            .find(|(name, _)| !refs.names.contains(name))
-        {
-            return Err(unsupported_setup_statement(
+    let mut refs = RefIdentifierVisitor::default();
+    refs.visit_function_body(body);
+    if let Some((name, span)) = ref_variables.iter().find(|(name, _)| {
+        !refs.names.contains(name) && !refs.list_refs.iter().any(|(list, _)| list == name)
+    }) {
+        return Err(unsupported_setup_statement(
+            format!(
+                "`let {name}` is not preserved by the compiler. A setup `let` is only supported as a ref, `ref={{{name}}}` on an element or `virtual={{{{ ref: {name} }}}}` on a `<For>`."
+            ),
+            *span,
+        ));
+    }
+    for (index, (name, span)) in refs.list_refs.iter().enumerate() {
+        if !ref_variables.iter().any(|(variable, _)| variable == name) {
+            return Err(unsupported_list_at(
                 format!(
-                    "`let {name}` is not preserved by the compiler. A setup `let` is only supported as an element ref, `ref={{{name}}}`."
+                    "<For> `virtual.ref` needs a setup variable. Declare it with `let {name} = null as VirtualListHandle | null` or pass an inline arrow function."
                 ),
-                *span,
+                SourceSpan::from_oxc(*span).to_diagnostic(),
+            ));
+        }
+        // Every list and element keeps its ref for the lifetime of the
+        // component, so a second one would silently replace the first.
+        if refs.names.contains(name) || refs.list_refs[..index].iter().any(|(list, _)| list == name)
+        {
+            return Err(unsupported_list_at(
+                format!(
+                    "`{name}` is already used by another `ref`. Each virtual list needs its own variable."
+                ),
+                SourceSpan::from_oxc(*span).to_diagnostic(),
             ));
         }
     }
@@ -1663,22 +1730,58 @@ fn analyze_component_body(
     Ok(semantics)
 }
 
-/// Collects `name` from every `ref={name}` JSX attribute.
+/// Collects `name` from every `ref={name}` JSX attribute and from the
+/// `virtual={{ ref: name }}` option of every `<For>`.
 #[derive(Default)]
 struct RefIdentifierVisitor {
     names: Vec<String>,
+    list_refs: Vec<(String, Span)>,
 }
 
 impl<'a> Visit<'a> for RefIdentifierVisitor {
-    fn visit_jsx_attribute(&mut self, attribute: &oxc_ast::ast::JSXAttribute<'a>) {
-        if let oxc_ast::ast::JSXAttributeName::Identifier(name) = &attribute.name
-            && name.name == "ref"
-            && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
-            && let Some(Expression::Identifier(identifier)) = container.expression.as_expression()
-        {
-            self.names.push(identifier.name.as_str().to_owned());
+    fn visit_jsx_opening_element(&mut self, element: &oxc_ast::ast::JSXOpeningElement<'a>) {
+        let is_list = element
+            .name
+            .get_identifier_name()
+            .is_some_and(|name| name == "For");
+        for item in &element.attributes {
+            if let JSXAttributeItem::Attribute(attribute) = item
+                && let oxc_ast::ast::JSXAttributeName::Identifier(name) = &attribute.name
+                && let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value
+                && let Some(expression) = container.expression.as_expression()
+            {
+                match (name.name.as_str(), expression) {
+                    ("ref", Expression::Identifier(identifier)) => {
+                        self.names.push(identifier.name.as_str().to_owned());
+                    }
+                    // Any other element may have a property of that name.
+                    ("virtual", expression) if is_list => self.collect_list_ref(expression),
+                    _ => {}
+                }
+            }
         }
-        walk::walk_jsx_attribute(self, attribute);
+        walk::walk_jsx_opening_element(self, element);
+    }
+}
+
+impl RefIdentifierVisitor {
+    fn collect_list_ref(&mut self, options: &Expression<'_>) {
+        let Expression::ObjectExpression(object) = options.get_inner_expression() else {
+            return;
+        };
+        for property in &object.properties {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && property
+                    .key
+                    .static_name()
+                    .is_some_and(|key| key.as_str() == Some("ref"))
+                && let Expression::Identifier(identifier) = property.value.get_inner_expression()
+                && identifier.name != "undefined"
+            {
+                self.list_refs
+                    .push((identifier.name.as_str().to_owned(), identifier.span));
+            }
+        }
     }
 }
 
@@ -1712,7 +1815,7 @@ fn capture_body_statement(
                     }
                     _ => {
                         return Err(unsupported_setup_statement(
-                            "`let` declarations in component setup are not preserved by the compiler. A setup `let` is only supported as an element ref, `let el = null as HTMLElement | null` with `ref={el}`.",
+                            "`let` declarations in component setup are not preserved by the compiler. A setup `let` is only supported as a ref, `let el = null as HTMLElement | null` with `ref={el}`.",
                             declarator.span,
                         ));
                     }
@@ -2487,15 +2590,9 @@ fn lower_list_callback(
     };
     let template = lower_jsx_element(source, erasure, metadata, row)?;
     let kind = match kind {
-        ListControlKind::ItemKeyed => {
-            let key = required_list_key(&template)?;
-            if let TemplateListKey::Expression(ref key_source) = key
-                && let Some(key_expr) = find_jsx_attribute_expression(row, "key")
-            {
-                metadata.record_row_local_key(key_source, item_name, index_name, key_expr);
-            }
-            TemplateListKind::ItemKeyed { key }
-        }
+        ListControlKind::ItemKeyed => TemplateListKind::ItemKeyed {
+            key: required_list_key(&template)?,
+        },
         ListControlKind::IndexKeyed => TemplateListKind::IndexKeyed,
     };
     Ok(TemplateList {
@@ -2511,27 +2608,6 @@ fn lower_list_callback(
     })
 }
 
-fn find_jsx_attribute_expression<'a>(
-    element: &'a JSXElement<'a>,
-    target_name: &str,
-) -> Option<&'a Expression<'a>> {
-    element.opening_element.attributes.iter().find_map(|item| {
-        let JSXAttributeItem::Attribute(attribute) = item else {
-            return None;
-        };
-        let oxc_ast::ast::JSXAttributeName::Identifier(name) = &attribute.name else {
-            return None;
-        };
-        if name.name != target_name {
-            return None;
-        }
-        let Some(JSXAttributeValue::ExpressionContainer(container)) = &attribute.value else {
-            return None;
-        };
-        container.expression.as_expression()
-    })
-}
-
 fn reject_list_control_attributes(
     attributes: &[TemplateAttribute],
     allowed: &[&str],
@@ -2543,6 +2619,11 @@ fn reject_list_control_attributes(
                 "{label} does not support JSX spread attributes."
             )));
         };
+        if label == "<For>" && name == "ref" {
+            return Err(unsupported_list(
+                "<For> has no `ref` attribute. A virtual list takes it as an option: `virtual={{ size: 32, ref: list }}`.",
+            ));
+        }
         if !allowed.iter().any(|allowed_name| *allowed_name == name) {
             return Err(unsupported_list(format!(
                 "{label} supports only `{}`.",
@@ -2674,6 +2755,7 @@ fn lower_list_virtual(
                 header_rows: None,
                 scaled: None,
                 on_range_change: None,
+                r#ref: None,
             }));
         }
         Some(JSXAttributeValue::ExpressionContainer(container)) => {
@@ -2701,6 +2783,7 @@ fn lower_list_virtual(
             header_rows: None,
             scaled: None,
             on_range_change: None,
+            r#ref: None,
         }));
     }
     let Expression::ObjectExpression(object) = inner else {
@@ -2718,6 +2801,7 @@ fn lower_list_virtual(
     let mut header_rows: Option<TemplateListVirtualNumber> = None;
     let mut scaled: Option<TemplateListVirtualScaled> = None;
     let mut on_range_change: Option<String> = None;
+    let mut list_ref: Option<String> = None;
     let bindings = metadata.static_bindings.clone();
     let number = |option: &str, value: &Expression<'_>| {
         lower_virtual_number(source, erasure, &bindings, option, value)
@@ -2910,10 +2994,34 @@ fn lower_list_virtual(
                 metadata.record_identifier_uses(&handler_source, &property.value);
                 on_range_change = Some(handler_source);
             }
+            "ref" => {
+                list_ref = Some(match prop_value {
+                    Expression::Identifier(identifier) if identifier.name != "undefined" => {
+                        identifier.name.as_str().to_owned()
+                    }
+                    Expression::ArrowFunctionExpression(_) => {
+                        let callback_source = erased_source_span(
+                            source,
+                            erasure,
+                            SourceSpan::from_oxc(property.value.span()),
+                        )?
+                        .trim()
+                        .to_owned();
+                        metadata.record_identifier_uses(&callback_source, &property.value);
+                        callback_source
+                    }
+                    _ => {
+                        return Err(unsupported_list_at(
+                            "<For> `virtual.ref` must be a setup `let` variable or an inline arrow function, such as `let list = null as VirtualListHandle | null` with `virtual={{ size: 32, ref: list }}`.",
+                            SourceSpan::from_oxc(property.span).to_diagnostic(),
+                        ));
+                    }
+                });
+            }
             other => {
                 return Err(unsupported_list_at(
                     format!(
-                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, and `onRangeChange`."
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, and `ref`."
                     ),
                     element_span,
                 ));
@@ -2948,6 +3056,7 @@ fn lower_list_virtual(
         header_rows,
         scaled,
         on_range_change,
+        r#ref: list_ref,
     }))
 }
 

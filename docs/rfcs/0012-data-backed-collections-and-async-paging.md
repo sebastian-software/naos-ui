@@ -11,6 +11,8 @@ As shipped, two parts of this text differ from the code:
   option, so their keys don't dedupe, hydrate, or share pages.
 * `shiftNext()` exists only on the compiler's internal virtual handle, which
   is not public API. There is no public `virtual.shiftNext()`.
+* That handle has no `range()` or `scrollToIndex()`. `onRangeChange` reports the
+  window, and `virtual={{ ref: list }}` gives components `list.scrollToIndex()`.
 Date: 2026-12-05
 Tracking Issue: #255
 Predecessor: [RFC 0011: List Virtualization](0011-list-virtualization.md)

@@ -1,15 +1,5 @@
-export type VirtualScrollAlign = "start" | "center" | "end" | "auto"
-
 export type VirtualHandle = {
-  measure: () => void
-  persist: (key: unknown) => void
-  range: () => { readonly start: number; readonly end: number; readonly count: number }
-  scrollToIndex: (
-    index: number,
-    options?: { align?: VirtualScrollAlign; behavior?: ScrollBehavior },
-  ) => void
   shiftNext: () => void
-  unpersist: (key: unknown) => void
 }
 
 const VIRTUAL_SYMBOL = Symbol.for("naos.virtual")

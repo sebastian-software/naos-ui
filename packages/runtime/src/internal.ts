@@ -3126,6 +3126,126 @@ export function checkVirtualNumbers(tagName: string, numbers: Record<string, unk
   }
 }
 
+/** What a jump uses of a driver of `@naos-ui/virtual`. */
+type JumpDriver = {
+  readonly scroller: HTMLElement | Window
+  measure(): void
+  scrollToIndex(index: number, options?: object): void
+}
+
+/** The arguments of `scrollToIndex()` and, once it waits, the scroll offset it waits at. */
+type ListJump = [index: number, options?: object, waitsAt?: number]
+
+/** Drivers whose hidden list a jump waits for, with what ends the wait. */
+const hiddenLists = /* @__PURE__ */ new WeakMap<JumpDriver, () => void>()
+
+/** The scroll offset of a scroller, or `undefined` while it has no viewport. */
+function scrollOffset(scroller: HTMLElement | Window): number | undefined {
+  if ("scrollY" in scroller) return scroller.scrollY
+  return scroller.clientHeight ? scroller.scrollTop : undefined
+}
+
+/**
+ * Notes where the reader is while a jump waits, so it can tell whether they
+ * scrolled. It does so in the next frame, because until then the driver, or a
+ * router that just mounted the page, may scroll as well.
+ */
+function holdListJump(kernel: Kernel, driver: JumpDriver | undefined, jump: ListJump): void {
+  globalThis.requestAnimationFrame?.(() => {
+    jump[2] = driver && kernel.element.isConnected ? scrollOffset(driver.scroller) : undefined
+  })
+}
+
+/** `scrollToIndex()` of a virtual list's `ref`. Like a state write, it waits for the next update. */
+export function requestListJump(
+  kernel: Kernel,
+  source: number | string,
+  driver: JumpDriver | undefined,
+  jump: ListJump,
+): void {
+  holdListJump(kernel, driver, jump)
+  markStructuralDirty(kernel, source)
+  scheduleFlush(kernel)
+}
+
+/**
+ * Generated code calls this with a requested jump after it rendered the list.
+ * Returns `false` while the list is empty, hidden or disconnected. The jump
+ * then stays for the next update, which also comes once a hidden list shows. A
+ * reader who scrolled in the meantime stays where they are.
+ */
+export function runListJump(
+  kernel: Kernel,
+  source: number | string,
+  list: Element,
+  driver: JumpDriver,
+  jump: ListJump,
+  count: number,
+): boolean {
+  // The next connection brings a new driver.
+  if (!kernel.element.isConnected) return false
+  const { scroller } = driver
+  // `checkVisibility()` also knows a closed <details> and `content-visibility`.
+  const isShown = () => scrollOffset(scroller) !== undefined && list.checkVisibility?.() !== false
+  const shown = isShown()
+  const stop = hiddenLists.get(driver)
+  if (stop && shown) {
+    stop()
+    // The list may have corrected its scroll offset as soon as it showed, so
+    // that says nothing about the reader. Their scrolling ended the wait below.
+    jump[2] = undefined
+  }
+  const offset = scrollOffset(scroller)
+  if (jump[2] !== undefined && offset !== undefined && jump[2] !== offset) {
+    stop?.()
+    return true
+  }
+  if (shown && count > 0) {
+    jump[2] = undefined
+    driver.measure()
+    driver.scrollToIndex(jump[0], jump[1])
+    return true
+  }
+  if (!shown && !stop && globalThis.ResizeObserver) {
+    watchHiddenList(kernel, source, list, driver, isShown)
+  }
+  holdListJump(kernel, driver, jump)
+  return false
+}
+
+/** Updates the component once a hidden list shows, or when the content around it scrolls. */
+function watchHiddenList(
+  kernel: Kernel,
+  source: number | string,
+  list: Element,
+  driver: JumpDriver,
+  isShown: () => boolean,
+): void {
+  const { scroller } = driver
+  const signal = lifecycleSignal(kernel)
+  // The document gets the scroll events of its scrolling element.
+  const { ownerDocument } = list
+  const scrolls = scroller === ownerDocument.scrollingElement ? ownerDocument : scroller
+  const update = () => {
+    markStructuralDirty(kernel, source)
+    scheduleFlush(kernel)
+  }
+  const observer = new ResizeObserver(() => {
+    if (isShown()) update()
+  })
+  const stop = () => {
+    observer.disconnect()
+    hiddenLists.delete(driver)
+    scrolls.removeEventListener("scroll", update)
+    signal.removeEventListener("abort", stop)
+  }
+  hiddenLists.set(driver, stop)
+  scrolls.addEventListener("scroll", update)
+  signal.addEventListener("abort", stop)
+  observer.observe(list)
+  if (!("scrollY" in scroller)) observer.observe(scroller)
+}
+
 let sharedInertDocument: Document | undefined
 
 /**

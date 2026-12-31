@@ -616,10 +616,11 @@ export function scaledContainerDriver(
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     horizontal,
     getScrollOffset: readerPosition,
+    getMaxScrollOffset: () => (isScaled() ? Infinity : renderedMaxScroll() - containerOffset),
     setScrollOffset(px, correction) {
       const position = correction ? px - includedJump : px
       deferredJump = includedJump = 0
-      if (anchor === "end" && pinnedToEnd) {
+      if (pinnedToEnd) {
         scheduleEnd(true)
         return
       }
@@ -636,7 +637,6 @@ export function scaledContainerDriver(
       }
     },
     getViewportSize: () => viewportSize,
-    isAnchorEnd: () => anchor === "end",
     isPinnedToEnd: () => pinnedToEnd,
     // The reachable destination, so a finished smooth scroll matches it.
     // Scaled targets are already clamped, and scrolls land on them exactly.
@@ -822,8 +822,9 @@ export function scaledContainerDriver(
       syncedScaled = isScaled()
       scrollOverride = next
       schedulePostRenderScroll(next)
-    } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
-      scheduleEnd()
+    } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
+      // A hidden list has no end to scroll the content around it to.
+      if (container.checkVisibility?.() !== false) scheduleEnd()
     } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).
@@ -894,7 +895,10 @@ export function scaledContainerDriver(
       setScroll(next, behavior)
     }
 
-    if (!smooth) {
+    if (smooth) {
+      // Away from the end, the pin must not pull the scroll back.
+      pinnedToEnd &&= isAtEnd(next)
+    } else {
       const applied = getScroll()
       if (Math.abs(applied - next) > 1) {
         // Retried after the render with the caller's behavior.
