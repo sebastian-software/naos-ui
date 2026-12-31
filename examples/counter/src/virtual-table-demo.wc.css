@@ -1,0 +1,162 @@
+:host {
+  /* The same as ROW_HEIGHT in the component. */
+  --row-height: 40px;
+  display: block;
+  min-width: 0;
+  font-family: inherit;
+  color: #18202a;
+}
+
+.panel {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+p {
+  margin: 0;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: #475569;
+}
+
+p strong {
+  color: #0f766e;
+}
+
+.viewport {
+  block-size: 320px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  background: #ffffff;
+}
+
+table {
+  /* Otherwise the columns change their width with the rows that are in the DOM. */
+  table-layout: fixed;
+  inline-size: 100%;
+  min-inline-size: 60rem;
+  /* A collapsed border would scroll away from the sticky header. */
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+th,
+td {
+  box-sizing: border-box;
+  block-size: var(--row-height);
+  padding: 0 0.75rem;
+  border-block-end: 1px solid #eef2f6;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+thead th {
+  position: sticky;
+  inset-block-start: 0;
+  padding: 0;
+  border-block-end-color: #cbd5e1;
+  background: #f8fafc;
+}
+
+[data-column="id"] {
+  inline-size: 6rem;
+}
+
+[data-column="status"],
+[data-column="date"] {
+  inline-size: 7rem;
+}
+
+[data-column="items"] {
+  inline-size: 5.5rem;
+}
+
+[data-column="weight"],
+[data-column="total"] {
+  inline-size: 7.5rem;
+}
+
+button {
+  box-sizing: border-box;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+  padding: 0 0.75rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  text-align: inherit;
+  cursor: pointer;
+}
+
+button:hover {
+  color: #0f766e;
+}
+
+[aria-sort] button {
+  color: #0f766e;
+}
+
+/* The empty text after the slash keeps screen readers from reading the arrow. */
+[aria-sort] button::after {
+  content: " \2191" / "";
+}
+
+[aria-sort="descending"] button::after {
+  content: " \2193" / "";
+}
+
+[data-column="items"],
+[data-column="weight"],
+[data-column="total"],
+.number {
+  text-align: end;
+}
+
+tbody th,
+tbody td {
+  /* scrollIntoView() leaves this much room, so that no row stops behind the sticky header. */
+  scroll-margin-block-start: var(--row-height);
+}
+
+tbody th {
+  font-weight: 600;
+  color: #64748b;
+}
+
+tbody tr {
+  cursor: pointer;
+}
+
+tbody tr:hover {
+  background: #f8fafc;
+}
+
+tbody tr[aria-selected="true"] {
+  background: #ccfbf1;
+}
+
+:focus-visible {
+  outline: 2px solid #0f766e;
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  tbody tr[aria-selected="true"] {
+    forced-color-adjust: none;
+    background: SelectedItem;
+  }
+
+  tbody tr[aria-selected="true"] > * {
+    color: SelectedItemText;
+    outline-color: currentColor;
+  }
+}

@@ -88,6 +88,13 @@ Unlike `@naos-ui/runtime`, `@naos-ui/virtual` gets no `/internal` entry:
 generated code only imports functions that hand-written lists need too. What only
 the drivers and layouts share isn't exported at all.
 
+## Addendum (2026-12-31): No Hybrid Mode
+
+The hybrid mode with `content-visibility: auto`, which the alternatives above
+kept in reserve, won't be built. Part 4 of
+[RFC 0013](../rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md) has
+the reasons.
+
 ## Related Milestones
 
 - Tracking Issue #255 (Built-in list virtualization)
