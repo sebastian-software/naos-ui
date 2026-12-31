@@ -136,9 +136,10 @@ phase and stay as they were.
   the page loaded again and that the browser passed the saved state to the
   control. A form-associated element written by hand runs next to the compiled
   ones and behaves the same.
-* The compiler now rejects two things it used to accept without keeping them: a
-  second `formControl()` in a component, and a `disabled` option that is not a
-  boolean prop.
+* The compiler now rejects what it used to accept without keeping it: a second
+  `formControl()` in a component, `formControl()` and the other setup helpers
+  outside the statements of the component body, and a `disabled` option that is
+  not a boolean prop.
 * The rest of the API is unchanged.
 
 ## Related Milestones

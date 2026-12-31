@@ -2389,7 +2389,7 @@ impl<'a> CodeGenerator<'a> {
         if !self.element_ref_names.is_empty() {
             writeln!(code, "  #refs = {{}};").map_err(format_error)?;
         }
-        if self.form_disabled_applies() {
+        if self.module.form_disabled_prop().is_some() {
             writeln!(code, "  #formDisabled = false;").map_err(format_error)?;
         }
         if !self.module.props.is_empty() {
@@ -2782,7 +2782,7 @@ impl<'a> CodeGenerator<'a> {
             writeln!(code, "      return ({lowered}){call};").map_err(format_error)?;
             writeln!(code, "    }},").map_err(format_error)?;
         }
-        if self.form_disabled_applies() {
+        if self.module.form_disabled_prop().is_some() {
             writeln!(
                 code,
                 "    formDisabled(disabled) {{ this.#formDisabled = disabled; }},"
@@ -2790,19 +2790,6 @@ impl<'a> CodeGenerator<'a> {
             .map_err(format_error)?;
         }
         Ok(())
-    }
-
-    /// Whether a disabled `<fieldset>` turns a boolean prop of the control on.
-    fn form_disabled_applies(&self) -> bool {
-        self.module
-            .form_controls
-            .first()
-            .and_then(|form| form.disabled_expression.as_deref())
-            .is_some_and(|disabled| {
-                self.module.props.iter().any(|prop| {
-                    prop.local_name == disabled.trim() && matches!(prop.kind, PropKind::Boolean)
-                })
-            })
     }
 
     fn emit_mount(&self, code: &mut String) -> CompilerResult<()> {

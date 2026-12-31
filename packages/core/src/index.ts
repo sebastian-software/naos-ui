@@ -195,7 +195,7 @@ export type FormControlOptions = {
   afterValidate?(internals: ElementInternals): void
   /**
    * Restore defaults when the owning form resets. Without it, every `state()` of
-   * the component returns to its initial value.
+   * the component is initialized again from the current props.
    */
   reset?(): void
   /**

@@ -438,7 +438,8 @@ hydration. Later prop or attribute changes do not bind `selected` back to
 ## Form Controls
 
 `formControl()` is an authoring helper for custom controls that need to
-participate in a real `<form>`. A component can call it once.
+participate in a real `<form>`. A component can call it once, directly in its
+body like `state()`.
 
 ```ts snippet
 export function Toggle({ disabled = false, pressed = false, value = "on" }) {
@@ -456,9 +457,12 @@ export function Toggle({ disabled = false, pressed = false, value = "on" }) {
 ```
 
 `disabled` takes a boolean prop, which is then also true while an enclosing
-`<fieldset>` is disabled. The compiler rejects any other expression. Without a
-`reset` arrow, a form reset returns every `state()` of the component to its
-initial value.
+`<fieldset>` is disabled. The compiler rejects any other expression.
+
+Without a `reset` arrow, a form reset initializes every `state()` of the
+component again. It uses the current props, not the ones from the first render:
+if `state(value)` started with 2 and a script has set `value` to 7 since, the
+reset gives 7. A native input does the same with its `defaultValue`.
 
 The browser reads the field name from the host's `name` attribute and skips
 the field if the host has a `disabled` attribute. A component that declares

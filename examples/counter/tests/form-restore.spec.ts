@@ -15,12 +15,35 @@ import { renderDeclarativeShadowDom } from "../../../packages/compiler/dist/inde
 // state as well, the browser is the reason; if only `<demo-quantity>` does,
 // Naos is.
 
-type Recorded = Window & { left?: boolean; restored: Record<string, unknown[]> }
+type Recorded = Window & {
+  /** Whether each element was defined before or after the page's `load` event. */
+  defined: Record<string, "before load" | "after load">
+  left?: boolean
+  restored: Record<string, unknown[]>
+}
 
 const quantity = new URL("../src/quantity.wc.tsx", import.meta.url)
 const styles = new URL("../src/quantity.wc.css", import.meta.url)
 
-async function formPage(defineAfterLoad: boolean) {
+const plainQuantity = `customElements.define("plain-quantity", class extends HTMLElement {
+  static formAssociated = true
+  #internals = this.attachInternals()
+  connectedCallback() { this.set(2) }
+  set(count) { this.#internals.setFormValue(String(count), "count:" + count) }
+  formStateRestoreCallback(state) { this.set(state.replace("count:", "")) }
+})`
+
+// The page's `load` event waits for a static import, but not for `import()`.
+const scripts = {
+  "before load": `import "/src/quantity.wc.tsx"
+${plainQuantity}`,
+  "after load": `addEventListener("load", () => setTimeout(() => {
+  ${plainQuantity}
+  import("/src/quantity.wc.tsx")
+}))`,
+}
+
+async function formPage(timing: keyof typeof scripts) {
   const prerendered = renderDeclarativeShadowDom({
     filename: quantity.pathname,
     inlineStyles: { css: await readFile(styles, "utf8") },
@@ -37,29 +60,16 @@ async function formPage(defineAfterLoad: boolean) {
       <demo-quantity name="compiled" label="Compiled" value="2"></demo-quantity>
       ${prerendered.html}
     </form>
-    <script type="module">
-      if (${defineAfterLoad}) {
-        await new Promise((resolve) => addEventListener("load", resolve, { once: true }))
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
-      customElements.define("plain-quantity", class extends HTMLElement {
-        static formAssociated = true
-        #internals = this.attachInternals()
-        connectedCallback() { this.set(2) }
-        set(count) { this.#internals.setFormValue(String(count), "count:" + count) }
-        formStateRestoreCallback(state) { this.set(state.replace("count:", "")) }
-      })
-      await import("/src/quantity.wc.tsx")
-    </script>
+    <script type="module">${scripts[timing]}</script>
   </body>
 </html>`
 }
 
-for (const definition of ["with the page", "after the page has loaded"]) {
-  test(`form controls defined ${definition} get their state back on history navigation`, async ({
+for (const timing of ["before load", "after load"] as const) {
+  test(`form controls defined ${timing} get their state back on history navigation`, async ({
     page,
   }) => {
-    const body = await formPage(definition !== "with the page")
+    const body = await formPage(timing)
     await page.route("**/form-restore.html", (route) =>
       route.fulfill({ body, contentType: "text/html" }),
     )
@@ -72,9 +82,15 @@ for (const definition of ["with the page", "after the page has loaded"]) {
     // Records what the browser passes to each control.
     await page.addInitScript(() => {
       const recorded = window as unknown as Recorded
+      recorded.defined = {}
       recorded.restored = {}
+      let loaded = false
+      addEventListener("load", () => {
+        loaded = true
+      })
       const define = customElements.define
       customElements.define = function (name, element, options) {
+        recorded.defined[name] = loaded ? "after load" : "before load"
         const { formStateRestoreCallback: restore } = element.prototype
         element.prototype.formStateRestoreCallback = function (...state: unknown[]) {
           recorded.restored[this.getAttribute("name")] = state
@@ -118,13 +134,14 @@ for (const definition of ["with the page", "after the page has loaded"]) {
     const saved = ["count:5", "restore"]
     expect(
       await page.evaluate(() => {
-        const { left, restored } = window as unknown as Recorded
+        const { defined, left, restored } = window as unknown as Recorded
         const [navigation] = performance.getEntriesByType(
           "navigation",
         ) as PerformanceNavigationTiming[]
-        return { left, navigation: navigation?.type, restored }
+        return { defined, left, navigation: navigation?.type, restored }
       }),
     ).toEqual({
+      defined: { "demo-quantity": timing, "plain-quantity": timing },
       left: undefined,
       navigation: "back_forward",
       restored: { compiled: saved, plain: saved, prerendered: saved },

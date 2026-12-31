@@ -2577,7 +2577,9 @@ mod tests {
             format!(
                 r#"
           import {{ formControl, state }} from "@naos-ui/core";
-          export function Field({{ disabled: off = false, name = "", rich = [] }}) {{
+          type Name = string;
+          type Props = {{ disabled?: boolean; name?: string; label?: Name }};
+          export function Field({{ disabled: off = false, name = "", label = "" }}: Props) {{
             const busy = state(false);
             const form = formControl({{ value: () => name, disabled: {disabled} }});
             return <input disabled={{off || busy()}} />;
@@ -2599,7 +2601,7 @@ mod tests {
             "busy()",
             "true",
             "name",
-            "rich",
+            "label",
             "missing",
         ] {
             let source = source(expression);
@@ -2615,6 +2617,154 @@ mod tests {
             );
             let span = diagnostic.span.expect("span of the option value");
             assert_eq!(&source[span.start..span.end], expression);
+        }
+    }
+
+    /// The compiler cannot resolve these types, so the props stay
+    /// property-only. A disabled fieldset turns them on all the same.
+    #[test]
+    fn form_control_disabled_takes_a_prop_whose_type_does_not_resolve() {
+        let alias = "type Flag = boolean;";
+        for (types, props) in [
+            (alias, "{ disabled = false }: { disabled?: Flag }"),
+            (alias, "{ disabled }: { disabled?: Flag }"),
+            (
+                "type Flag = boolean; interface Props { disabled?: Flag }",
+                "{ disabled = false }: Props",
+            ),
+            (
+                "type Flag = boolean; interface Base { disabled?: Flag } interface Props extends Base {}",
+                "{ disabled = false }: Props",
+            ),
+            (
+                "type Flag = boolean; type Props = { name?: string } & { disabled?: Flag }",
+                "{ disabled = false }: Props",
+            ),
+            (
+                "type Base = { disabled?: boolean }; type Props = Pick<Base, \"disabled\">",
+                "{ disabled = false }: Props",
+            ),
+            (
+                "type Base = { disabled?: boolean; name?: string }; type Props = Omit<Base, \"name\">",
+                "{ disabled }: Props",
+            ),
+            (
+                "import type { Flag } from \"./types\";",
+                "{ disabled = false }: { disabled?: Flag }",
+            ),
+            (
+                "import type { Props } from \"./types\";",
+                "{ disabled = false }: Props",
+            ),
+            (
+                "import type { Props } from \"./types\";",
+                "{ disabled }: Props",
+            ),
+        ] {
+            let source = format!(
+                r#"
+          import {{ formControl }} from "@naos-ui/core";
+          {types}
+          export function Field({props}) {{
+            const form = formControl({{ value: () => "", disabled }});
+            return <button disabled={{disabled}} />;
+          }}"#
+            );
+            let code = transform_component_module(&source, "field.wc.tsx")
+                .unwrap_or_else(|error| panic!("{types} {props}: {error}"))
+                .code;
+            assert!(
+                code.contains("formDisabled(disabled) { this.#formDisabled = disabled; }")
+                    && code.contains("(this.#props.disabled || this.#formDisabled)"),
+                "{types} {props}: {code}"
+            );
+        }
+    }
+
+    #[test]
+    fn setup_helpers_are_rejected_where_the_compiler_would_not_lower_them() {
+        let source = |setup: &str, handler: &str, text: &str| {
+            format!(
+                r#"
+          import {{ computed, effect, event, formControl, inspect, onConnected, onDisconnected, state as createState, state }} from "@naos-ui/core";
+          const api = {{ formControl: (options) => options }};
+          export function Field({{ value = "" }}: {{ value?: string }}) {{
+            {setup}
+            return <button onClick={{(event) => {{ {handler} }}}}>{{{text}}}</button>;
+          }}"#
+            )
+        };
+        let control = "formControl({ value: () => \"\" })";
+        for (setup, handler, text, name) in [
+            (
+                format!("const form = {control}; const other = state({control});"),
+                "",
+                "value",
+                "formControl",
+            ),
+            (
+                "const form = formControl({ value: () => String(formControl({ value: () => value })) });".to_owned(),
+                "",
+                "value",
+                "formControl",
+            ),
+            (
+                format!("const form = {control};"),
+                "formControl({ value: () => value })",
+                "value",
+                "formControl",
+            ),
+            (format!("effect(() => {{ {control} }});"), "", "value", "formControl"),
+            ("const late = state(formControl);".to_owned(), "", "value", "formControl"),
+            (String::new(), "", "state(1)()", "state"),
+            (String::new(), "createState(1)", "value", "createState"),
+            (String::new(), "computed(() => 1)", "value", "computed"),
+            (String::new(), "effect(() => {})", "value", "effect"),
+            (String::new(), "inspect(value)", "value", "inspect"),
+            ("effect(() => { onConnected(() => {}) });".to_owned(), "", "value", "onConnected"),
+            ("effect(() => { onDisconnected(() => {}) });".to_owned(), "", "value", "onDisconnected"),
+            ("effect(() => { event(\"done\").emit() });".to_owned(), "", "value", "event"),
+        ] {
+            let source = source(&setup, handler, text);
+            let error = transform_component_module(&source, "field.wc.tsx")
+                .err()
+                .unwrap_or_else(|| panic!("{setup} {handler} {text} is not kept"));
+            let diagnostic = &error.diagnostics_with_source("field.wc.tsx", Some(&source))[0];
+            assert_eq!(diagnostic.code, "NAOS_UNSUPPORTED_SETUP_STATEMENT");
+            assert!(
+                diagnostic
+                    .message
+                    .starts_with(&format!("`{name}` from @naos-ui/core only works directly")),
+                "{}",
+                diagnostic.message
+            );
+            let span = diagnostic.span.expect("span of the helper");
+            assert_eq!(&source[span.start..span.end], name);
+        }
+        // Other things with the same names are the author's own.
+        for (setup, handler) in [
+            (
+                "const change = event(\"change\");",
+                "event.preventDefault(); change.emit()",
+            ),
+            (
+                "",
+                "const formControl = (options) => options; formControl({})",
+            ),
+            ("", "{ function state() {} } api.formControl({ state: 1 })"),
+            ("", "[1].map((state) => state + 1)"),
+            (
+                "effect(() => { const run = (effect) => effect(); run(() => {}) });",
+                "",
+            ),
+            (
+                "const count = state<ReturnType<typeof state>>(0);",
+                "count.set(1)",
+            ),
+        ] {
+            let source = source(setup, handler, "value");
+            transform_component_module(&source, "field.wc.tsx")
+                .unwrap_or_else(|error| panic!("{setup} {handler}: {error}"));
         }
     }
 

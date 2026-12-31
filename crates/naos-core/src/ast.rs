@@ -581,6 +581,9 @@ impl<'a, 'program> AstAnalyzer<'a, 'program> {
                     facts.module_statements.push(ModuleStatement { source });
                 }
             }
+            if let Some(function) = self.program.body.iter().find_map(component_function) {
+                reject_misplaced_setup_helpers(function, &component_name, &facts.core_locals)?;
+            }
         }
         facts.metadata.type_erasure = self.type_erasure;
         facts.metadata.jsx_expression_spans = self.jsx_expression_spans;
@@ -655,6 +658,64 @@ fn is_component_function(function: &Function<'_>) -> bool {
             .id
             .as_ref()
             .is_some_and(|identifier| is_pascal_case_identifier(identifier.name.as_str()))
+}
+
+/// The exported component a statement declares.
+fn component_function<'p, 'a>(statement: &'p Statement<'a>) -> Option<&'p Function<'a>> {
+    let function = match statement {
+        Statement::ExportDeclaration(export) => match &export.declaration {
+            Declaration::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+            ExportDefaultDeclarationKind::FunctionDeclaration(function) => function,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    is_component_function(function).then_some(function)
+}
+
+/// Helpers of `@naos-ui/core` that the compiler only reads as a statement of
+/// the component body. The generated module does not import them.
+const SETUP_HELPERS: [&str; 8] = [
+    "state",
+    "computed",
+    "event",
+    "formControl",
+    "effect",
+    "inspect",
+    "onConnected",
+    "onDisconnected",
+];
+
+/// Rejects setup helpers in a callback, in the template or in another call,
+/// where they would throw a `ReferenceError`. `capture_body_statement()` has
+/// already checked the calls that are statements of the component body.
+fn reject_misplaced_setup_helpers(
+    function: &Function<'_>,
+    component_name: &str,
+    core_locals: &[(String, String)],
+) -> CompilerResult<()> {
+    let mut setup_calls = Vec::new();
+    let mut keep_call = |expression: &Expression<'_>| {
+        if let Expression::CallExpression(call) = expression {
+            setup_calls.push(call.callee.span());
+        }
+    };
+    for statement in function.body.iter().flat_map(|body| &body.statements) {
+        match statement {
+            Statement::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    declarator.init.iter().for_each(&mut keep_call);
+                }
+            }
+            Statement::ExpressionStatement(statement) => keep_call(&statement.expression),
+            _ => {}
+        }
+    }
+    ScopedReferenceChecker::new(component_name, core_locals, Some(setup_calls))
+        .check(|checker| checker.visit_function(function, oxc_syntax::scope::ScopeFlags::Function))
 }
 
 /// Source of a module-scope statement the generated module keeps, or `None`
@@ -770,29 +831,8 @@ fn module_statement_source(
         }
     }
 
-    let mut checker = ModuleCodeChecker {
-        component_name,
-        class_name,
-        core_locals,
-        scopes: Vec::new(),
-        scope_stack: Vec::new(),
-        next_scope: 0,
-        collecting: true,
-        var_binding: false,
-        saved_var_binding: Vec::new(),
-        in_params: Vec::new(),
-        class_expression_name: None,
-        error: None,
-    };
-    // The first pass records what each nested scope binds, so hoisted
-    // bindings shadow references that come before them too.
-    checker.visit_statement(statement);
-    checker.collecting = false;
-    checker.next_scope = 0;
-    checker.visit_statement(statement);
-    if let Some(error) = checker.error {
-        return Err(error);
-    }
+    ScopedReferenceChecker::new(component_name, core_locals, None)
+        .check(|checker| checker.visit_statement(statement))?;
     Ok(Some(
         erased_source_span(source, erasure, SourceSpan::from_oxc(statement.span()))?.into_owned(),
     ))
@@ -825,15 +865,19 @@ fn reject_generated_export_name(
     ))
 }
 
-/// Rejects module code that would break once the component function becomes
-/// a generated class.
+/// Rejects code that would break once the component function becomes a
+/// generated class: module code that uses the component or a helper of
+/// `@naos-ui/core`, and misplaced setup helpers in the component.
 ///
 /// It runs twice over a statement: first to record which names each nested
 /// scope binds, then to check references against the scopes that enclose
 /// them, so a local `state` or `Card` shadows the module binding. Bindings of
 /// the statement itself are module-scope and can't shadow an import or the
 /// component, since redeclaring those doesn't parse.
-struct ModuleCodeChecker<'name> {
+struct ScopedReferenceChecker<'name> {
+    /// Callees of the setup calls the compiler has captured. Set when it
+    /// checks the component function instead of module code.
+    setup_calls: Option<Vec<Span>>,
     component_name: &'name str,
     class_name: String,
     /// `(imported, local)` value imports from `@naos-ui/core`.
@@ -866,7 +910,39 @@ struct CheckerScope {
     names: Vec<String>,
 }
 
-impl ModuleCodeChecker<'_> {
+impl<'name> ScopedReferenceChecker<'name> {
+    fn new(
+        component_name: &'name str,
+        core_locals: &'name [(String, String)],
+        setup_calls: Option<Vec<Span>>,
+    ) -> Self {
+        Self {
+            setup_calls,
+            component_name,
+            class_name: format!("{component_name}Element"),
+            core_locals,
+            scopes: Vec::new(),
+            scope_stack: Vec::new(),
+            next_scope: 0,
+            collecting: true,
+            var_binding: false,
+            saved_var_binding: Vec::new(),
+            in_params: Vec::new(),
+            class_expression_name: None,
+            error: None,
+        }
+    }
+
+    /// The first pass records what each nested scope binds, so hoisted
+    /// bindings shadow references that come before them too.
+    fn check(mut self, visit: impl Fn(&mut Self)) -> CompilerResult<()> {
+        visit(&mut self);
+        self.collecting = false;
+        self.next_scope = 0;
+        visit(&mut self);
+        self.error.map_or(Ok(()), Err)
+    }
+
     fn reject(&mut self, message: String, span: Span) {
         if !self.collecting && self.error.is_none() {
             self.error = Some(unsupported_with_code_and_span(
@@ -916,7 +992,7 @@ impl ModuleCodeChecker<'_> {
     }
 }
 
-impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
+impl<'a> Visit<'a> for ScopedReferenceChecker<'_> {
     fn enter_scope(
         &mut self,
         flags: oxc_syntax::scope::ScopeFlags,
@@ -1024,6 +1100,10 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     }
 
     fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        if self.setup_calls.is_some() {
+            walk::walk_jsx_element(self, element);
+            return;
+        }
         self.reject(
             "JSX outside the component's returned template is not supported.".to_owned(),
             element.span,
@@ -1031,6 +1111,10 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     }
 
     fn visit_jsx_fragment(&mut self, fragment: &oxc_ast::ast::JSXFragment<'a>) {
+        if self.setup_calls.is_some() {
+            walk::walk_jsx_fragment(self, fragment);
+            return;
+        }
         self.reject(
             "JSX outside the component's returned template is not supported.".to_owned(),
             fragment.span,
@@ -1069,6 +1153,22 @@ impl<'a> Visit<'a> for ModuleCodeChecker<'_> {
     fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
         let name = identifier.name.as_str();
         if self.collecting || self.is_shadowed(name) {
+            return;
+        }
+        if let Some(setup_calls) = &self.setup_calls {
+            if self.error.is_none()
+                && !setup_calls.contains(&identifier.span)
+                && self.core_locals.iter().any(|(imported, local)| {
+                    local == name && SETUP_HELPERS.contains(&imported.as_str())
+                })
+            {
+                self.error = Some(unsupported_setup_statement(
+                    format!(
+                        "`{name}` from @naos-ui/core only works directly in the component body, not in another call, a callback or the template."
+                    ),
+                    identifier.span,
+                ));
+            }
             return;
         }
         if name == self.component_name {

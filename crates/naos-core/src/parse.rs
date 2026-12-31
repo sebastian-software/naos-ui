@@ -143,7 +143,8 @@ fn analyze_function_component(
         function_component.semantics.form_disabled_span,
     ) && !props
         .iter()
-        .any(|prop| prop.local_name == disabled && prop.kind == PropKind::Boolean)
+        .zip(&function_component.props)
+        .any(|(prop, source)| prop.local_name == disabled && may_be_boolean(prop, source))
     {
         return Err(form_disabled_error(span));
     }
@@ -177,6 +178,17 @@ fn analyze_function_component(
             )
         })?,
     })
+}
+
+/// Whether nothing the compiler knows about a prop rules out a boolean. The
+/// type of a rich prop is unknown when it uses an alias or an import, so
+/// TypeScript checks that one.
+const fn may_be_boolean(prop: &PropDefinition, source: &AstFunctionProp) -> bool {
+    match prop.kind {
+        PropKind::Boolean => true,
+        PropKind::Rich => matches!(source.default_kind, None | Some(PropKind::Boolean)),
+        PropKind::String | PropKind::Number => false,
+    }
 }
 
 fn capture_function_component(

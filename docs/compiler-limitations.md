@@ -95,7 +95,8 @@ callbacks support browser state restoration. Optional `validate`,
 `afterValidate` and `reset` callbacks handle constraint validation and reset.
 The callbacks use synchronous arrow functions. The optional `model` is the
 literal `"value"` or `"checked"`. `disabled` takes a boolean prop identifier
-and no other expression. Generated bindings combine that
+and no other expression. The prop's type may be an alias or imported; the
+compiler can't resolve those and leaves the check to TypeScript. Generated bindings combine that
 prop with the effective form-disabled state, including an enclosing fieldset,
 without reflecting the fieldset state onto the host attribute. A component can
 call `formControl()` once.
@@ -406,6 +407,12 @@ Currently unsupported:
   `if` statements or early returns, and a second `return`. Each one fails with
   `NAOS_UNSUPPORTED_SETUP_STATEMENT` and a span. Inline handlers in JSX
   attributes and derive values with `computed()`.
+* `state()`, `computed()`, `event()`, `formControl()`, `effect()`, `inspect()`,
+  `onConnected()` and `onDisconnected()` anywhere but directly in the component
+  body, for example in an event handler, in the template or as an argument of
+  another call. They fail with `NAOS_UNSUPPORTED_SETUP_STATEMENT` too, because
+  the generated module doesn't import them. A second `formControl()` does as
+  well.
 * More than one exported component per `.wc.tsx` module, and arrow-function or
   `export const` components.
 * React hooks, Solid runtime signals, or framework lifecycle compatibility.
