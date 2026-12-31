@@ -664,9 +664,11 @@ type PrefetchEntry = {
   readonly controller: AbortController
   /** Route module loads running alongside the loaders, if any. */
   readonly loadPromise: Promise<unknown> | null
-  /** Loader data per route level, outermost layout first. Layouts that keep theirs are left out. */
-  readonly levels: ReadonlyArray<Promise<unknown> | undefined>
-  /** All of `levels`. */
+  /** The loaders by route level, outermost layout first. Layouts that keep their data have none. */
+  readonly levels: ReadonlyArray<
+    { readonly controller: AbortController; readonly data: Promise<unknown> } | undefined
+  >
+  /** The data of `levels`. */
   readonly promise: Promise<unknown[]>
   expiresAt: number
   settled: boolean
@@ -830,7 +832,7 @@ export class NaosRouter<
    * takes its own write back only if nothing changed history since.
    */
   #historyWrites = 0
-  /** Prefetches still checking guards or loading modules, by URL, and those nobody needs any more. */
+  /** Prefetches still checking guards or loading modules, by URL. */
   #pendingPrefetches = new Map<AbortController, string>()
   #prefetchObserver: IntersectionObserver | null = null
   /** The links under the pointer and with the focus, and the timers that prefetch them. */
@@ -1142,12 +1144,22 @@ export class NaosRouter<
           throw error
         })
       : null
-    const levels = matched.chain.map((level, index) =>
-      level.loader && !kept[index]
-        ? this.#runLoader(level, levelMatch(match, level, matched.route))
-        : undefined,
+    const levels = matched.chain.map((level, index) => {
+      if (!level.loader || kept[index]) return undefined
+      const { controller: own } = createLinkedAbortController(controller.signal)
+      const ownMatch = { ...match, navigation: { ...navigation, signal: own.signal } }
+      const data = this.#runLoader(level, levelMatch(ownMatch, level, matched.route))
+      return { controller: own, data }
+    })
+    const promise = Promise.all(
+      levels.map((level) =>
+        level?.data.catch((error: unknown) => {
+          // Stopped on its own: the navigation doesn't need this level.
+          if (level.controller.signal.aborted && !controller.signal.aborted) return
+          throw error
+        }),
+      ),
     )
-    const promise = Promise.all(levels)
     entry = {
       controller,
       levels,
@@ -1856,24 +1868,16 @@ export class NaosRouter<
       } else {
         let kept = this.#keptData(levels, url, matchWithoutData.params)
         const prefetched = matched ? this.#consumePrefetchedData(url) : null
-        // It may still load layouts that keep their data now. Nobody waits for
-        // those, so the next navigation stops them.
-        if (
-          prefetched &&
-          !prefetched.settled &&
-          kept.some((data, i) => data && prefetched.levels[i])
-        ) {
-          const { controller, promise } = prefetched
-          this.#pendingPrefetches.set(controller, "")
-          const forget = () => this.#pendingPrefetches.delete(controller)
-          promise.then(forget, forget)
-        }
         const abortPrefetch =
           prefetched && !prefetched.settled ? () => prefetched.controller.abort() : null
         if (abortPrefetch) {
           // A consumed prefetch keeps running on its own controller; forward the
           // consuming navigation's abort so superseding navigations cancel it.
           navigation.signal.addEventListener("abort", abortPrefetch, { once: true })
+        }
+        // Layouts that mounted since the prefetch started keep their data now.
+        for (const [index, data] of kept.entries()) {
+          if (data) prefetched?.levels[index]?.controller.abort()
         }
         const hasLoad = levels.some((level) => level.load)
         if (!hasLoad) {
@@ -1918,7 +1922,9 @@ export class NaosRouter<
             kept[index] && index >= mountedCount ? undefined : { data },
           )
           kept = kept.slice(0, mountedCount)
-          levelData = await this.#loadLevels(levels, matchWithoutData, known)
+          const reloaded = await this.#loadLevels(levels, matchWithoutData, known)
+          // Loaded at different times, so the next navigation keeps none of it.
+          levelData = { ...reloaded, generation: -1 }
           if (!this.#isCurrent(navigation)) return null
         }
       }
@@ -2819,7 +2825,7 @@ export class NaosRouter<
     const load = (level: NaosRoute | NaosFallbackRoute, index: number): unknown => {
       const own = known[index]
       if (own) return own.data
-      return prefetched[index] ?? this.#runLoader(level, levelMatch(leafMatch, level, leaf))
+      return prefetched[index]?.data ?? this.#runLoader(level, levelMatch(leafMatch, level, leaf))
     }
     // Flat routes keep the single-loader path (and its timing) unchanged.
     const values =

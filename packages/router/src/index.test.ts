@@ -2157,28 +2157,85 @@ describe("data of layouts that stay mounted", () => {
     expect(shop.naosRoute!.data).toEqual({ name: "shop", version: 0 })
   })
 
-  it("stops prefetching data that a layout keeps by now, with the next navigation", async () => {
+  it("doesn't keep what loaded before and after a layout was removed", async () => {
+    const { finishAction, layout, loaded, router, waits } = setup()
+    await router.navigate("/shop/eu/order")
+    const submission = router.submit("/shop/eu/order", { formData: {}, method: "post" })
+    await waitForRouterWork()
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    let finish = () => {}
+    waits.item = new Promise((resolve) => (finish = resolve))
+    const url = new URL("/shop/eu/shelf/1/item/2", document.baseURI)
+    const navigation = router.navigate(url)
+    layout().querySelector("app-kept-layout")!.remove()
+    // The shelf loads after both changes, the shop loaded before them.
+    finishAction()
+    await submission
+    url.search = "?lang=de"
+    loaded()
+    finish()
+    await navigation
+    expect(loaded()).toEqual(["shelf"])
+    await router.navigate("/shop/eu/shelf/1/item/3?lang=de")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 1 })
+    // And from there on it is kept again.
+    await router.navigate("/shop/eu/shelf/1/item/4?lang=de")
+    expect(loaded()).toEqual(["item"])
+  })
+
+  it("stops prefetching data that a layout keeps by now", async () => {
     const { layout, loaded, router, signals, waits } = setup()
     await router.navigate("/")
-    let finish = () => {}
-    waits.info = new Promise((resolve) => (finish = resolve))
+    let finishInfo = () => {}
+    waits.info = new Promise((resolve) => (finishInfo = resolve))
     const first = router.navigate("/shop/eu/info")
     await waitForRouterWork()
     loaded()
-    waits.shop = new Promise(() => {})
+    let failShop = () => {}
+    waits.shop = new Promise((_, reject) => (failShop = () => reject(new Error("aborted"))))
+    let finishItem = () => {}
+    waits.item = new Promise((resolve) => (finishItem = resolve))
     const prefetch = router.prefetch("/shop/eu/shelf/1/item/1")
-    void prefetch.catch(() => {})
     await waitForRouterWork()
     expect(loaded()).toEqual(["shop", "shelf", "item"])
-    const { shop } = signals
-    finish()
+    signals.shop!.addEventListener("abort", failShop)
+    finishInfo()
     await first
-    await router.navigate("/shop/eu/shelf/1/item/1")
+    const navigation = router.navigate("/shop/eu/shelf/1/item/1")
+    expect(signals.shop!.aborted).toBe(true)
+    expect(signals.item!.aborted).toBe(false)
+    finishItem()
+    expect((await navigation)!.data).toEqual({ name: "item", version: 0 })
+    await expect(prefetch).resolves.toBeUndefined()
     expect(loaded()).toEqual([])
     expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 0 })
-    expect(shop!.aborted).toBe(false)
-    await router.navigate("/shop/eu/shelf/1/item/2")
-    expect(shop!.aborted).toBe(true)
+  })
+
+  it("lets a page finish loading when an action ends that it replaced", async () => {
+    const { finishAction, layout, router, signals, waits } = setup()
+    await router.navigate("/shop/eu/order")
+    const submission = router.submit("/shop/eu/order", { formData: {}, method: "post" })
+    await waitForRouterWork()
+    let finishInfo = () => {}
+    waits.info = new Promise((resolve) => (finishInfo = resolve))
+    const first = router.navigate("/shop/eu/info")
+    await waitForRouterWork()
+    let finishItem = () => {}
+    waits.item = new Promise((resolve) => (finishItem = resolve))
+    const prefetch = router.prefetch("/shop/eu/shelf/1/item/1")
+    await waitForRouterWork()
+    finishInfo()
+    await first
+    // Takes over the prefetch, whose layout loader it doesn't need any more.
+    const navigation = router.navigate("/shop/eu/shelf/1/item/1")
+    finishAction()
+    await submission
+    expect(signals.item!.aborted).toBe(false)
+    finishItem()
+    expect((await navigation)!.url.pathname).toBe("/shop/eu/shelf/1/item/1")
+    expect(layout().naosRoute!.url.pathname).toBe("/shop/eu/shelf/1/item/1")
+    await prefetch
   })
 
   it("loads again when a reload was asked for but didn't finish", async () => {
