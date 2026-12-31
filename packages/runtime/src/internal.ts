@@ -368,8 +368,8 @@ const F_DECLARATIVE_ROOT = 128
 const F_DOM_PREPARING = 256
 const F_DOM_PREPARED = 512
 const F_IN_QUEUE = 1024
-/** A branch is being built, so not all nodes that an update needs exist. */
-const F_BUILDING = 2048
+/** New branches are being inserted. What their children change waits until they're all there. */
+const F_INSERTING = 2048
 
 /** Bit flags packed into `Kernel.flags` (single 32-bit SMI). */
 export const KERNEL_MOUNTED = F_MOUNTED
@@ -572,6 +572,7 @@ let reflectAdoptedHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let attrRemovalsHook: ((kernel: Kernel) => void) | undefined
 let liveWritesHook: ((kernel: Kernel, cold: KernelCold) => void) | undefined
 let flushChildrenHook: ((start: number) => void) | undefined
+let insertBranchesHook: typeof insertBranches | undefined
 let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) => void) | undefined
 
 /**
@@ -583,6 +584,8 @@ let cleanupEffectsHook: ((kernel: Kernel, cold: KernelCold, connection: number) 
 let updatePassDepth = 0
 let batchingChild: Kernel | null = null
 const syncChildFlushes: Kernel[] = []
+/** Containers of branches that the running update passes built, each followed by its content. */
+const newBranches: Node[] = []
 /** The element whose `setProp()` is reflecting its own attribute right now. */
 let reflectingElement: Element | null = null
 
@@ -1849,7 +1852,7 @@ export function flushSync(kernel: Kernel): void {
 /** Executes the generated update pipeline within one host-update scope. */
 export function flush(kernel: Kernel): void {
   kernel.flags &= ~F_PROP_FLUSH_QUEUED
-  if ((kernel.flags & (F_MOUNTED | F_BUILDING)) !== F_MOUNTED) return
+  if ((kernel.flags & (F_MOUNTED | F_INSERTING)) !== F_MOUNTED) return
 
   let flushError: unknown
   let didFail = false
@@ -1872,7 +1875,19 @@ export function flush(kernel: Kernel): void {
         ? null
         : (overflow ?? emptyDirtySet)
     const extra = bitmask ? overflow : null
-    runUpdatePass(kernel, dirty, extra)
+    const branchStart = newBranches.length
+    let startsOver = false
+    try {
+      runUpdatePass(kernel, dirty, extra)
+    } finally {
+      if (newBranches.length > branchStart) {
+        startsOver = insertBranchesHook!(kernel, branchStart, mask, overflow)
+      }
+    }
+    if (startsOver) {
+      flushSync(kernel)
+      return
+    }
     kernel.spec.syncFormValue?.call(kernel.element, kernel, dirty, extra)
     // A host moved while rendering already ran its effects in the reconnect.
     const effects = kernel.spec.effects
@@ -2478,26 +2493,43 @@ export function showBranch(element: HTMLElement, visible: boolean): void {
 }
 
 /**
- * Builds the content of a `<Show>`/`<Switch>` branch that opens for the first
- * time. Its children connect in here and may change the component, which can
- * even close the branch again. Such a change waits until everything is built.
- * Then a complete update replaces the running one, which ends on `true`. A
- * build that fails leaves nothing behind, and the next update tries it again.
+ * Takes the content of a `<Show>`/`<Switch>` branch that opens for the first
+ * time. It goes into the document after the update pass, so its children find
+ * all nodes with their bindings in place when they connect.
  */
-export function buildBranch(kernel: Kernel, container: Element, build: () => void): boolean {
-  let isBuilt = false
-  kernel.flags |= F_BUILDING
-  try {
-    build.call(kernel.element)
-    isBuilt = true
-  } finally {
-    kernel.flags &= ~F_BUILDING
-    if (!isBuilt) container.replaceChildren()
+export function insertBranch(container: Element, content: DocumentFragment): void {
+  // A branch inside another new one arrives in the document together with it.
+  if (!container.isConnected) {
+    container.append(content)
+    return
   }
-  if (!kernel.dirtyMask && !kernel.cold?.dirtyOverflow) return false
-  // For the effects of what has changed.
+  insertBranchesHook = insertBranches
+  newBranches.push(container, content)
+}
+
+/**
+ * Inserts the branches an update pass has built. Returns `true` if a child
+ * changed the component meanwhile. The sources of the pass are dirty again
+ * then: the update starts over, and the effects run once for all of it.
+ */
+function insertBranches(
+  kernel: Kernel,
+  start: number,
+  mask: number,
+  overflow: Set<string> | null,
+): boolean {
+  const branches = newBranches.splice(start)
+  kernel.flags |= F_INSERTING
+  for (let index = 0; index < branches.length; index += 2) {
+    branches[index]!.appendChild(branches[index + 1]!)
+  }
+  kernel.flags &= ~F_INSERTING
+  const changed = kernel.cold?.dirtyOverflow
+  if (!kernel.dirtyMask && !changed) return false
+  kernel.dirtyMask |= mask
+  if (overflow) ensureCold(kernel).dirtyOverflow = new Set([...overflow, ...(changed ?? [])])
+  // In case the pass has failed, which ends this update.
   scheduleFlush(kernel)
-  kernel.spec.update!.call(kernel.element, kernel, -1 as unknown as DirtySources)
   return true
 }
 

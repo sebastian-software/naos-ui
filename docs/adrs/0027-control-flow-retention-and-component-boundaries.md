@@ -41,15 +41,22 @@ Naos needs durable, 2.x-compatible decisions for all three.
      `display: none` and guards inactive branch bindings so they neither
      evaluate nor write while hidden. Toggles stay free of allocations and
      child Custom Elements aren't disconnected.
-   - Children connect while their branch is being built and may change the
-     component. It doesn't update until the branch is complete. Then a complete
-     update replaces the running one, so a condition such as `when={user()}`
-     still protects the bindings behind it. A build that fails is undone and
-     tried again with the next update.
+   - The branch is complete before it enters the document: the update creates
+     its content outside, writes its bindings and inserts it at the end. Only
+     then do its children connect. What they change in the component waits until
+     all new branches are inserted, and the update starts over with it. So a
+     condition such as `when={user()}` still protects the bindings behind it,
+     and effects run once.
+   - If creating the content fails, for example in the options of a listener,
+     nothing of it is inserted, and the next update tries again. Errors in the
+     constructor or `connectedCallback()` of a child are reported by the
+     browser and don't stop the branch.
    - Declarative Shadow DOM still contains every branch, so hydration stays
      deterministic and adopts all of them at once.
    - A branch is built at mount if the component needs its content from the
-     start: identifier and callback refs, form actions and virtual lists. A
+     start: identifier and callback refs, form actions and virtual lists. Refs
+     in list rows count as well: they may focus or measure their element, so it
+     has to be in the document when they run. A
      branch with only text is also built at mount, because a second code path
      would cost more than the text node. List rows build both branches with the
      row, which is a clone.

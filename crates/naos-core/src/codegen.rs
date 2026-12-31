@@ -643,7 +643,7 @@ const ROW_DIRTY: &str = "__naosDirty";
 const WRITE_HELPERS: &[&str] = &[
     "attrKeyword as __naosAttrKeyword",
     "attrValue as __naosAttrValue",
-    "buildBranch as __naosBuildBranch",
+    "insertBranch as __naosInsertBranch",
     "control as __naosControl",
     "diffAttr as __naosDiffAttr",
     "el as __naosEl",
@@ -794,11 +794,10 @@ struct BranchBuild {
 }
 
 impl BranchBuild {
-    /// Builds the branch if `condition` opens it for the first time. If that
-    /// changed the component, a complete update has already run.
+    /// Builds the branch if `condition` opens it for the first time.
     fn when(&self, condition: &str) -> String {
         format!(
-            "if ({condition} && !this.#{} && __naosBuildBranch(__naosInstance, this.#{}, this.#build{})) return;",
+            "if ({condition} && !this.#{}) __naosInsertBranch(this.#{}, this.#build{}());",
             LazyBranch::built_field(&self.field),
             self.field,
             branch_method_name(&self.field)
@@ -887,7 +886,7 @@ struct CodeGenerator<'a> {
     uses_pooled_event_listeners: bool,
     uses_delegated_rows: bool,
     uses_static_listen: bool,
-    uses_row_refs: bool,
+    row_ref_count: usize,
     uses_list_jumps: bool,
     virtual_lists: Vec<VirtualListSpec>,
     keep_alive_lists: Vec<KeepAliveListSpec>,
@@ -980,7 +979,7 @@ impl<'a> CodeGenerator<'a> {
             uses_pooled_event_listeners: false,
             uses_delegated_rows: false,
             uses_static_listen: false,
-            uses_row_refs: false,
+            row_ref_count: 0,
             uses_list_jumps: false,
             virtual_lists: Vec::new(),
             keep_alive_lists: Vec::new(),
@@ -2091,7 +2090,7 @@ impl<'a> CodeGenerator<'a> {
             && self.module.disconnected_callbacks.is_empty()
             && !self.module.uses_host_helpers
             && self.module.form_controls.is_empty()
-            && !self.uses_row_refs
+            && self.row_ref_count == 0
             && self.virtual_lists.is_empty()
             && !template_handlers_may_use_signal(&self.module.template, self.metadata)
     }
@@ -2194,7 +2193,7 @@ impl<'a> CodeGenerator<'a> {
             kernel_helpers.push("delegateRows as __naosDelegateRows");
             kernel_helpers.push("ROW as __naosRow");
         }
-        if self.uses_row_refs {
+        if self.row_ref_count > 0 {
             kernel_helpers.push("createRowRef as __naosCreateRowRef");
         }
         if self.uses_list_jumps {
@@ -3034,13 +3033,14 @@ impl<'a> CodeGenerator<'a> {
     fn emit_lazy_branches(&self, code: &mut String) -> CompilerResult<()> {
         for branch in &self.lazy_branches {
             let name = branch.method_name();
-            let container = format!("this.#{}", branch.field);
             let mut lines =
-                branch_build_lines(&branch.ops, &branch.variable, &container, |field| {
+                branch_build_lines(&branch.ops, &branch.variable, "__naosContent", |field| {
                     self.is_elided(field)
                 });
             lines.extend(branch.wire_line());
+            // Last, so a build that fails is tried again.
             lines.push(LazyBranch::built_line(std::slice::from_ref(branch), true));
+            lines.push("return __naosContent;".to_owned());
             writeln!(code, "  #build{name}() {{").map_err(format_error)?;
             for line in lines.iter().flat_map(|line| line.lines()) {
                 writeln!(code, "    {line}").map_err(format_error)?;
@@ -4181,8 +4181,9 @@ impl<'a> CodeGenerator<'a> {
 
     /// Emits the content of a branch. `mount()` leaves it out and the update
     /// builds it when the branch first opens, unless the component needs it
-    /// before: a ref promises its element from the start, and form actions and
-    /// virtual lists connect with the component. Text alone isn't worth it.
+    /// before: a ref promises its element from the start, one in a list row
+    /// runs before the update inserts the branch, and form actions and virtual
+    /// lists connect with the component. Text alone isn't worth it.
     fn emit_branch(
         &mut self,
         variable: &str,
@@ -4191,6 +4192,7 @@ impl<'a> CodeGenerator<'a> {
     ) -> CompilerResult<Option<BranchBuild>> {
         let needed_at_mount = |generator: &Self| {
             generator.ref_lines.len()
+                + generator.row_ref_count
                 + generator.form_enhancement_lines.len()
                 + generator.virtual_lists.len()
         };
@@ -6146,7 +6148,7 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             }
-            self.uses_row_refs = true;
+            self.row_ref_count += 1;
             let property = format!("r{node_index}");
             build.nodes[node].needed = true;
             build.record_properties.push(format!(

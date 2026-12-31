@@ -151,26 +151,21 @@ pub(super) fn dom_build_lines(ops: &[DomOp], elided: impl Fn(&str) -> bool) -> V
     build.into_lines(&statements)
 }
 
-/// Renders `ops` as statements that fill the element `root`, which an earlier
-/// build created and `expression` finds.
+/// Renders `ops` as statements that build the content of the element `root`,
+/// which an earlier build created, as the fragment `content`.
 pub(super) fn branch_build_lines(
     ops: &[DomOp],
     root: &str,
-    expression: &str,
+    content: &str,
     elided: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let (mut build, statements) = Build::collect_into(Some(root), ops, false, elided);
-    let Some(node) = build.nodes.remove(root) else {
-        return Vec::new();
-    };
-    let fill = build.constructs_siblings(&node.children);
-    let mut arguments = build.children(&node.children, fill);
-    if fill {
-        arguments.insert(0, expression.to_owned());
-        build.push_call("__naosFill(", &arguments, ");");
-    } else {
-        build.push_call(&format!("{expression}.append("), &arguments, ");");
-    }
+    let children = build.nodes.remove(root).map(|node| node.children);
+    let children = children.unwrap_or_default();
+    let fill = build.constructs_siblings(&children);
+    let mut arguments = vec!["new DocumentFragment()".to_owned()];
+    arguments.extend(build.children(&children, fill));
+    build.push_call(&format!("const {content} = __naosFill("), &arguments, ");");
     build.into_lines(&statements)
 }
 

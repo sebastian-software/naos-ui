@@ -76,6 +76,39 @@ export function Lazy() {
 }
 `
 
+const siblingsSource = `
+import { Show, effect } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosSiblingsLog?: string[] }).__naosSiblingsLog = [] as string[])
+const read = (label: string) => {
+  log.push("read " + label)
+  return label
+}
+
+export function Siblings({
+  act = "",
+  isOpen = false,
+  label = "old",
+}: { act?: string; isOpen?: boolean; label?: string } = {}) {
+  effect(() => {
+    log.push("effect " + label)
+    return () => log.push("cleanup")
+  })
+  return (
+    <div>
+      <output>{read(label)}</output>
+      <Show when={isOpen}>
+        <x-act data-name="a" data-act={act} />
+        <Show when={isOpen}><x-act data-name="b" /></Show>
+        <x-act data-name="c">{label}</x-act>
+      </Show>
+      <Show when={isOpen}><x-act data-name="d">{label}</x-act></Show>
+      <Show when={isOpen}><x-act data-name="e">{label}</x-act></Show>
+    </div>
+  )
+}
+`
+
 const reentrantSource = `
 import { Match, Show, Switch, on, state } from "@naos-ui/core"
 
@@ -95,7 +128,7 @@ export function Reentrant({ label = "old", mode = "" }: { label?: string; mode?:
     <section onReady={() => user.set(null)}>
       <Show when={mode === "guard" && user()} fallback={<i>anon</i>}>
         <x-act data-act="ready" />
-        <b>{user()!.name}</b>
+        <button onClick={on(record, { once: user()!.name === "Ada" })}>{user()!.name}</button>
       </Show>
       <Switch>
         <Match when={mode === "switch" && user()}>
@@ -113,6 +146,7 @@ export function Reentrant({ label = "old", mode = "" }: { label?: string; mode?:
         <x-act data-label={label}>{label}</x-act>
       </Show>
       <Show when={mode === "fail"}>
+        <x-lazy-child />
         <button class="before" onClick={record} />
         <button class="options" onClick={on(record, options())} />
         <button class="after" onClick={record} />
@@ -484,6 +518,7 @@ beforeAll(async () => {
   compile("guard", guardSource)
   compile("lazy", lazySource)
   compile("reentrant", reentrantSource)
+  compile("siblings", siblingsSource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
@@ -515,8 +550,9 @@ beforeAll(async () => {
       "x-act",
       class extends HTMLElement {
         connectedCallback() {
-          const { act } = this.dataset
+          const { act, name } = this.dataset
           const { host } = this.getRootNode() as ShadowRoot
+          if (name) siblingsLog().push(name)
           if (act === "ready") this.dispatchEvent(new CustomEvent("ready", { bubbles: true }))
           if (act === "prop") (host as HTMLElement & { label: string }).label = "new"
           if (act === "move") {
@@ -547,6 +583,7 @@ beforeAll(async () => {
     "guard",
     "lazy",
     "reentrant",
+    "siblings",
     "rows",
     "chart",
     "selection",
@@ -699,7 +736,11 @@ describe("branches that were closed so far", () => {
   })
 })
 
-describe("a component that changes while a branch is built", () => {
+function siblingsLog(): string[] {
+  return (globalThis as { __naosSiblingsLog?: string[] }).__naosSiblingsLog!
+}
+
+describe("a component that changes while children of a new branch connect", () => {
   async function open(mode: string) {
     const view = await mount("reentrant")
     document.body.append(document.createElement("hr"))
@@ -711,6 +752,44 @@ describe("a component that changes while a branch is built", () => {
     expect(view.root.querySelectorAll("x-act").length).toBeLessThan(3)
     return { ...view, text }
   }
+
+  it("connects them in document order, and updates once for all branches", async () => {
+    const { element, root, errors, done } = await mount("siblings")
+    const log = siblingsLog()
+    expect(log.splice(0)).toEqual(["read old", "effect old"])
+    Object.assign(element, { act: "prop" })
+    log.length = 0
+    Object.assign(element, { isOpen: true })
+    expect(log.splice(0).join(", ")).toBe("read old, a, b, c, d, e, read new, cleanup, effect new")
+    expect(visibleText(root.querySelector("div")!)).toBe("newnewnewnew")
+    await tick()
+    expect(log).toEqual([])
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("runs its effects once when a branch is open from the start", async () => {
+    const { element, root, done } = await mount("siblings")
+    const log = siblingsLog()
+    const open = document.createElement(element.localName)
+    Object.assign(open, { act: "prop", isOpen: true })
+    log.length = 0
+    document.body.append(open)
+    await tick()
+    expect(log.filter((entry) => entry.startsWith("effect"))).toEqual(["effect new"])
+    expect(open.shadowRoot!.querySelector("output")!.textContent).toBe("new")
+    open.remove()
+    log.length = 0
+    // Moves while the first child connects: the effect belongs to the new place.
+    Object.assign(element, { act: "move", isOpen: true })
+    await tick()
+    expect(log.filter((entry) => /^(cleanup|effect)/u.test(entry))).toEqual([
+      "cleanup",
+      "effect old",
+    ])
+    expect(root.querySelectorAll("x-act")).toHaveLength(5)
+    done()
+  })
 
   it("closes the branch again before its bindings run", async () => {
     for (const mode of ["guard", "switch"]) {
@@ -743,7 +822,7 @@ describe("a component that changes while a branch is built", () => {
     const { element, root, errors, done } = await open("fail")
     vi.unstubAllGlobals()
     expect(errors.map(String)).toEqual(["Error: no options yet"])
-    expect(root.querySelector("button")).toBeNull()
+    expect(root.querySelector("button, x-lazy-child")).toBeNull()
     element.remove()
     document.body.append(element)
     await tick()
@@ -755,6 +834,7 @@ describe("a component that changes while a branch is built", () => {
       "after",
     ])
     expect(errors).toHaveLength(1)
+    expect(root.querySelector<HTMLElement & { connects: number }>("x-lazy-child")!.connects).toBe(1)
     done()
   })
 })

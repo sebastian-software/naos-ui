@@ -124,7 +124,7 @@ fn closed_branches_should_be_built_when_they_first_open() {
     // Built before the branch is shown and before its bindings run.
     let update = update_method(&code);
     let build = update
-        .find("if (this.#node1Active && !this.#node1ContentBuilt && __naosBuildBranch(__naosInstance, this.#node1Content, this.#buildNode1Content)) return;")
+        .find("if (this.#node1Active && !this.#node1ContentBuilt) __naosInsertBranch(this.#node1Content, this.#buildNode1Content());")
         .unwrap_or_else(|| panic!("{update}"));
     for after in [
         "__naosShowBranch(this.#node1Content",
@@ -136,8 +136,7 @@ fn closed_branches_should_be_built_when_they_first_open() {
         );
     }
     assert!(
-        update
-            .contains("if (!this.#node1Active && !this.#node1FallbackBuilt && __naosBuildBranch("),
+        update.contains("if (!this.#node1Active && !this.#node1FallbackBuilt) __naosInsertBranch("),
         "{update}"
     );
     assert!(!update.contains("#buildNode6Match1"), "{update}");
@@ -160,6 +159,20 @@ fn closed_branches_should_be_built_when_they_first_open() {
         ),
         "{code}"
     );
+    // Complete before it counts as built, and before anything of it connects.
+    let build = &code[code.find("  #buildNode1Content() {").expect("build method")..];
+    let steps = [
+        "const __naosContent = __naosFill(",
+        "this.#wireNode1Content();",
+        "this.#node1ContentBuilt = true;",
+        "return __naosContent;",
+    ]
+    .map(|step| {
+        build
+            .find(step)
+            .unwrap_or_else(|| panic!("{step}: {build}"))
+    });
+    assert!(steps.is_sorted(), "{build}");
     let wire = &code[code.find("  #wireNode1Content() {").expect("wire method")..];
     assert!(
         wire.contains("addEventListener(\"click\", () => this.#setS1(1));"),
@@ -177,6 +190,10 @@ fn branches_the_component_needs_at_mount_should_not_wait() {
         (
             "const rows = state<{ id: number }[]>([]);",
             "<ul><For each={rows()} virtual={{ size: 20 }}>{(row) => <li key={row.id}>x</li>}</For></ul>",
+        ),
+        (
+            "const rows = state<{ id: number }[]>([]);",
+            "<ul><For each={rows()}>{(row) => <li key={row.id}><input ref={(node) => node.focus()} /></li>}</For></ul>",
         ),
         ("", "<form action={save}><button>Save</button></form>"),
     ] {
@@ -416,7 +433,11 @@ fn control_flow_inside_svg_should_use_svg_containers_on_the_client() {
     assert!(code.contains(r#"__naosSvgEl("line""#), "{code}");
     // Inside <text>, the containers are <tspan>s.
     assert!(
-        code.contains(r#"this.#node8Content.append(__naosSvgEl("tspan", 0, "#),
+        code.contains(
+            r#"__naosFill(
+      new DocumentFragment(),
+      __naosSvgEl("tspan", 0, "#
+        ),
         "{code}"
     );
     // SVG has no `hidden`; branches toggle `display` only.

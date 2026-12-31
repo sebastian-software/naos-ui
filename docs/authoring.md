@@ -925,8 +925,9 @@ So the content of a branch that never opened isn't there yet:
   that is open from the start this happens right after `onConnected()`.
 * `new FormData(form)` doesn't have its fields, and it has them from the first
   opening on, also while the branch is closed.
-* `querySelector()` doesn't find it. Use a `ref` instead: a branch with a `ref`,
-  a form action or a virtual list in it is built with the component.
+* `querySelector()` doesn't find it. Use a `ref` instead: a branch with a `ref`
+  (also in the rows of a list), a form action or a virtual list in it is built
+  with the component.
 
 Prerendered Declarative Shadow DOM contains all branches, open or closed.
 
