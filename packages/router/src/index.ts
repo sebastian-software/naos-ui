@@ -3501,8 +3501,8 @@ function findEventAnchor(event: Event): HTMLAnchorElement | null {
 // Not with `instanceof`: a component made in an iframe and moved here keeps the
 // classes of the iframe.
 function isShadowRoot(value: unknown): value is ShadowRoot {
-  const { nodeType, host } = (value ?? {}) as Partial<ShadowRoot>
-  return nodeType === 11 && Boolean(host)
+  const node = value as Partial<ShadowRoot> | null | undefined
+  return node?.nodeType === 11 && Boolean(node.host)
 }
 
 /** Open shadow roots on an event's path below (inside) the router's link root. */

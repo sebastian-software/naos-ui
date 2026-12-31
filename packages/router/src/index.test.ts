@@ -2565,6 +2565,31 @@ describe("shadow DOM links and forms", () => {
     }
   })
 
+  it("intercepts links inside an element with a host property of its own", async () => {
+    document.body.innerHTML = `<div data-odd><a href="/items/7">Item 7</a></div><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const odd = document.querySelector("[data-odd]")
+    if (!outlet || !odd) throw new Error("Missing host property setup.")
+    Object.defineProperty(odd, "host", {
+      get() {
+        throw new Error("Not connected.")
+      },
+    })
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([{ path: "/items/:id", tag: "app-shadow-item" }] as const),
+    })
+    router.start()
+    try {
+      const event = new MouseEvent("click", { bubbles: true, cancelable: true, composed: true })
+      odd.firstElementChild!.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(true)
+      await waitForRouterWork()
+    } finally {
+      router.stop()
+    }
+  })
+
   it("prefetches from hover on links inside open shadow roots", async () => {
     defineShadowHost(
       "app-shadow-prefetch",
