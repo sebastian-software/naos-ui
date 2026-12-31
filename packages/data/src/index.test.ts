@@ -1434,6 +1434,23 @@ describe("staleTime", () => {
     expect(resource.snapshot()).toEqual({ data: 50, status: "success" })
   })
 
+  it("doesn't take optimistic data for loaded data when both are equal", async () => {
+    const { cache, fetcher, open } = setup()
+    cache.set("key", { data: 1, status: "success" })
+    const listener = vi.fn()
+    cache.subscribe("key", listener)
+    const first = cache.mutate<number>("key", Promise.resolve(2))
+    const second = cache.mutate<number>("key", Promise.reject(new Error("nope")), {
+      optimisticData: 1,
+      rollbackOnError: false,
+    })
+    await expect(second).rejects.toThrow("nope")
+    await first
+    expect(listener).not.toHaveBeenCalled()
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
   it("fetches while an optimistic mutation hides the loaded data", async () => {
     const { cache, fetcher, open, settle } = setup()
     open()
@@ -1486,20 +1503,26 @@ describe("staleTime", () => {
     const second = mutate(20)
     first.resolve(3)
     await first.done
+    vi.advanceTimersByTime(500)
     second.reject(new Error("nope"))
     await expect(second.done).rejects.toThrow("nope")
-    expect(open(Number.POSITIVE_INFINITY).snapshot()).toEqual({ data: 3, status: "success" })
+    expect(open(501).snapshot()).toEqual({ data: 3, status: "success" })
     expect(fetcher).not.toHaveBeenCalled()
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(1)
 
     // A fetch result under a mutation that fails.
     cache.delete("key")
     open()
     const third = mutate(30)
     await settle()
+    vi.advanceTimersByTime(500)
     third.reject(new Error("nope"))
     await expect(third.done).rejects.toThrow("nope")
-    expect(open(Number.POSITIVE_INFINITY).snapshot()).toEqual({ data: 1, status: "success" })
-    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(open(501).snapshot()).toEqual({ data: 2, status: "success" })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(3)
   })
 
   it("fetches when a mutation without a result overlapped the last fetch", async () => {
@@ -1597,8 +1620,13 @@ describe("staleTime", () => {
     expect(resource.snapshot()).toEqual({ data: 7, status: "success" })
     open(60_001)
     expect(fetcher).not.toHaveBeenCalled()
-    open(60_000)
+    open(60_000).dispose()
     expect(fetcher).toHaveBeenCalledTimes(1)
+
+    cache.hydrate([["key", 8]])
+    await cache.mutate("key", "created", { populateCache: false })
+    open()
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 })
 
