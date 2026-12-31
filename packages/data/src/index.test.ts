@@ -1694,6 +1694,23 @@ describe("cache eviction", () => {
     }
   })
 
+  it("starts the window over when an idle entry is written", async () => {
+    vi.useFakeTimers()
+    try {
+      const cache = new NaosResourceCache({ keepAlive: 50 })
+      cache.retain("idle")()
+      vi.advanceTimersByTime(30)
+      cache.set("idle", { data: "written", status: "success" })
+
+      vi.advanceTimersByTime(49)
+      expect(cache.snapshot("idle")).toEqual({ data: "written", status: "success" })
+      vi.advanceTimersByTime(1)
+      expect(cache.snapshot("idle")).toEqual({ status: "pending" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("cancels a pending eviction when the key is used again", async () => {
     vi.useFakeTimers()
     try {
@@ -2905,7 +2922,7 @@ describe("single shared eviction timer", () => {
     }
   })
 
-  it("evicts staggered entries in FIFO order and re-arms only when the head is cancelled", () => {
+  it("evicts staggered entries in FIFO order with one timer that re-arms when it fires", () => {
     vi.useFakeTimers()
     try {
       const cache = new NaosResourceCache({ keepAlive: 100 })
@@ -2933,12 +2950,15 @@ describe("single shared eviction timer", () => {
       const unsubB = cache.subscribe("b", () => {})
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
 
-      // Cancelling head entry "a" re-arms the single timer for new head "c" (at t=160).
+      // Neither does cancelling head entry "a". The timer fires for it at t=100
+      // and arms itself for "c" (at t=160).
       const unsubA = cache.subscribe("a", () => {})
       expect(vi.getTimerCount()).toBe(1)
-      expect(setTimeoutSpy).toHaveBeenCalledTimes(2)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
 
       vi.advanceTimersByTime(99) // t = 159
+      expect(vi.getTimerCount()).toBe(1)
+      expect(setTimeoutSpy).toHaveBeenCalledTimes(2)
       expect(cache.snapshot("c")).toEqual({ status: "success", data: "c" })
 
       vi.advanceTimersByTime(1) // t = 160

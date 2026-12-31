@@ -368,8 +368,8 @@ const cache = new NaosResourceCache({ keepAlive: 60_000 })
   five minutes, `0` evicts immediately, and `Number.POSITIVE_INFINITY` disables
   eviction entirely. The shared `defaultNaosResourceCache` uses the default
   window.
-* Using a key again within the window — subscribing, fetching, or writing —
-  cancels the pending eviction.
+* Subscribing to a key or fetching it within the window cancels the pending
+  eviction. Writing to an idle key with `cache.set()` starts the window over.
 * Every resource handle retains its entry for the handle's lifetime:
   `fetchResource()` and `subscriptionResource()` call `cache.retain(key)` on
   creation and release it in `dispose()`, so sharing a key across resources

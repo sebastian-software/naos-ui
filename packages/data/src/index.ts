@@ -416,7 +416,10 @@ export class NaosResourceCache {
   ): void {
     this.#optimistic.delete(key)
     this.#restored.delete(key)
+    const isIdle = this.#evictions.has(key)
     this.#write(key, state, structuralSharing)
+    // Nobody releases an idle entry again, so its window starts over here.
+    if (isIdle) this.#scheduleEviction(key)
   }
 
   #write<Data, Error = unknown>(
@@ -1136,16 +1139,10 @@ export class NaosResourceCache {
   }
 
   #cancelEviction(key: string): void {
-    if (!this.#evictions.has(key)) {
-      return
-    }
-    const wasHead = this.#evictions.keys().next().value === key
-    this.#evictions.delete(key)
-    if (this.#evictions.size === 0) {
-      this.#clearEvictionTimer()
-    } else if (wasHead) {
-      this.#armEvictionTimer()
-    }
+    // The timer stays when the first deadline goes away. It then finds nothing
+    // due and arms itself for the next one. Asking for the first entry here
+    // would step over all the ones deleted before.
+    if (this.#evictions.delete(key) && this.#evictions.size === 0) this.#clearEvictionTimer()
   }
 
   #clearEvictionTimer(): void {
@@ -1603,18 +1600,19 @@ function stableStringify(value: unknown, ancestors: object[]): string {
     throw new TypeError("NaosResource keys must not contain symbol-keyed properties.")
   }
 
-  // Binary data (Convex bytes, for example) keys by its type and contents.
-  // The checks use built-in internal-slot accessors, which work across realms
-  // (iframes) and can't be spoofed by a toStringTag.
-  if (isArrayBuffer(value) || ArrayBuffer.isView(value)) {
-    const bytes = isArrayBuffer(value)
-      ? new Uint8Array(value)
-      : new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
-    return `${binaryType(value)}(${hex})`
-  }
-
+  // The check for an ArrayBuffer throws for everything else, so the usual keys,
+  // arrays and plain objects, must not reach it.
   if (!Array.isArray(value) && !isPlainObject(value)) {
+    // Binary data (Convex bytes, for example) keys by its type and contents.
+    // The checks use built-in internal-slot accessors, which work across realms
+    // (iframes) and can't be spoofed by a toStringTag.
+    if (ArrayBuffer.isView(value) || isArrayBuffer(value)) {
+      const bytes = ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+        : new Uint8Array(value)
+      const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")
+      return `${binaryType(value)}(${hex})`
+    }
     throw new TypeError(
       "NaosResource keys must contain only arrays, dates, binary data, and plain objects, not Map, Set, or class instances.",
     )
