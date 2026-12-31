@@ -932,6 +932,10 @@ Branches are also built with the component if they contain a form action, a
 virtual list, a `checked` radio button or an `open` `<details>` with a `name`,
 and if they are in a `<select>`.
 
+The rows of a list are different. They are clones of a finished row, so a
+`<Show>` or `<Switch>` in a row has all its branches from the start, and form
+fields in a closed one are submitted.
+
 Prerendered Declarative Shadow DOM contains all branches, open or closed.
 
 When a keyed list frequently toggles filters (such as switching between "All",

@@ -260,6 +260,32 @@ export function Panel({ active = "", hasTools = false }: { active?: string; hasT
 }
 `
 
+const cascadeSource = `
+import { Show, effect } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosCascadeLog?: string[] }).__naosCascadeLog = [] as string[])
+
+export function Cascade({
+  first = false,
+  second = false,
+  third = false,
+}: { first?: boolean; second?: boolean; third?: boolean } = {}) {
+  effect(() => {
+    log.push("all " + first + " " + second + " " + third)
+  })
+  effect(() => {
+    log.push("third " + third)
+  })
+  return (
+    <div>
+      <Show when={first}><x-chain id="a" data-first={first} data-second={second} /></Show>
+      <Show when={first}><x-chain id="b" data-first={first} /></Show>
+      <Show when={third}><b>done</b></Show>
+    </div>
+  )
+}
+`
+
 const nestedFallbackSource = `
 import { Show, host } from "@naos-ui/core"
 
@@ -702,6 +728,7 @@ beforeAll(async () => {
   compile("siblings", siblingsSource)
   compile("editor", editorSource)
   compile("panel", panelSource(tags.editor!))
+  compile("cascade", cascadeSource)
   compile("nested-fallback", nestedFallbackSource)
   compile("controls", controlsSource)
   compile("rows", rowsSource)
@@ -714,6 +741,20 @@ beforeAll(async () => {
   compile("keep-alive-child-disconnect", keepAliveChildDisconnectSource)
   compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
   compile("keep-alive-flip", keepAliveFlipSource)
+  if (!customElements.get("x-chain")) {
+    customElements.define(
+      "x-chain",
+      class extends HTMLElement {
+        static observedAttributes = ["data-first", "data-second"]
+        attributeChangedCallback(name: string, before: string | null, value: string | null) {
+          if (value === "true" && before !== value) onChain?.(this.id, name)
+        }
+        connectedCallback() {
+          onChain?.(this.id, "connected")
+        }
+      },
+    )
+  }
   if (!customElements.get("x-lazy-child")) {
     customElements.define(
       "x-lazy-child",
@@ -789,6 +830,7 @@ beforeAll(async () => {
     "siblings",
     "editor",
     "panel",
+    "cascade",
     "nested-fallback",
     "controls",
     "rows",
@@ -814,6 +856,9 @@ afterAll(() => {
 beforeEach(() => {
   document.body.replaceChildren()
 })
+
+/** Runs when an attribute of an `<x-chain>` becomes true, and when it connects. */
+let onChain: ((id: string, event: string) => void) | undefined
 
 /** Runs in the constructor of `<x-notify>`. */
 let onNotifyCreated: (() => void) | undefined
@@ -988,6 +1033,41 @@ describe("a component that changes while children of a new branch connect", () =
       expect(errors).toEqual([])
       done()
     }
+  })
+
+  it("runs its effects once when one change after another opens a branch", async () => {
+    const { element, root, errors, done } = await mount("cascade")
+    const log = (globalThis as { __naosCascadeLog?: string[] }).__naosCascadeLog!
+    log.length = 0
+    onChain = (id, event) => {
+      if (id !== "a") return
+      if (event === "connected") Object.assign(element, { second: true })
+      // The branches of the first change are in place, but not its effects.
+      if (event === "data-second") Object.assign(element, { third: true })
+    }
+    Object.assign(element, { first: true })
+    expect(errors).toEqual([])
+    expect(visibleText(root.querySelector("div")!)).toBe("done")
+    expect(log).toEqual(["all true true true", "third true"])
+    onChain = undefined
+    done()
+  })
+
+  it("connects them in document order when the component moves in between", async () => {
+    const { element, root, errors, done } = await mount("cascade")
+    const connected: string[] = []
+    onChain = (id, event) => {
+      if (event === "connected")
+        connected.push(`${id} of ${root.querySelectorAll("x-chain").length}`)
+      if (event !== "data-first") return
+      if (id === "a") element.remove()
+      else document.body.append(element)
+    }
+    Object.assign(element, { first: true })
+    expect(connected).toEqual(["a of 1", "b of 2"])
+    expect(errors).toEqual([])
+    onChain = undefined
+    done()
   })
 
   it("updates before a nested branch has evaluated its condition", async () => {
