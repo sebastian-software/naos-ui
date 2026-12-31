@@ -770,10 +770,15 @@ names are accepted through the JSX index signature.
 Use `ref` when component logic needs a direct element handle without querying
 the shadow root. On a static element, identifier refs are assigned once at
 mount or hydration. Inline arrow refs also run once. Use `onConnected()` and
-`onDisconnected()` for work tied to the host's connection.
+`onDisconnected()` for work tied to the host's connection. Only the compiler
+assigns the variable. Component code that does (`button = null`) doesn't compile.
+
+Declare the variable as `null as Type | null`. With `let button: Type | null =
+null`, TypeScript sees that nothing in the source assigns it and treats it as
+`null` inside your handlers.
 
 ```tsx snippet
-let button: HTMLButtonElement | null = null
+let button = null as HTMLButtonElement | null
 
 onConnected(() => {
   button?.focus()
@@ -785,6 +790,29 @@ return (
   </button>
 )
 ```
+
+A virtual `<For>` has a ref too, as one of its options. The variable then holds a
+`VirtualListHandle`, whose `scrollToIndex()` jumps to a row, rendered or not. It
+is assigned at the same time as the element refs, so `onConnected()` can already
+use it. Each list needs its own variable:
+
+```tsx snippet
+let list = null as VirtualListHandle | null
+
+return (
+  <section>
+    <button onClick={() => list?.scrollToIndex(500, { align: "start" })}>Row 501</button>
+    <ul>
+      <For each={rows()} virtual={{ size: 40, scroller: "self", ref: list }}>
+        {(row) => <li key={row.id}>{row.text}</li>}
+      </For>
+    </ul>
+  </section>
+)
+```
+
+The [virtualization guide](../sites/docs/app/routes/guide/virtualization.mdx#jump-to-a-row)
+covers start positions, rows added just before a jump, and moving the focus.
 
 ### Element-scoped behavior in a keyed row
 

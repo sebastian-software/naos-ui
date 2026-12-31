@@ -438,7 +438,10 @@ export function scaledContainerDriver(
     // Rows can have moved the end while a smooth jump was on its way there.
     if (Math.abs(pos - endJump) < 1) {
       pinnedToEnd = true
-      scheduleEnd()
+      // In a scaled list only the rows move. Chromium skips the `scrollend` of
+      // the jump when it is told to scroll to where it is.
+      if (!isAtEnd(pos)) scheduleEnd()
+      else if (isScaled()) anchorLogical(Infinity)
     }
     endJump = Number.NaN
   }
@@ -560,7 +563,8 @@ export function scaledContainerDriver(
     let target = pendingScroll
     pendingScroll = null
     scrollOverride = null
-    if (destroyed || target === null) return
+    // A hidden list must not scroll what's around it.
+    if (destroyed || target === null || container.checkVisibility?.() === false) return
     // Content before the list can change in the same render.
     target -= containerOffset
     measureOffset()
@@ -640,10 +644,11 @@ export function scaledContainerDriver(
   const measurer: NaosVirtualRowMeasurer | undefined = layout.bindMeasurer?.(events, {
     horizontal,
     getScrollOffset: readerPosition,
+    getMaxScrollOffset: () => (isScaled() ? Infinity : renderedMaxScroll() - containerOffset),
     setScrollOffset(px, correction) {
       const position = correction ? px - includedJump : px
       deferredJump = includedJump = 0
-      if (anchor === "end" && pinnedToEnd) {
+      if (pinnedToEnd) {
         scheduleEnd(true)
         return
       }
@@ -820,7 +825,9 @@ export function scaledContainerDriver(
     if (
       viewportSize > 0 &&
       !isRunning() &&
-      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1)
+      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
+      // Nobody reads a hidden list.
+      container.checkVisibility?.() !== false
     ) {
       return layout.range(top, top + viewportSize)
     }
@@ -828,7 +835,6 @@ export function scaledContainerDriver(
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
-    if (endJump >= 0) updatePinEnd(getScroll())
     // Read before the length changes the scale ratio.
     const held = shift !== 0 && anchorRange()
     const wasScaled = isScaled()
@@ -858,7 +864,7 @@ export function scaledContainerDriver(
       syncedScaled = isScaled()
       scrollOverride = next
       schedulePostRenderScroll(next)
-    } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
+    } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
       scheduleEnd()
     } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inList) {
       // The ratio changed: keep the same logical position under the viewport

@@ -1,4 +1,4 @@
-import { For } from "@naos-ui/core"
+import { For, type VirtualListHandle } from "@naos-ui/core"
 
 export const options = {
   styles: [
@@ -8,12 +8,19 @@ export const options = {
 
 export function PlaceWindowList({
   rows = [],
-}: { rows?: Array<{ id: number; height: number }> } = {}) {
+  onList,
+}: {
+  rows?: Array<{ id: number; height: number }>
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
   return (
     <div>
       <header>Header</header>
       <ul>
-        <For each={rows} virtual={{ estimate: 40, scroller: "window" }}>
+        <For
+          each={rows}
+          virtual={{ estimate: 40, scroller: "window", ref: (list) => onList?.(list) }}
+        >
           {(row) => (
             <li key={row.id} data-id={row.id} style={`height:${row.height}px`}>
               {row.id}

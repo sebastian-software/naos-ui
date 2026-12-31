@@ -1,4 +1,4 @@
-import { For } from "@naos-ui/core"
+import { For, type VirtualListHandle } from "@naos-ui/core"
 
 export const options = {
   styles: [
@@ -8,10 +8,22 @@ export const options = {
 
 export function PlaceScaledList({
   rows = [],
-}: { rows?: Array<{ id: number; height: number }> } = {}) {
+  onList,
+}: {
+  rows?: Array<{ id: number; height: number }>
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
   return (
     <ul>
-      <For each={rows} virtual={{ size: 40, scroller: "self", scaled: { maxSize: 20_000 } }}>
+      <For
+        each={rows}
+        virtual={{
+          size: 40,
+          scroller: "self",
+          scaled: { maxSize: 20_000 },
+          ref: (list) => onList?.(list),
+        }}
+      >
         {(row) => (
           <li key={row.id} data-id={row.id} style={`height:${row.height}px`}>
             {row.id}

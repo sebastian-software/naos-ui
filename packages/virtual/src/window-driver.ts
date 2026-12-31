@@ -103,19 +103,17 @@ export function windowDriver(
     return Math.max(0, layout.total() + containerOffset - viewportSize)
   }
 
-  function isAtEnd(top: number): boolean {
-    return anchor === "end" && top >= maxScroll() - PIN_END_THRESHOLD_PX
-  }
-
-  function updatePinEnd(top: number): void {
-    if (isRunning() || viewportSize <= 0) return
-    pinnedToEnd = isAtEnd(top)
+  /** Whether the list stays at its end: with `top` as the position, or as where a jump goes. */
+  function updatePinEnd(top: number, isJump = false): void {
+    const running = isRunning()
+    if (anchor !== "end" || viewportSize <= 0 || (running && !isJump)) return
     // Rows can have moved the end while a smooth jump was on its way there.
-    if (Math.abs(top - endJump) < 1) {
-      pinnedToEnd = true
-      schedulePostRenderScroll(maxScroll())
-    }
-    endJump = NaN
+    const arrived = !isJump && Math.abs(top - endJump) < 1
+    const delta = top - maxScroll()
+    const atEnd = delta >= -PIN_END_THRESHOLD_PX
+    pinnedToEnd = arrived || (atEnd && !running)
+    endJump = atEnd && running ? top : NaN
+    if (arrived && Math.abs(delta) > PIN_END_THRESHOLD_PX) schedulePostRenderScroll(maxScroll())
   }
 
   function refreshOffset(): boolean {
@@ -163,10 +161,10 @@ export function windowDriver(
     pendingScrollY = scrollOverride = next
     if (hadPending) return
     queueMicrotask(() => {
-      let target = pendingScrollY!
-      pendingScrollY = null
-      scrollOverride = null
-      if (destroyed) return
+      let target = pendingScrollY
+      pendingScrollY = scrollOverride = null
+      // A jump can have replaced it. A hidden list must not scroll the page.
+      if (destroyed || target === null || container.checkVisibility?.() === false) return
       // Content above the list can change in the same render.
       target -= containerOffset
       measureOffset()
@@ -181,7 +179,7 @@ export function windowDriver(
     const itemStart = layout.offset(index) + containerOffset
     const itemSize = layout.size(index)
     const itemEnd = itemStart + itemSize
-    const currentY = getY()
+    const currentY = scrollOverride ?? getY()
 
     let target: number
     if (align === "start") target = itemStart
@@ -212,6 +210,10 @@ export function windowDriver(
         scrollWindowTo(nextY)
         lastScrollY = getY() || nextY
       },
+      getMaxScrollOffset: () =>
+        (container.ownerDocument.scrollingElement ?? docEl!).scrollHeight -
+        viewportSize -
+        containerOffset,
       getViewportSize: () => viewportSize,
       isPinnedToEnd: () => pinnedToEnd,
       targetOffsetForIndex(index, align) {
@@ -277,7 +279,9 @@ export function windowDriver(
     if (
       viewportSize > 0 &&
       !isRunning() &&
-      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1)
+      (anchor === "end" ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
+      // Nobody reads a hidden list.
+      container.checkVisibility?.() !== false
     ) {
       return layout.range(top, top + viewportSize)
     }
@@ -285,12 +289,11 @@ export function windowDriver(
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
-    if (endJump >= 0) updatePinEnd(getY())
     const held = shift !== 0 && anchorRange()
     const delta = layout.setLength(count, shift, at)
     if (held) {
       schedulePostRenderScroll((scrollOverride ?? getY()) + delta)
-    } else if (anchor === "end" && pinnedToEnd && count > 0 && viewportSize > 0) {
+    } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
       schedulePostRenderScroll(maxScroll())
     }
     syncRange(false, Boolean(measurer))
@@ -305,14 +308,15 @@ export function windowDriver(
     const target = targetOffsetForIndex(clamped, align)
     if (target === null) return syncRange(true)
 
+    // The jump replaces a scroll still waiting for the render, such as the
+    // one that keeps a chat at its end.
+    pendingScrollY = scrollOverride = null
     const requested = scrollOptions?.behavior ?? "auto"
     const behavior: ScrollBehavior =
-      requested === "smooth" && prefersReducedMotion() ? "auto" : requested
+      requested === "smooth" && prefersReducedMotion() ? "instant" : requested
 
-    const toEnd = isAtEnd(target)
     const smooth = scrollWindowTo(target, behavior)
-    pinnedToEnd = toEnd && !isRunning()
-    endJump = toEnd ? target : NaN
+    updatePinEnd(target, true)
     measurer?.onScrollTo(clamped, align, smooth)
     if (!smooth) lastScrollY = getY() || target
     syncRange(true)

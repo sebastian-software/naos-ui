@@ -44,6 +44,8 @@ otherwise:
   without it, nodes move with `insertBefore()`.
 - The router uses `document.startViewTransition()` for opt-in view
   transitions and navigates without animation when it's missing.
+- A virtual list uses `checkVisibility()` to leave the page's scroll position
+  alone while it's hidden; without it, the list always counts as shown.
 - The router's `data-naos-prefetch="viewport"` needs `IntersectionObserver`
   and is skipped without it.
 - Primitives prefer CSS Anchor Positioning (`anchor-name`, `position-anchor`,

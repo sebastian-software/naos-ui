@@ -112,7 +112,7 @@ export function VirtualBenchTable({
 `
 
 const MEASURED_SOURCE = `
-import { For } from "@naos-ui/core"
+import { For, type VirtualListHandle } from "@naos-ui/core"
 
 export const options = {
   styles: [\`
@@ -130,12 +130,22 @@ export const options = {
 
 export function VirtualMeasuredList({
   items = [],
+  onList,
 }: {
   items?: Array<{ id: number; height: number; label: string }>
+  onList?: (list: VirtualListHandle) => void
 } = {}) {
   return (
     <ul role="list">
-      <For each={items} virtual={{ estimate: 36, overscan: 4, scroller: "self" }}>
+      <For
+        each={items}
+        virtual={{
+          estimate: 36,
+          overscan: 4,
+          scroller: "self",
+          ref: (list) => onList?.(list),
+        }}
+      >
         {(item) => (
           <li key={item.id} data-id={item.id}>
             <div class="inner" style={\`height: \${item.height}px\`}>{item.label}</div>
@@ -730,9 +740,10 @@ try {
         }
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
         const mountedRows = (root) => root.querySelectorAll("li:not([aria-hidden])")
-        const mountMeasured = async (items) => {
+        const mountMeasured = async (items, onList) => {
           const el = document.createElement(measuredTag)
           el.items = items
+          el.onList = onList
           document.body.append(el)
           await waitFrames(4)
           return { el, ul: el.shadowRoot.querySelector("ul") }
@@ -786,8 +797,12 @@ try {
         batch.el.remove()
 
         // #342: rows already match the estimate, so scrollToIndex leaves its target pending.
-        const jump = await mountMeasured(rows(10_000, () => 36))
-        jump.el[Symbol.for("naos.virtual")].scrollToIndex(500, { align: "start" })
+        let list = null
+        const jump = await mountMeasured(
+          rows(10_000, () => 36),
+          (handle) => (list = handle),
+        )
+        list.scrollToIndex(500, { align: "start" })
         await waitFrames(4)
         await sleep(300)
         const jumpTop = jump.ul.scrollTop
@@ -1282,7 +1297,7 @@ try {
     }
     console.log("P2 AUDIT REGRESSIONS PASSED:", p2)
 
-    // Browser gaps from #382 and the persisted-key rescan from #386, on a fresh page.
+    // Browser gaps from #382 and the focused row's key lookup from #386, on a fresh page.
     const page4 = await browser.newPage({ viewport: { width: 800, height: 600 } })
     const page4Errors = []
     page4.on("pageerror", (err) => page4Errors.push(String(err)))
@@ -1303,7 +1318,7 @@ try {
         const mountedRows = (root) => [...root.querySelectorAll("li:not([aria-hidden])")]
         const result = {}
 
-        // #386: a persisted key must not make every scroll flush read every item's key.
+        // #386: a focused row far away must not make every scroll flush read every item's key.
         {
           let keyReads = 0
           const makeItems = (order) =>
@@ -1319,26 +1334,26 @@ try {
           document.body.append(feed)
           await waitFrames(4)
           const ul = feed.shadowRoot.querySelector("ul")
-          const handle = feed[Symbol.for("naos.virtual")]
-          handle.persist(5)
-          await waitFrames(4)
+          const focused = ul.querySelector('li[data-id="5"]')
+          focused.tabIndex = -1
+          focused.focus()
           keyReads = 0
           for (let step = 1; step <= 5; step += 1) {
             window.scrollTo(0, step * 20_000 * 36)
             await waitFrames(3)
           }
-          result.persistKeyReads = keyReads
-          result.persistedKept = Boolean(ul.querySelector('li[data-id="5"]'))
-          // A new items array moves key 5 to a new index; the cache must follow it.
+          result.focusKeyReads = keyReads
+          result.focusedKept = ul.querySelector('li[data-id="5"]') === focused
+          // A new items array moves key 5 to a new index.
           feed.items = makeItems(ids.toReversed())
           await waitFrames(4)
           window.scrollTo(0, 50_000 * 36)
           await waitFrames(4)
           const moved = ul.querySelector('li[data-id="5"]')
-          result.persistedMovedPos = moved?.getAttribute("aria-posinset") ?? null
-          handle.unpersist(5)
+          result.focusedMovedPos = moved?.getAttribute("aria-posinset") ?? null
+          focused.blur()
           await waitFrames(4)
-          result.unpersistedGone = ul.querySelector('li[data-id="5"]') === null
+          result.blurredGone = ul.querySelector('li[data-id="5"]') === null
           feed.remove()
           window.scrollTo(0, 0)
         }
@@ -1661,16 +1676,16 @@ try {
 
     assert.deepEqual(page4Errors, [], `unexpected page errors: ${page4Errors.join("; ")}`)
     assert.ok(
-      gaps.persistKeyReads < 20_000,
-      `#386: five scroll flushes with a persisted key read ${gaps.persistKeyReads} keys`,
+      gaps.focusKeyReads < 20_000,
+      `#386: five scroll flushes with a focused row read ${gaps.focusKeyReads} keys`,
     )
-    assert.equal(gaps.persistedKept, true, "#386: the persisted row stays mounted")
+    assert.equal(gaps.focusedKept, true, "#386: the focused row stays mounted")
     assert.equal(
-      gaps.persistedMovedPos,
+      gaps.focusedMovedPos,
       String(200_000 - 5),
-      "#386: a new items array moves the persisted row to its new index",
+      "#386: a new items array moves the focused row to its new index",
     )
-    assert.equal(gaps.unpersistedGone, true, "#386: unpersist() releases the row")
+    assert.equal(gaps.blurredGone, true, "#386: a row that lost the focus leaves")
     assert.ok(
       gaps.unsizedMounted < 100,
       `#341: an unsized overflow: auto wrapper mounted ${gaps.unsizedMounted} rows`,

@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
+
 import { expect, test, type JSHandle, type Page } from "@playwright/test"
+import { renderDeclarativeShadowDom } from "@naos-ui/compiler"
 import type { ListKind, mountDriverList } from "../fixtures/virtual-place/driver-list.ts"
 
 test("virtualized 100k list mounts only a small DOM window and jumps/filters cleanly", async ({
@@ -193,17 +197,6 @@ test("paged virtual feed loads subsequent cursor pages via onRangeChange and res
   await expect.poll(() => rows.count()).toBeGreaterThan(4)
   expect(await rows.count()).toBeLessThan(25)
 
-  // Verify the imperative range() getter on Symbol.for("naos.virtual").
-  const initialRange = await host.evaluate((el) => {
-    const handle = (
-      el as unknown as Record<symbol, { range(): { start: number; end: number; count: number } }>
-    )[Symbol.for("naos.virtual")]
-    return handle?.range()
-  })
-  expect(initialRange?.start).toBe(0)
-  expect(initialRange?.count).toBe(30)
-  expect(initialRange?.end).toBeGreaterThan(5)
-
   // Scroll to the bottom of page 1 -> onRangeChange fires loadMore() -> page 2 appends to 60 items.
   await viewport.evaluate((el) => {
     el.scrollTop = el.scrollHeight
@@ -375,6 +368,57 @@ for (const [name, scroller] of [
     // A new order isn't followed. Measuring the new rows can move it by a few pixels.
     expect(Math.abs(results.reversedBy)).toBeLessThan(100)
   })
+
+  test(`a jump in the same tick as rows added above goes to its row (${name} list)`, async ({
+    page,
+  }) => {
+    await page.goto("/virtual-place.html")
+    const tag = `demo-place-${name}-list`
+    await page.waitForFunction((tagName) => customElements.get(tagName) !== undefined, tag)
+
+    const tops = await page.evaluate(
+      async ({ tagName, selector, varied }) => {
+        type Row = { id: number; height: number }
+        type List = { scrollToIndex(index: number, options: { align: "start" }): void }
+        const settle = async () => {
+          for (let i = 0; i < 6; i += 1) await new Promise(requestAnimationFrame)
+        }
+        const range = (from: number, to: number): Row[] =>
+          Array.from({ length: to - from }, (_, i) => ({
+            id: from + i,
+            height: varied ? 30 + (((from + i) * 37 + 6000) % 60) : 40,
+          }))
+        const tops: number[] = []
+        for (const jumpFirst of [false, true]) {
+          let list!: List
+          const host = document.createElement(tagName) as HTMLElement & {
+            rows: Row[]
+            onList: (list: List) => void
+          }
+          host.onList = (handle) => (list = handle)
+          host.rows = range(0, 1000)
+          document.body.replaceChildren(host)
+          await settle()
+          const root = host.shadowRoot!
+          const scroller = selector ? root.querySelector(selector)! : document.scrollingElement!
+          scroller.scrollTop = 4015
+          await settle()
+
+          const jump = () => list.scrollToIndex(320, { align: "start" })
+          if (jumpFirst) jump()
+          host.rows = range(-20, 1000)
+          if (!jumpFirst) jump()
+          await settle()
+          const viewTop = selector ? scroller.getBoundingClientRect().top : 0
+          const row = root.querySelector('li[data-id="300"]')
+          tops.push((row?.getBoundingClientRect().top ?? Number.NaN) - viewTop)
+        }
+        return tops
+      },
+      { tagName: tag, selector: scroller, varied: name === "panel" || name === "window" },
+    )
+    for (const top of tops) expect(Math.abs(top)).toBeLessThanOrEqual(1.01)
+  })
 }
 
 type DriverList = ReturnType<typeof mountDriverList>
@@ -456,7 +500,8 @@ for (const kind of ["container", "window", "scaled"] as const) {
   test(`a smooth jump to the end stays there with the rows that arrive on the way (${kind})`, async ({
     page,
   }) => {
-    const handle = await driverList(page, kind, { anchor: "end" })
+    const maxScrollSize = kind === "scaled" ? 20_000 : undefined
+    const handle = await driverList(page, kind, { anchor: "end", maxScrollSize })
     const result = await handle.evaluate(async (list) => {
       const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
       list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
@@ -492,8 +537,9 @@ for (const kind of ["container", "window", "scaled"] as const) {
     await page.addInitScript(() =>
       window.addEventListener("scrollend", (event) => event.stopImmediatePropagation(), true),
     )
+    const maxScrollSize = kind === "scaled" ? 20_000 : undefined
     for (const anchor of [undefined, "end"] as const) {
-      const handle = await driverList(page, kind, { anchor })
+      const handle = await driverList(page, kind, { anchor, maxScrollSize })
       const drift = await handle.evaluate(async (list) => {
         const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
         list.set(Array.from({ length: 3000 }, (_, id) => ({ id })))
@@ -515,6 +561,50 @@ for (const kind of ["container", "window", "scaled"] as const) {
     }
   })
 
+  test(`rows added to a hidden list leave the content around it alone (${kind})`, async ({
+    page,
+  }) => {
+    for (const anchor of [undefined, "end"] as const) {
+      for (const at of ["middle", "end"] as const) {
+        const handle = await driverList(page, kind, { anchor })
+        const result = await handle.evaluate(async (list, at) => {
+          const settle = async () => {
+            for (let i = 0; i < 4; i += 1) await new Promise(requestAnimationFrame)
+          }
+          const element = document.querySelector<HTMLElement>("[data-list]")!
+          const article = document.createElement("div")
+          article.style.height = "40000px"
+          element.after(article)
+          // Only the list may scroll here, not the browser's scroll anchoring.
+          list.box.style.overflowAnchor = "none"
+          list.set(Array.from({ length: 500 }, (_, id) => ({ id })))
+          await settle()
+          list.driver.scrollToIndex(at === "end" ? 499 : 250, {
+            align: at === "end" ? at : "start",
+          })
+          await settle()
+          const before = list.box.scrollTop
+          const add = (count: number) =>
+            list.set([
+              ...Array.from({ length: count }, (_, i) => ({ id: list.items()[0]!.id - count + i })),
+              ...list.items(),
+            ])
+          // Hidden in the same render, and later while it is hidden.
+          add(10)
+          element.style.display = "none"
+          await settle()
+          const tops = [list.box.scrollTop]
+          add(20)
+          await settle()
+          tops.push(list.box.scrollTop)
+          return { before, tops }
+        }, at)
+        expect(result.before).toBeGreaterThan(5000)
+        expect(result.tops, `${anchor} ${at}`).toEqual([result.before, result.before])
+      }
+    }
+  })
+
   test(`a list stays at its end without animating under CSS smooth scrolling (${kind})`, async ({
     page,
   }) => {
@@ -531,3 +621,355 @@ for (const kind of ["container", "window", "scaled"] as const) {
     for (const distance of distances) expect(Math.abs(distance)).toBeLessThanOrEqual(1)
   })
 }
+
+type JumpRow = { id: number; size: number }
+type JumpProbe = HTMLElement & { rows: readonly JumpRow[]; start: number }
+
+/** Where rows are in their list: top and bottom distance to its edges, in px. */
+type RowPlace = { bottom: number; top: number } | null
+
+/**
+ * Adds a `<demo-virtual-jump-probe>` with 1,000 rows of different heights and
+ * returns what its first painted frame shows, plus every row it ever created.
+ */
+async function mountJumpProbe(
+  page: Page,
+  { start = -1, rows = "before", html = "" }: { start?: number; rows?: string; html?: string } = {},
+): Promise<{ created: number[]; first: RowPlace }> {
+  await page.goto("/")
+  return page.evaluate(
+    async ({ start, rows: when, html }) => {
+      const rows = Array.from({ length: 1000 }, (_, id) => ({ id, size: 30 + ((id * 37) % 60) }))
+      const holder = document.createElement("div")
+      document.body.prepend(holder)
+      if (html) holder.setHTMLUnsafe(html)
+      const probe = (holder.firstElementChild ??
+        document.createElement("demo-virtual-jump-probe")) as JumpProbe
+      if (when === "before") probe.rows = rows
+      if (!html) {
+        probe.start = start
+        holder.append(probe)
+      }
+      const list = probe.shadowRoot!.querySelector("[data-list='rows']")!
+      const created = new Set<number>()
+      const collect = (nodes: Iterable<Node>) => {
+        for (const node of nodes) {
+          if (node instanceof HTMLElement && node.dataset.row) created.add(Number(node.dataset.row))
+        }
+      }
+      collect(list.children)
+      const observer = new MutationObserver((records) => {
+        for (const record of records) collect(record.addedNodes)
+      })
+      observer.observe(list, { childList: true })
+      if (when === "after") probe.rows = rows
+      if (when === "microtask") queueMicrotask(() => (probe.rows = rows))
+
+      // The message arrives after the first frame was laid out and painted.
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = resolve
+          port2.postMessage(null)
+        })
+      })
+      const row = list.querySelector(`[data-row="${start}"]`)?.getBoundingClientRect()
+      const box = list.getBoundingClientRect()
+      return {
+        created: [...created],
+        first: row ? { bottom: box.bottom - row.bottom, top: row.top - box.top } : null,
+      }
+    },
+    { html, rows, start },
+  )
+}
+
+/** Clicks a button of the probe and returns where `row` is right after the next paint. */
+async function jump(page: Page, action: string, list: string, row: number): Promise<RowPlace> {
+  return page.locator("demo-virtual-jump-probe").evaluate(
+    async (probe, { action, list, row }) => {
+      const root = probe.shadowRoot!
+      root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click()
+      await new Promise((resolve) => {
+        requestAnimationFrame(() => {
+          const { port1, port2 } = new MessageChannel()
+          port1.onmessage = resolve
+          port2.postMessage(null)
+        })
+      })
+      const viewport = root.querySelector(`[data-list="${list}"]`)!
+      const target = viewport.querySelector(`[data-row="${row}"]`)?.getBoundingClientRect()
+      const box = viewport.getBoundingClientRect()
+      return target ? { bottom: box.bottom - target.bottom, top: target.top - box.top } : null
+    },
+    { action, list, row },
+  )
+}
+
+for (const rows of ["before", "after", "microtask"]) {
+  test(`a jump from onConnected() shows its row in the first frame (rows set ${rows} connecting)`, async ({
+    page,
+  }) => {
+    const { created, first } = await mountJumpProbe(page, { rows, start: 500 })
+    expect(Math.abs(first!.top)).toBeLessThanOrEqual(1)
+    // No row at the top of the list was ever created.
+    expect(Math.min(...created)).toBeGreaterThan(480)
+  })
+}
+
+test("a jump from onConnected() shows its row in the first frame after hydration", async ({
+  page,
+}) => {
+  const filename = fileURLToPath(new URL("../src/virtual-jump-probe.wc.tsx", import.meta.url))
+  const { html } = renderDeclarativeShadowDom({ filename, source: readFileSync(filename, "utf8") })
+  const { created, first } = await mountJumpProbe(page, {
+    html: html.replace("<demo-virtual-jump-probe", '$& start="500"'),
+    rows: "after",
+    start: 500,
+  })
+  expect(Math.abs(first!.top)).toBeLessThanOrEqual(1)
+  expect(Math.min(...created)).toBeGreaterThan(480)
+})
+
+test("a jump right after a state change reaches the row it added", async ({ page }) => {
+  await mountJumpProbe(page)
+  for (const row of [1000, 1001]) {
+    const place = await jump(page, "append", "rows", row)
+    expect(Math.abs(place!.bottom)).toBeLessThanOrEqual(1)
+  }
+})
+
+test("a row that wasn't rendered can take the focus right after a jump", async ({ page }) => {
+  await mountJumpProbe(page)
+  const place = await jump(page, "focus", "rows", 500)
+  expect(Math.abs(place!.top - place!.bottom)).toBeLessThanOrEqual(2)
+  const row = page.locator("demo-virtual-jump-probe [data-list='rows'] [data-row='500']")
+  await expect(row).toBeFocused()
+
+  // The focused row stays mounted while it is scrolled away, and leaves with the focus.
+  const list = page.locator("demo-virtual-jump-probe [data-list='rows']")
+  await list.evaluate((element) => (element.scrollTop = 0))
+  await expect(list.locator("[data-row='0']")).toBeAttached()
+  await expect(row).toBeFocused()
+  await row.evaluate((element) => element.blur())
+  await expect(row).not.toBeAttached()
+})
+
+test("the focus recipe also works under CSS scroll-behavior: smooth", async ({ page }) => {
+  await mountJumpProbe(page)
+  const probe = page.locator("demo-virtual-jump-probe")
+  for (const [action, list] of [
+    ["focus", "rows"],
+    ["focus-scaled", "scaled"],
+  ] as const) {
+    await probe
+      .locator(`[data-list='${list}']`)
+      .evaluate((element) => (element.style.scrollBehavior = "smooth"))
+    // In view, but not always in the exact center: the correction for measured
+    // rows still animates here.
+    const place = await jump(page, action, list, 500)
+    expect(Math.min(place!.top, place!.bottom), list).toBeGreaterThanOrEqual(0)
+    await expect(probe.locator(`[data-list='${list}'] [data-row='500']`)).toBeFocused()
+  }
+})
+
+test("a list that starts at its end can start at another row", async ({ page }) => {
+  await page.goto("/")
+  await mountPageProbe(page, { chat: 1000, start: 1 })
+  const row = page.locator("demo-virtual-page-jump-probe [data-list='chat'] [data-row='1']")
+  await expect(row).toBeInViewport()
+  expect(await page.evaluate(() => scrollY)).toBeLessThanOrEqual(40)
+})
+
+type PageProbe = HTMLElement & {
+  chat: readonly number[]
+  rowSize: number
+  rows: readonly number[]
+  start: number
+}
+
+/** Adds lists that scroll with the page at its top, and waits for two frames. */
+async function mountPageProbe(
+  page: Page,
+  options: {
+    chat?: number
+    hidden?: boolean
+    holder?: "details" | "div"
+    rowSize?: number
+    rows?: number
+    start: number
+  },
+): Promise<void> {
+  await page.evaluate(
+    async ({ chat = 0, hidden = false, rowSize = 40, rows = 0, start, ...rest }) => {
+      const holder = document.createElement(rest.holder ?? "div")
+      holder.id = "holder"
+      if (holder instanceof HTMLDetailsElement) holder.open = true
+      holder.style.display = hidden ? "none" : ""
+      document.body.prepend(holder)
+      const probe = document.createElement("demo-virtual-page-jump-probe") as PageProbe
+      probe.chat = Array.from({ length: chat }, (_, row) => row)
+      probe.rows = Array.from({ length: rows }, (_, row) => row)
+      probe.rowSize = rowSize
+      probe.start = start
+      holder.append(probe)
+      for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame)
+    },
+    options,
+  )
+}
+
+/** Shows the lists in `#holder` and returns the first row of one in view after the next paint. */
+async function showHolder(page: Page, selector: string): Promise<number | null> {
+  return page.locator(selector).evaluate(async (list) => {
+    const holder = document.querySelector<HTMLElement>("#holder")!
+    holder.style.display = ""
+    if (holder instanceof HTMLDetailsElement) holder.open = true
+    await new Promise((resolve) => {
+      requestAnimationFrame(() => {
+        const { port1, port2 } = new MessageChannel()
+        port1.onmessage = resolve
+        port2.postMessage(null)
+      })
+    })
+    const top = Math.max(0, list.getBoundingClientRect().top)
+    for (const row of list.querySelectorAll<HTMLElement>("[data-row]")) {
+      if (row.getBoundingClientRect().bottom > top + 1) return Number(row.dataset.row)
+    }
+    return null
+  })
+}
+
+test("a jump to a hidden list runs in the frame that shows it", async ({ page }) => {
+  await page.goto("/")
+  await page.evaluate(async () => {
+    const holder = document.createElement("div")
+    holder.id = "holder"
+    holder.style.display = "none"
+    document.body.prepend(holder)
+    const probe = document.createElement("demo-virtual-jump-probe") as JumpProbe
+    probe.rows = Array.from({ length: 1000 }, (_, id) => ({ id, size: 30 + ((id * 37) % 60) }))
+    probe.start = 500
+    holder.append(probe)
+    for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame)
+  })
+  // A list with rows of a fixed size, which would otherwise show its end.
+  await page.locator("demo-virtual-jump-probe").evaluate(async (probe) => {
+    probe.shadowRoot!.querySelector<HTMLButtonElement>("[data-action='chat']")!.click()
+    for (let i = 0; i < 2; i += 1) await new Promise(requestAnimationFrame)
+  })
+  expect(await showHolder(page, "demo-virtual-jump-probe [data-list='chat']")).toBe(20)
+  expect(await showHolder(page, "demo-virtual-jump-probe [data-list='rows']")).toBe(500)
+
+  // Hiding and showing the list again leaves the reader where they are.
+  const list = page.locator("demo-virtual-jump-probe [data-list='rows']")
+  await list.evaluate((element) => (element.scrollTop = 0))
+  await expect(list.locator("[data-row='0']")).toBeAttached()
+  await page.locator("#holder").evaluate(async (holder) => {
+    holder.style.display = "none"
+    await new Promise(requestAnimationFrame)
+  })
+  expect(await showHolder(page, "demo-virtual-jump-probe [data-list='rows']")).toBe(0)
+})
+
+test("a jump to a hidden list that scrolls with the page runs once it shows", async ({ page }) => {
+  await page.goto("/")
+  await mountPageProbe(page, { hidden: true, rows: 1000, start: 500 })
+  await showHolder(page, "demo-virtual-page-jump-probe [data-list='rows']")
+  const row = page.locator("demo-virtual-page-jump-probe [data-list='rows'] [data-row='500']")
+  await expect(row).toBeInViewport()
+})
+
+test("a hidden list that stays at its end leaves the page alone when rows arrive", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await mountPageProbe(page, { hidden: true, start: 1 })
+  const tops = await page.evaluate(async () => {
+    const filler = document.createElement("div")
+    filler.style.height = "3000px"
+    document.querySelector("#holder")!.after(filler)
+    const probe = document.querySelector("demo-virtual-page-jump-probe") as PageProbe
+    const tops: number[] = []
+    for (const count of [1000, 1001]) {
+      probe.chat = Array.from({ length: count }, (_, row) => row)
+      for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame)
+      tops.push(scrollY)
+    }
+    return tops
+  })
+  expect(tops).toEqual([0, 0])
+
+  // The jump that waits for the list isn't taken for the reader's own scrolling.
+  expect(await showHolder(page, "demo-virtual-page-jump-probe [data-list='chat']")).toBe(1)
+})
+
+for (const holder of ["div", "details"] as const) {
+  // Rows with another size than estimated make the list correct its scroll
+  // offset as soon as it shows. That isn't the reader's scrolling either.
+  for (const rowSize of [40, 56]) {
+    test(`a measured list in a hidden ${holder} jumps again with rows of ${rowSize}px`, async ({
+      page,
+    }) => {
+      await page.goto("/")
+      await mountPageProbe(page, { holder, rowSize, rows: 1000, start: 300 })
+      const probe = page.locator("demo-virtual-page-jump-probe")
+      await expect(probe.locator("[data-row='300']")).toBeInViewport()
+
+      const moved = await probe.evaluate(async (element) => {
+        const frames = async () => {
+          for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame)
+        }
+        const box = document.querySelector<HTMLElement>("#holder")!
+        if (box instanceof HTMLDetailsElement) box.open = false
+        else box.style.display = "none"
+        await frames()
+        const before = scrollY
+        element.shadowRoot!.querySelector("button")!.click()
+        await frames()
+        return scrollY - before
+      })
+      expect(moved).toBe(0)
+      expect(await showHolder(page, "demo-virtual-page-jump-probe [data-list='rows']")).toBe(500)
+    })
+  }
+}
+
+for (const waitsFor of ["rows", "a viewport"]) {
+  test(`a jump that waits for ${waitsFor} is dropped when the reader scrolls first`, async ({
+    page,
+  }) => {
+    await page.goto("/")
+    const hidden = waitsFor === "a viewport"
+    await mountPageProbe(page, { hidden, rows: hidden ? 1000 : 0, start: 500 })
+    await page.mouse.move(300, 300)
+    await page.mouse.wheel(0, 200)
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(200)
+    await page.locator("demo-virtual-page-jump-probe").evaluate((probe) => {
+      ;(probe as PageProbe).rows = Array.from({ length: 1000 }, (_, row) => row)
+    })
+    await showHolder(page, "demo-virtual-page-jump-probe [data-list='rows']")
+    const rows = page.locator("demo-virtual-page-jump-probe [data-list='rows']")
+    await expect(rows.locator("[data-row='5']")).toBeAttached()
+    await expect(rows.locator("[data-row='500']")).not.toBeAttached()
+    expect(await page.evaluate(() => scrollY)).toBe(200)
+  })
+}
+
+test("every virtual list of a component has its own ref", async ({ page }) => {
+  await mountJumpProbe(page)
+  // The jump also replaces the scroll that keeps the chat at its end.
+  const message = await jump(page, "chat", "chat", 20)
+  expect(Math.abs(message!.top)).toBeLessThanOrEqual(1)
+  const probe = page.locator("demo-virtual-jump-probe")
+  await expect(probe.locator("[data-list='rows'] [data-row='0']")).toBeAttached()
+
+  // A list inside <Show> jumps as soon as its branch shows, and again later.
+  for (let i = 0; i < 2; i += 1) {
+    const detail = await jump(page, "details", "details", 300)
+    expect(Math.abs(detail!.top)).toBeLessThanOrEqual(1)
+    await probe.locator("[data-list='details']").evaluate((element) => (element.scrollTop = 0))
+    await probe.locator("[data-action='details']").click()
+    await expect(probe.locator("[data-list='details']")).toBeHidden()
+  }
+})

@@ -1,4 +1,4 @@
-import { For } from "@naos-ui/core"
+import { For, type VirtualListHandle } from "@naos-ui/core"
 
 export const options = {
   styles: [
@@ -8,12 +8,16 @@ export const options = {
 
 export function PlacePanelList({
   rows = [],
-}: { rows?: Array<{ id: number; height: number }> } = {}) {
+  onList,
+}: {
+  rows?: Array<{ id: number; height: number }>
+  onList?: (list: VirtualListHandle) => void
+} = {}) {
   return (
     <div class="panel">
       <header>Header</header>
       <ul>
-        <For each={rows} virtual={{ estimate: 40 }}>
+        <For each={rows} virtual={{ estimate: 40, ref: (list) => onList?.(list) }}>
           {(row) => (
             <li key={row.id} data-id={row.id} style={`height:${row.height}px`}>
               {row.id}

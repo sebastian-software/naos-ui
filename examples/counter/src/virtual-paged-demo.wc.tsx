@@ -1,7 +1,13 @@
-import { For, effect, host, state, type ComponentOptions, type VirtualRange } from "@naos-ui/core"
+import {
+  For,
+  effect,
+  state,
+  type ComponentOptions,
+  type VirtualListHandle,
+  type VirtualRange,
+} from "@naos-ui/core"
 import { bindResource } from "@naos-ui/data"
 import css from "./virtual-paged-demo.wc.css?inline"
-import { readVirtualHandle } from "./virtual-demo-data.js"
 import {
   EMPTY_PAGED_ITEMS,
   getPagedFeedResource,
@@ -14,6 +20,7 @@ export const options = {
 } satisfies ComponentOptions
 
 export function VirtualPaged() {
+  let list = null as VirtualListHandle | null
   const topic = state<PagedTopic>("all")
   const items = state<readonly PagedFeedItem[]>(EMPTY_PAGED_ITEMS)
   const totalCount = state(0)
@@ -39,7 +46,7 @@ export function VirtualPaged() {
             aria-pressed={topic() === "all"}
             onClick={() => {
               topic.set("all")
-              readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })
+              list?.scrollToIndex(0, { align: "start" })
             }}
           >
             All
@@ -50,7 +57,7 @@ export function VirtualPaged() {
             aria-pressed={topic() === "deploy"}
             onClick={() => {
               topic.set("deploy")
-              readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })
+              list?.scrollToIndex(0, { align: "start" })
             }}
           >
             Deploy
@@ -61,7 +68,7 @@ export function VirtualPaged() {
             aria-pressed={topic() === "security"}
             onClick={() => {
               topic.set("security")
-              readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })
+              list?.scrollToIndex(0, { align: "start" })
             }}
           >
             Security
@@ -87,6 +94,7 @@ export function VirtualPaged() {
             size: 38,
             overscan: 4,
             scroller: "self",
+            ref: list,
             onRangeChange: ({ end, count }: VirtualRange) => {
               if (count > 0 && hasMore() && end >= count - 6) {
                 void getPagedFeedResource(topic()).loadMore()

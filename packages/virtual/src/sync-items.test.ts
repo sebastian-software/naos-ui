@@ -125,8 +125,7 @@ describe("syncItems", () => {
     expect(held(rows, moved([3005, 3006]), visible)).toBeUndefined()
     expect(held(rows, moved([3006, 3010]), visible)).toBeUndefined()
     expect(held(rows, moved([3005, 3006], true), visible)).toBeUndefined()
-    // The first visible row itself didn't move.
-    expect(held(rows, moved([3006, 3010], true), visible)).toEqual([3005, 3005])
+    expect(held(rows, moved([3006, 3010], true), visible)).toBeUndefined()
   })
 
   it("holds nothing when the rows around the reader are in a new order", () => {
@@ -200,6 +199,7 @@ describe("syncItems", () => {
     // In a short list, all rows are enough.
     expect(held(range(0, 2), range(-10, 5), [0, 1])).toEqual([0, 10])
     expect(held(range(0, 6), range(2, 5), [1, 4])).toEqual([2, 0])
+    expect(held(range(0, 5000), range(3001, 3006), [3000, 3010])).toEqual([3001, 0])
     expect(held(range(0, 3), range(0, 3).reverse(), [0, 2])).toBeUndefined()
   })
 
@@ -210,8 +210,7 @@ describe("syncItems", () => {
     // Seven rows added above, some removed at the end: the key is at 1,000 places.
     expect(sync(rows, range(-7, 99_950), visible, shared).held).toBeUndefined()
     expect(sync(rows, range(3, 99_950), visible, shared).held).toBeUndefined()
-    // Only rows above changed, so there is no need to look any further.
-    expect(sync(rows, range(-1, 100_000), visible, shared).held).toEqual([5000, 5001])
+    expect(sync(rows, range(-1, 100_000), visible, shared).held).toBeUndefined()
     expect(sync(rows, range(-7, 99_950), visible, () => "row").held).toBeUndefined()
     expect(sync(range(0, 20), range(-5, 16), [10, 20], () => "row").held).toBeUndefined()
   })
@@ -224,14 +223,16 @@ describe("syncItems", () => {
     expect(held(rows, range(9000, 9100), [5000, 5000])).toEqual([5000, 100])
   })
 
-  it("looks through the list only when the row isn't where it was or moved with the end", () => {
+  it("looks through the whole list only when rows near the reader are gone or far away", () => {
     const rows = range(0, 100_000)
     const visible = [50_000, 50_020] as const
-    for (const items of [range(0, 100_010), range(-20, 100_000), range(9, 100_000)]) {
-      expect(sync(rows, items, visible, byId).keys).toBeLessThan(100)
+    for (const items of [range(0, 100_010), range(-20, 99_000), range(300, 100_000)]) {
+      const { held, keys } = sync(rows, items, visible, byId)
+      expect(held).toEqual([50_000, 50_000 - items[0]!.id])
+      expect(keys).toBeLessThan(1100)
     }
-    // Rows added and removed: one pass, not one per row it looks for.
-    expect(sync(rows, range(-20, 99_000), visible, byId).keys).toBeLessThan(100_000)
+    // One pass more, not one per row it looks for.
+    expect(sync(rows, range(-5000, 100_000), visible, byId).keys).toBeLessThan(107_000)
   })
 
   it("survives a previous array that the author shortened in place", () => {
@@ -333,6 +334,7 @@ function setup(
     footer: 0,
     pos: 0,
     limit: Infinity,
+    hidden: false,
   }
   const scrolls: Scroll[] = []
   const layout = options.layout ?? fixedLayout(40)
@@ -390,7 +392,8 @@ function setup(
         parentNode: scroller,
         ownerDocument: { defaultView: win, documentElement: { style: {} } },
         getAttribute: () => null,
-        getBoundingClientRect: () => ({ top: state.header - state.pos }),
+        checkVisibility: () => !state.hidden,
+        getBoundingClientRect: () => ({ top: state.hidden ? 0 : state.header - state.pos }),
       }) as unknown as HTMLElement
   const common = { layout, overscan: 2, onRange: () => {}, anchor: options.anchor }
   const element = scroller as unknown as HTMLElement
@@ -788,13 +791,154 @@ describe("keeping the reader's place", () => {
       view.set(range(0, 102))
       await settle()
       expect(view.scrolls).toHaveLength(1)
-      // A jump back to the end stays there, whatever arrives on the way.
-      view.scrollTo(1000)
-      view.driver.scrollToIndex(101, { align: "end", behavior: "smooth" })
-      view.scrollTo(1500)
-      view.set(range(0, 110))
+    }
+  })
+
+  it("finishes a smooth jump to the end, then goes on to the rows that arrived on the way", async () => {
+    for (const kind of ["self", "parent", "window", "scaled"] as const) {
+      for (const scrollend of [false, true]) {
+        const view = setup(kind, { anchor: "end" })
+        view.set(range(0, 100))
+        await settle()
+        view.scrollTo(1000)
+        view.driver.scrollToIndex(99, { align: "end", behavior: "smooth" })
+        const target = view.scrolls.at(-1)!.top!
+        view.scrolls.length = 0
+        view.scrollTo(1500)
+        view.set(range(-1, 104))
+        await settle()
+        view.scrollTo(2000)
+        view.set(range(-1, 109))
+        await settle()
+        expect(view.scrolls).toEqual([])
+        view.scrollTo(target)
+        await settle()
+        if (scrollend) view.dispatch("scrollend")
+        await settle()
+        const end = view.state.header + 110 * 40 - 400
+        expect(view.state.pos).toBe(end)
+        // It is pinned there again.
+        view.set(range(-1, 110))
+        await settle()
+        expect(view.state.pos).toBe(end + 40)
+      }
+    }
+  })
+
+  it("doesn't scroll once more when a smooth jump has reached the end", async () => {
+    for (const kind of ["self", "parent", "window", "scaled"] as const) {
+      const view = setup(kind, { anchor: "end", maxScrollSize: 20_000 })
+      view.set(range(0, 1000))
       await settle()
-      expect(view.state.pos).toBe(view.state.header + 110 * 40 - 400)
+      view.scrollTo(1000)
+      view.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      const target = view.scrolls.at(-1)!.top!
+      view.scrolls.length = 0
+      // A scaled list doesn't get longer, but it shows the rows that arrived.
+      const last = kind === "scaled" ? 1010 : 1000
+      view.set(range(0, last))
+      view.scrollTo(target)
+      await settle()
+      expect(view.scrolls).toEqual([])
+      expect(view.screenTop(last - 1)).toBeCloseTo(400 - 40)
+      view.set(range(0, 1020))
+      await settle()
+      expect(view.screenTop(1019)).toBeCloseTo(400 - 40)
+    }
+  })
+
+  it("forgets the end when the reader stops a smooth jump to it", async () => {
+    for (const kind of ["self", "window", "scaled"] as const) {
+      const view = setup(kind, { anchor: "end" })
+      view.set(range(0, 100))
+      await settle()
+      view.scrollTo(1000)
+      view.driver.scrollToIndex(99, { align: "end", behavior: "smooth" })
+      const target = view.scrolls.at(-1)!.top!
+      view.set(range(0, 120))
+      view.scrollTo(1500)
+      view.dispatch("scrollend")
+      await settle()
+      expect(view.state.pos).toBe(1500)
+      // Later they pass the place where the end was, which means nothing now.
+      view.scrollTo(target)
+      await settle()
+      expect(view.state.pos).toBe(target)
+    }
+  })
+
+  it("holds rows again a second after a smooth jump stopped without a scrollend", async () => {
+    vi.useFakeTimers()
+    for (const kind of ["self", "window", "scaled"] as const) {
+      const view = setup(kind)
+      view.set(range(0, 1000))
+      await settle()
+      view.scrollTo(410)
+      view.driver.scrollToIndex(800, { align: "start", behavior: "smooth" })
+      vi.advanceTimersByTime(900)
+      view.scrollTo(4010)
+      // Slow, but still on its way.
+      vi.advanceTimersByTime(900)
+      view.set(range(-1, 1000))
+      await settle()
+      expect(view.state.pos).toBe(4010)
+      vi.advanceTimersByTime(200)
+      view.set(range(-2, 1000))
+      await settle()
+      expect(view.state.pos).toBe(4050)
+    }
+  })
+
+  it("jumps where scrollToIndex says when rows were added above in the same tick", async () => {
+    for (const kind of ["self", "parent", "window", "scaled"] as const) {
+      for (const anchor of ["start", "end"] as const) {
+        const view = setup(kind, { anchor })
+        view.set(range(0, 100))
+        await settle()
+        view.scrollTo(view.state.header + 2010)
+        view.set(range(-10, 100))
+        view.driver.scrollToIndex(70, { align: "start" })
+        await settle()
+        expect(view.screenTop(60)).toBe(0)
+        // Then its row is held like any other.
+        view.set(range(-15, 100))
+        await settle()
+        expect(view.screenTop(60)).toBe(0)
+      }
+    }
+  })
+
+  it("doesn't scroll the page around a hidden list", async () => {
+    for (const kind of ["parent", "window"] as const) {
+      for (const anchor of ["start", "end"] as const) {
+        for (const pos of [2010, Infinity]) {
+          const view = setup(kind, { anchor })
+          view.set(range(0, 100))
+          await settle()
+          view.state.footer = 1000
+          view.scrollTo(Math.min(pos, view.state.header + 100 * 40 + 1000 - 400))
+          view.scrolls.length = 0
+          // Hidden with the page where it was, first in the same render.
+          view.set(range(-10, 105))
+          view.state.hidden = true
+          await settle()
+          view.set(range(-20, 110))
+          await settle()
+          expect(view.scrolls).toEqual([])
+          // Rows that arrive just before it shows aren't held either: the reader
+          // hasn't seen the list yet. One that stays at its end goes there.
+          view.set(range(-22, 110))
+          view.state.hidden = false
+          await settle()
+          expect(view.scrolls).toHaveLength(anchor === "end" && pos === Infinity ? 1 : 0)
+          // Once it shows, rows are held as before.
+          view.scrollTo(view.state.header + 2010)
+          const before = view.screenTop(31)
+          view.set(range(-25, 110))
+          await settle()
+          expect(view.screenTop(31)).toBe(before)
+        }
+      }
     }
   })
 

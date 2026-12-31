@@ -11,9 +11,12 @@ export type NaosVirtualMeasureHooks = {
   /** Measure rows along the inline axis (widths) for horizontal drivers. */
   horizontal?: boolean
   getScrollOffset(): number
+  /** The largest scroll offset the rendered rows allow right now. */
+  getMaxScrollOffset(): number
   /** Scrolls to `px`. `correction` is the jump that `px` adds to `getScrollOffset()`, if any. */
   setScrollOffset(px: number, correction?: number): void
   getViewportSize(): number
+  /** Whether an `anchor: "end"` list is at its end and stays there. */
   isPinnedToEnd(): boolean
   targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null
   /**
@@ -149,7 +152,7 @@ export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElemen
   /**
    * The visible items `[start, end)` that stay in place when `setLength()` gets
    * a `shift`. `undefined` when there is nothing to hold: the list isn't laid
-   * out or lies below the viewport, it is pinned to its end, or, with
+   * out, is hidden, or lies below the viewport, it is pinned to its end, or, with
    * `anchor: "start"`, the reader is at its start and new items should show up.
    * Also while a smooth `scrollToIndex()` runs, which a correction would stop.
    */

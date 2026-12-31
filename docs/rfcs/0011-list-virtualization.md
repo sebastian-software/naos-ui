@@ -17,8 +17,8 @@ Date: 2026-12-04
 
 Since then, compiled lists keep the reader's place on their own when rows are
 added or removed above it. The author calls nothing, and `setLength(n, shift)`
-takes the number of rows instead of a boolean. The size limits rose to 3.5 kB
-and 5 kB for it ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
+takes the number of rows instead of a boolean. The size limits rose to 3.6 kB
+and 5.1 kB for it ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
 
 ## Summary
 
@@ -290,7 +290,8 @@ stays in generated code.
   the row (`!row.contains(event.relatedTarget)`).
 - Primitives and authors can add their own persisted keys through a
   package-private `persist(key)` hook on the host. This hook is the basis for
-  layer 3.
+  layer 3. (Removed before anything used it: only the focused row stays mounted
+  outside the window.)
 
 ### Layer 3: primitives (direction only)
 

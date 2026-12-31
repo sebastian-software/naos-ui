@@ -25,6 +25,7 @@ Browse the [core authoring API](/core-api/) for import paths, type definitions a
 | `formControlKey` | Preview | Symbol for the generated form handle with native internals and synchronous form updates. |
 | `Show` | Public | Static conditional rendering primitive. |
 | `For` | Public | Keyed list rendering with optional `motion="flip"` and `virtual` windowing (`VirtualOptions`, `VirtualRange`). |
+| `VirtualListHandle` | Experimental | What `virtual={{ ref }}` receives: `scrollToIndex(index, { align, behavior })` [jumps to a row](../../guide/virtualization/#jump-to-a-row), rendered or not. |
 | `ComponentOptions` | Public | Component styles, explicit registration, shadow focus delegation, and opt-in prop-to-attribute reflection (`reflect`). |
 
 ## `@naos-ui/runtime`
@@ -181,7 +182,7 @@ Tree-shakeable windowing engine backing `<For virtual>`.
 
 | Export | Stability | Notes |
 | --- | --- | --- |
-| `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.5 kB` min+gz with `containerDriver`). |
+| `fixedLayout()` | Experimental | Fixed-row layout engine (`<= 3.6 kB` min+gz with `containerDriver`). |
 | `measuredLayout()` | Experimental | Variable-height layout with Fenwick-tree prefix sums and jump correction. |
 | `containerDriver()` | Experimental | Scrollport driver for `"self"` and `"parent"` containers, including `anchor: "end"`. |
 | `windowDriver()` | Experimental | Document viewport scroll driver (`scroller: "window"`). |

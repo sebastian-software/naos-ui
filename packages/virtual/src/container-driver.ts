@@ -143,7 +143,7 @@ export function containerDriver(
     const atEnd = (isRoot ? Math.abs(delta) : -delta) <= PIN_END_THRESHOLD_PX
     pinnedToEnd = arrived || (atEnd && !running)
     endJump = atEnd && running ? top : NaN
-    if (arrived) schedulePostRenderScroll(Infinity)
+    if (arrived && !atEnd) schedulePostRenderScroll(Infinity)
   }
 
   function refreshOffset(): boolean {
@@ -180,9 +180,10 @@ export function containerDriver(
   }
 
   function applyPendingScroll(): void {
-    let target = pendingScrollTop!
+    let target = pendingScrollTop
     pendingScrollTop = scrollOverride = null
-    if (destroyed) return
+    // A jump can have replaced it. A hidden list must not scroll what's around it.
+    if (destroyed || target === null || container.checkVisibility?.() === false) return
     // Content above the list can change in the same render: a "loading" row
     // that goes away, or another list on the same scroller.
     target -= containerOffset
@@ -236,6 +237,7 @@ export function containerDriver(
         settleScroll(nextTop, true)
       }
     },
+    getMaxScrollOffset: () => scroller.scrollHeight - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
     isPinnedToEnd: () => pinnedToEnd,
     targetOffsetForIndex(index, align) {
@@ -326,11 +328,18 @@ export function containerDriver(
     const top = (scrollOverride ?? getTop()) - containerOffset
     // Above the list, the reader sees where it starts, so its rows move down.
     // Chats load older messages there and hold the first message instead.
-    if (viewportSize && !isRunning() && (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1))
+    if (
+      viewportSize &&
+      !isRunning() &&
+      (isEnd ? !pinnedToEnd && top > -viewportSize : top >= 1) &&
+      // Nobody reads a hidden list.
+      container.checkVisibility?.() !== false
+    )
       return layout.range(top, top + viewportSize)
   }
 
   function setLength(count: number, shift = 0, at?: number): void {
+    const held = shift && anchorRange()
     const delta = layout.setLength(count, shift, at)
     if (layout.total() !== checkedTotal) {
       checkedTotal = layout.total()
@@ -341,7 +350,7 @@ export function containerDriver(
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
       })
     }
-    if (shift) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
+    if (held) schedulePostRenderScroll((scrollOverride ?? getTop()) + delta)
     else if (pinnedToEnd && count) schedulePostRenderScroll(Infinity)
     syncRange(false, true)
   }
@@ -355,11 +364,14 @@ export function containerDriver(
     refreshOffset()
     const nextTop = targetOffsetForIndex(clamped, align)
     if (nextTop !== null) {
-      const requested = scrollOptions?.behavior ?? "auto"
-      const behavior: ScrollBehavior =
-        requested === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches
-          ? "auto"
-          : requested
+      // The jump replaces a scroll still waiting for the render, such as the
+      // one that keeps a chat at its end.
+      pendingScrollTop = scrollOverride = null
+      let behavior = scrollOptions?.behavior ?? "auto"
+      // "auto" would still animate under CSS `scroll-behavior: smooth`.
+      if (behavior === "smooth" && globalThis.matchMedia?.(REDUCED_MOTION_QUERY).matches) {
+        behavior = "instant"
+      }
       const smooth = scrollTo(nextTop, behavior)
       updatePinEnd(nextTop, true)
       if (behavior !== "smooth") settleScroll(nextTop, false, behavior)

@@ -258,8 +258,26 @@ export function measuredLayout(
     let layoutChangeQueued = false
     let destroyed = false
 
+    /**
+     * Drops `pendingAlign` once the user scrolled away from it. Rows shorter
+     * than their estimate can move the end of the scroller above the target;
+     * the browser then scrolls there on its own.
+     */
+    function onScroll(programmatic?: boolean): void {
+      if (deferringJump) {
+        if (!programmatic) bumpScrollEndFallback()
+      } else if (programmatic) alignAt = hooks.getScrollOffset()
+      else if (
+        // Without a target, scrolling reads no layout here.
+        pendingAlign &&
+        Math.abs(hooks.getScrollOffset() - Math.min(alignAt, hooks.getMaxScrollOffset())) > 1
+      ) {
+        pendingAlign = null
+      }
+    }
+
     function flushPendingJump(): void {
-      if (destroyed || pendingJump === 0) return
+      if (pendingJump === 0) return
       const delta = pendingJump
       pendingJump = 0
       hooks.setScrollOffset(hooks.getScrollOffset() + delta, delta)
@@ -272,19 +290,17 @@ export function measuredLayout(
       deferringJump = false
       // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
       // the user took over mid-flight.
-      if (pendingAlign && Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
+      onScroll()
       flushPendingJump()
       alignAt = hooks.getScrollOffset()
     }
 
     function bumpScrollEndFallback(): void {
-      if (!deferringJump) return
       clearTimeout(scrollEndTimer)
       scrollEndTimer = setTimeout(finishDeferral, SCROLL_END_FALLBACK_MS)
     }
 
     function handleTouchEnd(): void {
-      if (destroyed) return
       deferringJump = true
       bumpScrollEndFallback()
     }
@@ -332,14 +348,18 @@ export function measuredLayout(
           (horizontal ? box?.inlineSize : box?.blockSize) ||
           entry.contentRect[rect] ||
           entry.target.getBoundingClientRect()[rect]
+        // Rows of a hidden list have no size yet, or keep the one they had.
+        if (!px && entry.target.parentElement?.checkVisibility?.() === false) continue
         sizeByElement.set(entry.target, px)
         measuredPairs.push([idx, px])
       }
 
       if (measuredPairs.length === 0) return
 
-      let changed = false
       const pinEnd = hooks.isPinnedToEnd()
+      // A list kept at its end goes there once its rows show, even when they
+      // have the estimated size.
+      let changed = pinEnd
       const totalBefore = total()
       const anchorSizeBefore = size(anchorIndex)
 
@@ -351,7 +371,7 @@ export function measuredLayout(
       // Correct the jump once, from the anchor's position before and after the
       // whole batch: per-row offsets read mid-batch already include earlier
       // rows' deltas. A row straddling the top edge is compensated as well.
-      if (changed && pinEnd) {
+      if (pinEnd) {
         pendingJump += total() - totalBefore
       } else if (changed && anchorScroll > 0) {
         pendingJump += offset(anchorIndex) - anchorOffsetBefore
@@ -422,14 +442,7 @@ export function measuredLayout(
         indexByElement.delete(element)
         ro?.unobserve(element)
       },
-      onScroll(programmatic?: boolean): void {
-        if (deferringJump) {
-          if (!programmatic) bumpScrollEndFallback()
-        } else if (pendingAlign) {
-          if (programmatic) alignAt = hooks.getScrollOffset()
-          else if (Math.abs(hooks.getScrollOffset() - alignAt) > 1) pendingAlign = null
-        }
-      },
+      onScroll,
       onScrollTo(index: number, align: NaosVirtualScrollAlign, smooth: boolean): void {
         pendingAlign = { index, align, remaining: 2 }
         // A smooth scroll is still at its start; remember where it is headed.
@@ -443,8 +456,6 @@ export function measuredLayout(
       destroy(): void {
         if (destroyed) return
         destroyed = true
-        pendingJump = 0
-        pendingAlign = null
         clearTimeout(scrollEndTimer)
         listen(false)
         observed.clear()

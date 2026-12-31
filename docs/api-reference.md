@@ -54,8 +54,9 @@ come from the TSDoc on each export.
 | `Match`                         | Preview      | Static branch arm for `<Switch>`, with optional trailing default.                                                                             |
 | `For`                           | Preview      | Item-keyed list control-flow primitive with `motion="flip"`, `virtual` windowing, and opt-in bounded `keepAlive` row retention.               |
 | `Index`                         | Preview      | Position-keyed list control-flow primitive with item accessors.                                                                               |
-| `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`.               |
+| `VirtualOptions`                | Experimental | Options for `<For virtual={…}>`: `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, `ref`.        |
 | `VirtualRange`                  | Experimental | `{ start, end, count }` window passed to `onRangeChange`.                                                                                     |
+| `VirtualListHandle`             | Experimental | What `virtual={{ ref }}` receives: `scrollToIndex(index, { align, behavior })` jumps to a row, rendered or not.                               |
 | `ComponentOptions`              | Preview      | Component styles, explicit registration, shadow focus delegation, and opt-in prop-to-attribute reflection (`reflect`).                        |
 | `ElementRef`                    | Preview      | JSX `ref` variable or callback type for direct element access.                                                                                |
 
@@ -210,7 +211,7 @@ scrolled away.
 
 | Export                                            | Stability    | Purpose                                                                                                                                     |
 | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.5 kB` min+gz with `containerDriver`).                                                                       |
+| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.6 kB` min+gz with `containerDriver`).                                                                       |
 | `measuredLayout(estimate, options?)`              | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                                                     |
 | `containerDriver(container, options)`             | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`.                                      |
 | `windowDriver(container, options)`                | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                                                     |

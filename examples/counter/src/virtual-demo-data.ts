@@ -1,23 +1,3 @@
-export type VirtualScrollAlign = "start" | "center" | "end" | "auto"
-
-export type VirtualHandle = {
-  measure: () => void
-  persist: (key: unknown) => void
-  range: () => { readonly start: number; readonly end: number; readonly count: number }
-  scrollToIndex: (
-    index: number,
-    options?: { align?: VirtualScrollAlign; behavior?: ScrollBehavior },
-  ) => void
-  unpersist: (key: unknown) => void
-}
-
-const VIRTUAL_SYMBOL = Symbol.for("naos.virtual")
-
-export function readVirtualHandle(hostElement: Element | null): VirtualHandle | undefined {
-  if (!hostElement) return undefined
-  return (hostElement as unknown as Record<symbol, VirtualHandle | undefined>)[VIRTUAL_SYMBOL]
-}
-
 export type VirtualRowCategory = "core" | "runtime" | "alert"
 
 export type VirtualRow = {

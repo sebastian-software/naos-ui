@@ -1,6 +1,14 @@
-import { For, computed, effect, host, state, type ComponentOptions } from "@naos-ui/core"
+import {
+  For,
+  computed,
+  effect,
+  host,
+  state,
+  type ComponentOptions,
+  type VirtualListHandle,
+} from "@naos-ui/core"
 import css from "./virtual-list-demo.wc.css?inline"
-import { filterVirtualRows, readVirtualHandle, type VirtualRowFilter } from "./virtual-demo-data.js"
+import { filterVirtualRows, type VirtualRowFilter } from "./virtual-demo-data.js"
 
 export const options = {
   styles: [css],
@@ -11,21 +19,22 @@ export function VirtualList() {
   const selected = state(-1)
   const rows = computed(() => filterVirtualRows(filter()))
   const isSelected = (id: number) => selected() === id
+  let list = null as VirtualListHandle | null
 
   effect(() => {
     const { element } = host()
     const root = element.shadowRoot
-    const list = root?.querySelector("ul[part='viewport']")
+    const viewport = root?.querySelector("ul[part='viewport']")
     const mountedOutput = root?.querySelector("[data-mounted-count]")
-    if (!list || !mountedOutput) return
+    if (!viewport || !mountedOutput) return
 
     const syncMounted = () => {
-      mountedOutput.textContent = String(list.querySelectorAll("li[role='option']").length)
+      mountedOutput.textContent = String(viewport.querySelectorAll("li[role='option']").length)
     }
 
     syncMounted()
     const observer = new MutationObserver(syncMounted)
-    observer.observe(list, { childList: true })
+    observer.observe(viewport, { childList: true })
     return () => observer.disconnect()
   })
 
@@ -63,7 +72,7 @@ export function VirtualList() {
           <button
             type="button"
             data-jump="start"
-            onClick={() => readVirtualHandle(host().element)?.scrollToIndex(0, { align: "start" })}
+            onClick={() => list?.scrollToIndex(0, { align: "start" })}
           >
             Top
           </button>
@@ -71,7 +80,7 @@ export function VirtualList() {
             type="button"
             data-jump="middle"
             onClick={() =>
-              readVirtualHandle(host().element)?.scrollToIndex(Math.floor(rows().length / 2), {
+              list?.scrollToIndex(Math.floor(rows().length / 2), {
                 align: "center",
               })
             }
@@ -82,7 +91,7 @@ export function VirtualList() {
             type="button"
             data-jump="end"
             onClick={() =>
-              readVirtualHandle(host().element)?.scrollToIndex(Math.max(0, rows().length - 1), {
+              list?.scrollToIndex(Math.max(0, rows().length - 1), {
                 align: "end",
               })
             }
@@ -106,7 +115,7 @@ export function VirtualList() {
       </div>
 
       <ul part="viewport" role="listbox" aria-label="100,000 virtualized rows">
-        <For each={rows()} virtual={{ size: 40, overscan: 5, scroller: "self" }}>
+        <For each={rows()} virtual={{ size: 40, overscan: 5, scroller: "self", ref: list }}>
           {(row) => (
             <li
               key={row.id}

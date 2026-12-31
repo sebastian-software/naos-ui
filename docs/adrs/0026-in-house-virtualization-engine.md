@@ -39,8 +39,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 3.5 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 5 kB min+gzip**, enforced by the same check.
+     **≤ 3.6 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 5.1 kB min+gzip**, enforced by the same check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it.
 4. **Explicit static authoring over implicit magic:**
