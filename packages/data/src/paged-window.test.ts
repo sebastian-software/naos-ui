@@ -764,6 +764,17 @@ describe("pagedWindowResource totalCount changes and failures", () => {
       resource.dispose()
       await settled
     }
+    // Nothing to load, so it settles at once, but a new range comes before that.
+    const resource = pagedWindowResource("delayed-after-refetch", async () => ({ items: [] }), {
+      totalCount: 1,
+      initialRange: { start: 0, end: 0 },
+      debounce: 60_000,
+    })
+    const settled = resource.refetch()
+    resource.setRange({ start: 0, end: 1 })
+    await settled
+    expect((timeouts.mock.results.at(-1)!.value as NodeJS.Timeout).hasRef()).toBe(false)
+    resource.dispose()
     timeouts.mockRestore()
   })
 

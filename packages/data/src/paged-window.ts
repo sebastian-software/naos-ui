@@ -463,6 +463,12 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     delayed = undefined
   }
 
+  /** Node may exit before a delayed run, but not while someone waits for a `refetch()`. */
+  function letNodeExit(): void {
+    const timer = delayed?.timer as unknown as { unref?: () => void } | undefined
+    if (refetches === 0 && typeof timer?.unref === "function") timer.unref()
+  }
+
   function abortOutOfBand(bandMin: number, bandMax: number): boolean {
     let abortedAny = false
     for (const [pageIndex, entry] of Array.from(inFlight.entries())) {
@@ -694,9 +700,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
         finish()
       }, debounceMs)
       delayed = { pages: wanted, timer, promise, finish }
-      // Node may exit before this, but not while someone waits for a `refetch()`.
-      const candidate = timer as unknown as { unref?: () => void }
-      if (refetches === 0 && typeof candidate.unref === "function") candidate.unref()
+      letNodeExit()
       return []
     }
 
@@ -775,6 +779,7 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     if (syncActiveBand(true).length === 0) emit()
     return bandSettled().finally(() => {
       refetches -= 1
+      letNodeExit()
     })
   }
 
