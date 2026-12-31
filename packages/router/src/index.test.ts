@@ -1280,6 +1280,75 @@ describe("prefetch", () => {
     }
   })
 
+  it("doesn't prefetch links that were left or removed, nor during a submission", async () => {
+    class AppLeft extends HTMLElement {}
+    if (!customElements.get("app-left")) customElements.define("app-left", AppLeft)
+    document.body.innerHTML = `
+      <button>Outside</button>
+      <section data-root><nav></nav><main data-outlet></main></section>
+    `
+    const linkRoot = document.querySelector("[data-root]")!
+    const nav = linkRoot.querySelector("nav")!
+    const loader = vi.fn(({ params }: { params: { id?: string } }) => params.id)
+    const router = createRouter({
+      linkRoot,
+      outlet: document.querySelector("[data-outlet]")!,
+      routes: defineRoutes([
+        { path: "/left/:id", tag: "app-left", loader, action: () => "saved" },
+      ] as const),
+    })
+    const loaded = () => loader.mock.calls.splice(0).map(([{ params }]) => params.id)
+    /** A new link that has the focus or the pointer. */
+    const enter = (trigger: "focus" | "hover", root: ParentNode = nav) => {
+      root.replaceChildren()
+      const link = document.createElement("a")
+      link.href = "/left/1"
+      link.dataset.naosPrefetch = trigger
+      root.append(link)
+      const type = trigger === "focus" ? "focusin" : "pointerover"
+      link.dispatchEvent(new Event(type, { bubbles: true, composed: true }))
+      return link
+    }
+    router.start()
+    await waitForRouterWork()
+    vi.useFakeTimers()
+    try {
+      enter("focus").remove()
+      await restOnLink()
+      expect(loaded()).toEqual([])
+
+      const host = document.createElement("div")
+      nav.replaceChildren(host)
+      enter("focus", host.attachShadow({ mode: "open" }))
+      host.remove()
+      await restOnLink()
+      expect(loaded()).toEqual([])
+
+      enter("focus").dispatchEvent(new Event("focusout", { bubbles: true, composed: true }))
+      enter("hover").dispatchEvent(new Event("pointerleave"))
+      await restOnLink()
+      expect(loaded()).toEqual([])
+
+      const link = enter("focus")
+      router.stop()
+      await restOnLink()
+      expect(loaded()).toEqual([])
+      router.start()
+      link.dispatchEvent(new Event("focusin", { bubbles: true, composed: true }))
+      await restOnLink()
+      expect(loaded()).toEqual(["1"])
+
+      enter("focus")
+      await router.submit("/left/1", { formData: {}, method: "post" })
+      expect(loaded()).toEqual(["1"])
+      await restOnLink()
+      expect(loaded()).toEqual([])
+    } finally {
+      vi.useRealTimers()
+      router.stop()
+    }
+  })
+
   it("doesn't prefetch links the pointer only crosses, nor after a click", async () => {
     document.body.innerHTML = `
       <section data-root>
@@ -1959,11 +2028,16 @@ describe("data of layouts that stay mounted", () => {
     document.body.innerHTML = `<main data-outlet></main>`
     const calls: string[] = []
     const server = { version: 0 }
+    /** Loaders wait for the promise under their name. */
+    const waits: Record<string, Promise<void> | undefined> = {}
+    const signals: Record<string, AbortSignal> = {}
     const loader =
       (name: string) =>
-      ({ url }: { url: URL }) => {
+      ({ navigation, url }: { navigation: { signal: AbortSignal }; url: URL }) => {
         calls.push(`${name} ${url.pathname}${url.search}`)
-        return { name, version: server.version }
+        signals[name] = navigation.signal
+        const data = { name, version: server.version }
+        return waits[name]?.then(() => data) ?? data
       }
     let finishAction: () => void = () => {}
     const outlet = document.querySelector("[data-outlet]")!
@@ -2011,6 +2085,8 @@ describe("data of layouts that stay mounted", () => {
       loaded,
       router,
       server,
+      signals,
+      waits,
     }
   }
 
@@ -2047,6 +2123,62 @@ describe("data of layouts that stay mounted", () => {
     await router.navigate("/")
     await router.navigate("/shop/eu/info")
     expect(loaded()).toEqual(["shop", "info"])
+  })
+
+  it("loads again for other search params if the app reuses a URL object", async () => {
+    const { loaded, router } = setup()
+    const url = new URL("/shop/eu/info?lang=en", document.baseURI)
+    await router.navigate(url)
+    loaded()
+    url.searchParams.set("lang", "de")
+    await router.navigate("/shop/eu/shelf/1/item/1?lang=de")
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+  })
+
+  it("loads again when a layout is removed while a page loads", async () => {
+    const { layout, loaded, router, server, waits } = setup()
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    loaded()
+    let finish = () => {}
+    waits.item = new Promise((resolve) => (finish = resolve))
+    const navigation = router.navigate("/shop/eu/shelf/1/item/2")
+    await waitForRouterWork()
+    expect(loaded()).toEqual(["item"])
+    const [shop, shelf] = [layout(), layout().querySelector("app-kept-layout")!]
+    shelf.remove()
+    server.version = 1
+    finish()
+    await navigation
+    expect(loaded()).toEqual(["shelf"])
+    const mounted = layout().querySelector<ReturnType<typeof layout>>("app-kept-layout")!
+    expect(layout()).toBe(shop)
+    expect(mounted).not.toBe(shelf)
+    expect(mounted.naosRoute!.data).toEqual({ name: "shelf", version: 1 })
+    expect(shop.naosRoute!.data).toEqual({ name: "shop", version: 0 })
+  })
+
+  it("stops prefetching data that a layout keeps by now, with the next navigation", async () => {
+    const { layout, loaded, router, signals, waits } = setup()
+    await router.navigate("/")
+    let finish = () => {}
+    waits.info = new Promise((resolve) => (finish = resolve))
+    const first = router.navigate("/shop/eu/info")
+    await waitForRouterWork()
+    loaded()
+    waits.shop = new Promise(() => {})
+    const prefetch = router.prefetch("/shop/eu/shelf/1/item/1")
+    void prefetch.catch(() => {})
+    await waitForRouterWork()
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
+    const { shop } = signals
+    finish()
+    await first
+    await router.navigate("/shop/eu/shelf/1/item/1")
+    expect(loaded()).toEqual([])
+    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 0 })
+    expect(shop!.aborted).toBe(false)
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(shop!.aborted).toBe(true)
   })
 
   it("loads again when a reload was asked for but didn't finish", async () => {
