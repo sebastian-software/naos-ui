@@ -181,13 +181,33 @@ pub enum TemplateListMotion {
     Flip,
 }
 
+/// A number passed to `<For virtual={{ ... }}>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TemplateListVirtualNumber {
+    /// JS number literal the compiler has checked.
+    Literal(String),
+    /// JS expression over module-level `const` bindings and imports. Only
+    /// development builds can check its value.
+    Constant(String),
+}
+
+impl TemplateListVirtualNumber {
+    /// JS source of the number.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        match self {
+            Self::Literal(source) | Self::Constant(source) => source,
+        }
+    }
+}
+
 /// Layout strategy for a virtualized `<For>` list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TemplateListVirtualLayout {
-    /// Fixed uniform block size per item in pixels (serialized as JS number literal).
-    Fixed(String),
+    /// Fixed uniform block size per item in pixels.
+    Fixed(TemplateListVirtualNumber),
     /// Dynamically measured block sizes with an initial pixel estimate.
-    Measured(String),
+    Measured(TemplateListVirtualNumber),
 }
 
 /// Scrollport resolution mode for a virtualized `<For>` list.
@@ -215,8 +235,8 @@ pub enum TemplateListVirtualAnchor {
 pub enum TemplateListVirtualScaled {
     /// Use the default max DOM scroll size (`10_000_000` px).
     Default,
-    /// Use an explicit max DOM scroll size in pixels (serialized as JS number literal).
-    MaxSize(String),
+    /// Use an explicit max DOM scroll size in pixels.
+    MaxSize(TemplateListVirtualNumber),
 }
 
 /// Static configuration lowered from `<For virtual={...}>`.
@@ -225,13 +245,13 @@ pub struct TemplateListVirtual {
     /// Fixed or measured layout selection.
     pub layout: TemplateListVirtualLayout,
     /// Optional trailing overscan count in rows.
-    pub overscan: Option<u32>,
+    pub overscan: Option<TemplateListVirtualNumber>,
     /// Scrollport resolution mode.
     pub scroller: TemplateListVirtualScroller,
     /// Scroll anchor edge (`start` or `end`).
     pub anchor: TemplateListVirtualAnchor,
     /// Optional explicit header row count for table/grid ARIA offsets.
-    pub header_rows: Option<u32>,
+    pub header_rows: Option<TemplateListVirtualNumber>,
     /// Optional scaled scrolling opt-in (`scaledContainerDriver`).
     pub scaled: Option<TemplateListVirtualScaled>,
     /// Optional callback expression notified after flushes when `(start, end, count)` changes.

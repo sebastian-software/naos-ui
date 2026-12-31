@@ -143,6 +143,20 @@ const ACCEPTED_FIXTURES: &[AcceptedFixture] = &[
         expected_dependency_guards: "",
     },
     AcceptedFixture {
+        filename: "virtual-constants.wc.tsx",
+        source: include_str!("fixtures/conformance/accepted/virtual-constants.wc.tsx"),
+        snippets: &[
+            "import { OVERSCAN } from \"./sizes.ts\"",
+            "const ROW = 36;",
+            "const __naosVirtualNode1Numbers = () => ({ size: ROW * 2, overscan: OVERSCAN });",
+            "__naosVirtualFixedLayout(this.#node1Numbers.size)",
+            "overscan: this.#node1Numbers.overscan,",
+            "checkVirtualNumbers as __naosCheckVirtualNumbers",
+            "aria-posinset",
+        ],
+        expected_dependency_guards: "",
+    },
+    AcceptedFixture {
         filename: "switch-match.wc.tsx",
         source: include_str!("fixtures/conformance/accepted/switch-match.wc.tsx"),
         snippets: &[
@@ -347,6 +361,22 @@ const REJECTED_FIXTURES: &[RejectedFixture] = &[
         message: "static options object literal",
         hint: "<For> child",
         span_starts_with: Some("<For each={[]} virtual={opts}>"),
+    },
+    RejectedFixture {
+        filename: "virtual-reactive-size.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/virtual-reactive-size.wc.tsx"),
+        code: "NAOS_UNSUPPORTED_LIST_RENDERER",
+        message: "`height` is declared in the component, so it can change later.",
+        hint: "module-level `const`",
+        span_starts_with: Some("height"),
+    },
+    RejectedFixture {
+        filename: "virtual-log.wc.tsx",
+        source: include_str!("fixtures/conformance/rejected/virtual-log.wc.tsx"),
+        code: "NAOS_UNSUPPORTED_LIST_RENDERER",
+        message: "can't be inside `role=\"log\"`",
+        hint: "Render the rows in a list",
+        span_starts_with: Some("<For each={messages} virtual>"),
     },
     RejectedFixture {
         filename: "no-template.wc.tsx",

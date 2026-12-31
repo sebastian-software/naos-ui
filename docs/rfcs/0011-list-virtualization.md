@@ -2,7 +2,17 @@
 
 Status: Implemented for phases 1–3 (#257, #258, and RFC 0012 via #261–#263);
 phase 4 continues in [RFC 0013](0013-grids-sparse-paging-scaled-scrolling-and-modes.md).
-On `main`, not yet part of a tagged release (the latest is 1.1.0).
+Released in 1.2.0.
+
+As of 2.x, two parts of this text differ from the code:
+
+* The virtual `<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements
+  from phase 3 are gone. 2.0.0 removed them from `@naos-ui/primitives` (#589).
+  The engine and `<For virtual>` stay.
+* Numeric `virtual` options also accept module constants and imports, not only
+  literals, and `role="feed"` and `<menu>` count as list containers. See
+  [compiler limitations](../compiler-limitations.md#template-support).
+
 Date: 2026-12-04
 
 ## Summary

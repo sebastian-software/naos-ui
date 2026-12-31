@@ -153,9 +153,8 @@ export function syncSpacer(
 ): HTMLElement {
   let spacer = existing
   if (!spacer) {
-    const tag = container.tagName
-    const table = tag === "TBODY" || tag === "TABLE"
-    const item = tag === "UL" || tag === "OL"
+    const table = container.matches("tbody,table")
+    const item = container.matches("ul,ol,menu")
     spacer = document.createElement(table ? "tr" : item ? "li" : "div")
     // Rows ignore padding and margin, and only list items have a list style.
     spacer.style.cssText = "padding:0;margin:0;border:0;list-style:none;pointer-events:none"

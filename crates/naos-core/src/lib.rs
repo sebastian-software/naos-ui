@@ -14,6 +14,7 @@ mod naming;
 mod parse;
 mod props;
 mod source_map;
+mod static_number;
 mod strip_types;
 
 pub use codegen::{
@@ -4957,7 +4958,7 @@ mod tests {
     fn assert_contains(haystack: &str, needle: &str) {
         assert!(
             haystack.contains(needle),
-            "expected generated output to contain `{needle}`"
+            "expected `{needle}` in:\n{haystack}"
         );
     }
 
@@ -5614,7 +5615,7 @@ export function Bad() {
   return <ul><For each={[]} virtual={{ estimate: 0 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
 }
 "#,
-                "positive numeric literal",
+                "must be a positive number.",
             ),
             (
                 "invalid anchor",
@@ -5634,7 +5635,7 @@ export function Bad() {
   return <ul><For each={[]} virtual={{ size: 0 }}>{(x) => <li key={x}>{x}</li>}</For></ul>
 }
 "#,
-                "positive numeric literal",
+                "must be a positive number.",
             ),
             (
                 "unknown container role",
@@ -5710,6 +5711,450 @@ export function Bad() {
                 "expected `{label}` error to contain `{expected}`, got `{message}`"
             );
         }
+    }
+
+    /// A virtual list in `container` with the given options, after `prelude`.
+    fn virtual_list_source(prelude: &str, params: &str, setup: &str, options: &str) -> String {
+        format!(
+            r#"
+import {{ For, computed, state }} from "@naos-ui/core"
+{prelude}
+export function VirtualRows({params}) {{
+  {setup}
+  return (
+    <ul>
+      <For each={{[1, 2, 3]}} virtual={{{{ {options} }}}}>
+        {{(row) => <li key={{row}}>{{row}}</li>}}
+      </For>
+    </ul>
+  )
+}}
+"#
+        )
+    }
+
+    #[test]
+    fn transform_component_module_should_read_virtual_numbers_from_module_constants() {
+        let code = |prelude: &str, options: &str| {
+            let source = virtual_list_source(prelude, "", "", options);
+            transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                .unwrap_or_else(|error| panic!("`{options}` should compile: {error}"))
+                .code
+        };
+
+        // The constant and its import stay, and the option reads them at module scope.
+        let imported = code(
+            r#"import { GAP, type RowSize } from "./rows.ts"
+import BASE from "./base.ts"
+import * as sizes from "./sizes.ts"
+export const ROW = 36"#,
+            "size: (ROW as number) * 2 + GAP / BASE, overscan: sizes.OVERSCAN, scaled: { maxSize: -ROW }",
+        );
+        assert_contains(&imported, "import { GAP,");
+        assert_contains(&imported, "import BASE from \"./base.ts\"");
+        assert_contains(&imported, "import * as sizes from \"./sizes.ts\"");
+        assert_contains(&imported, "export const ROW = 36;");
+        let numbers = imported
+            .lines()
+            .find(|line| line.starts_with("const __naosVirtualNode1Numbers"))
+            .expect("the options should be read at module scope")
+            .replace(' ', "");
+        assert_eq!(
+            numbers,
+            "const__naosVirtualNode1Numbers=()=>({size:(ROW)*2+GAP/BASE,overscan:sizes.OVERSCAN,maxSize:-ROW});"
+        );
+        assert_contains(
+            &imported,
+            "      this.#node1Numbers ??= __naosVirtualNode1Numbers();\n",
+        );
+        assert_contains(
+            &imported,
+            "__naosVirtualFixedLayout(this.#node1Numbers.size), scroller: \"parent\", overscan: this.#node1Numbers.overscan, maxScrollSize: this.#node1Numbers.maxSize,",
+        );
+
+        let shorthand = code("import { estimate } from \"./rows.ts\"", "estimate");
+        assert_contains(
+            &shorthand,
+            "const __naosVirtualNode1Numbers = () => ({ estimate: estimate });\n",
+        );
+
+        // Only the statement with the component's options is dropped.
+        let own_options = code("const options = 24\nexport const GAP = 4", "size: options");
+        assert_contains(&own_options, "const options = 24;");
+        assert_contains(&own_options, "({ size: options })");
+
+        // A type has no value, so it can't hide the constant.
+        for setup in ["type ROW = number", "interface ROW {}"] {
+            let source = virtual_list_source("const ROW = 36", "", setup, "size: ROW");
+            let code =
+                transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                    .unwrap_or_else(|error| panic!("`{setup}` should compile: {error}"))
+                    .code;
+            assert_contains(&code, "({ size: ROW })");
+        }
+
+        // `?inline` means a style sheet only for CSS.
+        let inline = code("import { ROW } from \"./sizes.ts?inline\"", "size: ROW");
+        assert_contains(&inline, "import { ROW } from \"./sizes.ts?inline\"");
+
+        // Literals are computed and checked by the compiler, without generated constants.
+        let literal = code("", "size: 2 * (10 + 8), overscan: 12 / 4");
+        assert_contains(&literal, "__naosVirtualFixedLayout(36)");
+        assert_contains(&literal, "overscan: 3,");
+        assert!(!literal.contains("Numbers"), "{literal}");
+    }
+
+    #[test]
+    fn transform_component_module_should_check_virtual_constants_in_development() {
+        let source = virtual_list_source("const ROW = 36", "", "", "size: ROW, overscan: ROW");
+        let code = |mode: crate::CompileMode| {
+            crate::codegen::transform_component_module_with_mode(
+                &source,
+                "rows.wc.tsx",
+                &test_package(),
+                DomBackend::Auto,
+                false,
+                mode,
+            )
+            .expect("module constants should compile")
+            .code
+        };
+        let read = "      this.#node1Numbers ??= __naosVirtualNode1Numbers();\n";
+        let check = "__naosCheckVirtualNumbers(this.localName, this.#node1Numbers);\n";
+
+        let development = code(crate::CompileMode::Development);
+        assert_contains(
+            &development,
+            "checkVirtualNumbers as __naosCheckVirtualNumbers",
+        );
+        assert_contains(&development, &format!("{read}      {check}"));
+        assert_contains(
+            &code(crate::CompileMode::Auto),
+            &format!("{read}      if (import.meta.env?.DEV ?? true) {check}"),
+        );
+        let production = code(crate::CompileMode::Production);
+        assert_contains(&production, read);
+        assert!(!production.contains("heckVirtualNumbers"), "{production}");
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_virtual_numbers_that_can_change() {
+        let reject = |prelude: &str, params: &str, setup: &str, options: &str, reason: &str| {
+            let source = virtual_list_source(prelude, params, setup, options);
+            let error =
+                transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                    .expect_err(&format!("`{options}` with `{prelude}` should be rejected"))
+                    .to_string();
+            assert_contains(&error, reason);
+            error
+        };
+
+        let prop = reject(
+            "",
+            "{ height = 3 }: { height?: number }",
+            "",
+            "estimate: height * 2",
+            "`height` is declared in the component, so it can change later.",
+        );
+        assert_contains(
+            &prop,
+            "`virtual.estimate` is read once, when the list is created, so it must be a number, a module-level `const` or an import.",
+        );
+        reject(
+            "",
+            "",
+            "const size = state(36)",
+            "size",
+            "`size` is declared in the component",
+        );
+        reject(
+            "",
+            "",
+            "const height = state(36)",
+            "size: height()",
+            "The result of a call can be different every time.",
+        );
+        // A component binding hides the module constant of the same name.
+        reject(
+            "const ROW = 36",
+            "{ height: ROW = 3 }: { height?: number }",
+            "",
+            "size: ROW",
+            "`ROW` is declared in the component",
+        );
+        reject(
+            "import { ROW } from \"./rows.ts\"",
+            "",
+            "const ROW = computed(() => 3)",
+            "overscan: ROW",
+            "`ROW` is declared in the component",
+        );
+        reject("let ROW = 36", "", "", "size: ROW", "`ROW` isn't a `const`");
+        reject(
+            "declare const ROW: number",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "import type { ROW } from \"./rows.ts\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "import { type ROW } from \"./rows.ts\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        // These imports don't reach the output, so the name would be undefined.
+        reject(
+            "import { ROW } from \"./row.wc\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "import ROW from \"./row.css?inline\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "import { ROW } from \"./row.css?inline&x\"",
+            "",
+            "",
+            "size: ROW",
+            "`ROW` isn't in the compiled module",
+        );
+        reject(
+            "export const options = { define: true }",
+            "",
+            "",
+            "size: options",
+            "`options` isn't in the compiled module",
+        );
+        reject(
+            "const SIZES = { row: 36 }",
+            "",
+            "",
+            "size: SIZES.row",
+            "The property `row` can change later",
+        );
+        reject(
+            "import * as sizes from \"./sizes.ts\"",
+            "",
+            "",
+            "size: sizes",
+            "`sizes` is a whole module",
+        );
+        reject(
+            "",
+            "",
+            "",
+            "size: innerHeight",
+            "`innerHeight` isn't a module-level `const` or an import",
+        );
+        reject(
+            "const ROW = 36",
+            "",
+            "",
+            "size: ROW > 3 ? 1 : 2",
+            "Only `+`, `-`, `*` and `/` work here",
+        );
+        reject(
+            "const ROW = 36",
+            "",
+            "",
+            "size: ROW % 3",
+            "Only `+`, `-`, `*` and `/` work here",
+        );
+        reject(
+            "",
+            "",
+            "",
+            "size: 36, scaled: { maxSize: \"big\" }",
+            "`virtual.scaled.maxSize` is read once",
+        );
+
+        // Literals keep their static checks, also when the compiler has to compute them.
+        for (options, expected) in [
+            ("size: 0", "`virtual.size` must be a positive number."),
+            ("size: -36", "`virtual.size` must be a positive number."),
+            ("size: 36 - 36", "`virtual.size` must be a positive number."),
+            ("size: 1 / 0", "`virtual.size` must be a positive number."),
+            (
+                "size: 36, overscan: 1.5",
+                "`virtual.overscan` must be a non-negative integer.",
+            ),
+            (
+                "size: 36, overscan: 5 / 2",
+                "`virtual.overscan` must be a non-negative integer.",
+            ),
+            (
+                "size: 36, headerRows: -1",
+                "`virtual.headerRows` must be a non-negative integer.",
+            ),
+            (
+                "size: 36, scaled: { maxSize: 0 }",
+                "`virtual.scaled.maxSize` must be a positive number.",
+            ),
+        ] {
+            reject("", "", "", options, expected);
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_offset_virtual_table_rows_by_a_module_constant() {
+        // `dirty` is also the name of a generated parameter.
+        let source = r#"
+import { For } from "@naos-ui/core"
+const dirty = 1
+
+export function OrderRows() {
+  return (
+    <table>
+      <slot name="header" />
+      <tbody>
+        <For each={[1, 2, 3]} virtual={{ size: 36, headerRows: dirty + 1 }}>
+          {(row) => <tr key={row}><td>{row}</td></tr>}
+        </For>
+      </tbody>
+    </table>
+  )
+}
+"#;
+        let code =
+            transform_component_module_with_package(source, "order-rows.wc.tsx", &test_package())
+                .expect("headerRows should accept a module constant")
+                .code;
+        let name = "this.#node3Numbers.headerRows";
+        assert_contains(
+            &code,
+            "const __naosVirtualNode3Numbers = () => ({ headerRows: dirty + 1 });\n",
+        );
+        assert_contains(
+            &code,
+            &format!("setAttribute(\"aria-rowcount\", String({name} + node3Items.length));"),
+        );
+        assert_contains(
+            &code,
+            &format!("setAttribute(\"aria-rowindex\", String({name} + node3Index + 1));"),
+        );
+    }
+
+    /// Compiles a virtual list in `container`, a JSX element with a `$` for the
+    /// list. The prerenderer has to accept and reject the same containers.
+    fn compile_virtual_container(container: &str, row: &str) -> CompilerResult<String> {
+        let list =
+            format!("<For each={{[1, 2, 3]}} virtual={{{{ size: 36 }}}}>{{(id) => {row}}}</For>");
+        let source = format!(
+            r#"
+import {{ For }} from "@naos-ui/core"
+import {{ Post }} from "./post.wc"
+export function VirtualRows({{ role = "article", extra }}: {{ role?: string; extra?: object }}) {{
+  return {}
+}}
+"#,
+            container.replace('$', &list)
+        );
+        let compiled =
+            transform_component_module_with_package(&source, "rows.wc.tsx", &test_package())
+                .map(|result| result.code);
+        let prerendered = render_declarative_shadow_dom_module(&source, "rows.wc.tsx", None);
+        assert_eq!(
+            compiled.as_ref().err().map(ToString::to_string),
+            prerendered.err().map(|error| error.to_string()),
+            "{container} {row}"
+        );
+        compiled
+    }
+
+    #[test]
+    fn transform_component_module_should_position_virtual_feed_articles() {
+        let feed = r#"<section role="feed">$</section>"#;
+        for row in [
+            "<article key={id}>{id}</article>",
+            r#"<div key={id} role="article">{id}</div>"#,
+            r#"<div key={id} role={"article"}>{id}</div>"#,
+            r#"<div key={id} role="article group">{id}</div>"#,
+            // The compiler can't see these roles.
+            "<div key={id} role={role}>{id}</div>",
+            "<div key={id} {...extra}>{id}</div>",
+            "<Post key={id} />",
+            "<my-post key={id} />",
+        ] {
+            let code = compile_virtual_container(feed, row)
+                .unwrap_or_else(|error| panic!("`{row}` should compile in a feed: {error}"));
+            assert_contains(&code, "setAttribute(\"aria-setsize\"");
+            assert_contains(&code, "setAttribute(\"aria-posinset\"");
+        }
+
+        // The first role counts, and an expression with a string is a string.
+        for container in [
+            r#"<section role={"feed"}>$</section>"#,
+            r#"<section role="feed list">$</section>"#,
+        ] {
+            compile_virtual_container(container, "<article key={id}>{id}</article>")
+                .unwrap_or_else(|error| panic!("`{container}` is a feed: {error}"));
+        }
+
+        // `-1` means that the total isn't known.
+        let unknown_total = compile_virtual_container(
+            feed,
+            r#"<article key={id} aria-setsize="-1">{id}</article>"#,
+        )
+        .expect("a feed with an unknown total should compile");
+        assert!(!unknown_total.contains("setAttribute(\"aria-setsize\""));
+        assert_contains(&unknown_total, "setAttribute(\"aria-posinset\"");
+
+        for (container, row) in [
+            (feed, "<div key={id}>{id}</div>"),
+            (feed, r#"<article key={id} role="listitem">{id}</article>"#),
+            (feed, r#"<article key={id} role={"button"}>{id}</article>"#),
+            (feed, r#"<div key={id} role="group article">{id}</div>"#),
+            (r#"<ul role="feed">$</ul>"#, "<li key={id}>{id}</li>"),
+        ] {
+            let error = compile_virtual_container(container, row)
+                .expect_err(&format!("`{row}` is no article"));
+            assert_contains(&error.to_string(), "contains only articles");
+        }
+    }
+
+    #[test]
+    fn transform_component_module_should_reject_virtual_lists_in_a_log() {
+        let row = "<li key={id}>{id}</li>";
+        for container in [
+            r#"<div role="log">$</div>"#,
+            r#"<ul role="log">$</ul>"#,
+            r#"<ul role={"log"}>$</ul>"#,
+            r#"<ul role="log list">$</ul>"#,
+            r#"<div role="log"><p>Today</p><ul>$</ul></div>"#,
+            r#"<div role="log"><table><tbody>$</tbody></table></div>"#,
+        ] {
+            let error = compile_virtual_container(container, row)
+                .expect_err(&format!("`{container}` should be rejected"));
+            assert_contains(&error.to_string(), "can't be inside `role=\"log\"`");
+        }
+        compile_virtual_container(
+            r#"<section><ul>$</ul><div role="log"></div></section>"#,
+            row,
+        )
+        .expect("a separate log next to the list should compile");
+    }
+
+    #[test]
+    fn transform_component_module_should_position_virtual_rows_in_a_menu_element() {
+        let code = compile_virtual_container("<menu>$</menu>", "<li key={id}>{id}</li>")
+            .expect("`<menu>` is a list element");
+        assert_contains(&code, "setAttribute(\"aria-setsize\"");
+        assert_contains(&code, "setAttribute(\"aria-posinset\"");
     }
 
     #[test]

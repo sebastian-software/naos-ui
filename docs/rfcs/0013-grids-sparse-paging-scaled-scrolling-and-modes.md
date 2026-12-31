@@ -1,9 +1,10 @@
 # RFC 0013: Grids, Sparse Paging, Scaled Scrolling, and Virtualization Modes (RFC 0011 Phase 4)
 
 Status: Partially implemented. Slice 4.1 (horizontal and scaled drivers, #266)
-and slice 4.2 (`pagedWindowResource()`, #268) are on `main`, not yet part of a
-tagged release. Slice 4.3 (`<naos-data-grid>`) and slice 4.4 (`hybrid` and
-`searchable` modes) have not been built.
+and slice 4.2 (`pagedWindowResource()`, #268) were released in 1.2.0. Slice 4.3
+(`<naos-data-grid>`) and slice 4.4 (`hybrid` and `searchable` modes) have not
+been built. The `<naos-listbox>`, `<naos-select>` and `<naos-combobox>` elements
+mentioned below were removed in 2.0.0 (#589).
 
 As shipped, slice 4.1 differs from this text: `containerDriver()` has no `axis`
 option and stays vertical. Horizontal lists use `scaledContainerDriver()` with

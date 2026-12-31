@@ -82,7 +82,12 @@ export type VirtualRange = {
   readonly count: number
 }
 
-/** Windowing options for `<For virtual={…}>`. `virtual` alone uses the defaults. */
+/**
+ * Windowing options for `<For virtual={…}>`. `virtual` alone uses the defaults.
+ *
+ * The numbers are read once, so they must be literals, module-level constants
+ * or imports, or `+`, `-`, `*` and `/` between them. Props and state don't work.
+ */
 export type VirtualOptions = {
   /** Fixed block size per row in pixels (selects `fixedLayout`). */
   size?: number
