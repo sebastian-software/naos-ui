@@ -62,7 +62,7 @@ const CYCLE = Symbol("cycle")
 type Traversal = {
   prevAncestors: object[]
   nextAncestors: object[]
-  /** Objects that don't lead to any of `nextAncestors`, and all they lead to. */
+  /** Objects that don't lead to any of these ancestors, and all they lead to. */
   taken: Set<object>
   /** Inside a list item that was found at another place. */
   hasMoved: boolean
@@ -70,27 +70,26 @@ type Traversal = {
 
 /**
  * Returns `value`, which the result takes over from `next` as is, or `CYCLE`
- * when it leads back to an ancestor: the result holds a copy of that ancestor,
- * so the reference would point out of the result.
+ * when it leads back to an ancestor: the result holds a copy or the old version
+ * of that ancestor, so the reference would point to the wrong one.
  */
-function takeNext(value: unknown, { nextAncestors, taken }: Traversal): unknown {
+function takeNext(value: unknown, traversal: Traversal): unknown {
   if (value === null || typeof value !== "object") {
     return value
   }
-  const seen = new Set<object>([value])
-  // Sets iterate over entries added during the loop.
-  for (const node of seen) {
+  const { prevAncestors, nextAncestors, taken } = traversal
+  const nodes: object[] = [value]
+  // The loop also gets to the ones added meanwhile.
+  for (const node of nodes) {
     // Rows often refer to the same objects. They are walked only once.
     if (taken.has(node)) continue
-    if (nextAncestors.includes(node)) return CYCLE
+    if (nextAncestors.includes(node) || prevAncestors.includes(node)) return CYCLE
+    taken.add(node)
     if (!isPlainArray(node) && !isPlainObject(node)) continue
     for (const child of Object.values(node)) {
-      if (child !== null && typeof child === "object") {
-        seen.add(child)
-      }
+      if (child !== null && typeof child === "object") nodes.push(child)
     }
   }
-  for (const node of seen) taken.add(node)
   return value
 }
 
@@ -143,7 +142,7 @@ function replaceEqualDeepObject(prev: object, next: object, traversal: Traversal
   prevAncestors.push(prev)
   nextAncestors.push(next)
   // Taken over somewhere else before, so other taken objects may lead to it.
-  if (taken.has(next)) traversal.taken = new Set()
+  if (taken.has(next) || taken.has(prev)) traversal.taken = new Set()
   const shared = prevIsArray
     ? shareArray(prev, next as unknown[], traversal)
     : shareRecord(prev as Record<string, unknown>, next as Record<string, unknown>, traversal)
@@ -153,16 +152,22 @@ function replaceEqualDeepObject(prev: object, next: object, traversal: Traversal
   return shared
 }
 
-type ItemKey = string | number | bigint | undefined
+type ItemKey = string | number | bigint
 
 /** What a list item is known by across two versions of its list. */
-function itemKey(item: unknown): ItemKey {
+function itemKey(item: unknown): ItemKey | undefined {
   if (item === null || typeof item !== "object" || !isPlainObject(item)) return undefined
   const { id } = item as { id?: unknown }
-  const known =
-    id ?? (item as { _id?: unknown })._id ?? (item as { key?: unknown }).key ?? undefined
-  if (typeof known === "number") return Number.isNaN(known) ? undefined : known
-  return typeof known === "string" || typeof known === "bigint" ? known : undefined
+  if (isItemKey(id)) return id
+  const { _id } = item as { _id?: unknown }
+  if (isItemKey(_id)) return _id
+  const { key } = item as { key?: unknown }
+  return isItemKey(key) ? key : undefined
+}
+
+function isItemKey(value: unknown): value is ItemKey {
+  const type = typeof value
+  return type === "string" || type === "bigint" || (type === "number" && !Number.isNaN(value))
 }
 
 /**
@@ -180,9 +185,13 @@ function shareArray(
   // Created at the first item that differs.
   let copy: unknown[] | undefined
   const copyUpTo = (count: number) => {
-    // `prev.slice()` would create an array of the realm that `prev` is from.
-    const items = Array.prototype.slice.call(prev, 0, count) as unknown[]
+    // Not with `prev.slice()`, which asks `prev` for the class of the new array.
+    const items: unknown[] = []
     items.length = next.length
+    for (let i = 0; i < count; i += 1) {
+      const item = prev[i]
+      if (item !== undefined || Object.hasOwn(prev, i)) items[i] = item
+    }
     return items
   }
 

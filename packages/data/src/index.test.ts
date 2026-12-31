@@ -2813,6 +2813,14 @@ describe("structural sharing and equality bail-out", () => {
     expect(changed[2]).toBe(one)
   })
 
+  it("uses the first of id, _id and key that can be one", () => {
+    const item = { id: { external: "A" }, _id: "a" }
+    const prev = [item, { id: null, _id: Number.NaN, key: 1 }]
+    const next = structuredClone([{ id: 0 }, ...prev])
+    expect(replaceEqualDeep(prev, next)[1]).toBe(item)
+    expect(replaceEqualDeep(prev, next)[2]).toBe(prev[1])
+  })
+
   it("shares what is equal inside a list item that moved and changed", () => {
     const prev = [{ id: 1 }, { id: 2, tags: ["a"], author: { name: "Ada" } }]
     const next = [{ id: 2, tags: ["a", "b"], author: { name: "Ada" } }]
@@ -2885,6 +2893,13 @@ describe("structural sharing and equality bail-out", () => {
     const shared = replaceEqualDeep([row], next)
     expect(shared[1]!.list).toBe(shared)
 
+    // The old row refers to itself, a copy of it in the new list to the old one.
+    const old: Row & { self?: Row } = { id: 1 }
+    old.self = old
+    const copied = replaceEqualDeep([old], [{ id: 2 }, { ...old }])
+    expect(copied[1]!.self).toBe(old)
+    expect(copied[1]).not.toBe(old)
+
     const inner: Row["inner"] = {}
     const nested: Row[] = [{ id: 2 }, { id: 1, inner }]
     inner.list = nested
@@ -2930,6 +2945,9 @@ describe("structural sharing and equality bail-out", () => {
     }
     const negative = Object.assign([], { "-1": 1 })
     expect(replaceEqualDeep([], negative)).toBe(negative)
+    // The class for copies isn't read from the old array.
+    const odd = Object.assign([1, 2], { constructor: "metadata" })
+    expect(replaceEqualDeep(odd, [1, 3])).toEqual([1, 3])
     // The name is gone.
     expect(Object.keys(replaceEqualDeep(Object.assign([1], { total: 1 }), [1]))).toEqual(["0"])
   })
