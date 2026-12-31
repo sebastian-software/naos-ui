@@ -1939,13 +1939,19 @@ impl<'a> CodeGenerator<'a> {
         wrapped.push(format!("if ({condition}) {{"));
         wrapped.extend(lines.into_iter().map(|line| format!("  {line}")));
         wrapped.push("}".to_owned());
-        let dependencies = self
-            .branch_guards
+        UpdateStep::lines(wrapped, self.with_branch_guard_dependencies(dependencies))
+    }
+
+    /// Adds what the conditions of the enclosing branches depend on.
+    fn with_branch_guard_dependencies(
+        &self,
+        dependencies: ReactiveDependencies,
+    ) -> ReactiveDependencies {
+        self.branch_guards
             .iter()
             .fold(dependencies, |merged, (_, guard_dependencies)| {
                 merge_dependencies(merged, guard_dependencies)
-            });
-        UpdateStep::lines(wrapped, dependencies)
+            })
     }
 
     fn control_container(&self) -> ControlContainer {
@@ -4595,24 +4601,29 @@ impl<'a> CodeGenerator<'a> {
         // Compute externalDirty gating metadata for `#patchRecord` (#533).
         let each_deps = self.list_each_dependencies(renderer);
         let list_base_deps = self.dependencies_for_list_renderer(renderer, &row_template.refs);
+        // Rows in a closed `<Show>`/`<Switch>` branch miss updates, so they
+        // catch up with all of them when it opens.
         let binding_guards: Vec<ReactiveDependencies> = row_template
             .bindings
             .iter()
             .map(|binding| {
-                if binding.external_deps == ReactiveDependencies::Unknown
-                    || (binding.uses_row_local && each_deps == ReactiveDependencies::Unknown)
-                {
-                    ReactiveDependencies::Unknown
-                } else if binding.uses_row_local {
-                    merge_dependencies(each_deps.clone(), &binding.external_deps)
-                } else {
-                    binding.external_deps.clone()
-                }
+                self.with_branch_guard_dependencies(
+                    if binding.external_deps == ReactiveDependencies::Unknown
+                        || (binding.uses_row_local && each_deps == ReactiveDependencies::Unknown)
+                    {
+                        ReactiveDependencies::Unknown
+                    } else if binding.uses_row_local {
+                        merge_dependencies(each_deps.clone(), &binding.external_deps)
+                    } else {
+                        binding.external_deps.clone()
+                    },
+                )
             })
             .collect();
+        let list_deps = self.with_branch_guard_dependencies(list_base_deps.clone());
         let use_external_dirty = binding_guards
             .iter()
-            .any(|guard| *guard != ReactiveDependencies::Unknown && *guard != list_base_deps);
+            .any(|guard| *guard != ReactiveDependencies::Unknown && *guard != list_deps);
 
         let scope_lines = list_row_binding_scope_lines(renderer, &record_variable);
         let is_index_keyed = matches!(renderer.kind, TemplateListKind::IndexKeyed);
