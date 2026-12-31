@@ -2604,7 +2604,7 @@ impl<'a> CodeGenerator<'a> {
             if !spec.numbers.is_empty() {
                 writeln!(
                     code,
-                    "      this.#{field}Numbers = {}();",
+                    "      this.#{field}Numbers ??= {}();",
                     spec.numbers_function()
                 )
                 .map_err(format_error)?;
@@ -8343,7 +8343,8 @@ enum ListMountTarget<'a> {
 struct VirtualListSpec {
     field: String,
     /// The authored options. The ones the compiler doesn't know are read from
-    /// the `#<field>Numbers` object, which `connected()` creates.
+    /// the `#<field>Numbers` object. The first `connected()` creates it, and
+    /// later ones keep it, because retained rows keep their `aria-rowindex`.
     config: TemplateListVirtual,
     /// The properties of that object, such as `size: ROW + GAP`.
     numbers: Vec<String>,

@@ -136,6 +136,35 @@ describe("virtual options from module constants", () => {
     expect(rows.slice(0, 2).map((row) => row.getAttribute("aria-rowindex"))).toEqual(["4", "5"])
   })
 
+  it("keeps the numbers of an element that reconnects", async () => {
+    writeFileSync(
+      join(directory, "live.js"),
+      "export let HEAD = 2\nexport const setHead = (rows) => (HEAD = rows)\n",
+    )
+    const root = await mount("LiveHeaderRows", {
+      prelude: `import { HEAD } from "./live.js"`,
+      options: "size: 40, headerRows: HEAD",
+      open: "<table><slot name='header' /><tbody>",
+      row: "<tr key={id}><td>{id}</td></tr>",
+      close: "</tbody></table>",
+    })
+    const live = await import(/* @vite-ignore */ fileUrl(join(directory, "live.js")))
+    const positions = () => [
+      root.querySelector("table")!.getAttribute("aria-rowcount"),
+      ...[...root.querySelectorAll("tr[aria-rowindex]")].map((row) =>
+        row.getAttribute("aria-rowindex"),
+      ),
+    ]
+    const before = positions()
+    expect(before.slice(0, 3)).toEqual(["12", "3", "4"])
+
+    root.host.remove()
+    live.setHead(4)
+    document.body.append(root.host)
+    await new Promise((done) => setTimeout(done, 0))
+    expect(positions()).toEqual(before)
+  })
+
   it("reads a constant from a module that exports the component", async () => {
     // The component runs before `ROW` has a value.
     writeFileSync(

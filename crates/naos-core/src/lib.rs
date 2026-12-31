@@ -5765,7 +5765,7 @@ export const ROW = 36"#,
         );
         assert_contains(
             &imported,
-            "      this.#node1Numbers = __naosVirtualNode1Numbers();\n",
+            "      this.#node1Numbers ??= __naosVirtualNode1Numbers();\n",
         );
         assert_contains(
             &imported,
@@ -5819,7 +5819,7 @@ export const ROW = 36"#,
             .expect("module constants should compile")
             .code
         };
-        let read = "      this.#node1Numbers = __naosVirtualNode1Numbers();\n";
+        let read = "      this.#node1Numbers ??= __naosVirtualNode1Numbers();\n";
         let check = "__naosCheckVirtualNumbers(this.localName, this.#node1Numbers);\n";
 
         let development = code(crate::CompileMode::Development);

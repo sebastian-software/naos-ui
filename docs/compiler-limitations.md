@@ -186,9 +186,9 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   rejected with diagnostics.
 * `size`, `estimate`, `overscan`, `headerRows` and `scaled.maxSize` accept
   numbers, module-level `const` bindings, imports (also through a namespace,
-  `sizes.ROW`), and `+`, `-`, `*` and `/` between them. They are read once, when
-  the list is created, because its layout can't change afterwards. Values that
-  can change are rejected: props, state and other names declared in the
+  `sizes.ROW`), and `+`, `-`, `*` and `/` between them. They are read once per
+  element, when it first connects, and stay the same when it reconnects. Values
+  that can change are rejected: props, state and other names declared in the
   component, `let` and `var`, calls, and object properties. So are names that
   don't reach the output: types, `export const options`, and imports from `.wc`
   modules, inline style sheets or `@naos-ui/core`. The compiler checks literal
