@@ -134,7 +134,7 @@ export function Block({ children, label }: { children: ReactNode; label: string 
 }
 
 const TOKENS =
-  /(\/\/[^\n]*|<!--[\s\S]*?-->|\/\*[\s\S]*?\*\/)|("[^"\n]*"|'[^'\n]*'|`[^`]*`)|(<\/?[a-z][\w-]*)|\b(import|export|from|function|const|return|class|extends|new|static|this|if|satisfies|type|as)\b/g
+  /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("[^"\n]*"|'[^'\n]*'|`[^`]*`)|(<\/?[a-z][\w-]*)|\b(import|export|from|function|const|return|class|extends|new|static|this|if|satisfies|type|as)\b/g
 
 /** Colors comments, strings, tags and keywords. The code itself stays as it was written. */
 function highlight(code: string): ReactNode[] {
