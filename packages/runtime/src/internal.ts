@@ -1162,12 +1162,16 @@ function adoptUpgradeProps(kernel: Kernel): void {
 }
 
 /**
- * Whether a component replaced the generated accessor of a prop on its class
- * prototype with one for its live state, such as a select's current `value`.
+ * On a class prototype, the names of the props whose generated accessor a
+ * component replaced with one for its live state, such as a select's current
+ * `value`. `installLiveProperty()` in the primitives fills it.
  */
-function hasLiveAccessor(element: Element, name: string): boolean | undefined {
-  const get = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(element), name)?.get
-  return (get as { __naosLive?: boolean } | undefined)?.__naosLive
+const LIVE = /* @__PURE__ */ Symbol.for("naos.live")
+
+function hasLiveAccessor(element: Element, name: string): boolean {
+  const prototype = Object.getPrototypeOf(element) as { [LIVE]?: Set<string> }
+  // A subclass has its own accessors, so the names of its base don't count.
+  return Object.hasOwn(prototype, LIVE) && prototype[LIVE]!.has(name)
 }
 
 /**
@@ -1178,10 +1182,9 @@ function hasLiveAccessor(element: Element, name: string): boolean | undefined {
  * for this element yet.
  */
 function hasLiveProperty(kernel: Kernel, name: string): boolean {
-  const own = Object.getOwnPropertyDescriptor(kernel.element, name)
-  return own
-    ? !("value" in own)
-    : (kernel.flags & F_MOUNTED) !== 0 && hasLiveAccessor(kernel.element, name) === true
+  return Object.hasOwn(kernel.element, name)
+    ? !("value" in Object.getOwnPropertyDescriptor(kernel.element, name)!)
+    : (kernel.flags & F_MOUNTED) !== 0 && hasLiveAccessor(kernel.element, name)
 }
 
 /**
@@ -1329,6 +1332,7 @@ export function setChildAttr(
   prop = name,
 ): true | undefined {
   const kernel = (element as KernelElement)[K]
+  if (kernel !== undefined && holdsValue(kernel, name, value, prop)) return
   const spec = kernel?.spec
   const previous = batchingChild
   if (kernel !== undefined && updatePassDepth > 0) batchingChild = kernel
@@ -1424,6 +1428,26 @@ export function setChildAttr(
   } finally {
     batchingChild = previous
   }
+}
+
+/**
+ * Whether a mounted child's prop already has the value, so that writing it
+ * would change nothing. A list writes the props of every row on each update,
+ * and most of them are unchanged. Reflected props are left out: their
+ * attribute can be out of step with an unchanged prop (#575). So are values
+ * that restore a default, which is evaluated once per write.
+ */
+function holdsValue(kernel: Kernel, name: string, value: unknown, prop: string): boolean {
+  if (typeof value !== "string" && value !== true && !Number.isFinite(value)) return false
+  const definition = kernel.spec.props?.[prop]
+  return (
+    definition?.source !== undefined &&
+    definition.parse !== undefined &&
+    definition.attribute === name &&
+    !definition.reflect &&
+    (kernel.flags & F_MOUNTED) !== 0 &&
+    Object.is(kernel.props[definition.source], value)
+  )
 }
 
 /** Drops an earlier pre-upgrade write that the upgrade would otherwise adopt. */
@@ -4442,62 +4466,46 @@ export function reportError(kernel: Kernel, error: unknown): void {
 
 /**
  * Returns the instance id: the host's own `id` attribute, otherwise its tag name
- * and its position among same-tag elements in its root. The position is read
- * on the first read while the host is connected and then kept, so
- * server-rendered and hydrated instances agree. Until then only the `id`
- * attribute is known.
+ * and a number. It is derived on the first read while the host is connected and
+ * then kept. Until then only the `id` attribute is known.
  */
 export function hostId(kernel: Kernel): string {
-  // An odd connection count means connected; a detached host has no root order.
+  // An odd connection count means connected.
   if (!kernel.cold?.hostId && kernel.connection % 2 === 1) ensureHostId(kernel)
   return kernel.cold?.hostId || kernel.element.id
 }
 
+/**
+ * The last number in a derived host id, by tag name. It only counts up and
+ * doesn't depend on the root, so hosts can leave, move and come back without
+ * meeting another one with their id.
+ */
+const lastHostNumbers = new Map<string, number>()
+
 export function ensureHostId(kernel: Kernel): void {
-  const existing = kernel.cold?.hostId
-  if (existing) return
-  if (kernel.element.id) {
-    ensureCold(kernel).hostId = kernel.element.id
-    return
-  }
+  if (kernel.cold?.hostId) return
   const element = kernel.element
-  const root = element.getRootNode()
-  let index = -1
-  if (typeof (root as ParentNode).querySelectorAll === "function") {
-    const siblings = (root as ParentNode).querySelectorAll(element.localName)
-    for (let position = 0; position < siblings.length; position += 1) {
-      if (siblings[position] === element) {
-        index = position
-        break
-      }
-    }
+  const tag = element.localName
+  let id = element.id
+  let number = lastHostNumbers.get(tag) ?? 0
+  if (id) {
+    // An attribute that looks like a derived id: count on from there. The limit
+    // leaves room to count, and no counter gets that far on its own.
+    const own = id.startsWith(`${tag}-`) ? Number(id.slice(tag.length + 1)) : 0
+    if (Number.isInteger(own) && own < 2 ** 52) number = Math.max(number, own)
+  } else {
+    const root = element.getRootNode()
+    do id = `${tag}-${(number += 1)}`
+    while (hasElementWithId(root, id))
   }
-  // Ids are read lazily, so hosts added or removed between two reads can make
-  // a position repeat. Skip ids another host still holds (one connected in
-  // this root, or a detached one that keeps its id and may come back) and ids
-  // an element in the root carries as its `id` attribute.
-  let issued = issuedHostIds.get(root)
-  if (!issued) {
-    issued = new Map()
-    issuedHostIds.set(root, issued)
-  }
-  let position = index < 0 ? 1 : index + 1
-  let id = `${element.localName}-${position}`
-  for (;;) {
-    const holder = issued.get(id)?.deref()
-    const free =
-      !holder || holder === element || (holder.isConnected && holder.getRootNode() !== root)
-    const named = (root as Partial<Pick<Document, "getElementById">>).getElementById?.(id)
-    if (free && (!named || named === element)) break
-    position += 1
-    id = `${element.localName}-${position}`
-  }
-  issued.set(id, new WeakRef(element))
+  lastHostNumbers.set(tag, number)
   ensureCold(kernel).hostId = id
 }
 
-/** Order-derived host ids handed out per root, so two hosts never share one. */
-const issuedHostIds = new WeakMap<Node, Map<string, WeakRef<HTMLElement>>>()
+function hasElementWithId(root: Node, id: string): boolean {
+  const find = member(root as Document, "getElementById") as Document["getElementById"] | undefined
+  return Boolean(find?.call(root, id))
+}
 
 function markKeyedSelectorsDirty(
   kernel: Kernel,

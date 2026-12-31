@@ -612,12 +612,14 @@ effect(() => {
 
 `host()` returns a typed lifecycle handle:
 
-* `id`: a stable instance id derived from a host `id` attribute or the
-  element's root-local order. The order is read on the first `id` read while
-  the host is connected and kept from then on, so components that never read
-  `id` skip the lookup. An order-derived id that another host already holds,
-  or that an element in the same root carries as its `id` attribute, moves to
-  the next free number.
+* `id`: a stable instance id, taken from the host's `id` attribute or made of
+  the tag name and a number, such as `my-field-3`. The number counts up with
+  every host of that tag name that asks for its id, in all documents and shadow
+  roots, so these ids stay unique when hosts leave, move or come back. It says
+  nothing about the position. The id is set by the first read while the host is
+  connected and kept from then on. Leave ids of this form to Naos: it skips one
+  that an element in the same root already carries, but can't know of an `id`
+  attribute elsewhere that moves there later.
 * `element`: the generated custom element instance.
 * `root`: the render root, either the shadow root or the host element.
 * `props`: the current generated prop values.

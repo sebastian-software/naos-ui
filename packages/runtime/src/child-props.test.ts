@@ -8,17 +8,21 @@ import {
   type Kernel,
   type KernelSpec,
   attrChanged,
+  booleanProp,
   connect,
   createKernel,
   defineProps,
   disconnect,
   flushSync,
   markDirty,
+  numberProp,
+  propsSpec,
   scheduleFlush,
   childText,
   setChildAttr,
   setChildProp,
   setProp,
+  stringProp,
 } from "./internal.js"
 
 /** Minimal element that runs observed-attribute reactions synchronously, like a Custom Element. */
@@ -903,6 +907,57 @@ describe("reflected parent writes of an unchanged value (#575)", () => {
     expect(card.passes).toEqual([])
   })
 
+  it("leaves a mounted child alone when a compiled prop already has the value", () => {
+    const spec = propsSpec({ shadow: false, defaults: { label: "a", count: 1, active: true } }, [
+      stringProp,
+      numberProp,
+      booleanProp,
+    ])
+    const coerce = Object.values(spec.props!).map((definition) => vi.spyOn(definition, "coerce"))
+    const card = mounted(spec)
+    const element = card.element as unknown as Element
+    const write = (label: unknown, count: unknown, active: unknown) => {
+      setChildAttr(element, "label", label)
+      setChildAttr(element, "count", count)
+      setChildAttr(element, "active", active)
+    }
+
+    write("a", 1, true)
+    // Nothing was looked at beyond the current value.
+    for (const spy of coerce) expect(spy).not.toHaveBeenCalled()
+    write("a", "1", "yes")
+    expect(card.passes).toEqual([])
+    expect(card.element.writes).toEqual([])
+
+    // Values that differ, and the ones that restore a default, still arrive.
+    write("b", 2, false)
+    expect(card.kernel.props).toMatchObject({ label: "b", count: 2, active: false })
+    write(null, undefined, null)
+    expect(card.kernel.props).toMatchObject({ label: "a", count: 1, active: true })
+    expect(card.passes).toHaveLength(6)
+  })
+
+  it("evaluates a default once per write that restores it", () => {
+    let next = 0
+    const countUp: typeof numberProp = () => numberProp(() => (next += 1))
+    const card = mounted(propsSpec({ shadow: false, defaults: { count: 0 } }, [countUp]))
+    for (const value of [Number.NaN, "bad", Number.POSITIVE_INFINITY]) {
+      setChildAttr(card.element as unknown as Element, "count", value)
+    }
+    expect(next).toBe(3)
+    expect(card.kernel.props.count).toBe(3)
+  })
+
+  it("writes an attribute that is named like an Object member", () => {
+    const card = mounted(propsSpec({ shadow: false, defaults: { label: "" } }, [stringProp]))
+    card.element.observed = undefined
+    for (const name of ["constructor", "toString", "__proto__"]) {
+      setChildAttr(card.element as unknown as Element, name, "x")
+    }
+    expect(card.element.writes).toEqual(["constructor=x", "toString=x", "__proto__=x"])
+    expect(card.passes).toEqual([])
+  })
+
   it("does not remove an absent attribute for an unchanged false", () => {
     const card = mounted()
     const remove = vi.spyOn(card.element, "removeAttribute")
@@ -923,16 +978,42 @@ describe("live accessors on the class prototype (#575)", () => {
       return { element: element as unknown as Element, kernel }
     }
     const writes: unknown[] = []
-    const get = Object.assign(() => writes.at(-1), { __naosLive: true })
+    Object.defineProperty(LiveElement.prototype, Symbol.for("naos.live"), {
+      value: new Set([name]),
+    })
     Object.defineProperty(LiveElement.prototype, name, {
       configurable: true,
-      get,
+      get: () => writes.at(-1),
       set(value) {
         writes.push(value)
       },
     })
     return { create, writes }
   }
+
+  it("belong to their own class, not to a subclass that installed none", () => {
+    class Base extends FakeElement {}
+    class Sub extends Base {}
+    Object.defineProperty(Base.prototype, Symbol.for("naos.live"), { value: new Set(["value"]) })
+    const spec = { ...childSpec, ...valueSpec } as KernelSpec
+    const written = (type: typeof Base) => {
+      const writes: unknown[] = []
+      Object.defineProperty(type.prototype, "value", {
+        configurable: true,
+        set(value) {
+          writes.push(value)
+        },
+      })
+      const element = new type()
+      const kernel = createKernel(element as unknown as HTMLElement, spec)
+      ;(element as unknown as { [K]: Kernel })[K] = kernel
+      connect(kernel)
+      setChildProp(element as unknown as Element, "value", "7", "")
+      return writes
+    }
+    expect(written(Base)).toEqual(["7"])
+    expect(written(Sub)).toEqual([])
+  })
 
   it("receive a parent's dynamic writes once the child is mounted", () => {
     const { create, writes } = liveChild("value", valueSpec)

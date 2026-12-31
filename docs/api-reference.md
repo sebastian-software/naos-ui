@@ -68,7 +68,7 @@ function that also works outside components.
 
 | Member            | Purpose                                                                                                                            |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `id`              | Stable instance id from the host `id` attribute or its root-local order.                                                           |
+| `id`              | Stable instance id: the host `id` attribute, or the tag name and a unique number.                                                  |
 | `element`         | The generated custom element instance.                                                                                             |
 | `root`            | The render root: the shadow root, or the host element without shadow DOM.                                                          |
 | `props`           | Current generated prop values.                                                                                                     |

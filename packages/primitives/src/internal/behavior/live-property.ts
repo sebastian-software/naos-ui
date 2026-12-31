@@ -3,6 +3,9 @@ export type LivePropertyAccess = {
   set(value: unknown): void
 }
 
+/** The runtime reads the live names of a class here, on its prototype. */
+const LIVE = /* @__PURE__ */ Symbol.for("naos.live")
+
 const protoMaps = new WeakMap<object, Map<string, WeakMap<object, LivePropertyAccess>>>()
 
 function getInstanceMap(proto: object, name: string): WeakMap<object, LivePropertyAccess> {
@@ -20,16 +23,19 @@ function getInstanceMap(proto: object, name: string): WeakMap<object, LiveProper
     current = Object.getPrototypeOf(current) as object | null
   }
 
-  const get = function (this: object) {
-    const live = instances.get(this)
-    return live ? live.get() : origDesc?.get?.call(this)
-  } as ((this: object) => unknown) & { __naosLive?: boolean }
-  get.__naosLive = true
+  // An own set: a subclass must not add its names to the one it inherits.
+  if (!Object.hasOwn(proto, LIVE)) {
+    Object.defineProperty(proto, LIVE, { value: new Set<string>() })
+  }
+  ;(proto as { [LIVE]: Set<string> })[LIVE].add(name)
 
   Object.defineProperty(proto, name, {
     configurable: true,
     enumerable: origDesc?.enumerable ?? true,
-    get,
+    get(this: object) {
+      const live = instances.get(this)
+      return live ? live.get() : origDesc?.get?.call(this)
+    },
     set(this: object, value: unknown) {
       const live = instances.get(this)
       if (live) live.set(value)
