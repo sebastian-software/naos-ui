@@ -944,8 +944,9 @@ export function scaledContainerDriver(
     let afterPinnedSize = 0
     for (const idx of afterPinned) afterPinnedSize += layout.size(idx)
 
-    const rawLeading = computeWindowLeading(start, end)
-    const leadingSpacer = Math.max(0, rawLeading - beforePinnedSize)
+    // From the last sync, like `start` and `end`: a list that empties its
+    // container before rendering has already lost its scroll position here.
+    const leadingSpacer = Math.max(0, lastLeading - beforePinnedSize)
     const used = beforePinnedSize + leadingSpacer + windowSize + afterPinnedSize
     const trailingSpacer = Math.max(0, totalDom - used)
 

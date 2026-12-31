@@ -871,12 +871,23 @@ try {
         await new Promise((r) => setTimeout(r, 200))
         await waitFrames(2)
       }
-      /** Mounts a driver whose rows are plain divs sized by `rowSize(i)`. */
-      const mount = ({ create, layout, list, horizontal = false, rowSize, options }) => {
+      /**
+       * Mounts a driver whose rows are plain divs sized by `rowSize(i)`. With
+       * `emptyFirst`, renders remove the old rows before asking for segments.
+       */
+      const mount = ({
+        create,
+        layout,
+        list,
+        horizontal = false,
+        rowSize,
+        options,
+        emptyFirst = false,
+      }) => {
         let driver
         const render = () => {
           for (const old of Array.from(list.children)) driver.unobserveRow(old)
-          // One atomic swap: emptying the scroller first would reset its scroll position.
+          if (emptyFirst) list.replaceChildren()
           const nodes = []
           for (const seg of driver.segments()) {
             if (seg.kind === "spacer") {
@@ -983,6 +994,44 @@ try {
           driver.scrollToIndex(600_000, { align: "start" })
           await settle()
           result[`${dir}_${kind}_col600000`] = startGap(600_000)
+          driver.destroy()
+          list.remove()
+        }
+      }
+
+      // Scaled lists that empty their container before asking for segments.
+      for (const axis of ["vertical", "horizontal"]) {
+        for (const kind of ["fixed", "measured"]) {
+          const horizontal = axis === "horizontal"
+          const list = document.createElement("div")
+          list.style.cssText = horizontal
+            ? "width:400px;overflow-x:auto;display:flex"
+            : "height:400px;overflow-y:auto"
+          document.body.append(list)
+          const layout = kind === "fixed" ? V.fixedLayout(100) : V.measuredLayout(100)
+          layout.setLength(120_000)
+          const { driver } = mount({
+            create: V.scaledContainerDriver,
+            layout,
+            list,
+            horizontal,
+            rowSize: () => 100,
+            options: { axis, scroller: "self" },
+            emptyFirst: true,
+          })
+          await waitFrames(2)
+          const edge = horizontal ? "left" : "top"
+          const gap = (i) => {
+            const at = rowEdge(list, i, edge)
+            return at === null ? null : at - list.getBoundingClientRect()[edge]
+          }
+          driver.scrollToIndex(60_000, { align: "start" })
+          await settle()
+          const jumped = gap(60_000)
+          // A small step, like a wheel or key press, that needs new rows.
+          list.scrollBy({ [edge]: 700, behavior: "instant" })
+          await settle()
+          result[`emptyFirst_${axis}_${kind}`] = [jumped, gap(60_007)]
           driver.destroy()
           list.remove()
         }
@@ -1195,6 +1244,15 @@ try {
         )
         assert.equal(p2[`${dir}_${kind}_col120`], 0, `${label}: column 120 at the start edge`)
         assert.equal(p2[`${dir}_${kind}_col600000`], 0, `${label}: column 600,000 of a scaled list`)
+      }
+    }
+    for (const axis of ["vertical", "horizontal"]) {
+      for (const kind of ["fixed", "measured"]) {
+        assert.deepEqual(
+          p2[`emptyFirst_${axis}_${kind}`],
+          [0, 0],
+          `${axis}, ${kind}: emptying the container before segments() keeps the scroll position`,
+        )
       }
     }
     assert.equal(p2.columnSize, 180, "#373: horizontal measuredLayout records widths")
