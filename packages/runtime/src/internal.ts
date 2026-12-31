@@ -3136,8 +3136,8 @@ type JumpDriver = {
 /** The arguments of `scrollToIndex()` and, once it waits, the scroll offset it waits at. */
 type ListJump = [index: number, options?: object, waitsAt?: number]
 
-/** Drivers whose hidden list a jump waits for. They share one observer per list. */
-const hiddenLists = /* @__PURE__ */ new WeakSet<JumpDriver>()
+/** Drivers whose hidden list a jump waits for, with what ends the wait. */
+const hiddenLists = /* @__PURE__ */ new WeakMap<JumpDriver, () => void>()
 
 /** The scroll offset of a scroller, or `undefined` while it has no viewport. */
 function scrollOffset(scroller: HTMLElement | Window): number | undefined {
@@ -3185,28 +3185,34 @@ export function runListJump(
   // The next connection brings a new driver.
   if (!kernel.element.isConnected) return false
   const offset = scrollOffset(driver.scroller)
-  if (jump[2] !== undefined && offset !== undefined && jump[2] !== offset) return true
   const isShown = () =>
     scrollOffset(driver.scroller) !== undefined && list.getClientRects().length > 0
-  if (isShown()) {
-    if (count > 0) {
+  const scrolled = jump[2] !== undefined && offset !== undefined && jump[2] !== offset
+  if (scrolled || (count > 0 && isShown())) {
+    hiddenLists.get(driver)?.()
+    if (!scrolled) {
       jump[2] = undefined
       driver.measure()
       driver.scrollToIndex(jump[0], jump[1])
-      return true
     }
-  } else if (!hiddenLists.has(driver) && globalThis.ResizeObserver) {
-    hiddenLists.add(driver)
+    return true
+  }
+  if (!isShown() && !hiddenLists.has(driver) && globalThis.ResizeObserver) {
+    const signal = lifecycleSignal(kernel)
     const observer = new ResizeObserver(() => {
       if (!isShown()) return
-      observer.disconnect()
-      hiddenLists.delete(driver)
       markStructuralDirty(kernel, source)
       scheduleFlush(kernel)
     })
+    const stop = () => {
+      observer.disconnect()
+      hiddenLists.delete(driver)
+      signal.removeEventListener("abort", stop)
+    }
+    hiddenLists.set(driver, stop)
+    signal.addEventListener("abort", stop)
     observer.observe(list)
     if (!("scrollY" in driver.scroller)) observer.observe(driver.scroller)
-    lifecycleSignal(kernel).addEventListener("abort", () => observer.disconnect(), { once: true })
   }
   holdListJump(kernel, driver, jump)
   return false

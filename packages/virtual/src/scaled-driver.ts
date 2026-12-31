@@ -823,7 +823,8 @@ export function scaledContainerDriver(
       scrollOverride = next
       schedulePostRenderScroll(next)
     } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
-      scheduleEnd()
+      // A hidden list has no end to scroll the content around it to.
+      if (container.getClientRects().length > 0) scheduleEnd()
     } else if ((wasScaled || isScaled()) && layout.length() !== prevCount && inListRange) {
       // The ratio changed: keep the same logical position under the viewport
       // and move the DOM onto the new ratio for it (#375).

@@ -499,6 +499,30 @@ test("a jump to a hidden list that scrolls with the page runs once it shows", as
   await expect(row).toBeInViewport()
 })
 
+test("a hidden list that stays at its end leaves the page alone when rows arrive", async ({
+  page,
+}) => {
+  await page.goto("/")
+  await mountPageProbe(page, { hidden: true, start: 1 })
+  const tops = await page.evaluate(async () => {
+    const filler = document.createElement("div")
+    filler.style.height = "3000px"
+    document.querySelector("#holder")!.after(filler)
+    const probe = document.querySelector("demo-virtual-page-jump-probe") as PageProbe
+    const tops: number[] = []
+    for (const count of [1000, 1001]) {
+      probe.chat = Array.from({ length: count }, (_, row) => row)
+      for (let i = 0; i < 3; i += 1) await new Promise(requestAnimationFrame)
+      tops.push(scrollY)
+    }
+    return tops
+  })
+  expect(tops).toEqual([0, 0])
+
+  // The jump that waits for the list isn't taken for the reader's own scrolling.
+  expect(await showHolder(page, "demo-virtual-page-jump-probe [data-list='chat']")).toBe(1)
+})
+
 for (const waitsFor of ["rows", "a viewport"]) {
   test(`a jump that waits for ${waitsFor} is dropped when the reader scrolls first`, async ({
     page,

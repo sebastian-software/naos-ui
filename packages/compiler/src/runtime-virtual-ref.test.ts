@@ -279,6 +279,67 @@ describe("the ref of a virtual list", () => {
     expect(observers.filter((observer) => observer.targets.size > 0)).toHaveLength(before)
   })
 
+  it("leaves nothing behind once a wait is over", async () => {
+    let abortListeners = 0
+    const { addEventListener, removeEventListener } = AbortSignal.prototype
+    vi.spyOn(AbortSignal.prototype, "addEventListener").mockImplementation(function (
+      this: AbortSignal,
+      ...args: Parameters<AbortSignal["addEventListener"]>
+    ) {
+      abortListeners += 1
+      addEventListener.apply(this, args)
+    })
+    vi.spyOn(AbortSignal.prototype, "removeEventListener").mockImplementation(function (
+      this: AbortSignal,
+      ...args: Parameters<AbortSignal["removeEventListener"]>
+    ) {
+      abortListeners -= 1
+      removeEventListener.apply(this, args)
+    })
+    const watching = () => observers.filter((observer) => observer.targets.size > 0).length
+    try {
+      let list!: Handle
+      const { element, rows } = create({ onList: (handle) => (list = handle), rows: thousand })
+      document.body.append(element)
+      await tick()
+      const before = [abortListeners, watching()]
+      const second = element.shadowRoot!.querySelector<HTMLElement>(".second")!
+      const hide = () => (second.getClientRects = () => [] as unknown as DOMRectList)
+      const show = () => Reflect.deleteProperty(second, "getClientRects")
+
+      // The jump runs.
+      hide()
+      list.scrollToIndex(300, { align: "start" })
+      await frame()
+      expect([abortListeners, watching()]).toEqual([before[0]! + 1, before[1]! + 1])
+      show()
+      await setHidden(false)
+      expect(rows("second")).toContain(300)
+      expect([abortListeners, watching()]).toEqual(before)
+
+      // An update runs it before the observer notices that the list shows.
+      hide()
+      list.scrollToIndex(500, { align: "start" })
+      await frame()
+      show()
+      element.rows = [...thousand]
+      await tick()
+      expect(rows("second")).toContain(500)
+      expect([abortListeners, watching()]).toEqual(before)
+
+      // The reader scrolls the content around the hidden list.
+      hide()
+      list.scrollToIndex(700, { align: "start" })
+      await frame()
+      second.scrollTop = 60
+      element.rows = [...thousand]
+      await tick()
+      expect([abortListeners, watching()]).toEqual(before)
+    } finally {
+      vi.restoreAllMocks()
+    }
+  })
+
   for (const waitsFor of ["rows", "a viewport"] as const) {
     /** Mounts a list with a jump to row 500 that waits, and a way to end the wait. */
     async function mountWaiting() {

@@ -255,7 +255,13 @@ export function windowDriver(
       const nextY = Math.max(0, (win?.scrollY || 0) + shiftDelta)
       scrollOverride = nextY
       schedulePostRenderScroll(nextY)
-    } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
+    } else if (
+      pinnedToEnd &&
+      count > 0 &&
+      viewportSize > 0 &&
+      // A hidden list has no end to scroll the page to.
+      container.getClientRects().length > 0
+    ) {
       const bottomY = Math.max(0, layout.total() + containerOffset - viewportSize)
       scrollOverride = bottomY
       schedulePostRenderScroll(bottomY)

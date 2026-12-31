@@ -205,6 +205,8 @@ function createFakeElement(
       attrs.set(name, value)
     },
     getBoundingClientRect: () => ({ top: options.top ?? 0, left: options.left ?? 0 }) as DOMRect,
+    // One box; a hidden element has none.
+    getClientRects: () => [el.getBoundingClientRect()],
     scrollTo: ({ top, left }: { top?: number; left?: number; behavior?: ScrollBehavior }) => {
       if (typeof top === "number") el.scrollTop = top
       if (typeof left === "number") el.scrollLeft = left
@@ -335,6 +337,7 @@ type FakeElement = {
   getAttribute(name: string): string | null
   setAttribute(name: string, value: string): void
   getBoundingClientRect(): DOMRect
+  getClientRects(): DOMRect[]
   scrollTo(options: { top?: number; left?: number; behavior?: ScrollBehavior }): void
   addEventListener(type: string, fn: FakeEventListener, options?: AddEventListenerOptions): void
   removeEventListener(type: string, fn: FakeEventListener): void
@@ -4283,7 +4286,12 @@ describe("scrollToIndex in a list that stays at its end", () => {
         onRange() {},
         ...(maxScrollSize ? { maxScrollSize } : {}),
       })
-      return { driver, scroll: () => scroller.dispatch("scroll"), top: () => scroller.scrollTop }
+      return {
+        driver,
+        element: scroller,
+        scroll: () => scroller.dispatch("scroll"),
+        top: () => scroller.scrollTop,
+      }
     }
     let onWindowScroll = (): void => {}
     const win = {
@@ -4314,6 +4322,7 @@ describe("scrollToIndex in a list that stays at its end", () => {
           overscan: 2,
           onRange() {},
         }),
+        element: windowList,
         scroll: () => onWindowScroll(),
         top: () => win.scrollY,
       },
@@ -4353,6 +4362,22 @@ describe("scrollToIndex in a list that stays at its end", () => {
       scroll()
       expect(top()).toBeLessThanOrEqual(30)
       expect(driver.start).toBe(0)
+      driver.destroy()
+    }
+  })
+
+  it("doesn't scroll the content around a hidden list", async () => {
+    for (const { driver, element, top } of await setupDrivers(false)) {
+      const { getClientRects } = element
+      element.getClientRects = () => []
+      driver.setLength(1001)
+      await settle()
+      expect(top()).toBe(0)
+
+      element.getClientRects = getClientRects
+      driver.setLength(1002)
+      await settle()
+      expect(top()).toBeGreaterThan(300)
       driver.destroy()
     }
   })
@@ -4416,6 +4441,93 @@ describe("scrollToIndex near the end of a measured list", () => {
       } finally {
         ro.restore()
       }
+    }
+  })
+})
+
+describe("measured rows and layout reads", () => {
+  function setup(anchor: "start" | "end") {
+    const layout = measuredLayout(40)
+    layout.setLength(1000)
+    const scroller = createFakeElement("div", { clientHeight: 400 })
+    let reads = 0
+    Object.defineProperty(scroller, "scrollHeight", {
+      get: () => {
+        reads += 1
+        return 40_000
+      },
+    })
+    const list = createFakeElement("ul", { parentNode: scroller })
+    const rows = Array.from({ length: 3 }, () => {
+      const row = createFakeElement("li", { parentNode: list })
+      row.getBoundingClientRect = () => ({ height: 0 }) as DOMRect
+      return row
+    })
+    const onRange = vi.fn()
+    const driver = containerDriver(list as unknown as HTMLElement, {
+      layout,
+      scroller: scroller as unknown as HTMLElement,
+      anchor,
+      onRange,
+    })
+    rows.forEach((row, index) => driver.observeRow(row as unknown as Element, index))
+    const readsWhile = (run: () => void) => {
+      const before = reads
+      run()
+      return reads - before
+    }
+    return { driver, layout, list, onRange, readsWhile, rows, scroller }
+  }
+
+  it("ignores the empty boxes of a hidden list, but not a row of its own without height", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { driver, layout, list, rows } = setup("start")
+      ro.measure([[rows[0]!, 60]])
+      const { getClientRects } = list
+      list.getClientRects = () => []
+      ro.measure(rows.map((row) => [row, 0] as const))
+      expect([layout.size(0), layout.size(1), layout.total()]).toEqual([60, 40, 40_020])
+
+      list.getClientRects = getClientRects
+      ro.measure([[rows[1]!, 0]])
+      expect(layout.size(1)).toBe(0)
+      driver.destroy()
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("asks a list that stays at its end to go there once its rows show", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      for (const [anchor, updates] of [
+        ["end", 1],
+        ["start", 0],
+      ] as const) {
+        const { driver, onRange, rows } = setup(anchor)
+        onRange.mockClear()
+        // The rows have the size that was estimated, so the layout stays the same.
+        ro.measure(rows.map((row) => [row, 40] as const))
+        expect(onRange, anchor).toHaveBeenCalledTimes(updates)
+        driver.destroy()
+      }
+    } finally {
+      ro.restore()
+    }
+  })
+
+  it("reads no scroll size while scrolling without a jump", () => {
+    const ro = installFakeResizeObserver()
+    try {
+      const { driver, readsWhile, scroller } = setup("start")
+      scroller.scrollTop = 4
+      expect(readsWhile(() => scroller.dispatch("scroll"))).toBe(0)
+      driver.scrollToIndex(500, { align: "start" })
+      expect(readsWhile(() => scroller.dispatch("scroll"))).toBeGreaterThan(0)
+      driver.destroy()
+    } finally {
+      ro.restore()
     }
   })
 })
