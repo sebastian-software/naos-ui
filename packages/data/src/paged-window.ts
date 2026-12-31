@@ -329,7 +329,14 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   let generation = 0
   let started = false
   let disposed = false
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined
+  // Page fetches that wait for `debounce`. `finish` settles those who wait for them.
+  let delayed:
+    | {
+        readonly timer: ReturnType<typeof setTimeout>
+        readonly promise: Promise<void>
+        readonly finish: () => void
+      }
+    | undefined
   let countResyncs = 0
 
   // `snapshot().rows`, until a page or the count changes.
@@ -447,10 +454,10 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
   }
 
   function clearDebounce(): void {
-    if (debounceTimer !== undefined) {
-      clearTimeout(debounceTimer)
-      debounceTimer = undefined
-    }
+    if (delayed === undefined) return
+    clearTimeout(delayed.timer)
+    delayed.finish()
+    delayed = undefined
   }
 
   function abortOutOfBand(bandMin: number, bandMax: number): boolean {
@@ -622,13 +629,14 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     return promise
   }
 
-  // Settles once no page of the active band is being fetched, including those
-  // that start meanwhile after a count change or from a listener.
+  // Settles once no page of the active band is being fetched or waits for its
+  // `debounce`, including those that a count change or a listener adds meanwhile.
   async function bandSettled(): Promise<void> {
     for (;;) {
       const waits = computeBands().orderedPages.flatMap(
         (pageIndex) => inFlight.get(pageIndex)?.promise ?? [],
       )
+      if (delayed !== undefined) waits.push(delayed.promise)
       if (waits.length === 0) return
       await Promise.all(waits)
     }
@@ -671,11 +679,15 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
 
     if (!immediate && debounceMs > 0) {
       if (abortedAny && !suppressEmit) emit()
-      debounceTimer = setTimeout(() => {
-        debounceTimer = undefined
+      let finish = (): void => {}
+      const promise = new Promise<void>((resolve) => (finish = resolve))
+      const timer = setTimeout(() => {
+        delayed = undefined
         startMissing(true)
+        finish()
       }, debounceMs)
-      const candidate = debounceTimer as unknown as { unref?: () => void }
+      delayed = { timer, promise, finish }
+      const candidate = timer as unknown as { unref?: () => void }
       if (typeof candidate.unref === "function") candidate.unref()
       return []
     }
@@ -693,7 +705,8 @@ export function pagedWindowResource<Item, Key extends NaosResourceKey>(
     if (disposed) return
     const isRepeated =
       nextRange.start === requestedRange.start && nextRange.end === requestedRange.end
-    if (!isRepeated || failedPages.size > 0) {
+    const retriesPage = Array.from(failedPages.keys()).some((page) => !inFlight.has(page))
+    if (!isRepeated || retriesPage) {
       countResyncs = 0
     } else if (countResyncs >= MAX_COUNT_RESYNCS) {
       // A listener may report the same range after every page. With pages that

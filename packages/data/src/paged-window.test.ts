@@ -479,6 +479,25 @@ describe("pagedWindowResource totalCount changes and failures", () => {
     resource.dispose()
   })
 
+  it("stops re-syncing while a failed page is still on its retry", async () => {
+    const calls: number[] = []
+    const resource = pagedWindowResource(
+      "growing-beside-a-retry",
+      async (_key, { pageIndex }) => {
+        calls.push(pageIndex)
+        if (pageIndex > 0) return { items: [pageIndex], totalCount: Math.min(pageIndex + 2, 101) }
+        if (calls.filter((page) => page === 0).length > 1) return new Promise<never>(() => {})
+        throw new Error("offline")
+      },
+      { totalCount: 2, pageSize: 1, prefetchPages: 0, initialRange: { start: 0, end: 101 } },
+    )
+    resource.subscribe(() => resource.setRange({ start: 0, end: 101 }))
+    for (let i = 0; i < 100; i += 1) await flushMicrotasks()
+    expect(calls.filter((page) => page === 0)).toHaveLength(2)
+    expect(calls.length).toBeLessThan(20)
+    resource.dispose()
+  })
+
   it("shows no rows a shrinking count dropped, even when their refetch fails", async () => {
     let serverTotal = 20
     let failPageOne = false
@@ -655,19 +674,34 @@ describe("pagedWindowResource totalCount changes and failures", () => {
   })
 
   it("waits in refetch() for a range that a listener sets while none is visible", async () => {
-    const resource = pagedWindowResource(
-      "empty-range-listener",
-      async () => {
-        await new Promise((resolve) => setTimeout(resolve, 2))
-        return { items: ["row"] }
-      },
-      { totalCount: 1, initialRange: { start: 0, end: 0 } },
-    )
+    for (const debounce of [0, 5]) {
+      const resource = pagedWindowResource(
+        "empty-range-listener",
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 2))
+          return { items: ["row"] }
+        },
+        { totalCount: 1, initialRange: { start: 0, end: 0 }, debounce },
+      )
+      resource.subscribe(() => resource.setRange({ start: 0, end: 1 }))
+      await resource.refetch()
+      expect(resource.snapshot().fetchingPages).toEqual([])
+      expect(resource.snapshot().rows[0]!.kind).toBe("item")
+      resource.dispose()
+    }
+  })
+
+  it("doesn't wait in refetch() for a delayed range that is dropped", async () => {
+    const resource = pagedWindowResource("dropped-range", async () => ({ items: ["row"] }), {
+      totalCount: 1,
+      initialRange: { start: 0, end: 0 },
+      debounce: 60_000,
+    })
     resource.subscribe(() => resource.setRange({ start: 0, end: 1 }))
-    await resource.refetch()
-    expect(resource.snapshot().fetchingPages).toEqual([])
-    expect(resource.snapshot().rows[0]!.kind).toBe("item")
+    const settled = resource.refetch()
     resource.dispose()
+    await settled
+    expect(resource.snapshot().loadedPageCount).toBe(0)
   })
 
   it("doesn't wait in refetch() for a fetcher that ignores being aborted", async () => {

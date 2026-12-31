@@ -273,10 +273,10 @@ export function paginatedResource<Item, Key extends NaosResourceKey, Cursor = st
       const nextKeys = options.dedupeBy ? new Set<unknown>() : undefined
       let merged: readonly Item[]
       try {
-        merged = replaceEqualDeep(
-          state.items,
-          mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, nextKeys),
-        )
+        merged = mergePageItems(EMPTY_ITEMS, result.items, "initial", options.dedupeBy, nextKeys)
+        // Objects count as keys by identity, which sharing would change.
+        const hasObjectKeys = Array.from(nextKeys ?? []).some((key) => Object(key) === key)
+        if (!hasObjectKeys) merged = replaceEqualDeep(state.items, merged)
       } catch (error) {
         fail(error)
         return

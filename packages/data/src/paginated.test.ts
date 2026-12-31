@@ -417,6 +417,24 @@ describe("paginatedResource persistent seenKeys deduplication", () => {
     resource.dispose()
   })
 
+  it("keeps objects that tell items apart when it reloads", async () => {
+    const [a, b] = [{ v: 1 }, { v: 1 }]
+    let items = [{ name: "first", key: a }]
+    const resource = paginatedResource("object-keys", async () => ({ items }), {
+      dedupeBy: (item) => item.key,
+    })
+    await resource.refetch()
+    items = [
+      { name: "first", key: b },
+      { name: "second", key: a },
+    ]
+    await resource.refetch()
+    const keys = resource.snapshot().items.map((item) => item.key)
+    expect(keys[0]).toBe(b)
+    expect(keys[1]).toBe(a)
+    resource.dispose()
+  })
+
   it("still knows the items it has when a reload can't be compared with them", async () => {
     type Item = { readonly id: number; readonly label: string }
     let isBroken = false
