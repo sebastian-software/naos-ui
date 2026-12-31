@@ -1,0 +1,59 @@
+:host {
+  display: block;
+}
+
+[part~="card"] {
+  box-sizing: border-box;
+  padding: 1.25rem 1.4rem 1.35rem;
+  border-radius: 4px;
+  background: #fffdf8;
+  color: #16242f;
+  font:
+    400 1rem/1.45 system-ui,
+    sans-serif;
+  text-align: left;
+}
+
+[part~="heading"] {
+  margin: 0 0 1rem;
+  font:
+    600 1.2em/1.25 system-ui,
+    sans-serif;
+}
+
+/* One tile holds two courses, so the joints are staggered. */
+[part~="wall"] {
+  width: calc(var(--length) * 10%);
+  height: calc(var(--courses) * 1.5rem);
+  margin-top: calc((6 - var(--courses)) * 1.5rem);
+  background:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 48' preserveAspectRatio='none'%3E%3Cpath d='M0 23.500H40M0 47.500H40M39.500 24V48M19.500 0V24' stroke='%23000' stroke-opacity='.3' fill='none'/%3E%3C/svg%3E")
+      0 100% / calc(100% / var(--length)) 3rem,
+    var(--acme-accent, #a27c45);
+}
+
+label {
+  display: grid;
+  gap: 0.2rem;
+  margin-top: 0.85rem;
+}
+
+input {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--acme-accent, #a27c45);
+}
+
+[part~="total"] {
+  display: block;
+  min-height: 1.45em;
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid rgb(22 36 47 / 16%);
+  font-weight: 600;
+}
+
+/* A prerendered total has no number yet: it is computed once the script runs. */
+:host(:not(:defined)) [part~="total"] {
+  visibility: hidden;
+}

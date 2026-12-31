@@ -4,20 +4,24 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && ardo dev",
-    "build": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && ardo build",
+    "dev": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && node scripts/home-element.mjs && ardo dev",
+    "build": "node scripts/brand-assets.mjs && node generate-catalogue.mjs && node scripts/mirror-docs.mjs && node scripts/home-element.mjs && ardo build",
     "preview": "ardo preview",
-    "type-check": "tsc --noEmit -p tsconfig.json"
+    "type-check": "node scripts/home-element.mjs && tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "ardo": "^6.9.1",
-    "kerameikos": "github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c",
-    "lucide-react": "^1.14.0"
+    "kerameikos": "github:sebastian-software/kerameikos#0b4257212863ef79f54224bcdd4d6fb68a5ced8c"
   },
   "devDependencies": {
+    "@naos-ui/compiler": "workspace:^",
+    "@naos-ui/core": "workspace:^",
+    "@naos-ui/runtime": "workspace:^",
+    "@naos-ui/vite": "workspace:^",
     "@resvg/resvg-js": "^2.6.2",
     "oxc-parser": "^0.164.0",
-    "typescript": "^7.1.2"
+    "typescript": "^7.1.2",
+    "vite": "^8.0.16"
   },
   "engines": {
     "node": ">=24.0.0"

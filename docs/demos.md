@@ -1,8 +1,11 @@
 # Docs And Demos
 
 The Ardo docs site is the public documentation surface. The demo site
-is built separately and linked from those docs; Ardo pages do not embed live
-interactive demos directly.
+is built separately and linked from those docs. Ardo pages do not embed live
+interactive demos directly, with one exception: the home page runs the wall
+calculator from `sites/docs/home-element`. It loads as a standalone script file,
+the way a CMS would load it, and shares no code with the docs app.
+`sites/docs/scripts/home-element.mjs` builds it before each docs build.
 
 ## Current Public Site
 
@@ -55,7 +58,7 @@ Run these commands from the workspace root.
 ```sh
 pnpm install
 pnpm build:native
-pnpm --filter @naos-ui/router build
+pnpm build
 pnpm build:docs
 pnpm --filter @naos-ui/example-counter prepare:dsd
 pnpm --filter @naos-ui/example-counter type-check

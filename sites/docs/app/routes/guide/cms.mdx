@@ -1,0 +1,206 @@
+---
+title: Naos in a CMS
+description: Build a Naos element as one script file, load it in WordPress, TYPO3, Drupal, Shopify or plain HTML, and let editors place the tag.
+order: 3.5
+---
+
+# Naos in a CMS
+
+A compiled Naos component is a custom element: one JavaScript file and one tag.
+You load the file in the theme once. After that, editors can place the tag on
+any page, and the browser starts it.
+
+The examples use the wall calculator from the [home page](https://naos-ui.dev/), whose source is in
+[`sites/docs/home-element`](https://github.com/sebastian-software/naos-ui/tree/main/sites/docs/home-element).
+
+> The WordPress steps were run in WordPress 7.2 on December 31, 2026. The TYPO3,
+> Drupal and Shopify snippets follow the documentation of each system and
+> haven't been run there yet.
+
+## Build one file
+
+Give the build the component as its entry and a file name that stays the same:
+
+```ts
+// vite.config.ts
+import { naos } from "@naos-ui/vite"
+import { defineConfig } from "vite"
+
+export default defineConfig({
+  plugins: [naos()],
+  build: {
+    rollupOptions: {
+      input: { "wall-calculator": "src/wall-calculator.wc.tsx" },
+      output: { entryFileNames: "[name].js" },
+    },
+  },
+})
+```
+
+`vite build` writes `dist/wall-calculator.js` with the component, its styles and
+the part of the Naos kernel it needs. The CMS only serves this file. Its server
+needs neither Node nor the compiler.
+
+For several elements, write one entry module that imports them all, and build
+that. The kernel is then in the file once.
+
+The tag's prefix comes from the `package.json` next to your source:
+
+```json
+{ "name": "acme-elements", "naos": { "tagPrefix": "acme" } }
+```
+
+## WordPress
+
+Copy the file into your theme and load it as a script module. The function
+exists since WordPress 6.5.
+
+```php
+// functions.php
+add_action( 'wp_enqueue_scripts', function () {
+	wp_enqueue_script_module(
+		'acme-wall-calculator',
+		get_theme_file_uri( 'elements/wall-calculator.js' )
+	);
+} );
+```
+
+Editors add a **Custom HTML** block and paste the tag:
+
+```html
+<acme-wall-calculator heading="Your garden wall" price="7.50"></acme-wall-calculator>
+```
+
+The block's preview in the editor stays empty, because the theme's scripts don't
+run there. The published page shows the calculator.
+
+### Roles that can't paste the tag
+
+On a single site, administrators and editors have the `unfiltered_html`
+capability, and WordPress keeps the tag as written. Authors and contributors
+don't have it, so WordPress removes the tag when they save. Allow it for them
+with a filter:
+
+```php
+add_filter( 'wp_kses_allowed_html', function ( $tags, $context ) {
+	if ( 'post' === $context ) {
+		$tags['acme-wall-calculator'] = array(
+			'heading' => true,
+			'price'   => true,
+		);
+	}
+	return $tags;
+}, 10, 2 );
+```
+
+List every attribute that should survive, in lowercase.
+
+## TYPO3
+
+Add the script in your Fluid layout or template. `f:asset.script` passes extra
+arguments such as `type` on to the tag:
+
+```html
+<f:asset.script
+  identifier="acme-wall-calculator"
+  type="module"
+  src="EXT:acme_site/Resources/Public/wall-calculator.js"
+/>
+```
+
+Editors use the content element of type **HTML** and paste the tag. If your
+editors shouldn't see HTML at all, make a content element of your own whose
+fields fill in the attributes.
+
+## Drupal
+
+Declare the file as a library of your theme:
+
+```yaml
+# acme.libraries.yml
+wall-calculator:
+  js:
+    js/wall-calculator.js: { attributes: { type: module } }
+```
+
+Attach it to every page in the theme's info file, or only where you need it with
+`attach_library()`:
+
+```yaml
+# acme.info.yml
+libraries:
+  - acme/wall-calculator
+```
+
+If a text format uses the filter **Limit allowed HTML tags and correct faulty
+HTML**, add the tag with its attributes to **Allowed HTML tags**:
+
+```text
+<acme-wall-calculator heading price>
+```
+
+## Shopify
+
+Put the file into the theme's `assets` folder and the tag into a section. The
+section's settings become attributes, so the merchant never sees the tag:
+
+```liquid
+<script type="module" src="{{ 'wall-calculator.js' | asset_url }}"></script>
+
+<acme-wall-calculator
+  heading="{{ section.settings.heading | escape }}"
+  price="{{ section.settings.price }}"
+></acme-wall-calculator>
+
+{% schema %}
+{
+  "name": "Wall calculator",
+  "settings": [
+    { "type": "text", "id": "heading", "label": "Heading", "default": "Your garden wall" },
+    { "type": "number", "id": "price", "label": "Price per block", "default": 7 }
+  ],
+  "presets": [{ "name": "Wall calculator" }]
+}
+{% endschema %}
+```
+
+## Any other page
+
+```html
+<script type="module" src="/elements/wall-calculator.js"></script>
+<acme-wall-calculator price="7.50"></acme-wall-calculator>
+```
+
+Module scripts load without blocking the page. The order of script and tag
+doesn't matter, and tags that a page builder or an Ajax request inserts later
+start as well.
+
+## What the theme can still change
+
+Selectors in the theme's CSS don't match anything inside the element. Three
+things do get in:
+
+- **Inherited values** such as `color`, `font-family` or `letter-spacing`. Set
+  them inside the component if they should stay fixed.
+- **Custom properties** you read, such as `var(--acme-accent, #a27c45)`.
+- **Named parts**, which the theme restyles with
+  `acme-wall-calculator::part(total)`.
+
+[Styling and DSD](/guide/styling-and-dsd/) covers all three.
+
+## Before you go live
+
+- **Caching.** The file name stays the same, so browsers may keep an old copy
+  after an update. Pass a version: as the fourth argument of
+  `wp_enqueue_script_module()`, or as `?v=2` in plain HTML.
+- **One version of a tag per page.** The browser keeps the first definition of a
+  tag. If two plugins bring different versions of the same element, only the
+  one that loads first is used.
+- **Text for search engines.** Put text that has to be found between the tags,
+  where a `<slot>` picks it up, or next to the element.
+- **Prerendered HTML.** The output of
+  [`naos prerender`](/reference/cli/) contains a `<template>` with styles. Put it
+  into a theme template rather than an editor field, where a filter may remove
+  it.
+- **Older browsers.** [Platform support](/reference/platform-support/) lists the
+  browser features the output relies on.
