@@ -236,7 +236,8 @@ its loader `AbortSignal` when a navigation to a different URL supersedes it,
 and a failed prefetch is dropped so the real navigation retries cleanly.
 An action that ran (even if it, or a step after it, failed) and
 `router.reload()` drop all prefetched loader data, so the next navigation loads
-fresh data. Navigations and prefetches run `load` and `loader` in parallel; a
+fresh data. Layouts that [keep their data](#data-of-layouts) aren't prefetched.
+Navigations and prefetches run `load` and `loader` in parallel; a
 submission waits for every level's `load` first, so an action never runs for a
 view that can't be shown.
 
@@ -248,9 +249,12 @@ Anchors opt into declarative prefetch with `data-naos-prefetch`:
 <a href="/reports" data-naos-prefetch="viewport">Reports</a>
 ```
 
-`hover` prefetches on pointer hover, `focus` on keyboard focus, and
-`viewport` when the link scrolls into view (via `IntersectionObserver`;
-environments without the API skip viewport prefetch).
+`hover` prefetches when the pointer rests on the link, `focus` when the keyboard
+focus does, and `viewport` when the link stays in view (via
+`IntersectionObserver`; environments without the API skip viewport prefetch).
+The router waits 65 ms for the pointer and the focus and 150 ms for the
+viewport, so crossing or scrolling past a list of links doesn't load all of
+them. A link in view that goes to the page that is open doesn't prefetch it.
 
 ## View Transitions
 
@@ -294,8 +298,7 @@ outermost layout down to the leaf: each level's `canEnter` runs in that order
 (the first denial or redirect wins, so a guard on a layout protects all of its
 children), then all levels' `load()` modules and loaders run. Each layout's
 `element.naosRoute` carries its own `route` and loader `data`; the leaf keeps
-the full match, including `actionData`. After an action, every level's loader
-revalidates, and `prefetch()` warms every level's module and loader data.
+the full match, including `actionData`.
 
 Parent layout elements stay mounted while navigating between their children —
 only levels whose route or own path params changed are re-created; the leaf
@@ -303,6 +306,30 @@ element always remounts. Shadow DOM implication: placing the outlet inside a
 closed shadow root (or one the router must not reach into) requires the
 explicit `outlet()` resolver, since the router only searches light DOM and
 _open_ shadow roots.
+
+### Data of Layouts
+
+A layout that stays mounted also keeps its loader data: going from one child to
+another runs only the loaders of the levels that change. The loader of a layout
+runs again when
+
+- a path param of the layout itself, or of a layout around it, changes,
+- the search params change,
+- the navigation goes to the page that is already open, like `router.reload()`,
+- an action ran since the data was loaded, also one that failed or redirects.
+
+Set `revalidate: true` on the route if its loader reads other parts of the URL,
+or if its data has to be fresh on every navigation:
+
+```ts snippet
+{
+  path: "/inbox",
+  tag: "app-inbox-layout",
+  loader: ({ navigation }) => loadUnreadCounts(navigation.signal),
+  revalidate: true,
+  children: [{ path: "message/:id", tag: "app-inbox-message" }],
+}
+```
 
 ## Route Metadata
 
