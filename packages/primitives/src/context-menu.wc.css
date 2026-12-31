@@ -9,7 +9,6 @@
 }
 
 [part~="trigger"] {
-  anchor-name: --naos-trigger;
   display: block;
   min-height: var(--naos-context-menu-trigger-min-height, 4rem);
   border: 1px dashed var(--naos-context-menu-trigger-border, #65736d);
@@ -19,6 +18,12 @@
   color: var(--naos-context-menu-trigger-fg, #17201b);
   cursor: context-menu;
   user-select: none;
+}
+
+/* Set when the overlay first opens. A named anchor costs layout time, also
+   while its overlay is closed, and a page can have hundreds of triggers. */
+[part~="trigger"][data-anchor] {
+  anchor-name: --naos-trigger;
 }
 
 [part~="trigger"]:focus-visible {

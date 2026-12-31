@@ -60,7 +60,7 @@ export function bindHover({
     if (next === open || (next && disabled())) return
     if (next) {
       if (isInsideClosingAncestor(element)) return
-      if (!showTopLayerPopover(positioner)) return
+      if (!showTopLayerPopover(positioner, trigger)) return
       open = true
       stopLayer?.()
       layerAbort?.abort()

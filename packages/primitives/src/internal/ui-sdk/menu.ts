@@ -166,7 +166,7 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     if (next === open || (next && disabled())) return
     if (next) {
       if (isInsideClosingAncestor(element)) return
-      if (!showTopLayerPopover(positioner)) return
+      if (!showTopLayerPopover(positioner, trigger)) return
       open = true
       content.hidden = false
       if (!context) trigger.setAttribute("aria-expanded", "true")

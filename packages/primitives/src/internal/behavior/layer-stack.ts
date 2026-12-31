@@ -89,30 +89,42 @@ function isClosedPopover(element: HTMLElement): boolean {
   )
 }
 
+/** Whether the attributes alone rule out everything inside `element`. */
 function isSubtreeSkipped(element: HTMLElement): boolean {
-  if (element.hidden || element.hasAttribute("inert")) return true
-  if (element instanceof HTMLDialogElement && !element.open) return true
-  if (isClosedPopover(element)) return true
-  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
-  if (style?.display === "none") return true
-  return false
+  return (
+    Boolean(element.hidden) ||
+    element.hasAttribute("inert") ||
+    (element instanceof HTMLDialogElement && !element.open) ||
+    isClosedPopover(element)
+  )
 }
 
 function isElementVisible(element: HTMLElement): boolean {
   if (element.closest("[hidden], [inert]")) return false
-  const style = element.ownerDocument.defaultView?.getComputedStyle(element)
-  if (!style) return true
-  return style.display !== "none" && style.visibility !== "hidden"
+  // Safari before 17.4 lacks `checkVisibility()`, Chrome before 121 its newer option name.
+  if (typeof element.checkVisibility === "function") {
+    return element.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })
+  }
+  const view = element.ownerDocument.defaultView
+  if (!view) return true
+  if (view.getComputedStyle(element).visibility === "hidden") return false
+  let current: Element | null = element
+  while (current) {
+    if (view.getComputedStyle(current).display === "none") return false
+    const parent: Node | null = current.assignedSlot ?? current.parentNode
+    current = parent instanceof ShadowRoot ? parent.host : parent instanceof Element ? parent : null
+  }
+  return true
 }
 
 /**
- * Collects tabbable elements inside `container` in flat-tree order (slots and
- * shadow roots included), skipping hidden, inert, and closed `<dialog>` /
- * `[popover]` subtrees.
+ * Elements inside `container` that Tab could reach, in flat-tree order (slots
+ * and shadow roots included). Hidden, inert, and closed `<dialog>` /
+ * `[popover]` subtrees are left out, but styles aren't read here: in a large
+ * form that costs more than everything else a key press does.
  */
-export function getFocusableElements(container: Node): HTMLElement[] {
-  const result: HTMLElement[] = []
-  const seen = new Set<HTMLElement>()
+function tabCandidates(container: Node): HTMLElement[] {
+  const result = new Set<HTMLElement>()
 
   const visit = (node: Node) => {
     if (node instanceof HTMLSlotElement) {
@@ -123,12 +135,7 @@ export function getFocusableElements(container: Node): HTMLElement[] {
     }
     if (node instanceof HTMLElement) {
       if (isSubtreeSkipped(node)) return
-      if (node.matches(focusableSelector) && node.tabIndex >= 0 && isElementVisible(node)) {
-        if (!seen.has(node)) {
-          seen.add(node)
-          result.push(node)
-        }
-      }
+      if (node.matches(focusableSelector) && node.tabIndex >= 0) result.add(node)
       if (node.shadowRoot) {
         for (const child of node.shadowRoot.childNodes) visit(child)
         return
@@ -138,7 +145,30 @@ export function getFocusableElements(container: Node): HTMLElement[] {
   }
 
   visit(container)
-  return result
+  return [...result]
+}
+
+/**
+ * The visible element inside `container` that Tab (or Shift+Tab) reaches from
+ * `from`, starting over at the other end. Without `from` in the container it's
+ * the first (or last) one.
+ */
+export function nextTabbable(
+  container: Node,
+  from: Element | null = null,
+  backwards = false,
+): HTMLElement | undefined {
+  const candidates = tabCandidates(container)
+  const count = candidates.length
+  const step = backwards ? -1 : 1
+  const start = candidates.indexOf(from as HTMLElement)
+  let index = start < 0 && backwards ? count : start
+  for (let tried = 0; tried < count; tried += 1) {
+    index += step
+    const candidate = candidates[(index + count) % count]!
+    if (isElementVisible(candidate)) return candidate
+  }
+  return undefined
 }
 
 /** Returns all enclosing shadow roots for `element` (innermost first). */
@@ -300,8 +330,8 @@ function handleFocusIn(doc: Document, event: FocusEvent): void {
     const modalIndex = docLayers.indexOf(topModal)
     const insideModal = isInsideLayerOrDescendants(topModal, docLayers, modalIndex, checkFocus)
     if (!insideModal && !hasModalDialogAboveLayer(event, topModal)) {
-      const focusables = getFocusableElements(topModal.focusContainer)
-      ;(focusables[0] ?? topModal.focusContainer).focus({ preventScroll: true })
+      const first = nextTabbable(topModal.focusContainer)
+      ;(first ?? topModal.focusContainer).focus({ preventScroll: true })
       return
     }
   }
@@ -381,23 +411,10 @@ function attachDocumentListeners(doc: Document): VoidFunction {
         const topModal = docLayers.findLast((layer) => layer.modal && layer.focusContainer)
         if (!topModal?.focusContainer) return
         if (hasModalDialogAboveLayer(event, topModal)) return
-        const focusables = getFocusableElements(topModal.focusContainer)
-        if (focusables.length === 0) {
-          event.preventDefault()
-          topModal.focusContainer.focus()
-          return
-        }
-        const active = resolveLayerActiveElement(topModal.element, topModal.focusContainer)
-        const currentIndex = active instanceof HTMLElement ? focusables.indexOf(active) : -1
         event.preventDefault()
-        const nextIndex = event.shiftKey
-          ? currentIndex <= 0
-            ? focusables.length - 1
-            : currentIndex - 1
-          : currentIndex < 0 || currentIndex >= focusables.length - 1
-            ? 0
-            : currentIndex + 1
-        focusables[nextIndex]!.focus()
+        const active = resolveLayerActiveElement(topModal.element, topModal.focusContainer)
+        const next = nextTabbable(topModal.focusContainer, active, event.shiftKey)
+        ;(next ?? topModal.focusContainer).focus()
       }
     },
     { capture: true, signal },

@@ -8,10 +8,6 @@
   color: var(--naos-popover-fg, #17201b);
 }
 
-[part~="trigger"] {
-  anchor-name: --naos-trigger;
-}
-
 [part~="trigger"],
 [part~="close"] {
   display: inline-flex;
@@ -25,6 +21,12 @@
   color: var(--naos-popover-trigger-fg, #17201b);
   font: inherit;
   cursor: pointer;
+}
+
+/* Set when the overlay first opens. A named anchor costs layout time, also
+   while its overlay is closed, and a page can have hundreds of triggers. */
+[part~="trigger"][data-anchor] {
+  anchor-name: --naos-trigger;
 }
 
 [part~="trigger"]:hover,
@@ -62,13 +64,6 @@
   border: 0;
   background: transparent;
   color: inherit;
-  /* Keeps the popover displayed and in the top layer while the content fades out.
-     Firefox can't transition display yet, so it closes without an exit animation. */
-  transition:
-    display var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms))
-      allow-discrete,
-    overlay var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms))
-      allow-discrete;
 }
 
 [part~="positioner"][data-fallback-positioned] {
@@ -80,6 +75,15 @@
 
 [part~="positioner"]:not(:popover-open):not([data-popover-fallback]) {
   display: none;
+  /* Keeps the popover displayed and in the top layer while the content fades out.
+     The change waits instead of running: a running transition of `display`
+     would lay out the page again in every frame.
+     Firefox can't transition display yet, so it closes without an exit animation. */
+  transition:
+    display 0s linear
+      var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms)) allow-discrete,
+    overlay 0s linear
+      var(--naos-popover-motion-duration, var(--naos-presence-motion-duration, 120ms)) allow-discrete;
 }
 
 [part~="positioner"][data-popover-fallback]:not([data-state="open"]) {
@@ -130,7 +134,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [part~="positioner"],
+  [part~="positioner"]:not(:popover-open):not([data-popover-fallback]) {
+    transition-delay: 1ms;
+  }
+
   [part~="content"] {
     transition-duration: 1ms;
   }

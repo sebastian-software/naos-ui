@@ -142,16 +142,23 @@ describe("primitive behavior kernels", () => {
         open = false
       },
     } as unknown as HTMLElement
+    const triggerAttrs = new Set<string>()
+    const trigger = {
+      setAttribute: (name: string) => triggerAttrs.add(name),
+    } as unknown as HTMLElement
 
     // Disconnected elements never throw or enter the top layer.
-    expect(showTopLayerPopover(fakeElement)).toBe(false)
+    expect(showTopLayerPopover(fakeElement, trigger)).toBe(false)
     expect(showCalls).toBe(0)
+    expect(triggerAttrs.size).toBe(0)
 
     // Connected elements promote once and ignore duplicate show calls.
     Object.defineProperty(fakeElement, "isConnected", { value: true, configurable: true })
-    expect(showTopLayerPopover(fakeElement)).toBe(true)
-    expect(showTopLayerPopover(fakeElement)).toBe(true)
+    expect(showTopLayerPopover(fakeElement, trigger)).toBe(true)
+    expect(showTopLayerPopover(fakeElement, trigger)).toBe(true)
     expect(showCalls).toBe(1)
+    // The trigger becomes the anchor with the first open, not before.
+    expect(triggerAttrs).toEqual(new Set(["data-anchor"]))
 
     // Hiding only runs while open and ignores duplicate hide calls.
     hideTopLayerPopover(fakeElement)
@@ -166,7 +173,7 @@ describe("primitive behavior kernels", () => {
       removeAttribute: () => undefined,
       setAttribute: () => undefined,
     } as unknown as HTMLElement
-    expect(showTopLayerPopover(canceled)).toBe(false)
+    expect(showTopLayerPopover(canceled, trigger)).toBe(false)
 
     // Runtimes without Popover API (such as happy-dom) degrade cleanly and mark fallback.
     const attrs = new Map<string, string>()
@@ -175,10 +182,10 @@ describe("primitive behavior kernels", () => {
       setAttribute: (name: string, value: string) => attrs.set(name, value),
       removeAttribute: (name: string) => attrs.delete(name),
     } as unknown as HTMLElement
-    expect(showTopLayerPopover(unsupported)).toBe(true)
+    expect(showTopLayerPopover(unsupported, trigger)).toBe(true)
     expect(attrs.has("data-popover-fallback")).toBe(true)
     expect(() => hideTopLayerPopover(unsupported)).not.toThrow()
-    expect(showTopLayerPopover(null)).toBe(false)
+    expect(showTopLayerPopover(null, trigger)).toBe(false)
     expect(() => hideTopLayerPopover(undefined)).not.toThrow()
   })
 
