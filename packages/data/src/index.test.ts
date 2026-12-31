@@ -84,6 +84,15 @@ describe("resource keys", () => {
     const bare = (byte: number) => Object.setPrototypeOf(new Uint8Array([byte]).buffer, null)
     expect(key(bare(1))).toBe(key(new Uint8Array([1]).buffer))
     expect(key(bare(1))).not.toBe(key(bare(2)))
+    // Neither do properties of its own.
+    const tagged = (byte: number, extra: object) => Object.assign(bare(byte) as object, extra)
+    expect(key(tagged(1, { tag: 1 }))).not.toBe(key(tagged(2, { tag: 1 })))
+    expect(key(tagged(1, { length: 1 }))).not.toBe(key(tagged(2, { length: 1 })))
+  })
+
+  it("keys plain objects that look like a list as objects", () => {
+    expect(normalizeResourceKey([{ length: 2 ** 40 }]).key).toBe(`~[{"length":${2 ** 40}}]`)
+    expect(normalizeResourceKey([{ 0: 1, length: 1 }]).key).toBe('~[{"0":1,"length":1}]')
   })
 
   it.each([
@@ -1798,6 +1807,57 @@ describe("cache eviction", () => {
       vi.useRealTimers()
     }
   })
+
+  it.each([0, 50])(
+    "keeps what replaced the entry of a failed subscription (keepAlive %i)",
+    async (keepAlive) => {
+      vi.useFakeTimers()
+      try {
+        const cache = new NaosResourceCache({ keepAlive })
+        const replace = (): void => {
+          cache.delete("live")
+          cache.set("live", { data: "new", status: "success" })
+        }
+        const attach = (fail: (attempt: number, signal: AbortSignal) => void): void => {
+          let attempt = 0
+          expect(() =>
+            cache.attachSubscription<string, string, string>(
+              "live",
+              "live",
+              (_key, { next, signal }) => {
+                next(null, "pushed")
+                fail(++attempt, signal)
+                throw new Error("no socket")
+              },
+            ),
+          ).toThrow("no socket")
+          vi.advanceTimersByTime(100)
+          expect(cache.snapshot("live")).toEqual({ data: "new", status: "success" })
+          cache.delete("live")
+        }
+
+        // Replaced by an abort handler, or by the subscriber itself.
+        attach((_attempt, signal) => signal.addEventListener("abort", replace))
+        attach(replace)
+        // The same when a consumer joined, so the cache connects a second time.
+        const report = vi.fn()
+        vi.stubGlobal("reportError", report)
+        const join = (): void => {
+          cache.attachSubscription<string, string, string>("live", "live", () => () => {})
+        }
+        attach((attempt, signal) => {
+          if (attempt === 1) join()
+          else signal.addEventListener("abort", replace)
+        })
+        attach((attempt) => (attempt === 1 ? join() : replace()))
+        await flush()
+        expect(report).toHaveBeenCalledTimes(2)
+      } finally {
+        vi.unstubAllGlobals()
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it("keeps an entry while a fetch handle that was answered from the cache is held", async () => {
     vi.useFakeTimers()

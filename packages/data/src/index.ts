@@ -924,6 +924,11 @@ export class NaosResourceCache {
       // this record, so connect once more on their behalf, as each would have
       // done had it not joined.
       record.references -= 1
+      // The attempt may have pushed a value before it failed. Only that entry
+      // goes with it, not one that an abort handler puts in its place.
+      const ownEntry = (): CacheEntry<unknown, unknown> | undefined =>
+        this.#subscriptions.get(key) === record ? this.#entries.get(key) : undefined
+      let entry = ownEntry()
       // Unregister an unreferenced record before aborting it, so an abort
       // handler that opens a fallback subscription for this key starts a
       // fresh one instead of joining (and retrying) the failed attempt.
@@ -938,6 +943,7 @@ export class NaosResourceCache {
           connect()
           connected = true
         } catch (retryError) {
+          entry = ownEntry()
           // The caller gets its own error below; this one belongs to the
           // joined consumers, which have no call to throw it from.
           reportListenerError(retryError)
@@ -948,8 +954,7 @@ export class NaosResourceCache {
           this.#subscriptions.delete(key)
         }
         record.controller.abort()
-        // It may have pushed a value before it failed.
-        this.#scheduleEviction(key)
+        if (entry && this.#entries.get(key) === entry) this.#scheduleEviction(key)
       }
       throw error
     }
@@ -1652,12 +1657,17 @@ const arrayBufferByteLength = Object.getOwnPropertyDescriptor(
 )?.get
 
 // The checks use built-in internal-slot accessors, which work across realms
-// (iframes) and can't be spoofed by a toStringTag. Arrays and objects with keys
-// skip the one for an ArrayBuffer: it throws for them, which is slow.
+// (iframes) and can't be spoofed by a toStringTag or a changed prototype.
 function isBinary(value: object): value is ArrayBuffer | ArrayBufferView {
   if (ArrayBuffer.isView(value)) return true
   if (Array.isArray(value)) return false
-  return !(isPlainObject(value) && Object.keys(value).length > 0) && isArrayBuffer(value)
+  // The accessor for an ArrayBuffer throws for every other object, which is
+  // slow. A typed array takes an ArrayBuffer as its memory and copies the items
+  // of anything else, so with nothing to copy it can rule the others out.
+  if (!("length" in value) && !(Symbol.iterator in value)) {
+    if (new Uint8Array(value as ArrayBuffer, 0, 0).buffer !== value) return false
+  }
+  return isArrayBuffer(value)
 }
 
 // The byteLength getter throws for anything but an ArrayBuffer, from any realm.
