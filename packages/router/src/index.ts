@@ -835,8 +835,8 @@ export class NaosRouter<
   #snapshotCache: NaosSnapshotCache | undefined
   #onSnapshotMismatch: ((reason: NaosSnapshotMismatchReason) => void) | undefined
   #hydrating = false
-  /** Open shadow roots inside the link root, mapped to their dedicated MutationObserver. */
-  #shadowRoots = new Map<ShadowRoot, MutationObserver | null>()
+  /** Open shadow roots inside the link root. The router listens on each and observes it. */
+  #shadowRoots = new Set<ShadowRoot>()
   /** Events already handled, so a shadow root and the link root never both act. */
   #handledEvents = new WeakSet<Event>()
 
@@ -901,7 +901,7 @@ export class NaosRouter<
     this.#linkRoot?.removeEventListener("pointerover", this.#onPointerOver)
     this.#linkRoot?.removeEventListener("focusin", this.#onFocusIn)
     this.#platform.removeEventListener("popstate", this.#onPopState)
-    for (const root of this.#shadowRoots.keys()) this.#unwatchShadowRoot(root)
+    for (const root of this.#shadowRoots) this.#unwatchShadowRoot(root)
     this.#stopViewportPrefetch()
     this.#domObserver?.disconnect()
     this.#domObserver = null
@@ -1393,12 +1393,8 @@ export class NaosRouter<
     for (const root of roots) {
       if (!this.#shadowRoots.has(root)) {
         for (const type of SHADOW_ROOT_EVENTS) root.addEventListener(type, this.#onShadowRootEvent)
-        let observer: MutationObserver | null = null
-        if (this.#domObserver && typeof MutationObserver !== "undefined") {
-          observer = new MutationObserver(this.#onDomMutations)
-          observer.observe(root, { childList: true, subtree: true })
-        }
-        this.#shadowRoots.set(root, observer)
+        this.#domObserver?.observe(root, { childList: true, subtree: true })
+        this.#shadowRoots.add(root)
       }
       if (this.#scannedViewportShadowRoots.has(root)) continue
       this.#scannedViewportShadowRoots.add(root)
@@ -1413,31 +1409,48 @@ export class NaosRouter<
   }
 
   #onDomMutations = (mutations: MutationRecord[]): void => {
-    // Removed component trees must not stay registered (and reachable)
-    // until the next commit. Skip when no shadow roots are tracked.
-    if (
-      this.#shadowRoots.size > 0 &&
-      mutations.some((mutation) => mutation.removedNodes.length > 0)
-    ) {
-      this.#pruneShadowRoots()
-    }
+    // A list adds its rows to one parent, with one record per row.
+    let target: Node | null = null
+    let isInside = false
+    let hasRemovals = false
     for (const mutation of mutations) {
-      if (mutation.addedNodes.length === 0) continue
-      if (!this.#isInsideLinkRoot(mutation.target)) continue
+      if (mutation.target !== target) {
+        target = mutation.target
+        isInside = this.#isInsideLinkRoot(target)
+      }
+      if (!isInside) continue
+      if (mutation.removedNodes.length > 0) hasRemovals = true
       for (const added of mutation.addedNodes) {
-        if (!(added instanceof Element)) continue
-        if (this.#prefetchObserver) {
-          if (added.matches(VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
-          if (added.firstElementChild) {
-            for (const anchor of added.querySelectorAll(VIEWPORT_PREFETCH_SELECTOR)) {
-              this.#prefetchObserver.observe(anchor)
-            }
-          }
-        }
-        if (added.shadowRoot || added.firstElementChild) {
-          this.#discoverShadowRoots(openShadowRootsWithin(added))
+        // It may have been removed again since then, or moved on.
+        if (!(added instanceof Element) || !this.#isInsideLinkRoot(added)) continue
+        try {
+          this.#discoverWithin(added)
+        } catch (error) {
+          // The other changes may come from unrelated components.
+          this.#reportDetachedFailure(error)
         }
       }
+    }
+    // Removed component trees must not stay registered (and reachable)
+    // until the next commit.
+    if (hasRemovals) this.#pruneShadowRoots()
+  }
+
+  /** Finds viewport links and shadow roots in an element that was added. */
+  #discoverWithin(added: Element): void {
+    const hasChildren = Boolean(added.firstElementChild)
+    if (this.#prefetchObserver) {
+      // The fields of a form hide its methods of the same name.
+      const { matches, querySelectorAll } = Element.prototype
+      if (matches.call(added, VIEWPORT_PREFETCH_SELECTOR)) this.#prefetchObserver.observe(added)
+      if (hasChildren) {
+        for (const anchor of querySelectorAll.call(added, VIEWPORT_PREFETCH_SELECTOR)) {
+          this.#prefetchObserver.observe(anchor)
+        }
+      }
+    }
+    if (hasChildren || openShadowRootOf(added)) {
+      this.#discoverShadowRoots(openShadowRootsWithin(added))
     }
   }
 
@@ -1445,6 +1458,8 @@ export class NaosRouter<
     const root = this.#linkRoot
     if (!root || typeof root.querySelectorAll !== "function") return
     if (typeof MutationObserver !== "undefined" && root instanceof Node) {
+      // One observer for the link root and every shadow root inside it, so
+      // changes in many components arrive together, in one callback.
       this.#domObserver = new MutationObserver(this.#onDomMutations)
       this.#domObserver.observe(root, { childList: true, subtree: true })
     }
@@ -1456,16 +1471,15 @@ export class NaosRouter<
    * is itself detached for a moment keeps its roots: they still belong to it.
    */
   #pruneShadowRoots(): void {
-    for (const root of this.#shadowRoots.keys()) {
+    for (const root of this.#shadowRoots) {
       if (!this.#isInsideLinkRoot(root.host)) this.#unwatchShadowRoot(root)
     }
   }
 
   #unwatchShadowRoot(root: ShadowRoot): void {
-    const observer = this.#shadowRoots.get(root)
-    if (observer === undefined) return
-    this.#shadowRoots.delete(root)
-    observer?.disconnect()
+    // An observer can't leave a single target. It doesn't keep the root alive,
+    // and changes outside the link root don't count.
+    if (!this.#shadowRoots.delete(root)) return
     for (const type of SHADOW_ROOT_EVENTS) root.removeEventListener(type, this.#onShadowRootEvent)
   }
 
@@ -1475,7 +1489,8 @@ export class NaosRouter<
     let current: Node | null = node
     while (current) {
       if ((linkRoot as Node).contains(current)) return true
-      const root = current.getRootNode()
+      // Not from the node, which may be a form with a field of that name.
+      const root: Node = Node.prototype.getRootNode.call(current)
       current = isShadowRoot(root) ? root.host : null
     }
     return false
@@ -3483,8 +3498,11 @@ function findEventAnchor(event: Event): HTMLAnchorElement | null {
   return null
 }
 
+// Not with `instanceof`: a component made in an iframe and moved here keeps the
+// classes of the iframe.
 function isShadowRoot(value: unknown): value is ShadowRoot {
-  return typeof ShadowRoot !== "undefined" && value instanceof ShadowRoot
+  const node = value as Partial<ShadowRoot> | null | undefined
+  return node?.nodeType === 11 && Boolean(node.host)
 }
 
 /** Open shadow roots on an event's path below (inside) the router's link root. */
@@ -3514,41 +3532,34 @@ function isCacheableLinkHref(href: string): boolean {
   )
 }
 
+let nativeShadowRoot: ((this: Element) => ShadowRoot | null) | undefined
+
+/**
+ * The open shadow root of `element`, from the native getter: the fields of a
+ * form hide its properties of the same name, and custom elements can override
+ * them.
+ */
+function openShadowRootOf(element: Element): ShadowRoot | null {
+  nativeShadowRoot ??= Object.getOwnPropertyDescriptor(Element.prototype, "shadowRoot")!.get!
+  return nativeShadowRoot.call(element)
+}
+
 /** Every open shadow root hosted at or below `root`, including nested ones. */
 function openShadowRootsWithin(root: ParentNode): ShadowRoot[] {
   const roots: ShadowRoot[] = []
-  const doc =
-    root instanceof Node ? (root.nodeType === 9 ? (root as Document) : root.ownerDocument) : null
-  const showElement = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_ELEMENT : 1
-  const canWalk = Boolean(doc && typeof doc.createTreeWalker === "function")
-  const visit = (node: ParentNode) => {
+  if (!(root instanceof Node)) return roots
+  const collect = (element: Element) => {
+    const shadowRoot = openShadowRootOf(element)
+    if (!shadowRoot) return
+    roots.push(shadowRoot)
+    visit(shadowRoot)
+  }
+  const visit = (node: ParentNode & Node) => {
     if (!node.firstElementChild) return
-    if (canWalk && node instanceof Node) {
-      const walker = doc!.createTreeWalker(node, showElement)
-      let current = walker.nextNode()
-      while (current) {
-        const shadowRoot = (current as Element).shadowRoot
-        if (shadowRoot) {
-          roots.push(shadowRoot)
-          visit(shadowRoot)
-        }
-        current = walker.nextNode()
-      }
-      return
-    }
-    for (const element of node.querySelectorAll("*")) {
-      const shadowRoot = element.shadowRoot
-      if (shadowRoot) {
-        roots.push(shadowRoot)
-        visit(shadowRoot)
-      }
-    }
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_ELEMENT)
+    while (walker.nextNode()) collect(walker.currentNode as Element)
   }
-  const own = root instanceof Element ? root.shadowRoot : null
-  if (own) {
-    roots.push(own)
-    visit(own)
-  }
+  if (root instanceof Element) collect(root)
   visit(root)
   return roots
 }
