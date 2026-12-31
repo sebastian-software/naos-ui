@@ -3019,12 +3019,50 @@ describe("shadow DOM links and forms", () => {
       contains.mockClear()
       for (const host of hosts) host.shadowRoot!.querySelector("b")!.remove()
       await new Promise((resolve) => setTimeout(resolve, 0))
-      // One pass asks for each of the 50 hosts. A pass per component asks 2,500 times.
-      expect(contains.mock.calls.length).toBeGreaterThan(0)
-      expect(contains.mock.calls.length).toBeLessThan(200)
+      // One pass asks once for each host. A pass per component would ask 2,500 times.
+      expect(contains).toHaveBeenCalledTimes(50)
     } finally {
       router.stop()
       contains.mockRestore()
+    }
+  })
+
+  it("keeps listening on a host that is taken out and put back before the observers report", async () => {
+    defineShadowHost(
+      "app-shadow-moved",
+      `<form data-naos-action action="/moved" method="post"><button>Save</button></form>`,
+    )
+    document.body.innerHTML = `<span></span><app-shadow-moved></app-shadow-moved><main data-outlet></main>`
+    const outlet = document.querySelector("[data-outlet]")
+    const host = document.querySelector("app-shadow-moved")
+    const form = host?.shadowRoot?.querySelector("form")
+    if (!outlet || !host || !form) throw new Error("Missing moved-host setup.")
+    const router = createRouter({
+      outlet,
+      routes: defineRoutes([
+        { path: "/moved", tag: "app-shadow-saved", action: () => ({ saved: true }) },
+        { path: "*", tag: "app-shadow-item" },
+      ] as const),
+    })
+    router.start()
+    try {
+      await waitForRouterWork()
+      const submitted = new Promise<boolean>((resolve) => {
+        // The unrelated removal reports first. Then the host leaves for one microtask.
+        document.querySelector("span")!.remove()
+        queueMicrotask(() => {
+          queueMicrotask(() => {
+            outlet.before(host)
+            const event = new SubmitEvent("submit", { bubbles: true, cancelable: true })
+            form.dispatchEvent(event)
+            resolve(event.defaultPrevented)
+          })
+          host.remove()
+        })
+      })
+      expect(await submitted).toBe(true)
+    } finally {
+      router.stop()
     }
   })
 
