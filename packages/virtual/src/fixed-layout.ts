@@ -1,4 +1,4 @@
-import type { NaosVirtualFixedOptions, NaosVirtualLayout } from "./types.js"
+import type { NaosVirtualLayout, NaosVirtualLayoutOptions } from "./types.js"
 
 /**
  * Pure arithmetic layout for uniform-size items. Zero DOM access.
@@ -7,7 +7,7 @@ import type { NaosVirtualFixedOptions, NaosVirtualLayout } from "./types.js"
  */
 export function fixedLayout(
   itemSize: number,
-  options?: NaosVirtualFixedOptions,
+  options?: NaosVirtualLayoutOptions,
 ): NaosVirtualLayout {
   const gap = options?.gap ?? 0
   const [paddingStart = 0, paddingEnd = 0] = options?.padding ?? []

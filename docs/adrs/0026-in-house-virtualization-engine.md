@@ -82,6 +82,12 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
 - CI enforces the 3 kB min+gzip ceiling on every change so accidental bloat is
   caught immediately.
 
+## Addendum (December 2026): No `/internal` Entry
+
+Unlike `@naos-ui/runtime`, `@naos-ui/virtual` gets no `/internal` entry:
+generated code only imports functions that hand-written lists need too. What only
+the drivers and layouts share isn't exported at all.
+
 ## Related Milestones
 
 - Tracking Issue #255 (Built-in list virtualization)

@@ -203,25 +203,35 @@ See [Actions](actions.md).
 
 ## `@naos-ui/virtual`
 
-| Export                                                   | Stability    | Purpose                                                                                                |
-| -------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------ |
-| `fixedLayout(itemSize, options?)`                        | Experimental | Fixed-size layout engine (`<= 3.0 kB` min+gz with `containerDriver`).                                  |
-| `measuredLayout(estimate, options?)`                     | Experimental | Variable-size layout with Fenwick-tree prefix sums, jump correction, and prepend `shift`.              |
-| `containerDriver(container, options)`                    | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`. |
-| `windowDriver(container, options)`                       | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                |
-| `scaledContainerDriver(container, options)`              | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits.                 |
-| `horizontalContainerDriver(container, options)`          | Experimental | Inline-axis driver for horizontal strips and grid columns.                                             |
-| `computeVirtualSegments(layout, start, end, persisted?)` | Experimental | Spacer and item-run segments for a window plus persisted rows (focused rows outside the window).       |
-| `resolveScroller(container, target?)`                    | Experimental | Find the vertical scrollport for a container, across shadow roots.                                     |
-| `resolveHorizontalScroller(container, target?)`          | Experimental | Find the horizontal scrollport for a container.                                                        |
-| `resolveFocusedChild(container)`                         | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                 |
-| `watchPinnedFocusOut(row, onLeave, signal?)`             | Experimental | Call `onLeave` once focus leaves a row pinned outside the window.                                      |
-| `syncSpacer(container, existing, size)`                  | Experimental | Create or update an `aria-hidden` block-axis spacer element.                                           |
-| `syncHorizontalSpacer(container, existing, size)`        | Experimental | Create or update an `aria-hidden` inline-axis spacer element.                                          |
+`<For virtual>` builds on this package, and you can use it to write a list by
+hand: pick a layout and a driver, create the spacers for `driver.segments()`,
+and use the two focus helpers so a focused row stays in the DOM while it is
+scrolled away.
 
-`NaosVirtualMeasureHooks` and `NaosVirtualRowMeasurer` are the bridge between
-measured layouts and drivers. They are exported for custom drivers and count
-as Internal.
+| Export                                            | Stability    | Purpose                                                                                                                                     |
+| ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `fixedLayout(itemSize, options?)`                 | Experimental | Fixed-size layout engine (`<= 3.0 kB` min+gz with `containerDriver`).                                                                       |
+| `measuredLayout(estimate, options?)`              | Experimental | Variable-size layout with Fenwick-tree prefix sums, jump correction, and prepend `shift`.                                                   |
+| `containerDriver(container, options)`             | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`.                                      |
+| `windowDriver(container, options)`                | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                                                     |
+| `scaledContainerDriver(container, options)`       | Experimental | Container driver that scales coordinates for lists beyond browser element-size limits. Also scrolls horizontally with `axis: "horizontal"`. |
+| `syncSpacer(container, existing, size)`           | Experimental | Create or update an `aria-hidden` block-axis spacer element.                                                                                |
+| `syncHorizontalSpacer(container, existing, size)` | Experimental | Create or update an `aria-hidden` inline-axis spacer element.                                                                               |
+| `resolveFocusedChild(container)`                  | Experimental | The direct child row that contains focus, without piercing shadow DOM.                                                                      |
+| `watchPinnedFocusOut(row, onLeave, signal?)`      | Experimental | Call `onLeave` once focus leaves a row pinned outside the window.                                                                           |
+| `NaosVirtualLayout`                               | Experimental | What a layout function returns: item count, sizes and offsets.                                                                              |
+| `NaosVirtualLayoutOptions`                        | Experimental | Options for both layout functions: `gap` and `padding`.                                                                                     |
+| `NaosVirtualDriver`                               | Experimental | What a driver function returns: the window, `segments()`, row measurement and `scrollToIndex()`.                                            |
+| `NaosVirtualDriverOptions`                        | Experimental | Options for `containerDriver()`.                                                                                                            |
+| `NaosVirtualScaledDriverOptions`                  | Experimental | Options for `scaledContainerDriver()`, with `axis` and `maxScrollSize`.                                                                     |
+| `NaosVirtualWindowDriverOptions`                  | Experimental | Options for `windowDriver()`.                                                                                                               |
+| `NaosVirtualScrollToOptions`                      | Experimental | Options for `driver.scrollToIndex()`: `align` and `behavior`.                                                                               |
+| `NaosVirtualSegment`                              | Experimental | One entry of `driver.segments()`: a spacer or a run of items.                                                                               |
+
+Get layouts and drivers from the functions above instead of writing your own. A
+minor release may add members to `NaosVirtualLayout` and `NaosVirtualDriver`,
+and new options. `bindMeasurer` and `adoptMedian` of a layout are internal and
+may change in any release.
 
 ## `@naos-ui/primitives`
 

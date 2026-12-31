@@ -14,9 +14,9 @@ pnpm add @naos-ui/virtual
   `measuredLayout` for variable heights (Fenwick-tree prefix sums,
   `ResizeObserver` correction, and prepend shifting)
 - Scroll drivers: `containerDriver` (composed-tree scroller lookup),
-  `windowDriver` (document scrolling), `horizontalContainerDriver`
-  (horizontal lists), and `scaledContainerDriver` (coordinate scaling for
-  lists taller than browser element-height limits)
+  `windowDriver` (document scrolling), and `scaledContainerDriver` (horizontal
+  lists, and coordinate scaling for lists taller than browser element-height
+  limits)
 - Direction-aware overscan, `scrollToIndex`, `anchor: "end"` for chat and
   streaming feeds, and `AbortSignal` teardown
 - `data-naos-virtual="off"` on the list, its scroller, or an element between
@@ -31,3 +31,15 @@ See the
 [RFC 0013](https://github.com/sebastian-software/naos-ui/blob/main/docs/rfcs/0013-grids-sparse-paging-scaled-scrolling-and-modes.md),
 and
 [ADR 0026](https://github.com/sebastian-software/naos-ui/blob/main/docs/adrs/0026-in-house-virtualization-engine.md).
+
+## Build a list by hand
+
+Pick a layout and a driver, render what `driver.segments()` returns, and create
+the spacers with `syncSpacer()` or `syncHorizontalSpacer()`. If rows can take
+focus, `resolveFocusedChild()` finds the row to keep in the DOM, and
+`watchPinnedFocusOut()` tells you when you can remove it.
+
+Get layouts and drivers from the package's functions instead of writing your
+own, because a minor release may add members to them. The
+[API reference](https://github.com/sebastian-software/naos-ui/blob/main/docs/api-reference.md#naos-uivirtual)
+lists every export.
