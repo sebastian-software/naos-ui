@@ -356,7 +356,9 @@ export function effect(): void {
 }
 
 /**
- * Render `children` while `when` is true, otherwise `fallback`.
+ * Render `children` while `when` is true, otherwise `fallback`. Each of the two
+ * is built when it first shows and stays mounted, but hidden, from then on.
+ * With a `ref` in it, it is built with the component.
  *
  * Compile-time control flow: only valid in component JSX.
  *
@@ -374,7 +376,8 @@ export function Show(): never {
 
 /**
  * Render the first {@link Match} arm whose `when` is true. A trailing `Match`
- * without `when` is the default.
+ * without `when` is the default. Like with {@link Show}, an arm is built when it
+ * is first chosen and stays mounted.
  *
  * Compile-time control flow: only valid in component JSX.
  *

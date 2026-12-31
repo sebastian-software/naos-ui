@@ -54,7 +54,7 @@ pub(crate) use dependencies::{
     IdentifierUse, identifier_uses_from_arguments, identifier_uses_from_expression,
     identifier_uses_from_statements, merge_pure_calls,
 };
-use dom_build::{DomChild, DomOp, dom_build_lines, dom_expression};
+use dom_build::{DomChild, DomOp, branch_build_lines, dom_build_lines, dom_expression};
 use lowering::{LoweredCode, LoweringEnv, LoweringUsage};
 pub(crate) use static_eval::{StaticExpr, lower_static_expr};
 use static_eval::{StaticValue, evaluate_expression_with_metadata};
@@ -643,6 +643,7 @@ const ROW_DIRTY: &str = "__naosDirty";
 const WRITE_HELPERS: &[&str] = &[
     "attrKeyword as __naosAttrKeyword",
     "attrValue as __naosAttrValue",
+    "insertBranch as __naosInsertBranch",
     "control as __naosControl",
     "diffAttr as __naosDiffAttr",
     "el as __naosEl",
@@ -746,6 +747,74 @@ struct TemplatePlan {
     holes: Vec<TemplateHole>,
 }
 
+/// The content of a control-flow branch, left out of `mount()`.
+struct LazyBranch {
+    /// Node field of the branch's container, which `mount()` creates empty.
+    field: String,
+    /// Variable of that container in `ops`.
+    variable: String,
+    ops: Vec<DomOp>,
+    listener_lines: Vec<String>,
+    state: BranchState,
+}
+
+/// The field that says which branch of a `<Show>`/`<Switch>` is active.
+struct BranchState {
+    field: String,
+    /// Its value while this branch is active.
+    active: String,
+    /// Its value while none is.
+    none: &'static str,
+}
+
+impl LazyBranch {
+    fn built_field(field: &str) -> String {
+        format!("{field}Built")
+    }
+
+    /// `Node2Content` for the methods of `#node2Content`.
+    fn method_name(&self) -> String {
+        branch_method_name(&self.field)
+    }
+
+    /// Attaches the listeners once the nodes exist.
+    fn wire_line(&self) -> Option<String> {
+        (!self.listener_lines.is_empty()).then(|| format!("this.#wire{}();", self.method_name()))
+    }
+
+    /// Notes for each of `branches` whether its content exists.
+    fn built_line(branches: &[Self], built: bool) -> String {
+        let targets = branches
+            .iter()
+            .map(|branch| format!("this.#{} = ", Self::built_field(&branch.field)))
+            .collect::<String>();
+        format!("{targets}{built};")
+    }
+}
+
+fn branch_method_name(field: &str) -> String {
+    let mut name = field.to_owned();
+    name[..1].make_ascii_uppercase();
+    name
+}
+
+/// A branch whose content is built when it first opens.
+struct BranchBuild {
+    field: String,
+}
+
+impl BranchBuild {
+    /// Builds the branch if `condition` opens it for the first time.
+    fn when(&self, condition: &str) -> String {
+        format!(
+            "if ({condition} && !this.#{}) __naosInsertBranch(__naosInstance, this.#{}, this.#build{});",
+            LazyBranch::built_field(&self.field),
+            self.field,
+            branch_method_name(&self.field)
+        )
+    }
+}
+
 struct CodeGenerator<'a> {
     module: &'a ComponentModule,
     metadata: Option<&'a AstMetadata>,
@@ -796,6 +865,8 @@ struct CodeGenerator<'a> {
     /// (`<textarea>`, `<style>`, ...), with that element's node field.
     parent_text_fields: Vec<(String, String)>,
     mount_ops: Vec<DomOp>,
+    /// Branches of `<Show>` and `<Switch>` that are built when they first open.
+    lazy_branches: Vec<LazyBranch>,
     ref_lines: Vec<String>,
     listener_lines: Vec<String>,
     form_enhancement_lines: Vec<String>,
@@ -825,7 +896,7 @@ struct CodeGenerator<'a> {
     uses_pooled_event_listeners: bool,
     uses_delegated_rows: bool,
     uses_static_listen: bool,
-    uses_row_refs: bool,
+    row_ref_count: usize,
     uses_list_jumps: bool,
     virtual_lists: Vec<VirtualListSpec>,
     keep_alive_lists: Vec<KeepAliveListSpec>,
@@ -895,6 +966,7 @@ impl<'a> CodeGenerator<'a> {
             static_text_fields: Vec::new(),
             parent_text_fields: Vec::new(),
             mount_ops: Vec::new(),
+            lazy_branches: Vec::new(),
             ref_lines: Vec::new(),
             listener_lines: Vec::new(),
             form_enhancement_lines: Vec::new(),
@@ -917,7 +989,7 @@ impl<'a> CodeGenerator<'a> {
             uses_pooled_event_listeners: false,
             uses_delegated_rows: false,
             uses_static_listen: false,
-            uses_row_refs: false,
+            row_ref_count: 0,
             uses_list_jumps: false,
             virtual_lists: Vec::new(),
             keep_alive_lists: Vec::new(),
@@ -1372,6 +1444,7 @@ impl<'a> CodeGenerator<'a> {
         self.emit_constructor(&mut code)?;
         self.emit_bindings(&mut code)?;
         self.emit_list_methods(&mut code)?;
+        self.emit_lazy_branches(&mut code)?;
         writeln!(code, "}}").map_err(format_error)?;
         writeln!(
             code,
@@ -2033,7 +2106,7 @@ impl<'a> CodeGenerator<'a> {
             && self.module.disconnected_callbacks.is_empty()
             && !self.module.uses_host_helpers
             && self.module.form_controls.is_empty()
-            && !self.uses_row_refs
+            && self.row_ref_count == 0
             && self.virtual_lists.is_empty()
             && !template_handlers_may_use_signal(&self.module.template, self.metadata)
     }
@@ -2136,7 +2209,7 @@ impl<'a> CodeGenerator<'a> {
             kernel_helpers.push("delegateRows as __naosDelegateRows");
             kernel_helpers.push("ROW as __naosRow");
         }
-        if self.uses_row_refs {
+        if self.row_ref_count > 0 {
             kernel_helpers.push("createRowRef as __naosCreateRowRef");
         }
         if self.uses_list_jumps {
@@ -2872,6 +2945,11 @@ impl<'a> CodeGenerator<'a> {
         } else {
             self.emit_mount_ops(code)?;
         }
+        if !self.lazy_branches.is_empty() {
+            // Also after a hydration that failed.
+            let line = LazyBranch::built_line(&self.lazy_branches, false);
+            writeln!(code, "      {line}").map_err(format_error)?;
+        }
         writeln!(code, "    }},").map_err(format_error)?;
         Ok(())
     }
@@ -2957,20 +3035,69 @@ impl<'a> CodeGenerator<'a> {
             )
             .map_err(format_error)?;
         }
+        if !self.lazy_branches.is_empty() {
+            // Prerendered HTML holds every branch, also the closed ones.
+            let line = LazyBranch::built_line(&self.lazy_branches, true);
+            writeln!(code, "      {line}").map_err(format_error)?;
+        }
         writeln!(code, "    }},").map_err(format_error)?;
+        Ok(())
+    }
+
+    /// One method per branch that builds its content, and one that attaches
+    /// the listeners, for content that was built or prerendered.
+    fn emit_lazy_branches(&self, code: &mut String) -> CompilerResult<()> {
+        for branch in &self.lazy_branches {
+            let name = branch.method_name();
+            let mut lines =
+                branch_build_lines(&branch.ops, &branch.variable, "__naosContent", |field| {
+                    self.is_elided(field)
+                });
+            // While the build can still fail, the branch isn't active. Otherwise
+            // updates would bind the nodes that the next try replaces.
+            let BranchState {
+                field,
+                active,
+                none,
+            } = &branch.state;
+            lines.insert(0, format!("this.#{field} = {none};"));
+            lines.extend(branch.wire_line());
+            lines.push(LazyBranch::built_line(std::slice::from_ref(branch), true));
+            lines.push(format!("this.#{field} = {active};"));
+            lines.push("return __naosContent;".to_owned());
+            writeln!(code, "  #build{name}() {{").map_err(format_error)?;
+            for line in lines.iter().flat_map(|line| line.lines()) {
+                writeln!(code, "    {line}").map_err(format_error)?;
+            }
+            writeln!(code, "  }}").map_err(format_error)?;
+            if !branch.listener_lines.is_empty() {
+                writeln!(code, "  #wire{name}() {{").map_err(format_error)?;
+                for line in &branch.listener_lines {
+                    writeln!(code, "    {line}").map_err(format_error)?;
+                }
+                writeln!(code, "  }}").map_err(format_error)?;
+            }
+        }
         Ok(())
     }
 
     /// Refs and listeners need the nodes of either `mount()` or `hydrate()`.
     fn emit_wire(&self, code: &mut String) -> CompilerResult<()> {
-        if self.ref_lines.is_empty() && self.listener_lines.is_empty() {
+        // The branches that are there already, because they were prerendered.
+        let branches = self.lazy_branches.iter().filter_map(|branch| {
+            let built = LazyBranch::built_field(&branch.field);
+            Some(format!("if (this.#{built}) {}", branch.wire_line()?))
+        });
+        let branches = branches.collect::<Vec<_>>();
+        if self.ref_lines.is_empty() && self.listener_lines.is_empty() && branches.is_empty() {
             return Ok(());
         }
         writeln!(code, "    wire() {{").map_err(format_error)?;
         if self.ref_uses_self_alias {
             writeln!(code, "      const __naosSelf = this;").map_err(format_error)?;
         }
-        for line in self.ref_lines.iter().chain(&self.listener_lines) {
+        let own = self.ref_lines.iter().chain(&self.listener_lines);
+        for line in own.chain(&branches) {
             writeln!(code, "      {line}").map_err(format_error)?;
         }
         writeln!(code, "    }},").map_err(format_error)?;
@@ -4010,7 +4137,7 @@ impl<'a> CodeGenerator<'a> {
         self.mark_field_read(&content_field);
         self.mark_field_read(&fallback_field);
         self.control_state_fields
-            .push((active_field.clone(), "false"));
+            .push((active_field.clone(), "null"));
         self.mount_ops
             .push(DomOp::control(&variable, container, Some("show")));
         self.mount_ops.push(DomOp::field(&field, &variable));
@@ -4032,45 +4159,124 @@ impl<'a> CodeGenerator<'a> {
         let when_dependencies = self.dependencies_for_expression(&when);
         let when_lowered = self.lower_update_expr(&when);
         let active = format!("this.#{active_field}");
-        self.push_update_lines(
-            vec![
-                format!("{active} = Boolean({when_lowered});"),
-                control_flow_visibility_update(
-                    &format!("this.#{content_field}"),
-                    &active,
-                    container,
-                ),
-                control_flow_visibility_update(
-                    &format!("this.#{fallback_field}"),
-                    &format!("!{active}"),
-                    container,
-                ),
-            ],
-            when_dependencies.clone(),
-        );
+        let inactive = format!("!{active}");
+        // Both containers switch before a branch is built, so a build that
+        // fails doesn't leave the other branch on the page.
+        let mut lines = vec![
+            format!("{active} = Boolean({when_lowered});"),
+            control_flow_visibility_update(&format!("this.#{content_field}"), &active, container),
+            control_flow_visibility_update(
+                &format!("this.#{fallback_field}"),
+                &inactive,
+                container,
+            ),
+        ];
+        let step_index = self.update_steps.len();
 
         self.branch_guards
             .push((active.clone(), when_dependencies.clone()));
         let can_hoist_static = !self.svg_children
             && self.math_children == MathChildren::Outside
             && self.virtual_thead_row_index.is_none();
-        let content = self.emit_children(
+        let is_eager = self.builds_branches_at_mount(element);
+        let state = |is_active: bool| BranchState {
+            field: active_field.clone(),
+            active: is_active.to_string(),
+            none: "null",
+        };
+        let content = self.emit_branch(
             &content_variable,
-            &element.children,
-            can_hoist_static,
-            element.span,
+            &content_field,
+            state(true),
+            is_eager,
+            |generator| {
+                generator.emit_children(
+                    &content_variable,
+                    &element.children,
+                    can_hoist_static,
+                    element.span,
+                )
+            },
         );
         self.branch_guards.pop();
-        content?;
+        lines.extend(content?.map(|build| build.when(&active)));
         if let Some(fallback) = optional_attribute(element, "fallback") {
+            // An update within the first one can come before the condition was
+            // evaluated, and then the fallback doesn't exist yet.
             self.branch_guards
-                .push((format!("!{active}"), when_dependencies));
-            let fallback = self.emit_show_fallback(&fallback_variable, fallback, element.span);
+                .push((format!("{active} === false"), when_dependencies.clone()));
+            let fallback = self.emit_branch(
+                &fallback_variable,
+                &fallback_field,
+                state(false),
+                is_eager,
+                |generator| {
+                    generator.emit_show_fallback(&fallback_variable, fallback, element.span)
+                },
+            );
             self.branch_guards.pop();
-            fallback?;
+            lines.extend(fallback?.map(|build| build.when(&inactive)));
         }
+        let step = self.guarded_update_step(lines, when_dependencies);
+        self.update_steps.insert(step_index, step);
 
         Ok(variable)
+    }
+
+    /// Whether inserting the branches of this `<Show>`/`<Switch>` late would
+    /// give another result: the `value` of a `<select>` needs its options, and
+    /// of a group of radio buttons or `<details>` only one can be selected,
+    /// which the order they enter the document decides.
+    fn builds_branches_at_mount(&self, control: &TemplateElement) -> bool {
+        may_select_in_group(control)
+            || self
+                .element_ancestors
+                .iter()
+                .any(|ancestor| ancestor.tag_name == "select")
+    }
+
+    /// Emits the content of a branch. `mount()` leaves it out and the update
+    /// builds it when the branch first opens, unless it `is_eager` or the
+    /// component needs it before: a ref promises its element from the start,
+    /// one in a list row runs before the update inserts the branch, and form
+    /// actions and virtual lists connect with the component. Text alone isn't
+    /// worth it.
+    fn emit_branch(
+        &mut self,
+        variable: &str,
+        field: &str,
+        state: BranchState,
+        is_eager: bool,
+        emit: impl FnOnce(&mut Self) -> CompilerResult<()>,
+    ) -> CompilerResult<Option<BranchBuild>> {
+        let needed_at_mount = |generator: &Self| {
+            generator.ref_lines.len()
+                + generator.row_ref_count
+                + generator.form_enhancement_lines.len()
+                + generator.virtual_lists.len()
+        };
+        let needed_before = needed_at_mount(self);
+        let ops_start = self.mount_ops.len();
+        let listeners_start = self.listener_lines.len();
+        emit(self)?;
+        if is_eager
+            || needed_at_mount(self) != needed_before
+            || !self.mount_ops[ops_start..].iter().any(DomOp::adds_elements)
+        {
+            return Ok(None);
+        }
+        let built = LazyBranch::built_field(field);
+        self.control_state_fields.push((built, "false"));
+        self.lazy_branches.push(LazyBranch {
+            field: field.to_owned(),
+            variable: variable.to_owned(),
+            ops: self.mount_ops.split_off(ops_start),
+            listener_lines: self.listener_lines.split_off(listeners_start),
+            state,
+        });
+        Ok(Some(BranchBuild {
+            field: field.to_owned(),
+        }))
     }
 
     fn emit_show_fallback(
@@ -4188,33 +4394,50 @@ impl<'a> CodeGenerator<'a> {
             }
         }
         update_lines.push(format!("{selected} = {selected_variable};"));
-        for (match_index, branch_field) in branch_fields.iter().enumerate() {
-            update_lines.push(control_flow_visibility_update(
-                &format!("this.#{branch_field}"),
-                &format!("{selected} === {match_index}"),
-                container,
-            ));
-        }
-        self.push_update_lines(update_lines, dependencies.clone());
+        // All containers switch before a branch is built, as in `<Show>`.
+        let mut build_lines = Vec::new();
+        let is_eager = self.builds_branches_at_mount(element);
+        let step_index = self.update_steps.len();
 
         for (match_index, switch_match) in matches.iter().enumerate() {
             let branch_variable = format!("{variable}Match{match_index}");
-            self.branch_guards.push((
-                format!("{selected} === {match_index}"),
-                dependencies.clone(),
-            ));
+            let branch_field = &branch_fields[match_index];
+            let is_selected = format!("{selected} === {match_index}");
+            self.branch_guards
+                .push((is_selected.clone(), dependencies.clone()));
             let can_hoist_static = !self.svg_children
                 && self.math_children == MathChildren::Outside
                 && self.virtual_thead_row_index.is_none();
-            let branch = self.emit_children(
+            let state = BranchState {
+                field: selected_field.clone(),
+                active: match_index.to_string(),
+                none: "-1",
+            };
+            let branch = self.emit_branch(
                 &branch_variable,
-                &switch_match.children,
-                can_hoist_static,
-                element.span,
+                branch_field,
+                state,
+                is_eager,
+                |generator| {
+                    generator.emit_children(
+                        &branch_variable,
+                        &switch_match.children,
+                        can_hoist_static,
+                        element.span,
+                    )
+                },
             );
             self.branch_guards.pop();
-            branch?;
+            build_lines.extend(branch?.map(|build| build.when(&is_selected)));
+            update_lines.push(control_flow_visibility_update(
+                &format!("this.#{branch_field}"),
+                &is_selected,
+                container,
+            ));
         }
+        update_lines.extend(build_lines);
+        let step = self.guarded_update_step(update_lines, dependencies);
+        self.update_steps.insert(step_index, step);
 
         Ok(variable)
     }
@@ -6006,7 +6229,7 @@ impl<'a> CodeGenerator<'a> {
                     span,
                 ));
             }
-            self.uses_row_refs = true;
+            self.row_ref_count += 1;
             let property = format!("r{node_index}");
             build.nodes[node].needed = true;
             build.record_properties.push(format!(
@@ -6755,6 +6978,46 @@ fn template_element_has_custom_elements(element: &TemplateElement) -> bool {
         TemplateChild::List(list) => template_element_has_custom_elements(&list.template),
         TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
     })
+}
+
+/// Whether the element is or contains a radio button with a `checked` state or
+/// a named `<details>` with an `open` state.
+fn may_select_in_group(element: &TemplateElement) -> bool {
+    let may_have = |expected: &str, value: Option<&str>| {
+        element.attributes.iter().any(|attribute| match attribute {
+            TemplateAttribute::Spread { .. } => true,
+            TemplateAttribute::Named {
+                name,
+                value: actual,
+            } => {
+                name.to_ascii_lowercase().ends_with(expected)
+                    && match (actual, value) {
+                        (AttributeValue::Static(actual), Some(value)) => {
+                            actual.eq_ignore_ascii_case(value)
+                        }
+                        _ => true,
+                    }
+            }
+        })
+    };
+    let is_selectable = match element.tag_name.as_str() {
+        "input" => may_have("type", Some("radio")) && may_have("checked", None),
+        "details" => may_have("name", None) && may_have("open", None),
+        _ => false,
+    };
+    if is_selectable {
+        return true;
+    }
+    let in_attributes = element.attributes.iter().any(|attribute| {
+        matches!(attribute, TemplateAttribute::Named { value: AttributeValue::Element(child), .. }
+            if may_select_in_group(child))
+    });
+    in_attributes
+        || element.children.iter().any(|child| match child {
+            TemplateChild::Element(child) => may_select_in_group(child),
+            TemplateChild::List(list) => may_select_in_group(&list.template),
+            TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
+        })
 }
 
 fn merge_dependencies(

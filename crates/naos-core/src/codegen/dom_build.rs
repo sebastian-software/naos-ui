@@ -69,6 +69,18 @@ impl DomOp {
         }
     }
 
+    /// Whether this creates an element, or a static tree of them.
+    pub(super) fn adds_elements(&self) -> bool {
+        matches!(
+            self,
+            Self::Element { .. }
+                | Self::Append {
+                    child: DomChild::Expression(_),
+                    ..
+                }
+        )
+    }
+
     pub(super) fn control(
         variable: &str,
         container: ControlContainer,
@@ -94,6 +106,8 @@ enum Kind<'a> {
     Text {
         literal: &'a str,
     },
+    /// Created by an earlier build.
+    Existing,
 }
 
 struct Node<'a> {
@@ -107,7 +121,18 @@ struct Node<'a> {
     content: Vec<&'a DomChild>,
 }
 
-impl Node<'_> {
+impl<'a> Node<'a> {
+    fn new(kind: Kind<'a>) -> Self {
+        Self {
+            kind,
+            fields: Vec::new(),
+            attributes: Vec::new(),
+            namespaced: Vec::new(),
+            children: Vec::new(),
+            content: Vec::new(),
+        }
+    }
+
     fn is_custom_element(&self) -> bool {
         matches!(
             self.kind,
@@ -122,29 +147,26 @@ impl Node<'_> {
 /// Renders `ops` as JavaScript statements. Fields for which `elided` returns
 /// true get no assignment.
 pub(super) fn dom_build_lines(ops: &[DomOp], elided: impl Fn(&str) -> bool) -> Vec<String> {
-    let (mut build, statements) = Build::collect(ops, false, elided);
-    for op in statements {
-        match op {
-            DomOp::Attribute {
-                target,
-                name,
-                value,
-                namespace,
-            } => {
-                let line = set_attribute_statement(target, name, value, *namespace);
-                build.lines.push(line);
-            }
-            DomOp::Field { field, variable } => {
-                build.lines.push(format!("this.#{field} = {variable};"));
-            }
-            DomOp::Append { parent, child } => {
-                let child = build.child(child);
-                build.push_call(&format!("{parent}.append("), &[child], ");");
-            }
-            DomOp::Element { .. } | DomOp::Control { .. } | DomOp::Text { .. } => {}
-        }
-    }
-    build.lines
+    let (build, statements) = Build::collect(ops, false, elided);
+    build.into_lines(&statements)
+}
+
+/// Renders `ops` as statements that build the content of the element `root`,
+/// which an earlier build created, as the fragment `content`.
+pub(super) fn branch_build_lines(
+    ops: &[DomOp],
+    root: &str,
+    content: &str,
+    elided: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let (mut build, statements) = Build::collect_into(Some(root), ops, false, elided);
+    let children = build.nodes.remove(root).map(|node| node.children);
+    let children = children.unwrap_or_default();
+    let fill = build.constructs_siblings(&children);
+    let mut arguments = vec!["new DocumentFragment()".to_owned()];
+    arguments.extend(build.children(&children, fill));
+    build.push_call(&format!("const {content} = __naosFill("), &arguments, ");");
+    build.into_lines(&statements)
 }
 
 /// Renders the detached tree under `root` as the expression that creates it.
@@ -169,7 +191,20 @@ impl<'a> Build<'a> {
         inert: bool,
         elided: impl Fn(&str) -> bool,
     ) -> (Self, Vec<&'a DomOp>) {
-        let mut nodes: BTreeMap<&str, Node<'_>> = BTreeMap::new();
+        Self::collect_into(None, ops, inert, elided)
+    }
+
+    /// `collect()` for ops that also add children to `existing`.
+    fn collect_into(
+        existing: Option<&'a str>,
+        ops: &'a [DomOp],
+        inert: bool,
+        elided: impl Fn(&str) -> bool,
+    ) -> (Self, Vec<&'a DomOp>) {
+        let mut nodes: BTreeMap<&str, Node<'_>> = existing
+            .map(|variable| (variable, Node::new(Kind::Existing)))
+            .into_iter()
+            .collect();
         let mut statements = Vec::new();
         for op in ops {
             let (variable, kind) = match op {
@@ -235,17 +270,7 @@ impl<'a> Build<'a> {
                     continue;
                 }
             };
-            nodes.insert(
-                variable,
-                Node {
-                    kind,
-                    fields: Vec::new(),
-                    attributes: Vec::new(),
-                    namespaced: Vec::new(),
-                    children: Vec::new(),
-                    content: Vec::new(),
-                },
-            );
+            nodes.insert(variable, Node::new(kind));
         }
         let build = Self {
             nodes,
@@ -253,6 +278,32 @@ impl<'a> Build<'a> {
             lines: Vec::new(),
         };
         (build, statements)
+    }
+
+    /// The lines so far, followed by `statements`.
+    fn into_lines(mut self, statements: &[&DomOp]) -> Vec<String> {
+        for op in statements {
+            match op {
+                DomOp::Attribute {
+                    target,
+                    name,
+                    value,
+                    namespace,
+                } => {
+                    let line = set_attribute_statement(target, name, value, *namespace);
+                    self.lines.push(line);
+                }
+                DomOp::Field { field, variable } => {
+                    self.lines.push(format!("this.#{field} = {variable};"));
+                }
+                DomOp::Append { parent, child } => {
+                    let child = self.child(child);
+                    self.push_call(&format!("{parent}.append("), &[child], ");");
+                }
+                DomOp::Element { .. } | DomOp::Control { .. } | DomOp::Text { .. } => {}
+            }
+        }
+        self.lines
     }
 
     /// Whether creating the node behind `child` runs a custom element's
@@ -364,6 +415,8 @@ impl<'a> Build<'a> {
                     format!("__naosText({literal})")
                 };
             }
+            // Only its children are rendered.
+            Kind::Existing => return String::new(),
             Kind::Element { tag, namespace } => {
                 let helper = match namespace {
                     ElementNamespace::Svg => "__naosSvgEl",

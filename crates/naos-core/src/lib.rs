@@ -3074,7 +3074,7 @@ mod tests {
             Err(error) => panic!("transform failed: {error}"),
         };
 
-        assert!(result.code.contains("__naosControl(\n"));
+        assert!(result.code.contains("__naosControl("));
         assert!(
             result
                 .code

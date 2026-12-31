@@ -31,12 +31,44 @@ Naos needs durable, 2.x-compatible decisions for all three.
 
 ## Decision
 
-1. **Keep `<Show>` keep-mounted in 2.x (#240):**
-   - `<Show>` continues to keep its rendered branch mounted and toggle
-     visibility with `display: none` while guarding inactive branch bindings so
-     they neither evaluate nor write while hidden.
-   - This preserves zero-allocation toggles, deterministic Declarative Shadow
-     DOM hydration, and non-breaking 2.x lifecycle behavior.
+1. **Build a `<Show>` branch when it first opens, then keep it mounted (#240):**
+   - A client mount creates only the empty container of a closed branch. The
+     update that opens the branch for the first time builds its content.
+     `<Switch>/<Match>` works the same way. Most panels, menus and error
+     messages of a page never open, and their DOM, listeners and child Custom
+     Elements were a large part of the mount cost.
+   - From then on the branch stays mounted. `<Show>` toggles visibility with
+     `display: none` and guards inactive branch bindings so they neither
+     evaluate nor write while hidden. Toggles stay free of allocations and
+     child Custom Elements aren't disconnected.
+   - The update creates the content of the branch outside the document, writes
+     its bindings and inserts it at the end. Only then do its children connect.
+     Until all new branches are inserted, another update of the component, such
+     as from a `flushSync()` in an event of a child, only writes the bindings.
+     So a condition such as `when={user()}` still protects the bindings behind
+     it. While content is created or inserted, an update waits until that is
+     done. New branches are inserted in document order. Then the bindings of
+     whatever changed meanwhile are written, and the effects run once and find
+     the content.
+   - If creating the content fails, for example in the options of a listener,
+     nothing of it is inserted, and the next update tries again. If a binding
+     fails after that, the update ends there, and the branch is inserted without
+     the bindings that didn't run. The next update writes them. Errors in the
+     constructor or `connectedCallback()` of a child are reported by the
+     browser and don't stop the branch.
+   - Declarative Shadow DOM still contains every branch, so hydration stays
+     deterministic and adopts all of them at once.
+   - A branch is built at mount if the component needs its content from the
+     start: identifier and callback refs, form actions and virtual lists. Refs
+     in list rows count as well: they may focus or measure their element, so it
+     has to be in the document when they run. So is a branch whose late arrival
+     would give another result: one inside a `<select>`, whose `value` needs its
+     options, and one with a radio button that has `checked` or a named
+     `<details>` that has `open`, because the order in which they enter the
+     document decides which one of the group is selected. A branch with only
+     text is also built at mount, because a second code path would cost more
+     than the text node. List rows build both branches with the row, which is a
+     clone.
    - Authors who need genuine unmount/remount lifecycle (disconnecting child
      Custom Elements, running `onDisconnected` / effect cleanups, or reclaiming
      DOM for heavy panels) use a 0-or-1-item keyed `<For>` instead, documented
@@ -75,6 +107,10 @@ Naos needs durable, 2.x-compatible decisions for all three.
 
 ## Alternatives
 
+* **Build every branch at mount:** This was the decision until lazy branches
+  were added. Content was complete from the start, so `onConnected()` could query
+  it and form fields of a branch that never opened were submitted. Neither is
+  worth the DOM of all closed branches; a ref still covers the first case.
 * **Switch `<Show>` to unmount/remount by default or add `<Show unmount>` now:**
   Changing the default would break 2.x lifecycle and DSD hydration expectations.
   Adding a second `<Show>` mode overlaps with keyed `<For>` while adding
@@ -90,8 +126,11 @@ Naos needs durable, 2.x-compatible decisions for all three.
 
 ## Consequences
 
-* `<Show>` remains fast and predictable across 2.x with clear authoring guidance
-  for unmount/remount cases.
+* Closed branches cost an empty element until they open, and toggles stay fast.
+  Unmount/remount cases keep their authoring guidance.
+* Child components in a branch connect when it first opens, also after the
+  `onConnected()` of their parent if it is open from the start.
+* The generated code of a branch grows by a flag and a method.
 * Filter-heavy lists (such as TodoMVC and tabbed/filtered tables) can opt into
   `<For keepAlive>` for zero-rebuild filter switches with bounded memory and
   automatic disconnect cleanup, while ordinary `<For>` lists pay zero overhead.

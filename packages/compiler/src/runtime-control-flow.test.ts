@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { transformComponent } from "./index.js"
 
@@ -31,6 +31,429 @@ export function Guard() {
         <Match when={user().name === "Ada"}><i>{user().name.toUpperCase()}</i></Match>
       </Switch>
     </div>
+  )
+}
+`
+
+const lazySource = `
+import { For, Match, Show, Switch, state } from "@naos-ui/core"
+
+export function Lazy() {
+  const open = state(false)
+  const inner = state(false)
+  const step = state(0)
+  const label = state("a")
+  const clicks = state(0)
+  const connects = state(0)
+  const items = state([{ id: 1 }, { id: 2 }])
+  return (
+    <div onReady={() => connects.set(connects() + 1)}>
+      <button class="open" onClick={() => open.set(!open())}>open</button>
+      <button class="inner" onClick={() => inner.set(!inner())}>inner</button>
+      <button class="step" onClick={() => step.set(step() + 1)}>step</button>
+      <button class="label" onClick={() => label.set(label() + "b")}>label</button>
+      <output>{connects()}</output>
+      <form>
+        <Show when={open()} fallback={<i title={label()}>closed</i>}>
+          <h2>Static <b>heading</b></h2>
+          <input name="field" value="x" />
+          <button type="button" class="count" title={label()} onClick={() => clicks.set(clicks() + 1)}>{clicks()}</button>
+          <x-lazy-child data-label={label()} />
+          <ul><For each={items()}>{(item) => <li key={item.id}>{item.id}</li>}</For></ul>
+          <Show when={inner()}><em>{label()}</em></Show>
+        </Show>
+      </form>
+      <Switch>
+        <Match when={step() === 0}><p>zero</p></Match>
+        <Match when={step() === 1}><p>one</p><x-lazy-child /></Match>
+        <Match><p>many</p></Match>
+      </Switch>
+      <svg viewBox="0 0 10 10">
+        <Show when={open()}><rect width={label().length} height="1" /></Show>
+      </svg>
+    </div>
+  )
+}
+`
+
+const siblingsSource = `
+import { Show, effect } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosSiblingsLog?: string[] }).__naosSiblingsLog = [] as string[])
+const read = (label: string) => {
+  log.push("read " + label)
+  return label
+}
+
+export function Siblings({
+  act = "",
+  isOpen = false,
+  label = "old",
+}: { act?: string; isOpen?: boolean; label?: string } = {}) {
+  effect(() => {
+    log.push("effect " + label)
+    return () => log.push("cleanup")
+  })
+  return (
+    <div>
+      <output>{read(label)}</output>
+      <Show when={isOpen}>
+        <x-act data-name="a" data-act={act} />
+        <Show when={isOpen}><x-act data-name="b" /></Show>
+        <x-act data-name="c">{label}</x-act>
+      </Show>
+      <Show when={isOpen}><x-act data-name="d">{label}</x-act></Show>
+      <Show when={isOpen}><x-act data-name="e">{label}</x-act></Show>
+    </div>
+  )
+}
+`
+
+const reentrantSource = `
+import { Match, Show, Switch, on, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosReentrantLog?: string[] }).__naosReentrantLog = [] as string[])
+let failures = 1
+const options = () => {
+  if (failures-- > 0) throw new Error("no options yet")
+  return {}
+}
+const record = (event: Event) => {
+  log.push((event.currentTarget as HTMLElement).className)
+}
+
+export function Reentrant({ label = "old", mode = "" }: { label?: string; mode?: string } = {}) {
+  const user = state<{ name: string } | null>({ name: "Ada" })
+  return (
+    <section onReady={() => user.set(null)}>
+      <Show when={mode === "guard" && user()} fallback={<i>anon</i>}>
+        <x-act data-act="ready" />
+        <button onClick={on(record, { once: user()!.name === "Ada" })}>{user()!.name}</button>
+      </Show>
+      <Switch>
+        <Match when={mode === "switch" && user()}>
+          <x-act data-act="ready" />
+          <b>{user()!.name}</b>
+        </Match>
+        <Match><u>none</u></Match>
+      </Switch>
+      <Show when={mode === "prop"}>
+        <x-act data-act="prop" />
+        <x-act data-label={label}>{label}</x-act>
+      </Show>
+      <Show when={mode === "move"}>
+        <x-act data-act="move" />
+        <x-act data-label={label}>{label}</x-act>
+      </Show>
+      <Show when={mode === "fail"}>
+        <x-lazy-child />
+        <button class="before" onClick={record} />
+        <button class="options" onClick={on(record, options())} />
+        <button class="after" onClick={record} />
+      </Show>
+    </section>
+  )
+}
+`
+
+const earlySource = `
+import { Show, effect, host, on } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosEarlyLog?: string[] }).__naosEarlyLog = [] as string[])
+const options = (element: HTMLElement) => {
+  if (element.dataset.act === "options") element.setAttribute("label", "new")
+  return {}
+}
+const rename = (element: HTMLElement) => {
+  if (element.dataset.act === "sibling") element.setAttribute("label", "new")
+}
+
+export function Early({ isOpen = false, label = "old" }: { isOpen?: boolean; label?: string } = {}) {
+  effect(() => {
+    if (label === "new") log.push(host().root.querySelector("input") ? "found" : "missing")
+  })
+  return (
+    <form>
+      <Show when={isOpen && label}>
+        <button type="button" onClick={on(() => log.push(label), options(host().element))}>
+          {label}
+        </button>
+        <input value={label} />
+      </Show>
+      <x-notify data-open={isOpen} onReady={() => rename(host().element)} />
+    </form>
+  )
+}
+`
+
+const clearedSource = `
+import { Match, Show, Switch, effect, host, on } from "@naos-ui/core"
+
+type User = { name: string } | null
+const log = ((globalThis as { __naosClearedLog?: string[] }).__naosClearedLog = [] as string[])
+const clear = (element: HTMLElement) => {
+  ;(element as HTMLElement & { user: User }).user = null
+}
+const read = (user: User) => {
+  log.push("read " + user!.name)
+  return user!.name
+}
+
+export function Cleared({ user = null, isSwitch = false }: { user?: User; isSwitch?: boolean } = {}) {
+  effect(() => {
+    log.push("effect " + (user ? user.name : "none"))
+  })
+  return (
+    <div>
+      <Show when={!isSwitch && user} fallback={<i>closed</i>}>
+        <x-notify data-open={user!.name} onReady={() => clear(host().element)} />
+        <b>{read(user)}</b>
+      </Show>
+      <Switch>
+        <Match when={isSwitch && user}>
+          <x-notify data-open={user!.name} onReady={() => clear(host().element)} />
+          <b>{read(user)}</b>
+        </Match>
+        <Match><u>none</u></Match>
+      </Switch>
+    </div>
+  )
+}
+`
+
+const editorSource = `
+import { Show, host } from "@naos-ui/core"
+
+export function Editor({ isActive = false }: { isActive?: boolean } = {}) {
+  return (
+    <div>
+      <Show when={isActive}>
+        <x-notify
+          data-open={isActive}
+          onReady={() => host().element.dispatchEvent(new CustomEvent("ready"))}
+        />
+      </Show>
+    </div>
+  )
+}
+`
+
+// Opens its last branch in the middle of an update, from an element of its own
+// or from a component that opens a branch, too.
+const panelSource = (editor: string) => `
+import { Show, host } from "@naos-ui/core"
+
+const open = (element: HTMLElement & { active: string; hasTools: boolean }) => {
+  if (element.active) element.hasTools = true
+}
+
+export function Panel({ active = "", hasTools = false }: { active?: string; hasTools?: boolean } = {}) {
+  return (
+    <div>
+      <Show when={active}><x-act data-name="a" /></Show>
+      <x-notify data-open={active === "element"} onReady={() => open(host().element as never)} />
+      <${editor} isActive={active === "component"} onReady={() => open(host().element as never)} />
+      <Show when={active}><x-act data-name="b" /></Show>
+      <Show when={hasTools}><x-act data-name="c" /></Show>
+    </div>
+  )
+}
+`
+
+const cascadeSource = `
+import { Show, effect } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosCascadeLog?: string[] }).__naosCascadeLog = [] as string[])
+
+export function Cascade({
+  first = false,
+  second = false,
+  third = false,
+}: { first?: boolean; second?: boolean; third?: boolean } = {}) {
+  effect(() => {
+    log.push("all " + first + " " + second + " " + third)
+  })
+  effect(() => {
+    log.push("third " + third)
+  })
+  return (
+    <div>
+      <Show when={first}><x-chain id="a" data-first={first} data-second={second} /></Show>
+      <Show when={first}><x-chain id="b" data-first={first} /></Show>
+      <Show when={third}><b>done</b></Show>
+    </div>
+  )
+}
+`
+
+// Opens a branch whose listener fails, in the middle of an update.
+const retrySource = `
+import { For, Match, Show, Switch, on, state } from "@naos-ui/core"
+
+let failures = 1
+const options = () => {
+  if (failures-- > 0) throw new Error("no options yet")
+  return {}
+}
+export const failAgain = () => {
+  failures = 1
+}
+
+export function Retry({
+  first = false,
+  kind = "",
+  second = false,
+}: { first?: boolean; kind?: string; second?: boolean } = {}) {
+  const rows = state([1, 2])
+  return (
+    <div>
+      <Show when={first}><x-chain id="a" data-first={first} /></Show>
+      <Show when={second && kind === "show"}>
+        <button onClick={on(() => {}, options())}>{kind}</button>
+        <Show when={first}><i>nested</i></Show>
+        <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+      </Show>
+      <Show
+        when={!second || kind !== "fallback"}
+        fallback={
+          <p>
+            <button onClick={on(() => {}, options())}>{kind}</button>
+            <Show when={first}><i>nested</i></Show>
+            <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+          </p>
+        }
+      >
+        <u />
+      </Show>
+      <Switch>
+        <Match when={second && kind === "switch"}>
+          <button onClick={on(() => {}, options())}>{kind}</button>
+          <Show when={first}><i>nested</i></Show>
+          <ul><For each={rows()}>{(row) => <li key={row}>{row}</li>}</For></ul>
+        </Match>
+      </Switch>
+    </div>
+  )
+}
+`
+
+const signOutSource = `
+import { Match, Show, Switch, on } from "@naos-ui/core"
+
+const options = () => {
+  throw new Error("no session")
+}
+
+export function SignOut({ signedOut = "" }: { signedOut?: string } = {}) {
+  return (
+    <div>
+      <Switch>
+        <Match when={signedOut === "switch"}><i onClick={on(() => {}, options())}>in</i></Match>
+        <Match><button>switch</button></Match>
+      </Switch>
+      <Show when={signedOut !== "fallback"} fallback={<i onClick={on(() => {}, options())}>in</i>}>
+        <button>fallback</button>
+      </Show>
+      <Show when={signedOut === "show"} fallback={<button>show</button>}>
+        <i onClick={on(() => {}, options())}>in</i>
+      </Show>
+    </div>
+  )
+}
+`
+
+const movedSource = `
+import { Show, effect, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosMovedLog?: string[] }).__naosMovedLog = [] as string[])
+
+export function Moved({ isActive = false }: { isActive?: boolean } = {}) {
+  const ready = state(false)
+  effect(() => {
+    log.push("ready " + ready())
+  })
+  effect(() => {
+    log.push("active " + isActive)
+  })
+  return (
+    <div>
+      <x-chain data-first={isActive} onReady={() => ready.set(true)} />
+      <Show when={isActive && ready()}><b>open</b></Show>
+    </div>
+  )
+}
+`
+
+const nestedFallbackSource = `
+import { Show, host } from "@naos-ui/core"
+
+const read = (value: string) => value
+const rename = (element: HTMLElement) => {
+  ;(element as HTMLElement & { label: string }).label = "new"
+}
+
+export function NestedFallback({
+  isDone = false,
+  isOpen = false,
+  label = "old",
+}: { isDone?: boolean; isOpen?: boolean; label?: string } = {}) {
+  return (
+    <div>
+      <Show when={isOpen}>
+        <x-notify data-open={isOpen} onReady={() => rename(host().element)} />
+        <Show when={isDone} fallback={<i>{read(label)}</i>}><b>{read(label)}</b></Show>
+      </Show>
+    </div>
+  )
+}
+`
+
+const controlsSource = `
+import { Show, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosControlsLog?: number[] }).__naosControlsLog = [] as number[])
+const read = (value: number) => {
+  log.push(value)
+  return value
+}
+
+export function Controls({ isOpen = false }: { isOpen?: boolean } = {}) {
+  const ready = state(0)
+  return (
+    <div>
+      ${`
+      <Show when={isOpen}>
+        <x-notify data-open={isOpen} onReady={() => ready.set(ready() + 1)} />
+        <b>{read(ready())}</b>
+      </Show>`.repeat(8)}
+    </div>
+  )
+}
+`
+
+const formSource = `
+import { Match, Show, Switch } from "@naos-ui/core"
+
+export function FormState({ isOpen = false }: { isOpen?: boolean } = {}) {
+  return (
+    <form>
+      <details name="help" open><summary>Overview</summary></details>
+      <Show when={isOpen}>
+        <details name="help" open={isOpen}><summary>Advanced</summary></details>
+      </Show>
+      <select name="show" value={isOpen ? "b" : "a"}>
+        <option value="a">A</option>
+        <Show when={isOpen}><option value="b">B</option></Show>
+      </select>
+      <select name="switch" value={isOpen ? "b" : "a"}>
+        <Switch>
+          <Match when={isOpen}><option value="b">B</option></Match>
+          <Match><option value="a">A</option></Match>
+        </Switch>
+      </select>
+      <Show when={isOpen}><input type="radio" name="radio" value="b" checked /></Show>
+      <input type="radio" name="radio" value="a" checked={isOpen} />
+    </form>
   )
 }
 `
@@ -433,6 +856,20 @@ beforeAll(async () => {
   mkdirSync(buildDirectory, { recursive: true })
   directory = mkdtempSync(join(buildDirectory, "runtime-control-flow-"))
   compile("guard", guardSource)
+  compile("lazy", lazySource)
+  compile("reentrant", reentrantSource)
+  compile("early", earlySource)
+  compile("cleared", clearedSource)
+  compile("form-state", formSource)
+  compile("siblings", siblingsSource)
+  compile("editor", editorSource)
+  compile("panel", panelSource(tags.editor!))
+  compile("cascade", cascadeSource)
+  compile("retry", retrySource)
+  compile("moved", movedSource)
+  compile("sign-out", signOutSource)
+  compile("nested-fallback", nestedFallbackSource)
+  compile("controls", controlsSource)
   compile("rows", rowsSource)
   compile("hidden-lists", hiddenListsSource)
   compile("chart", chartSource)
@@ -444,6 +881,69 @@ beforeAll(async () => {
   compile("keep-alive-child-disconnect", keepAliveChildDisconnectSource)
   compile("keep-alive-prod-dup", keepAliveProdDupSource, "production")
   compile("keep-alive-flip", keepAliveFlipSource)
+  if (!customElements.get("x-chain")) {
+    customElements.define(
+      "x-chain",
+      class extends HTMLElement {
+        static observedAttributes = ["data-first", "data-second"]
+        attributeChangedCallback(name: string, before: string | null, value: string | null) {
+          if (value === "true" && before !== value) onChain?.(this.id, name)
+        }
+        connectedCallback() {
+          onChain?.(this.id, "connected")
+        }
+      },
+    )
+  }
+  if (!customElements.get("x-lazy-child")) {
+    customElements.define(
+      "x-lazy-child",
+      class extends HTMLElement {
+        connects = 0
+        connectedCallback() {
+          this.connects += 1
+          // Changes the state of the component that is just building it.
+          this.dispatchEvent(new CustomEvent("ready", { bubbles: true }))
+        }
+        disconnectedCallback() {
+          this.connects = -1
+        }
+      },
+    )
+  }
+  if (!customElements.get("x-act")) {
+    customElements.define(
+      "x-act",
+      class extends HTMLElement {
+        connectedCallback() {
+          const { act, name } = this.dataset
+          const { host } = this.getRootNode() as ShadowRoot
+          if (name) siblingsLog().push(name)
+          if (act === "ready") this.dispatchEvent(new CustomEvent("ready", { bubbles: true }))
+          if (act === "prop") (host as HTMLElement & { label: string }).label = "new"
+          if (act === "move") {
+            delete this.dataset.act
+            document.body.append(host)
+          }
+        }
+      },
+    )
+  }
+  if (!customElements.get("x-notify")) {
+    customElements.define(
+      "x-notify",
+      class extends HTMLElement {
+        static observedAttributes = ["data-open"]
+        constructor() {
+          super()
+          onNotifyCreated?.()
+        }
+        attributeChangedCallback() {
+          this.dispatchEvent(new CustomEvent("ready"))
+        }
+      },
+    )
+  }
   if (!customElements.get("x-disconnect-emitter")) {
     customElements.define(
       "x-disconnect-emitter",
@@ -462,6 +962,20 @@ beforeAll(async () => {
   }
   for (const name of [
     "guard",
+    "lazy",
+    "reentrant",
+    "early",
+    "cleared",
+    "form-state",
+    "siblings",
+    "editor",
+    "panel",
+    "cascade",
+    "retry",
+    "moved",
+    "sign-out",
+    "nested-fallback",
+    "controls",
     "rows",
     "hidden-lists",
     "chart",
@@ -486,6 +1000,12 @@ afterAll(() => {
 beforeEach(() => {
   document.body.replaceChildren()
 })
+
+/** Runs when an attribute of an `<x-chain>` becomes true, and when it connects. */
+let onChain: ((id: string, event: string) => void) | undefined
+
+/** Runs in the constructor of `<x-notify>`. */
+let onNotifyCreated: (() => void) | undefined
 
 async function mount(name: string) {
   const errors: unknown[] = []
@@ -531,6 +1051,375 @@ describe("Show and Switch branches", () => {
     expect(view.errors).toEqual([])
     expect(visibleText(view.root.querySelector("p")!)).toBe("anon")
     view.done()
+  })
+})
+
+describe("branches that were closed so far", () => {
+  const child = (root: ShadowRoot) =>
+    root.querySelector<HTMLElement & { connects: number }>("form x-lazy-child")
+
+  it("are built once, when they first open, and stay from then on", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    const form = root.querySelector("form")!
+    expect(form.querySelector("h2, input, ul, x-lazy-child, em")).toBeNull()
+    expect(form.querySelector("i")!.title).toBe("a")
+    expect([...new FormData(form).keys()]).toEqual([])
+    // Changes while it is closed neither build it nor get lost.
+    await click(".label")
+    expect(form.querySelector("h2")).toBeNull()
+
+    await click(".open")
+    const count = form.querySelector<HTMLElement>(".count")!
+    expect(form.querySelector("h2")!.outerHTML).toBe("<h2>Static <b>heading</b></h2>")
+    expect(count.title).toBe("ab")
+    expect(child(root)!.dataset.label).toBe("ab")
+    expect([...form.querySelectorAll("li")].map((item) => item.textContent)).toEqual(["1", "2"])
+    expect([...new FormData(form).keys()]).toEqual(["field"])
+    expect(visibleText(form)).toBe("Static heading012")
+    await click(".count")
+    expect(count.textContent).toBe("1")
+
+    const nodes = [...form.querySelectorAll("*")]
+    await click(".open")
+    expect(visibleText(form)).toBe("closed")
+    await click(".label")
+    expect(count.title).toBe("ab")
+    await click(".open")
+    expect([...form.querySelectorAll("*")]).toEqual(nodes)
+    expect(count.title).toBe("abb")
+    expect(child(root)!.connects).toBe(1)
+    expect(root.querySelector("output")!.textContent).toBe("1")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("wait for every branch around them", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    await click(".inner")
+    expect(root.querySelector("em")).toBeNull()
+    await click(".open")
+    expect(root.querySelector("em")!.textContent).toBe("a")
+    await click(".inner")
+    await click(".label")
+    expect(root.querySelector("em")!.textContent).toBe("a")
+    await click(".inner")
+    expect(root.querySelector("em")!.textContent).toBe("ab")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("are built one by one in a Switch", async () => {
+    const { root, click, errors, done } = await mount("lazy")
+    const texts = () => [...root.querySelectorAll("p")].map((paragraph) => paragraph.textContent)
+    expect(texts()).toEqual(["zero"])
+    await click(".step")
+    expect(texts()).toEqual(["zero", "one"])
+    expect(root.querySelector("output")!.textContent).toBe("1")
+    await click(".step")
+    await click(".step")
+    expect(texts()).toEqual(["zero", "one", "many"])
+    const control = root.querySelector("p")!.closest('[data-naos-control="switch"]')!
+    expect(visibleText(control)).toBe("many")
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("are built in the SVG namespace inside an svg", async () => {
+    const { root, click, done } = await mount("lazy")
+    expect(root.querySelector("svg *:not([data-naos-control], g)")).toBeNull()
+    await click(".open")
+    const rect = root.querySelector("rect")!
+    expect(rect.namespaceURI).toBe(SVG_NAMESPACE)
+    expect(rect.getAttribute("width")).toBe("1")
+    done()
+  })
+})
+
+function siblingsLog(): string[] {
+  return (globalThis as { __naosSiblingsLog?: string[] }).__naosSiblingsLog!
+}
+
+describe("a component that changes while children of a new branch connect", () => {
+  async function open(mode: string) {
+    const view = await mount("reentrant")
+    document.body.append(document.createElement("hr"))
+    ;(view.element as HTMLElement & { mode: string }).mode = mode
+    // Changes of public props render at once.
+    const text = visibleText(view.root.querySelector("section")!)
+    await tick()
+    expect(visibleText(view.root.querySelector("section")!)).toBe(text)
+    expect(view.root.querySelectorAll("x-act").length).toBeLessThan(3)
+    return { ...view, text }
+  }
+
+  it("connects them in document order, and updates once for all branches", async () => {
+    const { element, root, errors, done } = await mount("siblings")
+    const log = siblingsLog()
+    expect(log.splice(0)).toEqual(["read old", "effect old"])
+    Object.assign(element, { act: "prop" })
+    log.length = 0
+    Object.assign(element, { isOpen: true })
+    expect(log.splice(0).join(", ")).toBe("read old, a, b, c, d, e, read new, cleanup, effect new")
+    expect(visibleText(root.querySelector("div")!)).toBe("newnewnewnew")
+    await tick()
+    expect(log).toEqual([])
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("connects them in document order when another one opens in the middle", async () => {
+    for (const active of ["element", "component"]) {
+      const { element, errors, done } = await mount("panel")
+      const log = siblingsLog()
+      log.length = 0
+      Object.assign(element, { active })
+      expect(log.splice(0).join(), active).toBe("a,b,c")
+      expect(errors).toEqual([])
+      done()
+    }
+  })
+
+  it("runs its effects once when one change after another opens a branch", async () => {
+    const { element, root, errors, done } = await mount("cascade")
+    const log = (globalThis as { __naosCascadeLog?: string[] }).__naosCascadeLog!
+    log.length = 0
+    onChain = (id, event) => {
+      if (id !== "a") return
+      if (event === "connected") Object.assign(element, { second: true })
+      // The branches of the first change are in place, but not its effects.
+      if (event === "data-second") Object.assign(element, { third: true })
+    }
+    Object.assign(element, { first: true })
+    expect(errors).toEqual([])
+    expect(visibleText(root.querySelector("div")!)).toBe("done")
+    expect(log).toEqual(["all true true true", "third true"])
+    onChain = undefined
+    done()
+  })
+
+  it("connects them in document order when the component moves in between", async () => {
+    const { element, root, errors, done } = await mount("cascade")
+    const connected: string[] = []
+    onChain = (id, event) => {
+      if (event === "connected")
+        connected.push(`${id} of ${root.querySelectorAll("x-chain").length}`)
+      if (event !== "data-first") return
+      if (id === "a") element.remove()
+      else document.body.append(element)
+    }
+    Object.assign(element, { first: true })
+    expect(connected).toEqual(["a of 1", "b of 2"])
+    expect(errors).toEqual([])
+    onChain = undefined
+    done()
+  })
+
+  it("keeps the content of a branch whose build failed in between", async () => {
+    vi.stubGlobal("reportError", () => {})
+    for (const kind of ["show", "fallback", "switch"]) {
+      const { element, root, errors, done } = await mount("retry")
+      const { failAgain } = (await import(
+        /* @vite-ignore */ fileUrl(join(directory, "retry.gen.js"))
+      )) as { failAgain: () => void }
+      failAgain()
+      Object.assign(element, { kind })
+      onChain = (_id, event) => {
+        if (event === "data-first") Object.assign(element, { second: true })
+      }
+      Object.assign(element, { first: true })
+      expect(errors.map(String), kind).toEqual(["Error: no options yet"])
+      expect(visibleText(root.querySelector("div")!), kind).toBe(`${kind}nested12`)
+      onChain = undefined
+      done()
+    }
+    vi.unstubAllGlobals()
+  })
+
+  it("closes the open branch even if the build of the next one fails", async () => {
+    vi.stubGlobal("reportError", () => {})
+    const { element, root, errors, done } = await mount("sign-out")
+    const text = () => visibleText(root.querySelector("div")!)
+    expect(text()).toBe("switchfallbackshow")
+    for (const signedOut of ["switch", "fallback", "show"]) {
+      Object.assign(element, { signedOut })
+      expect(text()).toBe("switchfallbackshow".replace(signedOut, ""))
+      expect(errors.splice(0).map(String)).toEqual(["Error: no session"])
+      Object.assign(element, { signedOut: "" })
+      expect(text()).toBe("switchfallbackshow")
+    }
+    vi.unstubAllGlobals()
+    done()
+  })
+
+  it("runs its effects for a change after it moved and before a branch opens", async () => {
+    const { element, root, errors, done } = await mount("moved")
+    const log = (globalThis as { __naosMovedLog?: string[] }).__naosMovedLog!
+    log.length = 0
+    onChain = (_id, event) => {
+      if (event !== "data-first") return
+      document.body.append(element)
+      root.querySelector("x-chain")!.dispatchEvent(new CustomEvent("ready"))
+    }
+    Object.assign(element, { isActive: true })
+    await tick()
+    expect(visibleText(root.querySelector("div")!)).toBe("open")
+    expect(log).toEqual(["ready false", "active true", "ready true"])
+    expect(errors).toEqual([])
+    onChain = undefined
+    done()
+  })
+
+  it("updates before a nested branch has evaluated its condition", async () => {
+    const { element, root, errors, done } = await mount("nested-fallback")
+    Object.assign(element, { isOpen: true })
+    expect(errors).toEqual([])
+    expect(root.querySelector("i")!.textContent).toBe("new")
+    expect(root.querySelector("b")).toBeNull()
+    done()
+  })
+
+  it("collects the state changes of all branches that open", async () => {
+    const { element, root, errors, done } = await mount("controls")
+    const log = (globalThis as { __naosControlsLog?: number[] }).__naosControlsLog!
+    log.length = 0
+    Object.assign(element, { isOpen: true })
+    await tick()
+    // Once when it opens, and once for all changes.
+    expect(log).toHaveLength(16)
+    const texts = [...root.querySelectorAll("b")].map((item) => item.textContent)
+    expect(texts).toEqual(Array(8).fill(String(log.at(-1))))
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("runs its effects once when a branch is open from the start", async () => {
+    const { element, root, done } = await mount("siblings")
+    const log = siblingsLog()
+    const open = document.createElement(element.localName)
+    Object.assign(open, { act: "prop", isOpen: true })
+    log.length = 0
+    document.body.append(open)
+    await tick()
+    expect(log.filter((entry) => entry.startsWith("effect"))).toEqual(["effect new"])
+    expect(open.shadowRoot!.querySelector("output")!.textContent).toBe("new")
+    open.remove()
+    log.length = 0
+    // Moves while the first child connects: the effect belongs to the new place.
+    Object.assign(element, { act: "move", isOpen: true })
+    await tick()
+    expect(log.filter((entry) => /^(cleanup|effect)/u.test(entry))).toEqual([
+      "cleanup",
+      "effect old",
+    ])
+    expect(root.querySelectorAll("x-act")).toHaveLength(5)
+    done()
+  })
+
+  it("builds and updates the branch once when the change comes before the children connect", async () => {
+    // From the options of a listener in it, and from an element after it.
+    for (const act of ["options", "sibling"]) {
+      const { element, root, errors, done } = await mount("early")
+      const log = (globalThis as { __naosEarlyLog?: string[] }).__naosEarlyLog!
+      element.dataset.act = act
+      log.length = 0
+      Object.assign(element, { isOpen: true })
+      expect(log.splice(0), act).toEqual(["found"])
+      const buttons = root.querySelectorAll("button")
+      expect(buttons, act).toHaveLength(1)
+      buttons[0]!.click()
+      expect(log.splice(0), act).toEqual(["new"])
+      Object.assign(element, { label: "newer" })
+      expect(buttons[0]!.textContent, act).toBe("newer")
+      expect(root.querySelector("input")!.value, act).toBe("newer")
+      expect(errors).toEqual([])
+      done()
+    }
+  })
+
+  it("closes the branch again before the bindings that follow run", async () => {
+    const log = (globalThis as { __naosClearedLog?: string[] }).__naosClearedLog!
+    for (const isSwitch of [false, true]) {
+      for (const from of ["attribute", "constructor"]) {
+        const { element, root, errors, done } = await mount("cleared")
+        const text = () => visibleText(root.querySelector("div")!)
+        const host = Object.assign(element, { isSwitch, user: null as { name: string } | null })
+        onNotifyCreated = () => {
+          onNotifyCreated = undefined
+          if (from === "constructor") host.user = null
+        }
+        log.length = 0
+        host.user = { name: "Ada" }
+        expect(log.splice(0).join(), `${from} ${isSwitch}`).toBe("effect none")
+        expect(text()).toBe("closednone")
+        expect(root.querySelectorAll("b")).toHaveLength(1)
+        await tick()
+        expect(log).toEqual([])
+        expect(errors).toEqual([])
+        done()
+      }
+    }
+  })
+
+  it("closes the branch again before its bindings run", async () => {
+    for (const mode of ["guard", "switch"]) {
+      const { text, errors, done } = await open(mode)
+      expect(errors).toEqual([])
+      expect(text).toBe("anonnone")
+      done()
+      document.body.replaceChildren()
+    }
+  })
+
+  it("renders the change once all children of the branch exist", async () => {
+    const { root, text, errors, done } = await open("prop")
+    expect(errors).toEqual([])
+    expect(text).toBe("anonnonenew")
+    expect(root.querySelector<HTMLElement>("x-act:last-child")!.dataset.label).toBe("new")
+    done()
+  })
+
+  it("can move while a child connects", async () => {
+    const { element, text, errors, done } = await open("move")
+    expect(errors).toEqual([])
+    expect(document.body.lastChild).toBe(element)
+    expect(text).toBe("anonnoneold")
+    done()
+  })
+
+  it("builds the branch again after a failure", async () => {
+    vi.stubGlobal("reportError", () => {})
+    const { element, root, errors, done } = await open("fail")
+    vi.unstubAllGlobals()
+    expect(errors.map(String)).toEqual(["Error: no options yet"])
+    expect(root.querySelector("button, x-lazy-child")).toBeNull()
+    element.remove()
+    document.body.append(element)
+    await tick()
+    const buttons = [...root.querySelectorAll("button")]
+    for (const button of buttons) button.click()
+    expect((globalThis as { __naosReentrantLog?: string[] }).__naosReentrantLog).toEqual([
+      "before",
+      "options",
+      "after",
+    ])
+    expect(errors).toHaveLength(1)
+    expect(root.querySelector<HTMLElement & { connects: number }>("x-lazy-child")!.connects).toBe(1)
+    done()
+  })
+})
+
+describe("form fields in a branch", () => {
+  it("submit the same values after the first opening as after another one", async () => {
+    const { element, root, done } = await mount("form-state")
+    const values = () => Object.fromEntries(new FormData(root.querySelector("form")!))
+    expect(values()).toMatchObject({ show: "a", switch: "a" })
+    for (const isOpen of [true, false, true]) {
+      Object.assign(element, { isOpen })
+      const value = isOpen ? "b" : "a"
+      expect(values()).toMatchObject({ show: value, switch: value })
+      if (isOpen) expect(values().radio).toBe("a")
+    }
+    done()
   })
 })
 

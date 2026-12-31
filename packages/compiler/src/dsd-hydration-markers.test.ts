@@ -76,9 +76,13 @@ const fileUrl = (path: string) => pathToFileURL(path).href
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 let nextTag = 0
 
-function compile(source: string, name: string, domBackend?: DomBackend) {
+function compile(
+  source: string,
+  name: string,
+  options?: { domBackend?: DomBackend; mode?: "production" },
+) {
   const filename = join(sourceDirectory, `${name}.wc.tsx`)
-  const result = transformComponent({ domBackend, filename, packageJsonPath, source })
+  const result = transformComponent({ ...options, filename, packageJsonPath, source })
   const html = renderDeclarativeShadowDom({ filename, packageJsonPath, source }).html
   return { code: result.code, html, tagName: result.tagName }
 }
@@ -143,14 +147,16 @@ async function hydrate(code: string, html: string, tagName: string) {
 /**
  * Normalizes a DOM subtree for structural comparison between a hydrated shadow
  * root and a fresh client-mounted shadow root (ignoring compiler-only
- * `data-naos-node` / `data-naos-root` hydration attributes).
+ * `data-naos-node` / `data-naos-root` hydration attributes). The content of
+ * closed branches is left out: the prerendered HTML has it from the start, a
+ * client mount builds it when the branch first opens.
  */
-function describeStructure(node: Node, hidden = false): unknown {
-  if (node.nodeType === 3) return { text: hidden ? "" : node.nodeValue }
+function describeStructure(node: Node): unknown {
+  if (node.nodeType === 3) return { text: node.nodeValue }
   if (node.nodeType === 8) return { comment: node.nodeValue }
   if (node.nodeType === 1) {
     const element = node as Element
-    const isHidden = hidden || element.hasAttribute("hidden")
+    const children = element.hasAttribute("hidden") ? [] : [...element.childNodes]
     const attrs = [...element.attributes]
       .filter((attr) => attr.name !== "data-naos-node" && attr.name !== "data-naos-root")
       .map(
@@ -162,12 +168,12 @@ function describeStructure(node: Node, hidden = false): unknown {
       tag: element.localName,
       ns: element.namespaceURI,
       attrs,
-      children: [...element.childNodes].map((child) => describeStructure(child, isHidden)),
+      children: children.map(describeStructure),
     }
   }
   return {
     type: node.nodeType,
-    children: [...node.childNodes].map((child) => describeStructure(child, hidden)),
+    children: [...node.childNodes].map(describeStructure),
   }
 }
 
@@ -280,10 +286,18 @@ describe("hydration markers for components with static rows (#452)", () => {
     expect(rows.outerHTML).toBe(fresh.shadowRoot!.querySelector("ul.rows")!.outerHTML)
     expect(rows.querySelector("[data-naos-node], [data-naos-text]")).toBeNull()
 
-    button.click()
-    await tick()
-    host.setAttribute("label", "Bye")
-    await tick()
+    const freshButton = fresh.shadowRoot!.querySelector("button")!
+    for (const [target, trigger] of [
+      [host, button],
+      [fresh, freshButton],
+    ] as const) {
+      trigger.click()
+      await tick()
+      target.setAttribute("label", "Bye")
+      await tick()
+    }
+    // The branch that just opened was prerendered in one and built in the other.
+    expect(describeStructure(root)).toEqual(describeStructure(fresh.shadowRoot!))
 
     // Same server nodes, now updated.
     expect(root.querySelector("ul.rows")).toBe(rows)
@@ -298,6 +312,76 @@ describe("hydration markers for components with static rows (#452)", () => {
       "Bye",
       "b",
     ])
+  })
+
+  it("uses the prerendered content of a closed branch when it first opens", async () => {
+    const source = `
+      import { Match, Show, Switch, state } from "@naos-ui/core"
+      export function Panels() {
+        const open = state(false)
+        const count = state(0)
+        return (
+          <div>
+            <button class="open" onClick={() => open.set(true)}>open</button>
+            <Show when={open()} fallback={<i>closed</i>}>
+              <button class="count" onClick={() => count.set(count() + 1)}>{count()}</button>
+              <Show when={count() > 0}><b>{count()}</b></Show>
+            </Show>
+            <Switch>
+              <Match when={open()}><p>opened</p></Match>
+              <Match><p>waiting</p></Match>
+            </Switch>
+          </div>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(source, "panels")
+    const { errors, root } = await hydrate(code, html, tagName)
+    const nodes = [...root.querySelectorAll("*")]
+    const button = root.querySelector<HTMLElement>(".count")!
+    root.querySelector<HTMLElement>(".open")!.click()
+    await tick()
+    button.click()
+    await tick()
+    expect(button.textContent).toBe("1")
+    expect(root.querySelector("b")!.textContent).toBe("1")
+    expect([...root.querySelectorAll("*")]).toEqual(nodes)
+    expect(errors).toEqual([])
+  })
+
+  it("attaches listeners of a branch after the refs, and builds it when hydration fails", async () => {
+    const source = `
+      import { Show, on, state } from "@naos-ui/core"
+      const check = (element: HTMLElement) => {
+        if (element.title === "fail" && element.hasAttribute("data-naos-node")) throw new Error("bad prerender")
+      }
+      export function Wired({ title = "" }: { title?: string }) {
+        const count = state(0)
+        let box: HTMLInputElement | null = null
+        return (
+          <div>
+            <input type="checkbox" checked ref={box} />
+            <p title={title} ref={(element) => check(element)} />
+            <Show when={true}>
+              <button onClick={on(() => count.set(count() + 1), { once: !!box?.checked })}>{count()}</button>
+            </Show>
+          </div>
+        )
+      }
+    `
+    const { code, html, tagName } = compile(source, "wired", { mode: "production" })
+    for (const title of ["", "fail"]) {
+      const page = title ? html.replace("<p ", `<p title="${title}" `) : html
+      const { errors, root } = await hydrate(code, page, tagName)
+      const button = root.querySelector("button")!
+      button.click()
+      await tick()
+      button.click()
+      await tick()
+      expect(button.textContent).toBe("1")
+      expect(root.querySelectorAll("button")).toHaveLength(1)
+      expect(errors).toEqual([])
+    }
   })
 
   it("handles adjacent, empty, mixed, and SVG dynamic text without wrapper elements", async () => {
@@ -404,7 +488,7 @@ describe("hydration markers for components with static rows (#452)", () => {
   })
 
   it("hydrates prerendered markup with the template backend", async () => {
-    const { code, html, tagName } = compile(panelSource, "panel", "template")
+    const { code, html, tagName } = compile(panelSource, "panel", { domBackend: "template" })
     expect(code).toContain("__naosCreateTemplate`")
     expect(hydrationLookups(code)).toHaveLength(2)
     expect(count(html, "data-naos-node=")).toBe(1)
@@ -472,7 +556,7 @@ describe("hydration markers for components with static rows (#452)", () => {
         )
       }
     `
-    const { code, html, tagName } = compile(richSource, "rich-template", "template")
+    const { code, html, tagName } = compile(richSource, "rich-template", { domBackend: "template" })
     expect(code).toContain("__naosCreateTemplate`")
     expect(code).toContain("__naosDefineForm(this, {")
     expect(code).toContain("__naosReconcileKeyedList")
