@@ -195,7 +195,7 @@
       "enabled": false
     },
     {
-      "description": "Keep the Rust MSRV 1.98.0 check pin in CI untouched.",
+      "description": "Keep the Rust MSRV 1.100.0 check pin in CI untouched.",
       "matchManagers": [
         "github-actions"
       ],
@@ -206,7 +206,7 @@
         "rust",
         "rust-lang/rust"
       ],
-      "matchCurrentValue": "1.98.0",
+      "matchCurrentValue": "1.100.0",
       "enabled": false
     }
   ]
