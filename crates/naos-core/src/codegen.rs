@@ -4113,7 +4113,7 @@ impl<'a> CodeGenerator<'a> {
         self.mark_field_read(&content_field);
         self.mark_field_read(&fallback_field);
         self.control_state_fields
-            .push((active_field.clone(), "false"));
+            .push((active_field.clone(), "null"));
         self.mount_ops
             .push(DomOp::control(&variable, container, Some("show")));
         self.mount_ops.push(DomOp::field(&field, &variable));
@@ -4161,8 +4161,10 @@ impl<'a> CodeGenerator<'a> {
             container,
         ));
         if let Some(fallback) = optional_attribute(element, "fallback") {
+            // An update within the first one can come before the condition was
+            // evaluated, and then the fallback doesn't exist yet.
             self.branch_guards
-                .push((inactive.clone(), when_dependencies.clone()));
+                .push((format!("{active} === false"), when_dependencies.clone()));
             let fallback =
                 self.emit_branch(&fallback_variable, &fallback_field, is_eager, |generator| {
                     generator.emit_show_fallback(&fallback_variable, fallback, element.span)

@@ -74,10 +74,14 @@ fn show_should_evaluate_branch_bindings_only_while_the_branch_is_active() {
         assert!(position > content, "{binding}: {update}");
     }
     // The fallback is guarded the other way round and also reruns when the
-    // condition changes (`user` = bit 1, `guest` = bit 2 => mask 3).
-    assert!(update.contains("if (!this.#node1Active) {"), "{update}");
+    // condition changes (`user` = bit 1, `guest` = bit 2 => mask 3). It waits
+    // until the condition was evaluated once, because it is built then.
+    assert!(
+        update.contains("if (this.#node1Active === false) {"),
+        "{update}"
+    );
     assert!(update.contains("if (dirty & 3) {"), "{update}");
-    assert!(code.contains("  #node1Active = false;"), "{code}");
+    assert!(code.contains("  #node1Active = null;"), "{code}");
 }
 
 /// The generated `mount()` method body.

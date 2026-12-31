@@ -221,6 +221,92 @@ export function Cleared({ user = null, isSwitch = false }: { user?: User; isSwit
 }
 `
 
+const editorSource = `
+import { Show, host } from "@naos-ui/core"
+
+export function Editor({ isActive = false }: { isActive?: boolean } = {}) {
+  return (
+    <div>
+      <Show when={isActive}>
+        <x-notify
+          data-open={isActive}
+          onReady={() => host().element.dispatchEvent(new CustomEvent("ready"))}
+        />
+      </Show>
+    </div>
+  )
+}
+`
+
+// Opens its last branch in the middle of an update, from an element of its own
+// or from a component that opens a branch, too.
+const panelSource = (editor: string) => `
+import { Show, host } from "@naos-ui/core"
+
+const open = (element: HTMLElement & { active: string; hasTools: boolean }) => {
+  if (element.active) element.hasTools = true
+}
+
+export function Panel({ active = "", hasTools = false }: { active?: string; hasTools?: boolean } = {}) {
+  return (
+    <div>
+      <Show when={active}><x-act data-name="a" /></Show>
+      <x-notify data-open={active === "element"} onReady={() => open(host().element as never)} />
+      <${editor} isActive={active === "component"} onReady={() => open(host().element as never)} />
+      <Show when={active}><x-act data-name="b" /></Show>
+      <Show when={hasTools}><x-act data-name="c" /></Show>
+    </div>
+  )
+}
+`
+
+const nestedFallbackSource = `
+import { Show, host } from "@naos-ui/core"
+
+const read = (value: string) => value
+const rename = (element: HTMLElement) => {
+  ;(element as HTMLElement & { label: string }).label = "new"
+}
+
+export function NestedFallback({
+  isDone = false,
+  isOpen = false,
+  label = "old",
+}: { isDone?: boolean; isOpen?: boolean; label?: string } = {}) {
+  return (
+    <div>
+      <Show when={isOpen}>
+        <x-notify data-open={isOpen} onReady={() => rename(host().element)} />
+        <Show when={isDone} fallback={<i>{read(label)}</i>}><b>{read(label)}</b></Show>
+      </Show>
+    </div>
+  )
+}
+`
+
+const controlsSource = `
+import { Show, state } from "@naos-ui/core"
+
+const log = ((globalThis as { __naosControlsLog?: number[] }).__naosControlsLog = [] as number[])
+const read = (value: number) => {
+  log.push(value)
+  return value
+}
+
+export function Controls({ isOpen = false }: { isOpen?: boolean } = {}) {
+  const ready = state(0)
+  return (
+    <div>
+      ${`
+      <Show when={isOpen}>
+        <x-notify data-open={isOpen} onReady={() => ready.set(ready() + 1)} />
+        <b>{read(ready())}</b>
+      </Show>`.repeat(8)}
+    </div>
+  )
+}
+`
+
 const formSource = `
 import { Match, Show, Switch } from "@naos-ui/core"
 
@@ -614,6 +700,10 @@ beforeAll(async () => {
   compile("cleared", clearedSource)
   compile("form-state", formSource)
   compile("siblings", siblingsSource)
+  compile("editor", editorSource)
+  compile("panel", panelSource(tags.editor!))
+  compile("nested-fallback", nestedFallbackSource)
+  compile("controls", controlsSource)
   compile("rows", rowsSource)
   compile("chart", chartSource)
   compile("selection", selectionSource)
@@ -697,6 +787,10 @@ beforeAll(async () => {
     "cleared",
     "form-state",
     "siblings",
+    "editor",
+    "panel",
+    "nested-fallback",
+    "controls",
     "rows",
     "chart",
     "selection",
@@ -880,6 +974,41 @@ describe("a component that changes while children of a new branch connect", () =
     expect(visibleText(root.querySelector("div")!)).toBe("newnewnewnew")
     await tick()
     expect(log).toEqual([])
+    expect(errors).toEqual([])
+    done()
+  })
+
+  it("connects them in document order when another one opens in the middle", async () => {
+    for (const active of ["element", "component"]) {
+      const { element, errors, done } = await mount("panel")
+      const log = siblingsLog()
+      log.length = 0
+      Object.assign(element, { active })
+      expect(log.splice(0).join(), active).toBe("a,b,c")
+      expect(errors).toEqual([])
+      done()
+    }
+  })
+
+  it("updates before a nested branch has evaluated its condition", async () => {
+    const { element, root, errors, done } = await mount("nested-fallback")
+    Object.assign(element, { isOpen: true })
+    expect(errors).toEqual([])
+    expect(root.querySelector("i")!.textContent).toBe("new")
+    expect(root.querySelector("b")).toBeNull()
+    done()
+  })
+
+  it("collects the state changes of all branches that open", async () => {
+    const { element, root, errors, done } = await mount("controls")
+    const log = (globalThis as { __naosControlsLog?: number[] }).__naosControlsLog!
+    log.length = 0
+    Object.assign(element, { isOpen: true })
+    await tick()
+    // Once when it opens, and once for all changes.
+    expect(log).toHaveLength(16)
+    const texts = [...root.querySelectorAll("b")].map((item) => item.textContent)
+    expect(texts).toEqual(Array(8).fill(String(log.at(-1))))
     expect(errors).toEqual([])
     done()
   })

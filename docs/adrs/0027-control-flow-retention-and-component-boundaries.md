@@ -47,8 +47,9 @@ Naos needs durable, 2.x-compatible decisions for all three.
      as from a `flushSync()` in an event of a child, only writes the bindings.
      So a condition such as `when={user()}` still protects the bindings behind
      it. While content is created or inserted, an update waits until that is
-     done. Afterwards the update starts over if there was a change, and the
-     effects run once and find the content.
+     done. New branches are inserted in document order. Then the bindings of
+     whatever changed meanwhile are written, and the effects run once and find
+     the content.
    - If creating the content fails, for example in the options of a listener,
      nothing of it is inserted, and the next update tries again. If a binding
      fails after that, the update ends there, and the branch is inserted without
