@@ -135,7 +135,8 @@ exclusive (unnamed radios form one group). Initially, the first checked radio in
 group wins; a newly checked, inserted, or regrouped radio wins over its peers.
 Reactivating the selected radio has no effect or event.
 Disabled items cannot be activated. An item without a `value` uses its `label`,
-or else its text, as the value. For example:
+or else its text, as the value. The menu sets the `role`, `id` and ARIA state of
+its items when it first opens. For example:
 
 ```html
 <naos-menu label="Preferences">
