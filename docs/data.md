@@ -95,6 +95,8 @@ Fetch resources:
 * abort when the final resource instance is disposed;
 * dedupe equivalent in-flight keys;
 * keep cached data as `stale` while revalidating and expose `fetching`;
+* fetch again whenever a resource starts, unless its `staleTime` says that the
+  cached data is still fresh (see [Fresh Data](#fresh-data));
 * retry failed fetches when configured (`retry: { attempts, delay }`, where
   `delay` is milliseconds or a function of the 1-based attempt). `attempts`
   that isn't a non-negative number means no retries; `Infinity` retries until
@@ -108,6 +110,39 @@ Fetch resources:
   is dropped. A mutation result is dropped when a later mutation already
   committed or the key was deleted in the meantime; while a later optimistic
   mutation is still pending, the result becomes what that one rolls back to.
+
+### Fresh Data
+
+By default a resource shows cached data at once and fetches it again when it
+starts. A component that creates its resource when it mounts therefore sends a
+request every time it opens, and updates twice for data that is usually the
+same. `staleTime` is the time in milliseconds during which loaded data is good
+enough:
+
+```ts
+import { NaosResourceCache, fetchResource } from "@naos-ui/data"
+
+const cache = new NaosResourceCache({ staleTime: 30_000 })
+
+const countries = fetchResource(
+  "countries",
+  async (): Promise<string[]> => (await fetch("/api/countries")).json(),
+  { cache, staleTime: Number.POSITIVE_INFINITY },
+)
+```
+
+* A resource uses its own `staleTime`, or else the one of its cache. `0` always
+  fetches, `Number.POSITIVE_INFINITY` reuses loaded data of any age.
+* The time starts when data arrives: from a fetch, a subscription, `cache.set()`
+  or a mutation result. `initialData` and `optimisticData` don't count as
+  loaded. When an optimistic mutation rolls back, the data is as old as it was.
+* A mutation that keeps its result out of the cache (`populateCache: false`)
+  makes the data stale. So do a failed or aborted fetch and `cache.set()` with
+  `stale: true`.
+* It's checked when a resource starts. Nothing fetches on its own once the time
+  is over, and `refetch()` always fetches.
+* Entries from `cache.hydrate()` are loaded at that moment. Without a
+  `staleTime` they are reused as long as nothing replaces them.
 
 ## Component Lifecycle Binding
 

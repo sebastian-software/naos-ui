@@ -1,6 +1,6 @@
 import { runInNewContext } from "node:vm"
 
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
   NaosResourceCache,
@@ -10,7 +10,10 @@ import {
   replaceEqualDeep,
   subscriptionResource,
   type NaosResource,
+  type NaosResourceMutateOptions,
+  type NaosResourceSubscriber,
   type NaosResourceSubscriptionNext,
+  type NaosResourceSubscriptionOptions,
 } from "./index.js"
 
 describe("resource keys", () => {
@@ -463,7 +466,7 @@ describe("optimistic mutation ordering", () => {
         new Promise<number>((resolve) => {
           respond = resolve
         }),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     await expect(cache.mutate<number>("key", Promise.resolve(2))).resolves.toBe(2)
     respond(1)
@@ -483,7 +486,7 @@ describe("optimistic mutation ordering", () => {
         new Promise<number>((resolve) => {
           respond = resolve
         }),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     let reject!: (error: Error) => void
     const mutation = cache.mutate<number>(
@@ -513,11 +516,11 @@ describe("optimistic mutation ordering", () => {
         responses.push(resolve)
       })
     const first = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     await cache.mutate<number>("key", Promise.resolve(2))
     const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     expect(signals).toHaveLength(2)
     responses[1]!(3)
@@ -528,11 +531,11 @@ describe("optimistic mutation ordering", () => {
     expect(cache.snapshot("key")).toEqual({ status: "success", data: 3 })
 
     const third = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     await cache.mutate<number>("key", Promise.resolve(4))
     const fourth = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     third.release()
     expect(signals[2]!.aborted).toBe(true)
@@ -549,11 +552,11 @@ describe("optimistic mutation ordering", () => {
         signals.push(signal)
       })
     const first = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     await cache.mutate<number>("key", Promise.resolve(2))
     const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     expect(signals).toHaveLength(2)
     cache.delete("key")
@@ -625,7 +628,7 @@ describe("optimistic mutation ordering", () => {
       { optimisticData: 10 },
     )
     const fetch = cache.startFetch<number, Error, string>("key", "key", async () => 5, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     const b = cache.mutate<number>(
       "key",
@@ -656,7 +659,7 @@ describe("optimistic mutation ordering", () => {
     await first.promise
     first.release()
     const second = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     await second.promise
     second.release()
@@ -671,7 +674,7 @@ describe("optimistic mutation ordering", () => {
     const stop = cache.subscribe("key", () => {
       if (revalidation || cache.snapshot<number>("key").data !== 10) return
       revalidation = cache.startFetch<number, Error, string>("key", "key", async () => 11, {
-        revalidateIfStale: true,
+        staleTime: 0,
       }).promise
     })
     await cache.mutate<number>("key", Promise.resolve(10))
@@ -692,7 +695,7 @@ describe("optimistic mutation ordering", () => {
       { optimisticData: null },
     )
     const fetch = cache.startFetch<number | null, Error, string>("key", "key", async () => 1, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     expect(cache.snapshot("key")).toMatchObject({ status: "success", data: null })
     await fetch.promise
@@ -714,11 +717,11 @@ describe("optimistic mutation ordering", () => {
         new Promise<number>(() => {
           signals.push(signal)
         }),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     await cache.mutate<number>("key", Promise.resolve(2))
     const second = cache.startFetch<number, Error, string>("key", "key", async () => 3, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     await second.promise
     second.release()
@@ -949,7 +952,7 @@ describe("optimistic mutation ordering", () => {
       { optimisticData: 2 },
     )
     const fetch = cache.startFetch<number, Error, string>("key", "key", fetcher, {
-      revalidateIfStale: true,
+      staleTime: 0,
     })
     commit(3)
     await mutation
@@ -970,7 +973,7 @@ describe("optimistic mutation ordering", () => {
         new Promise<number>((resolve) => {
           respond = resolve
         }),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     let commitA!: (value: number) => void
     let rejectB!: (error: Error) => void
@@ -1009,7 +1012,7 @@ describe("optimistic mutation ordering", () => {
         new Promise<number>((resolve) => {
           respond = resolve
         }),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     await expect(
       cache.mutate<number>("key", Promise.reject(new Error("failed")), { optimisticData: 1 }),
@@ -1056,7 +1059,7 @@ describe("optimistic mutation ordering", () => {
       "key",
       "key",
       () => new Promise<number>(() => {}),
-      { revalidateIfStale: true },
+      { staleTime: 0 },
     )
     let reject!: (error: Error) => void
     const mutation = cache.mutate<number>(
@@ -1242,7 +1245,7 @@ describe("fetchResource", () => {
     const second = fetchResource("cache-key", fetcher, {
       cache,
       lazy: false,
-      revalidateIfStale: false,
+      staleTime: Number.POSITIVE_INFINITY,
     })
 
     expect(fetcher).toHaveBeenCalledTimes(1)
@@ -1256,7 +1259,7 @@ describe("fetchResource", () => {
     const resource = fetchResource("cache-key", fetcher, {
       cache,
       lazy: false,
-      revalidateIfStale: false,
+      staleTime: Number.POSITIVE_INFINITY,
     })
     await waitForSnapshot(resource, { data: "cached", status: "success" })
 
@@ -1290,6 +1293,363 @@ describe("fetchResource", () => {
     await resource.mutate?.(2, { revalidate: true })
 
     expect(resource.snapshot()).toEqual({ data: 3, status: "success" })
+  })
+})
+
+describe("staleTime", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function setup(options: { staleTime?: number } = {}) {
+    const cache = new NaosResourceCache(options)
+    let count = 0
+    const fetcher = vi.fn(async () => (count += 1))
+    const open = (staleTime?: number, initialData?: number) =>
+      fetchResource("key", fetcher, { cache, initialData, lazy: false, staleTime })
+    const settle = () => vi.advanceTimersByTimeAsync(0)
+    return { cache, fetcher, open, settle }
+  }
+
+  it("fetches again only once the loaded data is old enough", async () => {
+    const { fetcher, open, settle } = setup()
+    const first = open()
+    await settle()
+
+    vi.advanceTimersByTime(999)
+    const listener = vi.fn()
+    const second = open(1000)
+    second.subscribe(listener)
+    await settle()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(listener).not.toHaveBeenCalled()
+    expect(second.snapshot()).toEqual({ data: 1, status: "success" })
+
+    vi.advanceTimersByTime(1)
+    open(1000)
+    expect(first.snapshot()).toMatchObject({ fetching: true, stale: true })
+    await settle()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    // The refetch starts the time over.
+    vi.advanceTimersByTime(999)
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it("comes from the cache unless the resource sets its own", async () => {
+    const { fetcher, open, settle } = setup({ staleTime: 1000 })
+    open()
+    await settle()
+    open()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    open(0)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+    vi.advanceTimersByTime(5000)
+    open(10_000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    open()
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("doesn't hold back refetch(), even when the clock was set back", async () => {
+    const { fetcher, open, settle } = setup()
+    const resource = open(Number.POSITIVE_INFINITY)
+    await settle()
+    await resource.refetch?.()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    vi.setSystemTime(Date.now() - 60_000)
+    await resource.refetch?.()
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("doesn't take initial or optimistic data for loaded data", async () => {
+    const { cache, fetcher, open } = setup()
+    const first = open(Number.POSITIVE_INFINITY, 100)
+    expect(first.snapshot()).toMatchObject({ data: 100, stale: true })
+    first.dispose()
+    expect(cache.snapshot("key")).toMatchObject({ data: 100, stale: true })
+    open(Number.POSITIVE_INFINITY).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    const mutation = cache.mutate("other", new Promise<number>(() => {}), { optimisticData: 1 })
+    void mutation
+    const fetchOther = vi.fn(async () => 2)
+    fetchResource("other", fetchOther, {
+      cache,
+      lazy: false,
+      staleTime: Number.POSITIVE_INFINITY,
+    })
+    expect(fetchOther).toHaveBeenCalledTimes(1)
+  })
+
+  it("takes a mutation result for loaded data, but not data the mutation left as it was", async () => {
+    const { fetcher, open, settle } = setup()
+    const resource = open()
+    await settle()
+    vi.advanceTimersByTime(5000)
+    await resource.mutate?.(10)
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot()).toEqual({ data: 10, status: "success" })
+
+    await resource.mutate?.(Promise.resolve("created"), { populateCache: false })
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+
+    // The data is what it was before a mutation that failed.
+    await expect(
+      resource.mutate?.(Promise.reject(new Error("nope")), { optimisticData: 20 }),
+    ).rejects.toThrow("nope")
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it("doesn't take the initialData of a subscription for loaded data", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    let push: NaosResourceSubscriptionNext<number> | undefined
+    const connect = () =>
+      subscriptionResource(
+        "key",
+        (_key, { next }) => {
+          push = next as NaosResourceSubscriptionNext<number>
+          return () => {}
+        },
+        { cache, initialData: 32, subscriptionKeepAlive: 0 },
+      )
+    const seeded = connect()
+    expect(seeded.snapshot()).toEqual({ data: 32, status: "success" })
+    seeded.dispose()
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await settle()
+
+    connect()
+    push!(null, 50)
+    const resource = open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(resource.snapshot()).toEqual({ data: 50, status: "success" })
+  })
+
+  it("doesn't take optimistic data for loaded data when both are equal", async () => {
+    const { cache, fetcher, open } = setup()
+    cache.set("key", { data: 1, status: "success" })
+    const listener = vi.fn()
+    cache.subscribe("key", listener)
+    const first = cache.mutate<number>("key", Promise.resolve(2))
+    const second = cache.mutate<number>("key", Promise.reject(new Error("nope")), {
+      optimisticData: 1,
+      rollbackOnError: false,
+    })
+    await expect(second).rejects.toThrow("nope")
+    await first
+    expect(listener).not.toHaveBeenCalled()
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it("fetches while an optimistic mutation hides the loaded data", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    let fail!: (error: Error) => void
+    const pending = new Promise<number>((_resolve, reject) => (fail = reject))
+    const mutation = cache.mutate("key", pending, { optimisticData: 32 })
+    open(Number.POSITIVE_INFINITY).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+
+    // The rollback brings the loaded data back, and its age.
+    fail(new Error("nope"))
+    await expect(mutation).rejects.toThrow("nope")
+    vi.advanceTimersByTime(500)
+    open(501).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("keeps a newer result fresh when an older mutation settles", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    for (const populateCache of [undefined, false] as const) {
+      let finish!: (value: number) => void
+      const older = cache.mutate<number, number>(
+        "key",
+        new Promise<number>((resolve) => (finish = resolve)),
+        { populateCache } as NaosResourceMutateOptions<number>,
+      )
+      await cache.mutate<number>("key", 4)
+      finish(3)
+      await older
+      const resource = open(Number.POSITIVE_INFINITY)
+      expect(resource.snapshot()).toEqual({ data: 4, status: "success" })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it("rolls back to a result that arrived meanwhile, and to its age", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    const mutate = (optimisticData: number) => {
+      let settlers!: { resolve: (value: number) => void; reject: (error: Error) => void }
+      const next = new Promise<number>((resolve, reject) => (settlers = { reject, resolve }))
+      return { ...settlers, done: cache.mutate<number>("key", next, { optimisticData }) }
+    }
+    // A mutation result under a later mutation that fails.
+    const first = mutate(10)
+    const second = mutate(20)
+    first.resolve(3)
+    await first.done
+    vi.advanceTimersByTime(500)
+    second.reject(new Error("nope"))
+    await expect(second.done).rejects.toThrow("nope")
+    expect(open(501).snapshot()).toEqual({ data: 3, status: "success" })
+    expect(fetcher).not.toHaveBeenCalled()
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // A fetch result under a mutation that fails.
+    cache.delete("key")
+    open()
+    const third = mutate(30)
+    await settle()
+    vi.advanceTimersByTime(500)
+    third.reject(new Error("nope"))
+    await expect(third.done).rejects.toThrow("nope")
+    expect(open(501).snapshot()).toEqual({ data: 2, status: "success" })
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    open(500)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("fetches when a mutation without a result overlapped the last fetch", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    // Nothing to show yet, so the older fetch still fills the cache.
+    const resource = open()
+    await cache.mutate("key", "created", { populateCache: false })
+    await settle()
+    expect(resource.snapshot()).toEqual({ data: 1, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+
+    // What a later mutation rolls back to is outdated as well.
+    let finish!: (value: string) => void
+    const created = cache.mutate("key", new Promise<string>((resolve) => (finish = resolve)), {
+      populateCache: false,
+    })
+    let fail!: (error: Error) => void
+    const failing = cache.mutate("key", new Promise<number>((_, reject) => (fail = reject)), {
+      optimisticData: 9,
+    })
+    finish("created")
+    await created
+    fail(new Error("nope"))
+    await expect(failing).rejects.toThrow("nope")
+    expect(resource.snapshot()).toEqual({ data: 2, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
+  it("fetches after a retry of a failed fetch was aborted", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    const resource = open()
+    await settle()
+    fetcher.mockRejectedValueOnce(new Error("offline"))
+    await expect(resource.refetch?.()).rejects.toThrow("offline")
+    open().dispose()
+    resource.dispose()
+    expect(cache.snapshot("key")).toEqual({ data: 1, stale: true, status: "success" })
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+  })
+
+  it("keeps the age of data that is also set for another key", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    open()
+    await settle()
+    vi.advanceTimersByTime(1000)
+    cache.set("other", cache.snapshot("key"))
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    await settle()
+
+    await cache.mutate("key", "created", { populateCache: false })
+    cache.set("other", cache.snapshot("key"))
+    open(Number.POSITIVE_INFINITY)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+
+    // The cache takes the state as it is, whatever it was made of.
+    class Loaded {
+      get data() {
+        return 42
+      }
+      get status() {
+        return "success" as const
+      }
+    }
+    const loaded = new Loaded()
+    for (const key of ["one", "two"]) {
+      cache.set(key, loaded)
+      expect(cache.snapshot(key).data).toBe(42)
+    }
+  })
+
+  it("joins a running fetch even with fresh data", async () => {
+    const { cache, open, settle } = setup()
+    const first = open()
+    await settle()
+    void first.refetch?.()
+    const second = open(1000)
+    first.dispose()
+    expect(second.snapshot()).toMatchObject({ data: 1, fetching: true })
+    await settle()
+    expect(cache.snapshot("key")).toEqual({ data: 2, status: "success" })
+  })
+
+  it("fetches after a failed refetch, a delete() and data set as stale", async () => {
+    const { cache, fetcher, open, settle } = setup()
+    const resource = open()
+    await settle()
+
+    fetcher.mockRejectedValueOnce(new Error("offline"))
+    await expect(resource.refetch?.()).rejects.toThrow("offline")
+    expect(resource.snapshot()).toMatchObject({ data: 1, status: "error" })
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    await settle()
+
+    cache.set("key", { data: 50, stale: true, status: "success" })
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(4)
+    await settle()
+
+    cache.delete("key")
+    void cache.mutate("key", new Promise<number>(() => {}), { optimisticData: 1 })
+    open(1000)
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it("counts restored data from hydrate() on, or keeps it without a staleTime", async () => {
+    const { cache, fetcher, open } = setup()
+    cache.hydrate([["key", 7]])
+    vi.advanceTimersByTime(60_000)
+    const resource = open()
+    expect(resource.snapshot()).toEqual({ data: 7, status: "success" })
+    open(60_001)
+    expect(fetcher).not.toHaveBeenCalled()
+    open(60_000).dispose()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    cache.hydrate([["key", 8]])
+    await cache.mutate("key", "created", { populateCache: false })
+    open()
+    expect(fetcher).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -2035,6 +2395,19 @@ describe("cache eviction", () => {
 })
 
 describe("subscriptionResource", () => {
+  it("accepts options without a data type next to a typed subscriber", () => {
+    const cache = new NaosResourceCache()
+    const options: NaosResourceSubscriptionOptions = { subscriptionKeepAlive: 0 }
+    const subscriber: NaosResourceSubscriber<number, string> = (_key, { next }) => {
+      next(null, 1)
+      return () => {}
+    }
+    cache.attachSubscription("typed", "typed", subscriber, options)
+    expect(cache.snapshot("typed")).toEqual({ data: 1, status: "success" })
+    // @ts-expect-error -- the initial data has to fit the subscriber
+    cache.attachSubscription("typed", "typed", subscriber, { initialData: "one" })
+  })
+
   it("shares one subscription for equivalent keys", () => {
     const cache = new NaosResourceCache({ subscriptionKeepAlive: 0 })
     const dispose = vi.fn()
@@ -2203,7 +2576,7 @@ describe("handle ownership", () => {
     cache.set("hit", { data: "cached", status: "success" })
 
     const handle = cache.startFetch("hit", "hit", async () => "fresh", {
-      revalidateIfStale: false,
+      staleTime: Number.POSITIVE_INFINITY,
     })
     handle.release()
     cache.set("hit", { data: "newer", status: "success" })
