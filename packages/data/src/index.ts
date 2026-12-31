@@ -195,10 +195,12 @@ export type NaosResourceFetchOptions<Data> = {
   /** Data to show before the first fetch settles. */
   initialData?: Data
   /**
-   * `false` reuses cached data without fetching again. Entries restored by
-   * `cache.hydrate()` are refetched only when this is `true`.
+   * How long (in milliseconds) loaded data counts as fresh. A resource that
+   * starts within that time shows the cached data and doesn't fetch. `0`
+   * always fetches, `Number.POSITIVE_INFINITY` reuses loaded data of any age.
+   * Defaults to the cache's `staleTime`.
    */
-  revalidateIfStale?: boolean
+  staleTime?: number
   /** Retry failed fetches. */
   retry?: NaosResourceRetryOptions
   /**
@@ -246,7 +248,9 @@ export type NaosResourceSubscriber<Data, Key extends NaosEnabledResourceKey, Err
 ) => () => void
 
 /** Options for {@link NaosResourceCache.attachSubscription}. */
-export type NaosResourceSubscriptionOptions = {
+export type NaosResourceSubscriptionOptions<Data = never> = {
+  /** Data to show before the first push arrives. */
+  initialData?: Data
   /**
    * Overrides the cache's `subscriptionKeepAlive` (in milliseconds) for this
    * subscription. `0` tears down immediately when the last handle disposes.
@@ -261,11 +265,9 @@ export type NaosResourceSubscriptionOptions = {
 }
 
 /** Options for {@link subscriptionResource}. */
-export type NaosSubscriptionResourceOptions<Data> = NaosResourceSubscriptionOptions & {
+export type NaosSubscriptionResourceOptions<Data> = NaosResourceSubscriptionOptions<Data> & {
   /** Cache to use. Defaults to {@link defaultNaosResourceCache}; pass a request cache on the server. */
   cache?: NaosResourceCache
-  /** Data to show before the first push arrives. */
-  initialData?: Data
 }
 
 /** Options for {@link NaosResourceCache}. */
@@ -277,6 +279,11 @@ export type NaosResourceCacheOptions = {
    * Defaults to five minutes.
    */
   keepAlive?: number
+  /**
+   * The `staleTime` of resources that don't set their own. Without it, every
+   * resource that starts fetches again, unless `hydrate()` restored its entry.
+   */
+  staleTime?: number
   /**
    * How long (in milliseconds) a push subscription stays open after its last
    * handle is disposed before tearing down the upstream subscription.
@@ -301,6 +308,12 @@ const MAX_TIMEOUT_MS = 2_147_483_647
 
 type CacheEntry<Data, Error> = {
   state: NaosResourceState<Data, Error>
+  /**
+   * When the data of `state` was fetched, pushed or set, in milliseconds since
+   * the epoch. Initial, optimistic and `stale` data has no such time, nor has
+   * data that a mutation left outdated.
+   */
+  loadedAt: number | undefined
   listeners: Set<() => void>
   retains: number
   /** Bumped by `delete()`, so mutations started before it never write. */
@@ -332,6 +345,8 @@ type ActiveSubscription = {
 
 type OptimisticMutation = {
   previous: NaosResourceState<unknown, unknown>
+  /** The `loadedAt` that belongs to `previous`. */
+  loadedAt: number | undefined
   /** Clock value when the mutation started; a higher one started later. */
   sequence: number
 }
@@ -352,6 +367,7 @@ export class NaosResourceCache {
   readonly #evictions = new Map<string, number>()
   #evictionTimer: ReturnType<typeof setTimeout> | undefined
   readonly #keepAlive: number
+  readonly #staleTime: number | undefined
   readonly #subscriptionKeepAlive: number
   readonly #structuralSharing: boolean
   // Logical clock ordering fetch starts, mutation starts and commits.
@@ -360,6 +376,7 @@ export class NaosResourceCache {
   constructor(options: NaosResourceCacheOptions = {}) {
     const keepAlive = options.keepAlive ?? defaultKeepAlive
     this.#keepAlive = Number.isNaN(keepAlive) ? defaultKeepAlive : Math.max(0, keepAlive)
+    this.#staleTime = options.staleTime
     const fallbackSubscriptionKeepAlive = Math.min(defaultSubscriptionKeepAlive, this.#keepAlive)
     const subscriptionKeepAlive = options.subscriptionKeepAlive ?? fallbackSubscriptionKeepAlive
     this.#subscriptionKeepAlive = Number.isNaN(subscriptionKeepAlive)
@@ -413,16 +430,18 @@ export class NaosResourceCache {
     key: string,
     state: NaosResourceState<Data, Error>,
     structuralSharing: boolean,
+    isOutdated = state.status !== "success" || state.stale === true,
   ): void {
     this.#optimistic.delete(key)
     this.#restored.delete(key)
-    this.#write(key, state, structuralSharing)
+    this.#write(key, state, structuralSharing, isOutdated ? undefined : Date.now())
   }
 
   #write<Data, Error = unknown>(
     key: string,
     state: NaosResourceState<Data, Error>,
     structuralSharing = this.#structuralSharing,
+    loadedAt?: number,
   ): void {
     this.#restored.delete(key)
     const isIdle = this.#evictions.has(key)
@@ -435,6 +454,7 @@ export class NaosResourceCache {
           nextState = { ...state, data: sharedData } as NaosResourceState<Data, Error>
         }
       }
+      entry.loadedAt = loadedAt
       if (statesEqual(entry.state, nextState)) {
         return
       }
@@ -509,6 +529,7 @@ export class NaosResourceCache {
     }
 
     entry.state = { status: "pending" }
+    entry.loadedAt = undefined
     notifyListeners(entry.listeners)
   }
 
@@ -568,6 +589,7 @@ export class NaosResourceCache {
     // Fetches overlapping this mutation can't overwrite what it writes; see
     // startFetch(). A newer mutation or a delete() supersedes this one.
     const existing = this.#entries.get(key)
+    const loadedAt = existing?.loadedAt
     // An entry a resource used or was evicting follows the eviction rules
     // again once the mutation ends; one only the cache API ever wrote doesn't.
     const managed =
@@ -597,7 +619,7 @@ export class NaosResourceCache {
           typeof options.optimisticData === "function"
             ? (options.optimisticData as (current: Data | undefined) => Data)(current)
             : options.optimisticData
-        mutation = { previous, sequence }
+        mutation = { loadedAt, previous, sequence }
         const mutations = this.#optimistic.get(key) ?? []
         mutations.push(mutation)
         this.#optimistic.set(key, mutations)
@@ -638,9 +660,13 @@ export class NaosResourceCache {
               }
             : undefined
         finish(true)
+        if (options.populateCache === false && !newerCommitted) this.#outdate(key)
         if (base) {
           for (const other of this.#optimistic.get(key) ?? []) {
-            if (other.sequence < sequence || other === later) other.previous = base
+            if (other.sequence < sequence || other === later) {
+              other.previous = base
+              other.loadedAt = Date.now()
+            }
           }
         }
         if (mutation) this.#settleOptimistic(key, mutation, false)
@@ -656,6 +682,7 @@ export class NaosResourceCache {
         this.set(key, { data, status: "success" })
       } else {
         finish(true)
+        this.#outdate(key)
         if (mutation) this.#settleOptimistic(key, mutation, false)
       }
       return result
@@ -685,25 +712,38 @@ export class NaosResourceCache {
     }
   }
 
+  /** The data of a key, also what mutations roll back to, no longer counts as loaded. */
+  #outdate(key: string): void {
+    this.#restored.delete(key)
+    const entry = this.#entries.get(key)
+    if (entry) entry.loadedAt = undefined
+    for (const mutation of this.#optimistic.get(key) ?? []) mutation.loadedAt = undefined
+  }
+
   #settleOptimistic(key: string, mutation: OptimisticMutation, rollback: boolean): void {
     const mutations = this.#optimistic.get(key)
     const index = mutations?.indexOf(mutation) ?? -1
     if (!mutations || index < 0) return
-    let restore: NaosResourceState<unknown, unknown> | undefined
-    if (rollback) {
-      const next = mutations[index + 1]
-      if (next) next.previous = mutation.previous
-      else restore = mutation.previous
-    }
+    const { loadedAt, previous } = mutation
+    const next = mutations[index + 1]
+    if (rollback && next) Object.assign(next, { loadedAt, previous })
     if (rollback) mutations.splice(index, 1)
     else mutations.splice(0, index + 1)
     if (mutations.length === 0) this.#optimistic.delete(key)
-    if (restore) this.#write(key, restore)
+    if (rollback && !next) this.#write(key, previous, undefined, loadedAt)
+  }
+
+  #isFresh(key: string, staleTime = this.#staleTime): boolean {
+    if (staleTime === undefined) return this.#restored.has(key)
+    // A negative age means that the clock was set back.
+    const age = Date.now() - (this.#entries.get(key)?.loadedAt ?? Number.NEGATIVE_INFINITY)
+    return age >= 0 && age < staleTime
   }
 
   /**
-   * Start or join the fetch for a key. Equal keys share one in-flight fetch.
-   * Call `release()` when the caller no longer needs it.
+   * Start or join the fetch for a key. Equal keys share one in-flight fetch,
+   * and data that is still fresh (see `staleTime`) needs none. Call `release()`
+   * when the caller no longer needs it.
    */
   startFetch<Data, Error, Key extends NaosEnabledResourceKey>(
     key: string,
@@ -711,18 +751,6 @@ export class NaosResourceCache {
     fetcher: NaosResourceFetcher<Data, Key>,
     options: NaosResourceFetchOptions<Data> = {},
   ): { promise: Promise<Data>; release: () => void } {
-    const previous = this.snapshot<Data, Error>(key)
-    if (
-      previous.status === "success" &&
-      (options.revalidateIfStale === false ||
-        (this.#restored.has(key) && options.revalidateIfStale !== true))
-    ) {
-      return {
-        promise: Promise.resolve(previous.data),
-        release: this.retain(key),
-      }
-    }
-
     // A fetch that started before a committed mutation can't answer for the
     // key anymore: start a fresh one instead of joining it.
     const existing = this.#fetches.get(key) as InflightFetch<Data> | undefined
@@ -731,6 +759,14 @@ export class NaosResourceCache {
       return {
         promise: existing.promise,
         release: once(() => this.#releaseFetch(key, existing)),
+      }
+    }
+
+    const previous = this.snapshot<Data, Error>(key)
+    if (previous.status === "success" && this.#isFresh(key, options.staleTime)) {
+      return {
+        promise: Promise.resolve(previous.data),
+        release: this.retain(key),
       }
     }
 
@@ -800,9 +836,19 @@ export class NaosResourceCache {
       .then((data) => {
         if (owns()) {
           if (keepsNewerData()) {
-            this.#settleOutdated(key, record.startedAt, () => ({ data, status: "success" }))
+            this.#settleOutdated(
+              key,
+              record.startedAt,
+              () => ({ data, status: "success" }),
+              Date.now(),
+            )
           } else {
-            this.#set<Data, Error>(key, { data, status: "success" }, structuralSharing)
+            this.#set<Data, Error>(
+              key,
+              { data, status: "success" },
+              structuralSharing,
+              this.#committedSince(key, record.startedAt),
+            )
           }
         }
         return data
@@ -844,10 +890,16 @@ export class NaosResourceCache {
     key: string,
     argument: Key,
     subscriber: NaosResourceSubscriber<Data, Key, Error>,
-    options: NaosResourceSubscriptionOptions = {},
+    options: NaosResourceSubscriptionOptions<NoInfer<Data>> = {},
   ): () => void {
     const keepAlive = this.#resolveSubscriptionKeepAlive(options.subscriptionKeepAlive)
     const structuralSharing = options.structuralSharing ?? this.#structuralSharing
+    // Seed only an entry without data: a running shared subscription (or a
+    // hydrated entry) already holds newer data than the seed.
+    const { initialData } = options
+    if (initialData !== undefined && stateData(this.snapshot(key)) === undefined) {
+      this.#write(key, { data: initialData, status: "success" })
+    }
     const existing = this.#subscriptions.get(key)
     if (existing) {
       if (existing.teardownTimer !== undefined) {
@@ -971,6 +1023,7 @@ export class NaosResourceCache {
         epoch: 0,
         lastCommit: 0,
         listeners: new Set(),
+        loadedAt: undefined,
         newestCommitted: 0,
         pendingMutations: 0,
         retains: 0,
@@ -1094,9 +1147,13 @@ export class NaosResourceCache {
     key: string,
     startedAt: number,
     rebase: (base: NaosResourceState<unknown, unknown>) => NaosResourceState<unknown, unknown>,
+    loadedAt?: number,
   ): void {
     const oldest = this.#optimistic.get(key)?.[0]
-    if (oldest && !this.#committedSince(key, startedAt)) oldest.previous = rebase(oldest.previous)
+    if (oldest && !this.#committedSince(key, startedAt)) {
+      oldest.previous = rebase(oldest.previous)
+      oldest.loadedAt = loadedAt
+    }
     this.#clearFetching(key)
   }
 
@@ -1329,7 +1386,7 @@ export function fetchResource<Data, Key extends NaosResourceKey>(
       resourceKey,
       resourceArgument,
       fetcher,
-      force ? { ...options, revalidateIfStale: true } : options,
+      force ? { ...options, staleTime: 0 } : options,
     )
     if (disposed) {
       fetch.release()
@@ -1463,15 +1520,6 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
   const cache = options.cache ?? defaultNaosResourceCache
   assertRequestCache(cache)
 
-  // Seed only an entry without data: a running shared subscription (or a
-  // hydrated entry) already holds newer data than the seed.
-  if (
-    options.initialData !== undefined &&
-    stateData(cache.snapshot<Data, Error>(normalized.key)) === undefined
-  ) {
-    cache.set<Data, Error>(normalized.key, { data: options.initialData, status: "success" })
-  }
-
   const releaseEntry = cache.retain(normalized.key)
   let releaseSubscription: () => void
   try {
@@ -1480,6 +1528,7 @@ export function subscriptionResource<Data, Key extends NaosResourceKey, Error = 
       normalized.argument as Exclude<Key, NaosDisabledResourceKey> & NaosEnabledResourceKey,
       subscriber,
       {
+        initialData: options.initialData,
         structuralSharing: options.structuralSharing,
         subscriptionKeepAlive: options.subscriptionKeepAlive,
       },

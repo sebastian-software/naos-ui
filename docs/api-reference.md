@@ -161,7 +161,8 @@ const dispose = autoLayout(list, { layout: "snappy", enter: "fade" })
 
 `null`, `undefined`, and `false` keys disable a resource. Fetchers receive an
 `AbortSignal`; equivalent in-flight keys are deduped; cached data is retained as
-stale while revalidation runs. Subscription resources share equivalent upstream
+stale while revalidation runs. `staleTime` (on the cache or a fetch resource)
+skips that revalidation while the data is younger. Subscription resources share equivalent upstream
 subscriptions and keep idle subscriptions alive for `subscriptionKeepAlive` ms
 (defaults to `500` ms, capped at `keepAlive`; pass `0` for immediate teardown)
 so rapid unmount/remount cycles avoid re-subscribing. Cache writes apply
