@@ -1269,7 +1269,15 @@ describe("prefetch", () => {
       await restOnLink()
       expect(loader).toHaveBeenCalledTimes(1)
 
+      // The page that is open, or loads by itself, doesn't need it.
+      intersect([anchor])
+      await router.navigate("/items/9")
+      expect(loader).toHaveBeenCalledTimes(1)
+      await restOnLink()
+      expect(loader).toHaveBeenCalledTimes(1)
+
       // Stopped while a link waits.
+      anchor.setAttribute("href", "/items/8")
       intersect([anchor])
       router.stop()
       await restOnLink()
@@ -2102,6 +2110,11 @@ describe("data of layouts that stay mounted", () => {
     expect(layout().naosRoute!.url.pathname).toBe("/shop/eu/shelf/1/item/1")
     await router.navigate("/shop/eu/shelf/1/item/2")
     expect(loaded()).toEqual(["item"])
+    // A layout can also be the page, which always loads, and a layout again.
+    await router.navigate("/shop/eu/shelf/1")
+    expect(loaded()).toEqual(["shelf"])
+    await router.navigate("/shop/eu/shelf/1/item/2")
+    expect(loaded()).toEqual(["item"])
 
     // Own params of a level, and everything below it.
     await router.navigate("/shop/eu/shelf/2/item/2")
@@ -2120,6 +2133,8 @@ describe("data of layouts that stay mounted", () => {
     expect(loaded()).toEqual(["shop", "shelf", "item"])
     await router.reload()
     expect(loaded()).toEqual(["shop", "shelf", "item"])
+    await router.navigate(new URL("/shop/eu/shelf/1/item/1/?sort=price", document.baseURI))
+    expect(loaded()).toEqual(["shop", "shelf", "item"])
     await router.navigate("/")
     await router.navigate("/shop/eu/info")
     expect(loaded()).toEqual(["shop", "info"])
@@ -2135,53 +2150,69 @@ describe("data of layouts that stay mounted", () => {
     expect(loaded()).toEqual(["shop", "shelf", "item"])
   })
 
-  it("loads again when a layout is removed while a page loads", async () => {
-    const { layout, loaded, router, server, waits } = setup()
-    await router.navigate("/shop/eu/shelf/1/item/1")
-    loaded()
-    let finish = () => {}
-    waits.item = new Promise((resolve) => (finish = resolve))
-    const navigation = router.navigate("/shop/eu/shelf/1/item/2")
-    await waitForRouterWork()
-    expect(loaded()).toEqual(["item"])
-    const [shop, shelf] = [layout(), layout().querySelector("app-kept-layout")!]
-    shelf.remove()
-    server.version = 1
-    finish()
-    await navigation
-    expect(loaded()).toEqual(["shelf"])
-    const mounted = layout().querySelector<ReturnType<typeof layout>>("app-kept-layout")!
-    expect(layout()).toBe(shop)
-    expect(mounted).not.toBe(shelf)
-    expect(mounted.naosRoute!.data).toEqual({ name: "shelf", version: 1 })
-    expect(shop.naosRoute!.data).toEqual({ name: "shop", version: 0 })
+  it("loads again when a layout is removed before the page mounts", async () => {
+    for (const isInTransition of [false, true]) {
+      const { layout, loaded, router, server, waits } = setup()
+      await router.navigate("/shop/eu/shelf/1/item/1")
+      loaded()
+      const [shop, shelf] = [layout(), layout().querySelector("app-kept-layout")!]
+      const change = () => {
+        shelf.remove()
+        server.version = 1
+      }
+      let finish = () => {}
+      let transitions = 0
+      waits.item = isInTransition ? undefined : new Promise((resolve) => (finish = resolve))
+      ;(document as { startViewTransition?: unknown }).startViewTransition = (
+        update: () => void,
+      ) => {
+        transitions += 1
+        change()
+        update()
+        return {}
+      }
+      const navigation = router.navigate("/shop/eu/shelf/1/item/2", {
+        viewTransition: isInTransition,
+      })
+      if (!isInTransition) {
+        await waitForRouterWork()
+        change()
+        finish()
+      }
+      const match = await navigation
+      delete (document as { startViewTransition?: unknown }).startViewTransition
+      expect(transitions).toBe(isInTransition ? 1 : 0)
+      expect(match!.data).toEqual({ name: "item", version: 1 })
+      expect(loaded()).toEqual(["item", "shop", "shelf", "item"])
+      const mounted = layout().querySelector<ReturnType<typeof layout>>("app-kept-layout")!
+      expect(layout()).toBe(shop)
+      expect(mounted).not.toBe(shelf)
+      expect(mounted.naosRoute!.data).toEqual({ name: "shelf", version: 1 })
+      expect(shop.naosRoute!.data).toEqual({ name: "shop", version: 1 })
+      // From there on it is kept again.
+      await router.navigate("/shop/eu/shelf/1/item/3")
+      expect(loaded()).toEqual(["item"])
+    }
   })
 
-  it("doesn't keep what loaded before and after a layout was removed", async () => {
-    const { finishAction, layout, loaded, router, waits } = setup()
-    await router.navigate("/shop/eu/order")
-    const submission = router.submit("/shop/eu/order", { formData: {}, method: "post" })
-    await waitForRouterWork()
-    await router.navigate("/shop/eu/shelf/1/item/1")
-    let finish = () => {}
-    waits.item = new Promise((resolve) => (finish = resolve))
-    const url = new URL("/shop/eu/shelf/1/item/2", document.baseURI)
-    const navigation = router.navigate(url)
-    layout().querySelector("app-kept-layout")!.remove()
-    // The shelf loads after both changes, the shop loaded before them.
-    finishAction()
-    await submission
-    url.search = "?lang=de"
+  it("stops a prefetch that a failed navigation took over", async () => {
+    const { loaded, router, signals, waits } = setup()
+    await router.navigate("/shop/eu/info")
     loaded()
-    finish()
-    await navigation
-    expect(loaded()).toEqual(["shelf"])
-    await router.navigate("/shop/eu/shelf/1/item/3?lang=de")
-    expect(loaded()).toEqual(["shop", "shelf", "item"])
-    expect(layout().naosRoute!.data).toEqual({ name: "shop", version: 1 })
-    // And from there on it is kept again.
-    await router.navigate("/shop/eu/shelf/1/item/4?lang=de")
-    expect(loaded()).toEqual(["item"])
+    // Prefetched while the layout is mounted, but it is gone by then.
+    let finishItem: (error: unknown) => void = () => {}
+    waits.item = new Promise((_, reject) => (finishItem = reject))
+    const prefetch = router.prefetch("/shop/eu/shelf/1/item/1")
+    await waitForRouterWork()
+    expect(loaded()).toEqual(["shelf", "item"])
+    const { item } = signals
+    item!.addEventListener("abort", () => finishItem(item!.reason))
+    document.querySelector("[data-outlet]")!.replaceChildren()
+    waits.shop = Promise.reject(new Error("no shop"))
+    await expect(router.navigate("/shop/eu/shelf/1/item/1")).rejects.toThrow("no shop")
+    expect(loaded()).toEqual(["shop"])
+    expect(item!.aborted).toBe(true)
+    await expect(prefetch).rejects.toThrow("no shop")
   })
 
   it("stops prefetching data that a layout keeps by now", async () => {
