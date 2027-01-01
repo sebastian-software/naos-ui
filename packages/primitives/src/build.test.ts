@@ -92,7 +92,7 @@ describe("@naos-ui/primitives build output", () => {
     }
     expect(presence).toContain('"naos-motion-presence-spring-snappy"')
     expect(dialog).not.toContain('style: "--naos-presence-motion-duration')
-    expect(dropdown).toContain('from "./internal/behavior/disclosure.js"')
+    expect(dropdown).toContain('from "./internal/behavior/dropdown.js"')
     expect(hoverCardComponent).toContain('from "./internal/behavior/presence.js"')
     expect(hoverCardComponent).toContain("getNaosPresenceMotionAttributes")
     expect(popover).toContain('from "./internal/behavior/native-popover.js"')

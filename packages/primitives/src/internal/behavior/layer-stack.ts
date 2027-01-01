@@ -39,6 +39,27 @@ const focusableSelector = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(", ")
 
+/** Whether `element` is on the page, as opposed to inside something hidden. */
+function isRendered(element: Element): boolean {
+  let current: Element | null = element
+  // With `display: contents` it has no box of its own, so its parent decides.
+  while (current && current.checkVisibility?.() === false) {
+    if (getComputedStyle(current).display !== "contents") return false
+    const parent: Node | null = current.assignedSlot ?? current.parentNode
+    current = parent instanceof ShadowRoot ? parent.host : (parent as Element | null)
+  }
+  return true
+}
+
+/**
+ * The layers open in `doc`, innermost last. Something around an overlay can
+ * hide it without closing it, such as a closed native dialog. Until it's back
+ * on the page, it must not take keys, presses or focus (#659).
+ */
+function renderedLayers(doc: Document): OverlayLayer[] {
+  return openLayers.filter((layer) => layer.doc === doc && isRendered(layer.element))
+}
+
 function drillActiveElement(root: Document | ShadowRoot): Element | null {
   let active = root.activeElement
   while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement
@@ -273,7 +294,7 @@ function handlePointerDown(
   allowDefer = true,
 ): void {
   if (handledPointerEvents.has(event)) return
-  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  const docLayers = renderedLayers(doc)
   if (docLayers.length === 0) return
 
   // If the event is descending into an inner enclosing shadow root of any open
@@ -318,7 +339,7 @@ function handleFocusIn(doc: Document, event: FocusEvent): void {
   if (handledFocusEvents.has(event)) return
   handledFocusEvents.add(event)
 
-  const docLayers = openLayers.filter((layer) => layer.doc === doc)
+  const docLayers = renderedLayers(doc)
   if (docLayers.length === 0) return
 
   const target = (event.composedPath()[0] as Node | undefined) ?? (event.target as Node | null)
@@ -396,7 +417,7 @@ function attachDocumentListeners(doc: Document): VoidFunction {
     "keydown",
     (event) => {
       if (event.defaultPrevented || event.isComposing) return
-      const docLayers = openLayers.filter((layer) => layer.doc === doc)
+      const docLayers = renderedLayers(doc)
       if (docLayers.length === 0) return
 
       if (event.key === "Escape") {
@@ -450,11 +471,15 @@ function detachDocumentListeners(doc: Document): void {
   }
 }
 
-/** Registers an open overlay on the shared ordered layer stack. */
+/**
+ * Registers an open overlay on the shared ordered layer stack: on top, but
+ * below the overlays inside it in case one of them opened first.
+ */
 export function registerOverlayLayer(layer: OverlayLayer): VoidFunction {
   const existing = openLayers.indexOf(layer)
   if (existing !== -1) openLayers.splice(existing, 1)
-  openLayers.push(layer)
+  const inside = openLayers.findIndex((other) => isInFlatTree(other.element, layer.element))
+  openLayers.splice(inside === -1 ? openLayers.length : inside, 0, layer)
   const stopDoc = attachDocumentListeners(layer.doc)
   const stopShadows = enclosingShadowRoots(layer.element).map((root) =>
     attachShadowListeners(root, layer.doc),

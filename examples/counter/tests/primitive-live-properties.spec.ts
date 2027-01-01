@@ -226,3 +226,125 @@ test("Escape closes a dropdown in a modal dialog before the dialog (#659)", asyn
   await page.keyboard.press("Escape")
   await expect(dialog).not.toHaveAttribute("open")
 })
+
+for (const order of [
+  ["around", "overlay"],
+  ["overlay", "around"],
+]) {
+  test(`Escape closes a modal popover before the dropdown around it, opened ${order.join(" then ")} (#659)`, async ({
+    page,
+  }) => {
+    await mountArea(
+      page,
+      `<naos-dropdown id="around"><naos-popover id="overlay" modal>Text</naos-popover></naos-dropdown>`,
+    )
+    await page.evaluate((ids) => {
+      for (const id of ids) (document.getElementById(id) as Live).open = true
+    }, order)
+    await expect(page.locator("html")).toHaveAttribute("data-naos-scroll-lock")
+    const openState = () =>
+      page.evaluate(() =>
+        ["around", "overlay"].map((id) => (document.getElementById(id) as Live).open),
+      )
+    expect(await openState()).toEqual([true, true])
+    await page.keyboard.press("Escape")
+    expect(await openState()).toEqual([true, false])
+    await expect(page.locator("html")).not.toHaveAttribute("data-naos-scroll-lock")
+    await page.keyboard.press("Escape")
+    expect(await openState()).toEqual([false, false])
+  })
+}
+
+test("a dropdown closes its open popover along with itself (#659)", async ({ page }) => {
+  await mountArea(
+    page,
+    `<naos-dropdown id="around"><naos-popover id="overlay" modal>Text</naos-popover></naos-dropdown>`,
+  )
+  const open = await page.evaluate(() => {
+    const around = document.getElementById("around") as Live
+    const overlay = document.getElementById("overlay") as Live
+    around.open = true
+    overlay.open = true
+    around.open = false
+    return [around.open, overlay.open]
+  })
+  expect(open).toEqual([false, false])
+  await expect(page.locator("html")).not.toHaveAttribute("data-naos-scroll-lock")
+})
+
+test("a dropdown can't stay or get open in a popover that is closing (#659)", async ({ page }) => {
+  await mountArea(
+    page,
+    `<naos-popover id="around"><naos-dropdown id="overlay">Text</naos-dropdown></naos-popover>`,
+  )
+  const open = await page.evaluate(() => {
+    const around = document.getElementById("around") as Live
+    const overlay = document.getElementById("overlay") as Live
+    // Opened in the same task in which the popover closes.
+    around.open = true
+    overlay.open = true
+    around.open = false
+    const together = overlay.open
+    // Opened again by a listener while the popover closes.
+    around.open = true
+    overlay.open = true
+    overlay.addEventListener("naos-open-change", () => (overlay.open = true))
+    around.open = false
+    return { together, again: overlay.open }
+  })
+  expect(open).toEqual({ together: false, again: false })
+})
+
+for (const [around, close] of [
+  ["dialog", "close"],
+  ["naos-dialog", "open"],
+  ["naos-dropdown", "open"],
+  ["details", "open"],
+] as const) {
+  for (const overlay of ["naos-dropdown", "naos-popover"]) {
+    test(`a ${overlay} hidden with the ${around} around it leaves Escape alone (#659)`, async ({
+      page,
+    }) => {
+      await mountArea(
+        page,
+        `<${around} id="around"><${overlay} id="overlay">Text</${overlay}></${around}><input id="outside" aria-label="Outside">`,
+      )
+      await page.evaluate((close) => {
+        const element = document.getElementById("around") as Live & HTMLDialogElement
+        if (close === "close") element.show()
+        else element.open = true
+        ;(document.getElementById("overlay") as Live).open = true
+      }, close)
+      await expect(
+        page.locator("#overlay [part~='panel'], #overlay [part~='content']"),
+      ).toBeVisible()
+      await page.evaluate((close) => {
+        const element = document.getElementById("around") as Live & HTMLDialogElement
+        if (close === "close") element.close()
+        else element.open = false
+      }, close)
+      await expect(page.locator("#overlay")).toBeHidden()
+      await page.locator("#outside").focus()
+      await page.evaluate(() => {
+        document.addEventListener("keydown", (event) => {
+          document.body.dataset.escape = `${event.key} ${event.defaultPrevented}`
+        })
+      })
+      await page.keyboard.press("Escape")
+      await expect(page.locator("body")).toHaveAttribute("data-escape", "Escape false")
+      await expect(page.locator("#outside")).toBeFocused()
+    })
+  }
+}
+
+test("Escape closes a dropdown whose host has no box of its own (#659)", async ({ page }) => {
+  await mountArea(
+    page,
+    `<naos-dropdown id="overlay" style="display: contents"><button id="inside">Inside</button></naos-dropdown>`,
+  )
+  await page.locator("#overlay [part~='trigger']").click()
+  await page.locator("#inside").focus()
+  await page.keyboard.press("Escape")
+  await expect(page.locator("#overlay [part~='panel']")).toBeHidden()
+  await expect(page.locator("#overlay [part~='trigger']")).toBeFocused()
+})

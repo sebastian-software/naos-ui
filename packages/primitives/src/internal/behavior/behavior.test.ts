@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest"
 
-import { nextDisclosureOpen, shouldIgnoreOutsidePointer } from "./disclosure.js"
 import {
   createNaosOverlayLayerStack,
   getNaosOverlayGeometryStyle,
@@ -18,23 +17,6 @@ import {
 } from "./top-layer.js"
 
 describe("primitive behavior kernels", () => {
-  it("maps disclosure transitions", () => {
-    expect(nextDisclosureOpen(false)).toBe(true)
-  })
-
-  it("detects presses inside a root through retargeted shadow paths", () => {
-    const root = {} as EventTarget
-    const outerHost = {} as EventTarget
-    const pressFrom = (path: EventTarget[]) =>
-      ({ composedPath: () => path, target: outerHost }) as unknown as Event
-
-    // A document listener sees the target retargeted to the outer host.
-    expect(shouldIgnoreOutsidePointer(root, pressFrom([{} as EventTarget, root, outerHost]))).toBe(
-      true,
-    )
-    expect(shouldIgnoreOutsidePointer(root, pressFrom([{} as EventTarget, outerHost]))).toBe(false)
-  })
-
   it("maps overlay state attributes for public styling hooks", () => {
     expect(
       getNaosOverlayStateAttributes({
