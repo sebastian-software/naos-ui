@@ -13,8 +13,8 @@ const distEntry = join(rootDir, "packages/virtual/dist/index.mjs")
  * than on your machine: Node.js builds bring different versions of zlib. CI, and
  * the builds from nodejs.org on macOS too, measure more than Homebrew's.
  */
-export const FIXED_PATH_MAX_GZIP_BYTES = 4710
-export const MEASURED_PATH_MAX_GZIP_BYTES = 6246
+export const FIXED_PATH_MAX_GZIP_BYTES = 4812
+export const MEASURED_PATH_MAX_GZIP_BYTES = 6348
 
 /** Each list of exports is what generated code imports for that kind of list. */
 async function measureEntry(exportsList, budgetBytes) {

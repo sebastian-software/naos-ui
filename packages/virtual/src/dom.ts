@@ -36,6 +36,15 @@ export function isHiddenList(list: Element, box: Element): boolean {
   return (box === list ? box : boxOf(list)).checkVisibility?.() === false
 }
 
+/**
+ * How many pixels of the page a pixel of an element is, with the CSS `zoom` of
+ * everything around it. Client rects are in pixels of the page, other sizes and
+ * positions in those of their element. Browsers without this property (Chrome
+ * before 128, Safari before 26.4) give client rects in the element's pixels, too.
+ */
+export const zoomOf = (element: Element): number =>
+  (element as Element & { currentCSSZoom?: number }).currentCSSZoom || 1
+
 /** The size of a box, to tell whether a ResizeObserver still has to report it. */
 export function sizeOf(box: Element): string {
   const { offsetWidth, offsetHeight } = box as HTMLElement

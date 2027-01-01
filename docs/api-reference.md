@@ -214,7 +214,7 @@ scrolled away.
 
 | Export                                            | Stability    | Purpose                                                                                                                                     |
 | ------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `fixedLayout(itemSize)`                           | Experimental | Fixed-size layout engine (`<= 4.6 kB` min+gz with `containerDriver`).                                                                       |
+| `fixedLayout(itemSize)`                           | Experimental | Fixed-size layout engine (`<= 4.7 kB` min+gz with `containerDriver`).                                                                       |
 | `measuredLayout(estimate)`                        | Experimental | Variable-size layout with Fenwick-tree prefix sums and jump correction.                                                                     |
 | `containerDriver(container, options)`             | Experimental | Vertical scrollport driver for `"self"`, `"parent"` or an explicit element, including `anchor: "end"`.                                      |
 | `windowDriver(container, options)`                | Experimental | Document viewport scroll driver (`scroller: "window"`).                                                                                     |

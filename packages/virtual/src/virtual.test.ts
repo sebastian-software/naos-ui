@@ -4876,6 +4876,7 @@ describe("spacing between rows and the pinned end", () => {
     border = 0,
     landsShort = 0,
     everyRender = true,
+    zoom = 1,
   }: {
     kind?: DriverKind
     measured?: boolean
@@ -4895,6 +4896,8 @@ describe("spacing between rows and the pinned end", () => {
     landsShort?: number
     /** Components set the length in every render, other lists only when it changes. */
     everyRender?: boolean
+    /** CSS `zoom` around the list. Everything else here is in pixels of the list. */
+    zoom?: number
   }) {
     const ro = installFakeResizeObserver()
     const css = { gap: 0, before: 0, after: 0, everyOther: 0, padding: 0, ...spacing }
@@ -4911,6 +4914,7 @@ describe("spacing between rows and the pinned end", () => {
     let scrolls = 0
     let scale = 1
     let renders = 0
+    let zoomReads = 0
     let persisted: number[] = []
 
     /** Lays the children out from top to bottom, whatever they are at the moment. */
@@ -4947,16 +4951,25 @@ describe("spacing between rows and the pinned end", () => {
         scrollPos = clampScroll(px)
       },
     }
+    Object.defineProperty(list, "currentCSSZoom", {
+      get: () => {
+        zoomReads += 1
+        return zoom
+      },
+    })
+    // The page has its own pixels.
+    const unit = () => (isWindow ? zoom : 1)
     Object.defineProperties(win, {
-      scrollY: scrollable,
-      innerHeight: { get: () => viewport },
+      scrollY: { get: () => scrollPos * zoom },
+      innerHeight: { get: () => viewport * zoom },
     })
     // A test moves a smooth scroll along itself.
     let glide = [0, 0]
     win.scrollTo = ({ top, behavior }) => {
       scrolls += 1
-      glide = [scrollPos, top ?? scrollPos]
-      if (behavior !== "smooth") scrollPos = clampScroll(top ?? scrollPos)
+      const to = top === undefined ? scrollPos : top / unit()
+      glide = [scrollPos, to]
+      if (behavior !== "smooth") scrollPos = clampScroll(to)
     }
     if (!isWindow) list.scrollTo = win.scrollTo
     if (isWindow) {
@@ -4966,10 +4979,10 @@ describe("spacing between rows and the pinned end", () => {
           documentElement: {
             style: {},
             get scrollHeight() {
-              return listTop + layOut().size + footer
+              return (listTop + layOut().size + footer) * zoom
             },
             get clientHeight() {
-              return viewport
+              return viewport * zoom
             },
           },
         },
@@ -4985,7 +4998,8 @@ describe("spacing between rows and the pinned end", () => {
     }
     list.getBoundingClientRect = () => {
       reads += 1
-      return { top: isWindow ? listTop - scrollPos : 0, height: layOut().size } as DOMRect
+      const top = isWindow ? listTop - scrollPos : 0
+      return { top: top * zoom, height: layOut().size * zoom } as DOMRect
     }
 
     const layout = measured ? measuredLayout(size) : fixedLayout(size)
@@ -5001,8 +5015,8 @@ describe("spacing between rows and the pinned end", () => {
         const top = listTop + border + layOut().tops.get(element)! - scrollPos
         return {
           // Browsers round positions that are far away.
-          top: (Math.abs(top) > 1e6 ? Math.round(top / 2) * 2 : top) * scale,
-          height: heightOf(element) * scale,
+          top: (Math.abs(top) > 1e6 ? Math.round(top / 2) * 2 : top) * scale * zoom,
+          height: heightOf(element) * scale * zoom,
         } as DOMRect
       }
       return element
@@ -5157,6 +5171,19 @@ describe("spacing between rows and the pinned end", () => {
       },
       setScale(value: number) {
         scale = value
+      },
+      /** Nothing reports this. The window keeps its size and position. */
+      setZoom(value: number) {
+        if (isWindow) {
+          viewport *= zoom / value
+          scrollPos *= zoom / value
+        }
+        zoom = value
+      },
+      takeZoomReads() {
+        const taken = zoomReads
+        zoomReads = 0
+        return taken
       },
       takeReads() {
         const taken = reads
@@ -5495,6 +5522,89 @@ describe("spacing between rows and the pinned end", () => {
       }
     })
   }
+
+  for (const kind of KINDS) {
+    it(`scrolls and jumps as usual with CSS zoom (${kind})`, async () => {
+      for (const zoom of [0.9, 1.25, 2]) {
+        for (const measured of [false, true]) {
+          const name = `${zoom} ${measured}`
+          const rowSize = (i: number) => (measured ? 40 + (i % 3) * 8 : 40)
+          const list = createRenderedList({ kind, measured, rowSize, spacing: { gap: 8 }, zoom })
+          try {
+            await list.settle()
+            expect(list.gap(), name).toBeCloseTo(8)
+            for (const [align, at] of [
+              ["start", 0],
+              ["center", 0.5],
+              ["end", 1],
+            ] as const) {
+              list.driver.scrollToIndex(500, { align })
+              await list.settle()
+              expect(list.top(500), `${name} ${align}`).toBeCloseTo((400 - rowSize(500)) * at)
+            }
+            // Rows fill the viewport, and move by what the reader scrolls.
+            list.scrollBy(2000)
+            await list.settle()
+            expect(list.top(list.firstRow()), name).toBeLessThan(64)
+            for (const step of [-90, -300, 120, 300]) {
+              const row = list.firstRow()
+              const before = list.top(row)
+              list.scrollBy(step)
+              await list.settle()
+              expect(list.top(row), name).toBeCloseTo(before - step)
+            }
+            list.driver.scrollToIndex(999, { align: "end" })
+            await list.settle()
+            expect(list.belowEnd(), name).toBeCloseTo(0)
+          } finally {
+            list.destroy()
+          }
+        }
+      }
+    })
+
+    it(`notices a CSS zoom that is set later after the next scroll (${kind})`, async () => {
+      const list = createRenderedList({ kind, spacing: { gap: 8 } })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(700, { align: "start" })
+        await list.settle(true)
+        list.setZoom(2)
+        list.css.gap = 12
+        list.scrollBy(10)
+        await list.settle(true)
+        await list.settle()
+        expect(list.top(list.firstRow())).toBeLessThan(52)
+        expect(list.gap()).toBeCloseTo(12)
+        // A jump doesn't need the scroll.
+        list.setZoom(1.25)
+        list.driver.scrollToIndex(300, { align: "start" })
+        await list.settle()
+        expect(list.top(300)).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    })
+  }
+
+  it("doesn't look for a CSS zoom while the reader scrolls", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, measured: true, rowSize: (i) => 40 + (i % 3) })
+      try {
+        await list.settle()
+        list.takeZoomReads()
+        for (let i = 0; i < 10; i += 1) {
+          list.scrollBy(60)
+          await list.settle()
+        }
+        expect(list.takeZoomReads(), kind).toBe(0)
+        list.scrollEnd()
+        expect(list.takeZoomReads(), kind).toBe(1)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
 
   it("keeps the pin of a hidden list without scrolling the content around it", async () => {
     for (const kind of KINDS) {
@@ -5939,6 +6049,35 @@ describe("spacing between rows and the pinned end", () => {
       } finally {
         list.destroy()
       }
+    }
+  })
+
+  it("stays at the rows where the reader stopped a smooth jump over rows of different sizes", async () => {
+    const list = createRenderedList({
+      kind: "scaled",
+      maxScrollSize: 20_000,
+      measured: true,
+      rowSize: (i) => (i % 5 === 0 ? 300 : 75),
+    })
+    try {
+      await list.settle()
+      list.driver.scrollToIndex(900, { align: "start", behavior: "smooth" })
+      for (let step = 1; step <= 20; step += 1) {
+        list.glideTo(step / 50)
+        await list.settle()
+      }
+      // All rows here are measured, and the position includes that.
+      list.glideTo(0.401)
+      await list.settle()
+      list.scrollBy(-10)
+      await list.settle()
+      const row = list.firstRow() + 1
+      const top = list.top(row)
+      list.scrollEnd()
+      await list.settle()
+      expect(list.top(row)).toBeCloseTo(top)
+    } finally {
+      list.destroy()
     }
   })
 

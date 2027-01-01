@@ -58,9 +58,9 @@ measured for you, see [Spacing Between Rows](#spacing-between-rows).
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 4.6 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 4.7 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 6.1 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 6.2 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -564,6 +564,10 @@ unvirtualized.
 
 The list re-reads where it starts inside its scroller on every scroll, so
 content above it that grows or shrinks is picked up with the next scroll.
+
+CSS `zoom` works on the scroll container and on anything around it, such as the
+`<body>`, but not on a list inside its scroll container. When the `zoom` changes
+later, the list follows after the next scroll.
 
 Lists with an `estimate`, and chats that scroll with the page, can send
 `ResizeObserver loop completed with undelivered notifications.` to
