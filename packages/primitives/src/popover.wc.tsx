@@ -33,9 +33,13 @@ export function NaosPopover({
   const expanded = state(open)
   const binding = state<ReturnType<typeof bindNativePopover> | null>(null)
   const changed = event<{ open: boolean }>("naos-open-change")
-  const describedByBody = state(true)
 
   onConnected(() => {
+    watchDialogDescription(
+      host().root,
+      host().root.querySelector<HTMLElement>("#content")!,
+      host().root.querySelector<HTMLElement>("[part~='positioner']")!,
+    )
     // `.open` follows the popover and opens or closes it on later writes,
     // without a naos-open-change (#301).
     installLiveProperty(host().element, "open", {
@@ -55,13 +59,6 @@ export function NaosPopover({
       }),
     )
     expanded.set(binding()!.isOpen())
-  })
-  // Checked again on every opening: a change deeper in the content fires no
-  // `slotchange` (#660).
-  effect(() => {
-    expanded()
-    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
-    if (body) watchDialogDescription(body, (described) => describedByBody.set(described))
   })
   onDisconnected(() => {
     binding()?.destroy()
@@ -103,7 +100,7 @@ export function NaosPopover({
           tabindex={-1}
           aria-modal={modal ? "true" : undefined}
           aria-labelledby="title"
-          aria-describedby={describedByBody() ? "description" : undefined}
+          aria-describedby="description"
           data-naos-overlay="popover"
           data-modal={modal ? "" : undefined}
           data-state={expanded() ? "open" : "closed"}

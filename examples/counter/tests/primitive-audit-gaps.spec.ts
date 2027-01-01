@@ -87,22 +87,48 @@ test("a popover is described by a plain message, not by a form (#660)", async ({
 })
 
 for (const tag of ["naos-popover", "naos-dialog"]) {
-  test(`${tag} looks at its content again when it opens (#660)`, async ({ page }) => {
+  test(`${tag} looks at its content again before focus moves in (#660)`, async ({ page }) => {
     await page.evaluate((tag) => {
       const overlay = document.createElement(tag)
       overlay.id = "late-form"
+      overlay.toggleAttribute("modal", true)
       overlay.innerHTML = `<div id="late-body">Loading</div>`
       document.body.append(overlay)
     }, tag)
     const described = page.locator("#late-form [aria-describedby='description']")
     await expect(described).toHaveCount(1)
-    // The slotted element stays the same, so there is no `slotchange`.
-    await page.locator("#late-body").evaluate((element) => {
-      element.innerHTML = "<label>Name <input /></label>"
+    const describedOnFocus = await page.locator("#late-form").evaluate((overlay) => {
+      // The slotted element stays the same, so there is no `slotchange`.
+      document.getElementById("late-body")!.innerHTML = "<label>Name <input /></label>"
+      const root = overlay.shadowRoot!
+      const onFocus: boolean[] = []
+      const content = root.querySelector("dialog, [role='dialog']")!
+      content.addEventListener("focusin", () => {
+        onFocus.push(content.hasAttribute("aria-describedby"))
+      })
+      root.querySelector<HTMLElement>("[aria-haspopup='dialog']")!.click()
+      return onFocus
     })
-    await page.locator("#late-form [aria-haspopup='dialog']").click()
+    expect(describedOnFocus[0]).toBe(false)
     await expect(page.locator("#late-form input")).toBeVisible()
     await expect(described).toHaveCount(0)
+  })
+
+  test(`${tag} that starts open has no form as its description (#660)`, async ({ page }) => {
+    const describedOnFocus = await page.evaluate((tag) => {
+      const onFocus: boolean[] = []
+      const overlay = document.createElement(tag)
+      overlay.toggleAttribute("modal", true)
+      overlay.toggleAttribute("open", true)
+      overlay.innerHTML = "<label>Name <input /></label>"
+      document.addEventListener("focusin", () => {
+        const content = overlay.shadowRoot!.querySelector("dialog, [role='dialog']")!
+        onFocus.push(content.hasAttribute("aria-describedby"))
+      })
+      document.body.append(overlay)
+      return onFocus
+    }, tag)
+    expect(describedOnFocus[0]).toBe(false)
   })
 }
 
