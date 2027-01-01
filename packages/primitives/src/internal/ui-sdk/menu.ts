@@ -8,6 +8,7 @@ import {
 import { touchesItems } from "../behavior/item-mutations.js"
 import {
   closeDescendantLayers,
+  hasFocusInside,
   isInsideClosingAncestor,
   registerOverlayLayer,
 } from "../behavior/layer-stack.js"
@@ -450,7 +451,9 @@ export function bindMenu({ element, root, context, initialOpen, onOpen, onSelect
     },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
+      const returnFocus = open && !next && hasFocusInside(element, content)
       setOpen(next, false, false)
+      if (returnFocus && !open) trigger.focus()
       return open
     },
     syncDisabled(blocked: boolean) {

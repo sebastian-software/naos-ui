@@ -1,5 +1,6 @@
 import {
   closeDescendantLayers,
+  hasFocusInside,
   isInsideClosingAncestor,
   nextTabbable,
   registerOverlayLayer,
@@ -213,7 +214,10 @@ export function bindNativePopover({
     },
     /** Opens or closes without reporting it, for an `.open` write; returns the result. */
     setOpen(next: boolean) {
-      return setOpen(next, "programmatic", false)
+      const returnFocus = open && !next && hasFocusInside(element, content)
+      setOpen(next, "programmatic", false)
+      if (returnFocus && !open) trigger.focus()
+      return open
     },
     syncModal(next: boolean) {
       modal = next

@@ -2,10 +2,6 @@ export function nextDisclosureOpen(open: boolean): boolean {
   return !open
 }
 
-export function shouldCloseDisclosureForKey(key: string): boolean {
-  return key === "Escape"
-}
-
 /**
  * Whether a document-level pointer event started inside `root`. Uses the
  * composed path because a document listener sees `event.target` retargeted to

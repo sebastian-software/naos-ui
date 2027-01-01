@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import {
-  nextDisclosureOpen,
-  shouldCloseDisclosureForKey,
-  shouldIgnoreOutsidePointer,
-} from "./disclosure.js"
+import { nextDisclosureOpen, shouldIgnoreOutsidePointer } from "./disclosure.js"
 import {
   createNaosOverlayLayerStack,
   getNaosOverlayGeometryStyle,
@@ -24,8 +20,6 @@ import {
 describe("primitive behavior kernels", () => {
   it("maps disclosure transitions", () => {
     expect(nextDisclosureOpen(false)).toBe(true)
-    expect(shouldCloseDisclosureForKey("Escape")).toBe(true)
-    expect(shouldCloseDisclosureForKey("Enter")).toBe(false)
   })
 
   it("detects presses inside a root through retargeted shadow paths", () => {

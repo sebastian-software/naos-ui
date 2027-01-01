@@ -1,10 +1,7 @@
 import { effect, event, host, onConnected, state, type ComponentOptions } from "@naos-ui/core"
-import {
-  nextDisclosureOpen,
-  shouldCloseDisclosureForKey,
-  shouldIgnoreOutsidePointer,
-} from "./internal/behavior/disclosure.js"
+import { nextDisclosureOpen, shouldIgnoreOutsidePointer } from "./internal/behavior/disclosure.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { hasFocusInside, registerOverlayLayer } from "./internal/behavior/layer-stack.js"
 import { shouldRestoreFocusAfterOutsidePress } from "./internal/behavior/overlay.js"
 import css from "./dropdown.wc.css?inline"
 
@@ -20,22 +17,28 @@ export const options = {
 export function NaosDropdown({ label = "Options", open = false }: NaosDropdownProps = {}) {
   const expanded = state(open)
   const changed = event<{ open: boolean }>("naos-open-change")
+  let trigger = null as HTMLButtonElement | null
+  let panel = null as HTMLElement | null
 
   onConnected(() => {
     // `.open` follows the panel and opens or closes it on later writes (#301).
     installLiveProperty(host().element, "open", {
       get: () => expanded(),
-      set: (next) => expanded.set(Boolean(next)),
+      set(next) {
+        const returnFocus =
+          !next && expanded() && panel !== null && hasFocusInside(host().element, panel)
+        expanded.set(Boolean(next))
+        if (returnFocus) trigger?.focus()
+      },
     })
   })
 
-  // Attach the document outside-press listener only while the panel is open,
-  // and clean it up immediately when closed or disconnected (#542).
+  // An open panel joins the shared overlay stack, which closes the innermost
+  // overlay first on Escape and on presses outside (#659).
   effect(() => {
     if (!expanded()) return
     const { element } = host()
     const controller = new AbortController()
-    const { signal } = controller
     // A document listener can't see the dropdown in the composed path when it
     // sits inside a closed shadow root, so mark presses that pass through it.
     let insidePress: Event | null = null
@@ -44,41 +47,47 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
       (event) => {
         insidePress = event
       },
-      { signal },
+      { signal: controller.signal },
     )
-    document.addEventListener(
-      "pointerdown",
-      (event) => {
-        if (event === insidePress || shouldIgnoreOutsidePointer(element, event)) return
-        expanded.set(false)
-        changed.emit({ open: expanded() })
-        // Wait for the press to move focus, then take it back only when
+    const close = (focusTrigger: boolean) => {
+      // The effect lets go of the layer a microtask later, too late for an
+      // overlay around this one that closes everything inside it.
+      release()
+      if (!expanded()) return
+      expanded.set(false)
+      if (focusTrigger) trigger?.focus()
+      changed.emit({ open: false })
+    }
+    const release = registerOverlayLayer({
+      element,
+      doc: element.ownerDocument,
+      modal: false,
+      containsPress: (event) => event === insidePress || shouldIgnoreOutsidePointer(element, event),
+      onDismiss(reason) {
+        close(reason === "escape-key")
+        // After a press, wait for it to move focus, then take it back only when
         // nothing else took it: a field the user clicked keeps it (#298).
+        if (reason !== "outside-press") return
         setTimeout(() => {
-          if (expanded() || !shouldRestoreFocusAfterOutsidePress(element)) return
-          const trigger = element.shadowRoot?.querySelector("[part~='trigger']")
-          if (trigger instanceof HTMLElement) trigger.focus()
+          if (!expanded() && shouldRestoreFocusAfterOutsidePress(element)) trigger?.focus()
         }, 0)
       },
-      { signal },
-    )
-    return () => controller.abort()
+      onAncestorClose: () => close(false),
+    })
+    return () => {
+      controller.abort()
+      release()
+    }
   })
 
   return (
     <div part="root" data-state={expanded() ? "open" : "closed"}>
       <button
+        ref={trigger}
         part="trigger"
         type="button"
         aria-expanded={expanded()}
         aria-controls="naos-dropdown-panel"
-        onKeyDown={(event) => {
-          if (!shouldCloseDisclosureForKey(event.key)) return
-          if (!expanded()) return
-          event.preventDefault()
-          expanded.set(false)
-          changed.emit({ open: expanded() })
-        }}
         onClick={(event) => {
           // Safari doesn't focus a button on click; focus it so Escape closes
           // the panel after a mouse open (#308).
@@ -89,7 +98,7 @@ export function NaosDropdown({ label = "Options", open = false }: NaosDropdownPr
       >
         <slot name="trigger">{label}</slot>
       </button>
-      <div id="naos-dropdown-panel" part="panel">
+      <div ref={panel} id="naos-dropdown-panel" part="panel">
         <slot />
       </div>
     </div>

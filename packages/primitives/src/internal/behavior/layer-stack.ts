@@ -75,6 +75,19 @@ export function resolveLayerActiveElement(
   return drillActiveElement(element.ownerDocument)
 }
 
+/**
+ * Whether focus is inside `container`, slots and shadow roots included. An
+ * overlay checks it before it hides its content, which would lose that focus.
+ * `:focus-within` also sees content forwarded through a closed shadow root, but
+ * doesn't match while the window is in the background.
+ */
+export function hasFocusInside(element: HTMLElement, container: HTMLElement): boolean {
+  return (
+    container.matches(":focus-within") ||
+    isInFlatTree(resolveLayerActiveElement(element, container), container)
+  )
+}
+
 function isClosedPopover(element: HTMLElement): boolean {
   if (!element.hasAttribute("popover")) return false
   if (typeof element.showPopover === "function") {
