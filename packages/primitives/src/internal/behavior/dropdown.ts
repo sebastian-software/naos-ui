@@ -58,6 +58,9 @@ export function bindDropdown({ element, initialOpen, onOpen, root }: BindDropdow
   function setOpen(next: boolean, focusTrigger = false, notify = true) {
     if (next === open || (next && isInsideClosingAncestor(element))) return
     open = next
+    // The next render sets it too, but the panel has to show right away: the
+    // overlay stack skips hidden ones.
+    panel.parentElement!.setAttribute("data-state", next ? "open" : "closed")
     leave()
     if (next) {
       layerAbort = new AbortController()

@@ -433,3 +433,24 @@ for (const tag of ["naos-dropdown", "naos-popover", "naos-menu"]) {
     expect(await log()).toEqual(['overlay:naos-open-change:{"open":false}'])
   })
 }
+
+test("a dropdown takes focus and Escape as soon as .open is set (#659)", async ({ page }) => {
+  await mountArea(
+    page,
+    `<naos-dropdown id="overlay"><button id="inside">Inside</button></naos-dropdown>`,
+  )
+  const result = await page.evaluate(() => {
+    const overlay = document.getElementById("overlay") as Live
+    const inside = document.getElementById("inside")!
+    overlay.open = true
+    inside.focus()
+    const focused = document.activeElement === inside
+    inside.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+    )
+    return { focused, open: overlay.open }
+  })
+  expect(result).toEqual({ focused: true, open: false })
+  await expect(page.locator("#overlay [part~='panel']")).toBeHidden()
+  await expect(page.locator("#overlay [part~='trigger']")).toBeFocused()
+})
