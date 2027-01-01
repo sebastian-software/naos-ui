@@ -39,8 +39,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 4.7 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 6.2 kB min+gzip**, enforced by the same
+     **≤ 4.8 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 6.3 kB min+gzip**, enforced by the same
      check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
@@ -167,8 +167,23 @@ for a bit more there. The `scroll-padding` of the page always counts in pixels o
 the list, so rows stay clear of a sticky header that has the same `zoom` as they
 do. A `zoom` on the list itself, inside its scroll container, isn't covered: the
 list and the container would then count in different pixels everywhere. All this
-adds almost 0.2 kB, and the budgets are now 4.7 kB and 6.2 kB, with hardly any
-room left.
+adds almost 0.2 kB, and the budgets went to 4.7 kB and 6.2 kB.
+
+Two browser bugs could leave a smooth jump short of the end of a list, and the
+drivers took both for a reader who scrolls away:
+
+- On the way, newly measured rows can move the end up and down again. WebKit
+  then ends the jump where the end was when it was closest. So a jump still
+  counts when it ends anywhere between there and its target, and the list goes on
+  to its row.
+- An instant scroll stops a smooth one. If that was about to arrive, Chromium can
+  go back to its old target one frame later. This happens in plain HTML too, but
+  only on a busy page. A chat that got a new message then hid part of it and
+  stopped following its end. So the drivers remember where the smooth scroll went,
+  and scroll again when the browser goes back to exactly that position.
+
+This adds about 0.1 kB, and the budgets are now 4.8 kB and 6.3 kB, with hardly
+any room left for lists with measured rows.
 
 ## Related Milestones
 

@@ -51,7 +51,7 @@ export function windowDriver(
   let zoom = 1
   let rectZoom = 1
   const readY = (): number => win?.scrollY / zoom || 0
-  const [getY, scrolled, isRunning, ended] = scrollState(readY, () => zoom)
+  const [getY, scrolled, isRunning, ended, redo] = scrollState(readY, () => zoom)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll the page. */
   const isHidden = (): boolean => isHiddenList(container, box)
@@ -305,6 +305,7 @@ export function windowDriver(
 
   function handleScroll(): void {
     if (destroyed) return
+    redo(scrollWindowTo)
     scrollOverride = null
     const currentY = getY()
     if (currentY !== lastScrollY) direction = currentY > lastScrollY ? 1 : -1

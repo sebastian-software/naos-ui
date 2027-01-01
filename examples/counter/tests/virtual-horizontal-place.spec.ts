@@ -172,6 +172,47 @@ for (const dir of DIRS) {
     })
   }
 
+  for (const [name, stall] of [
+    ["when the browser undoes its scroll there", 0],
+    // The list doesn't know any more then that the jump is still running.
+    ["after the page stood still during a smooth jump", 1200],
+  ] as const) {
+    test(`a horizontal list stays at its end ${name} (${dir})`, async ({ page }) => {
+      await page.evaluate((stall) => Object.assign(window, { stall }), stall)
+      await checkStrips(page, { dir, lists: ["measured-end"] }, async (strip) => {
+        const { items } = window.strips
+        const { stall } = window as unknown as { stall: number }
+        const { box } = strip
+        const max = () => box.scrollWidth - box.clientWidth
+        await strip.settle()
+        strip.jump(970, { align: "start" })
+        await strip.settle()
+        const before = max()
+        const start = strip.position()
+        // Up to the margin after the last item.
+        const { marginInlineEnd } = getComputedStyle(box.querySelector("[data-id]")!)
+        const goal = before - Number.parseFloat(marginInlineEnd)
+        strip.jump(999, { align: "end", behavior: "smooth" })
+        while (Math.abs(strip.position() - start) < 20) await strip.frame()
+        strip.set(items(0, 1001))
+        await strip.frame()
+        for (const from = performance.now(); performance.now() - from < stall;);
+        if (!stall) {
+          while (strip.toEnd(1000) !== 0) await strip.frame()
+          // In RTL, Chromium counts from the other end, which has moved.
+          const left = box.matches(":dir(rtl)") ? before - max() - goal : goal
+          box.scrollTo({ left, behavior: "instant" })
+        }
+        await strip.settle(12)
+        const off: Offsets = { "to its end": strip.toEnd(1000) }
+        strip.set(items(0, 1002))
+        await strip.settle()
+        off["to the next item"] = strip.toEnd(1001)
+        return off
+      })
+    })
+  }
+
   // On the way, every item turns out to be wider or narrower than estimated. On
   // a busy page, WebKit ends the jump with the length from a few frames before.
   for (const list of ["measured", "measured-end"] as const) {

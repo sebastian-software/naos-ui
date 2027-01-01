@@ -5637,6 +5637,42 @@ describe("spacing between rows and the pinned end", () => {
     }
   })
 
+  it("scrolls to its end again when the browser undoes that after a smooth jump", async () => {
+    for (const kind of KINDS) {
+      for (const isReader of [false, true]) {
+        const list = createRenderedList({ kind, anchor: "end" })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(800, { align: "start" })
+          await list.settle(true)
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          list.append()
+          await list.settle()
+          list.glideTo(1)
+          const goal = list.position()
+          await list.settle(true)
+          expect(list.belowEnd(), kind).toBeCloseTo(0)
+
+          // Chromium goes there directly, a reader comes past it.
+          if (isReader) {
+            list.scrollBy(-15)
+            await list.settle(true)
+          }
+          list.scrollBy(goal - list.position())
+          await list.settle(true)
+          expect(list.belowEnd(), kind).toBeCloseTo(isReader ? 40 : 0)
+          list.append()
+          await list.settle()
+          expect(list.belowEnd(), kind).toBeCloseTo(isReader ? 80 : 0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
   it("leaves a reader alone who stops a smooth jump just before the end of the list", async () => {
     for (const kind of KINDS) {
       const list = createRenderedList({ kind, measured: true, size: 40, rowSize: 40 })

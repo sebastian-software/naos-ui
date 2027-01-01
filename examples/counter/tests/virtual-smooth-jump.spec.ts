@@ -164,6 +164,35 @@ test("rows smaller than their estimate don't stop a smooth jump before the end",
   }
 })
 
+// On a busy page, Chromium goes back to where the jump went, a frame after the
+// list scrolled on to its new end.
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`a chat stays at its end when the browser undoes its scroll there (${kind})`, async ({
+    page,
+  }) => {
+    for (const measured of [false, true]) {
+      const list = await driverList(page, { kind, measured, anchor: "end", footer: 0 })
+      const missed = await list.evaluate(async (list) => {
+        const { box, driver } = list
+        const add = () => list.set([...list.items(), { id: list.items().length }])
+        driver.scrollToIndex(950, { align: "start", behavior: "instant" })
+        await list.settle()
+        driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        const goal = box.scrollHeight - box.clientHeight
+        add()
+        while (box.scrollTop < goal + 20) await new Promise(requestAnimationFrame)
+        box.scrollTo({ top: goal, behavior: "instant" })
+        await list.settle()
+        const missed = [list.lastRowToEnd()]
+        add()
+        await list.settle()
+        return [...missed, list.lastRowToEnd()].map((px) => Math.round(px) + 0)
+      })
+      expect(missed, `measured: ${measured}`).toEqual([0, 0])
+    }
+  })
+}
+
 // Rows smaller than expected move the end of the list up on the way. WebKit can
 // stop there although other rows have moved it down again by then.
 for (const kind of ["container", "window", "scaled"] as const) {

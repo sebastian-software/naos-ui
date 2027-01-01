@@ -12,9 +12,9 @@ export function isSmooth(behavior: ScrollBehavior, element: Element): boolean {
 const STANDSTILL_MS = 1000
 
 /**
- * Two things about a scroll position that the browser doesn't tell: what it
- * rounded off when the driver scrolled there, and whether a smooth scroll is
- * still on its way.
+ * Three things about a scroll position that the browser doesn't tell: what it
+ * rounded off when the driver scrolled there, whether a smooth scroll is still on
+ * its way, and whether it undid an instant one.
  */
 type ScrollState = [
   /** The current position, including the part that was rounded off. */
@@ -35,6 +35,12 @@ type ScrollState = [
    * late, even after the smooth scroll started to move (WebKit on Linux).
    */
   ended: () => boolean,
+  /**
+   * Call on `scroll`. On a busy page, Chromium can undo an instant scroll that
+   * stopped a smooth one in its last frames: shortly after, the position is the
+   * target of the smooth one, moved by `shift`. This scrolls again then.
+   */
+  redo: (scrollTo: (px: number) => void, shift?: number) => void,
 ]
 
 /**
@@ -55,6 +61,9 @@ export function scrollState(read: () => number, zoom: () => number): ScrollState
   let movedAt = 0
   // Which way the scroll that it replaced went, until it turns around.
   let momentum = 0
+  // Where the last smooth scroll went, and where an instant one went after it.
+  let goal = NaN
+  let instead = NaN
 
   const isRunning = (untilEnd?: boolean): boolean => {
     const px = read()
@@ -81,6 +90,8 @@ export function scrollState(read: () => number, zoom: () => number): ScrollState
     },
     (px, behavior, element) => {
       const smooth = isSmooth(behavior, element)
+      if (smooth) goal = px
+      instead = smooth ? NaN : px
       momentum = isRunning() ? momentum || rest : 0
       exact = landed = from = read()
       rest = px - from
@@ -98,6 +109,20 @@ export function scrollState(read: () => number, zoom: () => number): ScrollState
       if (done) target = NaN
       endedAt = done ? px : from
       return done
+    },
+    (scrollTo, shift = 0) => {
+      const px = read()
+      if (px === from) return
+      const again = instead
+      // Anywhere else, the reader scrolled, and can come past it.
+      instead = NaN
+      if (
+        again >= 0 &&
+        Math.abs(px - shift - goal) < roundingOf(zoom()) &&
+        Date.now() < movedAt + STANDSTILL_MS
+      ) {
+        scrollTo(again)
+      }
     },
   ]
 }

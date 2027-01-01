@@ -100,7 +100,7 @@ export function scaledContainerDriver(
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) /
       unit() || 0
-  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll, () => zoom)
+  const [exactScroll, scrolled, isRunning, ended, redo] = scrollState(readScroll, () => zoom)
   // Scaled, the logical position holds what the browser rounds off.
   const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
@@ -167,8 +167,14 @@ export function scaledContainerDriver(
   let logicalPos = 0
   let anchorDom = Number.NaN
   // A smooth `scrollToIndex` in flight, until its `scrollend`: its row, and how
-  // far from the start of that the viewport starts at the end.
-  let smoothTarget: { row: number; align: NaosVirtualScrollAlign; rest: number } | null = null
+  // far from the start of that the viewport starts at the end. `toEnd` if it goes
+  // to the end of a chat, which newer rows can move.
+  let smoothTarget: {
+    row: number
+    align: NaosVirtualScrollAlign
+    rest: number
+    toEnd: boolean
+  } | null = null
   // Where the browser goes, how far it could scroll when it started, and between
   // which positions it can end; see `followJump()`.
   let jumpPx = 0
@@ -827,6 +833,8 @@ export function scaledContainerDriver(
 
   function handleScroll(): void {
     if (destroyed) return
+    // In RTL, Chromium counts from the other end here, too; see `followJump()`.
+    redo(setScroll, rtl ? renderedMaxScroll() - jumpEnd : 0)
     scrollOverride = null
     const current = getScroll()
     followJump()
@@ -851,8 +859,12 @@ export function scaledContainerDriver(
     if (!ended()) return
     smoothTarget = null
     updatePinEnd(getScroll())
-    measurer?.onScrollEnd()
     // A jump to the end of a chat ends at its newest row.
+    if (jump && jump.toEnd && !pinnedToEnd) {
+      pinnedToEnd = true
+      scheduleEnd()
+    }
+    measurer?.onScrollEnd()
     if (jump && !pinnedToEnd) {
       scrollToIndex(jump.row, { align: jump.align, behavior: "instant" }, true)
     }
@@ -1101,6 +1113,7 @@ export function scaledContainerDriver(
         align:
           align !== "nearest" ? align : targetLogical === itemStart - padStart ? "start" : "end",
         rest: targetLogical - itemStart,
+        toEnd,
       }
     } else if (isScaled()) {
       anchorLogical(targetLogical)
