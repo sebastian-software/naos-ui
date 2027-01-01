@@ -195,6 +195,12 @@ for (const kind of KINDS) {
       row = await readRow500(list)
       await page.setViewportSize({ width: 480, height: 600 })
       const query = await moved(list, row)
+      // The new spacing can be there when the scroll ends, but isn't painted yet.
+      await page.setViewportSize({ width: 800, height: 600 })
+      row = await readRow500(list)
+      await list.evaluate((list) => list.box.scrollBy({ top: -5, behavior: "instant" }))
+      await page.setViewportSize({ width: 480, height: 600 })
+      const scrolled = (await moved(list, row)) - 5
       await page.setViewportSize({ width: 800, height: 600 })
       row = await readRow500(list)
       await list.evaluate((list) => {
@@ -216,76 +222,81 @@ for (const kind of KINDS) {
         ...off,
         "with a media query at the very top": atTop,
         "with a media query": query,
+        "with a media query right after a scroll": scrolled,
         "with a media query and new rows": both,
         "jump after it": jump,
       }
     })
   })
 
-  test(`a chat with spacing stays at its end when the viewport changes (${kind})`, async ({
-    page,
-  }) => {
-    // Measured rows send another scroll event after a resize; fixed ones don't.
-    const cases = [CASES[0]!, ...MEASURED]
-    await checkCases(page, kind, cases, { anchor: "end", footer: 0 }, async (list) => {
-      const off: Record<string, number> = {}
-      // Space below the last row counts as its end, too.
-      const toEnd = (added = 0) =>
-        list.evaluate(async (list, added) => {
-          const last = list.items().at(-1)!.id
-          const rows = Array.from({ length: added }, (_, i) => ({ id: last + 1 + i }))
-          if (added) list.set([...list.items(), ...rows])
-          await list.settle()
-          const px = list.lastRowToEnd()
-          return px < 0 ? Math.min(0, px + 18) : px
-        }, added)
-      const resize = (height: number, width = 800) => page.setViewportSize({ width, height })
+  // Measured rows send another scroll event after a resize; fixed ones don't.
+  for (const spacing of [CASES[0]!, ...MEASURED]) {
+    test(`a chat stays at its end when the viewport changes (${kind}, ${spacing.name})`, async ({
+      page,
+    }) => {
+      await checkCases(page, kind, [spacing], { anchor: "end", footer: 0 }, async (list) => {
+        const off: Record<string, number> = {}
+        // Space below the last row counts as its end, too.
+        const toEnd = (added = 0) =>
+          list.evaluate(async (list, added) => {
+            const last = list.items().at(-1)!.id
+            const rows = Array.from({ length: added }, (_, i) => ({ id: last + 1 + i }))
+            if (added) list.set([...list.items(), ...rows])
+            await list.settle()
+            const px = list.lastRowToEnd()
+            return px < 0 ? Math.min(0, px + 18) : px
+          }, added)
+        const resize = (height: number, width = 800) => page.setViewportSize({ width, height })
 
-      off["at first"] = await toEnd()
-      for (const height of [400, 700]) {
-        await resize(height)
-        off[`${height}px high`] = await toEnd()
-        off[`${height}px high and new rows`] = await toEnd(20)
-      }
-      await readRow500(list)
-      await list.evaluate((list) =>
-        list.driver.scrollToIndex(list.items().length - 1, { align: "end" }),
-      )
-      off["jump to the last row"] = await toEnd()
-      off["jump to the last row and new rows"] = await toEnd(20)
-      // The first unread message.
-      off["jump to the first of 100 new rows"] = await list.evaluate(async (list) => {
-        const first = list.items().at(-1)!.id + 1
-        const rows = Array.from({ length: 101 }, (_, i) => ({ id: first + i }))
-        list.set([...list.items(), ...rows.slice(0, 100)])
-        list.driver.scrollToIndex(list.items().length - 100, { align: "start" })
-        await list.settle()
-        list.set([...list.items(), rows[100]!])
-        await list.settle()
-        return list.rowTop(first)
-      })
-      const row = await readRow500(list)
-      await resize(400)
-      off["row 500 in a smaller viewport"] = await moved(list, row)
-
-      for (const [height, width] of [[700], [400], [700, 480]] as const) {
-        const name = `smooth jump while it gets ${height}px high${width ? " and the spacing changes" : ""}`
-        await list.evaluate(async (list) => {
-          list.driver.scrollToIndex(900, { align: "start" })
+        off["at first"] = await toEnd()
+        for (const height of [400, 700]) {
+          await resize(height)
+          off[`${height}px high`] = await toEnd()
+          off[`${height}px high and new rows`] = await toEnd(20)
+        }
+        await readRow500(list)
+        await list.evaluate((list) =>
+          list.driver.scrollToIndex(list.items().length - 1, { align: "end" }),
+        )
+        off["jump to the last row"] = await toEnd()
+        off["jump to the last row and new rows"] = await toEnd(20)
+        // The first unread message.
+        off["jump to the first of 100 new rows"] = await list.evaluate(async (list) => {
+          const first = list.items().at(-1)!.id + 1
+          const rows = Array.from({ length: 101 }, (_, i) => ({ id: first + i }))
+          list.set([...list.items(), ...rows.slice(0, 100)])
+          list.driver.scrollToIndex(list.items().length - 100, { align: "start" })
           await list.settle()
-          const last = list.items().length - 1
-          list.driver.scrollToIndex(last, { align: "end", behavior: "smooth" })
-          await new Promise((resolve) => setTimeout(resolve, 60))
+          list.set([...list.items(), rows[100]!])
+          await list.settle()
+          return list.rowTop(first)
         })
-        await resize(height, width)
-        await list.evaluate((list) => list.settle(15))
-        off[name] = await toEnd()
-        off[`${name}, and new rows`] = await toEnd(20)
-      }
-      await page.setViewportSize({ width: 800, height: 600 })
-      return off
+        const row = await readRow500(list)
+        await resize(400)
+        off["row 500 in a smaller viewport"] = await moved(list, row)
+
+        for (const [height, width] of [[700], [400], [700, 480]] as const) {
+          const name = `smooth jump while it gets ${height}px high${width ? " and the spacing changes" : ""}`
+          await list.evaluate(async (list) => {
+            list.driver.scrollToIndex(900, { align: "start" })
+            await list.settle()
+            const last = list.items().length - 1
+            const from = list.box.scrollTop
+            list.driver.scrollToIndex(last, { align: "end", behavior: "smooth" })
+            while (Math.abs(list.box.scrollTop - from) < 2) {
+              await new Promise((resolve) => requestAnimationFrame(resolve))
+            }
+          })
+          await resize(height, width)
+          await list.evaluate((list) => list.settle(15))
+          off[name] = await toEnd()
+          off[`${name}, and new rows`] = await toEnd(20)
+        }
+        await page.setViewportSize({ width: 800, height: 600 })
+        return off
+      })
     })
-  })
+  }
 
   test(`a busy page doesn't stop a smooth jump to the end of measured rows (${kind})`, async ({
     page,

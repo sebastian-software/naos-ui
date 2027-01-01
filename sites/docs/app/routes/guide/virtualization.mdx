@@ -58,9 +58,9 @@ measured for you, see [Spacing Between Rows](#spacing-between-rows).
 
 ### Options
 
-Use `size` for fixed-height rows (`fixedLayout`, `<= 4.25 kB` min+gz) or
+Use `size` for fixed-height rows (`fixedLayout`, `<= 4.35 kB` min+gz) or
 `estimate` for variable-height rows (`measuredLayout` with Fenwick-tree prefix
-sums and `ResizeObserver` correction, `<= 5.75 kB` min+gz). A bare `virtual`
+sums and `ResizeObserver` correction, `<= 5.85 kB` min+gz). A bare `virtual`
 attribute (or `virtual={true}`) is shorthand for `{ estimate: 32 }`:
 
 | Option | Values | Purpose |
@@ -102,7 +102,9 @@ whenever that row enters or leaves the DOM. Use `padding` inside such rows, with
 `estimate`, so the space counts as part of their height.
 
 When the spacing changes later, for example with a theme, the list notices once
-it changes size or the next scroll ends.
+it changes size or the next scroll ends. It compares the distance between rows:
+if you replace an 8px `margin` with an 8px `gap` while the list is on the page,
+that distance stays the same, and later jumps end 8px beside their row.
 
 ### Containers
 
@@ -277,14 +279,19 @@ their order.**
   is.
 * While a smooth jump runs, no row is held, because that would stop the jump.
   The jump ends where it was going, and a jump to the end of a list with
-  `anchor: "end"` goes on to the rows that arrived on the way.
+  `anchor: "end"` goes on to the rows that arrived on the way. Only if the
+  spacing between rows changes on the way does a jump end beside its row.
 * A `scrollToIndex()` in the same update as new rows wins over keeping the
   position. A hidden list doesn't scroll the page around it.
 * A reader who has scrolled past the list, to a footer for example, stays there.
 * At the very top of the list, new rows appear and push the others down. With
   `anchor: "end"`, the first row stays in place instead and the new rows are
   above it, so older chat messages can load while the reader is at the top.
-* A list with `anchor: "end"` that is scrolled to its end stays at the end.
+* A list with `anchor: "end"` that is scrolled to its end stays at the end. If it
+  scrolls with the page and something follows it, such as a footer, a reader at
+  the bottom of the page stays at the bottom.
+* A `scaled` list with `anchor: "end"` inside a closed `<details>` opens at its
+  top when rows arrived in the meantime.
 
 The list compares the keys of the old and the new array. Pass a new array for
 each change, and give each row a key of its own that stays the same. The list

@@ -25,8 +25,8 @@ Date: 2026-12-04
 
 Since then, compiled lists keep the reader's place on their own when rows are
 added or removed above it. The author calls nothing, and `setLength(n, shift)`
-takes the number of rows instead of a boolean. The size limits rose to 4.25 kB
-and 5.75 kB for this and for the measured spacing
+takes the number of rows instead of a boolean. The size limits rose to 4.35 kB
+and 5.85 kB for this and for the measured spacing
 ([ADR 0026](../adrs/0026-in-house-virtualization-engine.md)).
 
 ## Summary

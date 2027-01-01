@@ -1,5 +1,5 @@
-import { boxOf, isVirtualOff, resolveScroller, syncSpacer } from "./dom.js"
-import { scrollState } from "./scroll-state.js"
+import { boxOf, isVirtualOff, resolveScroller, sizeOf, syncSpacer } from "./dom.js"
+import { goesOn, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -64,6 +64,8 @@ export function containerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The size of the list when it was last reported.
+  let boxSize = ""
   let containerOffset = 0
   let lastScrollTop = getTop()
   let direction = 0
@@ -136,8 +138,9 @@ export function containerDriver(
     if (notify && !destroyed) onRange()
   }
 
-  /** Whether the list stays at its end: with `top` as the position, or as where a jump goes. */
-  function updatePinEnd(top: number, isJump = false): void {
+  /** Whether the list stays at its end: with `top` as the position, or as where a jump to `row` goes. */
+  function updatePinEnd(top: number, row = -1): void {
+    const isJump = row >= 0
     const running = isRunning()
     if (!isEnd || !viewportSize || pendingScrollTop === Infinity || isHidden()) return
     // Rows smaller than their estimate end the DOM before the layout. Firefox
@@ -148,9 +151,8 @@ export function containerDriver(
     endJump = Math.min(endJump, domEnd)
     const arrived = !isJump && top > endJump - 1
     if (running && !isJump && !arrived) return
-    // A jump renders other rows first, and ends at the last row. After a margin
-    // or a short footer, the list goes on to the end, but not out of view.
-    const toRow = isJump && (isRoot || domEnd - top < viewportSize)
+    // A jump renders other rows first, and can go on from the end of the list.
+    const toRow = isJump && (isRoot || goesOn(layout, row, domEnd - top, viewportSize))
     const delta = top - (toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd))
     const atEnd = (isRoot ? Math.abs(delta) : -delta) <= PIN_END_THRESHOLD_PX
     // Readers leave the end by scrolling up. New rows only move it away.
@@ -312,8 +314,9 @@ export function containerDriver(
     updatePinEnd(getTop())
     measurer?.onScrollEnd()
     lastScrollTop = getTop()
+    // What the ResizeObserver still has to report isn't painted either.
+    syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     if (refreshOffset()) syncRange(true)
-    syncSpacing(start)
   }
 
   let resizeObserver: ResizeObserver | undefined
@@ -339,6 +342,7 @@ export function containerDriver(
 
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    boxSize = sizeOf(box)
     if (
       !isRoot &&
       scroller !== box &&
@@ -403,6 +407,7 @@ export function containerDriver(
       // scroll without resizing any element, so no ResizeObserver fires (#521).
       // Runs once they rendered, before a scroll scheduled below.
       queueMicrotask(() => {
+        if (destroyed) return
         if (target === "parent" && container.scrollHeight > container.clientHeight) handleResize()
         // A scroll that waits goes to a row that isn't painted yet.
         syncSpacing(scrollOverride === null ? start : undefined, true)
@@ -433,7 +438,7 @@ export function containerDriver(
       }
       const smooth = scrollTo(nextTop, behavior)
       if (behavior !== "smooth") settleScroll(nextTop, false, behavior)
-      updatePinEnd(nextTop, true)
+      updatePinEnd(nextTop, clamped)
       measurer?.onScrollTo(clamped, align, smooth)
     }
     syncRange(true)

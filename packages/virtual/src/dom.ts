@@ -27,6 +27,12 @@ export function boxOf(list: Element): Element {
   return box as Element
 }
 
+/** The size of a box, to tell whether a ResizeObserver still has to report it. */
+export function sizeOf(box: Element): string {
+  const { offsetWidth, offsetHeight } = box as HTMLElement
+  return `${offsetWidth} ${offsetHeight}`
+}
+
 /**
  * Whether `data-naos-virtual="off"` is set on the list, its scroller, or an
  * element between them. An unsized `overflow: auto` wrapper the driver moved

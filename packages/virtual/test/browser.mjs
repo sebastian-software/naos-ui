@@ -2173,6 +2173,16 @@ try {
       await globalThis.setPageHeight(410)
       await waitFrames()
       result["window footer"] = window.scrollY - position
+      // At the bottom of the page, they stay there.
+      window.scrollTo(0, 1e6)
+      await waitFrames()
+      for (const height of [400, 800]) {
+        await globalThis.setPageHeight(height)
+        await waitFrames()
+        result[`window footer, ${height}px high`] = Math.round(
+          footer.getBoundingClientRect().bottom - window.innerHeight,
+        )
+      }
       await globalThis.setPageHeight(600)
       chat.remove()
       footer.remove()

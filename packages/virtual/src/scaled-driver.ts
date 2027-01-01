@@ -3,10 +3,11 @@ import {
   isVirtualOff,
   resolveHorizontalScroller,
   resolveScroller,
+  sizeOf,
   syncHorizontalSpacer,
   syncSpacer,
 } from "./dom.js"
-import { isSmooth, scrollState } from "./scroll-state.js"
+import { goesOn, isSmooth, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -111,6 +112,8 @@ export function scaledContainerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The size of the list when it was last reported.
+  let boxSize = ""
   let containerOffset = 0
   let lastScroll = getScroll()
   let direction = 0
@@ -554,15 +557,14 @@ export function scaledContainerDriver(
   }
 
   /**
-   * Whether `pos`, or where a jump goes, is within the pin threshold of the
-   * list end (on the document, from either side).
+   * Whether `pos`, or where a jump to `row` goes, is within the pin threshold of
+   * the list end (on the document, from either side).
    */
-  function isAtEnd(pos: number, isJump = false): boolean {
+  function isAtEnd(pos: number, row = -1): boolean {
     // Rows smaller than their estimate end the DOM before the layout. A jump
-    // renders other rows first, and ends at the last row. After a margin or a
-    // short footer, the list goes on to the end, but not out of view.
+    // renders other rows first, and can go on from the end of the list.
     const domEnd = renderedMaxScroll()
-    const toRow = isJump && (isRoot || domEnd - pos < viewportSize)
+    const toRow = row >= 0 && (isRoot || goesOn(layout, row, domEnd - pos, viewportSize))
     const end = toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd)
     return (
       anchor === "end" &&
@@ -775,7 +777,8 @@ export function scaledContainerDriver(
     updatePinEnd(getScroll())
     measurer?.onScrollEnd()
     lastScroll = getScroll()
-    syncSpacing(start)
+    // What the ResizeObserver still has to report isn't painted either.
+    syncSpacing(sizeOf(box) === boxSize ? start : undefined)
     const offsetChanged = refreshOffset()
     if (!isScaled() || scrollOverride !== null) {
       if (offsetChanged) syncRange(true)
@@ -860,6 +863,7 @@ export function scaledContainerDriver(
 
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
+    boxSize = sizeOf(box)
     if (
       !isRoot &&
       scroller !== box &&
@@ -929,6 +933,7 @@ export function scaledContainerDriver(
     const resized = layout.total() !== checkedTotal
     checkedTotal = layout.total()
     queueMicrotask(() => {
+      if (destroyed) return
       if (resized && !horizontal && target === "parent") followSpilledRows()
       // A scroll that waits goes to a row that isn't painted yet.
       syncSpacing(scrollOverride === null ? start : undefined, true)
@@ -996,7 +1001,7 @@ export function scaledContainerDriver(
     const behavior: ScrollBehavior =
       requested === "smooth" && prefersReducedMotion() ? "instant" : requested
     const smooth = isSmooth(behavior, scroller) && Math.abs(next - getScroll()) > 1
-    const toEnd = isAtEnd(next, true)
+    const toEnd = isAtEnd(next, clamped)
     pinnedToEnd = toEnd && !smooth
     endJump = toEnd && smooth ? next : Number.NaN
 

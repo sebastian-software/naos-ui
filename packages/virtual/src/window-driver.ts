@@ -61,6 +61,8 @@ export function windowDriver(
   let lastScrollY = getY()
   let direction = 0
   let pinnedToEnd = anchor === "end"
+  // How far below the list a pinned reader is, at the bottom of the page.
+  let below = 0
   // Where a smooth jump to the end of the list goes.
   let endJump = NaN
   let pendingScrollY: number | null = null
@@ -108,9 +110,9 @@ export function windowDriver(
     return [Math.max(0, visStart - before), Math.min(count, visEnd + after)]
   }
 
-  /** The scroll position that shows the end of the list. */
-  function maxScroll(): number {
-    return Math.max(0, layout.total() + containerOffset - viewportSize)
+  /** The scroll position that shows the end of the list. Negative if there is space left. */
+  function listEnd(): number {
+    return layout.total() + containerOffset - viewportSize
   }
 
   /**
@@ -138,17 +140,24 @@ export function windowDriver(
     const arrived = !isJump && top > endJump - 1
     if (running && !isJump && !arrived) return
     // A jump renders other rows first.
-    const delta = top - Math.min(maxScroll(), isJump ? Infinity : domEnd)
-    // Most pages have some space below the list, which counts as the end.
-    const atEnd = delta >= -PIN_END_THRESHOLD_PX
-    // Readers leave the end by scrolling up. New rows only move it away.
-    const isBehind = pinnedToEnd && !isJump && !atEnd && top >= lastScrollY
+    const delta = top - Math.min(Math.max(0, listEnd()), isJump ? Infinity : domEnd)
+    // Most pages have some space below the list. A reader at the bottom of the
+    // page follows the list, too, but not one in the middle of a footer. A jump
+    // that went there was too long: rows are smaller than their estimate.
+    const atBottom =
+      !arrived && delta > PIN_END_THRESHOLD_PX && top >= domEnd - PIN_END_THRESHOLD_PX
+    const atEnd = atBottom || Math.abs(delta) <= PIN_END_THRESHOLD_PX
+    // Readers leave the end by scrolling. New rows only move it away.
+    const isBehind =
+      pinnedToEnd &&
+      !isJump &&
+      !atEnd &&
+      (delta < 0 ? top >= lastScrollY : below > 0 && top === lastScrollY)
     pinnedToEnd = arrived || ((atEnd || isBehind) && !running)
+    if (!isBehind) below = atBottom ? top - listEnd() : 0
     endJump = atEnd && running ? top : NaN
     // Rows can have moved the end while a smooth jump was on its way there.
-    if (isBehind || (arrived && (running || Math.abs(delta) > PIN_END_THRESHOLD_PX))) {
-      schedulePostRenderScroll(maxScroll())
-    }
+    if (isBehind || (arrived && (running || Math.abs(delta) > PIN_END_THRESHOLD_PX))) scheduleEnd()
   }
 
   function refreshOffset(): boolean {
@@ -214,6 +223,10 @@ export function windowDriver(
     queueMicrotask(afterFlush ? () => queueMicrotask(applyPendingScroll) : applyPendingScroll)
   }
 
+  function scheduleEnd(afterFlush = false): void {
+    schedulePostRenderScroll(listEnd() + below, afterFlush)
+  }
+
   function targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null {
     const itemStart = layout.offset(index) + containerOffset
     const itemSize = layout.size(index)
@@ -245,7 +258,7 @@ export function windowDriver(
   const hooks = {
     getScrollOffset: () => (scrollOverride ?? getY()) - containerOffset,
     setScrollOffset(px: number) {
-      if (pinnedToEnd) return schedulePostRenderScroll(maxScroll(), true)
+      if (pinnedToEnd) return scheduleEnd(true)
       const nextY = Math.max(0, px + containerOffset)
       // It counts from a scroll that still waits, and replaces that.
       pendingScrollY = scrollOverride = null
@@ -307,17 +320,17 @@ export function windowDriver(
     const wasVisible = viewportSize
     const top = getY()
     // A reader in content below the list stays there.
-    const isPast = top > maxScroll() + PIN_END_THRESHOLD_PX
+    const isPast = top > Math.max(0, listEnd()) + below + PIN_END_THRESHOLD_PX
     measureGeometry()
     syncSpacing()
     measureOffset()
     if (pinnedToEnd && viewportSize > 0 && !isPast && !isHidden()) {
       // A reader who scrolled up just now stays. A taller viewport moves the end
       // up, and so do rows smaller than their estimate.
-      const end = Math.min(maxScroll(), maxDocumentScroll())
+      const end = Math.min(listEnd() + below, maxDocumentScroll())
       if (wasVisible && top < lastScrollY && top < end - PIN_END_THRESHOLD_PX) {
         pinnedToEnd = false
-      } else schedulePostRenderScroll(maxScroll(), true)
+      } else scheduleEnd(true)
     }
     syncRange(true, Boolean(measurer))
   }
@@ -369,11 +382,13 @@ export function windowDriver(
     const held = shift !== 0 && anchorRange()
     const delta = layout.setLength(count, shift, at)
     // A scroll that waits goes to a row that isn't painted yet.
-    queueMicrotask(() => syncSpacing(scrollOverride === null ? start : undefined, true))
+    queueMicrotask(() => {
+      if (!destroyed) syncSpacing(scrollOverride === null ? start : undefined, true)
+    })
     if (held) {
       schedulePostRenderScroll((scrollOverride ?? getY()) + delta)
     } else if (pinnedToEnd && count > 0 && viewportSize > 0) {
-      schedulePostRenderScroll(maxScroll())
+      scheduleEnd()
     }
     syncRange(false, Boolean(measurer))
   }

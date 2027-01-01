@@ -345,7 +345,9 @@ function setup(
     if (scroll.behavior === "smooth" || (scroll.behavior === "auto" && options.css)) return
     state.pos = Math.max(0, Math.min(state.limit, Math.round(scroll.top ?? scroll.left ?? 0)))
   }
-  const domTotal = (): number => Math.min(layout.total(), options.maxScrollSize ?? Infinity)
+  const isScaled = kind === "scaled" || kind === "horizontal"
+  const domTotal = (): number =>
+    Math.min(layout.total(), (isScaled && options.maxScrollSize) || Infinity)
   const scroller = {
     nodeType: 1,
     style: {},
@@ -393,7 +395,7 @@ function setup(
         style: {},
         children: [],
         parentNode: scroller,
-        ownerDocument: { defaultView: win, documentElement: { style: {} } },
+        ownerDocument: { defaultView: win, documentElement: scroller },
         getAttribute: () => null,
         checkVisibility: () => !state.hidden,
         getBoundingClientRect: () => ({ top: state.hidden ? 0 : state.header - state.pos }),
@@ -402,7 +404,7 @@ function setup(
   const element = scroller as unknown as HTMLElement
   let driver: NaosVirtualDriver<HTMLElement | Window>
   if (kind === "window") driver = windowDriver(container, common)
-  else if (kind === "scaled" || kind === "horizontal")
+  else if (isScaled)
     driver = scaledContainerDriver(container, {
       ...common,
       axis: kind === "horizontal" ? "horizontal" : "vertical",

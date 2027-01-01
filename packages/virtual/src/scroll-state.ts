@@ -1,3 +1,5 @@
+import type { NaosVirtualLayout } from "./types.js"
+
 /** Whether the browser animates a scroll: "auto" does under CSS `scroll-behavior: smooth`. */
 export function isSmooth(behavior: ScrollBehavior, element: Element): boolean {
   return (
@@ -68,4 +70,20 @@ export function scrollState(read: () => number): ScrollState {
       return target !== target
     },
   ]
+}
+
+/**
+ * Whether a jump to a row at the end of the list goes on to the end of the
+ * scroller, `rest` pixels further. It does after a margin or a short footer, so
+ * a chat stays at its end, but the row has to stay in view: all of it, or half
+ * a viewport of one that doesn't fit.
+ */
+export function goesOn(
+  layout: NaosVirtualLayout,
+  row: number,
+  rest: number,
+  viewportSize: number,
+): boolean {
+  const size = layout.total() - layout.offset(row)
+  return rest <= (size > viewportSize ? viewportSize / 2 : viewportSize - size)
 }

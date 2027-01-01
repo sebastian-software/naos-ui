@@ -39,8 +39,8 @@ foundation package, `@naos-ui/virtual`, positioned alongside `@naos-ui/motion` i
    without `virtual` import nothing from `@naos-ui/virtual`.
 3. **Enforced size budgets:**
    - Fixed-size list path (`fixedLayout` + `containerDriver` + segment math):
-     **≤ 4.25 kB min+gzip**, enforced by an automated CI size check.
-   - Measured-size list path: **≤ 5.75 kB min+gzip**, enforced by the same check.
+     **≤ 4.35 kB min+gzip**, enforced by an automated CI size check.
+   - Measured-size list path: **≤ 5.85 kB min+gzip**, enforced by the same check.
    - The limits were 3 kB and 4.5 kB until lists started to keep the reader's
      place when rows change above it, and 3.6 kB and 5.1 kB until they learned to
      measure spacing (see the second addendum).
@@ -110,7 +110,8 @@ them to the layout. This fits the rule that the compiler does not infer `size`
 from CSS: nobody interprets CSS rules, the driver measures their result, as it
 already did for the start of the list and for rows with an `estimate`. It reads
 after the first render, on a resize, when a scroll ends, and after a scroll of
-its own. While the reader scrolls, it doesn't measure.
+its own, but not on every `scroll` event. Chromium ends a scroll after each step
+of a mouse wheel, so there the driver measures after each step.
 
 What CSS puts next to a spacer can differ from what it puts between two rows:
 margins collapse, `li + li` doesn't match, and a `gap` counts on both sides. If
@@ -126,8 +127,8 @@ stylesheet, and it could not follow a theme or a media query. The `gap` and
 reason.
 
 Together with keeping `anchor: "end"` lists at their end on a resize, this adds
-about 0.6 kB. The budgets went from 3.6 kB to 4.25 kB and from 5.1 kB to
-5.75 kB.
+about 0.7 kB. The budgets went from 3.6 kB to 4.35 kB and from 5.1 kB to
+5.85 kB.
 
 ## Related Milestones
 

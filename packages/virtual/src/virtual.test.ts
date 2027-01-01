@@ -4647,6 +4647,7 @@ describe("spacing between rows and the pinned end", () => {
     const win = createFakeElement("window")
     Object.defineProperty(list, "clientTop", { value: border })
     let viewport = 400
+    let width = 800
     let scrollPos = 0
     let reads = 0
     let scrolls = 0
@@ -4720,6 +4721,8 @@ describe("spacing between rows and the pinned end", () => {
         scrollTop: scrollable,
         scrollHeight: { get: () => layOut().size },
         clientHeight: { get: () => viewport },
+        offsetHeight: { get: () => viewport },
+        offsetWidth: { get: () => width },
       })
     }
     list.getBoundingClientRect = () => {
@@ -4807,6 +4810,11 @@ describe("spacing between rows and the pinned end", () => {
     }
     /** What a browser does in a few frames: scroll events, then ResizeObserver, then the end of the scroll. */
     async function settle(scrollEnds = false): Promise<void> {
+      if (!isWindow && reportedSize === 0) {
+        reportedSize = viewport
+        await flush()
+        ro.deliver([{ target: list }])
+      }
       for (let frame = 0; frame < 3; frame += 1) {
         await flush()
         if (scrollPos !== reported) {
@@ -4868,6 +4876,13 @@ describe("spacing between rows and the pinned end", () => {
         scrollPos = clampScroll(scrollPos)
         if (isWindow) win.dispatch("resize")
         else ro.deliver([{ target: list }])
+      },
+      setFooter(px: number) {
+        footer = px
+      },
+      /** Changes the width, and doesn't report it yet. */
+      setWidth(px: number) {
+        width = px
       },
       /** `display: none` on an ancestor: rows report it before the scroller does. */
       hide() {
@@ -5562,6 +5577,94 @@ describe("spacing between rows and the pinned end", () => {
     }
   })
 
+  it("doesn't scroll after it was destroyed", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, spacing: { after: 8 } })
+      try {
+        // The first render, before the driver reads the spacing of its rows.
+        await Promise.resolve()
+        list.driver.destroy()
+        list.scrollBy(800)
+        await list.flush()
+        expect(list.takeScrolls(), kind).toBe(0)
+        expect(list.position(), kind).toBe(800)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("keeps the row a jump went to in view when there is space below the list", async () => {
+    for (const kind of ["container", "scaled"] as const) {
+      for (const maxScrollSize of [undefined, 20_000]) {
+        for (const [padding, rowSize, row, align, top, follows] of [
+          // The whole row just fits above the space.
+          [360, 40, 999, "end", 0, true],
+          [361, 40, 999, "end", 360, false],
+          [399, 40, 999, "end", 360, false],
+          // Not the last row, but as far as the list goes.
+          [8, 40, 990, "start", 0, false],
+          [300, 40, 990, "start", 0, false],
+          [8, 40, 995, "center", 192, true],
+          // The row is taller than the viewport.
+          [200, 500, 999, "end", -300, true],
+          [201, 500, 999, "end", -100, false],
+        ] as const) {
+          for (const behavior of ["instant", "smooth"] as const) {
+            const list = createRenderedList({
+              kind,
+              maxScrollSize,
+              spacing: { padding },
+              size: rowSize,
+              rowSize,
+              anchor: "end",
+            })
+            const name = `${kind} ${maxScrollSize} ${padding}px, row ${row} ${align} ${behavior}`
+            try {
+              await list.settle()
+              list.driver.scrollToIndex(900, { align: "start" })
+              await list.settle()
+              list.driver.scrollToIndex(row, { align, behavior })
+              list.glideTo(1)
+              await list.settle(true)
+              expect(list.top(row), name).toBeCloseTo(top)
+              list.append()
+              await list.settle(true)
+              expect(list.belowEnd(), name).toBeCloseTo(follows ? -padding : rowSize)
+            } finally {
+              list.destroy()
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it("keeps rows in place when their spacing changes at the end of a scroll", async () => {
+    for (const kind of KINDS) {
+      // A window reports its size before the scroll ends, other elements after.
+      for (const isPainted of kind === "window" ? [true] : [true, false]) {
+        const list = createRenderedList({ kind, spacing: { gap: 8 }, maxScrollSize: 20_000 })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(500, { align: "start" })
+          await list.settle(true)
+          const before = list.top(500)
+          list.css.gap = 18
+          const painted = list.top(500)
+          expect(painted, kind).not.toBeCloseTo(before)
+          if (!isPainted) list.setWidth(480)
+          list.scrollEnd()
+          await list.settle()
+          expect(list.gap(), kind).toBe(18)
+          expect(list.top(500), `${kind} ${isPainted}`).toBeCloseTo(isPainted ? painted : before)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
   it("leaves a reader below a window list alone when the window shrinks", async () => {
     for (const spacing of [{}, { gap: 8 }]) {
       const list = createRenderedList({ kind: "window", spacing, anchor: "end", footer: 300 })
@@ -5574,9 +5677,77 @@ describe("spacing between rows and the pinned end", () => {
         list.resize(210)
         await list.settle()
         expect(list.position()).toBe(position)
+        // Nor when it renders again on the way through the content below it.
+        list.resize(400)
+        await list.settle()
+        for (let px = 50; px < 290; px += 50) {
+          list.scrollBy(50)
+          await list.settle()
+          expect(list.position()).toBe(position + px)
+        }
+        list.append()
+        await list.settle()
+        expect(list.position()).toBe(position + 250)
       } finally {
         list.destroy()
       }
+    }
+  })
+
+  it("keeps a reader at the bottom of the page there when the window changes", async () => {
+    // A body margin, and a real footer. The browser moves the reader up before
+    // it reports a taller window.
+    for (const footer of [8, 300]) {
+      const list = createRenderedList({ kind: "window", anchor: "end", footer })
+      try {
+        await list.settle()
+        list.scrollBy(1000)
+        await list.settle()
+        for (const height of [210, 610, 400]) {
+          list.resize(height)
+          await list.settle()
+          expect(list.belowEnd(), `${footer}px below, ${height}px high`).toBeCloseTo(-footer)
+        }
+        // They scrolled up just before the window changed.
+        list.scrollBy(-50)
+        const position = list.position()
+        list.resize(210)
+        await list.settle()
+        expect(list.position(), `${footer}px below`).toBe(position)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("keeps following at the bottom of the page when content below the list grows", async () => {
+    const list = createRenderedList({ kind: "window", anchor: "end", footer: 300 })
+    try {
+      await list.settle()
+      list.scrollBy(1000)
+      await list.settle()
+      // Without a scroll, the reader is still where they followed the list.
+      list.setFooter(400)
+      list.scrollEnd()
+      list.append()
+      await list.settle()
+      expect(list.belowEnd()).toBeCloseTo(-300)
+      // They can read on, and aren't at the bottom of the page then.
+      for (const below of [-330, -360]) {
+        list.scrollBy(30)
+        await list.settle()
+        expect(list.belowEnd()).toBeCloseTo(below)
+      }
+      // Back at the end of the list, they follow that again.
+      list.scrollBy(1000)
+      await list.settle()
+      list.scrollBy(-400)
+      await list.settle()
+      list.append()
+      await list.settle()
+      expect(list.belowEnd()).toBeCloseTo(0)
+    } finally {
+      list.destroy()
     }
   })
 
@@ -5590,7 +5761,7 @@ describe("spacing between rows and the pinned end", () => {
       expect(list.belowEnd()).toBeCloseTo(-8)
       list.append()
       await list.settle()
-      expect(list.belowEnd()).toBeCloseTo(0)
+      expect(list.belowEnd()).toBeCloseTo(-8)
     } finally {
       list.destroy()
     }

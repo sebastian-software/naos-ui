@@ -1183,6 +1183,42 @@ for (const [name, options] of [
   })
 }
 
+test("a reader can scroll to the content below a chat on the page", async ({ page }) => {
+  await page.goto("/")
+  await page.setViewportSize({ width: 800, height: 600 })
+  await mountPageProbe(page, { chat: 1000, start: 999 })
+  const step = (action: "scroll on" | "bottom" | "new row" | "wait") =>
+    page.evaluate(async (action) => {
+      const holder = document.querySelector("#holder")!
+      const probe = holder.querySelector("demo-virtual-page-jump-probe") as PageProbe
+      let footer = document.querySelector("footer.below")
+      if (!footer) {
+        footer = Object.assign(document.createElement("footer"), { className: "below" })
+        footer.setAttribute("style", "display:block;height:900px")
+        document.body.replaceChildren(holder, footer)
+      }
+      if (action === "scroll on") scrollBy({ top: 120, behavior: "instant" })
+      if (action === "bottom") scrollTo({ top: 1e6, behavior: "instant" })
+      if (action === "new row") probe.chat = [...probe.chat, probe.chat.length]
+      for (let i = 0; i < 4; i += 1) await new Promise(requestAnimationFrame)
+      const { top, bottom } = footer.getBoundingClientRect()
+      return { top: Math.round(top), toBottom: Math.round(bottom - innerHeight) }
+    }, action)
+
+  expect(await step("wait")).toMatchObject({ top: 600 })
+  // The list renders again on the way, and would go back to its end.
+  for (const top of [480, 360, 240]) expect(await step("scroll on")).toMatchObject({ top })
+  await page.setViewportSize({ width: 800, height: 500 })
+  expect(await step("wait")).toMatchObject({ top: 240 })
+
+  expect(await step("bottom")).toMatchObject({ toBottom: 0 })
+  for (const height of [400, 800, 600]) {
+    await page.setViewportSize({ width: 800, height })
+    expect(await step("wait"), `${height}px high`).toMatchObject({ toBottom: 0 })
+  }
+  expect(await step("new row")).toMatchObject({ toBottom: 0 })
+})
+
 test("a chat keeps following when it grows past the viewport", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 })
   for (const [driver, onPage] of [
