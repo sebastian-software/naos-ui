@@ -42,17 +42,19 @@ notifications.subscribe = (listener) => {
   }
   const unsubscribe = subscribe(() => {
     shownToasts = undefined
-    const previous = count
-    count = allToasts().length
-    if (count > previous) {
-      if (added++ === 0) queueMicrotask(settle)
+    const more = allToasts().length - count
+    count += more
+    if (more > 0) {
+      if (added === 0) queueMicrotask(settle)
+      // More than one if a status handler added some before this got to run.
+      added += more
       if (added > maxVisibleToasts) {
-        skipped++
+        skipped += more
         return
       }
     }
-    skipped = 0
-    listener()
+    if (skipped) settle()
+    else listener()
   })
   return () => {
     skipped = 0

@@ -124,6 +124,27 @@ describe("naos-toast and naos-toast-root", () => {
     expect(gone.slice(0, 4).map(({ id }) => id)).toEqual(ids.slice(4))
   })
 
+  it("keeps that order when a status handler adds more toasts", async () => {
+    const region = await mount("naos-toast-root")
+    const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
+    const toast = await mount("naos-toast", { props: { duration: 30 } })
+    const add = (count: number) => {
+      for (let index = 0; index < count; index += 1)
+        toast.queryPart<HTMLButtonElement>("trigger")!.click()
+    }
+    let shown = 0
+    region.element.addEventListener("naos-status-change", (event) => {
+      const { status } = (event as CustomEvent<{ status: string }>).detail
+      if (status === "visible" && ++shown === 5) add(4)
+    })
+    add(5)
+    const ids = [...new Set(statuses.details.map(({ id }) => id))]
+    expect(ids).toHaveLength(9)
+    await vi.waitFor(() => expect(region.queryPart("close")).toBeNull())
+    const gone = statuses.details.filter(({ status }) => status === "unmounted")
+    expect(gone.slice(0, 4).map(({ id }) => id)).toEqual(ids.slice(5))
+  })
+
   it("keeps the time of a toast that newer ones push out", async () => {
     vi.useFakeTimers({ toFake: ["Date"] })
     try {
