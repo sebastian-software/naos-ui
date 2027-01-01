@@ -19,7 +19,7 @@
     "@naos-ui/runtime": "workspace:^",
     "@naos-ui/vite": "workspace:^",
     "@resvg/resvg-js": "^2.6.2",
-    "oxc-parser": "^0.164.0",
+    "oxc-parser": "^0.165.0",
     "typescript": "^7.1.2",
     "vite": "^8.0.16"
   },
