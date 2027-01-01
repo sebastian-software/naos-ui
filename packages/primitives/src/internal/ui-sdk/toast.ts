@@ -8,36 +8,37 @@ import type { UiToastRegionElement } from "@ui-sdk/web/toast"
 const notifications = createToaster<string | Node>({ duration: 5000 })
 export const maxVisibleToasts = 4
 
-/** Regions with focus in one of their toasts. */
-const focusedRegions = new Set<UiToastRegionElement>()
+/**
+ * A region builds an element for each toast it gets to see. It can only take
+ * the element away again once it is bound, a microtask later, so the ones that
+ * newer toasts push out before that pile up, and each costs more than the last.
+ * That is why a region sees the first full set of toasts added in one go right
+ * away, which replaces the ones shown so far, and skips to the newest after it.
+ */
 const subscribe = notifications.subscribe
-
-/** Runs the listener once per microtask, however many toasts were added or closed. */
-function subscribeBatched(listener: VoidFunction, batches = () => true) {
-  let subscribed = true
-  let scheduled = false
+notifications.subscribe = (listener) => {
+  let count = notifications.toasts().length
+  let added = 0
+  let skipped = false
+  const settle = () => {
+    added = 0
+    if (!skipped) return
+    skipped = false
+    listener()
+  }
   const unsubscribe = subscribe(() => {
-    if (!batches()) return listener()
-    if (scheduled) return
-    scheduled = true
-    queueMicrotask(() => {
-      scheduled = false
-      if (subscribed) listener()
-    })
+    const previous = count
+    count = notifications.toasts().length
+    const isNew = count > previous
+    if (isNew && added++ === 0) queueMicrotask(settle)
+    skipped = isNew && added > maxVisibleToasts
+    if (!skipped) listener()
   })
   return () => {
-    subscribed = false
+    skipped = false
     unsubscribe()
   }
 }
-
-/**
- * A region builds, measures and removes an element for each toast it gets to
- * see, also for one that newer toasts push back into the queue before the next
- * paint. It sees every step only while one of its toasts has focus: it hands
- * focus on, or back to where it was, reliably when toasts leave one by one.
- */
-notifications.subscribe = (listener) => subscribeBatched(listener, () => !focusedRegions.size)
 
 export function createNaosToast({
   closable,
@@ -78,20 +79,15 @@ export function bindToastRegion(
   // removed from a shadow root. Hold our own focus pause while focus stays
   // inside the region, and clear both holds once focus leaves.
   const holdFocus = () => {
-    focusedRegions.add(region)
     region.api.pause("naos-focus-in")
   }
   const clearFocusHold = () => {
-    focusedRegions.delete(region)
     region.api.resume("naos-focus-in")
     region.api.resume("focus-in")
   }
   const releaseFocusOut = (event: FocusEvent) => {
     const next = event.relatedTarget as Node | null
-    // Without a next target, the focused toast may be on its way out. Resuming
-    // right here would start an update inside the region's own (#663).
-    if (!next) queueMicrotask(releaseStaleFocus)
-    else if (!region.contains(next)) clearFocusHold()
+    if (!next || !region.contains(next)) clearFocusHold()
   }
   const releaseFocus = (event: FocusEvent) => {
     if (!event.composedPath().includes(region)) clearFocusHold()
@@ -99,7 +95,7 @@ export function bindToastRegion(
   const releaseStaleFocus = () => {
     if (!disposed && !region.matches(":focus-within")) clearFocusHold()
   }
-  const reportLeft = () => {
+  const sync = () => {
     const queued = new Set(notifications.toasts().map((toast) => toast.id))
     const next = new Set([...queued].slice(0, maxVisibleToasts))
     let leftVisible = false
@@ -114,12 +110,7 @@ export function bindToastRegion(
         status(id, "queued")
       }
     }
-    return { leftVisible, next }
-  }
-  const sync = () => {
-    const { leftVisible, next } = reportLeft()
-    // The toaster lists the newest first; report in the order they were added.
-    for (const id of [...next].reverse()) {
+    for (const id of next) {
       if (visible.has(id)) continue
       reported.add(id)
       status(id, "visible")
@@ -129,7 +120,7 @@ export function bindToastRegion(
     if (leftVisible) queueMicrotask(releaseStaleFocus)
   }
   sync()
-  const unsubscribe = subscribeBatched(sync)
+  const unsubscribe = subscribe(sync)
   region.addEventListener("focusin", holdFocus)
   region.addEventListener("focusout", releaseFocusOut)
   region.ownerDocument.addEventListener("focusin", releaseFocus, true)
@@ -137,8 +128,6 @@ export function bindToastRegion(
   return () => {
     disposed = true
     unsubscribe()
-    // Toasts that left right before the region does are still to be reported.
-    reportLeft()
     clearFocusHold()
     region.removeEventListener("focusin", holdFocus)
     region.removeEventListener("focusout", releaseFocusOut)

@@ -167,18 +167,22 @@ test.describe("several toasts leaving at once (#663)", () => {
     })
   }
 
-  test("focusing a toast in the task that replaces it", async ({ page }) => {
-    const { add, elements, region } = setup(page)
-    await add(4)
-    await expect(region).toHaveAttribute("data-count", "4")
-    await page.evaluate(() => {
-      const area = document.querySelector("#toast-burst")!
-      const trigger = area.querySelector("naos-toast")!.shadowRoot!.querySelector("button")!
-      for (let index = 0; index < 5; index += 1) trigger.click()
-      const root = area.querySelector("naos-toast-root")!.shadowRoot!
-      root.querySelector<HTMLElement>("[part~='close']")!.focus()
+  for (const index of [0, 1, 2, 3]) {
+    test(`focusing toast ${index + 1} right after newer ones replaced it`, async ({ page }) => {
+      const { add, before, elements, region } = setup(page)
+      await add(4)
+      await expect(region).toHaveAttribute("data-count", "4")
+      await before.focus()
+      await page.evaluate((index) => {
+        const area = document.querySelector("#toast-burst")!
+        const root = area.querySelector("naos-toast-root")!.shadowRoot!
+        const close = root.querySelectorAll<HTMLElement>("[part~='close']")[index]!
+        const trigger = area.querySelector("naos-toast")!.shadowRoot!.querySelector("button")!
+        for (let count = 0; count < 5; count += 1) trigger.click()
+        close.focus()
+      }, index)
+      await expect(elements).toHaveCount(4)
+      await expect(before).toBeFocused()
     })
-    await expect(region).toHaveAttribute("data-count", "4")
-    await expect(elements).toHaveCount(4)
-  })
+  }
 })

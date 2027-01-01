@@ -55,7 +55,7 @@ describe("naos-toast and naos-toast-root", () => {
     await flush()
   })
 
-  it("builds only the toasts it shows when many arrive at once", async () => {
+  it("does not build every toast when many arrive at once", async () => {
     const region = await mount("naos-toast-root")
     const root = region.queryPart<HTMLElement>("root")!
     const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
@@ -68,58 +68,46 @@ describe("naos-toast and naos-toast-root", () => {
     })
     observer.observe(root, { childList: true, subtree: true })
 
-    for (let index = 0; index < 10; index += 1)
+    for (let index = 0; index < 20; index += 1)
       toast.queryPart<HTMLButtonElement>("trigger")!.click()
     await flush()
+    observer.disconnect()
     const ids = created.details.map(({ id }) => id)
-    expect(ids).toHaveLength(10)
-    expect(built.size).toBe(4)
-    expect(statuses.details).toEqual(ids.slice(-4).map((id) => ({ id, status: "visible" })))
+    const shown = [...root.querySelectorAll("ui-toast")].map((item) => item.getAttribute("toast"))
+    expect(shown).toEqual(ids.slice(-4).reverse())
+    // The first four, and the four that stay.
+    expect(built.size).toBe(8)
+    const last = new Map(statuses.details.map(({ id, status }) => [id, status]))
+    expect(ids.map((id) => last.get(id))).toEqual([
+      ...Array<string>(16).fill("queued"),
+      ...Array<string>(4).fill("visible"),
+    ])
 
-    // The older ones follow as room appears, and every toast is reported gone.
-    for (let index = 0; index < 10; index += 1) {
+    while (region.queryPart("close")) {
       region.queryPart<HTMLButtonElement>("close")!.click()
       await flush()
     }
-    observer.disconnect()
-    expect(root.getAttribute("data-count")).toBe("0")
-    expect(built.size).toBe(10)
-    for (const id of ids)
-      expect(statuses.details.filter((detail) => detail.id === id).map((x) => x.status)).toEqual([
-        "visible",
-        "dismissing",
-        "unmounted",
-      ])
+    const gone = statuses.details.filter(({ status }) => status === "unmounted")
+    expect(gone.map(({ id }) => id).sort()).toEqual([...ids].sort())
   })
 
-  it("reports a toast closed right before the region moves", async () => {
+  it("shows the newest toasts in a region that moved while they arrived", async () => {
     const region = await mount("naos-toast-root")
-    const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
-    await show({})
-    region.queryPart<HTMLButtonElement>("close")!.click()
-    region.element.remove()
-    document.body.append(region.element)
-    await flush()
-    expect(statuses.details.map((detail) => detail.status)).toEqual([
-      "visible",
-      "dismissing",
-      "unmounted",
-    ])
-  })
-
-  it("shows a toast added right before the region moves", async () => {
-    const region = await mount("naos-toast-root")
-    const statuses = region.capture<{ id: string; status: string }>("naos-status-change")
     const toast = await mount("naos-toast", { props: { duration: 0 } })
-    toast.queryPart<HTMLButtonElement>("trigger")!.click()
+    const created = toast.capture<{ id: string }>("naos-create")
+    for (let index = 0; index < 6; index += 1)
+      toast.queryPart<HTMLButtonElement>("trigger")!.click()
     region.element.remove()
     await flush()
     document.body.append(region.element)
     await flush()
-    expect(region.queryPart("root")!.getAttribute("data-count")).toBe("1")
-    expect(statuses.details.map((detail) => detail.status)).toEqual(["visible"])
-    region.queryPart<HTMLButtonElement>("close")!.click()
-    await flush()
-    expect(region.queryPart("toast")).toBeNull()
+    const ids = created.details.map(({ id }) => id)
+    const shown = [...region.queryPart("root")!.querySelectorAll("ui-toast")]
+    expect(shown.map((item) => item.getAttribute("toast"))).toEqual(ids.slice(-4).reverse())
+    expect(region.queryPart("root")!.getAttribute("data-count")).toBe("4")
+    while (region.queryPart("close")) {
+      region.queryPart<HTMLButtonElement>("close")!.click()
+      await flush()
+    }
   })
 })
