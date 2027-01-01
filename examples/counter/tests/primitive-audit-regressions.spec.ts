@@ -37,6 +37,36 @@ test.describe("naos-tooltip hoverable content (#306)", () => {
   })
 })
 
+test("a hover card stays open while the pointer moves onto it (#657)", async ({ page }) => {
+  const area = await mount(
+    page,
+    "card-hover",
+    '<naos-hover-card label="Profile"><a href="#ada">Open profile</a></naos-hover-card>',
+    "top: 200px; left: 200px",
+  )
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await area.evaluate((element) => {
+    const changes: boolean[] = []
+    Object.assign(element, { changes })
+    element.addEventListener("naos-open-change", (event) => {
+      changes.push((event as CustomEvent<{ open: boolean }>).detail.open)
+    })
+  })
+  const changes = () =>
+    area.evaluate((element) => (element as HTMLElement & { changes: boolean[] }).changes)
+  const content = area.locator("[part~='content']")
+  await area.locator("[part~='trigger']").hover()
+  await expect(content).toBeVisible()
+  const link = (await area.getByRole("link", { name: "Open profile" }).boundingBox())!
+  await page.mouse.move(link.x + link.width / 2, link.y + link.height / 2, { steps: 4 })
+  await page.waitForTimeout(400)
+  await expect(content).toBeVisible()
+  expect(await changes()).toEqual([true])
+  await page.mouse.move(link.x + 600, link.y + 400)
+  await expect(content).toBeHidden()
+  expect(await changes()).toEqual([true, false])
+})
+
 test.describe("keyboard after a pointer open without focus (#308)", () => {
   // Safari doesn't focus a clicked button. A synthetic click doesn't move
   // focus in any browser, so it stands in for that click everywhere.
