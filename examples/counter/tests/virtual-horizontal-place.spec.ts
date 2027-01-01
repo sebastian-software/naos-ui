@@ -370,3 +370,43 @@ for (const dir of DIRS) {
     })
   })
 }
+
+// On a busy page, Chromium goes back to where the jump went, a frame after the
+// list scrolled on to its new end. Not in RTL: there, new items move where it goes.
+test("a horizontal list stays at its end when the browser undoes its scroll there", async ({
+  page,
+}) => {
+  await checkStrips(page, { dir: "ltr", lists: ["measured-end"] }, async (strip) => {
+    const { items } = window.strips
+    const { box } = strip
+    await strip.settle()
+    strip.jump(970, { align: "start" })
+    await strip.settle()
+    const start = strip.position()
+    // Up to the margin after the last item.
+    const { marginInlineEnd } = getComputedStyle(box.querySelector("[data-id]")!)
+    const goal = box.scrollWidth - box.clientWidth - Number.parseFloat(marginInlineEnd)
+    strip.jump(999, { align: "end", behavior: "smooth" })
+    while (strip.position() - start < 20) await strip.frame()
+    strip.set(items(0, 1001))
+    const isAtEnd = () => strip.toEnd(1000) === 0
+    let wasAtEnd = false
+    let isUndone = false
+    const check = () => {
+      isUndone ||= wasAtEnd && !isAtEnd()
+      wasAtEnd = isAtEnd()
+    }
+    box.addEventListener("scroll", check, true)
+    while (!isAtEnd()) await strip.frame()
+    // After the events of the list's own scroll, as in Chromium.
+    await strip.settle(2)
+    // The list scrolls again only once. Under load, Chromium was faster here.
+    if (!isUndone) box.scrollTo({ left: goal, behavior: "instant" })
+    await strip.settle(12)
+    const off: Offsets = { "to its end": strip.toEnd(1000) }
+    strip.set(items(0, 1002))
+    await strip.settle()
+    off["to the next item"] = strip.toEnd(1001)
+    return off
+  })
+})

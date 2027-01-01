@@ -100,7 +100,7 @@ export function scaledContainerDriver(
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) /
       unit() || 0
-  const [exactScroll, scrolled, isRunning, ended] = scrollState(readScroll, () => zoom)
+  const [exactScroll, scrolled, isRunning, ended, redo] = scrollState(readScroll, () => zoom)
   // Scaled, the logical position holds what the browser rounds off.
   const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
@@ -827,6 +827,9 @@ export function scaledContainerDriver(
 
   function handleScroll(): void {
     if (destroyed) return
+    // In RTL, new rows move where the jump goes. So it isn't about to arrive when a
+    // chat scrolls on to its new end, and Chromium doesn't undo that.
+    if (!rtl) redo(setScroll)
     scrollOverride = null
     const current = getScroll()
     followJump()
@@ -847,7 +850,8 @@ export function scaledContainerDriver(
   function handleScrollEnd(): void {
     if (destroyed) return
     const jump = followJump() && smoothTarget
-    if (jump && Math.abs(getScroll() - jumpPx) >= 1) setScroll(jumpPx)
+    // In RTL, newer rows at the end of a chat can move where Chromium goes.
+    if (jump && !pinnedToEnd && Math.abs(getScroll() - jumpPx) >= 1) setScroll(jumpPx)
     if (!ended()) return
     smoothTarget = null
     updatePinEnd(getScroll())

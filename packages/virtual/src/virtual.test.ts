@@ -2198,8 +2198,13 @@ describe("December 2026 audit, P2 regressions", () => {
       })
       expect(driver.start).toBe(0)
 
+      // Without a smooth jump, a scroll has no use for the end of the scroller.
+      let reads = 0
+      const scrollWidth = () => ((reads += 1), 20_040)
+      Object.defineProperty(scroller, "scrollWidth", { get: scrollWidth })
       scroller.scrollLeft = -(40 + 5000)
       scroller.dispatch("scroll")
+      expect(reads).toBe(0)
       expect(driver.start).toBe(48)
       expect(driver.end).toBeGreaterThanOrEqual(56)
 
@@ -2210,6 +2215,50 @@ describe("December 2026 audit, P2 regressions", () => {
       driver.destroy()
     } finally {
       globalThis.getComputedStyle = prevGetComputedStyle
+    }
+  })
+
+  it("leaves an RTL chat at its new end when a smooth jump goes there by itself", async () => {
+    vi.stubGlobal("getComputedStyle", () => ({ direction: "rtl" }))
+    let count = 200
+    const scroller = createFakeElement("div", { clientWidth: 400 })
+    Object.defineProperty(scroller, "scrollWidth", { get: () => count * 100 })
+    scroller.scrollTo = ({ left, behavior }) => {
+      if (behavior !== "smooth") scroller.scrollLeft = left!
+    }
+    const layout = fixedLayout(100)
+    layout.setLength(count)
+    const driver = scaledContainerDriver(scroller as unknown as HTMLElement, {
+      axis: "horizontal",
+      anchor: "end",
+      layout,
+      scroller: "self",
+      onRange() {},
+    })
+    const add = async () => {
+      count += 1
+      driver.setLength(count)
+      await Promise.resolve()
+      await Promise.resolve()
+    }
+    try {
+      driver.scrollToIndex(100, { align: "start" })
+      scroller.dispatch("scroll")
+      scroller.dispatch("scrollend")
+      driver.scrollToIndex(199, { align: "end", behavior: "smooth" })
+      scroller.scrollLeft = -15_000
+      scroller.dispatch("scroll")
+      await add()
+      // Chromium keeps the distance to the other end, which has moved.
+      scroller.scrollLeft = -19_700
+      scroller.dispatch("scroll")
+      scroller.dispatch("scrollend")
+      expect(scroller.scrollLeft).toBe(-19_700)
+      await add()
+      expect(scroller.scrollLeft).toBe(-19_800)
+    } finally {
+      driver.destroy()
+      vi.unstubAllGlobals()
     }
   })
 
@@ -5610,6 +5659,270 @@ describe("spacing between rows and the pinned end", () => {
       }
     })
   }
+
+  it("goes on to its row when a smooth jump ends where the end of the list was on its way", async () => {
+    for (const kind of KINDS) {
+      for (const isPast of [false, true]) {
+        // Small rows in the middle move the end up, and tall ones at the end move it down again.
+        let small = 20
+        const rowSize = (i: number) =>
+          i === 500 ? small : i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40
+        const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+        // Everything above a window list scrolls, too.
+        const end = () => (kind === "window" ? 100 : 0) + list.contentSize() - 400
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          // This end shows until the next scroll, which brings new rows.
+          small = 19
+          list.measureRow(500)
+          await list.flush()
+          const nearestEnd = end()
+          list.glideTo(0.98)
+          await list.settle()
+          if (isPast) {
+            list.glideTo(0.985)
+            await list.settle()
+          }
+          expect(list.position() > nearestEnd, kind).toBe(isPast)
+          // WebKit still goes to where the end was.
+          list.scrollBy(nearestEnd - list.position())
+          expect(end() - nearestEnd, `${kind}, ${isPast}`).toBeGreaterThan(100)
+          await list.settle(true)
+          expect(list.belowEnd(), `${kind}, ${isPast}`).toBeCloseTo(0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("goes on to its row when rows push a smooth jump back", async () => {
+    for (const kind of KINDS) {
+      // The browser can report its new position after the next rows were measured.
+      for (const isLate of [false, true]) {
+        let last = 40
+        const rowSize = (i: number) => (i >= 990 ? last : 40)
+        const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+        const resize = async (px: number) => {
+          last = px
+          for (let i = 990; i < 1000; i += 1) list.measureRow(i)
+          await list.flush()
+        }
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.999)
+          await list.settle()
+          const position = list.position()
+          await resize(20)
+          expect(list.position(), `${kind}, ${isLate}`).toBeLessThan(position - 100)
+          if (!isLate) await list.settle()
+          await resize(60)
+          await list.settle()
+          list.scrollEnd()
+          await list.settle()
+          expect(list.belowEnd(), `${kind}, ${isLate}`).toBeCloseTo(0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("leaves a reader alone who turns back during a smooth jump", async () => {
+    for (const kind of ["container", "window"] as const) {
+      // With a wheel, Chromium can end the jump before it reports a step back.
+      for (const step of [0, -100]) {
+        const rowSize = (i: number) => (i >= 980 ? 120 : i >= 300 && i < 900 ? 20 : 40)
+        const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+        const name = `${kind}, ${step}`
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          const nearestEnd = (kind === "window" ? 100 : 0) + list.contentSize() - 400
+          for (const part of [0.98, 0.99]) {
+            list.glideTo(part)
+            await list.settle()
+          }
+          list.scrollBy(step)
+          expect(list.position(), name).toBeGreaterThan(nearestEnd + 100)
+          await list.settle()
+          list.scrollEnd()
+          await list.settle()
+          const row = list.firstRow()
+          expect(list.top(row), name).toBeLessThan(120)
+          await list.settle(true)
+          expect(list.firstRow(), name).toBe(row)
+          expect(list.belowEnd(), name).not.toBeCloseTo(0)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("scrolls to its end again when the browser undoes that after a smooth jump, but only once", async () => {
+    for (const kind of KINDS) {
+      for (const isReader of [false, true]) {
+        const list = createRenderedList({ kind, anchor: "end" })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(800, { align: "start" })
+          await list.settle(true)
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          list.append()
+          await list.settle()
+          list.glideTo(1)
+          const goal = list.position()
+          await list.settle(true)
+          expect(list.belowEnd(), kind).toBeCloseTo(0)
+
+          // Chromium goes there directly, a reader comes past it.
+          if (isReader) {
+            list.scrollBy(-15)
+            await list.settle(true)
+          }
+          list.scrollBy(goal - list.position())
+          await list.settle(true)
+          expect(list.belowEnd(), kind).toBeCloseTo(isReader ? 40 : 0)
+          // The next time, it's the reader in any case.
+          list.scrollBy(goal - list.position())
+          await list.settle(true)
+          expect(list.belowEnd(), kind).toBeCloseTo(40)
+          list.append()
+          await list.settle()
+          expect(list.belowEnd(), kind).toBeCloseTo(80)
+        } finally {
+          list.destroy()
+        }
+      }
+    }
+  })
+
+  it("lets a reader go back to where a smooth jump went", async () => {
+    for (const kind of KINDS) {
+      // Safari before 26.2 has no `scrollend`.
+      for (const [part, scrollEnds] of [
+        [1, true],
+        [1, false],
+        [0.5, false],
+      ] as const) {
+        vi.useFakeTimers({ toFake: ["Date"] })
+        const list = createRenderedList({ kind })
+        try {
+          await list.settle()
+          list.driver.scrollToIndex(500, { align: "start", behavior: "smooth" })
+          const goal = 500 * 40 + (kind === "window" ? 100 : 0)
+          list.glideTo(part)
+          await list.settle(scrollEnds)
+          if (part === 1 && !scrollEnds) vi.setSystemTime(Date.now() + 1100)
+          list.driver.scrollToIndex(750, { align: "start" })
+          await list.settle()
+          // By now, no browser would go on with the smooth jump.
+          if (part < 1) vi.setSystemTime(Date.now() + 1100)
+          list.scrollBy(goal - list.position())
+          await list.settle()
+          expect(list.position(), `${kind}, ${part}, ${scrollEnds}`).toBe(goal)
+        } finally {
+          list.destroy()
+          vi.useRealTimers()
+        }
+      }
+    }
+  })
+
+  it("leaves a reader alone who stops a smooth jump just before the end of the list", async () => {
+    for (const kind of KINDS) {
+      const rowSize = (i: number) => (i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40)
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+      try {
+        await list.settle()
+        // Rows that are measured on the way move the end, but not on the second one.
+        for (const parts of [[0.5, 1], [0.999]]) {
+          list.driver.scrollToIndex(0, { align: "start" })
+          await list.settle(true)
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          for (const part of parts) {
+            list.glideTo(part)
+            await list.settle(part > 0.5)
+          }
+          expect(list.belowEnd(), kind).toBeCloseTo(parts.length > 1 ? 0 : 39, -1)
+        }
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who stops a smooth jump where the end of the list was long ago", async () => {
+    for (const kind of ["container", "window"] as const) {
+      const rowSize = (i: number) => (i >= 980 ? 110 : i >= 300 && i < 900 ? 20 : 40)
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        const formerEnd = (kind === "window" ? 100 : 0) + list.contentSize() - 400
+        for (const part of [0.6, 0.98]) {
+          list.glideTo(part)
+          await list.settle()
+        }
+        list.scrollBy(formerEnd - list.position())
+        await list.settle(true)
+        expect(list.belowEnd(), kind).toBeGreaterThan(100)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who goes back to where the smooth jump before ended", async () => {
+    for (const kind of ["container", "window"] as const) {
+      const list = createRenderedList({ kind, measured: true })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(1)
+        await list.settle(true)
+        const position = list.position()
+        list.append(100)
+        await list.settle()
+        list.driver.scrollToIndex(1099, { align: "end", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        list.scrollBy(position - list.position())
+        await list.settle(true)
+        expect(list.position(), kind).toBe(position)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who scrolls past the row of a smooth jump to the end of the list", async () => {
+    for (const kind of KINDS) {
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize: 40 })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(900, { align: "start", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        list.scrollBy(1000 * 40)
+        await list.settle(true)
+        expect(list.belowEnd(), kind).toBeCloseTo(0)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
 
   it("reads the CSS zoom again after an animation hid it", async () => {
     for (const kind of KINDS) {

@@ -237,6 +237,8 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
     // Scroll offset last written by the driver or measurer; any other offset
     // seen in a scroll event means the user scrolled away from `pendingAlign`.
     let alignAt = 0
+    // Where the list ended lately during a smooth jump, newest first.
+    let recentEnds: number[] = []
     let layoutChangeQueued = false
     let destroyed = false
 
@@ -247,7 +249,9 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
      */
     function onScroll(programmatic?: boolean): void {
       if (deferringJump) {
-        if (!programmatic) bumpScrollEndFallback()
+        if (programmatic) return
+        bumpScrollEndFallback()
+        noteEnd()
       } else if (programmatic) alignAt = hooks.getScrollOffset()
       else if (
         // Without a target, scrolling reads no layout here.
@@ -256,6 +260,12 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
       ) {
         pendingAlign = null
       }
+    }
+
+    function noteEnd(): void {
+      const end = hooks.getMaxScrollOffset()
+      // Only a few, as a reader could stop at one of them by chance.
+      if (end !== recentEnds[0]) recentEnds = [end, ...recentEnds.slice(0, 4)]
     }
 
     function flushPendingJump(): void {
@@ -270,9 +280,12 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
       clearTimeout(scrollEndTimer)
       if (!deferringJump) return
       deferringJump = false
-      // Smooth scrolls end where `scrollToIndex` aimed; anywhere else means
-      // the user took over mid-flight.
-      onScroll()
+      // Smooth scrolls end where `scrollToIndex` aimed. WebKit and Firefox can also
+      // end them where the end of the list was a few frames before. Anywhere else
+      // means the user took over mid-flight.
+      const px = hooks.getScrollOffset()
+      const isAtRecentEnd = recentEnds.some((end) => Math.abs(px - end) <= 1)
+      if (!isAtRecentEnd || px > alignAt + 1) onScroll()
       flushPendingJump()
       alignAt = hooks.getScrollOffset()
       // Rows measured on the way can have moved the target.
@@ -329,6 +342,8 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
 
     function applyMeasurements(entries: readonly ResizeObserverEntry[]): void {
       if (destroyed || count === 0) return
+      // New rows can have moved the end since the last `scroll`.
+      if (deferringJump) noteEnd()
       // Batch DOM reads before writing layout or scroll position.
       const anchorScroll = hooks.getScrollOffset()
       const viewport = hooks.getViewportSize()
@@ -436,6 +451,7 @@ export function measuredLayout(initialEstimate: number): NaosVirtualLayout {
         // A smooth scroll is still at its start; remember where it is headed.
         const smoothTarget = smooth ? hooks.targetOffsetForIndex(index, align) : null
         alignAt = smoothTarget ?? hooks.getScrollOffset()
+        recentEnds = []
         if (smooth) {
           deferringJump = true
           bumpScrollEndFallback()

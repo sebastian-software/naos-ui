@@ -66,7 +66,7 @@ export function containerDriver(
   let rectZoom = 1
   const unit = (): number => (isRoot ? zoom : 1)
   const readTop = (): number => scroller.scrollTop / unit() || 0
-  const [getTop, scrolled, isRunning, ended] = scrollState(readTop, () => zoom)
+  const [getTop, scrolled, isRunning, ended, redo] = scrollState(readTop, () => zoom)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll what's around it. */
   const isHidden = (): boolean => isHiddenList(container, box)
@@ -322,6 +322,7 @@ export function containerDriver(
   const measurer = layout.bindMeasurer?.(events, hooks)
 
   function handleScroll(): void {
+    redo(scrollTo)
     scrollOverride = null
     const currentTop = getTop()
     direction = Math.sign(currentTop - lastScrollTop) || direction

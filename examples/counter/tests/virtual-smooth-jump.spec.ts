@@ -164,6 +164,167 @@ test("rows smaller than their estimate don't stop a smooth jump before the end",
   }
 })
 
+// On a busy page, Chromium goes back to where the jump went, a frame after the
+// list scrolled on to its new end.
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`a chat stays at its end when the browser undoes its scroll there (${kind})`, async ({
+    page,
+  }) => {
+    for (const measured of [false, true]) {
+      const list = await driverList(page, { kind, measured, anchor: "end", footer: 0 })
+      const missed = await list.evaluate(async (list) => {
+        const { box, driver, events } = list
+        const isAtEnd = () => Math.abs(list.lastRowToEnd()) < 1
+        const add = () => list.set([...list.items(), { id: list.items().length }])
+        driver.scrollToIndex(950, { align: "start", behavior: "instant" })
+        await list.settle()
+        driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        const goal = box.scrollHeight - box.clientHeight
+        add()
+        let wasAtEnd = false
+        let isUndone = false
+        const check = () => {
+          isUndone ||= wasAtEnd && !isAtEnd()
+          wasAtEnd = isAtEnd()
+        }
+        events.addEventListener("scroll", check, true)
+        while (!isAtEnd()) await new Promise(requestAnimationFrame)
+        // Chromium does it after the events of the list's own scroll. Right away,
+        // WebKit on Linux would fire the `scrollend` of that before this `scroll`.
+        await list.settle(2)
+        // The list scrolls again only once. Under load, Chromium was faster here.
+        if (!isUndone) box.scrollTo({ top: goal, behavior: "instant" })
+        await list.settle()
+        const missed = [list.lastRowToEnd()]
+        add()
+        await list.settle()
+        return [...missed, list.lastRowToEnd()].map((px) => Math.round(px) + 0)
+      })
+      expect(missed, `measured: ${measured}`).toEqual([0, 0])
+    }
+  })
+}
+
+// Rows smaller than expected move the end of the list up on the way. WebKit can
+// stop there although other rows have moved it down again by then.
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`a smooth jump goes on when it ends where the end of the list was before (${kind})`, async ({
+    page,
+  }) => {
+    const small = [3, 4, 5, 6, 7, 8].map((id) => `.row[data-id^="${id}"]`).join()
+    const css = `${small} { height: 20px !important }`
+    const list = await driverList(page, { kind, measured: true, footer: 0, css })
+    const missed = await list.evaluate(async (list, kind) => {
+      const { box, driver } = list
+      let arrived = false
+      addEventListener("scrollend", () => (arrived = true), true)
+      const grow = () => {
+        document.querySelector("style")!.textContent +=
+          `.row[data-id^="99"] { height: 90px !important }`
+      }
+      const stop = () => {
+        const end = box.scrollHeight - box.clientHeight
+        if (arrived || box.scrollTop < end - 1) return
+        arrived = true
+        box.scrollTo({ top: end - 1, behavior: "instant" })
+        // As in a browser, the list gets to know this end before rows move it.
+        const target = kind === "window" ? window : box
+        target.addEventListener("scroll", grow, { once: true })
+      }
+      addEventListener("scroll", stop, true)
+      driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await list.settle(15)
+      return Math.round(list.lastRowToEnd()) + 0
+    }, kind)
+    expect(missed).toBe(0)
+  })
+}
+
+// What the two tests above check must not take the list away from a reader.
+for (const kind of ["container", "window", "scaled"] as const) {
+  test(`a reader can go back to where a smooth jump went (${kind})`, async ({ page }) => {
+    const list = await driverList(page, { kind })
+    const moved = await list.evaluate(async ({ box, driver, settle }) => {
+      driver.scrollToIndex(200, { align: "start", behavior: "instant" })
+      await settle()
+      driver.scrollToIndex(0, { align: "start", behavior: "smooth" })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await settle(15)
+      const top = box.scrollTop
+      driver.scrollToIndex(750, { align: "start", behavior: "instant" })
+      await settle()
+      box.scrollTo({ top, behavior: "instant" })
+      await settle()
+      return box.scrollTop - top
+    })
+    expect(moved).toBe(0)
+  })
+
+  test(`a list doesn't fight another script over its position (${kind})`, async ({ page }) => {
+    const list = await driverList(page, { kind, anchor: "end", footer: 0 })
+    const { restored, moved } = await list.evaluate(async (list) => {
+      const { box, driver, events } = list
+      driver.scrollToIndex(950, { align: "start", behavior: "instant" })
+      await list.settle()
+      driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+      const goal = box.scrollHeight - box.clientHeight
+      let restored = 0
+      events.addEventListener("scroll", () => {
+        if (box.scrollTop < goal + 1) return
+        restored += 1
+        box.scrollTo({ top: goal, behavior: "instant" })
+      })
+      list.set([...list.items(), { id: 1000 }])
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await list.settle(30)
+      return { restored, moved: box.scrollTop - goal }
+    })
+    // The list goes on to its new end, and once more when that is undone.
+    expect(restored).toBeLessThanOrEqual(2)
+    expect(moved).toBe(0)
+  })
+}
+
+for (const kind of ["container", "window"] as const) {
+  for (const by of ["script", "wheel"] as const) {
+    test(`a reader who turns back during a smooth jump stays there (${kind}, ${by})`, async ({
+      page,
+      browserName,
+    }) => {
+      // Chromium ends the jump then, and doesn't report a step back before. In the
+      // others, a smooth scroll goes on, in plain HTML too.
+      test.skip(by === "wheel" && browserName !== "chromium", "only Chromium stops for a wheel")
+      const small = [3, 4, 5, 6, 7, 8].map((id) => `.row[data-id^="${id}"]`).join()
+      const css = `${small} { height: 12px !important } .row[data-id^="9"] { height: 180px !important }`
+      const list = await driverList(page, { kind, measured: true, footer: 0, css })
+      await page.mouse.move(100, 100)
+      await page.exposeFunction("turnWheel", () => page.mouse.wheel(0, -100))
+      const [turnedBack, toEnd] = await list.evaluate(async (list, by) => {
+        const { box, driver } = list
+        let isOver = false
+        let turnedBack = false
+        addEventListener("scrollend", () => (isOver = true), true)
+        driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        for (let nearestEnd = Infinity; !isOver && !turnedBack;) {
+          await new Promise(requestAnimationFrame)
+          nearestEnd = Math.min(nearestEnd, box.scrollHeight - box.clientHeight)
+          if (isOver || box.scrollTop < nearestEnd + 350) continue
+          // Still further than the end of the list was on the way.
+          if (by === "script") box.scrollTo({ top: nearestEnd + 100, behavior: "instant" })
+          else await (Reflect.get(window, "turnWheel") as () => Promise<void>)()
+          turnedBack = true
+        }
+        await new Promise((resolve) => setTimeout(resolve, 60))
+        await list.settle(15)
+        return [turnedBack, box.scrollHeight - box.clientHeight - box.scrollTop] as const
+      }, by)
+      // WebKit can end the jump before that.
+      if (turnedBack) expect(toEnd).toBeGreaterThan(1000)
+    })
+  }
+}
+
 for (const kind of ["container", "window", "scaled"] as const) {
   test(`a smooth jump that replaces another one arrives while rows are added (${kind})`, async ({
     page,
