@@ -236,3 +236,43 @@ const virtualOptions: VirtualOptions = {
   ref: "list",
 }
 void virtualOptions
+
+const photoStripOptions: VirtualOptions = { size: 160, axis: "horizontal", scroller: "self" }
+void photoStripOptions
+
+// @ts-expect-error an axis is "vertical" or "horizontal"
+const inlineAxisOptions: VirtualOptions = { size: 160, axis: "inline" }
+void inlineAxisOptions
+
+const tableOptions: VirtualOptions = { size: 32, headerRows: 1, scroller: "window" }
+void tableOptions
+
+const pageStrip = (
+  <For
+    each={[1]}
+    virtual={{
+      size: 160,
+      axis: "horizontal",
+      // @ts-expect-error the page doesn't scroll sideways
+      scroller: "window",
+    }}
+  >
+    {(item) => <li key={item}>{item}</li>}
+  </For>
+)
+void pageStrip
+
+const stripWithHeader = (
+  <For
+    each={[1]}
+    virtual={{
+      size: 160,
+      axis: "horizontal",
+      // @ts-expect-error only tables and grids have header rows, and they are vertical
+      headerRows: 1,
+    }}
+  >
+    {(item) => <li key={item}>{item}</li>}
+  </For>
+)
+void stripWithHeader

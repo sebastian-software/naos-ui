@@ -176,7 +176,7 @@ compiler-emitted first/last measurement around the keyed reorder, then delegates
 to `@naos-ui/motion` for a transform-only WAAPI animation. It is skipped for
 reduced-motion users. `<Index>` and keyed `.map()` do not expose this option.
 
-`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, scroller?, anchor?, headerRows?, scaled?, onRangeChange?, ref? }}>`
+`<For virtual>` / `<For virtual={{ size?, estimate?, overscan?, axis?, scroller?, anchor?, headerRows?, scaled?, onRangeChange?, ref? }}>`
 windows item-keyed `<For>` lists via `@naos-ui/virtual` and emits logical ARIA
 attributes (`aria-setsize`/`aria-posinset` on list containers,
 `aria-rowcount`/`aria-rowindex` on table/grid containers). Current boundaries:
@@ -212,10 +212,20 @@ attributes (`aria-setsize`/`aria-posinset` on list containers,
   switches to the next scroller up (usually the document). Until then every
   row renders. A sized scroller holding such a list that still fits follows
   the document too, until the list outgrows it.
+* `axis` accepts `"vertical"` (default) or `"horizontal"`. Horizontal lists scroll
+  sideways inside `scroller: "self"` or the nearest `overflow-x: auto | scroll |
+  overlay` ancestor. `scroller: "window"`, `headerRows` and table or grid
+  containers are rejected. Authors lay the items out in one line in CSS (a flex
+  row, inline blocks, or a grid with one row and `max-content` columns);
+  development builds warn when they aren't. A container with a static `role` of
+  `listbox`, `menu` or `tree` gets `aria-orientation="horizontal"` unless it has
+  an `aria-orientation` or a spread, which could change the role. `axis` must be
+  a string literal.
 * `anchor` accepts `"start"` (default) or `"end"` (chat and streaming feeds).
 * `scaled` (`true` or `{ maxSize }`) opts into coordinate-scaled scrolling for
   lists taller than browser element-height limits. It cannot be combined with
-  `scroller: "window"`.
+  `scroller: "window"`. Horizontal lists always scale, so they need it only for
+  `maxSize`.
 * Only rows near the viewport are mounted, so browser find-in-page and
   screen-reader browse mode reach rendered rows only.
 * The container must have statically resolvable list or table/grid semantics

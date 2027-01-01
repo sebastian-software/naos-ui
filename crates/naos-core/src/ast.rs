@@ -15,9 +15,10 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType, Span};
 
 use crate::codegen::{
-    HandlerMeta, IdentifierUse, StaticExpr, handler_meta_from_ast, identifier_uses_from_arguments,
-    identifier_uses_from_expression, identifier_uses_from_statements, lower_static_expr,
-    merge_pure_calls, static_style_object_entries_from_ast, validate_child_expression_ast,
+    HandlerMeta, IdentifierUse, StaticExpr, element_has_named_attribute, handler_meta_from_ast,
+    has_spread_attribute, identifier_uses_from_arguments, identifier_uses_from_expression,
+    identifier_uses_from_statements, lower_static_expr, merge_pure_calls, static_role,
+    static_style_object_entries_from_ast, validate_child_expression_ast,
 };
 use crate::error::{
     CompilerError, CompilerResult, DIAGNOSTIC_CODE_NESTING_TOO_DEEP, DIAGNOSTIC_CODE_RESERVED_NAME,
@@ -41,8 +42,8 @@ use crate::model::{
     PropReflection, RuntimeImport, StateDefinition, StateKind, StyleImport, TemplateAttribute,
     TemplateChild, TemplateElement, TemplateEventHandler, TemplateList, TemplateListKey,
     TemplateListKind, TemplateListMotion, TemplateListVirtual, TemplateListVirtualAnchor,
-    TemplateListVirtualLayout, TemplateListVirtualNumber, TemplateListVirtualScaled,
-    TemplateListVirtualScroller,
+    TemplateListVirtualAxis, TemplateListVirtualLayout, TemplateListVirtualNumber,
+    TemplateListVirtualScaled, TemplateListVirtualScroller,
 };
 use crate::naming::{event_name_from_attribute, is_pascal_case_identifier};
 use crate::props::{AstFunctionProp, lower_function_props};
@@ -2097,11 +2098,50 @@ fn lower_jsx_element(
         element_span,
     )?;
 
-    Ok(TemplateElement {
+    let mut element = TemplateElement {
         tag_name,
         span: Some(element_span),
         attributes,
         children,
+    };
+    add_horizontal_orientation(&mut element);
+    Ok(element)
+}
+
+/// Adds `aria-orientation="horizontal"` to the listbox, menu or tree around a
+/// horizontal virtual list, because these roles are vertical by default. Not
+/// next to a spread, which can change the role or remove the attribute later.
+fn add_horizontal_orientation(element: &mut TemplateElement) {
+    if contains_horizontal_list(&element.children)
+        && matches!(
+            static_role(element).as_deref(),
+            Some("listbox" | "menu" | "tree")
+        )
+        && !element_has_named_attribute(element, "aria-orientation")
+        && !has_spread_attribute(element)
+    {
+        element.attributes.push(TemplateAttribute::Named {
+            name: "aria-orientation".to_owned(),
+            value: AttributeValue::Static("horizontal".to_owned()),
+        });
+    }
+}
+
+/// Whether a horizontal virtual list renders its items here, also inside a
+/// `<Show>` or `<Switch>`.
+fn contains_horizontal_list(children: &[TemplateChild]) -> bool {
+    children.iter().any(|child| match child {
+        TemplateChild::List(list) => list
+            .r#virtual
+            .as_ref()
+            .is_some_and(|options| options.axis == TemplateListVirtualAxis::Horizontal),
+        TemplateChild::Element(element) => {
+            matches!(
+                element.tag_name.as_str(),
+                "For" | "Show" | "Switch" | "Match"
+            ) && contains_horizontal_list(&element.children)
+        }
+        TemplateChild::Expression(_) | TemplateChild::Text(_) => false,
     })
 }
 
@@ -2747,16 +2787,7 @@ fn lower_list_virtual(
     };
     let inner = match &attribute.value {
         None => {
-            return Ok(Some(TemplateListVirtual {
-                layout: default_virtual_layout(),
-                overscan: None,
-                scroller: TemplateListVirtualScroller::Parent,
-                anchor: TemplateListVirtualAnchor::Start,
-                header_rows: None,
-                scaled: None,
-                on_range_change: None,
-                r#ref: None,
-            }));
+            return Ok(Some(default_virtual_list()));
         }
         Some(JSXAttributeValue::ExpressionContainer(container)) => {
             let Some(expression) = container.expression.as_expression() else {
@@ -2775,16 +2806,7 @@ fn lower_list_virtual(
         }
     };
     if matches!(inner, Expression::BooleanLiteral(lit) if lit.value) {
-        return Ok(Some(TemplateListVirtual {
-            layout: default_virtual_layout(),
-            overscan: None,
-            scroller: TemplateListVirtualScroller::Parent,
-            anchor: TemplateListVirtualAnchor::Start,
-            header_rows: None,
-            scaled: None,
-            on_range_change: None,
-            r#ref: None,
-        }));
+        return Ok(Some(default_virtual_list()));
     }
     let Expression::ObjectExpression(object) = inner else {
         return Err(unsupported_list_at(
@@ -2796,6 +2818,7 @@ fn lower_list_virtual(
     let mut size: Option<TemplateListVirtualNumber> = None;
     let mut estimate: Option<TemplateListVirtualNumber> = None;
     let mut overscan: Option<TemplateListVirtualNumber> = None;
+    let mut axis = TemplateListVirtualAxis::Vertical;
     let mut scroller = TemplateListVirtualScroller::Parent;
     let mut anchor = TemplateListVirtualAnchor::Start;
     let mut header_rows: Option<TemplateListVirtualNumber> = None;
@@ -2853,6 +2876,25 @@ fn lower_list_virtual(
             "estimate" => estimate = Some(number("estimate", &property.value)?),
             "overscan" => overscan = Some(number("overscan", &property.value)?),
             "headerRows" => header_rows = Some(number("headerRows", &property.value)?),
+            "axis" => {
+                let value_span = SourceSpan::from_oxc(property.value.span()).to_diagnostic();
+                let Expression::StringLiteral(literal) = prop_value else {
+                    return Err(unsupported_list_at(
+                        "<For> `virtual.axis` must be written as a string literal, \"vertical\" or \"horizontal\", because the compiler picks the code for the list by it. Constants, imports and other expressions don't work here.",
+                        value_span,
+                    ));
+                };
+                axis = match literal.value.as_str() {
+                    Some("vertical") => TemplateListVirtualAxis::Vertical,
+                    Some("horizontal") => TemplateListVirtualAxis::Horizontal,
+                    _ => {
+                        return Err(unsupported_list_at(
+                            "<For> `virtual.axis` must be \"vertical\" or \"horizontal\".",
+                            value_span,
+                        ));
+                    }
+                };
+            }
             "scroller" => {
                 let Expression::StringLiteral(literal) = prop_value else {
                     return Err(unsupported_list_at(
@@ -3021,7 +3063,7 @@ fn lower_list_virtual(
             other => {
                 return Err(unsupported_list_at(
                     format!(
-                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, and `ref`."
+                        "<For> `virtual` does not support option `{other}`. Supported options are `size`, `estimate`, `overscan`, `axis`, `scroller`, `anchor`, `headerRows`, `scaled`, `onRangeChange`, and `ref`."
                     ),
                     element_span,
                 ));
@@ -3034,6 +3076,21 @@ fn lower_list_virtual(
             "<For> `virtual.scaled` cannot be combined with `scroller: \"window\"`; use `scroller: \"parent\"` or `scroller: \"self\"`.",
             element_span,
         ));
+    }
+
+    if axis == TemplateListVirtualAxis::Horizontal {
+        if scroller == TemplateListVirtualScroller::Window {
+            return Err(unsupported_list_at(
+                "<For> `virtual.axis: \"horizontal\"` cannot be combined with `scroller: \"window\"`, because the page doesn't scroll sideways. Use `scroller: \"self\"` with `overflow-x: auto` on the list, or `scroller: \"parent\"` with it on an element around the list.",
+                element_span,
+            ));
+        }
+        if header_rows.is_some() {
+            return Err(unsupported_list_at(
+                "<For> `virtual.headerRows` is for tables and grids, and their rows can't be laid out with `axis: \"horizontal\"`. Remove one of the two options.",
+                element_span,
+            ));
+        }
     }
 
     let layout = match (size, estimate) {
@@ -3051,6 +3108,7 @@ fn lower_list_virtual(
     Ok(Some(TemplateListVirtual {
         layout,
         overscan,
+        axis,
         scroller,
         anchor,
         header_rows,
@@ -3058,6 +3116,21 @@ fn lower_list_virtual(
         on_range_change,
         r#ref: list_ref,
     }))
+}
+
+/// The options of a bare `virtual`.
+fn default_virtual_list() -> TemplateListVirtual {
+    TemplateListVirtual {
+        layout: default_virtual_layout(),
+        overscan: None,
+        axis: TemplateListVirtualAxis::Vertical,
+        scroller: TemplateListVirtualScroller::Parent,
+        anchor: TemplateListVirtualAnchor::Start,
+        header_rows: None,
+        scaled: None,
+        on_range_change: None,
+        r#ref: None,
+    }
 }
 
 /// The layout of a bare `virtual`: measured rows with a 32 px estimate.

@@ -3291,9 +3291,54 @@ export function checkVirtualNumbers(tagName: string, numbers: Record<string, unk
   }
 }
 
+/** Horizontal lists `checkHorizontalList()` has looked at. */
+const checkedLists = /* @__PURE__ */ new WeakSet<Element>()
+
+/**
+ * Development builds call this after they rendered a horizontal virtual list.
+ * Once its rows show, warns if the CSS doesn't lay them out side by side: the
+ * list looks almost right then, but jumps and leaves gaps as it scrolls.
+ */
+export function checkHorizontalList(
+  tagName: string,
+  list: HTMLElement,
+  scroller: HTMLElement,
+  size = 0,
+): void {
+  if (checkedLists.has(list)) return
+  // In the next frame, so it doesn't force a layout in the middle of an update.
+  globalThis.requestAnimationFrame?.(() => {
+    const rows = [...list.children].filter(
+      (row): row is HTMLElement => !row.hasAttribute("data-naos-virtual-spacer"),
+    )
+    if (checkedLists.has(list) || !rows[1]?.getClientRects().length) return
+    checkedLists.add(list)
+    const starts = rows.map((row) => row.offsetLeft)
+    // Rows run to the left in a right-to-left list.
+    const distance = starts[1]! - starts[0]!
+    const inOneLine = starts.every(
+      (start, index) => index === 0 || (start - starts[index - 1]!) * distance > 0,
+    )
+    const { overflowX, scrollSnapType } = getComputedStyle(scroller)
+    const problem = !inOneLine
+      ? "whose rows aren't side by side in one line. Set `display: flex` on the list and `flex: none` on its rows"
+      : Math.abs(distance) < size - 1
+        ? `with \`size: ${size}\`, but its rows are only ${Math.abs(distance)}px apart. Give them that width, and \`flex: none\` so they don't shrink`
+        : overflowX === "visible" || overflowX === "clip"
+          ? 'that can\'t scroll sideways. Set `overflow-x: auto` on the list for `scroller: "self"`, or on an element around it'
+          : /^(x|inline|both) mandatory/.test(scrollSnapType)
+            ? "with mandatory scroll snapping, which stops at the last rendered row. Use `scroll-snap-type: x proximity`"
+            : undefined
+    if (problem) console.warn(`naos-ui: <${tagName}> has a horizontal virtual list ${problem}.`)
+  })
+}
+
+/** The scroller of a virtual list. Only a window has `scrollY`. */
+type ListScroller = HTMLElement & { readonly scrollY?: number }
+
 /** What a jump uses of a driver of `@naos-ui/virtual`. */
 type JumpDriver = {
-  readonly scroller: HTMLElement | Window
+  readonly scroller: ListScroller
   measure(): void
   scrollToIndex(index: number, options?: object): void
 }
@@ -3317,19 +3362,31 @@ function boxOf(list: Element): Element {
 }
 
 /** The scroll offset of a scroller, or `undefined` while it has no viewport. */
-function scrollOffset(scroller: HTMLElement | Window): number | undefined {
-  if ("scrollY" in scroller) return scroller.scrollY
-  return scroller.clientHeight ? scroller.scrollTop : undefined
-}
+type ReadScrollOffset = (scroller: ListScroller) => number | undefined
+
+const verticalScrollOffset: ReadScrollOffset = (scroller) =>
+  scroller.scrollY ?? (scroller.clientHeight ? scroller.scrollTop : undefined)
+
+/**
+ * The jump helpers get this one for a horizontal list. Its height says nothing:
+ * a list that shows is 0px high until it has rows.
+ */
+export const horizontalScrollOffset: ReadScrollOffset = (scroller) =>
+  scroller.clientWidth ? scroller.scrollLeft : undefined
 
 /**
  * Notes where the reader is while a jump waits, so it can tell whether they
  * scrolled. It does so in the next frame, because until then the driver, or a
  * router that just mounted the page, may scroll as well.
  */
-function holdListJump(kernel: Kernel, driver: JumpDriver | undefined, jump: ListJump): void {
+function holdListJump(
+  kernel: Kernel,
+  driver: JumpDriver | undefined,
+  jump: ListJump,
+  readOffset: ReadScrollOffset,
+): void {
   globalThis.requestAnimationFrame?.(() => {
-    jump[2] = driver && kernel.element.isConnected ? scrollOffset(driver.scroller) : undefined
+    jump[2] = driver && kernel.element.isConnected ? readOffset(driver.scroller) : undefined
   })
 }
 
@@ -3339,8 +3396,9 @@ export function requestListJump(
   source: number | string,
   driver: JumpDriver | undefined,
   jump: ListJump,
+  readOffset = verticalScrollOffset,
 ): void {
-  holdListJump(kernel, driver, jump)
+  holdListJump(kernel, driver, jump, readOffset)
   markStructuralDirty(kernel, source)
   scheduleFlush(kernel)
 }
@@ -3358,13 +3416,14 @@ export function runListJump(
   driver: JumpDriver,
   jump: ListJump,
   count: number,
+  readOffset = verticalScrollOffset,
 ): boolean {
   // The next connection brings a new driver.
   if (!kernel.element.isConnected) return false
   const { scroller } = driver
   // `checkVisibility()` also knows a closed <details> and `content-visibility`.
   const isShown = () =>
-    scrollOffset(scroller) !== undefined && boxOf(list).checkVisibility?.() !== false
+    readOffset(scroller) !== undefined && boxOf(list).checkVisibility?.() !== false
   const shown = isShown()
   const stop = hiddenLists.get(driver)
   if (stop && shown) {
@@ -3373,7 +3432,7 @@ export function runListJump(
     // that says nothing about the reader. Their scrolling ended the wait below.
     jump[2] = undefined
   }
-  const offset = scrollOffset(scroller)
+  const offset = readOffset(scroller)
   if (jump[2] !== undefined && offset !== undefined && jump[2] !== offset) {
     stop?.()
     return true
@@ -3387,7 +3446,7 @@ export function runListJump(
   if (!shown && !stop && globalThis.ResizeObserver) {
     watchHiddenList(kernel, source, list, driver, isShown)
   }
-  holdListJump(kernel, driver, jump)
+  holdListJump(kernel, driver, jump, readOffset)
   return false
 }
 

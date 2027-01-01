@@ -18,13 +18,21 @@ const packageJsonPath = resolve(sourceDirectory, "../package.json")
 let directory = ""
 const fileUrl = (path: string) => pathToFileURL(path).href
 
-type ListSource = { prelude?: string; options: string; open?: string; row?: string; close?: string }
+type ListSource = {
+  prelude?: string
+  props?: string
+  options: string
+  open?: string
+  row?: string
+  close?: string
+}
 
 /** A component `name` with ten virtual rows. */
 function listSource(
   name: string,
   {
     prelude = "",
+    props = "",
     options,
     open = "<ul>",
     row = "<li key={id}>{id}</li>",
@@ -36,7 +44,7 @@ import { For } from "@naos-ui/core"
 ${prelude}
 const items = Array.from({ length: 10 }, (_, index) => index)
 
-export function ${name}() {
+export function ${name}(${props}) {
   return (
     ${open}
       <For each={items} virtual={{ ${options} }}>{(id) => ${row}}</For>
@@ -247,5 +255,32 @@ describe("virtual list containers", () => {
     const children = [...root.querySelector("menu")!.children]
     expect(children.map((child) => child.localName)).toEqual(["li", "li", "li"])
     expect(children[0]!.getAttribute("aria-posinset")).toBe("1")
+  })
+
+  it("orients the menu around a horizontal list, unless a spread could change it", async () => {
+    const vertical = { "aria-orientation": "vertical" }
+    // The orientation after each value of the spread.
+    for (const [name, menu, expected] of [
+      ["PlainStrip", `<ul role="menu">`, ["horizontal", "horizontal", "horizontal", "horizontal"]],
+      ["SpreadStrip", `<ul role="menu" {...attrs}>`, [null, "vertical", null, null]],
+      [
+        "OrientedStrip",
+        `<ul role="menu" {...attrs} aria-orientation="horizontal">`,
+        ["horizontal", "horizontal", "horizontal", "horizontal"],
+      ],
+    ] as const) {
+      const root = await mount(name, {
+        props: "{ attrs = {} }: { attrs?: Record<string, string> }",
+        open: menu,
+        options: "size: 30, overscan: 1, axis: 'horizontal'",
+      })
+      const orientations = []
+      for (const attrs of [{}, vertical, {}, { role: "list" }]) {
+        Object.assign(root.host, { attrs })
+        await new Promise((done) => setTimeout(done, 0))
+        orientations.push(root.querySelector("ul")!.getAttribute("aria-orientation"))
+      }
+      expect(orientations, name).toEqual(expected)
+    }
   })
 })

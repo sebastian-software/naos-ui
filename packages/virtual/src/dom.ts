@@ -27,6 +27,15 @@ export function boxOf(list: Element): Element {
   return box as Element
 }
 
+/**
+ * Whether a list isn't rendered. One without a box of its own looks for it
+ * again: a closed `<Show>` hides its wrapper, while `box`, from when that was
+ * open, is around the `<Show>`.
+ */
+export function isHiddenList(list: Element, box: Element): boolean {
+  return (box === list ? box : boxOf(list)).checkVisibility?.() === false
+}
+
 /** The size of a box, to tell whether a ResizeObserver still has to report it. */
 export function sizeOf(box: Element): string {
   const { offsetWidth, offsetHeight } = box as HTMLElement
@@ -210,20 +219,17 @@ export function syncHorizontalSpacer(
 ): HTMLElement {
   let spacer = existing
   if (!spacer) {
-    const tag = container.tagName
-    spacer = document.createElement(tag === "UL" || tag === "OL" ? "li" : "div")
-    if (spacer.tagName === "LI") {
-      spacer.setAttribute("role", "presentation")
-      spacer.style.listStyle = "none"
-    }
+    const item = container.matches("ul,ol,menu")
+    spacer = document.createElement(item ? "li" : "div")
+    // Between inline-block rows it has to be one too. In a flex or grid
+    // container `display` makes no difference. A style for all items must not
+    // make it a snap position.
+    spacer.style.cssText =
+      "display:inline-block;flex:none;padding:0;margin:0;border:0;list-style:none;pointer-events:none;scroll-snap-align:none"
+    if (item) spacer.setAttribute("role", "presentation")
     spacer.setAttribute("aria-hidden", "true")
     spacer.setAttribute("data-naos-virtual-spacer", "")
-    spacer.style.padding = "0"
-    spacer.style.margin = "0"
-    spacer.style.border = "0"
-    spacer.style.pointerEvents = "none"
-    spacer.style.flexShrink = "0"
   }
-  spacer.style.inlineSize = size > 0 ? `${size}px` : "0px"
+  spacer.style.inlineSize = `${size > 0 ? size : 0}px`
   return spacer
 }
