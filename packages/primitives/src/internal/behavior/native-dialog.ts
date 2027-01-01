@@ -124,6 +124,15 @@ export function restoreNativeDialogFocus(dialog: HTMLDialogElement, trigger: HTM
 
 const interactive =
   "a[href], button, input, select, textarea, summary, [tabindex], [contenteditable], audio[controls], video[controls]"
+
+/** Whether `element` or anything it renders is interactive, through slots and shadow roots. */
+function isInteractive(element: Element): boolean {
+  if (element.matches(interactive)) return true
+  const forwarded = element instanceof HTMLSlotElement && element.assignedNodes().length > 0
+  const children = forwarded ? element.assignedElements() : (element.shadowRoot ?? element).children
+  return Array.from(children).some(isInteractive)
+}
+
 const watchedSlots = new WeakSet<HTMLSlotElement>()
 
 /**
@@ -143,10 +152,7 @@ export function watchDialogDescription(
 ) {
   const slot = root.querySelector<HTMLSlotElement>("#description > slot")!
   const check = () => {
-    const interactiveBody = slot
-      .assignedElements({ flatten: true })
-      .some((element) => element.matches(interactive) || element.querySelector(interactive))
-    if (interactiveBody) dialog.removeAttribute("aria-describedby")
+    if (isInteractive(slot)) dialog.removeAttribute("aria-describedby")
     else dialog.setAttribute("aria-describedby", "description")
   }
   check()

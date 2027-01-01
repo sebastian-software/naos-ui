@@ -132,6 +132,35 @@ for (const tag of ["naos-popover", "naos-dialog"]) {
   })
 }
 
+for (const tag of ["naos-popover", "naos-dialog"]) {
+  test(`${tag} finds a form that another component forwards to it (#660)`, async ({ page }) => {
+    const described = await page.evaluate(async (tag) => {
+      const describedBy = (markup: string, content: string) => {
+        const wrapper = document.createElement("div")
+        wrapper.innerHTML = content
+        const root = wrapper.attachShadow({ mode: "open" })
+        root.innerHTML = `<${tag}>${markup}</${tag}>`
+        document.body.append(wrapper)
+        return () =>
+          root
+            .querySelector(tag)!
+            .shadowRoot!.querySelector("dialog, [role='dialog']")!
+            .getAttribute("aria-describedby")
+      }
+      const nested = `<div><slot name="form"><button>Fallback</button></slot></div>`
+      const checks = [
+        describedBy(nested, `<input slot="form">`),
+        describedBy(nested, `<p slot="form">Saved.</p>`),
+        describedBy(nested, ""),
+        describedBy(`<div><naos-dropdown></naos-dropdown></div>`, ""),
+      ]
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      return checks.map((check) => check())
+    }, tag)
+    expect(described).toEqual([null, "description", null, null])
+  })
+}
+
 test("a hover card stays open while focus moves into it (#347)", async ({ page }) => {
   await page.evaluate(() => {
     const card = document.createElement("naos-hover-card")
