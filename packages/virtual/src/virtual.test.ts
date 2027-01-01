@@ -5664,7 +5664,9 @@ describe("spacing between rows and the pinned end", () => {
     for (const kind of KINDS) {
       for (const isPast of [false, true]) {
         // Small rows in the middle move the end up, and tall ones at the end move it down again.
-        const rowSize = (i: number) => (i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40)
+        let small = 20
+        const rowSize = (i: number) =>
+          i === 500 ? small : i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40
         const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
         // Everything above a window list scrolls, too.
         const end = () => (kind === "window" ? 100 : 0) + list.contentSize() - 400
@@ -5673,6 +5675,10 @@ describe("spacing between rows and the pinned end", () => {
           list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
           list.glideTo(0.5)
           await list.settle()
+          // This end shows until the next scroll, which brings new rows.
+          small = 19
+          list.measureRow(500)
+          await list.flush()
           const nearestEnd = end()
           list.glideTo(0.98)
           await list.settle()
@@ -5715,8 +5721,9 @@ describe("spacing between rows and the pinned end", () => {
           expect(list.position(), `${kind}, ${isLate}`).toBeLessThan(position - 100)
           if (!isLate) await list.settle()
           await resize(60)
-          if (!isLate) list.scrollBy(30)
-          await list.settle(true)
+          await list.settle()
+          list.scrollEnd()
+          await list.settle()
           expect(list.belowEnd(), `${kind}, ${isLate}`).toBeCloseTo(0)
         } finally {
           list.destroy()
@@ -5727,28 +5734,34 @@ describe("spacing between rows and the pinned end", () => {
 
   it("leaves a reader alone who turns back during a smooth jump", async () => {
     for (const kind of ["container", "window"] as const) {
-      const rowSize = (i: number) => (i >= 980 ? 60 : i >= 300 && i < 900 ? 20 : 40)
-      const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
-      try {
-        await list.settle()
-        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
-        list.glideTo(0.5)
-        await list.settle()
-        const nearestEnd = (kind === "window" ? 100 : 0) + list.contentSize() - 400
-        for (const part of [0.98, 0.99]) {
-          list.glideTo(part)
+      // With a wheel, Chromium can end the jump before it reports a step back.
+      for (const step of [0, -100]) {
+        const rowSize = (i: number) => (i >= 980 ? 120 : i >= 300 && i < 900 ? 20 : 40)
+        const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+        const name = `${kind}, ${step}`
+        try {
           await list.settle()
+          list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+          list.glideTo(0.5)
+          await list.settle()
+          const nearestEnd = (kind === "window" ? 100 : 0) + list.contentSize() - 400
+          for (const part of [0.98, 0.99]) {
+            list.glideTo(part)
+            await list.settle()
+          }
+          list.scrollBy(step)
+          expect(list.position(), name).toBeGreaterThan(nearestEnd + 100)
+          await list.settle()
+          list.scrollEnd()
+          await list.settle()
+          const row = list.firstRow()
+          expect(list.top(row), name).toBeLessThan(120)
+          await list.settle(true)
+          expect(list.firstRow(), name).toBe(row)
+          expect(list.belowEnd(), name).not.toBeCloseTo(0)
+        } finally {
+          list.destroy()
         }
-        list.scrollBy(-100)
-        expect(list.position(), kind).toBeGreaterThan(nearestEnd + 100)
-        await list.settle(true)
-        const row = list.firstRow()
-        expect(list.top(row), kind).toBeLessThan(60)
-        await list.settle(true)
-        expect(list.firstRow(), kind).toBe(row)
-        expect(list.belowEnd(), kind).not.toBeCloseTo(0)
-      } finally {
-        list.destroy()
       }
     }
   })
@@ -5842,6 +5855,52 @@ describe("spacing between rows and the pinned end", () => {
           }
           expect(list.belowEnd(), kind).toBeCloseTo(parts.length > 1 ? 0 : 39, -1)
         }
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who stops a smooth jump where the end of the list was long ago", async () => {
+    for (const kind of ["container", "window"] as const) {
+      const rowSize = (i: number) => (i >= 980 ? 110 : i >= 300 && i < 900 ? 20 : 40)
+      const list = createRenderedList({ kind, measured: true, size: 40, rowSize })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        const formerEnd = (kind === "window" ? 100 : 0) + list.contentSize() - 400
+        for (const part of [0.6, 0.98]) {
+          list.glideTo(part)
+          await list.settle()
+        }
+        list.scrollBy(formerEnd - list.position())
+        await list.settle(true)
+        expect(list.belowEnd(), kind).toBeGreaterThan(100)
+      } finally {
+        list.destroy()
+      }
+    }
+  })
+
+  it("leaves a reader alone who goes back to where the smooth jump before ended", async () => {
+    for (const kind of ["container", "window"] as const) {
+      const list = createRenderedList({ kind, measured: true })
+      try {
+        await list.settle()
+        list.driver.scrollToIndex(999, { align: "end", behavior: "smooth" })
+        list.glideTo(1)
+        await list.settle(true)
+        const position = list.position()
+        list.append(100)
+        await list.settle()
+        list.driver.scrollToIndex(1099, { align: "end", behavior: "smooth" })
+        list.glideTo(0.5)
+        await list.settle()
+        list.scrollBy(position - list.position())
+        await list.settle(true)
+        expect(list.position(), kind).toBe(position)
       } finally {
         list.destroy()
       }

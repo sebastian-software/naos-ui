@@ -51,12 +51,7 @@ type ScrollState = [
  */
 export const roundingOf = (zoom: number): number => (zoom === 1 ? 1 : 1 + 1 / zoom)
 
-export function scrollState(
-  read: () => number,
-  /** The furthest position there is at the moment. Only read when a scroll moves back. */
-  max: () => number,
-  zoom: () => number,
-): ScrollState {
+export function scrollState(read: () => number, zoom: () => number): ScrollState {
   let exact = 0
   let landed = 0
   let from = 0
@@ -79,10 +74,7 @@ export function scrollState(
     const further = Math.abs(left) - Math.abs(rest)
     const onward = (rest - left) * momentum
     if (onward < 0) momentum = 0
-    // Rows smaller than their estimate move the end of the scroller up, and the
-    // position with it. That isn't the reader.
-    const isPushed = further > 0 && left > 0 && px > max() - 1
-    if (further < 0 || onward > 0 || isPushed) {
+    if (further < 0 || onward > 0) {
       rest = left
       movedAt = Date.now()
     } else if (further > roundingOf(zoom()) || Date.now() > movedAt + STANDSTILL_MS) target = NaN

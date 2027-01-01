@@ -100,11 +100,7 @@ export function scaledContainerDriver(
   const readScroll = (): number =>
     (horizontal ? (rtl ? -scroller.scrollLeft : scroller.scrollLeft) : scroller.scrollTop) /
       unit() || 0
-  const [exactScroll, scrolled, isRunning, ended, redo] = scrollState(
-    readScroll,
-    renderedMaxScroll,
-    () => zoom,
-  )
+  const [exactScroll, scrolled, isRunning, ended, redo] = scrollState(readScroll, () => zoom)
   // Scaled, the logical position holds what the browser rounds off.
   const getScroll = (): number => (isScaled() ? readScroll() : exactScroll())
   // The driver's own corrections are instant: under CSS `scroll-behavior:
@@ -822,10 +818,10 @@ export function scaledContainerDriver(
   )
   const measurer = layout.bindMeasurer?.(events, {
     ...hooks,
-    isRunning(untilEnd?: boolean) {
+    isRunning() {
       // Without a `scrollend`, this call is what notices the end of a scroll.
-      if (!untilEnd && followJump()) handleScrollEnd()
-      return isRunning(untilEnd)
+      if (followJump()) handleScrollEnd()
+      return isRunning()
     },
   })
 

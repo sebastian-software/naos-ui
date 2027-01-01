@@ -66,8 +66,7 @@ export function containerDriver(
   let rectZoom = 1
   const unit = (): number => (isRoot ? zoom : 1)
   const readTop = (): number => scroller.scrollTop / unit() || 0
-  const maxTop = (): number => (scroller.scrollHeight - scroller.clientHeight) / unit()
-  const [getTop, scrolled, isRunning, ended, redo] = scrollState(readTop, maxTop, () => zoom)
+  const [getTop, scrolled, isRunning, ended, redo] = scrollState(readTop, () => zoom)
   const box = boxOf(container)
   /** A hidden list keeps its place, and must not scroll what's around it. */
   const isHidden = (): boolean => isHiddenList(container, box)
@@ -168,7 +167,7 @@ export function containerDriver(
     if (!isEnd || !viewportSize || pendingScrollTop === Infinity || isHidden()) return
     // Rows smaller than their estimate end the DOM before the layout. Firefox
     // reports the scroll of a growing viewport before its new size.
-    const domEnd = maxTop()
+    const domEnd = (scroller.scrollHeight - scroller.clientHeight) / unit()
     // A jump stops early when the end came closer on its way: the viewport grew,
     // or rows are smaller than their estimate.
     endJump = Math.min(endJump, domEnd)
@@ -296,7 +295,7 @@ export function containerDriver(
         settleScroll(nextTop, true)
       }
     },
-    getMaxScrollOffset: () => maxTop() - containerOffset,
+    getMaxScrollOffset: () => scroller.scrollHeight / unit() - viewportSize - containerOffset,
     getViewportSize: () => viewportSize,
     isPinnedToEnd: () => pinnedToEnd,
     isHidden,

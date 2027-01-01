@@ -172,9 +172,11 @@ adds almost 0.2 kB, and the budgets went to 4.7 kB and 6.2 kB.
 Two browser bugs could leave a smooth jump short of the end of a list, and the
 drivers took both for a reader who scrolls away:
 
-- On the way, newly measured rows can move the end up and down again. WebKit
-  then ends the jump where the end was at some point. So a jump also counts when
-  it ends past the closest end that it met, unless the reader turned back.
+- On the way, newly measured rows can move the end up and down again. WebKit, and
+  sometimes Firefox, then end the jump where the end was a few frames before. So a
+  jump also counts when it ends exactly at one of the last five ends. Anywhere
+  else, the reader stopped it: no browser ended a jump between two ends in
+  thousands of runs.
 - An instant scroll stops a smooth one. If that was about to arrive, Chromium can
   go back to its old target one frame later. This happens in plain HTML too, but
   only on a busy page. A chat that got a new message then hid part of it and
@@ -183,8 +185,8 @@ drivers took both for a reader who scrolls away:
   the driver scrolls again, but only once: the next time, it's the reader or
   another script.
 
-This adds 0.1 kB, and almost 0.2 kB for lists with measured rows. The budgets are
-now 4.8 kB and 6.4 kB, with hardly any room left.
+This adds less than 0.1 kB, and 0.15 kB for lists with measured rows. The budgets
+are now 4.8 kB and 6.4 kB.
 
 ## Related Milestones
 
