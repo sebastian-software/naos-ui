@@ -66,6 +66,46 @@ test("a dialog is described by a plain message, not by a form (#347)", async ({ 
   )
 })
 
+test("a popover is described by a plain message, not by a form (#660)", async ({ page }) => {
+  await page.evaluate(() => {
+    const message = document.createElement("naos-popover")
+    message.id = "message-popover"
+    message.innerHTML = "<p>Only people in your team can see this.</p>"
+    const form = document.createElement("naos-popover")
+    form.id = "form-popover"
+    form.innerHTML = "<label>Owner <input /></label>"
+    document.body.append(message, form)
+  })
+  const message = page.locator("#message-popover [role='dialog']")
+  const form = page.locator("#form-popover [role='dialog']")
+  await expect(message).toHaveAttribute("aria-describedby", "description")
+  await expect(form).not.toHaveAttribute("aria-describedby", /.*/)
+  await page.locator("#form-popover").evaluate((element) => {
+    element.innerHTML = "Just text now."
+  })
+  await expect(form).toHaveAttribute("aria-describedby", "description")
+})
+
+for (const tag of ["naos-popover", "naos-dialog"]) {
+  test(`${tag} looks at its content again when it opens (#660)`, async ({ page }) => {
+    await page.evaluate((tag) => {
+      const overlay = document.createElement(tag)
+      overlay.id = "late-form"
+      overlay.innerHTML = `<div id="late-body">Loading</div>`
+      document.body.append(overlay)
+    }, tag)
+    const described = page.locator("#late-form [aria-describedby='description']")
+    await expect(described).toHaveCount(1)
+    // The slotted element stays the same, so there is no `slotchange`.
+    await page.locator("#late-body").evaluate((element) => {
+      element.innerHTML = "<label>Name <input /></label>"
+    })
+    await page.locator("#late-form [aria-haspopup='dialog']").click()
+    await expect(page.locator("#late-form input")).toBeVisible()
+    await expect(described).toHaveCount(0)
+  })
+}
+
 test("a hover card stays open while focus moves into it (#347)", async ({ page }) => {
   await page.evaluate(() => {
     const card = document.createElement("naos-hover-card")

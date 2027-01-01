@@ -8,6 +8,7 @@ import {
   type ComponentOptions,
 } from "@naos-ui/core"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
+import { watchDialogDescription } from "./internal/behavior/native-dialog.js"
 import { bindNativePopover } from "./internal/behavior/native-popover.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
 import css from "./popover.wc.css?inline"
@@ -32,6 +33,7 @@ export function NaosPopover({
   const expanded = state(open)
   const binding = state<ReturnType<typeof bindNativePopover> | null>(null)
   const changed = event<{ open: boolean }>("naos-open-change")
+  const describedByBody = state(true)
 
   onConnected(() => {
     // `.open` follows the popover and opens or closes it on later writes,
@@ -53,6 +55,13 @@ export function NaosPopover({
       }),
     )
     expanded.set(binding()!.isOpen())
+  })
+  // Checked again on every opening: a change deeper in the content fires no
+  // `slotchange` (#660).
+  effect(() => {
+    expanded()
+    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
+    if (body) watchDialogDescription(body, (described) => describedByBody.set(described))
   })
   onDisconnected(() => {
     binding()?.destroy()
@@ -94,7 +103,7 @@ export function NaosPopover({
           tabindex={-1}
           aria-modal={modal ? "true" : undefined}
           aria-labelledby="title"
-          aria-describedby="description"
+          aria-describedby={describedByBody() ? "description" : undefined}
           data-naos-overlay="popover"
           data-modal={modal ? "" : undefined}
           data-state={expanded() ? "open" : "closed"}

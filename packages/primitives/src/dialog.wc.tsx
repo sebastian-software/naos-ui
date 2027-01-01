@@ -1,4 +1,5 @@
 import {
+  effect,
   event,
   host,
   onConnected,
@@ -14,7 +15,7 @@ import {
   setNativeDialogOpen,
   showNativeDialog,
   syncNativeDialogScrollLock,
-  watchNativeDialogDescription,
+  watchDialogDescription,
 } from "./internal/behavior/native-dialog.js"
 import { installLiveProperty } from "./internal/behavior/live-property.js"
 import { getNaosPresenceMotionAttributes } from "./internal/behavior/presence.js"
@@ -77,11 +78,16 @@ export function NaosDialog({
         )
       },
     })
-    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
-    if (body) watchNativeDialogDescription(body, (described) => describedByBody.set(described))
     const element = host().root.querySelector("dialog")
     if (expanded() || element?.open) showNativeDialog(element, alert || modal)
     syncNativeDialogScrollLock(host().element, element)
+  })
+  // Checked again on every opening: a change deeper in the content fires no
+  // `slotchange` (#660).
+  effect(() => {
+    expanded()
+    const body = host().root.querySelector<HTMLSlotElement>('[part~="description"] > slot')
+    if (body) watchDialogDescription(body, (described) => describedByBody.set(described))
   })
   onDisconnected(() => releaseNativeDialogScrollLock(host().element))
 

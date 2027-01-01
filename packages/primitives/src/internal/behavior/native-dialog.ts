@@ -127,11 +127,11 @@ const interactive =
 const describedSlots = new WeakMap<HTMLSlotElement, (described: boolean) => void>()
 
 /**
- * Reports whether the dialog body can serve as its accessible description,
- * now and whenever the body changes. A short message can, but a form or other
+ * Reports whether the body of a dialog or popover can serve as its accessible
+ * description, now and whenever the body changes. A short message can, but a form or other
  * interactive content would be read out as one long string (#347).
  */
-export function watchNativeDialogDescription(
+export function watchDialogDescription(
   slot: HTMLSlotElement,
   report: (described: boolean) => void,
 ) {
