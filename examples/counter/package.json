@@ -29,7 +29,7 @@
   "devDependencies": {
     "@naos-ui/compiler": "workspace:^",
     "@playwright/test": "^1.60.0",
-    "kerameikos": "github:sebastian-software/kerameikos#eb0930927754961f51b0909c3bd277fcfea9c755",
+    "kerameikos": "github:sebastian-software/kerameikos#f790b4535ce59ef2c49038d53dd920a71a293df3",
     "typescript": "^7.1.2",
     "vite": "^8.0.16"
   }
