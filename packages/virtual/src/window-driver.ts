@@ -89,9 +89,9 @@ export function windowDriver(
     if (scrollOverride !== null) scrollOverride += containerOffset - prev
   }
 
-  function measureGeometry(): void {
+  function measureGeometry(sameViewport = false): void {
     viewportSize = win?.innerHeight || 0
-    if (docEl) [padStart, padEnd] = scrollPadding(docEl, viewportSize)
+    if (docEl && !sameViewport) [padStart, padEnd] = scrollPadding(docEl, viewportSize)
   }
 
   function computeRange(): readonly [number, number] {
@@ -233,19 +233,15 @@ export function windowDriver(
   }
 
   function targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null {
-    const itemStart = layout.offset(index) + containerOffset
-    const itemSize = layout.size(index)
-    const itemEnd = itemStart + itemSize
     const currentY = scrollOverride ?? getY()
-    const toStart = itemStart - padStart
-    const toEnd = itemEnd - viewportSize + padEnd
+    const toStart = layout.offset(index) + containerOffset - padStart
+    const toEnd = toStart + layout.size(index) - (viewportSize - padStart - padEnd)
 
-    let target = toStart
-    if (align === "end") target = toEnd
-    else if (align === "center") target = (toStart + toEnd) / 2
-    else if (align === "nearest") {
-      // A row that doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
-      target = Math.max(Math.min(toStart, toEnd), Math.min(Math.max(toStart, toEnd), currentY))
+    let target = align === "end" ? toEnd : align === "center" ? (toStart + toEnd) / 2 : toStart
+    if (align === "nearest") {
+      // The one in the middle, so the list scrolls no further than it has to. A row that
+      // doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
+      target = [toStart, toEnd, currentY].sort((a, b) => a - b)[1]!
       if (target === currentY) return null
     }
 
@@ -323,13 +319,14 @@ export function windowDriver(
 
   let resizeObserver: ResizeObserver | undefined
 
-  function handleResize(): void {
+  function handleResize(entries?: unknown): void {
     if (destroyed) return
     const wasVisible = viewportSize
     const top = getY()
     // A reader in content below the list stays there.
     const isPast = top > Math.max(0, listEnd()) + below + PIN_END_THRESHOLD_PX
-    measureGeometry()
+    // New rows resize the list while the reader scrolls. Only a ResizeObserver passes entries.
+    measureGeometry(Array.isArray(entries))
     // A taller window moves the end up. WebKit on Linux ends a jump there, too.
     endJump -= Math.max(0, viewportSize - wasVisible)
     syncSpacing()
@@ -383,7 +380,8 @@ export function windowDriver(
       // Nobody reads a hidden list.
       !isHidden()
     ) {
-      return layout.range(top, top + viewportSize)
+      // From the first row with a pixel below a sticky header.
+      return layout.range(top + padStart + 1, top + viewportSize)
     }
     return undefined
   }

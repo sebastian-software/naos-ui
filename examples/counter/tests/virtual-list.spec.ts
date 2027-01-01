@@ -836,6 +836,22 @@ test("the focus recipe also works under CSS scroll-behavior: smooth", async ({ p
   }
 })
 
+test("the focus recipe also works when the scroll-padding leaves no room", async ({ page }) => {
+  await mountJumpProbe(page)
+  const probe = page.locator("demo-virtual-jump-probe")
+  for (const [action, list] of [
+    ["focus", "rows"],
+    ["focus-scaled", "scaled"],
+  ] as const) {
+    await probe
+      .locator(`[data-list='${list}']`)
+      .evaluate((element) => (element.style.scrollPaddingTop = "900px"))
+    const place = await jump(page, action, list, 500)
+    expect(Math.abs(place!.top - place!.bottom), list).toBeLessThanOrEqual(2)
+    await expect(probe.locator(`[data-list='${list}'] [data-row='500']`)).toBeFocused()
+  }
+})
+
 test("a list that starts at its end can start at another row", async ({ page }) => {
   await page.goto("/")
   await mountPageProbe(page, { chat: 1000, start: 1 })

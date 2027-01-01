@@ -79,7 +79,8 @@ export function scrollState(read: () => number): ScrollState {
 /**
  * The `scroll-padding` of a scrollport in pixels. Jumps keep rows clear of it, as
  * `scrollIntoView()` does, because a sticky header or footer covers that part.
- * It can be `auto`, a length, a percentage of `size`, or the sum of both.
+ * It can be `auto`, a length, a percentage of `size`, or the sum of both. Padding
+ * that leaves no room for rows doesn't count: browsers disagree on what it does.
  */
 export function scrollPadding(
   element: Element,
@@ -90,12 +91,15 @@ export function scrollPadding(
   const style = globalThis.getComputedStyle?.(element)
   const toPx = (padding = ""): number => {
     let px = 0
-    for (const [, sign, value, unit] of padding.matchAll(/(- )?([\d.]+)(px|%)/g)) {
-      px += (sign ? -1 : 1) * +value! * (unit === "%" ? size / 100 : 1)
+    // Browsers write `calc(10% - 20px)`, but `calc(-10% + 20px)`.
+    for (const [, sign, value, percent] of padding.matchAll(/(-?) ?([\d.]+)(%?)/g)) {
+      px += +(sign! + value) * (percent ? size / 100 : 1)
     }
     return Math.max(0, px)
   }
-  return [toPx(style?.[`scrollPadding${start}`]), toPx(style?.[`scrollPadding${end}`])]
+  const before = toPx(style?.[`scrollPadding${start}`])
+  const after = toPx(style?.[`scrollPadding${end}`])
+  return before + after < size ? [before, after] : [0, 0]
 }
 
 /**

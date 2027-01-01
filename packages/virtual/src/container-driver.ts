@@ -80,7 +80,7 @@ export function containerDriver(
   let scrollOverride: number | null = null
   let destroyed = Boolean(signal?.aborted)
 
-  function measureGeometry(): void {
+  function measureGeometry(sameViewport?: boolean): void {
     // A `"self"` list that doesn't scroll has no viewport of its own.
     viewportSize =
       scroller === box &&
@@ -88,10 +88,11 @@ export function containerDriver(
       /visible|clip/.test(getComputedStyle(scroller).overflowY)
         ? 0
         : scroller.clientHeight || 0
-    ;[padStart, padEnd] = scrollPadding(
-      isRoot ? scroller.ownerDocument.documentElement : scroller,
-      viewportSize,
-    )
+    if (!sameViewport)
+      [padStart, padEnd] = scrollPadding(
+        isRoot ? scroller.ownerDocument.documentElement : scroller,
+        viewportSize,
+      )
   }
 
   /** Where row 0 starts in the scroller. Content above it can change without a resize. */
@@ -237,19 +238,15 @@ export function containerDriver(
   }
 
   function targetOffsetForIndex(index: number, align: NaosVirtualScrollAlign): number | null {
-    const itemStart = layout.offset(index) + containerOffset
-    const itemSize = layout.size(index)
-    const itemEnd = itemStart + itemSize
     const currentTop = scrollOverride ?? getTop()
-    const toStart = itemStart - padStart
-    const toEnd = itemEnd - viewportSize + padEnd
+    const toStart = layout.offset(index) + containerOffset - padStart
+    const toEnd = toStart + layout.size(index) - (viewportSize - padStart - padEnd)
 
-    let target = toStart
-    if (align === "end") target = toEnd
-    else if (align === "center") target = (toStart + toEnd) / 2
-    else if (align === "nearest") {
-      // A row that doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
-      target = Math.max(Math.min(toStart, toEnd), Math.min(Math.max(toStart, toEnd), currentTop))
+    let target = align === "end" ? toEnd : align === "center" ? (toStart + toEnd) / 2 : toStart
+    if (align === "nearest") {
+      // The one in the middle, so the list scrolls no further than it has to. A row that
+      // doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
+      target = [toStart, toEnd, currentTop].sort((a, b) => a - b)[1]!
       if (target === currentTop) return null
     }
 
@@ -354,13 +351,16 @@ export function containerDriver(
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
     boxSize = sizeOf(box)
-    if (
-      !isRoot &&
+    // New rows resize the list while the reader scrolls, and with it the page.
+    // Only a ResizeObserver passes entries; a window `resize` passes its event.
+    let sameViewport =
       scroller !== box &&
+      (entries as ResizeObserverEntry[] | undefined)?.every?.((e) => isRoot || e.target === box)
+    if (
+      sameViewport &&
+      !isRoot &&
       // A list that shows again goes back to its end.
       !pinnedToEnd &&
-      // Only a ResizeObserver passes entries; a window `resize` passes its event.
-      (entries as ResizeObserverEntry[] | undefined)?.every?.((e) => e.target === box) &&
       scroller.scrollHeight > scroller.clientHeight
     ) {
       return syncSpacing()
@@ -374,8 +374,9 @@ export function containerDriver(
       listen(true)
       resizeObserver?.observe(next)
       measureOffset()
+      sameViewport = false
     }
-    measureGeometry()
+    measureGeometry(sameViewport)
     syncSpacing()
     measureOffset()
     // The reader may have scrolled up just now.
@@ -406,7 +407,8 @@ export function containerDriver(
       // Nobody reads a hidden list.
       !isHidden()
     )
-      return layout.range(top, top + viewportSize)
+      // From the first row with a pixel below a sticky header.
+      return layout.range(top + padStart + 1, top + viewportSize)
   }
 
   function setLength(count: number, shift = 0, at?: number): void {

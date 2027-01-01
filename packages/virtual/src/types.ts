@@ -154,10 +154,11 @@ export type NaosVirtualDriver<Scroller extends HTMLElement | Window = HTMLElemen
   setLength(count: number, shift?: number, at?: number): void
   /**
    * The visible items `[start, end)` that stay in place when `setLength()` gets
-   * a `shift`. `undefined` when there is nothing to hold: the list isn't laid
-   * out, is hidden, or lies below the viewport, it is pinned to its end, or, with
-   * `anchor: "start"`, the reader is at its start and new items should show up.
-   * Also while a smooth `scrollToIndex()` runs, which a correction would stop.
+   * a `shift`, from the first one below the `scroll-padding` on. `undefined` when
+   * there is nothing to hold: the list isn't laid out, is hidden, or lies below
+   * the viewport, it is pinned to its end, or, with `anchor: "start"`, the reader
+   * is at its start and new items should show up. Also while a smooth
+   * `scrollToIndex()` runs, which a correction would stop.
    */
   anchorRange(): readonly [start: number, end: number] | undefined
   /** Computes alternating spacer and contiguous item-run segments for the current window. */

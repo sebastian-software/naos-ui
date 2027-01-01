@@ -28,7 +28,9 @@ export function mountDriverList(
     /** Rows of different heights that the list has to measure. */
     measured?: boolean
     css?: string
-    /** Height of the content below a window list. */
+    /** The list scrolls with the page, as a window list always does. */
+    onPage?: boolean
+    /** Height of the content below a list that scrolls with the page. */
     footer?: number
     /**
      * The rows are in a `<tbody>`, or next to a header in an element without a
@@ -41,7 +43,7 @@ export function mountDriverList(
 ) {
   const { size = 40, anchor, maxScrollSize, cssSmooth, measured, css = "", footer = 900 } = options
   const { rowsIn, columns } = options
-  const inWindow = kind === "window"
+  const onPage = kind === "window" || options.onPage
   const inTable = rowsIn === "table"
   const inner = inTable
     ? `<table class="list"><tbody data-list></tbody></table>`
@@ -50,13 +52,11 @@ export function mountDriverList(
       : `<div class="list" data-list></div>`
   document.body.innerHTML =
     `<style>${css}</style>` +
-    (inWindow
+    (onPage
       ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
       : `<div data-box${columns ? ` dir="${columns}"` : ""} style="${columns ? "width" : "height"}:400px;overflow:auto">${inner}</div>`)
   const list = document.querySelector<HTMLElement>("[data-list]")!
-  const box = inWindow
-    ? document.documentElement
-    : document.querySelector<HTMLElement>("[data-box]")!
+  const box = onPage ? document.documentElement : document.querySelector<HTMLElement>("[data-box]")!
   if (columns) list.style.cssText = "display:flex;width:max-content"
   document.documentElement.style.scrollBehavior = ""
   if (cssSmooth) box.style.scrollBehavior = "smooth"
@@ -66,16 +66,17 @@ export function mountDriverList(
   const spacers: HTMLElement[] = []
   const layout = measured ? measuredLayout(size) : fixedLayout(size)
   const common = { layout, anchor, onRange: () => render() }
-  const driver: NaosVirtualDriver<HTMLElement | Window> = inWindow
-    ? windowDriver(list, common)
-    : kind === "scaled"
-      ? scaledContainerDriver(list, {
-          ...common,
-          scroller: box,
-          maxScrollSize,
-          axis: columns && "horizontal",
-        })
-      : containerDriver(list, { ...common, scroller: box })
+  const driver: NaosVirtualDriver<HTMLElement | Window> =
+    kind === "window"
+      ? windowDriver(list, common)
+      : kind === "scaled"
+        ? scaledContainerDriver(list, {
+            ...common,
+            scroller: box,
+            maxScrollSize,
+            axis: columns && "horizontal",
+          })
+        : containerDriver(list, { ...common, scroller: box })
 
   function render(): void {
     const nodes: HTMLElement[] = []
@@ -113,14 +114,14 @@ export function mountDriverList(
     list.replaceChildren(...nodes)
   }
 
-  const viewTop = (): number => (inWindow ? 0 : box.getBoundingClientRect().top)
+  const viewTop = (): number => (onPage ? 0 : box.getBoundingClientRect().top)
   const rowTop = (id: number): number =>
     (elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()
   return {
     driver,
     box,
     /** Fires `scroll` and `scrollend`. */
-    events: inWindow ? document : box,
+    events: onPage ? document : box,
     items: () => items,
     set(next: Row[], beforeRender?: () => void): void {
       syncItems(driver, items, next, (row) => row.id)
@@ -155,13 +156,13 @@ export function mountDriverList(
     },
     /** How far the end of the last row is below the end of the viewport. */
     lastRowToEnd(): number {
-      const height = inWindow ? document.documentElement.clientHeight : box.clientHeight
+      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
       const row = elements.get(items.at(-1)!.id)
       return (row?.getBoundingClientRect().bottom ?? Number.NaN) - viewTop() - height
     },
     /** How far the end of the list is below the end of the viewport. */
     distanceToEnd(): number {
-      const height = inWindow ? document.documentElement.clientHeight : box.clientHeight
+      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
       return list.getBoundingClientRect().bottom - viewTop() - height
     },
   }

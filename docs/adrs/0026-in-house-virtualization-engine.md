@@ -131,9 +131,13 @@ about 0.7 kB. The budgets went from 3.6 kB to 4.35 kB and from 5.1 kB to
 5.85 kB.
 
 A jump also keeps the CSS `scroll-padding` of the scroll container free, as
-`scrollIntoView()` does, so no row stops behind a sticky header. The driver reads
-it when a jump runs and on a resize, not while the reader scrolls. This adds
-about 0.2 kB, and the budgets are now 4.5 kB and 6 kB.
+`scrollIntoView()` does, so no row stops behind a sticky header. When other rows
+change, the row that stays in place is the first one below the header. The driver
+reads the padding when a jump runs and when the viewport changes size, but not
+when measured rows resize the list, because that happens while the reader
+scrolls. Padding that leaves no room for rows doesn't count: browsers disagree on
+it, and the row has to be in the DOM after the jump. This adds about 0.2 kB, and
+the budgets are now 4.5 kB and 6 kB.
 
 ## Related Milestones
 

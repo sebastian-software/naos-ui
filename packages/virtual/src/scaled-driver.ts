@@ -424,8 +424,12 @@ export function scaledContainerDriver(
     return Math.max(0, rawScroll())
   }
 
-  function measureGeometry(): void {
+  function measureGeometry(sameViewport = false): void {
     const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) || 0
+    if (sameViewport) {
+      viewportSize = rawSize
+      return
+    }
     const style = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : undefined
     rtl = horizontal && style?.direction === "rtl"
     if (scroller === box && rawSize > 0 && style) {
@@ -882,10 +886,10 @@ export function scaledContainerDriver(
    * ancestor stops counting once it grows with its rows (#341). Scrollers it
    * leaves stay observed, so it comes back when one starts to overflow.
    */
-  function followScroller(): void {
+  function followScroller(sameViewport: boolean): void {
     const next = resolve()
     if (next === scroller) {
-      measureGeometry()
+      measureGeometry(sameViewport)
       return
     }
     listen(false)
@@ -915,14 +919,14 @@ export function scaledContainerDriver(
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
     boxSize = sizeOf(box)
+    // New rows resize the list while the reader scrolls, and with it the page.
+    const sameViewport =
+      scroller !== box && Array.isArray(entries) && entries.every((e) => isRoot || e.target === box)
     if (
+      sameViewport &&
       !isRoot &&
-      scroller !== box &&
       // A list that shows again goes back to its end.
       !pinnedToEnd &&
-      Array.isArray(entries) &&
-      entries.length > 0 &&
-      entries.every((e) => e.target === box) &&
       (horizontal
         ? scroller.scrollWidth > scroller.clientWidth
         : scroller.scrollHeight > scroller.clientHeight)
@@ -930,7 +934,7 @@ export function scaledContainerDriver(
       return syncSpacing()
     }
     const wasVisible = viewportSize
-    followScroller()
+    followScroller(sameViewport)
     syncSpacing()
     measureOffset()
     if (pinnedToEnd && viewportSize > 0 && !isHidden()) {
@@ -965,7 +969,8 @@ export function scaledContainerDriver(
       // Nobody reads a hidden list.
       !isHidden()
     ) {
-      return layout.range(top, top + viewportSize)
+      // From the first row with a pixel below a sticky header.
+      return layout.range(top + padStart + 1, top + viewportSize)
     }
     return undefined
   }

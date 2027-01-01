@@ -83,7 +83,9 @@ for (const [name, options] of Object.entries({ ...ROWS, ...COLUMNS })) {
 
       for (const [padding, px] of [
         ["auto", 0],
-        ["calc(20% - 10px)", size / 5 - 10],
+        ["calc(10% - 20px)", size / 10 - 20],
+        // Browsers write this one as `calc(-10% + 100px)`.
+        ["calc(100px - 10%)", 100 - size / 10],
         ["calc(10% - 90px)", 0],
       ] as const) {
         await setPadding(padding)
@@ -106,6 +108,164 @@ for (const [name, options] of Object.entries({ ...ROWS, ...COLUMNS })) {
       }
     })
   }
+}
+
+for (const [name, options] of Object.entries({ ...ROWS, ...COLUMNS })) {
+  test(`a jump shows its row when the scroll-padding leaves no room for it (${name})`, async ({
+    page,
+  }) => {
+    const list = await driverList(page, options)
+    for (const padding of ["900px 0px", "0px 900px", "50%"]) {
+      const jumps = await list.evaluate(async (list, padding) => {
+        list.box.style.scrollPaddingBlock = padding
+        list.box.style.scrollPaddingInline = padding
+        const jumps: Array<{ focused: boolean; gaps: [number, number] }> = []
+        for (const align of ["start", "center", "end", "nearest"] as const) {
+          for (const index of [500, 800]) {
+            list.driver.scrollToIndex(index, { align, behavior: "instant" })
+            const row = document.querySelector<HTMLElement>(`[data-id="${index}"]`)
+            row?.setAttribute("tabindex", "-1")
+            row?.focus({ preventScroll: true })
+            const focused = row !== null && document.activeElement === row
+            await list.settle()
+            jumps.push({ focused, gaps: list.gaps(index) })
+          }
+        }
+        return jumps
+      }, padding)
+      for (const { focused, gaps } of jumps) {
+        expect(focused, padding).toBe(true)
+        expect(Math.min(...gaps), `${padding}: ${gaps}`).toBeGreaterThanOrEqual(-1)
+      }
+    }
+  })
+
+  for (const measured of [false, true]) {
+    test(`the row below a sticky header stays there when one behind it goes (${name}${measured ? ", measured" : ""})`, async ({
+      page,
+    }) => {
+      const list = await driverList(page, { ...options, measured })
+      const places = await list.evaluate(async (list) => {
+        list.box.style.scrollPadding = "80px"
+        list.driver.scrollToIndex(500, { align: "start" })
+        await list.settle()
+        const places = [list.gaps(500)[0]]
+        const without = (...ids: number[]) => list.items().filter(({ id }) => !ids.includes(id))
+        list.set(without(499))
+        await list.settle()
+        places.push(list.gaps(500)[0])
+        list.set(without(300, 498))
+        await list.settle()
+        places.push(list.gaps(500)[0])
+        list.set([{ id: -1 }, ...list.items()])
+        await list.settle()
+        places.push(list.gaps(500)[0])
+        return places
+      })
+      for (const px of places) expect(Math.abs(px - 80), `${places}`).toBeLessThanOrEqual(1)
+    })
+  }
+}
+
+const ON_PAGE = {
+  window: { kind: "window" },
+  "container, on the page": { kind: "container", onPage: true },
+  "scaled, on the page": { kind: "scaled", onPage: true },
+} satisfies Record<string, Options>
+
+for (const [name, options] of Object.entries({ ...ROWS, ...ON_PAGE })) {
+  test(`scrolling through measured rows doesn't read the scroll-padding (${name})`, async ({
+    page,
+  }) => {
+    const list = await driverList(page, { ...options, measured: true, anchor: "end" })
+    const counts = await list.evaluate(async (list) => {
+      const { box, driver } = list
+      const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+      driver.scrollToIndex(500, { align: "start" })
+      await list.settle()
+
+      const getStyle = window.getComputedStyle
+      const counts = { reads: 0, resizes: 0 }
+      window.getComputedStyle = (element, pseudo) => {
+        if (element === box) counts.reads += 1
+        return getStyle(element, pseudo)
+      }
+      const rows = new ResizeObserver(() => (counts.resizes += 1))
+      rows.observe(document.querySelector("[data-list]")!)
+      await frame()
+      counts.resizes = 0
+      for (let i = 0; i < 30; i += 1) {
+        box.scrollBy({ top: 320, behavior: "instant" })
+        await frame()
+      }
+      await frame()
+      const whileScrolling = { ...counts }
+      driver.scrollToIndex(300, { align: "start" })
+      window.getComputedStyle = getStyle
+      rows.disconnect()
+      return { ...whileScrolling, jump: counts.reads - whileScrolling.reads }
+    })
+    expect(counts.reads).toBe(0)
+    expect(counts.jump).toBeGreaterThan(0)
+    // A list as long as the browser allows always has the same size.
+    if (name !== "scaled") expect(counts.resizes).toBeGreaterThan(10)
+  })
+}
+
+for (const [name, options] of Object.entries(ON_PAGE)) {
+  test(`a chat knows the scroll-padding of a page that changes its size (${name})`, async ({
+    page,
+  }) => {
+    const css = `
+      html { scroll-padding-bottom: 10% }
+      @media (max-width: 500px) { html { scroll-padding-bottom: 50px } }
+    `
+    const list = await driverList(page, { ...options, anchor: "end", css })
+    for (const [width, height, padding] of [
+      [800, 400, 40],
+      [800, 500, 50],
+      [800, 300, 30],
+      [450, 300, 50],
+    ] as const) {
+      await page.setViewportSize({ width, height })
+      const end = await list.evaluate(async (list) => {
+        await list.settle()
+        return list.lastRowToEnd()
+      })
+      expect(Math.abs(end + padding), `${width} x ${height}: ${end}`).toBeLessThanOrEqual(1)
+    }
+  })
+}
+
+for (const name of ["container", "scaled"] as const) {
+  test(`a list knows the scroll-padding of a box that changes its size (${name})`, async ({
+    page,
+  }) => {
+    const list = await driverList(page, ROWS[name])
+    const places = await list.evaluate(async (list) => {
+      const { box } = list
+      const places: number[] = []
+      // A new row goes below the first one that isn't behind the header.
+      const addBelow = async (index: number, id: number) => {
+        list.set(list.items().toSpliced(index + 1, 0, { id }))
+        await list.settle()
+        places.push(Math.round(list.gaps(index)[0]) || 0)
+      }
+      box.style.scrollPaddingTop = "20%"
+      list.driver.scrollToIndex(500, { align: "start" })
+      await list.settle()
+      await addBelow(500, -1)
+      box.style.height = "200px"
+      await list.settle()
+      await addBelow(499, -2)
+      box.style.width = "300px"
+      box.style.scrollPaddingTop = "0"
+      await list.settle()
+      await addBelow(498, -3)
+      return places
+    })
+    expect(places).toEqual([80, 40, 0])
+  })
 }
 
 const COMPOSER = `
@@ -176,9 +336,13 @@ for (const [name, options] of Object.entries({
       addRow()
       await list.settle()
       places["right after a jump"] = list.lastRowToEnd()
-      await scrollUp()
-      toLastRow("smooth")
-      await new Promise((resolve) => setTimeout(resolve, 100))
+      do {
+        await scrollUp()
+        const from = list.box.scrollTop
+        toLastRow("smooth")
+        while (list.box.scrollTop === from) await new Promise(requestAnimationFrame)
+        // Once more if it is there already: the row has to come on the way.
+      } while (!Number.isNaN(list.lastRowToEnd()))
       addRow()
       await list.settle(20)
       places["during a smooth jump"] = list.lastRowToEnd()

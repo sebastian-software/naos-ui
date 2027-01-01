@@ -233,6 +233,8 @@ export function MessageList() {
 * Jumps keep the `scroll-padding` of the scroll container free, as
   `scrollIntoView()` does. Set it to the height of a sticky header or footer that
   covers rows. For a list that scrolls with the page, set it on the root element.
+  The list reads it with every jump and when its viewport changes size. Padding
+  that leaves no room for rows doesn't count.
 * An index beyond the last row goes to the last row.
 * Jump from an event handler or `onConnected()`, not from an `effect()`. An
   effect that calls one of your own functions runs with every update, and each
@@ -273,6 +275,8 @@ their order.**
 
 * When none of the visible rows is left, the next row takes their place. So a
   filter keeps the reader in the same part of the list.
+* A row at the top that lies in the `scroll-padding`, behind a sticky header,
+  doesn't count as visible.
 * One row that moves doesn't count as a new order. When a conversation jumps to
   the top of the list, the others stay where they are.
 * After a new sort order, or when several of the rows around the reader move at
