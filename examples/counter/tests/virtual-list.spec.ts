@@ -419,7 +419,9 @@ for (const [name, scroller] of [
       },
       { tagName: tag, selector: scroller, varied: name === "panel" || name === "window" },
     )
-    for (const top of tops) expect(Math.abs(top)).toBeLessThanOrEqual(1.01)
+    // Below the sticky header.
+    const start = name === "table" ? 40 : 0
+    for (const top of tops) expect(Math.abs(top - start)).toBeLessThanOrEqual(1.01)
   })
 }
 
@@ -830,6 +832,22 @@ test("the focus recipe also works under CSS scroll-behavior: smooth", async ({ p
     // rows still animates here.
     const place = await jump(page, action, list, 500)
     expect(Math.min(place!.top, place!.bottom), list).toBeGreaterThanOrEqual(0)
+    await expect(probe.locator(`[data-list='${list}'] [data-row='500']`)).toBeFocused()
+  }
+})
+
+test("the focus recipe also works when the scroll-padding leaves no room", async ({ page }) => {
+  await mountJumpProbe(page)
+  const probe = page.locator("demo-virtual-jump-probe")
+  for (const [action, list] of [
+    ["focus", "rows"],
+    ["focus-scaled", "scaled"],
+  ] as const) {
+    await probe
+      .locator(`[data-list='${list}']`)
+      .evaluate((element) => (element.style.scrollPaddingTop = "900px"))
+    const place = await jump(page, action, list, 500)
+    expect(Math.abs(place!.top - place!.bottom), list).toBeLessThanOrEqual(2)
     await expect(probe.locator(`[data-list='${list}'] [data-row='500']`)).toBeFocused()
   }
 })

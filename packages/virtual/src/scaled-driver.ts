@@ -8,7 +8,7 @@ import {
   syncHorizontalSpacer,
   syncSpacer,
 } from "./dom.js"
-import { goesOn, isSmooth, scrollState } from "./scroll-state.js"
+import { goesOn, isSmooth, scrollPadding, scrollState } from "./scroll-state.js"
 import { computeVirtualSegments } from "./segments.js"
 import { EXACT_PX, trackSpacing } from "./spacing.js"
 import type {
@@ -133,6 +133,9 @@ export function scaledContainerDriver(
   let lastLeading = 0
   let checkedTotal = 0
   let viewportSize = 0
+  // The `scroll-padding` keeps rows clear of a sticky header or footer.
+  let padStart = 0
+  let padEnd = 0
   // The size of the list when it was last reported.
   let boxSize = ""
   let containerOffset = 0
@@ -272,8 +275,9 @@ export function scaledContainerDriver(
         target &&
         delta * heading > 0 &&
         dom >= Math.min(target.fromDom, target.dom) &&
-        // The end is closer when the viewport grew on the way.
-        dom < Math.min(Math.max(target.fromDom, target.dom), maxDomScroll() - 1)
+        // The end is closer when the viewport grew on the way there. A jump from
+        // the end can start below it, next to a footer.
+        dom < (heading > 0 ? Math.min(target.dom, maxDomScroll() - 1) : target.fromDom)
       ) {
         // Frames on the way interpolate toward it.
         logicalPos =
@@ -288,9 +292,9 @@ export function scaledContainerDriver(
           includedJump = deferredJump
         } else if (dom >= end) {
           // A reader who was at the end already moves with it, by whatever the
-          // new layout moved it.
+          // new layout moved it. A smooth jump has only just got there.
           includedJump =
-            deferredJump !== 0 && anchorDom >= end
+            deferredJump !== 0 && anchorDom >= end && !target
               ? includedJump + maxLogicalScroll() - logicalPos
               : deferredJump
           logicalPos = maxLogicalScroll()
@@ -420,8 +424,12 @@ export function scaledContainerDriver(
     return Math.max(0, rawScroll())
   }
 
-  function measureGeometry(): void {
+  function measureGeometry(sameViewport = false): void {
     const rawSize = (horizontal ? scroller.clientWidth : scroller.clientHeight) || 0
+    if (sameViewport) {
+      viewportSize = rawSize
+      return
+    }
     const style = typeof getComputedStyle === "function" ? getComputedStyle(scroller) : undefined
     rtl = horizontal && style?.direction === "rtl"
     if (scroller === box && rawSize > 0 && style) {
@@ -433,6 +441,12 @@ export function scaledContainerDriver(
       }
     }
     viewportSize = rawSize
+    ;[padStart, padEnd] = scrollPadding(
+      isRoot ? scroller.ownerDocument.documentElement : scroller,
+      viewportSize,
+      horizontal ? "InlineStart" : "Top",
+      horizontal ? "InlineEnd" : "Bottom",
+    )
   }
 
   /** Where row 0 starts in the scroller. Content before it can change without a resize. */
@@ -569,12 +583,11 @@ export function scaledContainerDriver(
     if (notify && !destroyed) onRange()
   }
 
+  /** Where the list ends, with the `scroll-padding` as far as there is content after the list. */
   function maxScroll(includeDom = false): number {
     const layoutMax = domTotal() + containerOffset - viewportSize
-    const domScrollSize = (horizontal ? scroller.scrollWidth : scroller.scrollHeight) || 0
-    return includeDom
-      ? Math.max(0, layoutMax, domScrollSize - viewportSize)
-      : Math.max(0, layoutMax)
+    const domMax = ((horizontal ? scroller.scrollWidth : scroller.scrollHeight) || 0) - viewportSize
+    return Math.max(0, layoutMax, includeDom ? domMax : Math.min(domMax, layoutMax + padEnd))
   }
 
   /**
@@ -585,7 +598,8 @@ export function scaledContainerDriver(
     // Rows smaller than their estimate end the DOM before the layout. A jump
     // renders other rows first, and can go on from the end of the list.
     const domEnd = renderedMaxScroll()
-    const toRow = row >= 0 && (isRoot || goesOn(layout, row, domEnd - pos, viewportSize))
+    const toRow =
+      row >= 0 && (isRoot || goesOn(layout, row, domEnd - pos, viewportSize - padStart - padEnd))
     const end = toRow ? maxScroll() : Math.min(maxScroll(!isRoot), domEnd)
     return (
       anchor === "end" &&
@@ -672,23 +686,35 @@ export function scaledContainerDriver(
     const itemEnd = itemStart + itemSize
     // A reader in a header or footer outside a scaled list doesn't see its edge rows.
     const currentLogical = logicalScroll() + overhang(rawScroll(), maxDomScroll())
+    const toStart = itemStart - padStart
+    const toEnd = itemEnd - viewportSize + padEnd
 
-    let target: number
-    if (align === "start") target = itemStart
-    else if (align === "end") target = itemEnd - viewportSize
-    else if (align === "center") target = itemStart - (viewportSize - itemSize) / 2
-    else if (itemStart < currentLogical) target = itemStart
-    else if (itemEnd > currentLogical + viewportSize) target = itemEnd - viewportSize
-    else return null
+    let target = toStart
+    if (align === "end") target = toEnd
+    else if (align === "center") target = (toStart + toEnd) / 2
+    else if (align === "nearest") {
+      // A row that doesn't fit shows from the side it comes from, as in `scrollIntoView()`.
+      target = Math.max(
+        Math.min(toStart, toEnd),
+        Math.min(Math.max(toStart, toEnd), currentLogical),
+      )
+      if (target === currentLogical) return null
+    }
 
     // Unscaled, the target may lie above the list or past its end; `targetScroll`
-    // clamps it to the scroller.
-    return !isScaled() ? target : Math.max(0, Math.min(maxLogicalScroll(), target))
+    // clamps it to the scroller. Scaled, only the `scroll-padding` reaches there.
+    return !isScaled()
+      ? target
+      : Math.max(
+          -Math.min(padStart, containerOffset),
+          Math.min(maxLogicalScroll() + maxScroll() - maxDomScroll() - containerOffset, target),
+        )
   }
 
   /** Scroller position for a logical target, clamped to what the scroller can reach. */
   function targetScroll(targetLogical: number): number {
-    return Math.max(0, Math.min(maxScroll(isRoot), logicalToDom(targetLogical) + containerOffset))
+    const px = logicalToDom(targetLogical) + overhang(targetLogical, maxLogicalScroll())
+    return Math.max(0, Math.min(maxScroll(isRoot), px + containerOffset))
   }
 
   /** Where an element is in the scrolled content; see `trackSpacing()`. */
@@ -860,10 +886,10 @@ export function scaledContainerDriver(
    * ancestor stops counting once it grows with its rows (#341). Scrollers it
    * leaves stay observed, so it comes back when one starts to overflow.
    */
-  function followScroller(): void {
+  function followScroller(sameViewport: boolean): void {
     const next = resolve()
     if (next === scroller) {
-      measureGeometry()
+      measureGeometry(sameViewport)
       return
     }
     listen(false)
@@ -893,14 +919,14 @@ export function scaledContainerDriver(
   function handleResize(entries?: ResizeObserverEntry[] | Event): void {
     if (destroyed) return
     boxSize = sizeOf(box)
+    // New rows resize the list while the reader scrolls, and with it the page.
+    const sameViewport =
+      scroller !== box && Array.isArray(entries) && entries.every((e) => isRoot || e.target === box)
     if (
+      sameViewport &&
       !isRoot &&
-      scroller !== box &&
       // A list that shows again goes back to its end.
       !pinnedToEnd &&
-      Array.isArray(entries) &&
-      entries.length > 0 &&
-      entries.every((e) => e.target === box) &&
       (horizontal
         ? scroller.scrollWidth > scroller.clientWidth
         : scroller.scrollHeight > scroller.clientHeight)
@@ -908,7 +934,7 @@ export function scaledContainerDriver(
       return syncSpacing()
     }
     const wasVisible = viewportSize
-    followScroller()
+    followScroller(sameViewport)
     syncSpacing()
     measureOffset()
     if (pinnedToEnd && viewportSize > 0 && !isHidden()) {
@@ -943,7 +969,8 @@ export function scaledContainerDriver(
       // Nobody reads a hidden list.
       !isHidden()
     ) {
-      return layout.range(top, top + viewportSize)
+      // From the first row with a pixel below a sticky header.
+      return layout.range(top + padStart + 1, top + viewportSize)
     }
     return undefined
   }
@@ -1009,6 +1036,7 @@ export function scaledContainerDriver(
     const align = scrollOptions?.align ?? "nearest"
     // Content before the list can change without a scroll or resize event.
     const offsetChanged = refreshOffset()
+    measureGeometry()
     syncSpacing(start, true)
     const targetLogical = targetLogicalOffsetForIndex(clamped, align)
     if (targetLogical === null) {
@@ -1041,7 +1069,8 @@ export function scaledContainerDriver(
         fromDom: currentDomContentScroll(),
         fromLogical,
         dom: logicalToDom(targetLogical),
-        logical: targetLogical,
+        // `overhang()` adds the part outside the list.
+        logical: clampLogical(targetLogical),
       }
     } else if (isScaled()) {
       anchorLogical(targetLogical)

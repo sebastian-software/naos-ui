@@ -3,6 +3,7 @@ import {
   fixedLayout,
   measuredLayout,
   scaledContainerDriver,
+  syncHorizontalSpacer,
   syncItems,
   syncSpacer,
   windowDriver,
@@ -27,18 +28,22 @@ export function mountDriverList(
     /** Rows of different heights that the list has to measure. */
     measured?: boolean
     css?: string
-    /** Height of the content below a window list. */
+    /** The list scrolls with the page, as a window list always does. */
+    onPage?: boolean
+    /** Height of the content below a list that scrolls with the page. */
     footer?: number
     /**
      * The rows are in a `<tbody>`, or next to a header in an element without a
      * box, which is what the compiler generates for a list with siblings.
      */
     rowsIn?: "table" | "wrapper"
+    /** The rows are columns of a horizontal list. Only for `scaled`. */
+    columns?: "ltr" | "rtl"
   } = {},
 ) {
   const { size = 40, anchor, maxScrollSize, cssSmooth, measured, css = "", footer = 900 } = options
-  const { rowsIn } = options
-  const inWindow = kind === "window"
+  const { rowsIn, columns } = options
+  const onPage = kind === "window" || options.onPage
   const inTable = rowsIn === "table"
   const inner = inTable
     ? `<table class="list"><tbody data-list></tbody></table>`
@@ -47,13 +52,12 @@ export function mountDriverList(
       : `<div class="list" data-list></div>`
   document.body.innerHTML =
     `<style>${css}</style>` +
-    (inWindow
+    (onPage
       ? `<div style="height:100px"></div>${inner}<div style="height:${footer}px"></div>`
-      : `<div data-box style="height:400px;overflow:auto">${inner}</div>`)
+      : `<div data-box${columns ? ` dir="${columns}"` : ""} style="${columns ? "width" : "height"}:400px;overflow:auto">${inner}</div>`)
   const list = document.querySelector<HTMLElement>("[data-list]")!
-  const box = inWindow
-    ? document.documentElement
-    : document.querySelector<HTMLElement>("[data-box]")!
+  const box = onPage ? document.documentElement : document.querySelector<HTMLElement>("[data-box]")!
+  if (columns) list.style.cssText = "display:flex;width:max-content"
   document.documentElement.style.scrollBehavior = ""
   if (cssSmooth) box.style.scrollBehavior = "smooth"
 
@@ -62,18 +66,25 @@ export function mountDriverList(
   const spacers: HTMLElement[] = []
   const layout = measured ? measuredLayout(size) : fixedLayout(size)
   const common = { layout, anchor, onRange: () => render() }
-  const driver: NaosVirtualDriver<HTMLElement | Window> = inWindow
-    ? windowDriver(list, common)
-    : kind === "scaled"
-      ? scaledContainerDriver(list, { ...common, scroller: box, maxScrollSize })
-      : containerDriver(list, { ...common, scroller: box })
+  const driver: NaosVirtualDriver<HTMLElement | Window> =
+    kind === "window"
+      ? windowDriver(list, common)
+      : kind === "scaled"
+        ? scaledContainerDriver(list, {
+            ...common,
+            scroller: box,
+            maxScrollSize,
+            axis: columns && "horizontal",
+          })
+        : containerDriver(list, { ...common, scroller: box })
 
   function render(): void {
     const nodes: HTMLElement[] = []
     let spacer = 0
     for (const segment of driver.segments()) {
       if (segment.kind === "spacer") {
-        spacers[spacer] = syncSpacer(list, spacers[spacer], segment.size)
+        const sync = columns ? syncHorizontalSpacer : syncSpacer
+        spacers[spacer] = sync(list, spacers[spacer], segment.size)
         nodes.push(spacers[spacer]!)
         spacer += 1
         continue
@@ -84,7 +95,9 @@ export function mountDriverList(
           element = document.createElement(inTable ? "tr" : "div")
           element.className = "row"
           element.dataset.id = String(id)
-          element.style.height = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
+          const px = `${size + (measured ? (Math.abs(id) % 4) * 6 : 0)}px`
+          if (columns) element.style.flex = `none`
+          element.style[columns ? "width" : "height"] = px
           if (inTable) (element as HTMLTableRowElement).insertCell().textContent = String(id)
           else element.textContent = String(id)
           elements.set(id, element)
@@ -101,14 +114,14 @@ export function mountDriverList(
     list.replaceChildren(...nodes)
   }
 
-  const viewTop = (): number => (inWindow ? 0 : box.getBoundingClientRect().top)
+  const viewTop = (): number => (onPage ? 0 : box.getBoundingClientRect().top)
   const rowTop = (id: number): number =>
     (elements.get(id)?.getBoundingClientRect().top ?? Number.NaN) - viewTop()
   return {
     driver,
     box,
     /** Fires `scroll` and `scrollend`. */
-    events: inWindow ? document : box,
+    events: onPage ? document : box,
     items: () => items,
     set(next: Row[], beforeRender?: () => void): void {
       syncItems(driver, items, next, (row) => row.id)
@@ -117,6 +130,15 @@ export function mountDriverList(
       render()
     },
     rowTop,
+    /** How far a row is from the start and the end of the viewport. Negative if it sticks out. */
+    gaps(id: number): [start: number, end: number] {
+      const row = elements.get(id)?.getBoundingClientRect()
+      const view = box.getBoundingClientRect()
+      if (!row) return [Number.NaN, Number.NaN]
+      if (columns === "rtl") return [view.right - row.right, row.left - view.left]
+      if (columns) return [row.left - view.left, view.right - row.right]
+      return [row.top - viewTop(), viewTop() + box.clientHeight - row.bottom]
+    },
     /** Index of the first visible row. */
     firstIndex(): number {
       const visible = [...elements.keys()].filter((id) => rowTop(id) > 1 - size)
@@ -127,19 +149,20 @@ export function mountDriverList(
     async settle(frames = 4): Promise<void> {
       for (let still = 0, top = Number.NaN; still < frames;) {
         await new Promise((resolve) => requestAnimationFrame(resolve))
-        still = box.scrollTop === top ? still + 1 : 0
-        top = box.scrollTop
+        const now = box.scrollTop + box.scrollLeft
+        still = now === top ? still + 1 : 0
+        top = now
       }
     },
     /** How far the end of the last row is below the end of the viewport. */
     lastRowToEnd(): number {
-      const height = inWindow ? document.documentElement.clientHeight : box.clientHeight
+      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
       const row = elements.get(items.at(-1)!.id)
       return (row?.getBoundingClientRect().bottom ?? Number.NaN) - viewTop() - height
     },
     /** How far the end of the list is below the end of the viewport. */
     distanceToEnd(): number {
-      const height = inWindow ? document.documentElement.clientHeight : box.clientHeight
+      const height = onPage ? document.documentElement.clientHeight : box.clientHeight
       return list.getBoundingClientRect().bottom - viewTop() - height
     },
   }
